@@ -1934,6 +1934,7 @@ extern void dl_bw_free(int cpu, u64 dl_bw);
 
 /* set_cpus_allowed_force() - consider using set_cpus_allowed_ptr() instead */
 extern void set_cpus_allowed_force(struct task_struct *p, const struct cpumask *new_mask);
+extern void __set_cpus_allowed_force(struct task_struct *p, const struct cpumask *new_mask);
 
 /**
  * set_cpus_allowed_ptr - set CPU affinity mask of a task
