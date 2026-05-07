@@ -5462,9 +5462,10 @@ static struct ceph_msg *get_reply(struct ceph_connection *con,
 
 	srlen = sparse_data_requested(req);
 	if (!srlen && data_len > req->r_reply->data_length) {
-		pr_warn("%s osd%d tid %llu data %d > preallocated %zu, skipping\n",
-			__func__, osd->o_osd, req->r_tid, data_len,
-			req->r_reply->data_length);
+		pr_warn_ratelimited(
+		    "osd%d tid %llu data %d > preallocated %zu, skipping\n",
+		    osd->o_osd, req->r_tid, data_len,
+		    req->r_reply->data_length);
 		m = NULL;
 		*skip = 1;
 		goto out_unlock_session;
