@@ -712,6 +712,8 @@ static struct ceph_msg *get_generic_reply(struct ceph_connection *con,
 	struct ceph_mon_client *monc = con->private;
 	struct ceph_mon_generic_request *req;
 	u64 tid = le64_to_cpu(hdr->tid);
+	int type = le16_to_cpu(hdr->type);
+	int front_len = le32_to_cpu(hdr->front_len);
 	u32 data_len = le32_to_cpu(hdr->data_len);
 	struct ceph_msg *m;
 
@@ -721,15 +723,32 @@ static struct ceph_msg *get_generic_reply(struct ceph_connection *con,
 		dout("get_generic_reply %lld dne\n", tid);
 		*skip = 1;
 		m = NULL;
-	} else if (data_len > req->reply->data_length) {
+		goto out;
+	}
+
+	if (data_len > req->reply->data_length) {
 		pr_warn_ratelimited(
 		    "mon%d tid %llu data %u > preallocated %zu, skipping\n",
 		    monc->cur_mon, tid, data_len, req->reply->data_length);
 		*skip = 1;
 		m = NULL;
+		goto out;
+	}
+
+	*skip = 0;
+	if (front_len > req->reply->front_alloc_len) {
+		pr_warn_ratelimited(
+		    "mon%d tid %llu front %d > preallocated %d\n",
+		    monc->cur_mon, tid, front_len,
+		    req->reply->front_alloc_len);
+		m = ceph_msg_new(type, front_len, GFP_NOFS, true);
+		if (m) {
+			ceph_msg_put(req->reply);
+			req->reply = m;
+			m = ceph_msg_get(req->reply);
+		}
 	} else {
 		dout("get_generic_reply %lld got %p\n", tid, req->reply);
-		*skip = 0;
 		m = ceph_msg_get(req->reply);
 		/*
 		 * we don't need to track the connection reading into
@@ -737,6 +756,8 @@ static struct ceph_msg *get_generic_reply(struct ceph_connection *con,
 		 * at a time, ever.
 		 */
 	}
+
+out:
 	mutex_unlock(&monc->mutex);
 	return m;
 }
@@ -1551,10 +1572,9 @@ static struct ceph_msg *mon_alloc_msg(struct ceph_connection *con,
 	}
 
 	if (front_len > m->front_alloc_len) {
-		pr_warn("mon_alloc_msg front %d > prealloc %d (%u#%llu)\n",
-			front_len, m->front_alloc_len,
-			(unsigned int)con->peer_name.type,
-			le64_to_cpu(con->peer_name.num));
+		pr_warn_ratelimited(
+		    "mon%d type %d front %d > preallocated %d\n",
+		    monc->cur_mon, type, front_len, m->front_alloc_len);
 		ceph_msg_put(m);
 		m = ceph_msg_new(type, front_len, GFP_NOFS, false);
 		if (!m)
