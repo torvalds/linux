@@ -768,6 +768,9 @@ struct fuse_conn {
 	/** @is_virtiofs: Is this a virtio-fs connection? */
 	unsigned int is_virtiofs:1;
 
+	/** @no_ioctl: Is ioctl not implemented by fs? */
+	unsigned no_ioctl:1;
+
 	/** @max_stack_depth: Maximum stack depth for passthrough backing files */
 	int max_stack_depth;
 
