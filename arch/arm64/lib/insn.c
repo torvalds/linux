@@ -1561,60 +1561,46 @@ u32 aarch64_insn_gen_extr(enum aarch64_insn_variant variant,
 	return aarch64_insn_encode_register(AARCH64_INSN_REGTYPE_RM, insn, Rm);
 }
 
-static u32 __get_barrier_crm_val(enum aarch64_insn_mb_type type)
+static bool __is_valid_barrier_type(enum aarch64_insn_mb_type type)
 {
 	switch (type) {
-	case AARCH64_INSN_MB_SY:
-		return 0xf;
-	case AARCH64_INSN_MB_ST:
-		return 0xe;
-	case AARCH64_INSN_MB_LD:
-		return 0xd;
-	case AARCH64_INSN_MB_ISH:
-		return 0xb;
-	case AARCH64_INSN_MB_ISHST:
-		return 0xa;
-	case AARCH64_INSN_MB_ISHLD:
-		return 0x9;
+	case AARCH64_INSN_MB_OSH:
 	case AARCH64_INSN_MB_NSH:
-		return 0x7;
-	case AARCH64_INSN_MB_NSHST:
-		return 0x6;
-	case AARCH64_INSN_MB_NSHLD:
-		return 0x5;
+	case AARCH64_INSN_MB_ISH:
+	case AARCH64_INSN_MB_LD:
+	case AARCH64_INSN_MB_ST:
+	case AARCH64_INSN_MB_SY:
+		return true;
 	default:
 		pr_err("%s: unknown barrier type %d\n", __func__, type);
-		return AARCH64_BREAK_FAULT;
+		return false;
 	}
 }
 
 u32 aarch64_insn_gen_dmb(enum aarch64_insn_mb_type type)
 {
-	u32 opt;
 	u32 insn;
 
-	opt = __get_barrier_crm_val(type);
-	if (opt == AARCH64_BREAK_FAULT)
+	if (!__is_valid_barrier_type(type))
 		return AARCH64_BREAK_FAULT;
 
 	insn = aarch64_insn_get_dmb_value();
-	insn &= ~GENMASK(11, 8);
-	insn |= (opt << 8);
+	insn &= ~AARCH64_INSN_MB_TYPE_MASK;
+	insn |= type;
 
 	return insn;
 }
 
 u32 aarch64_insn_gen_dsb(enum aarch64_insn_mb_type type)
 {
-	u32 opt, insn;
+	u32 insn;
 
-	opt = __get_barrier_crm_val(type);
-	if (opt == AARCH64_BREAK_FAULT)
+	if (!__is_valid_barrier_type(type))
 		return AARCH64_BREAK_FAULT;
 
 	insn = aarch64_insn_get_dsb_base_value();
-	insn &= ~GENMASK(11, 8);
-	insn |= (opt << 8);
+	insn &= ~AARCH64_INSN_MB_TYPE_MASK;
+	insn |= type;
 
 	return insn;
 }
