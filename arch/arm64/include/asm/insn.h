@@ -703,8 +703,50 @@ u32 aarch64_insn_gen_cas(enum aarch64_insn_register result,
 			 enum aarch64_insn_register value,
 			 enum aarch64_insn_size_type size,
 			 enum aarch64_insn_mem_order_type order);
-u32 aarch64_insn_gen_dmb(enum aarch64_insn_mb_type type);
-u32 aarch64_insn_gen_dsb(enum aarch64_insn_mb_type type);
+
+static __always_inline u32 aarch64_insn_gen_dmb(enum aarch64_insn_mb_type type)
+{
+	u32 insn;
+
+	switch (type) {
+	case AARCH64_INSN_MB_LD:
+	case AARCH64_INSN_MB_ST:
+	case AARCH64_INSN_MB_SY:
+		break;
+	default:
+		BUILD_BUG_ON_MSG(1, "invalid dmb type");
+	}
+
+	insn = aarch64_insn_get_dmb_value();
+	insn &= ~AARCH64_INSN_MB_TYPE_MASK;
+	insn |= type;
+
+	return insn;
+}
+
+static __always_inline u32 aarch64_insn_gen_dsb(enum aarch64_insn_mb_type type)
+{
+	u32 insn;
+
+	switch (type) {
+	case AARCH64_INSN_MB_OSH:
+	case AARCH64_INSN_MB_NSH:
+	case AARCH64_INSN_MB_ISH:
+	case AARCH64_INSN_MB_LD:
+	case AARCH64_INSN_MB_ST:
+	case AARCH64_INSN_MB_SY:
+		break;
+	default:
+		BUILD_BUG_ON_MSG(1, "invalid dsb type");
+	}
+
+	insn = aarch64_insn_get_dsb_base_value();
+	insn &= ~AARCH64_INSN_MB_TYPE_MASK;
+	insn |= type;
+
+	return insn;
+}
+
 u32 aarch64_insn_gen_mrs(enum aarch64_insn_register result,
 			 enum aarch64_insn_system_register sysreg);
 

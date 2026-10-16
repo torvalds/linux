@@ -1561,50 +1561,6 @@ u32 aarch64_insn_gen_extr(enum aarch64_insn_variant variant,
 	return aarch64_insn_encode_register(AARCH64_INSN_REGTYPE_RM, insn, Rm);
 }
 
-static bool __is_valid_barrier_type(enum aarch64_insn_mb_type type)
-{
-	switch (type) {
-	case AARCH64_INSN_MB_OSH:
-	case AARCH64_INSN_MB_NSH:
-	case AARCH64_INSN_MB_ISH:
-	case AARCH64_INSN_MB_LD:
-	case AARCH64_INSN_MB_ST:
-	case AARCH64_INSN_MB_SY:
-		return true;
-	default:
-		pr_err("%s: unknown barrier type %d\n", __func__, type);
-		return false;
-	}
-}
-
-u32 aarch64_insn_gen_dmb(enum aarch64_insn_mb_type type)
-{
-	u32 insn;
-
-	if (!__is_valid_barrier_type(type))
-		return AARCH64_BREAK_FAULT;
-
-	insn = aarch64_insn_get_dmb_value();
-	insn &= ~AARCH64_INSN_MB_TYPE_MASK;
-	insn |= type;
-
-	return insn;
-}
-
-u32 aarch64_insn_gen_dsb(enum aarch64_insn_mb_type type)
-{
-	u32 insn;
-
-	if (!__is_valid_barrier_type(type))
-		return AARCH64_BREAK_FAULT;
-
-	insn = aarch64_insn_get_dsb_base_value();
-	insn &= ~AARCH64_INSN_MB_TYPE_MASK;
-	insn |= type;
-
-	return insn;
-}
-
 u32 aarch64_insn_gen_mrs(enum aarch64_insn_register result,
 			 enum aarch64_insn_system_register sysreg)
 {
