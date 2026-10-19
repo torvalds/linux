@@ -197,6 +197,8 @@ static const guid_t performance_mode_guid =
 #define GB_ACPI_NOTIFY_DEVICE_ON_TABLE          0x6c
 #define GB_ACPI_NOTIFY_DEVICE_OFF_TABLE         0x6d
 #define GB_ACPI_NOTIFY_HOTKEY_PERFORMANCE_MODE  0x70
+/* No known in-driver action; still forwarded through ACPI netlink. */
+#define GB_ACPI_NOTIFY_UNKNOWN_71                 0x71
 #define GB_ACPI_NOTIFY_HOTKEY_KBD_BACKLIGHT     0x7d
 #define GB_ACPI_NOTIFY_HOTKEY_MICMUTE           0x6e
 #define GB_ACPI_NOTIFY_HOTKEY_CAMERA            0x6f
@@ -1258,6 +1260,7 @@ static void galaxybook_acpi_notify(acpi_handle handle, u32 event, void *data)
 	case GB_ACPI_NOTIFY_BATTERY_STATE_CHANGED:
 	case GB_ACPI_NOTIFY_DEVICE_ON_TABLE:
 	case GB_ACPI_NOTIFY_DEVICE_OFF_TABLE:
+	case GB_ACPI_NOTIFY_UNKNOWN_71:
 		break;
 	case GB_ACPI_NOTIFY_HOTKEY_PERFORMANCE_MODE:
 		if (galaxybook->has_performance_mode)
