@@ -1159,8 +1159,6 @@ nfsd4_read(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 
 		argp->splice_ok = false;
 	}
-	/* The xdr_stream encoder does not account for rq_res.page_base */
-	read->rd_dio_ok = nfsd4_last_compound_op(rqstp);
 
 	/* check stateid */
 	status = nfs4_preprocess_stateid_op(rqstp, cstate, &cstate->current_fh,
@@ -1174,7 +1172,17 @@ nfsd4_read(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 
 	read->rd_rqstp = rqstp;
 	read->rd_fhp = &cstate->current_fh;
-	return status;
+	if (status)
+		return status;
+
+	/* The xdr_stream encoder does not account for rq_res.page_base */
+	read->rd_dio_ok = nfsd4_last_compound_op(rqstp);
+	if (!read->rd_dio_ok &&
+	    nfsd_read_io_mode(read->rd_fhp->fh_export) == NFSD_IO_DIRECT)
+		trace_nfsd_read_dio_not_last_op(rqstp, read->rd_fhp,
+						read->rd_offset, read->rd_length,
+						read->rd_nf->nf_dio_read_offset_align);
+	return nfs_ok;
 }
 
 
