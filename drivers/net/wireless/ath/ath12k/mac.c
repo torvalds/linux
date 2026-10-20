@@ -11693,7 +11693,8 @@ ath12k_mac_vdev_start_restart(struct ath12k_link_vif *arvif,
 						   &arvif->reg_tpc_info);
 	}
 
-	ar->num_started_vdevs++;
+	if (!restart)
+		ar->num_started_vdevs++;
 	ath12k_dbg(ab, ATH12K_DBG_MAC,  "vdev %pM started, vdev_id %d\n",
 		   ahvif->vif->addr, arvif->vdev_id);
 
