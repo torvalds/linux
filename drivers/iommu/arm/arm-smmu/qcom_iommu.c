@@ -534,7 +534,9 @@ static bool qcom_iommu_capable(struct device *dev, enum iommu_cap cap)
 
 static const struct of_device_id qcom_iommu_client_of_match[] = {
 	{ .compatible = "qcom,adreno" },
+	{ .compatible = "qcom,mdp4" },
 	{ .compatible = "qcom,mdp5" },
+	{ .compatible = "qcom,mdss" },
 	{ }
 };
 
