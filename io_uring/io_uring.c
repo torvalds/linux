@@ -2779,8 +2779,8 @@ static int io_validate_ext_arg(struct io_ring_ctx *ctx, unsigned flags,
 	return 0;
 }
 
-static int io_get_ext_arg(struct io_ring_ctx *ctx, unsigned flags,
-			  const void __user *argp, struct ext_arg *ext_arg)
+int io_get_ext_arg(struct io_ring_ctx *ctx, unsigned flags,
+		   const void __user *argp, struct ext_arg *ext_arg)
 {
 	const struct io_uring_getevents_arg __user *uarg = argp;
 	struct io_uring_getevents_arg arg;
@@ -2973,12 +2973,8 @@ iopoll_locked:
 				ret2 = io_iopoll_check(ctx, min_complete);
 			mutex_unlock(&ctx->uring_lock);
 		} else {
-			struct ext_arg ext_arg = { .argsz = argsz };
-
-			ret2 = io_get_ext_arg(ctx, flags, argp, &ext_arg);
-			if (likely(!ret2))
-				ret2 = io_cqring_wait(ctx, min_complete, flags,
-						      &ext_arg);
+			ret2 = io_cqring_wait(ctx, min_complete, flags, argp,
+					      argsz);
 		}
 
 		if (!ret) {

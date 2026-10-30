@@ -38,8 +38,10 @@ struct ext_arg {
 	bool iowait;
 };
 
+int io_get_ext_arg(struct io_ring_ctx *ctx, unsigned flags,
+		   const void __user *argp, struct ext_arg *ext_arg);
 int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
-		   struct ext_arg *ext_arg);
+		   const void __user *argp, size_t argsz);
 int io_run_task_work_sig(struct io_ring_ctx *ctx);
 void io_cqring_do_overflow_flush(struct io_ring_ctx *ctx);
 void io_cqring_overflow_flush_locked(struct io_ring_ctx *ctx);
