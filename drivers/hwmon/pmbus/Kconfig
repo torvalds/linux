@@ -428,7 +428,8 @@ config SENSORS_MAX20830
 	tristate "Analog Devices MAX20830 and compatibles"
 	help
 	  If you say yes here you get hardware monitoring support for Analog
-	  Devices MAX20830, MAX20830C, and MAX20840C.
+	  Devices LTM4739, LTM4740, MAX20810B, MAX20815B, MAX20830, MAX20830C,
+	  and MAX20840C.
 
 	  This driver can also be built as a module. If so, the module will
 	  be called max20830.
