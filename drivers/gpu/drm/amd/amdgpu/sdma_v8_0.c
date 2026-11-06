@@ -1293,6 +1293,13 @@ static int sdma_v8_0_early_init(struct amdgpu_ip_block *ip_block)
 		return r;
 	}
 
+	r = amdgpu_lsdma_init_microcode(adev);
+	if (r) {
+		DRM_ERROR("Failed to init lsdma firmware!\n");
+		amdgpu_sdma_destroy_inst_ctx(adev, true);
+		return r;
+	}
+
 	sdma_v8_0_set_ring_funcs(adev);
 	amdgpu_sdma_set_vm_pte_scheds(adev, &sdma_v8_0_vm_pte_funcs);
 	sdma_v8_0_set_irq_funcs(adev);
@@ -1377,6 +1384,7 @@ static int sdma_v8_0_sw_fini(struct amdgpu_ip_block *ip_block)
 
 	amdgpu_sdma_sysfs_reset_mask_fini(adev);
 	amdgpu_sdma_destroy_inst_ctx(adev, true);
+	amdgpu_lsdma_fini_microcode(adev);
 
 	if (adev->firmware.load_type == AMDGPU_FW_LOAD_DIRECT)
 		sdma_v8_0_0_free_ucode_buffer(adev);

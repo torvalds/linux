@@ -729,6 +729,8 @@ const char *amdgpu_ucode_name(enum AMDGPU_UCODE_ID ucode_id)
 		return "JPEG";
 	case AMDGPU_UCODE_ID_SDMA_RS64:
 		return "RS64_SDMA";
+	case AMDGPU_UCODE_ID_LSDMA:
+		return "LSDMA";
 	case AMDGPU_UCODE_ID_CP_RS64_PFP:
 		return "RS64_PFP";
 	case AMDGPU_UCODE_ID_CP_RS64_ME:
@@ -878,6 +880,7 @@ static int amdgpu_ucode_init_single_fw(struct amdgpu_device *adev,
 	const struct mes_firmware_header_v1_0 *mes_hdr = NULL;
 	const struct sdma_firmware_header_v2_0 *sdma_hdr = NULL;
 	const struct sdma_firmware_header_v3_0 *sdmav3_hdr = NULL;
+	const struct lsdma_firmware_header_v1_0 *lsdma_hdr = NULL;
 	const struct imu_firmware_header_v1_0 *imu_hdr = NULL;
 	const struct vpe_firmware_header_v1_0 *vpe_hdr = NULL;
 	const struct umsch_mm_firmware_header_v1_0 *umsch_mm_hdr = NULL;
@@ -900,6 +903,7 @@ static int amdgpu_ucode_init_single_fw(struct amdgpu_device *adev,
 	mes_hdr = (const struct mes_firmware_header_v1_0 *)ucode->fw->data;
 	sdma_hdr = (const struct sdma_firmware_header_v2_0 *)ucode->fw->data;
 	sdmav3_hdr = (const struct sdma_firmware_header_v3_0 *)ucode->fw->data;
+	lsdma_hdr = (const struct lsdma_firmware_header_v1_0 *)ucode->fw->data;
 	imu_hdr = (const struct imu_firmware_header_v1_0 *)ucode->fw->data;
 	vpe_hdr = (const struct vpe_firmware_header_v1_0 *)ucode->fw->data;
 	umsch_mm_hdr = (const struct umsch_mm_firmware_header_v1_0 *)ucode->fw->data;
@@ -920,6 +924,11 @@ static int amdgpu_ucode_init_single_fw(struct amdgpu_device *adev,
 			ucode->ucode_size = le32_to_cpu(sdmav3_hdr->ucode_size_bytes);
 			ucode_addr = (u8 *)ucode->fw->data +
 				le32_to_cpu(sdmav3_hdr->header.ucode_array_offset_bytes);
+			break;
+		case AMDGPU_UCODE_ID_LSDMA:
+			ucode->ucode_size = le32_to_cpu(lsdma_hdr->ucode_size_bytes);
+			ucode_addr = (u8 *)ucode->fw->data +
+				le32_to_cpu(lsdma_hdr->header.ucode_array_offset_bytes);
 			break;
 		case AMDGPU_UCODE_ID_CP_MEC1:
 		case AMDGPU_UCODE_ID_CP_MEC2:
@@ -1499,6 +1508,9 @@ void amdgpu_ucode_ip_version_decode(struct amdgpu_device *adev, int block_type, 
 		break;
 	case SDMA0_HWIP:
 		ip_name = "sdma";
+		break;
+	case LSDMA_HWIP:
+		ip_name = "lsdma";
 		break;
 	case MP0_HWIP:
 		ip_name = "psp";

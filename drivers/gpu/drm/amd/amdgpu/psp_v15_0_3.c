@@ -713,6 +713,9 @@ static int psp_v15_0_3_get_fw_type(struct amdgpu_firmware_info *ucode,
 	case AMDGPU_UCODE_ID_SDMA_RS64:
 		*type = GFX_FW_TYPE_SDMA0;
 		break;
+	case AMDGPU_UCODE_ID_LSDMA:
+		*type = GFX_FW_TYPE_LSDMA;
+		break;
 	case AMDGPU_UCODE_ID_CP_MES:
 		*type = GFX_FW_TYPE_CP_MES;
 		break;
