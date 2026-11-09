@@ -2111,6 +2111,12 @@ static struct dentry *ns_mkdir_op(const struct mnt_idmap *idmap, struct inode *d
 	if (error)
 		goto out;
 
+	/* the dentry may be instantiated by a concurrent mkdir */
+	if (unlikely(d_really_is_positive(dentry))) {
+		error = -EEXIST;
+		goto out_pin;
+	}
+
 	error = __aafs_setup_d_inode(dir, dentry, mode | S_IFDIR,  NULL,
 				     NULL, NULL, NULL);
 	if (error)
