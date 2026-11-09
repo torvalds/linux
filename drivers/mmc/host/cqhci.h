@@ -26,6 +26,8 @@
 #define CQHCI_CAP_CS			0x10000000 /* Crypto Support */
 #define CQHCI_CAP_ITCFMUL		GENMASK(15, 12)
 #define CQHCI_ITCFMUL(x)		FIELD_GET(CQHCI_CAP_ITCFMUL, (x))
+#define CQHCI_CAP_ITCFVAL		GENMASK(9, 0)
+#define CQHCI_ITCFVAL(x)		FIELD_GET(CQHCI_CAP_ITCFVAL, (x))
 
 /* configuration */
 #define CQHCI_CFG			0x08
@@ -233,6 +235,17 @@ struct cqhci_host {
 	bool dma64;
 	int num_slots;
 	int qcnt;
+
+	/*
+	 * Send Status Command Idle Timer (CIT), set by host drivers before
+	 * calling cqhci_init(), either in nanoseconds via @cit_ns or directly
+	 * in internal timer clock cycles via @cit. A non-zero @cit_ns takes
+	 * precedence and is converted to @cit by cqhci_init(). If the
+	 * conversion fails, @cit is left unchanged. A zero @cit keeps the
+	 * reset default.
+	 */
+	u32 cit_ns;
+	u16 cit;
 
 	u32 dcmd_slot;
 	u32 caps;
