@@ -2774,6 +2774,11 @@ static int arm_cmn_discover(struct arm_cmn *cmn, unsigned int rgn_offset)
 		}
 	}
 
+	if (cmn->num_dtcs == 0) {
+		dev_err(cmn->dev, "No DTCs found! Has firmware failed to program device isolation registers?\n");
+		return -ENODEV;
+	}
+
 	/* Correct for any nodes we added or skipped */
 	cmn->num_dns = dn - cmn->dns;
 
