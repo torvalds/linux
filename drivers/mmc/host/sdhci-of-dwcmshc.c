@@ -285,6 +285,9 @@
 #define PHY_DELAY_CODE_SD		0x55
 #define PHY_DELAY_CODE_SDIO		0x29
 
+/* CIT_NS for the JHB100 SoC */
+#define JHB100_CQHCI_CIT_NS		320
+
 struct rk35xx_priv {
 	struct reset_control *reset;
 	u8 txclk_tapnum;
@@ -324,6 +327,7 @@ struct dwcmshc_priv {
 struct dwcmshc_pltfm_data {
 	const struct sdhci_pltfm_data pdata;
 	const struct cqhci_host_ops *cqhci_host_ops;
+	u32 cqhci_cit_ns; /* CQHCI Send Status Command Idle Timer */
 	int (*init)(struct device *dev, struct sdhci_host *host, struct dwcmshc_priv *dwc_priv);
 	void (*deinit)(struct dwcmshc_priv *dwc_priv);
 	void (*postinit)(struct sdhci_host *host, struct dwcmshc_priv *dwc_priv);
@@ -2425,6 +2429,7 @@ static const struct dwcmshc_pltfm_data sdhci_dwcmshc_jhb100_pdata = {
 		.quirks = SDHCI_QUIRK_CAP_CLOCK_BASE_BROKEN,
 		.quirks2 = SDHCI_QUIRK2_PRESET_VALUE_BROKEN,
 	},
+	.cqhci_cit_ns = JHB100_CQHCI_CIT_NS,
 	.init = dwcmshc_starfive_jhb100_init,
 	.deinit = dwcmshc_starfive_jhb100_deinit,
 };
@@ -2471,6 +2476,8 @@ static void dwcmshc_cqhci_init(struct sdhci_host *host, struct platform_device *
 		cq_host->ops = pltfm_data->cqhci_host_ops;
 	else
 		cq_host->ops = &dwcmshc_cqhci_ops;
+
+	cq_host->cit_ns = pltfm_data->cqhci_cit_ns;
 
 	/* Enable using of 128-bit task descriptors */
 	dma64 = host->flags & SDHCI_USE_64_BIT_DMA;
