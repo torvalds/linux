@@ -3837,7 +3837,8 @@ static ssize_t edp_ilr_write(struct file *f, const char __user *buf,
 	/* 0: lane_count; 1: link_rate */
 	int max_param_num = 2;
 	uint8_t param_nums = 0;
-	long param[2];
+	long param[2] = {0};
+	long rate_idx;
 	bool valid_input = true;
 	uint8_t supported_link_rates[16] = {0};
 	uint32_t entry = 0;
@@ -3874,10 +3875,9 @@ static ssize_t edp_ilr_write(struct file *f, const char __user *buf,
 		break;
 	}
 
-	if (param[1] >= link->dpcd_caps.edp_supported_link_rates_count)
-		valid_input = false;
-
-	if (!valid_input) {
+	rate_idx = param[1];
+	if (!valid_input || param_nums < 2 || rate_idx < 0 ||
+	    rate_idx >= link->dpcd_caps.edp_supported_link_rates_count) {
 		kfree(wr_buf);
 		DRM_DEBUG_DRIVER("Invalid Input value. No HW will be programmed\n");
 		prefer_link_settings.use_link_rate_set = false;
@@ -3897,7 +3897,7 @@ static ssize_t edp_ilr_write(struct file *f, const char __user *buf,
 		return size;
 	}
 
-	entry = param[1] * 2;
+	entry = rate_idx * 2;
 	link_rate_in_khz = (supported_link_rates[entry + 1] * 0x100 +
 						supported_link_rates[entry]) * 200;
 
@@ -3907,7 +3907,7 @@ static ssize_t edp_ilr_write(struct file *f, const char __user *buf,
 	prefer_link_settings.link_spread = link->cur_link_settings.link_spread;
 	prefer_link_settings.lane_count = param[0];
 	prefer_link_settings.use_link_rate_set = true;
-	prefer_link_settings.link_rate_set = param[1];
+	prefer_link_settings.link_rate_set = rate_idx;
 	prefer_link_settings.link_rate = link_rate_in_khz / MULTIPLIER_TO_LR;
 
 	mutex_lock(&adev->dm.dc_lock);
