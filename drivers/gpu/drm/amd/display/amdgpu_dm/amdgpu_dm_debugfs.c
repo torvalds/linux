@@ -4666,8 +4666,8 @@ static ssize_t dcc_en_bits_read(
 	}
 
 	for (i = 0; i < num_pipes; i++)
-		offset += snprintf(rd_buf + offset, rd_buf_size - offset,
-				   "%d  ", dcc_en_bits[i]);
+		offset += scnprintf(rd_buf + offset, rd_buf_size - offset,
+				    "%d  ", dcc_en_bits[i]);
 	rd_buf[strlen(rd_buf)] = '\n';
 
 	kfree(dcc_en_bits);
