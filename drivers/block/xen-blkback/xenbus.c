@@ -159,7 +159,6 @@ static int xen_blkif_alloc_rings(struct xen_blkif *blkif,
 		init_waitqueue_head(&ring->pending_free_wq);
 		init_waitqueue_head(&ring->shutdown_wq);
 		ring->blkif = blkif;
-		ring->st_print = jiffies;
 		ring->active = true;
 	}
 
