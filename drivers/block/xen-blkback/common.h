@@ -327,6 +327,9 @@ struct xen_blkif {
 	unsigned int		nr_rings;
 
 	unsigned long		buffer_squeeze_end;
+
+	/* Persistent statistics across reconnect, protected by rings_lock. */
+	struct xen_blkif_stat	st;
 };
 
 struct seg_buf {
