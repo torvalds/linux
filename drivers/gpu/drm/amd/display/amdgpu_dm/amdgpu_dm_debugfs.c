@@ -98,9 +98,9 @@ static int parse_write_buffer_into_params(char *wr_buf, uint32_t wr_buf_size,
 	}
 
 	/* check number of parameters. isspace could not differ space and\n */
-	while ((*wr_buf_ptr != 0xa) && (wr_buf_count < wr_buf_size)) {
+	while ((wr_buf_count < wr_buf_size) && (*wr_buf_ptr != 0xa)) {
 		/* skip space*/
-		while (isspace(*wr_buf_ptr) && (wr_buf_count < wr_buf_size)) {
+		while ((wr_buf_count < wr_buf_size) && isspace(*wr_buf_ptr)) {
 			wr_buf_ptr++;
 			wr_buf_count++;
 			}
@@ -109,7 +109,7 @@ static int parse_write_buffer_into_params(char *wr_buf, uint32_t wr_buf_size,
 			break;
 
 		/* skip non-space*/
-		while ((!isspace(*wr_buf_ptr)) && (wr_buf_count < wr_buf_size)) {
+		while ((wr_buf_count < wr_buf_size) && (!isspace(*wr_buf_ptr))) {
 			wr_buf_ptr++;
 			wr_buf_count++;
 		}
@@ -126,7 +126,7 @@ static int parse_write_buffer_into_params(char *wr_buf, uint32_t wr_buf_size,
 	wr_buf_ptr = wr_buf; /* reset buf pointer */
 	wr_buf_count = 0; /* number of char already checked */
 
-	while (isspace(*wr_buf_ptr) && (wr_buf_count < wr_buf_size)) {
+	while ((wr_buf_count < wr_buf_size) && isspace(*wr_buf_ptr)) {
 		wr_buf_ptr++;
 		wr_buf_count++;
 	}
