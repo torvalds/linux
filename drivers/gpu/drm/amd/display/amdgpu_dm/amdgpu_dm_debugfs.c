@@ -270,7 +270,7 @@ static ssize_t dp_link_settings_write(struct file *f, const char __user *buf,
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 	if (!wr_buf)
 		return -ENOSPC;
 
@@ -407,7 +407,7 @@ static ssize_t dp_mst_link_setting(struct file *f, const char __user *buf,
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 	if (!wr_buf)
 		return -ENOSPC;
 
@@ -625,7 +625,7 @@ static ssize_t dp_phy_settings_write(struct file *f, const char __user *buf,
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 	if (!wr_buf)
 		return -ENOSPC;
 
@@ -778,7 +778,7 @@ static ssize_t dp_phy_test_pattern_debugfs_write(struct file *f, const char __us
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 	if (!wr_buf)
 		return -ENOSPC;
 
@@ -1209,7 +1209,7 @@ static ssize_t dp_dsc_passthrough_set(struct file *f, const char __user *buf,
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 
 	if (!wr_buf) {
 		DRM_DEBUG_DRIVER("no memory to allocate write buffer\n");
@@ -1477,7 +1477,7 @@ static ssize_t trigger_hotplug(struct file *f, const char __user *buf,
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 
 	if (!wr_buf) {
 		DRM_DEBUG_DRIVER("no memory to allocate write buffer\n");
@@ -1674,7 +1674,7 @@ static ssize_t dp_dsc_clock_en_write(struct file *f, const char __user *buf,
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 
 	if (!wr_buf) {
 		DRM_DEBUG_DRIVER("no memory to allocate write buffer\n");
@@ -1858,7 +1858,7 @@ static ssize_t dp_dsc_slice_width_write(struct file *f, const char __user *buf,
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 
 	if (!wr_buf) {
 		DRM_DEBUG_DRIVER("no memory to allocate write buffer\n");
@@ -2042,7 +2042,7 @@ static ssize_t dp_dsc_slice_height_write(struct file *f, const char __user *buf,
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 
 	if (!wr_buf) {
 		DRM_DEBUG_DRIVER("no memory to allocate write buffer\n");
@@ -2219,7 +2219,7 @@ static ssize_t dp_dsc_bits_per_pixel_write(struct file *f, const char __user *bu
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 
 	if (!wr_buf) {
 		DRM_DEBUG_DRIVER("no memory to allocate write buffer\n");
@@ -2647,7 +2647,7 @@ static ssize_t dp_max_bpc_write(struct file *f, const char __user *buf,
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 
 	if (!wr_buf) {
 		DRM_DEBUG_DRIVER("no memory to allocate write buffer\n");
@@ -3848,7 +3848,7 @@ static ssize_t edp_ilr_write(struct file *f, const char __user *buf,
 	if (size == 0)
 		return -EINVAL;
 
-	wr_buf = kcalloc(wr_buf_size, sizeof(char), GFP_KERNEL);
+	wr_buf = kcalloc(wr_buf_size + 1, sizeof(char), GFP_KERNEL);
 	if (!wr_buf)
 		return -ENOMEM;
 
