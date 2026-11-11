@@ -4368,8 +4368,12 @@ static int trigger_hpd_mst_set(void *data, u64 val)
 	if (val == 1) {
 		drm_connector_list_iter_begin(dev, &iter);
 		drm_for_each_connector_iter(connector, &iter) {
+			if (connector->connector_type == DRM_MODE_CONNECTOR_WRITEBACK)
+				continue;
+
 			aconnector = to_amdgpu_dm_connector(connector);
-			if (aconnector->dc_link->type == dc_connection_mst_branch &&
+			if (aconnector->dc_link &&
+			    aconnector->dc_link->type == dc_connection_mst_branch &&
 			    aconnector->mst_mgr.aux) {
 				mutex_lock(&adev->dm.dc_lock);
 				ret = dc_link_detect(aconnector->dc_link, DETECT_REASON_HPD);
@@ -4386,6 +4390,9 @@ static int trigger_hpd_mst_set(void *data, u64 val)
 	} else if (val == 0) {
 		drm_connector_list_iter_begin(dev, &iter);
 		drm_for_each_connector_iter(connector, &iter) {
+			if (connector->connector_type == DRM_MODE_CONNECTOR_WRITEBACK)
+				continue;
+
 			aconnector = to_amdgpu_dm_connector(connector);
 			if (!aconnector->dc_link)
 				continue;
