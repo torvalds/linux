@@ -414,7 +414,7 @@ void xen_blkif_interface_fini(void)
 		for (i = 0; i < blkif->nr_rings; i++) {		\
 			struct xen_blkif_ring *ring = &blkif->rings[i];	\
 									\
-			result += ring->st_##name;			\
+			result += ring->st.name;			\
 		}							\
 									\
 out:									\

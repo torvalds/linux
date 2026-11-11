@@ -958,7 +958,7 @@ static int dispatch_discard_io(struct xen_blkif_ring *ring,
 			preq.sector_number + preq.nr_sects, blkif->vbd.pdevice);
 		goto fail_response;
 	}
-	ring->st_ds_req++;
+	ring->st.ds_req++;
 
 	if (blkif->vbd.discard_secure &&
 	    (req->u.discard.flag & BLKIF_DISCARD_SECURE))
@@ -1198,7 +1198,7 @@ __do_block_io_op(struct xen_blkif_ring *ring, unsigned int *eoi_flags)
 
 		pending_req = alloc_req(ring);
 		if (NULL == pending_req) {
-			ring->st_oo_req++;
+			ring->st.oo_req++;
 			more_to_do = 1;
 			break;
 		}
@@ -1297,11 +1297,11 @@ static int dispatch_rw_block_io(struct xen_blkif_ring *ring,
 
 	switch (req_operation) {
 	case BLKIF_OP_READ:
-		ring->st_rd_req++;
+		ring->st.rd_req++;
 		operation = REQ_OP_READ;
 		break;
 	case BLKIF_OP_WRITE:
-		ring->st_wr_req++;
+		ring->st.wr_req++;
 		operation = REQ_OP_WRITE;
 		operation_flags = REQ_SYNC | REQ_IDLE;
 		break;
@@ -1309,7 +1309,7 @@ static int dispatch_rw_block_io(struct xen_blkif_ring *ring,
 		drain = true;
 		fallthrough;
 	case BLKIF_OP_FLUSH_DISKCACHE:
-		ring->st_f_req++;
+		ring->st.f_req++;
 		operation = REQ_OP_WRITE;
 		operation_flags = REQ_PREFLUSH;
 		break;
@@ -1445,9 +1445,9 @@ static int dispatch_rw_block_io(struct xen_blkif_ring *ring,
 	blk_finish_plug(&plug);
 
 	if (operation == REQ_OP_READ)
-		ring->st_rd_sect += preq.nr_sects;
+		ring->st.rd_sect += preq.nr_sects;
 	else if (operation == REQ_OP_WRITE)
-		ring->st_wr_sect += preq.nr_sects;
+		ring->st.wr_sect += preq.nr_sects;
 
 	return 0;
 
