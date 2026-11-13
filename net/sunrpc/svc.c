@@ -1790,18 +1790,7 @@ void svc_process_bc(struct rpc_rqst *req, struct svc_rqst *rqstp)
 	memcpy(&rqstp->rq_arg, &req->rq_rcv_buf, sizeof(rqstp->rq_arg));
 	memcpy(&rqstp->rq_res, &req->rq_snd_buf, sizeof(rqstp->rq_res));
 
-	/* Adjust the argument buffer length */
-	rqstp->rq_arg.len = req->rq_private_buf.len;
-	if (rqstp->rq_arg.len <= rqstp->rq_arg.head[0].iov_len) {
-		rqstp->rq_arg.head[0].iov_len = rqstp->rq_arg.len;
-		rqstp->rq_arg.page_len = 0;
-	} else if (rqstp->rq_arg.len <= rqstp->rq_arg.head[0].iov_len +
-			rqstp->rq_arg.page_len)
-		rqstp->rq_arg.page_len = rqstp->rq_arg.len -
-			rqstp->rq_arg.head[0].iov_len;
-	else
-		rqstp->rq_arg.len = rqstp->rq_arg.head[0].iov_len +
-			rqstp->rq_arg.page_len;
+	svc_rqst_set_arg_len(rqstp, req->rq_private_buf.len);
 
 	/* Reset the response buffer */
 	rqstp->rq_res.head[0].iov_len = 0;
