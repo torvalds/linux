@@ -46,4 +46,9 @@ bool dcn42_dmub_hw_control_lock(struct dc *dc, struct dc_state *context, bool lo
 bool dcn42_is_dmub_hw_lock_supported(const struct dc *dc);
 void dcn42_setup_stereo(struct pipe_ctx *pipe_ctx, struct dc *dc);
 void dcn42_power_down_on_boot(struct dc *dc);
+void dcn42_get_underflow_debug_data(const struct dc *dc,
+	struct timing_generator *tg,
+	struct dc_underflow_debug_data *out_data);
+void dcn42_get_dcc_en_bits(struct dc *dc, int *dcc_en_bits);
+void dcn42_clear_status_bits(struct dc *dc, unsigned int mask);
 #endif

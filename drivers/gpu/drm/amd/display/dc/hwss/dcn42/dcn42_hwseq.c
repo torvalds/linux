@@ -28,6 +28,8 @@
 #include "dcn20/dcn20_optc.h"
 #include "dce/dmub_hw_lock_mgr.h"
 #include "dcn42/dcn42_resource.h"
+#include "dcn42/dcn42_pg_cntl.h"
+#include "dcn10/dcn10_hubp.h"
 #include "link_service.h"
 #include "../dcn10/dcn10_hwseq.h"
 #include "../dcn20/dcn20_hwseq.h"
@@ -58,6 +60,34 @@ static void print_pg_status(struct dc *dc, const char *debug_func, const char *d
 			dc->res_pool->pg_cntl->funcs->print_pg_status(dc->res_pool->pg_cntl, debug_func, debug_log);
 	}
 }
+
+/*
+ * init_hw programs DCHUBBUB and resets every HUBP/DPP before the PG status is
+ * initialized, so make sure none of those domains is left power gated, e.g. by
+ * a previous driver instance that did not release the HW.
+ */
+static void dcn42_power_up_hubbub_hubp_dpp(struct dc *dc)
+{
+	struct pg_cntl *pg_cntl = dc->res_pool->pg_cntl;
+	unsigned int i;
+
+	if (!pg_cntl)
+		return;
+
+	if (pg_cntl->funcs->mem_pg_control)
+		pg_cntl->funcs->mem_pg_control(pg_cntl, true);
+
+	if (!pg_cntl->funcs->hubp_dpp_pg_control)
+		return;
+
+	for (i = 0; i < dc->res_pool->pipe_count; i++) {
+		struct hubp *hubp = dc->res_pool->hubps[i];
+
+		if (hubp)
+			pg_cntl->funcs->hubp_dpp_pg_control(pg_cntl, hubp->inst, true);
+	}
+}
+
 void dcn42_init_hw(struct dc *dc)
 {
 	struct abm **abms = dc->res_pool->multiple_abms;
@@ -83,6 +113,8 @@ void dcn42_init_hw(struct dc *dc)
 	// Initialize the dccg
 	if (res_pool->dccg->funcs->dccg_init)
 		res_pool->dccg->funcs->dccg_init(res_pool->dccg);
+
+	dcn42_power_up_hubbub_hubp_dpp(dc);
 
 	// Disable DMUB Initialization until IPS state programming is finalized
 	//if (!dcb->funcs->is_accelerated_mode(dcb)) {
@@ -1269,4 +1301,159 @@ void dcn42_power_down_on_boot(struct dc *dc)
 	 */
 	if (dc->clk_mgr->funcs->set_low_power_state)
 		dc->clk_mgr->funcs->set_low_power_state(dc->clk_mgr);
+}
+
+/* HUBPn/DPPn registers must not be accessed while DOMAINn is power gated. */
+static bool dcn42_is_hubp_dpp_powered_on(struct dce_hwseq *hws, unsigned int hubp_dpp_inst)
+{
+	uint32_t pwr_status = DCN42_PGFSM_PWR_STATUS_ON;
+
+	switch (hubp_dpp_inst) {
+	case 0:
+		REG_GET(DOMAIN0_PG_STATUS, DOMAIN_PGFSM_PWR_STATUS, &pwr_status);
+		break;
+	case 1:
+		REG_GET(DOMAIN1_PG_STATUS, DOMAIN_PGFSM_PWR_STATUS, &pwr_status);
+		break;
+	case 2:
+		REG_GET(DOMAIN2_PG_STATUS, DOMAIN_PGFSM_PWR_STATUS, &pwr_status);
+		break;
+	case 3:
+		REG_GET(DOMAIN3_PG_STATUS, DOMAIN_PGFSM_PWR_STATUS, &pwr_status);
+		break;
+	default:
+		break;
+	}
+
+	return pwr_status == DCN42_PGFSM_PWR_STATUS_ON;
+}
+
+/* DCHUBBUB, DCHUBBUBMEMn and DCHVM are in DOMAIN23. */
+static bool dcn42_is_hubbub_powered_on(struct dce_hwseq *hws)
+{
+	uint32_t pwr_status = DCN42_PGFSM_PWR_STATUS_ON;
+
+	REG_GET(DOMAIN23_PG_STATUS, DOMAIN_PGFSM_PWR_STATUS, &pwr_status);
+
+	return pwr_status == DCN42_PGFSM_PWR_STATUS_ON;
+}
+
+static bool dcn42_is_dsc_powered_on(struct dce_hwseq *hws, unsigned int dsc_inst)
+{
+	return !hws->funcs.dsc_pg_status || hws->funcs.dsc_pg_status(hws, dsc_inst);
+}
+
+/* Same as dcn30_get_underflow_debug_data(), but skips power gated blocks. */
+void dcn42_get_underflow_debug_data(const struct dc *dc,
+	struct timing_generator *tg,
+	struct dc_underflow_debug_data *out_data)
+{
+	(void)tg;
+	struct dce_hwseq *hws = dc->hwseq;
+	struct hubbub *hubbub = dc->res_pool->hubbub;
+
+	if (hubbub && hubbub->funcs->hubbub_read_reg_state) {
+		if (dcn42_is_hubbub_powered_on(hws))
+			hubbub->funcs->hubbub_read_reg_state(hubbub, out_data->hubbub_reg_state);
+		else if (out_data->hubbub_reg_state)
+			memset(out_data->hubbub_reg_state, 0, sizeof(*out_data->hubbub_reg_state));
+	}
+
+	for (int i = 0; i < MAX_PIPES; i++) {
+		struct hubp *hubp = dc->res_pool->hubps[i];
+		struct dpp *dpp = dc->res_pool->dpps[i];
+		struct output_pixel_processor *opp = dc->res_pool->opps[i];
+		struct display_stream_compressor *dsc = dc->res_pool->dscs[i];
+		struct mpc *mpc = dc->res_pool->mpc;
+		struct timing_generator *optc = dc->res_pool->timing_generators[i];
+		struct dccg *dccg = dc->res_pool->dccg;
+
+		if (hubp && hubp->funcs->hubp_read_reg_state) {
+			if (dcn42_is_hubp_dpp_powered_on(hws, hubp->inst))
+				hubp->funcs->hubp_read_reg_state(hubp, out_data->hubp_reg_state[i]);
+			else if (out_data->hubp_reg_state[i])
+				memset(out_data->hubp_reg_state[i], 0, sizeof(*out_data->hubp_reg_state[i]));
+		}
+
+		if (dpp && dpp->funcs->dpp_read_reg_state) {
+			if (dcn42_is_hubp_dpp_powered_on(hws, dpp->inst))
+				dpp->funcs->dpp_read_reg_state(dpp, out_data->dpp_reg_state[i]);
+			else if (out_data->dpp_reg_state[i])
+				memset(out_data->dpp_reg_state[i], 0, sizeof(*out_data->dpp_reg_state[i]));
+		}
+
+		if (opp && opp->funcs->opp_read_reg_state)
+			opp->funcs->opp_read_reg_state(opp, out_data->opp_reg_state[i]);
+
+		if (dsc && dsc->funcs->dsc_read_reg_state) {
+			if (dcn42_is_dsc_powered_on(hws, dsc->inst))
+				dsc->funcs->dsc_read_reg_state(dsc, out_data->dsc_reg_state[i]);
+			else if (out_data->dsc_reg_state[i])
+				memset(out_data->dsc_reg_state[i], 0, sizeof(*out_data->dsc_reg_state[i]));
+		}
+
+		if (mpc && mpc->funcs->mpc_read_reg_state)
+			mpc->funcs->mpc_read_reg_state(mpc, i, out_data->mpc_reg_state[i]);
+
+		if (optc && optc->funcs->optc_read_reg_state)
+			optc->funcs->optc_read_reg_state(optc, out_data->optc_reg_state[i]);
+
+		if (dccg && dccg->funcs->dccg_read_reg_state)
+			dccg->funcs->dccg_read_reg_state(dccg, out_data->dccg_reg_state[i]);
+	}
+}
+
+/* Same as dcn10_get_dcc_en_bits(), but skips power gated HUBPs. */
+void dcn42_get_dcc_en_bits(struct dc *dc, int *dcc_en_bits)
+{
+	struct resource_pool *pool = dc->res_pool;
+	unsigned int i;
+
+	for (i = 0; i < pool->pipe_count; i++) {
+		struct hubp *hubp = pool->hubps[i];
+		struct dcn_hubp_state *s = &(TO_DCN10_HUBP(hubp)->state);
+
+		if (!dcn42_is_hubp_dpp_powered_on(dc->hwseq, hubp->inst))
+			continue;
+
+		hubp->funcs->hubp_read_state(hubp);
+
+		if (!s->blank_en)
+			dcc_en_bits[i] = s->dcc_en ? 1 : 0;
+	}
+}
+
+/*
+ * Same as dcn10_clear_status_bits(), but the HUBP underflow status is only
+ * read and cleared on HUBPs that are not power gated.
+ */
+void dcn42_clear_status_bits(struct dc *dc, unsigned int mask)
+{
+	/* Mask bit used by dcn10_clear_status_bits() for HUBP underflow */
+	const unsigned int hubp_underflow_mask = 0x1;
+	struct resource_pool *pool = dc->res_pool;
+	unsigned int i;
+
+	if (mask == 0x0)
+		mask = 0xFFFFFFFF;
+
+	if (mask & hubp_underflow_mask) {
+		for (i = 0; i < pool->pipe_count; i++) {
+			struct hubp *hubp = pool->hubps[i];
+			struct dcn_hubp_state *s = &(TO_DCN10_HUBP(hubp)->state);
+
+			if (!dcn42_is_hubp_dpp_powered_on(dc->hwseq, hubp->inst))
+				continue;
+
+			hubp->funcs->hubp_read_state(hubp);
+
+			if (!s->blank_en && hubp->funcs->hubp_clear_underflow)
+				hubp->funcs->hubp_clear_underflow(hubp);
+		}
+	}
+
+	/* A zero mask would make dcn10_clear_status_bits() clear everything. */
+	mask &= ~hubp_underflow_mask;
+	if (mask)
+		dcn10_clear_status_bits(dc, mask);
 }
