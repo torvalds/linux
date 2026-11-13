@@ -817,7 +817,7 @@ static int mcp_gpio_get_direction(struct gpio_chip *gc,
 	direction = mcp->gpio_dir;
 	mutex_unlock(&mcp->lock);
 
-	if (ret)
+	if (ret < 0)
 		return ret;
 
 	if (direction == MCP2221_DIR_IN)
