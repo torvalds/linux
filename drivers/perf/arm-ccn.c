@@ -1214,7 +1214,6 @@ static int arm_ccn_pmu_init(struct arm_ccn *ccn)
 	int err;
 
 	/* Initialize DT subsystem */
-	ccn->dt.base = ccn->base + CCN_REGION_SIZE;
 	spin_lock_init(&ccn->dt.config_lock);
 	writel(CCN_DT_PMOVSR_CLR__MASK, ccn->dt.base + CCN_DT_PMOVSR_CLR);
 	writel(CCN_DT_CTL__DT_EN, ccn->dt.base + CCN_DT_CTL);
@@ -1462,6 +1461,7 @@ static int arm_ccn_probe(struct platform_device *pdev)
 	ccn->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(ccn->base))
 		return PTR_ERR(ccn->base);
+	ccn->dt.base = ccn->base + CCN_REGION_SIZE;
 
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
