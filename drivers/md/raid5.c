@@ -77,7 +77,7 @@ static void raid5_quiesce(struct mddev *mddev, int quiesce);
 
 static inline struct hlist_head *stripe_hash(struct r5conf *conf, sector_t sect)
 {
-	int hash = (sect >> RAID5_STRIPE_SHIFT(conf)) & HASH_MASK;
+	int hash = (sect >> RAID5_STRIPE_SHIFT(conf)) & conf->hash_mask;
 	return &conf->stripe_hashtbl[hash];
 }
 
@@ -7109,6 +7109,57 @@ raid5_show_stripe_cache_size(struct mddev *mddev, char *page)
 	return ret;
 }
 
+static unsigned int nr_hash_buckets(int nr_stripes)
+{
+	unsigned int buckets = max(nr_stripes / STRIPES_PER_HASH_BUCKET, 1);
+
+	/*
+	 * The table size must be a multiple of NR_STRIPE_HASH_LOCKS for a
+	 * stripe to keep its lock when the table grows.
+	 */
+	BUILD_BUG_ON(NR_HASH_MIN % NR_STRIPE_HASH_LOCKS);
+	return max_t(unsigned int, roundup_pow_of_two(buckets), NR_HASH_MIN);
+}
+
+/*
+ * Grow the stripe hash table so that there are fewer stripes hashed to
+ * a single bucket when the stripe cache is enlarged.
+ *
+ * This is only an optimization. If the allocation of the new table fails,
+ * the old table stays.
+ */
+static void raid5_grow_stripe_hashtbl(struct r5conf *conf, int nr_stripes)
+{
+	unsigned int new_size = nr_hash_buckets(nr_stripes);
+	unsigned int i, old_size;
+	struct hlist_head *new, *old;
+	struct stripe_head *sh;
+	struct hlist_node *tmp;
+
+	lockdep_assert_held(&conf->cache_size_mutex);
+	old = conf->stripe_hashtbl;
+	old_size = conf->hash_mask + 1;
+	if (new_size <= old_size)
+		return;
+	new = kvzalloc_objs(*new, new_size, GFP_KERNEL | __GFP_NOWARN);
+	if (!new)
+		return;
+
+	lock_all_device_hash_locks_irq(conf);
+	conf->stripe_hashtbl = new;
+	conf->hash_mask = new_size - 1;
+	for (i = 0; i < old_size; i++) {
+		hlist_for_each_entry_safe(sh, tmp, &old[i], hash) {
+			hlist_del(&sh->hash);
+			hlist_add_head(&sh->hash,
+				       stripe_hash(conf, sh->sector));
+		}
+	}
+	unlock_all_device_hash_locks_irq(conf);
+
+	kvfree(old);
+}
+
 int
 raid5_set_cache_size(struct mddev *mddev, int size)
 {
@@ -7134,6 +7185,7 @@ raid5_set_cache_size(struct mddev *mddev, int size)
 			result = -ENOMEM;
 			break;
 		}
+	raid5_grow_stripe_hashtbl(conf, conf->max_nr_stripes);
 	mutex_unlock(&conf->cache_size_mutex);
 
 	return result;
@@ -7637,7 +7689,7 @@ static void free_conf(struct r5conf *conf)
 			put_page(conf->disks[i].extra_page);
 	kfree(conf->disks);
 	bioset_exit(&conf->bio_split);
-	kfree(conf->stripe_hashtbl);
+	kvfree(conf->stripe_hashtbl);
 	kfree(conf->pending_data);
 
 	mempool_destroy(conf->ctx_pool);
@@ -7833,9 +7885,11 @@ static struct r5conf *setup_conf(struct mddev *mddev)
 		goto abort;
 
 	ret = -ENOMEM;
-	conf->stripe_hashtbl = kzalloc(PAGE_SIZE, GFP_KERNEL);
+	conf->stripe_hashtbl = kvzalloc_objs(*conf->stripe_hashtbl,
+					     NR_HASH_MIN);
 	if (!conf->stripe_hashtbl)
 		goto abort;
+	conf->hash_mask = NR_HASH_MIN - 1;
 
 	/* We init hash_locks[0] separately to that it can be used
 	 * as the reference lock in the spin_lock_nest_lock() call
