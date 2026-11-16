@@ -1092,10 +1092,12 @@ static int increase_dsc_bpp(struct drm_atomic_commit *state,
 		link_timeslots_used = 0;
 
 		for (i = 0; i < count; i++)
-			link_timeslots_used += DIV_ROUND_UP(vars[i + k].pbn, dfixed_trunc(mst_state->pbn_div));
+			link_timeslots_used += DIV_ROUND_UP(dfixed_const(vars[i + k].pbn),
+							    mst_state->pbn_div.full);
 
 		fair_pbn_alloc =
-			(63 - link_timeslots_used) / remaining_to_increase * dfixed_trunc(mst_state->pbn_div);
+			(mst_state->total_avail_slots - link_timeslots_used) /
+			remaining_to_increase * dfixed_trunc(mst_state->pbn_div);
 
 		if (initial_slack[next_index] > fair_pbn_alloc) {
 			vars[next_index].pbn += fair_pbn_alloc;
