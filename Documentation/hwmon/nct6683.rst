@@ -76,7 +76,7 @@ the following attributes, if the curve sets a duty cycle:
     millidegrees Celsius
   * pwmN_auto_point[1-7]_pwm: duty cycle of the curve point (0-255)
   * pwmN_auto_channels_temp: temperature channels used by the curve, as a
-    bitmap (1 is temp1, 2 is temp2, 4 is temp3 etc.), read-only
+    bitmap (1 is temp1, 2 is temp2, 4 is temp3 etc.)
 
 The fan curve is initially the one configured in the BIOS setup. A fan with
 Smart Fan disabled in the BIOS setup has a flat curve, with its fixed duty
@@ -95,9 +95,21 @@ Celsius and duty cycles to 0-255, and both to the values of the adjacent
 points, so the points have to be written from point 7 to point 1 to raise
 a curve and from point 1 to point 7 to lower it.
 
+pwmN_auto_channels_temp is writable if, when the driver is loaded, the
+curve uses a single temperature which can be selected; otherwise it is
+read-only. A temperature can be selected if it is reported by the driver
+and measured on one of the first eight monitoring channels of the chip; on
+the MSI MAG B850M MORTAR WIFI, these are temp1 to temp4. Writing a value
+which does not have exactly one bit set, or a temperature which cannot be
+selected, returns -EINVAL. Writing returns -EBUSY if the curve no longer
+uses a single temperature which can be selected, and -EIO if the EC does
+not take the new temperature. It can be written in manual and in automatic
+mode. In manual mode, the new temperature is used after switching to
+automatic mode.
+
 The BIOS may restore its own settings when resuming from suspend, so the
-driver restores the curves written through it. They are kept when the
-driver is unloaded.
+driver restores the curves written and the temperatures selected through
+it. They are kept when the driver is unloaded.
 
 Tested Boards and Firmware Versions
 -----------------------------------

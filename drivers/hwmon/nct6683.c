@@ -187,6 +187,8 @@ superio_exit(int ioreg)
 #define NCT6687DR_REG_CURVE_OUT_HI(x, p) (0xb07 + (x) * 0x18 + (p) * 2)
 #define NCT6687DR_REG_CURVE_OUT_LO(x, p) (0xb08 + (x) * 0x18 + (p) * 2)
 #define NCT6687DR_REG_CURVE_SRC(x)	(0x910 + (x) * 4)	/* 32 bit */
+/* Monitoring channels which can be selected as the source of a fan curve */
+#define NCT6687DR_CURVE_SRC_CHANNELS	8
 #define NCT6687DR_REG_CURVE_MODE(x)	(0xa08 + (x))		/* channels 0-7 */
 #define NCT6687DR_REG_CURVE_MODE_SYS(x)	(0x240 + (x) - 10)	/* channels 10-15 */
 #define NCT6687DR_CURVE_MODE_PWM	0x40
@@ -384,6 +386,7 @@ struct nct6683_data {
 	u16 have_fan_ctrl;		/* channels supporting fan control */
 	u16 have_curve;			/* channels with a duty cycle curve */
 	u16 curve_writable;		/* channels with a writable curve */
+	u16 src_writable;		/* channels with a writable curve source */
 
 #ifdef CONFIG_PM
 	/* Remember extra register values over suspend/resume */
@@ -397,6 +400,10 @@ struct nct6683_data {
 	/* Fan curves set through sysfs, restored on resume */
 	u16 curve_set;
 	struct nct6687dr_curve curve[NCT6683_NUM_REG_FAN];
+
+	/* Temperature sources of fan curves set through sysfs, as above */
+	u16 src_set;
+	u32 src[NCT6683_NUM_REG_FAN];
 };
 
 struct nct6683_sio_data {
@@ -1435,19 +1442,26 @@ store_pwm_auto_point_pwm(struct device *dev, struct device_attribute *attr,
 	return err ? err : count;
 }
 
+/* Read the temperature source of a fan curve */
+static u32 nct6687dr_src_read(struct nct6683_data *data, int ch)
+{
+	u16 reg = NCT6687DR_REG_CURVE_SRC(ch);
+
+	return (u32)nct6683_read16(data, reg) << 16 |
+	       nct6683_read16(data, reg + 2);
+}
+
 static ssize_t
 show_pwm_auto_channels_temp(struct device *dev, struct device_attribute *attr,
 			    char *buf)
 {
 	struct sensor_device_attribute *sattr = to_sensor_dev_attr(attr);
 	struct nct6683_data *data = dev_get_drvdata(dev);
-	u16 reg = NCT6687DR_REG_CURVE_SRC(sattr->index);
 	u32 src, channels = 0;
 	int i;
 
 	mutex_lock(&data->update_lock);
-	src = (u32)nct6683_read16(data, reg) << 16 |
-	      nct6683_read16(data, reg + 2);
+	src = nct6687dr_src_read(data, sattr->index);
 	mutex_unlock(&data->update_lock);
 
 	/* Bit n of the source register selects monitoring channel n */
@@ -1465,8 +1479,109 @@ show_pwm_auto_channels_temp(struct device *dev, struct device_attribute *attr,
 	return sysfs_emit(buf, "%u\n", channels);
 }
 
-SENSOR_TEMPLATE(pwm_auto_channels_temp, "pwm%d_auto_channels_temp", 0444,
-		show_pwm_auto_channels_temp, NULL, 0);
+/*
+ * Return the index of the temperature attribute which a temperature source
+ * selects, or -1 if it does not select exactly one temperature attribute of
+ * the monitoring channels which can be selected.
+ */
+static int nct6687dr_src_temp(struct nct6683_data *data, u32 src)
+{
+	int i;
+
+	for (i = 0; i < data->temp_num; i++) {
+		if (data->temp_index[i] < NCT6687DR_CURVE_SRC_CHANNELS &&
+		    src == BIT(data->temp_index[i]))
+			return i;
+	}
+
+	return -1;
+}
+
+struct nct6687dr_src_ctx {
+	int ch;
+	u32 src;
+};
+
+static void nct6687dr_src_write(struct nct6683_data *data, void *ctx)
+{
+	const struct nct6687dr_src_ctx *sc = ctx;
+	u16 reg = NCT6687DR_REG_CURVE_SRC(sc->ch);
+
+	nct6683_write(data, reg, sc->src >> 24);
+	nct6683_write(data, reg + 1, sc->src >> 16);
+	nct6683_write(data, reg + 2, sc->src >> 8);
+	nct6683_write(data, reg + 3, sc->src);
+}
+
+/* Write a temperature source and check that the EC has taken it */
+static int nct6687dr_src_apply(struct nct6683_data *data, int ch, u32 src)
+{
+	struct nct6687dr_src_ctx sc = { .ch = ch, .src = src };
+	int err;
+
+	err = nct6687dr_fan_cfg_transaction(data, nct6687dr_src_write, &sc);
+	if (err)
+		return err;
+
+	return nct6687dr_src_read(data, ch) == src ? 0 : -EIO;
+}
+
+/*
+ * Select the temperature used by a fan curve. The previous temperature
+ * source is restored if that fails while the EC responds.
+ */
+static ssize_t
+store_pwm_auto_channels_temp(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct sensor_device_attribute *sattr = to_sensor_dev_attr(attr);
+	struct nct6683_data *data = dev_get_drvdata(dev);
+	int ch = sattr->index;
+	unsigned long val;
+	u32 old, src;
+	int err;
+
+	err = kstrtoul(buf, 10, &val);
+	if (err)
+		return err;
+
+	/* Exactly one temperature which can be selected */
+	if (!is_power_of_2(val) || __ffs(val) >= data->temp_num)
+		return -EINVAL;
+	src = BIT(data->temp_index[__ffs(val)]);
+	if (nct6687dr_src_temp(data, src) < 0)
+		return -EINVAL;
+
+	mutex_lock(&data->update_lock);
+
+	/* Do not touch a source which could not be selected again */
+	old = nct6687dr_src_read(data, ch);
+	if (nct6687dr_src_temp(data, old) < 0) {
+		err = -EBUSY;
+		goto unlock;
+	}
+
+	err = nct6687dr_src_apply(data, ch, src);
+	if (err) {
+		/* The EC does not respond, so do not try the old source */
+		if (err == -ETIMEDOUT)
+			goto unlock;
+		if (nct6687dr_src_apply(data, ch, old))
+			dev_err(dev, "Temperature source of pwm%d in unknown state\n",
+				ch + 1);
+		goto unlock;
+	}
+
+	data->src_set |= BIT(ch);
+	data->src[ch] = src;
+unlock:
+	mutex_unlock(&data->update_lock);
+
+	return err ? err : count;
+}
+
+SENSOR_TEMPLATE(pwm_auto_channels_temp, "pwm%d_auto_channels_temp", 0644,
+		show_pwm_auto_channels_temp, store_pwm_auto_channels_temp, 0);
 SENSOR_TEMPLATE_2(pwm_auto_point1_temp, "pwm%d_auto_point1_temp", 0644,
 		  show_pwm_auto_point_temp, store_pwm_auto_point_temp, 0, 0);
 SENSOR_TEMPLATE_2(pwm_auto_point1_pwm, "pwm%d_auto_point1_pwm", 0644,
@@ -1513,6 +1628,8 @@ static umode_t nct6683_pwm_is_visible(struct kobject *kobj,
 	if (nr >= 2) {	/* fan curve */
 		if (!(data->have_curve & BIT(pwm)))
 			return 0;
+		if (nr == 2)	/* pwm_auto_channels_temp */
+			return (data->src_writable & BIT(pwm)) ? attr->mode : 0444;
 		return (data->curve_writable & BIT(pwm)) ? attr->mode : 0444;
 	}
 
@@ -1804,6 +1921,21 @@ static void nct6683_setup_sensors(struct nct6683_data *data)
 }
 
 /*
+ * The temperature source of a fan curve is writable if it selects one
+ * temperature which can be selected. This needs the temperature attributes.
+ */
+static void nct6687dr_setup_src(struct nct6683_data *data)
+{
+	unsigned long curves = data->have_curve;
+	int ch;
+
+	for_each_set_bit(ch, &curves, NCT6683_NUM_REG_FAN) {
+		if (nct6687dr_src_temp(data, nct6687dr_src_read(data, ch)) >= 0)
+			data->src_writable |= BIT(ch);
+	}
+}
+
+/*
  * Hand the fans the driver switched to manual mode back to the EC, so that
  * they do not stay at a fixed duty cycle once nobody is left to adjust it.
  */
@@ -1886,6 +2018,7 @@ static int nct6683_probe(struct platform_device *pdev)
 	nct6683_init_device(data);
 	nct6683_setup_fans(data);
 	nct6683_setup_sensors(data);
+	nct6687dr_setup_src(data);
 
 	/* Register sysfs hooks */
 
@@ -1987,6 +2120,21 @@ static int nct6683_resume(struct device *dev)
 		err = nct6687dr_curve_apply(data, ch, &data->curve[ch]);
 		if (err) {
 			dev_warn(dev, "Failed to restore fan curve of pwm%d: %d\n",
+				 ch + 1, err);
+			/* The EC does not respond, skip everything else */
+			if (err == -ETIMEDOUT)
+				goto out;
+		}
+	}
+
+	/* Then the temperature sources of the curves */
+	set = data->src_set;
+	for_each_set_bit(ch, &set, NCT6683_NUM_REG_FAN) {
+		if (nct6687dr_src_read(data, ch) == data->src[ch])
+			continue;
+		err = nct6687dr_src_apply(data, ch, data->src[ch]);
+		if (err) {
+			dev_warn(dev, "Failed to restore temperature source of pwm%d: %d\n",
 				 ch + 1, err);
 			/* The EC does not respond, skip everything else */
 			if (err == -ETIMEDOUT)
