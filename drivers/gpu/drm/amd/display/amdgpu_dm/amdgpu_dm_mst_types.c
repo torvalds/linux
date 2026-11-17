@@ -1304,14 +1304,20 @@ static void build_frl_mst_dsc_params(struct amdgpu_dm_connector *aconnector,
 			// with all supported bpp within the range limit
 			params->bw_range.max_target_bpp_x16 = min(stream->timing.dsc_cfg.bits_per_pixel, dsc_policy->max_target_bpp * 16);
 			params->bw_range.min_target_bpp_x16 = min_bpp_x16;
-			params->bw_range.max_kbps = (params->bw_range.max_target_bpp_x16 * stream->timing.pix_clk_100hz + 159) / 160;
-			params->bw_range.min_kbps = (params->bw_range.min_target_bpp_x16 * stream->timing.pix_clk_100hz + 159) / 160;
+			params->bw_range.max_kbps =
+				DIV_ROUND_UP_ULL((u64)params->bw_range.max_target_bpp_x16 *
+						 stream->timing.pix_clk_100hz, 160);
+			params->bw_range.min_kbps =
+				DIV_ROUND_UP_ULL((u64)params->bw_range.min_target_bpp_x16 *
+						 stream->timing.pix_clk_100hz, 160);
 		} else if (!stream->sink->dsc_caps.dsc_dec_caps.is_vic_all_bpp &&
 				min_bpp_x16 <= stream->timing.dsc_cfg.bits_per_pixel &&
 				max_bpp_x16 >= stream->timing.dsc_cfg.bits_per_pixel) {
 			// with selected bpp only within the range limit
 			params->bw_range.max_target_bpp_x16 = stream->timing.dsc_cfg.bits_per_pixel;
-			params->bw_range.max_kbps = (params->bw_range.max_target_bpp_x16 * stream->timing.pix_clk_100hz + 159) / 160;
+			params->bw_range.max_kbps =
+				DIV_ROUND_UP_ULL((u64)params->bw_range.max_target_bpp_x16 *
+						 stream->timing.pix_clk_100hz, 160);
 			params->bw_range.min_target_bpp_x16 = params->bw_range.max_target_bpp_x16;
 			params->bw_range.min_kbps = params->bw_range.max_kbps;
 		}
