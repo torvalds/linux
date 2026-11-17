@@ -1528,7 +1528,7 @@ static int __init xen_blkif_init(void)
 
 	rc = xen_blkif_xenbus_init();
 	if (rc)
-		goto failed_init;
+		xen_blkif_interface_fini();
 
  failed_init:
 	return rc;
