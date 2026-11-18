@@ -3045,7 +3045,19 @@ again:
 	folio_unlock(folio);
 	folio_put(folio);
 
-	balance_dirty_pages_ratelimited(inode->i_mapping);
+	/*
+	 * Start writeback of our pages ourselves before balance_dirty_pages()
+	 * makes us wait for the flusher. The flusher skips the filesystem
+	 * while s_umount is held, and both a remount read-only and an unmount
+	 * hold it while they wait for a relocation by the reclaim work to
+	 * finish. Writeback errors are found by btrfs_wait_ordered_range()
+	 * at the end of the stage, as with the flusher.
+	 */
+	if (balance_dirty_pages_ratelimited_flags(inode->i_mapping,
+						  BDP_ASYNC) == -EAGAIN) {
+		filemap_flush(inode->i_mapping);
+		balance_dirty_pages_ratelimited(inode->i_mapping);
+	}
 	btrfs_throttle(fs_info);
 	if (btrfs_should_cancel_balance(fs_info))
 		ret = -ECANCELED;
