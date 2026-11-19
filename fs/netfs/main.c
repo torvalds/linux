@@ -27,8 +27,6 @@ static struct kmem_cache *netfs_request_slab;
 static struct kmem_cache *netfs_subrequest_slab;
 mempool_t netfs_request_pool;
 mempool_t netfs_subrequest_pool;
-mempool_t netfs_folioq_pool;
-
 mempool_t netfs_bvecq_pool[4]; /* unused (NO_POOL), REQ_POOL, SUBREQ_POOL, unused */
 struct semaphore netfs_bvecq_pool_sem[4];
 
@@ -109,9 +107,6 @@ static const struct seq_operations netfs_requests_seq_ops = {
 static int __init netfs_init(void)
 {
 	int ret = -ENOMEM;
-
-	if (mempool_init_kmalloc_pool(&netfs_folioq_pool, 100, sizeof(struct folio_queue)) < 0)
-		goto error_folioq_pool;
 
 	/* We set up multiple bvecq emergency pools: one for requests and one
 	 * for subrequests, though there may also need to be one for
@@ -205,8 +200,6 @@ error_req:
 error_bvecq_pool_2:
 	mempool_exit(&netfs_bvecq_pool[1]);
 error_bvecq_pool_1:
-	mempool_exit(&netfs_folioq_pool);
-error_folioq_pool:
 	return ret;
 }
 fs_initcall(netfs_init);
@@ -221,6 +214,5 @@ static void __exit netfs_exit(void)
 	kmem_cache_destroy(netfs_request_slab);
 	mempool_exit(&netfs_bvecq_pool[2]);
 	mempool_exit(&netfs_bvecq_pool[1]);
-	mempool_exit(&netfs_folioq_pool);
 }
 module_exit(netfs_exit);

@@ -40,7 +40,6 @@ Library functionality that is used throughout the kernel.
    cleanup
    assoc_array
    bvecq
-   folio_queue
    xarray
    maple_tree
    idr
