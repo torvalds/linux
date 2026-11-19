@@ -576,8 +576,8 @@ static int spi_nor_rww_start_rdst(struct spi_nor *nor)
 	if (rww->ongoing_io || rww->ongoing_rd)
 		return -EAGAIN;
 
-	rww->ongoing_io = true;
-	rww->ongoing_rd = true;
+	WRITE_ONCE(rww->ongoing_io, true);
+	WRITE_ONCE(rww->ongoing_rd, true);
 
 	return 0;
 }
@@ -588,8 +588,8 @@ static void spi_nor_rww_end_rdst(struct spi_nor *nor)
 
 	guard(mutex)(&nor->lock);
 
-	rww->ongoing_io = false;
-	rww->ongoing_rd = false;
+	WRITE_ONCE(rww->ongoing_io, false);
+	WRITE_ONCE(rww->ongoing_rd, false);
 }
 
 static int spi_nor_lock_rdst(struct spi_nor *nor)
@@ -1212,7 +1212,7 @@ static bool spi_nor_rww_start_io(struct spi_nor *nor)
 	if (rww->ongoing_io)
 		return false;
 
-	rww->ongoing_io = true;
+	WRITE_ONCE(rww->ongoing_io, true);
 
 	return true;
 }
@@ -1220,7 +1220,7 @@ static bool spi_nor_rww_start_io(struct spi_nor *nor)
 static void spi_nor_rww_end_io(struct spi_nor *nor)
 {
 	guard(mutex)(&nor->lock);
-	nor->rww.ongoing_io = false;
+	WRITE_ONCE(nor->rww.ongoing_io, false);
 }
 
 static int spi_nor_lock_device(struct spi_nor *nor)
@@ -1258,9 +1258,9 @@ static bool spi_nor_rww_start_exclusive(struct spi_nor *nor)
 	if (rww->ongoing_io || rww->ongoing_rd || rww->ongoing_pe)
 		return false;
 
-	rww->ongoing_io = true;
-	rww->ongoing_rd = true;
-	rww->ongoing_pe = true;
+	WRITE_ONCE(rww->ongoing_io, true);
+	WRITE_ONCE(rww->ongoing_rd, true);
+	WRITE_ONCE(rww->ongoing_pe, true);
 
 	return true;
 }
@@ -1270,9 +1270,9 @@ static void spi_nor_rww_end_exclusive(struct spi_nor *nor)
 	struct spi_nor_rww *rww = &nor->rww;
 
 	guard(mutex)(&nor->lock);
-	rww->ongoing_io = false;
-	rww->ongoing_rd = false;
-	rww->ongoing_pe = false;
+	WRITE_ONCE(rww->ongoing_io, false);
+	WRITE_ONCE(rww->ongoing_rd, false);
+	WRITE_ONCE(rww->ongoing_pe, false);
 }
 
 int spi_nor_prep_and_lock(struct spi_nor *nor)
@@ -1330,8 +1330,8 @@ static bool spi_nor_rww_start_pe(struct spi_nor *nor, loff_t start, size_t len)
 	if (rww->used_banks & banks)
 		return false;
 
-	rww->used_banks |= banks;
-	rww->ongoing_pe = true;
+	WRITE_ONCE(rww->used_banks, rww->used_banks | banks);
+	WRITE_ONCE(rww->ongoing_pe, true);
 
 	return true;
 }
@@ -1342,8 +1342,9 @@ static void spi_nor_rww_end_pe(struct spi_nor *nor, loff_t start, size_t len)
 
 	guard(mutex)(&nor->lock);
 
-	rww->used_banks &= ~spi_nor_banks_mask(nor, start, len);
-	rww->ongoing_pe = false;
+	WRITE_ONCE(rww->used_banks,
+		   rww->used_banks & ~spi_nor_banks_mask(nor, start, len));
+	WRITE_ONCE(rww->ongoing_pe, false);
 }
 
 static int spi_nor_prep_and_lock_pe(struct spi_nor *nor, loff_t start, size_t len)
@@ -1401,9 +1402,9 @@ static bool spi_nor_rww_start_rd(struct spi_nor *nor, loff_t start, size_t len)
 	if (rww->used_banks & banks)
 		return false;
 
-	rww->used_banks |= banks;
-	rww->ongoing_io = true;
-	rww->ongoing_rd = true;
+	WRITE_ONCE(rww->used_banks, rww->used_banks | banks);
+	WRITE_ONCE(rww->ongoing_io, true);
+	WRITE_ONCE(rww->ongoing_rd, true);
 
 	return true;
 }
@@ -1414,9 +1415,10 @@ static void spi_nor_rww_end_rd(struct spi_nor *nor, loff_t start, size_t len)
 
 	guard(mutex)(&nor->lock);
 
-	rww->used_banks &= ~spi_nor_banks_mask(nor, start, len);
-	rww->ongoing_io = false;
-	rww->ongoing_rd = false;
+	WRITE_ONCE(rww->used_banks,
+		   rww->used_banks & ~spi_nor_banks_mask(nor, start, len));
+	WRITE_ONCE(rww->ongoing_io, false);
+	WRITE_ONCE(rww->ongoing_rd, false);
 }
 
 static int spi_nor_prep_and_lock_rd(struct spi_nor *nor, loff_t start, size_t len)
