@@ -375,6 +375,12 @@ STATIC_IFN_KUNIT void dm_helpers_construct_old_payload(
 
 	*old_payload = *new_payload;
 
+	if (new_payload->vc_start_slot < 0) {
+		old_payload->time_slots = 0;
+		old_payload->pbn = 0;
+		return;
+	}
+
 	/* Set correct time_slots/PBN of old payload.
 	 * other fields (delete & dsc_enabled) in
 	 * struct drm_dp_mst_atomic_payload are don't care fields
