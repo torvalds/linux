@@ -78,6 +78,10 @@ struct netfs_io_request *netfs_alloc_request(struct address_space *mapping,
 		rreq->io_streams[0].avail = true;
 	} else {
 		INIT_WORK(&rreq->work, netfs_write_collection_worker);
+
+		/* For single-type, we disregard the previous content. */
+		if (origin == NETFS_WRITEBACK_SINGLE)
+			rreq->i_size = rreq->len;
 	}
 
 	__set_bit(NETFS_RREQ_IN_PROGRESS, &rreq->flags);
