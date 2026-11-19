@@ -1149,6 +1149,20 @@ static void spi_nor_offset_to_banks(u64 bank_size, loff_t start, size_t len,
 	*last = DIV_ROUND_DOWN_ULL(start + len - 1, bank_size);
 }
 
+static unsigned int spi_nor_banks_mask(struct spi_nor *nor, loff_t start,
+				       size_t len)
+{
+	unsigned int mask = 0;
+	u8 first, last;
+	int bank;
+
+	spi_nor_offset_to_banks(nor->params->bank_size, start, len, &first, &last);
+	for (bank = first; bank <= last; bank++)
+		mask |= BIT(bank);
+
+	return mask;
+}
+
 /* Generic helpers for internal locking and serialization */
 static bool spi_nor_rww_start_io(struct spi_nor *nor)
 {
@@ -1251,24 +1265,18 @@ void spi_nor_unlock_and_unprep(struct spi_nor *nor)
 static bool spi_nor_rww_start_pe(struct spi_nor *nor, loff_t start, size_t len)
 {
 	struct spi_nor_rww *rww = &nor->rww;
-	unsigned int used_banks = 0;
-	u8 first, last;
-	int bank;
+	unsigned int banks;
 
 	guard(mutex)(&nor->lock);
 
 	if (rww->ongoing_io || rww->ongoing_rd || rww->ongoing_pe)
 		return false;
 
-	spi_nor_offset_to_banks(nor->params->bank_size, start, len, &first, &last);
-	for (bank = first; bank <= last; bank++) {
-		if (rww->used_banks & BIT(bank))
-			return false;
+	banks = spi_nor_banks_mask(nor, start, len);
+	if (rww->used_banks & banks)
+		return false;
 
-		used_banks |= BIT(bank);
-	}
-
-	rww->used_banks |= used_banks;
+	rww->used_banks |= banks;
 	rww->ongoing_pe = true;
 
 	return true;
@@ -1277,15 +1285,10 @@ static bool spi_nor_rww_start_pe(struct spi_nor *nor, loff_t start, size_t len)
 static void spi_nor_rww_end_pe(struct spi_nor *nor, loff_t start, size_t len)
 {
 	struct spi_nor_rww *rww = &nor->rww;
-	u8 first, last;
-	int bank;
 
 	guard(mutex)(&nor->lock);
 
-	spi_nor_offset_to_banks(nor->params->bank_size, start, len, &first, &last);
-	for (bank = first; bank <= last; bank++)
-		rww->used_banks &= ~BIT(bank);
-
+	rww->used_banks &= ~spi_nor_banks_mask(nor, start, len);
 	rww->ongoing_pe = false;
 }
 
@@ -1327,24 +1330,18 @@ static void spi_nor_unlock_and_unprep_pe(struct spi_nor *nor, loff_t start, size
 static bool spi_nor_rww_start_rd(struct spi_nor *nor, loff_t start, size_t len)
 {
 	struct spi_nor_rww *rww = &nor->rww;
-	unsigned int used_banks = 0;
-	u8 first, last;
-	int bank;
+	unsigned int banks;
 
 	guard(mutex)(&nor->lock);
 
 	if (rww->ongoing_io || rww->ongoing_rd)
 		return false;
 
-	spi_nor_offset_to_banks(nor->params->bank_size, start, len, &first, &last);
-	for (bank = first; bank <= last; bank++) {
-		if (rww->used_banks & BIT(bank))
-			return false;
+	banks = spi_nor_banks_mask(nor, start, len);
+	if (rww->used_banks & banks)
+		return false;
 
-		used_banks |= BIT(bank);
-	}
-
-	rww->used_banks |= used_banks;
+	rww->used_banks |= banks;
 	rww->ongoing_io = true;
 	rww->ongoing_rd = true;
 
@@ -1354,15 +1351,10 @@ static bool spi_nor_rww_start_rd(struct spi_nor *nor, loff_t start, size_t len)
 static void spi_nor_rww_end_rd(struct spi_nor *nor, loff_t start, size_t len)
 {
 	struct spi_nor_rww *rww = &nor->rww;
-	u8 first, last;
-	int bank;
 
 	guard(mutex)(&nor->lock);
 
-	spi_nor_offset_to_banks(nor->params->bank_size, start, len, &first, &last);
-	for (bank = first; bank <= last; bank++)
-		nor->rww.used_banks &= ~BIT(bank);
-
+	rww->used_banks &= ~spi_nor_banks_mask(nor, start, len);
 	rww->ongoing_io = false;
 	rww->ongoing_rd = false;
 }
