@@ -534,4 +534,5 @@ const struct file_operations erofs_file_fops = {
 	.get_unmapped_area = thp_get_unmapped_area,
 	.splice_read	= filemap_splice_read,
 	.setlease	= generic_setlease,
+	.fop_flags	= FOP_DONTCACHE,
 };

@@ -321,10 +321,11 @@ static inline unsigned int erofs_inode_datalayout(unsigned int ifmt)
 
 /* reclaiming is never triggered when allocating new folios. */
 static inline struct folio *erofs_grab_folio_nowait(struct address_space *as,
-						    pgoff_t index)
+						    pgoff_t index, bool dropbehind)
 {
 	return __filemap_get_folio(as, index,
-			FGP_LOCK|FGP_CREAT|FGP_NOFS|FGP_NOWAIT,
+			FGP_LOCK | FGP_CREAT | FGP_NOFS | FGP_NOWAIT |
+			(dropbehind ? FGP_DONTCACHE : 0),
 			readahead_gfp_mask(as) & ~__GFP_RECLAIM);
 }
 

@@ -190,6 +190,7 @@ const struct file_operations erofs_ishare_fops = {
 	.get_unmapped_area = thp_get_unmapped_area,
 	.splice_read	= erofs_ishare_splice_read,
 	.fadvise	= erofs_ishare_fadvise,
+	.fop_flags	= FOP_DONTCACHE,
 };
 
 struct inode *erofs_real_inode(struct inode *inode, bool *need_iput)
