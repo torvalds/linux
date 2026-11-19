@@ -5014,6 +5014,11 @@ smb3_init_transform_rq(struct TCP_Server_Info *server, int num_rqst,
 		goto err_free;
 
 out:
+	/* Unlock the subrequest-level emergency pool now (if we have it
+	 * locked) as we are no longer intending to make any allocations from
+	 * it.  The bvecqs we have allocated will be returned to the pool when
+	 * this subrequest is collected.
+	 */
 	bvecq_pool_unlock(&flags);
 	return rc;
 

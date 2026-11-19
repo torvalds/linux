@@ -107,7 +107,10 @@ struct netfs_io_request *netfs_create_write_req(struct address_space *mapping,
 	ictx = netfs_inode(wreq->inode);
 	if (is_cacheable)
 		fscache_begin_write_operation(&wreq->cache_resources, netfs_i_cookie(ictx));
-	if (rolling_buffer_init(&wreq->buffer, wreq->debug_id, ITER_SOURCE, wreq->gfp) < 0)
+	if ((origin == NETFS_WRITEBACK ||
+	     origin == NETFS_PGPRIV2_COPY_TO_CACHE) &&
+	    rolling_buffer_init(&wreq->buffer, ITER_SOURCE, wreq->gfp,
+				origin == NETFS_WRITEBACK) < 0)
 		goto nomem;
 
 	wreq->cleaned_to = wreq->start;
@@ -163,12 +166,12 @@ void netfs_prepare_write(struct netfs_io_request *wreq,
 	struct netfs_io_subrequest *subreq;
 	struct iov_iter *wreq_iter = &wreq->buffer.iter;
 
-	/* Make sure we don't point the iterator at a used-up folio_queue
-	 * struct being used as a placeholder to prevent the queue from
-	 * collapsing.  In such a case, extend the queue.
+	/* Make sure we don't point the iterator at a used-up bvecq struct
+	 * being used as a placeholder to prevent the queue from collapsing.
+	 * In such a case, extend the queue.
 	 */
-	if (iov_iter_is_folioq(wreq_iter) &&
-	    wreq_iter->folioq_slot >= folioq_nr_slots(wreq_iter->folioq))
+	if (iov_iter_is_bvecq(wreq_iter) &&
+	    !bvecq_acquire_slot(wreq_iter->bvecq, wreq_iter->bvecq_slot))
 		rolling_buffer_make_space(&wreq->buffer, wreq->gfp);
 
 	subreq = netfs_alloc_subrequest(wreq, stream->source);
@@ -177,6 +180,8 @@ void netfs_prepare_write(struct netfs_io_request *wreq,
 	subreq->start		= start;
 	subreq->stream_nr	= stream->stream_nr;
 	subreq->io_iter		= *wreq_iter;
+	if (iov_iter_is_bvecq(wreq_iter))
+		subreq->bvecq_pin = bvecq_get((struct bvecq *)wreq->buffer.iter.bvecq);
 
 	_enter("R=%x[%x]", wreq->debug_id, subreq->debug_index);
 
@@ -266,6 +271,14 @@ void netfs_reissue_write(struct netfs_io_stream *stream,
 	subreq->io_iter = *source;
 	iov_iter_advance(source, size);
 	iov_iter_truncate(&subreq->io_iter, size);
+
+	if (iov_iter_is_bvecq(&subreq->io_iter) &&
+	    subreq->bvecq_pin != subreq->io_iter.bvecq) {
+		struct bvecq *old = subreq->bvecq_pin;
+
+		subreq->bvecq_pin = bvecq_get((struct bvecq *)subreq->io_iter.bvecq);
+		bvecq_put(old);
+	}
 
 	subreq->retry_count++;
 	/* Keep prepare_write() errno; do_issue_write() terminates FAILED. */
@@ -453,7 +466,7 @@ static int netfs_write_folio(struct netfs_io_request *wreq,
 	}
 
 	/* Attach the folio to the rolling buffer. */
-	rolling_buffer_append(&wreq->buffer, folio, 0, wreq->gfp);
+	rolling_buffer_append(&wreq->buffer, folio, wreq->gfp);
 
 	/* Move the submission point forward to allow for write-streaming data
 	 * not starting at the front of the page.  We don't do write-streaming
@@ -526,6 +539,12 @@ static int netfs_write_folio(struct netfs_io_request *wreq,
 		kdebug("R=%x: No submit", wreq->debug_id);
 
 	if (foff + flen < fsize)
+		for (int s = 0; s < NR_IO_STREAMS; s++)
+			netfs_issue_write(wreq, &wreq->io_streams[s]);
+
+	/* Accelerate the cycling of bvecqs when they're in short supply. */
+	if (unlikely(wreq->buffer.alloc_flags & BVECQ_HOLD_POOL_SEM) &&
+	    bvecq_is_full(wreq->buffer.head))
 		for (int s = 0; s < NR_IO_STREAMS; s++)
 			netfs_issue_write(wreq, &wreq->io_streams[s]);
 
@@ -604,6 +623,13 @@ int netfs_writepages(struct address_space *mapping,
 			folio_unlock(folio);
 		}
 	} while ((folio = writeback_iter(mapping, wbc, folio, &error)));
+
+	/* Unlock the request-level emergency pool now (if we have it locked)
+	 * as we are no longer intending to make any allocations from it.  The
+	 * bvecqs we have allocated will be returned to the pool as the
+	 * subrequests are collected.
+	 */
+	bvecq_pool_unlock(&wreq->buffer.alloc_flags);
 
 	netfs_end_issue_write(wreq);
 	netfs_wake_collector(wreq);
