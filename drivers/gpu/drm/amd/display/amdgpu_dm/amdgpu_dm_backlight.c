@@ -160,6 +160,8 @@ u32 convert_brightness_to_user(const struct amdgpu_dm_backlight_caps *caps,
 
 	if (brightness < min)
 		return 0;
+	if (brightness >= max)
+		return max;
 	/* Rescale min..max to 0..max */
 	return DIV_ROUND_CLOSEST_ULL((u64)max * (brightness - min),
 				 max - min);
