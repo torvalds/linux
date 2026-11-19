@@ -1406,6 +1406,7 @@ enum dc_edid_status dm_helpers_read_local_edid(
 	if (link->aux_mode) {
 		union test_request test_request = {0};
 		union test_response test_response = {0};
+		uint32_t edid_len = sink->dc_edid.length;
 
 		dm_helpers_dp_read_dpcd(ctx,
 					link,
@@ -1413,7 +1414,7 @@ enum dc_edid_status dm_helpers_read_local_edid(
 					&test_request.raw,
 					sizeof(union test_request));
 
-		if (!test_request.bits.EDID_READ)
+		if (!test_request.bits.EDID_READ || !edid_len)
 			return edid_status;
 
 		test_response.bits.EDID_CHECKSUM_WRITE = 1;
@@ -1421,7 +1422,7 @@ enum dc_edid_status dm_helpers_read_local_edid(
 		dm_helpers_dp_write_dpcd(ctx,
 					link,
 					DP_TEST_EDID_CHECKSUM,
-					&sink->dc_edid.raw_edid[sink->dc_edid.length-1],
+					&sink->dc_edid.raw_edid[edid_len - 1],
 					1);
 
 		dm_helpers_dp_write_dpcd(ctx,
