@@ -1163,6 +1163,45 @@ static unsigned int spi_nor_banks_mask(struct spi_nor *nor, loff_t start,
 	return mask;
 }
 
+static bool spi_nor_rww_no_ongoing(struct spi_nor *nor)
+{
+	struct spi_nor_rww *rww = &nor->rww;
+
+	return !READ_ONCE(rww->ongoing_io) &&
+	       !READ_ONCE(rww->ongoing_rd) &&
+	       !READ_ONCE(rww->ongoing_pe);
+}
+
+static bool spi_nor_rww_can_start_io(struct spi_nor *nor)
+{
+	return !READ_ONCE(nor->rww.ongoing_io);
+}
+
+static bool spi_nor_rww_can_start_exclusive(struct spi_nor *nor)
+{
+	return spi_nor_rww_no_ongoing(nor);
+}
+
+static bool spi_nor_rww_can_start_pe(struct spi_nor *nor, loff_t start, size_t len)
+{
+	struct spi_nor_rww *rww = &nor->rww;
+
+	return spi_nor_rww_no_ongoing(nor) &&
+	       !(READ_ONCE(rww->used_banks) &
+		 spi_nor_banks_mask(nor, start, len));
+}
+
+static bool spi_nor_rww_can_start_rd(struct spi_nor *nor, loff_t start, size_t len)
+{
+	struct spi_nor_rww *rww = &nor->rww;
+
+	if (READ_ONCE(rww->ongoing_io) || READ_ONCE(rww->ongoing_rd))
+		return false;
+
+	return !(READ_ONCE(rww->used_banks) &
+		 spi_nor_banks_mask(nor, start, len));
+}
+
 /* Generic helpers for internal locking and serialization */
 static bool spi_nor_rww_start_io(struct spi_nor *nor)
 {
@@ -1186,10 +1225,19 @@ static void spi_nor_rww_end_io(struct spi_nor *nor)
 
 static int spi_nor_lock_device(struct spi_nor *nor)
 {
+	int ret;
+
 	if (!spi_nor_use_parallel_locking(nor))
 		return 0;
 
-	return wait_event_killable(nor->rww.wait, spi_nor_rww_start_io(nor));
+	for (;;) {
+		ret = wait_event_killable(nor->rww.wait,
+					  spi_nor_rww_can_start_io(nor));
+		if (ret)
+			return ret;
+		if (spi_nor_rww_start_io(nor))
+			return 0;
+	}
 }
 
 static void spi_nor_unlock_device(struct spi_nor *nor)
@@ -1240,8 +1288,14 @@ int spi_nor_prep_and_lock(struct spi_nor *nor)
 		return 0;
 	}
 
-	ret = wait_event_killable(nor->rww.wait,
-				  spi_nor_rww_start_exclusive(nor));
+	for (;;) {
+		ret = wait_event_killable(nor->rww.wait,
+					  spi_nor_rww_can_start_exclusive(nor));
+		if (ret)
+			break;
+		if (spi_nor_rww_start_exclusive(nor))
+			break;
+	}
 
 	if (ret)
 		spi_nor_unprep(nor);
@@ -1305,8 +1359,14 @@ static int spi_nor_prep_and_lock_pe(struct spi_nor *nor, loff_t start, size_t le
 		return 0;
 	}
 
-	ret = wait_event_killable(nor->rww.wait,
-				  spi_nor_rww_start_pe(nor, start, len));
+	for (;;) {
+		ret = wait_event_killable(nor->rww.wait,
+					  spi_nor_rww_can_start_pe(nor, start, len));
+		if (ret)
+			break;
+		if (spi_nor_rww_start_pe(nor, start, len))
+			break;
+	}
 
 	if (ret)
 		spi_nor_unprep(nor);
@@ -1372,8 +1432,14 @@ static int spi_nor_prep_and_lock_rd(struct spi_nor *nor, loff_t start, size_t le
 		return 0;
 	}
 
-	ret = wait_event_killable(nor->rww.wait,
-				  spi_nor_rww_start_rd(nor, start, len));
+	for (;;) {
+		ret = wait_event_killable(nor->rww.wait,
+					  spi_nor_rww_can_start_rd(nor, start, len));
+		if (ret)
+			break;
+		if (spi_nor_rww_start_rd(nor, start, len))
+			break;
+	}
 
 	if (ret)
 		spi_nor_unprep(nor);
