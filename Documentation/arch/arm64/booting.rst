@@ -515,6 +515,18 @@ Before jumping into the kernel, the following conditions must be met:
 
     - HFGRWR_EL2.nPIRE0_EL1 (bit 57) must be initialised to 0b1.
 
+  For CPUs with the Stage 1 Permission Overlay Extension feature (FEAT_S1POE):
+
+  - If EL3 is present:
+
+    - SCR_EL3.PIEn (bit 45) must be initialised to 0b1.
+
+  - If the kernel is entered at EL1 and EL2 is present:
+
+    - HFGRTR_EL2.nPOR_EL0 (bit 59) must be initialised to 0b1.
+
+    - HFGWTR_EL2.nPOR_EL0 (bit 59) must be initialised to 0b1.
+
   For CPUs with Guarded Control Stacks (FEAT_GCS):
 
   - GCSCR_EL1 must be initialised to 0.
