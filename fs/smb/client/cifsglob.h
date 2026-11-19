@@ -290,7 +290,7 @@ struct smb_rqst {
 	struct kvec	*rq_iov;	/* array of kvecs */
 	unsigned int	rq_nvec;	/* number of kvecs in array */
 	struct iov_iter	rq_iter;	/* Data iterator */
-	struct folio_queue *rq_buffer;	/* Buffer for encryption or signing */
+	struct bvecq	*rq_buffer;	/* Buffer for encryption or signing */
 };
 
 struct mid_q_entry;
@@ -1329,8 +1329,8 @@ struct tcon_link {
 
 struct tcon_link *cifs_sb_tlink(struct cifs_sb_info *cifs_sb);
 void smb3_free_compound_rqst(int num_rqst, struct smb_rqst *rqst);
-bool cifs_copy_iter_to_folioq(struct iov_iter *iter, size_t size,
-			      struct folio_queue *buffer);
+bool cifs_copy_iter_to_bvecq(struct iov_iter *iter, size_t size,
+			     struct bvecq *buffer);
 
 static inline struct cifs_tcon *
 tlink_tcon(struct tcon_link *tlink)

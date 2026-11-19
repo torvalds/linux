@@ -2056,7 +2056,7 @@ cifs_async_writev(struct cifs_io_subrequest *wdata)
 		cifs_stats_inc(&tcon->stats.cifs_stats.num_writes);
 
 async_writev_out:
-	netfs_free_folioq_buffer(rqst.rq_buffer);
+	bvecq_put(rqst.rq_buffer);
 	cifs_small_buf_release(req);
 out:
 	if (rc) {

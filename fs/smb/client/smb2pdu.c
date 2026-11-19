@@ -5433,7 +5433,7 @@ smb2_async_writev(struct cifs_io_subrequest *wdata)
 	}
 
 async_writev_out:
-	netfs_free_folioq_buffer(rqst.rq_buffer);
+	bvecq_put(rqst.rq_buffer);
 	cifs_small_buf_release(req);
 out:
 	/* if the send error is retryable, let netfs know about it */

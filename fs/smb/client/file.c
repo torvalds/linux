@@ -425,21 +425,27 @@ int cifs_copy_write_data(struct cifs_io_subrequest *wdata,
 {
 	struct netfs_io_request *wreq = wdata->rreq;
 	size_t len = iov_iter_count(&rqst->rq_iter);
-	size_t size = 0;
-	int rc;
+	unsigned int flags = BVECQ_USE_SUBREQ_POOL;
+	struct bvecq *buffer;
+	int rc = 0;
 
 	if (wreq->origin != NETFS_UNBUFFERED_WRITE ||
 	    IS_SWAPFILE(wreq->inode) || !len)
 		return 0;
-	rc = netfs_alloc_folioq_buffer(NULL, &rqst->rq_buffer, &size, len,
-				       GFP_NOFS);
-	if (rc < 0)
-		return rc;
-	if (!cifs_copy_iter_to_folioq(&rqst->rq_iter, len, rqst->rq_buffer))
-		return smb_EIO1(smb_eio_trace_tx_copy_iter_to_buf, len);
-	iov_iter_folio_queue(&rqst->rq_iter, ITER_SOURCE, rqst->rq_buffer, 0, 0,
-			     len);
-	return 0;
+	buffer = bvecq_alloc_buffer(len, GFP_NOFS, &flags);
+	if (!buffer) {
+		rc = -ENOMEM;
+		goto out;
+	}
+	rqst->rq_buffer = buffer;
+	if (!cifs_copy_iter_to_bvecq(&rqst->rq_iter, len, buffer)) {
+		rc = smb_EIO1(smb_eio_trace_tx_copy_iter_to_buf, len);
+		goto out;
+	}
+	iov_iter_bvec_queue(&rqst->rq_iter, ITER_SOURCE, buffer, 0, 0, len);
+out:
+	bvecq_pool_unlock(&flags);
+	return rc;
 }
 
 /*
