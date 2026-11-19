@@ -174,6 +174,9 @@ static void update_phy_id_mapping(struct amdgpu_device *adev)
 		if (connector->status != connector_status_connected)
 			continue;
 
+		if (connector->connector_type == DRM_MODE_CONNECTOR_WRITEBACK)
+			continue;
+
 		if (idx >= AMDGPU_DM_MAX_CRTC) {
 			drm_warn(adev_to_drm(adev),
 				"%s connected connectors exceed max crtc\n",
