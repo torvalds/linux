@@ -558,11 +558,8 @@ static void iov_iter_bvecq_advance(struct iov_iter *i, size_t by)
 			slot = 0;
 			continue;
 		}
-		if (!by)
-			break;
 
 		len = bq->bv[slot].bv_len;
-
 		if (likely(by < len))
 			break;
 		by -= len;
@@ -1183,7 +1180,7 @@ static ssize_t iter_bvecq_get_pages(struct iov_iter *iter,
 	pages = *ppages;
 
 	/* Now transcribe the page pointers. */
-	do {
+	for (;;) {
 		const struct bio_vec *bv;
 		size_t boff, blen;
 
@@ -1197,6 +1194,9 @@ static ssize_t iter_bvecq_get_pages(struct iov_iter *iter,
 			offset = 0;
 			continue;
 		}
+
+		if (nr >= maxpages || extracted >= maxsize)
+			break;
 
 		bv = &bvecq->bv[slot];
 		boff = bv->bv_offset;
@@ -1230,7 +1230,7 @@ static ssize_t iter_bvecq_get_pages(struct iov_iter *iter,
 			offset = 0;
 			slot++;
 		}
-	} while (nr < maxpages && extracted < maxsize);
+	}
 
 	iter->bvecq = bvecq;
 	iter->bvecq_slot = slot;
@@ -1893,7 +1893,7 @@ static ssize_t iov_iter_extract_bvecq_pages(struct iov_iter *iter,
 	offset = iter->iov_offset;
 	slot = iter->bvecq_slot;
 
-	do {
+	for (;;) {
 		const struct bio_vec *bv;
 		size_t boff, blen;
 
@@ -1907,6 +1907,9 @@ static ssize_t iov_iter_extract_bvecq_pages(struct iov_iter *iter,
 			offset = 0;
 			continue;
 		}
+
+		if (nr >= maxpages || extracted >= maxsize)
+			break;
 
 		bv = &bvecq->bv[slot];
 		boff = bv->bv_offset;
@@ -1934,7 +1937,7 @@ static ssize_t iov_iter_extract_bvecq_pages(struct iov_iter *iter,
 			offset = 0;
 			slot++;
 		}
-	} while (nr < maxpages && extracted < maxsize);
+	}
 
 	iter->bvecq = bvecq;
 	iter->bvecq_slot = slot;

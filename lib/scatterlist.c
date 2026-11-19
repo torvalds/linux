@@ -1286,7 +1286,7 @@ static ssize_t extract_bvecq_to_sg(struct iov_iter *iter,
 
 	maxsize = umin(maxsize, iov_iter_count(iter));
 
-	while (sg_max > 0 && ret < maxsize) {
+	for (;;) {
 		const struct bio_vec *bv;
 		size_t blen, part;
 
@@ -1300,6 +1300,9 @@ static ssize_t extract_bvecq_to_sg(struct iov_iter *iter,
 			offset = 0;
 			continue;
 		}
+
+		if (sg_max == 0 || ret >= maxsize)
+			break;
 
 		bv = &bvecq->bv[slot];
 		blen = bv->bv_len;

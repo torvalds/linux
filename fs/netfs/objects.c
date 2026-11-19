@@ -6,7 +6,6 @@
  */
 
 #include <linux/slab.h>
-#include <linux/mempool.h>
 #include "internal.h"
 
 static void netfs_free_request(struct work_struct *work);

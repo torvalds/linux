@@ -6,7 +6,6 @@
  */
 
 #include <linux/bitops.h>
-#include <linux/mempool.h>
 #include <linux/pagemap.h>
 #include <linux/rolling_buffer.h>
 #include <linux/slab.h>
