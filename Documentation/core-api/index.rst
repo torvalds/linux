@@ -39,7 +39,7 @@ Library functionality that is used throughout the kernel.
    kref
    cleanup
    assoc_array
-   folio_queue
+   bvecq
    xarray
    maple_tree
    idr

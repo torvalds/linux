@@ -56,7 +56,7 @@ void afs_evict_symlink(struct afs_vnode *vnode)
 void afs_init_new_symlink(struct afs_vnode *vnode, struct afs_operation *op)
 {
 	struct afs_symlink *symlink = op->create.symlink;
-	size_t dsize = 0;
+	unsigned int alloc_flags = 0;
 	size_t size = strlen(symlink->content) + 1;
 	char *p;
 
@@ -66,12 +66,15 @@ void afs_init_new_symlink(struct afs_vnode *vnode, struct afs_operation *op)
 	if (!fscache_cookie_enabled(netfs_i_cookie(&vnode->netfs)))
 		return;
 
-	if (netfs_alloc_folioq_buffer(NULL, &vnode->directory, &dsize, size,
-				      mapping_gfp_mask(vnode->netfs.inode.i_mapping)) < 0)
+	vnode->directory =
+		bvecq_alloc_buffer(PAGE_SIZE,
+				   mapping_gfp_mask(vnode->netfs.inode.i_mapping),
+				   &alloc_flags);
+	if (!vnode->directory)
 		return;
 
-	vnode->directory_size = dsize;
-	p = kmap_local_folio(folioq_folio(vnode->directory, 0), 0);
+	vnode->directory_size = PAGE_SIZE;
+	p = bvec_kmap_partial(&vnode->directory->bv[0], 0);
 	memcpy(p, symlink->content, size);
 	kunmap_local(p);
 	netfs_single_mark_inode_dirty(&vnode->netfs.inode);
@@ -84,6 +87,7 @@ static ssize_t afs_do_read_symlink(struct afs_vnode *vnode)
 {
 	struct afs_symlink *symlink;
 	struct iov_iter iter;
+	unsigned int alloc_flags = 0;
 	ssize_t ret;
 	loff_t i_size;
 
@@ -94,17 +98,15 @@ static ssize_t afs_do_read_symlink(struct afs_vnode *vnode)
 	}
 
 	if (!vnode->directory) {
-		size_t cur_size = 0;
-
-		ret = netfs_alloc_folioq_buffer(NULL,
-						&vnode->directory, &cur_size, PAGE_SIZE,
-						mapping_gfp_mask(vnode->netfs.inode.i_mapping));
-		vnode->directory_size = PAGE_SIZE - 1;
-		if (ret < 0)
-			return ret;
+		vnode->directory = bvecq_alloc_buffer(
+			PAGE_SIZE, mapping_gfp_mask(vnode->netfs.inode.i_mapping),
+			&alloc_flags);
+		if (!vnode->directory)
+			return -ENOMEM;
+		vnode->directory_size = PAGE_SIZE;
 	}
 
-	iov_iter_folio_queue(&iter, ITER_DEST, vnode->directory, 0, 0, PAGE_SIZE);
+	iov_iter_bvec_queue(&iter, ITER_DEST, vnode->directory, 0, 0, PAGE_SIZE);
 
 	/* AFS requires us to perform the read of a symlink as a single unit to
 	 * avoid issues with the content being changed between reads.
@@ -116,7 +118,6 @@ static ssize_t afs_do_read_symlink(struct afs_vnode *vnode)
 			trace_afs_file_error(vnode, -EFBIG, afs_file_error_dir_big);
 			return -EFBIG;
 		}
-		vnode->directory_size = i_size;
 
 		/* Copy the symlink. */
 		symlink = kmalloc_flex(struct afs_symlink, content, i_size + 1);
@@ -126,7 +127,7 @@ static ssize_t afs_do_read_symlink(struct afs_vnode *vnode)
 		refcount_set(&symlink->ref, 1);
 		symlink->content[i_size] = 0;
 
-		const char *s = kmap_local_folio(folioq_folio(vnode->directory, 0), 0);
+		const char *s = bvec_kmap_partial(&vnode->directory->bv[0], 0);
 
 		memcpy(symlink->content, s, i_size);
 		kunmap_local(s);
@@ -135,7 +136,7 @@ static ssize_t afs_do_read_symlink(struct afs_vnode *vnode)
 	}
 
 	if (!fscache_cookie_enabled(netfs_i_cookie(&vnode->netfs))) {
-		netfs_free_folioq_buffer(vnode->directory);
+		bvecq_put(vnode->directory);
 		vnode->directory = NULL;
 		vnode->directory_size = 0;
 	}
@@ -196,7 +197,7 @@ const char *afs_get_link(struct dentry *dentry, struct inode *inode,
 	}
 
 	downgrade_write(&vnode->validate_lock);
-	
+
 good:
 	symlink = rcu_dereference_protected(vnode->symlink,
 					    lockdep_is_held(&vnode->validate_lock));
@@ -229,6 +230,10 @@ int afs_readlink(struct dentry *dentry, char __user *buffer, int buflen)
 /*
  * Write the symlink contents to the cache as a single blob.  We then throw
  * away the page we used to receive it.
+ *
+ * Note that the buffer tail is cleared under a shared lock on ->validate_lock
+ * - though hopefully there won't be racing writers since the only
+ * 'modification' is to be either read from the server or locally created.
  */
 int afs_symlink_writepages(struct address_space *mapping,
 			   struct writeback_control *wbc)
@@ -246,19 +251,39 @@ int afs_symlink_writepages(struct address_space *mapping,
 		down_read(&vnode->validate_lock);
 	}
 
+	read_seqlock_excl(&vnode->cb_lock);
 	if (vnode->directory &&
 	    atomic64_read(&vnode->cb_expires_at) != AFS_NO_CB_PROMISE) {
-		iov_iter_folio_queue(&iter, ITER_SOURCE, vnode->directory, 0, 0,
-				     i_size_read(&vnode->netfs.inode));
-		ret = netfs_writeback_single(mapping, wbc, &iter);
+		struct bvecq *bq = bvecq_get(vnode->directory);
+		size_t i_size = i_size_read(&vnode->netfs.inode);
+		size_t d_size = vnode->directory_size;
+
+		read_sequnlock_excl(&vnode->cb_lock);
+
+		if (i_size < d_size) {
+			iov_iter_bvec_queue(&iter, ITER_DEST, bq, 0, 0, d_size);
+			iov_iter_advance(&iter, i_size);
+			iov_iter_zero(d_size - i_size, &iter);
+		}
+
+		iov_iter_bvec_queue(&iter, ITER_SOURCE, bq, 0, 0, d_size);
+		ret = netfs_writeback_single(mapping, wbc, &iter, i_size);
+		bvecq_put(bq);
+	} else {
+		read_sequnlock_excl(&vnode->cb_lock);
 	}
 
 	if (ret == 0) {
+		struct bvecq *bq;
+
 		netfs_wb_begin(&vnode->netfs, false);
-		netfs_free_folioq_buffer(vnode->directory);
+		write_seqlock(&vnode->cb_lock);
+		bq = vnode->directory;
 		vnode->directory = NULL;
 		vnode->directory_size = 0;
+		write_sequnlock(&vnode->cb_lock);
 		netfs_wb_end(&vnode->netfs);
+		bvecq_put(bq);
 	} else if (ret == 1) {
 		ret = 0; /* Skipped write due to lock conflict. */
 	}

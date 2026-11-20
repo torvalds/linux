@@ -7,7 +7,6 @@
 
 #include <linux/module.h>
 #include <linux/export.h>
-#include <linux/mempool.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include "internal.h"
@@ -28,7 +27,8 @@ static struct kmem_cache *netfs_request_slab;
 static struct kmem_cache *netfs_subrequest_slab;
 mempool_t netfs_request_pool;
 mempool_t netfs_subrequest_pool;
-mempool_t netfs_folioq_pool;
+mempool_t netfs_bvecq_pool[4]; /* unused (NO_POOL), REQ_POOL, SUBREQ_POOL, unused */
+struct semaphore netfs_bvecq_pool_sem[4];
 
 #ifdef CONFIG_PROC_FS
 LIST_HEAD(netfs_io_requests);
@@ -108,8 +108,41 @@ static int __init netfs_init(void)
 {
 	int ret = -ENOMEM;
 
-	if (mempool_init_kmalloc_pool(&netfs_folioq_pool, 100, sizeof(struct folio_queue)) < 0)
-		goto error_folioq_pool;
+	/* We set up multiple bvecq emergency pools: one for requests and one
+	 * for subrequests, though there may also need to be one for
+	 * reconnection.  This is needed to avoid deadlock as a process will
+	 * allocate for request and then for subrequest whilst still holding
+	 * the first alloc (and may go through reconnection whilst setting up a
+	 * subrequest).
+	 *
+	 * For the request pool, we allocate 100 bvecqs in the pool, but only
+	 * allow half that number of processes to access the pool at any one
+	 * time - which means at least one process will be able to access two
+	 * bvecqs.  Combined with accelerated issuing of subreqs by a process
+	 * using the pool, the pool should refill at a reasonable pace.
+	 *
+	 */
+	int nr_per_proc = 2;
+	int nr_procs = 50;
+
+	if (mempool_init_kmalloc_pool(&netfs_bvecq_pool[1], nr_per_proc * nr_procs,
+				      BVECQ_POOL_SIZE) < 0)
+		goto error_bvecq_pool_1;
+	sema_init(&netfs_bvecq_pool_sem[1], nr_procs);
+
+	/* For the subrequest pool, the allocation is expected to be set up in
+	 * one go and torn down in one go (e.g. allocating a cifs encryption
+	 * buffer) and an allocation may be quite large.  Support up to 16MiB of
+	 * bufferage in a single chain, and allow two concurrent chain
+	 * allocations.
+	 */
+	nr_per_proc = DIV_ROUND_UP((16 << 20) / PAGE_SIZE, BVECQ_POOL_SLOTS);
+	nr_procs = 2;
+
+	if (mempool_init_kmalloc_pool(&netfs_bvecq_pool[2], nr_per_proc * nr_procs,
+				      BVECQ_POOL_SIZE) < 0)
+		goto error_bvecq_pool_2;
+	sema_init(&netfs_bvecq_pool_sem[2], nr_procs);
 
 	netfs_request_slab = kmem_cache_create("netfs_request",
 					       sizeof(struct netfs_io_request), 0,
@@ -163,8 +196,10 @@ error_subreq:
 error_reqpool:
 	kmem_cache_destroy(netfs_request_slab);
 error_req:
-	mempool_exit(&netfs_folioq_pool);
-error_folioq_pool:
+	mempool_exit(&netfs_bvecq_pool[2]);
+error_bvecq_pool_2:
+	mempool_exit(&netfs_bvecq_pool[1]);
+error_bvecq_pool_1:
 	return ret;
 }
 fs_initcall(netfs_init);
@@ -177,6 +212,7 @@ static void __exit netfs_exit(void)
 	kmem_cache_destroy(netfs_subrequest_slab);
 	mempool_exit(&netfs_request_pool);
 	kmem_cache_destroy(netfs_request_slab);
-	mempool_exit(&netfs_folioq_pool);
+	mempool_exit(&netfs_bvecq_pool[2]);
+	mempool_exit(&netfs_bvecq_pool[1]);
 }
 module_exit(netfs_exit);
