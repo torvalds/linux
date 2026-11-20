@@ -10961,7 +10961,6 @@ static int read_rdev(struct mddev *mddev, struct md_rdev *rdev)
 	rdev->sb_page = NULL;
 	err = alloc_disk_sb(rdev);
 	if (err == 0) {
-		ClearPageUptodate(rdev->sb_page);
 		rdev->sb_loaded = 0;
 		err = super_types[mddev->major_version].
 			load_super(rdev, NULL, mddev->minor_version);
