@@ -2484,8 +2484,11 @@ static void sta_apply_mesh_params(struct ieee80211_local *local,
 		case NL80211_PLINK_OPN_RCVD:
 		case NL80211_PLINK_CNF_RCVD:
 		case NL80211_PLINK_HOLDING:
-			if (sta->mesh->plink_state == NL80211_PLINK_ESTAB)
+			if (sta->mesh->plink_state == NL80211_PLINK_ESTAB) {
 				changed = mesh_plink_dec_estab_count(sdata);
+				ieee80211_sta_tear_down_BA_sessions(sta,
+								    AGG_STOP_LOCAL_REQUEST);
+			}
 			sta->mesh->plink_state = params->plink_state;
 
 			ieee80211_mps_sta_status_update(sta);
