@@ -1089,14 +1089,14 @@ static int alloc_disk_sb(struct md_rdev *rdev)
 void md_rdev_clear(struct md_rdev *rdev)
 {
 	if (rdev->sb_page) {
-		put_page(rdev->sb_page);
+		__free_page(rdev->sb_page);
 		rdev->sb_loaded = 0;
 		rdev->sb_page = NULL;
 		rdev->sb_start = 0;
 		rdev->sectors = 0;
 	}
 	if (rdev->bb_page) {
-		put_page(rdev->bb_page);
+		__free_page(rdev->bb_page);
 		rdev->bb_page = NULL;
 	}
 	badblocks_exit(&rdev->badblocks);
@@ -10969,7 +10969,7 @@ static int read_rdev(struct mddev *mddev, struct md_rdev *rdev)
 		pr_warn("%s: %d Could not reload rdev(%d) err: %d. Restoring old values\n",
 				__func__, __LINE__, rdev->desc_nr, err);
 		if (rdev->sb_page)
-			put_page(rdev->sb_page);
+			__free_page(rdev->sb_page);
 		rdev->sb_page = swapout;
 		rdev->sb_loaded = 1;
 		return err;
@@ -10991,7 +10991,7 @@ static int read_rdev(struct mddev *mddev, struct md_rdev *rdev)
 	    mddev->pers->spare_active(mddev))
 		sysfs_notify_dirent_safe(mddev->sysfs_degraded);
 
-	put_page(swapout);
+	__free_page(swapout);
 	return 0;
 }
 
