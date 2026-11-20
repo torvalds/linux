@@ -280,6 +280,14 @@ static const struct dmi_system_id yogafan_quirks[] = {
 		.driver_data = (void *)&yoga_pro_83dn_cfg,
 	},
 	{
+		.ident = "Lenovo Yoga 9 2-in-1 14ILL10 (83LC)",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "83LC"),
+		},
+		.driver_data = (void *)&yoga_pro_83dn_cfg,
+	},
+	{
 		.ident = "Lenovo Yoga",
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
