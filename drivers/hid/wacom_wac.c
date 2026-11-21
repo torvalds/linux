@@ -564,7 +564,7 @@ static int wacom_intuos_pad(struct wacom_wac *wacom)
 		 * physically implemented as a touchstrip. Each button
 		 * is approximately 3 bits wide with a 2 bit spacing.
 		 * The raw touchstrip bits are stored at:
-		 *    ((data[3] & 0x1f) << 8) | data[4])
+		 *    (((data[3] & 0x1f) << 8) | data[4])
 		 */
 		nkeys = 3;
 		keys = ((data[3] & 0x1C) ? 1<<2 : 0) |
