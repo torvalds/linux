@@ -4,6 +4,7 @@ CFLAGS += -Wall -O2 -g $(KHDR_INCLUDES)
 
 TEST_GEN_PROGS := fusectl_test test_syncfs
 TEST_GEN_PROGS += write_extend_eof_test
+TEST_GEN_PROGS += atomic_open_test
 TEST_GEN_PROGS += writeback_short_write_test
 TEST_GEN_PROGS += fuse_acl_cache_test
 TEST_GEN_PROGS += fuse_symlink_cache_test
@@ -12,6 +13,7 @@ TEST_GEN_PROGS += fuse_readdir_long_name_test
 TEST_GEN_FILES := fuse_mnt
 
 include ../../lib.mk
+$(OUTPUT)/atomic_open_test: LDLIBS += -lpthread
 
 $(OUTPUT)/write_extend_eof_test: LDLIBS += -lpthread
 $(OUTPUT)/writeback_short_write_test: LDLIBS += -lpthread
