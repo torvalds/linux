@@ -2681,14 +2681,9 @@ static void export_rdev(struct md_rdev *rdev)
 	kobject_put(&rdev->kobj);
 }
 
-static void md_kick_rdev_from_array(struct md_rdev *rdev)
+static void md_unbind_rdev(struct md_rdev *rdev)
 {
-	struct mddev *mddev = rdev->mddev;
-
-	bd_unlink_disk_holder(rdev->bdev, rdev->mddev->gendisk);
-	list_del_rcu(&rdev->same_set);
 	pr_debug("md: unbind<%pg>\n", rdev->bdev);
-	mddev_destroy_serial_pool(rdev->mddev, rdev);
 	WRITE_ONCE(rdev->mddev, NULL);
 	sysfs_remove_link(&rdev->kobj, "block");
 	sysfs_put(rdev->sysfs_state);
@@ -2698,6 +2693,16 @@ static void md_kick_rdev_from_array(struct md_rdev *rdev)
 	rdev->sysfs_unack_badblocks = NULL;
 	rdev->sysfs_badblocks = NULL;
 	rdev->badblocks.count = 0;
+}
+
+static void md_kick_rdev_from_array(struct md_rdev *rdev)
+{
+	struct mddev *mddev = rdev->mddev;
+
+	bd_unlink_disk_holder(rdev->bdev, mddev->gendisk);
+	list_del_rcu(&rdev->same_set);
+	mddev_destroy_serial_pool(mddev, rdev);
+	md_unbind_rdev(rdev);
 
 	synchronize_rcu();
 
@@ -2712,12 +2717,26 @@ static void md_kick_rdev_from_array(struct md_rdev *rdev)
 static void export_array(struct mddev *mddev)
 {
 	struct md_rdev *rdev;
+	LIST_HEAD(kicked);
 
-	while (!list_empty(&mddev->disks)) {
-		rdev = list_first_entry(&mddev->disks, struct md_rdev,
-					same_set);
-		md_kick_rdev_from_array(rdev);
+	/*
+	 * Release the serialization resources while every member is still on
+	 * the list, as mddev_destroy_serial_pool() counts the members that
+	 * still need the pool.
+	 */
+	rdev_for_each(rdev, mddev) {
+		bd_unlink_disk_holder(rdev->bdev, mddev->gendisk);
+		mddev_destroy_serial_pool(mddev, rdev);
 	}
+
+	/* Unlink all members at once to wait for a single grace period */
+	list_splice_init_rcu(&mddev->disks, &kicked, synchronize_rcu);
+
+	list_for_each_entry(rdev, &kicked, same_set)
+		md_unbind_rdev(rdev);
+
+	/* Leave kobject_del() to mddev_unlock() */
+	list_splice(&kicked, &mddev->deleting);
 	mddev->raid_disks = 0;
 	mddev->major_version = 0;
 }
