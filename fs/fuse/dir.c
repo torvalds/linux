@@ -972,6 +972,284 @@ static void fuse_statx_to_attr(struct fuse_statx *sx, struct fuse_attr *attr)
 	attr->blksize = sx->blksize;
 }
 
+/* Release the server's open of a reply that the kernel drops, or free @ff */
+static void fuse_open_atomic_drop(struct fuse_file *ff,
+				  struct fuse_open_atomic_out *outarg,
+				  unsigned int flags)
+{
+	if (!(outarg->flags & FUSE_OPEN_ATOMIC_OPENED)) {
+		fuse_file_free(ff);
+		return;
+	}
+	ff->fh = outarg->open.fh;
+	ff->nodeid = outarg->nodeid;
+	fuse_sync_release(NULL, ff, flags & ~(O_CREAT | O_EXCL));
+}
+
+static bool fuse_open_atomic_valid(const struct fuse_open_atomic_in *inarg,
+				   struct fuse_open_atomic_out *outarg,
+				   struct fuse_attr *attr, unsigned int flags)
+{
+	bool opened = outarg->flags & FUSE_OPEN_ATOMIC_OPENED;
+	bool created = outarg->flags & FUSE_OPEN_ATOMIC_CREATED;
+
+	if ((outarg->flags &
+	     ~(FUSE_OPEN_ATOMIC_OPENED | FUSE_OPEN_ATOMIC_CREATED)) ||
+	    outarg->padding || outarg->reserved)
+		return false;
+	if (outarg->atomic_flags & ~inarg->atomic_flags)
+		return false;
+	if (created && (!opened || !(flags & O_CREAT)))
+		return false;
+	/* O_EXCL: the server creates the file or returns -EEXIST */
+	if ((flags & O_EXCL) && !created)
+		return false;
+	/* A zero nodeid: the name does not exist */
+	if (!outarg->nodeid)
+		return !opened && !(flags & O_CREAT);
+	if (invalid_nodeid(outarg->nodeid) || fuse_invalid_attr(attr) ||
+	    (outarg->stat.mask & STATX_BASIC_STATS) != STATX_BASIC_STATS)
+		return false;
+	return !opened || S_ISREG(attr->mode);
+}
+
+static int fuse_open_atomic_send(const struct mnt_idmap *idmap,
+				 struct inode *dir, struct dentry *entry,
+				 unsigned int flags, umode_t mode,
+				 struct fuse_open_atomic_in *inarg,
+				 struct fuse_open_atomic_out *outarg)
+{
+	struct fuse_mount *fm = get_fuse_mount(dir);
+	FUSE_ARGS(args);
+	bool locked = false;
+	int err;
+
+	/* The VFS truncates after may_open() */
+	inarg->flags = flags & ~(O_NOCTTY | O_TRUNC | __O_REGULAR);
+	inarg->mode = mode;
+	inarg->umask = current_umask();
+	inarg->sx_mask = STATX_BASIC_STATS;
+	args.opcode = FUSE_OPEN_ATOMIC;
+	args.nodeid = get_node_id(dir);
+	args.in_numargs = 2;
+	args.in_args[0].size = sizeof(*inarg);
+	args.in_args[0].value = inarg;
+	args.in_args[1].size = entry->d_name.len + 1;
+	args.in_args[1].value = entry->d_name.name;
+	args.out_numargs = 1;
+	args.out_args[0].size = sizeof(*outarg);
+	args.out_args[0].value = outarg;
+
+	if (flags & O_CREAT) {
+		err = get_create_ext(idmap, &args, dir, entry, mode);
+		if (err)
+			return err;
+	} else {
+		/* Locked as for FUSE_LOOKUP */
+		idmap = &invalid_mnt_idmap;
+		locked = fuse_lock_inode(dir);
+	}
+	err = fuse_simple_idmap_request(idmap, fm, &args);
+	fuse_unlock_inode(dir, locked);
+	free_ext_value(&args);
+	return err;
+}
+
+/* Instantiate @entry with @inode, without opening it */
+static int fuse_open_atomic_no_open(struct file *file, struct dentry *entry,
+				    struct inode *inode, int epoch,
+				    struct fuse_open_atomic_out *outarg)
+{
+	struct dentry *res;
+	u64 time;
+
+	fuse_dentry_set_epoch(entry, epoch);
+	/*
+	 * @entry can be a hashed negative dentry (O_CREAT on a cached
+	 * name), which d_splice_alias() accepts.
+	 */
+	res = d_splice_alias(inode, entry);
+	time = fuse_time_to_jiffies(outarg->entry_valid, outarg->entry_valid_nsec);
+
+	if (!IS_ERR(res)) {
+		if (res)
+			fuse_dentry_set_epoch(res, epoch);
+		fuse_dentry_settime(res ?: entry, time);
+	}
+	return finish_no_open(file, res);
+}
+
+/* Open @file with the server's open from @outarg */
+static int fuse_open_atomic_finish(struct file *file, struct dentry *entry,
+				   struct inode *inode, int epoch,
+				   struct fuse_file *ff,
+				   struct fuse_open_atomic_out *outarg,
+				   unsigned int flags)
+{
+	u64 time = fuse_time_to_jiffies(outarg->entry_valid,
+					outarg->entry_valid_nsec);
+	int err;
+
+	if (outarg->flags & FUSE_OPEN_ATOMIC_CREATED)
+		file->f_mode |= FMODE_CREATED;
+	/* Stored for fuse_finish_open() */
+	ff->args->open_outarg = outarg->open;
+	ff->fh = outarg->open.fh;
+	ff->open_flags = outarg->open.open_flags;
+	ff->nodeid = outarg->nodeid;
+	fuse_dentry_set_epoch(entry, epoch);
+	/* NULL for a regular file */
+	d_splice_alias(inode, entry);
+	fuse_dentry_settime(entry, time);
+
+	err = generic_file_open(inode, file);
+	if (!err) {
+		file->private_data = ff;
+		err = finish_open(file, entry, fuse_finish_open);
+	}
+	if (!err) {
+		if (!(ff->open_flags & FOPEN_KEEP_CACHE) && !IS_DAX(inode))
+			invalidate_inode_pages2(inode->i_mapping);
+	} else if (!(file->f_mode & FMODE_OPENED)) {
+		/* fput() releases a file that finish_open() opened */
+		fuse_sync_release(get_fuse_inode(inode), ff,
+				  flags & ~(O_CREAT | O_EXCL));
+	}
+	return err;
+}
+
+/*
+ * Send FUSE_LOOKUP plus FUSE_OPEN or FUSE_CREATE as one FUSE_OPEN_ATOMIC
+ * request.  The VFS checks permissions after the reply.  Returns 1 after
+ * -ENOSYS; the caller then uses FUSE_LOOKUP.
+ */
+static int fuse_open_atomic(const struct mnt_idmap *idmap, struct inode *dir,
+			    struct dentry *entry, struct file *file,
+			    unsigned int flags, umode_t mode)
+{
+	struct fuse_mount *fm = get_fuse_mount(dir);
+	struct fuse_conn *fc = fm->fc;
+	struct fuse_open_atomic_in inarg = {};
+	struct fuse_open_atomic_out outarg = {};
+	struct fuse_forget_link *forget;
+	struct inode *inode = NULL;
+	struct fuse_attr attr;
+	u64 attr_version, evict_ctr;
+	struct fuse_file *ff;
+	bool created;
+	int epoch, err;
+
+	if (entry->d_name.len > fc->name_max)
+		return -ENAMETOOLONG;
+	forget = fuse_alloc_forget();
+	ff = fuse_file_alloc(fm, true);
+	err = -ENOMEM;
+	if (!forget || !ff)
+		goto out_free;
+	if (!fc->dont_mask)
+		mode &= ~current_umask();
+
+	epoch = atomic_read(&fc->epoch);
+	attr_version = fuse_get_attr_version(fc);
+	evict_ctr = fuse_get_evict_ctr(fc);
+	err = fuse_open_atomic_send(idmap, dir, entry, flags, mode, &inarg,
+				    &outarg);
+	if (err == -ENOSYS) {
+		fc->no_open_atomic = 1;
+		err = 1;
+	} else if (err == -EEXIST) {
+		fuse_invalidate_entry(entry);
+	}
+	if (err)
+		goto out_free;
+
+	fuse_statx_to_attr(&outarg.stat, &attr);
+	attr.flags = outarg.attr_flags;
+	err = -EIO;
+	if (!fuse_open_atomic_valid(&inarg, &outarg, &attr, flags))
+		goto out_reject;
+	created = outarg.flags & FUSE_OPEN_ATOMIC_CREATED;
+	if (created) {
+		/* As for FUSE_CREATE: a new file has current attributes */
+		attr_version = 0;
+		evict_ctr = 0;
+		fuse_dir_changed(dir);
+	}
+	if (outarg.nodeid) {
+		inode = fuse_iget(dir->i_sb, outarg.nodeid, outarg.generation,
+				  &attr, ATTR_TIMEOUT(&outarg), attr_version,
+				  evict_ctr);
+		err = -ENOMEM;
+		if (!inode)
+			goto out_reject;
+		kfree(forget);
+		forget = NULL;
+		err = -EIO;
+		if (fuse_is_bad(inode))
+			goto out_reject;
+		fuse_advise_use_readdirplus(dir);
+	}
+
+	/* An existing DAX file opens in ->open() */
+	if (!(outarg.flags & FUSE_OPEN_ATOMIC_OPENED) ||
+	    (!created && IS_DAX(inode))) {
+		kfree(forget);
+		fuse_open_atomic_drop(ff, &outarg, inarg.flags);
+		return fuse_open_atomic_no_open(file, entry, inode, epoch,
+						&outarg);
+	}
+	return fuse_open_atomic_finish(file, entry, inode, epoch, ff, &outarg,
+				       inarg.flags);
+
+out_reject:
+	fuse_open_atomic_drop(ff, &outarg, inarg.flags);
+	/* The server can have created the name: drop it and the dir attrs */
+	fuse_invalidate_entry(entry);
+	if (flags & O_CREAT)
+		fuse_dir_changed(dir);
+	iput(inode);
+	if (forget && outarg.nodeid)
+		fuse_chan_queue_forget(fc->chan, forget, outarg.nodeid, 1);
+	else
+		kfree(forget);
+	return err;
+
+out_free:
+	if (ff)
+		fuse_file_free(ff);
+	kfree(forget);
+	return err;
+}
+
+static bool fuse_use_open_atomic(struct fuse_conn *fc, struct dentry *entry,
+				 struct file *file, unsigned int flags)
+{
+	if (fc->no_open_atomic || fc->no_open)
+		return false;
+
+	/* With atomic_o_trunc, ->open() truncates, after may_open() */
+	if ((file->f_flags & O_TRUNC) && fc->atomic_o_trunc)
+		return false;
+
+	if (flags & O_CREAT)
+		return true;
+
+	/* Without O_CREAT, a dentry not in lookup is a valid negative dentry */
+	if (!d_in_lookup(entry))
+		return false;
+
+	/*
+	 * O_EXCL without O_CREAT can mean the VFS cleared O_CREAT: with
+	 * FUSE_LOOKUP, do_open() fails with -EEXIST and the server sees only
+	 * FUSE_LOOKUP.
+	 */
+	if (flags & O_EXCL)
+		return false;
+
+	/* The server opens only regular files in FUSE_OPEN_ATOMIC */
+	return !(flags & O_DIRECTORY);
+}
+
 static int fuse_mknod(const struct mnt_idmap *, struct inode *, struct dentry *,
 		      umode_t, dev_t);
 static int fuse_atomic_open(struct inode *dir, struct dentry *entry,
@@ -984,6 +1262,13 @@ static int fuse_atomic_open(struct inode *dir, struct dentry *entry,
 
 	if (fuse_is_bad(dir))
 		return -EIO;
+
+	if (fuse_use_open_atomic(fc, entry, file, flags)) {
+		err = fuse_open_atomic(idmap, dir, entry, file, flags,
+				       mode | S_IFREG);
+		if (err <= 0)
+			return err;
+	}
 
 	if (d_in_lookup(entry)) {
 		struct dentry *res = fuse_lookup(dir, entry, 0);
