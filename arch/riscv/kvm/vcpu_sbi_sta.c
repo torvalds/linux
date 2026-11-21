@@ -30,9 +30,14 @@ void kvm_riscv_vcpu_record_steal_time(struct kvm_vcpu *vcpu)
 	struct sbi_sta_struct __user *st;
 	unsigned long hva;
 	bool updated = false;
+	u64 run_delay;
 	gfn_t gfn;
 
 	if (shmem == INVALID_GPA)
+		return;
+
+	run_delay = READ_ONCE(current->sched_info.run_delay);
+	if (run_delay == last_steal)
 		return;
 
 	/*
@@ -61,7 +66,7 @@ void kvm_riscv_vcpu_record_steal_time(struct kvm_vcpu *vcpu)
 		/* Publish the odd sequence before updating stolen time. */
 		smp_wmb();
 		unsafe_get_user(steal, &st->steal, finish_update);
-		vcpu->arch.sta.last_steal = READ_ONCE(current->sched_info.run_delay);
+		vcpu->arch.sta.last_steal = run_delay;
 		le64_add_cpu(&steal, vcpu->arch.sta.last_steal - last_steal);
 		unsafe_put_user(steal, &st->steal, finish_update);
 		wrote_steal = true;
