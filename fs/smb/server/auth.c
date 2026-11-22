@@ -300,21 +300,30 @@ int ksmbd_decode_ntlmssp_neg_blob(struct negotiate_message *negblob,
 /**
  * ksmbd_build_ntlmssp_challenge_blob() - helper function to construct
  * challenge blob
- * @chgblob: challenge blob source pointer to initialize
- * @conn:	connection
+ * @chgblob: destination for the challenge blob
+ * @conn: connection
+ * @buflen: destination capacity in bytes
  *
+ * Return: The challenge blob length on success, or a negative errno.
  */
-unsigned int
+int
 ksmbd_build_ntlmssp_challenge_blob(struct challenge_message *chgblob,
-				   struct ksmbd_conn *conn)
+				   struct ksmbd_conn *conn, size_t buflen)
 {
+	const unsigned int first_av = NTLMSSP_AV_NB_COMPUTER_NAME;
+	const unsigned int last_av = NTLMSSP_AV_DNS_DOMAIN_NAME;
 	struct target_info *tinfo;
 	wchar_t *name;
 	__u8 *target_name;
-	unsigned int flags, blob_off, blob_len, type, target_info_len = 0;
+	unsigned int flags, type;
+	size_t blob_off, blob_len, av_pair_len, target_info_len;
 	int len, uni_len, conv_len;
 	int cflags = conn->ntlmssp.client_flags;
 
+	if (buflen < sizeof(*chgblob))
+		return -ENOSPC;
+
+	memset(chgblob, 0, sizeof(*chgblob));
 	memcpy(chgblob->Signature, NTLMSSP_SIGNATURE, 8);
 	chgblob->MessageType = NtLmChallenge;
 
@@ -360,6 +369,13 @@ ksmbd_build_ntlmssp_challenge_blob(struct challenge_message *chgblob,
 
 	blob_off = sizeof(struct challenge_message);
 	blob_len = blob_off + uni_len;
+	av_pair_len = sizeof(*tinfo) + uni_len;
+	target_info_len = (last_av - first_av + 1) * av_pair_len +
+			  sizeof(*tinfo);
+	if (blob_len + target_info_len > buflen) {
+		kfree(name);
+		return -ENOSPC;
+	}
 
 	chgblob->TargetName.Length = cpu_to_le16(uni_len);
 	chgblob->TargetName.MaximumLength = cpu_to_le16(uni_len);
@@ -377,27 +393,23 @@ ksmbd_build_ntlmssp_challenge_blob(struct challenge_message *chgblob,
 	memcpy(target_name, name, uni_len);
 	tinfo = (struct target_info *)(target_name + uni_len);
 
-	chgblob->TargetInfoArray.Length = 0;
 	/* Add target info list for NetBIOS/DNS settings */
-	for (type = NTLMSSP_AV_NB_COMPUTER_NAME;
-	     type <= NTLMSSP_AV_DNS_DOMAIN_NAME; type++) {
+	for (type = first_av; type <= last_av; type++) {
 		tinfo->Type = cpu_to_le16(type);
 		tinfo->Length = cpu_to_le16(uni_len);
 		memcpy(tinfo->Content, name, uni_len);
-		tinfo = (struct target_info *)((char *)tinfo + 4 + uni_len);
-		target_info_len += 4 + uni_len;
+		tinfo = (struct target_info *)((char *)tinfo + av_pair_len);
 	}
 
 	/* Add terminator subblock */
 	tinfo->Type = 0;
 	tinfo->Length = 0;
-	target_info_len += 4;
 
 	chgblob->TargetInfoArray.Length = cpu_to_le16(target_info_len);
 	chgblob->TargetInfoArray.MaximumLength = cpu_to_le16(target_info_len);
 	blob_len += target_info_len;
 	kfree(name);
-	ksmbd_debug(AUTH, "NTLMSSP SecurityBufferLength %d\n", blob_len);
+	ksmbd_debug(AUTH, "NTLMSSP SecurityBufferLength %zu\n", blob_len);
 	return blob_len;
 }
 
