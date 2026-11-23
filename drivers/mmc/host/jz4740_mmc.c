@@ -231,7 +231,7 @@ static int jz4740_mmc_acquire_dma_channels(struct jz4740_mmc_host *host)
 
 	host->dma_tx = dma_request_chan(dev, "tx-rx");
 	if (!IS_ERR(host->dma_tx))
-		return 0;
+		goto out;
 
 	if (PTR_ERR(host->dma_tx) != -ENODEV) {
 		dev_err(dev, "Failed to get dma tx-rx channel\n");
@@ -251,6 +251,7 @@ static int jz4740_mmc_acquire_dma_channels(struct jz4740_mmc_host *host)
 		return PTR_ERR(host->dma_rx);
 	}
 
+out:
 	/*
 	 * Limit the maximum segment size in any SG entry according to
 	 * the parameters of the DMA engine device.
