@@ -183,6 +183,7 @@ SECTIONS
 	/DISCARD/ : {
 		*(.interp .dynamic)
 		*(.dynsym .dynstr .hash .gnu.hash)
+		*(.rela.discard.*) *(.rela.export_symbol)
 		*(.ARM.attributes)
 	}
 
