@@ -776,12 +776,24 @@ static void tifm_sd_end_cmd(struct work_struct *t)
 static void tifm_sd_abort(struct timer_list *t)
 {
 	struct tifm_sd *host = timer_container_of(host, t, timer);
+	struct tifm_dev *sock = host->dev;
+	unsigned int opcode, cmd_flags;
+	unsigned long flags;
+
+	spin_lock_irqsave(&sock->lock, flags);
+	if (!host->req || host->eject) {
+		spin_unlock_irqrestore(&sock->lock, flags);
+		return;
+	}
+	opcode = host->req->cmd->opcode;
+	cmd_flags = host->cmd_flags;
+	spin_unlock_irqrestore(&sock->lock, flags);
 
 	pr_err("%s : card failed to respond for a long period of time "
 	       "(%x, %x)\n",
-	       dev_name(&host->dev->dev), host->req->cmd->opcode, host->cmd_flags);
+	       dev_name(&sock->dev), opcode, cmd_flags);
 
-	tifm_eject(host->dev);
+	tifm_eject(sock);
 }
 
 static void tifm_sd_ios(struct mmc_host *mmc, struct mmc_ios *ios)
