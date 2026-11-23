@@ -85,8 +85,12 @@ unsigned long __must_check copy_mc_to_user(void __user *dst, const void *src, un
 {
 	unsigned long ret;
 
+	if (!access_ok(dst, len))
+		return len;
+
+	instrument_copy_to_user(dst, src, len);
+
 	if (copy_mc_fragile_enabled) {
-		instrument_copy_to_user(dst, src, len);
 		__uaccess_begin();
 		ret = copy_mc_fragile((__force void *)dst, src, len);
 		__uaccess_end();
@@ -94,12 +98,11 @@ unsigned long __must_check copy_mc_to_user(void __user *dst, const void *src, un
 	}
 
 	if (cpu_feature_enabled(X86_FEATURE_ERMS)) {
-		instrument_copy_to_user(dst, src, len);
 		__uaccess_begin();
 		ret = copy_mc_enhanced_fast_string((__force void *)dst, src, len);
 		__uaccess_end();
 		return ret;
 	}
 
-	return copy_user_generic((__force void *)dst, src, len);
+	return raw_copy_to_user(dst, src, len);
 }
