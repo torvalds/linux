@@ -283,6 +283,8 @@ error:
 	for (i = 0; i < CAVIUM_MAX_MMC; i++) {
 		if (host->slot[i])
 			cvm_mmc_of_slot_remove(host->slot[i]);
+	}
+	for (i = 0; i < CAVIUM_MAX_MMC; i++) {
 		if (host->slot_pdev[i])
 			of_platform_device_destroy(&host->slot_pdev[i]->dev, NULL);
 	}
@@ -298,6 +300,8 @@ static void octeon_mmc_remove(struct platform_device *pdev)
 	for (i = 0; i < CAVIUM_MAX_MMC; i++) {
 		if (host->slot[i])
 			cvm_mmc_of_slot_remove(host->slot[i]);
+	}
+	for (i = 0; i < CAVIUM_MAX_MMC; i++) {
 		if (host->slot_pdev[i])
 			of_platform_device_destroy(&host->slot_pdev[i]->dev, NULL);
 	}
