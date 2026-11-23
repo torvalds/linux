@@ -262,13 +262,18 @@ static int octeon_mmc_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, host);
 
 	i = 0;
-	for_each_child_of_node_scoped(node, cn) {
+	for_each_available_child_of_node_scoped(node, cn) {
+		if (i >= CAVIUM_MAX_MMC) {
+			dev_err(&pdev->dev, "Too many slots\n");
+			ret = -EINVAL;
+			octeon_mmc_set_shared_power(host, 0);
+			goto error;
+		}
 		host->slot_pdev[i] =
 			of_platform_device_create(cn, NULL, &pdev->dev);
-		if (!host->slot_pdev[i]) {
-			i++;
+		if (!host->slot_pdev[i])
 			continue;
-		}
+
 		ret = cvm_mmc_of_slot_probe(&host->slot_pdev[i]->dev, host);
 		if (ret) {
 			dev_err(&pdev->dev, "Error populating slots\n");

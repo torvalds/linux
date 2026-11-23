@@ -129,7 +129,7 @@ static int thunder_mmc_probe(struct pci_dev *pdev,
 	if (ret)
 		goto error;
 
-	for_each_child_of_node(node, child_node) {
+	for_each_available_child_of_node(node, child_node) {
 		/*
 		 * mmc_of_parse and devm* require one device per slot.
 		 * Create a dummy device per slot and set the node pointer to
@@ -137,6 +137,13 @@ static int thunder_mmc_probe(struct pci_dev *pdev,
 		 * of_platform_device_create.
 		 */
 		if (of_device_is_compatible(child_node, "mmc-slot")) {
+			if (i >= CAVIUM_MAX_MMC) {
+				dev_err(dev, "Too many slots\n");
+				of_node_put(child_node);
+				ret = -EINVAL;
+				goto error;
+			}
+
 			host->slot_pdev[i] = of_platform_device_create(child_node, NULL,
 								       &pdev->dev);
 			if (!host->slot_pdev[i])
@@ -147,8 +154,8 @@ static int thunder_mmc_probe(struct pci_dev *pdev,
 				of_node_put(child_node);
 				goto error;
 			}
+			i++;
 		}
-		i++;
 	}
 	dev_info(dev, "probed\n");
 	return 0;
