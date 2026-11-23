@@ -1436,68 +1436,55 @@ const void *dup_iter(struct iov_iter *new, struct iov_iter *old, gfp_t flags)
 EXPORT_SYMBOL(dup_iter);
 
 static __noclone int copy_compat_iovec_from_user(struct iovec *iov,
-		const struct iovec __user *uvec, u32 nr_segs)
+		const void __user *uvec, u32 nr_segs)
 {
-	const struct compat_iovec __user *uiov =
-		(const struct compat_iovec __user *)uvec;
-	int ret = -EFAULT;
-	u32 i;
+	const struct compat_iovec __user *uiov = uvec;
 
-	if (!user_access_begin(uiov, nr_segs * sizeof(*uiov)))
-		return -EFAULT;
+	scoped_user_read_access_size(uiov, nr_segs * sizeof(*uiov), efault) {
+		for (u32 i = 0; i < nr_segs; i++) {
+			compat_uptr_t buf;
+			compat_ssize_t len;
 
-	for (i = 0; i < nr_segs; i++) {
-		compat_uptr_t buf;
-		compat_ssize_t len;
+			unsafe_get_user(len, &uiov[i].iov_len, efault);
+			unsafe_get_user(buf, &uiov[i].iov_base, efault);
 
-		unsafe_get_user(len, &uiov[i].iov_len, uaccess_end);
-		unsafe_get_user(buf, &uiov[i].iov_base, uaccess_end);
+			/* check for compat_size_t not fitting in compat_ssize_t .. */
+			if (unlikely(len < 0))
+				return -EINVAL;
 
-		/* check for compat_size_t not fitting in compat_ssize_t .. */
-		if (len < 0) {
-			ret = -EINVAL;
-			goto uaccess_end;
+			iov[i].iov_base = compat_ptr(buf);
+			iov[i].iov_len = len;
 		}
-		iov[i].iov_base = compat_ptr(buf);
-		iov[i].iov_len = len;
 	}
+	return 0;
 
-	ret = 0;
-uaccess_end:
-	user_access_end();
-	return ret;
+efault:
+	return -EFAULT;
 }
 
 static __noclone int copy_iovec_from_user(struct iovec *iov,
 		const struct iovec __user *uiov, unsigned long nr_segs)
 {
-	int ret = -EFAULT;
+	scoped_user_read_access_size(uiov, nr_segs * sizeof(*uiov), efault) {
+		for (unsigned long i = 0; i < nr_segs; i++) {
+			void __user *buf;
+			ssize_t len;
 
-	if (!user_access_begin(uiov, nr_segs * sizeof(*uiov)))
-		return -EFAULT;
+			unsafe_get_user(len, &uiov[i].iov_len, efault);
+			unsafe_get_user(buf, &uiov[i].iov_base, efault);
 
-	do {
-		void __user *buf;
-		ssize_t len;
+			/* check for size_t not fitting in ssize_t .. */
+			if (unlikely(len < 0))
+				return -EINVAL;
 
-		unsafe_get_user(len, &uiov->iov_len, uaccess_end);
-		unsafe_get_user(buf, &uiov->iov_base, uaccess_end);
+			iov[i].iov_base = buf;
+			iov[i].iov_len = len;
+		} while (--nr_segs);
+	}
+	return 0;
 
-		/* check for size_t not fitting in ssize_t .. */
-		if (unlikely(len < 0)) {
-			ret = -EINVAL;
-			goto uaccess_end;
-		}
-		iov->iov_base = buf;
-		iov->iov_len = len;
-
-		uiov++; iov++;
-	} while (--nr_segs);
-
-	ret = 0;
-uaccess_end:
-	user_access_end();
-	return ret;
+efault:
+	return -EFAULT;
 }
 
 struct iovec *iovec_from_user(const struct iovec __user *uvec,
