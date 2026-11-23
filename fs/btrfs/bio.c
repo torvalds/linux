@@ -705,6 +705,19 @@ fail:
 		btrfs_bio_end_io(remaining, status);
 	}
 end_bbio:
+	/*
+	 * A repair bio has no end_io callback. Complete it like a failed read
+	 * of its mirror, from the end I/O workqueue. The repair code then tries
+	 * the next mirror. A direct call would nest once per mirror.
+	 */
+	if (bbio->bio.bi_pool == &btrfs_repair_bioset) {
+		bbio->mirror_num = mirror_num;
+		bbio->saved_iter = bbio->bio.bi_iter;
+		bbio->bio.bi_status = status;
+		INIT_WORK(&bbio->end_io_work, simple_end_io_work);
+		queue_work(btrfs_end_io_wq(fs_info, bio), &bbio->end_io_work);
+		return true;
+	}
 	btrfs_bio_end_io(bbio, status);
 	/* Do not submit another chunk */
 	return true;
