@@ -79,8 +79,11 @@
 static void dw_mci_wd_deliver(struct dw_mci *host, unsigned long events)
 {
 	host->wd_events &= ~events;
-	if (!host->wd_events)
+	if (!host->wd_events) {
+		host->wd_states = 0;
+		host->wd_deadline_ns = 0;
 		hrtimer_try_to_cancel(&host->wd_timer);
+	}
 }
 
 /*
@@ -1886,15 +1889,20 @@ static void dw_mci_request_end(struct dw_mci *host, struct mmc_request *mrq)
 	__acquires(&host->lock)
 {
 	struct mmc_host	*prev_mmc = host->mmc;
+	unsigned long irqflags;
 
 	WARN_ON(host->cmd || host->data);
 
 	host->mrq = NULL;
 
-	if (host->state == STATE_SENDING_CMD11)
+	if (host->state == STATE_SENDING_CMD11) {
 		host->state = STATE_WAITING_CMD11_DONE;
-	else
+	} else {
+		spin_lock_irqsave(&host->irq_lock, irqflags);
+		dw_mci_wd_deliver(host, ~0UL);
+		spin_unlock_irqrestore(&host->irq_lock, irqflags);
 		host->state = STATE_IDLE;
+	}
 
 	spin_unlock(&host->lock);
 	mmc_request_done(prev_mmc, mrq);
