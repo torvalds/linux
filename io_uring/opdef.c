@@ -313,6 +313,7 @@ const struct io_issue_def io_issue_defs[] = {
 		.filter_populate	= io_openat_bpf_populate,
 	},
 	[IORING_OP_EPOLL_CTL] = {
+		.needs_file		= 1,
 		.unbound_nonreg_file	= 1,
 		.audit_skip		= 1,
 #if defined(CONFIG_EPOLL)
