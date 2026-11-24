@@ -3491,8 +3491,14 @@ STATIC_IFN_KUNIT int amdgpu_dm_i2c_xfer(struct i2c_adapter *i2c_adap,
 	cmd.speed = 100;
 
 	for (i = 0; i < num; i++) {
+		u16 addr = msgs[i].addr;
+
+		if ((msgs[i].flags & I2C_M_TEN) || addr > 0x7f) {
+			result = -EINVAL;
+			goto out;
+		}
 		cmd.payloads[i].write = !(msgs[i].flags & I2C_M_RD);
-		cmd.payloads[i].address = msgs[i].addr;
+		cmd.payloads[i].address = addr;
 		cmd.payloads[i].length = msgs[i].len;
 		cmd.payloads[i].data = msgs[i].buf;
 	}
@@ -3510,6 +3516,7 @@ STATIC_IFN_KUNIT int amdgpu_dm_i2c_xfer(struct i2c_adapter *i2c_adap,
 			result = num;
 	}
 
+out:
 	kfree(cmd.payloads);
 	return result;
 }
