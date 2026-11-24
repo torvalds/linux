@@ -844,12 +844,16 @@ STATIC_IFN_KUNIT bool adjust_colour_depth_from_display_info(
 {
 	enum dc_color_depth depth = timing_out->display_color_depth;
 	int normalized_clk;
+	u32 clk;
 
 	do {
-		normalized_clk = timing_out->pix_clk_100hz / 10;
+		clk = timing_out->pix_clk_100hz / 10;
 		/* YCbCr 4:2:0 requires additional adjustment of 1/2 */
 		if (timing_out->pixel_encoding == PIXEL_ENCODING_YCBCR420)
-			normalized_clk /= 2;
+			clk /= 2;
+		if (clk > INT_MAX / 48)
+			return false;
+		normalized_clk = clk;
 		/* Adjusting pix clock following on HDMI spec based on colour depth */
 		switch (depth) {
 		case COLOR_DEPTH_888:
