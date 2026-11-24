@@ -195,10 +195,13 @@ dm_get_plane_scale(struct drm_plane_state *plane_state,
 		   int *out_plane_scale_w, int *out_plane_scale_h)
 {
 	int plane_src_w, plane_src_h;
+	u64 scale_w, scale_h;
 
 	dm_get_oriented_plane_size(plane_state, &plane_src_w, &plane_src_h);
-	*out_plane_scale_w = plane_src_w ? plane_state->crtc_w * 1000 / plane_src_w : 0;
-	*out_plane_scale_h = plane_src_h ? plane_state->crtc_h * 1000 / plane_src_h : 0;
+	scale_w = plane_src_w > 0 ? div_u64((u64)plane_state->crtc_w * 1000, plane_src_w) : 0;
+	scale_h = plane_src_h > 0 ? div_u64((u64)plane_state->crtc_h * 1000, plane_src_h) : 0;
+	*out_plane_scale_w = scale_w > INT_MAX ? INT_MAX : (int)scale_w;
+	*out_plane_scale_h = scale_h > INT_MAX ? INT_MAX : (int)scale_h;
 }
 EXPORT_IF_KUNIT(dm_get_plane_scale);
 
