@@ -181,11 +181,14 @@ void amdgpu_dm_get_freesync_config_for_crtc(
 	new_crtc_state->stream->allow_freesync = new_crtc_state->vrr_supported;
 
 	if (new_crtc_state->vrr_supported) {
+		u64 max_uhz;
+
 		new_crtc_state->stream->ignore_msa_timing_param = true;
 		fs_vid_mode = new_crtc_state->freesync_config.state == VRR_STATE_ACTIVE_FIXED;
 
 		config.min_refresh_in_uhz = aconnector->min_vfreq * 1000000;
-		config.max_refresh_in_uhz = aconnector->max_vfreq * 1000000;
+		max_uhz = (u64)aconnector->max_vfreq * 1000000;
+		config.max_refresh_in_uhz = max_uhz > U32_MAX ? U32_MAX : max_uhz;
 		config.vsif_supported = true;
 		config.btr = true;
 
