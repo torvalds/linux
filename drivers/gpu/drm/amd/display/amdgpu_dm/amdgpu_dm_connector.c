@@ -3195,7 +3195,7 @@ STATIC_IFN_KUNIT void amdgpu_dm_connector_add_freesync_modes(struct drm_connecto
 	    amdgpu_dm_connector->dc_sink->edid_caps.analog)
 		return;
 
-	if (amdgpu_dm_connector->max_vfreq - amdgpu_dm_connector->min_vfreq > 10)
+	if ((s64)amdgpu_dm_connector->max_vfreq - amdgpu_dm_connector->min_vfreq > 10)
 		amdgpu_dm_connector->num_modes +=
 			add_fs_modes(amdgpu_dm_connector);
 }
@@ -4005,7 +4005,7 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 			if (vsdb_info.freesync_supported) {
 				amdgpu_dm_connector->min_vfreq = vsdb_info.min_refresh_rate_hz;
 				amdgpu_dm_connector->max_vfreq = vsdb_info.max_refresh_rate_hz;
-				if (amdgpu_dm_connector->max_vfreq - amdgpu_dm_connector->min_vfreq > 10)
+				if ((s64)amdgpu_dm_connector->max_vfreq - amdgpu_dm_connector->min_vfreq > 10)
 					freesync_capable = true;
 
 				connector->display_info.monitor_range.min_vfreq = vsdb_info.min_refresh_rate_hz;
@@ -4034,8 +4034,10 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 			       connector->display_info.monitor_range.max_vfreq);
 
 		if (vrr_cap->supported && vrr_cap->vrr_min > 0) {
+			int max_vfreq;
+
 			amdgpu_dm_connector->min_vfreq = vrr_cap->vrr_min;
-			amdgpu_dm_connector->max_vfreq = vrr_cap->vrr_max ?
+			max_vfreq = vrr_cap->vrr_max ?
 				vrr_cap->vrr_max :
 				connector->display_info.monitor_range.max_vfreq;
 
@@ -4047,23 +4049,22 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 			 * timing) so a valid VRR range is still reported to
 			 * userspace.
 			 */
-			if (!amdgpu_dm_connector->max_vfreq) {
+			if (!max_vfreq) {
 				struct drm_display_mode *brr_mode =
 					amdgpu_dm_get_highest_refresh_rate_mode(amdgpu_dm_connector, true);
+				int brr = brr_mode ? drm_mode_vrefresh(brr_mode) : 0;
 
-				if (brr_mode)
-					amdgpu_dm_connector->max_vfreq =
-						drm_mode_vrefresh(brr_mode);
+				if (brr > 0 && brr <= U16_MAX)
+					max_vfreq = brr;
 			}
+			amdgpu_dm_connector->max_vfreq = max_vfreq;
 
-			if (amdgpu_dm_connector->max_vfreq -
-			    amdgpu_dm_connector->min_vfreq > 10)
+			if (max_vfreq - vrr_cap->vrr_min > 10)
 				freesync_capable = true;
 
 			connector->display_info.monitor_range.min_vfreq =
 				amdgpu_dm_connector->min_vfreq;
-			connector->display_info.monitor_range.max_vfreq =
-				amdgpu_dm_connector->max_vfreq;
+			connector->display_info.monitor_range.max_vfreq = max_vfreq;
 		}
 	}
 
