@@ -96,6 +96,8 @@ void amdgpu_dm_set_freesync_fixed_config(struct dm_crtc_state *dm_new_crtc_state
 	      (unsigned long long)new_crtc_state->mode.vtotal;
 
 	res = div_u64(num, den);
+	if (res > U32_MAX)
+		res = U32_MAX;
 	dm_new_crtc_state->freesync_config.fixed_refresh_in_uhz = res;
 }
 EXPORT_IF_KUNIT(amdgpu_dm_set_freesync_fixed_config);
