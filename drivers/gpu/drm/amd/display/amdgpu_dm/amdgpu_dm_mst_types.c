@@ -961,12 +961,10 @@ static uint16_t get_fec_overhead_multiplier(struct dc_link *dc_link)
 	return fec_overhead_multiplier_x1000;
 }
 
-static int kbps_to_peak_pbn(int kbps, uint16_t fec_overhead_multiplier_x1000)
+static int kbps_to_peak_pbn(uint32_t kbps, uint16_t fec_overhead_multiplier_x1000)
 {
-	u64 peak_kbps = kbps;
+	u64 peak_kbps = (u64)kbps * 1006 * fec_overhead_multiplier_x1000;
 
-	peak_kbps *= 1006;
-	peak_kbps *= fec_overhead_multiplier_x1000;
 	peak_kbps = div_u64(peak_kbps, 1000 * 1000);
 	return (int) DIV64_U64_ROUND_UP(peak_kbps * 64, (54 * 8 * 1000));
 }
