@@ -896,6 +896,8 @@ STATIC_IFN_KUNIT void fill_stream_properties_from_drm_display_mode(
 	struct hdmi_vendor_infoframe hv_frame;
 	struct hdmi_avi_infoframe avi_frame;
 	ssize_t err;
+	u32 v_start, v_end, v_disp;
+	int crtc_clock;
 
 	if (connector->connector_type != DRM_MODE_CONNECTOR_WRITEBACK)
 		aconnector = to_amdgpu_dm_connector(connector);
@@ -962,7 +964,9 @@ STATIC_IFN_KUNIT void fill_stream_properties_from_drm_display_mode(
 		timing_out->h_front_porch = mode_in->hsync_start - mode_in->hdisplay;
 		timing_out->v_total = mode_in->vtotal;
 		timing_out->v_addressable = mode_in->vdisplay;
-		timing_out->v_front_porch = mode_in->vsync_start - mode_in->vdisplay;
+		v_start = mode_in->vsync_start;
+		v_disp = mode_in->vdisplay;
+		timing_out->v_front_porch = v_start >= v_disp ? v_start - v_disp : 0;
 		timing_out->v_sync_width = mode_in->vsync_end - mode_in->vsync_start;
 		timing_out->pix_clk_100hz = mode_in->clock * 10;
 	} else {
@@ -972,9 +976,17 @@ STATIC_IFN_KUNIT void fill_stream_properties_from_drm_display_mode(
 		timing_out->h_front_porch = mode_in->crtc_hsync_start - mode_in->crtc_hdisplay;
 		timing_out->v_total = mode_in->crtc_vtotal;
 		timing_out->v_addressable = mode_in->crtc_vdisplay;
-		timing_out->v_front_porch = mode_in->crtc_vsync_start - mode_in->crtc_vdisplay;
-		timing_out->v_sync_width = mode_in->crtc_vsync_end - mode_in->crtc_vsync_start;
-		timing_out->pix_clk_100hz = mode_in->crtc_clock * 10;
+		v_start = mode_in->crtc_vsync_start;
+		v_end = mode_in->crtc_vsync_end;
+		v_disp = mode_in->crtc_vdisplay;
+		timing_out->v_front_porch = v_start >= v_disp ? v_start - v_disp : 0;
+		timing_out->v_sync_width = v_end >= v_start ? v_end - v_start : 0;
+		crtc_clock = mode_in->crtc_clock;
+		if (crtc_clock < 0)
+			crtc_clock = 0;
+		if (crtc_clock > INT_MAX / 10)
+			crtc_clock = INT_MAX / 10;
+		timing_out->pix_clk_100hz = crtc_clock * 10;
 	}
 
 	timing_out->aspect_ratio = get_aspect_ratio(mode_in);
