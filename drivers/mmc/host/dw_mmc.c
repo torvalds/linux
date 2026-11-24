@@ -3494,7 +3494,7 @@ int dw_mci_runtime_resume(struct device *dev)
 	mci_writel(host, CTRL, SDMMC_CTRL_INT_ENABLE);
 
 
-	if (host->mmc->pm_flags & MMC_PM_KEEP_POWER)
+	if (host->mmc->ios.power_mode == MMC_POWER_ON)
 		dw_mci_set_ios(host->mmc, &host->mmc->ios);
 
 	/* Force setup bus to guarantee available clock output */
