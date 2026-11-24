@@ -1475,8 +1475,8 @@ void amdgpu_dm_update_stream_scaling_settings(struct drm_device *dev,
 			dst = src;
 		}
 
-		dst.x = (stream->timing.h_addressable - dst.width) / 2;
-		dst.y = (stream->timing.v_addressable - dst.height) / 2;
+		dst.x = ((int)stream->timing.h_addressable - dst.width) / 2;
+		dst.y = ((int)stream->timing.v_addressable - dst.height) / 2;
 
 		if (dm_state->underscan_enable) {
 			dst.x += dm_state->underscan_hborder / 2;
