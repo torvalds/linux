@@ -1393,7 +1393,8 @@ static void pbus_size_mem(struct pci_bus *bus, struct resource *b_res,
 	}
 }
 
-void __pci_bus_size_bridges(struct pci_bus *bus, struct list_head *realloc_head)
+static void __pci_bus_size_bridges(struct pci_bus *bus,
+				   struct list_head *realloc_head)
 {
 	struct pci_dev *dev;
 	resource_size_t additional_io_size = 0, additional_mmio_size = 0,
@@ -1549,9 +1550,9 @@ static void __pci_bus_assign_resources_one(const struct pci_bus *bus,
 	}
 }
 
-void __pci_bus_assign_resources(const struct pci_bus *bus,
-				struct list_head *add_list,
-				struct list_head *fail_head)
+static void __pci_bus_assign_resources(const struct pci_bus *bus,
+				       struct list_head *add_list,
+				       struct list_head *fail_head)
 {
 	lockdep_assert_held(pci_res_setup_lock(bus));
 
