@@ -193,7 +193,9 @@ again:
 		ASSERT(btrfs_is_zoned(fs_info));
 		wait_on_bit_io(&inode->root->fs_info->flags, BTRFS_FS_NEED_ZONE_FINISH,
 			       TASK_UNINTERRUPTIBLE);
-		goto again;
+		ret = BTRFS_FS_ERROR(fs_info);
+		if (likely(!ret))
+			goto again;
 	}
 	if (ret)
 		return ERR_PTR(ret);

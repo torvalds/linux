@@ -2843,8 +2843,16 @@ bool btrfs_can_activate_zone(struct btrfs_fs_devices *fs_devices, u64 flags)
 	spin_unlock(&fs_info->zone_active_bgs_lock);
 	mutex_unlock(&fs_info->chunk_mutex);
 
-	if (!ret)
+	if (!ret) {
 		set_bit(BTRFS_FS_NEED_ZONE_FINISH, &fs_info->flags);
+		smp_mb__after_atomic();
+		/*
+		 * No zone gets finished after a filesystem error, don't let
+		 * anybody wait for it. Pairs with the clear in the error paths.
+		 */
+		if (unlikely(BTRFS_FS_ERROR(fs_info)))
+			clear_and_wake_up_bit(BTRFS_FS_NEED_ZONE_FINISH, &fs_info->flags);
+	}
 
 	return ret;
 }

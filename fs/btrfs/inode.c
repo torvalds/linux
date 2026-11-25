@@ -1413,6 +1413,9 @@ static noinline int cow_file_range(struct btrfs_inode *inode,
 				wait_on_bit_io(&inode->root->fs_info->flags,
 					       BTRFS_FS_NEED_ZONE_FINISH,
 					       TASK_UNINTERRUPTIBLE);
+				ret = BTRFS_FS_ERROR(fs_info);
+				if (unlikely(ret))
+					goto out_unlock;
 				continue;
 			}
 			if (done_offset) {
