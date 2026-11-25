@@ -154,6 +154,20 @@ static const char *mes_v12_1_get_misc_op_string(union MESAPI__MISC *x_pkt)
 	return op_str;
 }
 
+static u32 mes_v12_1_hws_halt_point(union MESAPI__MISC *x_pkt)
+{
+	switch (x_pkt->header.opcode) {
+	case MES_SCH_API_REMOVE_QUEUE:
+		return AMDGPU_HWS_HALT_REMOVE_QUEUE;
+	case MES_SCH_API_SUSPEND:
+		return AMDGPU_HWS_HALT_MES_SUSPEND;
+	case MES_SCH_API_RESET:
+		return AMDGPU_HWS_HALT_QUEUE_RESET;
+	default:
+		return AMDGPU_HWS_HALT_MES_OTHER;
+	}
+}
+
 static int mes_v12_1_submit_pkt_and_poll_completion(struct amdgpu_mes *mes,
 					    int xcc_id, int pipe, void *pkt,
 					    int size, int api_status_off)
@@ -251,8 +265,7 @@ static int mes_v12_1_submit_pkt_and_poll_completion(struct amdgpu_mes *mes,
 				"MES(%d, %d) failed to respond to msg=%d fence_wait_ret=%ld status=0x%x\n",
 				xcc_id, pipe, x_pkt->header.opcode, r, *status_ptr);
 
-		while (halt_if_hws_hang)
-			schedule();
+		amdgpu_hws_hang_halt(mes_v12_1_hws_halt_point(x_pkt));
 
 		r = -ETIMEDOUT;
 		goto error_wb_free;

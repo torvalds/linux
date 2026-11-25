@@ -500,11 +500,16 @@ int kfd_reset_queue_mes(struct device_queue_manager *dqm, int queue_type,
 			int pipe, int queue, unsigned int db)
 {
 	struct queue *q;
+	int r;
 
 	q = find_queue_by_doorbell_offset(dqm, db);
 	if (!q)
 		return 0;
-	return reset_queue_mes(dqm, q, queue_type, pipe, queue, db);
+
+	r = reset_queue_mes(dqm, q, queue_type, pipe, queue, db);
+	if (r)
+		amdgpu_hws_hang_halt(AMDGPU_HWS_HALT_QUEUE_RESET);
+	return r;
 }
 
 /*
@@ -2745,8 +2750,7 @@ int amdkfd_fence_wait_timeout(struct device_queue_manager *dqm,
 			 * in order not to mess up CP states before doing
 			 * scandumps for FW debugging.
 			 */
-			while (halt_if_hws_hang)
-				schedule();
+			amdgpu_hws_hang_halt(AMDGPU_HWS_HALT_REMOVE_QUEUE);
 
 			return -ETIME;
 		}
@@ -3039,8 +3043,8 @@ static int reset_queues_on_hws_hang(struct device_queue_manager *dqm, bool is_sd
 {
 	struct amdgpu_device *adev = dqm->dev->adev;
 
-	while (halt_if_hws_hang)
-		schedule();
+	amdgpu_hws_hang_halt(AMDGPU_HWS_HALT_REMOVE_QUEUE |
+			     AMDGPU_HWS_HALT_QUEUE_RESET);
 
 	if (adev->debug_disable_gpu_ring_reset) {
 		dev_info_once(adev->dev,

@@ -240,6 +240,18 @@ static const int __maybe_unused halt_if_hws_hang;
 extern bool pcie_p2p;
 #endif
 
+/* halt_if_hws_hang bitmask: places where the driver halts on a HWS/MES hang */
+#define AMDGPU_HWS_HALT_REMOVE_QUEUE	BIT(0)	/* MES REMOVE_QUEUE / HWS unmap failure */
+#define AMDGPU_HWS_HALT_MES_SUSPEND	BIT(1)	/* MES SUSPEND failure */
+#define AMDGPU_HWS_HALT_QUEUE_RESET	BIT(2)	/* HWS hung queue reset / queue reset failure */
+#define AMDGPU_HWS_HALT_MES_OTHER	BIT(3)	/* any other MES API failure */
+
+static inline void amdgpu_hws_hang_halt(u32 point)
+{
+	while (READ_ONCE(halt_if_hws_hang) & point)
+		schedule();
+}
+
 extern int amdgpu_tmz;
 extern int amdgpu_reset_method;
 

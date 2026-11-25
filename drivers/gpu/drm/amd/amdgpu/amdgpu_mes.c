@@ -366,8 +366,10 @@ int amdgpu_mes_suspend(struct amdgpu_device *adev, u32 xcc_id)
 	amdgpu_mes_lock(&adev->mes);
 	r = adev->mes.funcs->suspend_gang(&adev->mes, &input);
 	amdgpu_mes_unlock(&adev->mes);
-	if (r)
+	if (r) {
 		dev_err(adev->dev, "failed to suspend all gangs");
+		amdgpu_hws_hang_halt(AMDGPU_HWS_HALT_MES_SUSPEND);
+	}
 
 	return r;
 }
