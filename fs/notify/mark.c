@@ -335,6 +335,8 @@ void fsnotify_conn_set_children_dentry_flags(
 {
 	bool update_children;
 
+	might_sleep();
+
 	if (!conn || conn->type != FSNOTIFY_OBJ_TYPE_INODE)
 		return;
 
