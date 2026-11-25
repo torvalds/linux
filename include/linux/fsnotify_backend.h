@@ -718,7 +718,9 @@ static inline void fsnotify_update_flags(struct dentry *dentry)
 	 * by d_lock. If inotify_inode_watched changes after we have taken
 	 * d_lock, the following fsnotify_set_children_dentry_flags call will
 	 * find our entry, so it will spin until we complete here, and update
-	 * us with the new state.
+	 * us with the new state. That call may drop d_lock of the parent
+	 * and miss a dentry that is instantiated or moved in the meantime.
+	 * Such a dentry comes through here after the state has changed.
 	 */
 	if (fsnotify_inode_watches_children(dentry->d_parent->d_inode))
 		dentry->d_flags |= DCACHE_FSNOTIFY_PARENT_WATCHED;
