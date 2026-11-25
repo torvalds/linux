@@ -2505,18 +2505,37 @@ int pci_do_resource_release_and_resize(struct pci_dev *pdev, int resno, int size
 						    exclude_bars);
 }
 
-void pci_assign_unassigned_bus_resources(struct pci_bus *bus)
+/**
+ * pci_assign_unassigned_slot_resources - Size and assign resources of a slot
+ * @bus: PCI bus
+ * @slot: Slot whose bridges to size, or %PCI_SLOT_ALL_DEVICES for all
+ *	  bridges on @bus
+ *
+ * Size the bridge windows of the bridges in @slot and assign unassigned
+ * resources on @bus.
+ */
+void pci_assign_unassigned_slot_resources(struct pci_bus *bus, u16 slot)
 {
 	struct pci_dev *dev;
 	/* List of resources that want additional resources */
 	LIST_HEAD(add_list);
 
 	down_read(&pci_bus_sem);
-	for_each_pci_bridge(dev, bus)
+	for_each_pci_bridge(dev, bus) {
+		if (slot != PCI_SLOT_ALL_DEVICES &&
+		    PCI_SLOT(dev->devfn) != slot)
+			continue;
+
 		if (pci_has_subordinate(dev))
 			__pci_bus_size_bridges(dev->subordinate, &add_list);
+	}
 	up_read(&pci_bus_sem);
 	__pci_bus_assign_resources(bus, &add_list, NULL);
+}
+
+void pci_assign_unassigned_bus_resources(struct pci_bus *bus)
+{
+	pci_assign_unassigned_slot_resources(bus, PCI_SLOT_ALL_DEVICES);
 }
 EXPORT_SYMBOL_GPL(pci_assign_unassigned_bus_resources);
 
