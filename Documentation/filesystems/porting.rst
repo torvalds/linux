@@ -1442,3 +1442,14 @@ one reference for as long as ->d_children isn't empty. So d_count() of a
 directory no longer grows with the number of its children. Anything that
 compares d_count() of a directory with the number of children it expects
 needs to be adjusted. autofs was the only in-tree user that did.
+
+---
+
+**mandatory**
+
+A DCACHE_DENTRY_CURSOR dentry may show up in ->d_children of any directory
+now and not just in directories of filesystems that use dcache_dir_open().
+d_for_each_positive_child() places one when it drops ->d_lock of the parent
+to reschedule. Cursors are negative and unhashed. Anyone iterating through
+the list of children must skip them and must not grab a reference to them.
+Use d_for_each_positive_child() if you can.
