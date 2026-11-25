@@ -4227,6 +4227,7 @@ L:	platform-driver-x86@vger.kernel.org
 S:	Maintained
 W:	https://asus-linux.org/
 F:	drivers/platform/asus/asus*.c
+F:	drivers/platform/asus/asus*.h
 F:	drivers/platform/asus/eeepc*.c
 
 ASUS TF103C DOCK DRIVER
@@ -30441,6 +30442,7 @@ L:	platform-driver-x86@vger.kernel.org
 S:	Maintained
 Q:	https://patchwork.kernel.org/project/platform-driver-x86/list/
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/pdx86/platform-drivers-x86.git
+F:	drivers/platform/asus/
 F:	drivers/platform/olpc/
 F:	drivers/platform/x86/
 F:	include/linux/platform_data/x86/
