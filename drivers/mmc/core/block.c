@@ -1383,6 +1383,15 @@ static void mmc_blk_eval_resp_error(struct mmc_blk_request *brq)
 	}
 }
 
+static unsigned int mmc_blk_sbc_max_blocks(struct mmc_queue *mq)
+{
+	if (!mmc_card_mmc(mq->card))
+		return UINT_MAX;
+
+	return round_down(U16_MAX,
+			  queue_physical_block_size(mq->queue) >> SECTOR_SHIFT);
+}
+
 static void mmc_blk_data_prep(struct mmc_queue *mq, struct mmc_queue_req *mqrq,
 			      int recovery_mode, bool *do_rel_wr_p,
 			      bool *do_data_tag_p)
@@ -1440,6 +1449,10 @@ static void mmc_blk_data_prep(struct mmc_queue *mq, struct mmc_queue_req *mqrq,
 	 */
 	if (brq->data.blocks > card->host->max_blk_count)
 		brq->data.blocks = card->host->max_blk_count;
+
+	if ((md->flags & MMC_BLK_CMD23) &&
+	    brq->data.blocks > mmc_blk_sbc_max_blocks(mq))
+		brq->data.blocks = mmc_blk_sbc_max_blocks(mq);
 
 	if (brq->data.blocks > 1) {
 		/*
