@@ -31,6 +31,7 @@
 #include <linux/init.h>
 #include <linux/ioport.h>
 #include <linux/list.h>
+#include <linux/mutex.h>
 #include <linux/compiler.h>
 #include <linux/errno.h>
 #include <linux/kobject.h>
@@ -646,6 +647,17 @@ struct pci_host_bridge {
 	struct list_head windows;	/* resource_entry */
 	struct list_head dma_ranges;	/* dma ranges resource list */
 	struct list_head ports;		/* Root Port list (pci_host_port) */
+	/*
+	 * Serializes bridge window sizing, resource fitting, and assignment
+	 * below the host bridge. pci_rescan_remove_lock cannot be used for
+	 * this because these operations also run under device_lock(), e.g.,
+	 * BAR resize from sysfs or probe, and VMD probe.
+	 *
+	 * Context:
+	 *  - Nests inside pci_rescan_remove_lock and device_lock().
+	 *  - Nests outside pci_bus_sem.
+	 */
+	struct mutex	res_setup_lock;
 #ifdef CONFIG_PCI_IDE
 	u16 nr_ide_streams; /* Max streams possibly active in @ide_stream_ida */
 	struct ida ide_stream_ida;

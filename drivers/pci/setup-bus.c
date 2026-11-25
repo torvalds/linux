@@ -27,6 +27,7 @@
 #include <linux/cache.h>
 #include <linux/limits.h>
 #include <linux/lockdep.h>
+#include <linux/mutex.h>
 #include <linux/rwsem.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
@@ -39,6 +40,11 @@
 
 unsigned int pci_flags;
 EXPORT_SYMBOL_GPL(pci_flags);
+
+static struct mutex *pci_res_setup_lock(const struct pci_bus *bus)
+{
+	return &pci_find_host_bridge(bus)->res_setup_lock;
+}
 
 struct pci_dev_resource {
 	struct list_head list;
@@ -1396,6 +1402,8 @@ void __pci_bus_size_bridges(struct pci_bus *bus, struct list_head *realloc_head)
 	struct pci_host_bridge *host;
 	int hdr_type;
 
+	lockdep_assert_held(pci_res_setup_lock(bus));
+
 	list_for_each_entry(dev, &bus->devices, bus_list) {
 		struct pci_bus *b = dev->subordinate;
 		if (!b)
@@ -1459,6 +1467,7 @@ void __pci_bus_size_bridges(struct pci_bus *bus, struct list_head *realloc_head)
 
 void pci_bus_size_bridges(struct pci_bus *bus)
 {
+	guard(mutex)(pci_res_setup_lock(bus));
 	guard(rwsem_read)(&pci_bus_sem);
 	__pci_bus_size_bridges(bus, NULL);
 }
@@ -1544,6 +1553,8 @@ void __pci_bus_assign_resources(const struct pci_bus *bus,
 				struct list_head *add_list,
 				struct list_head *fail_head)
 {
+	lockdep_assert_held(pci_res_setup_lock(bus));
+
 	__pci_bus_assign_resources_one(bus, add_list, fail_head);
 
 	if (WARN_ON_ONCE(add_list && !list_empty(add_list)))
@@ -1552,6 +1563,7 @@ void __pci_bus_assign_resources(const struct pci_bus *bus,
 
 void pci_bus_assign_resources(const struct pci_bus *bus)
 {
+	guard(mutex)(pci_res_setup_lock(bus));
 	guard(rwsem_read)(&pci_bus_sem);
 	__pci_bus_assign_resources(bus, NULL, NULL);
 }
@@ -2210,6 +2222,7 @@ void pci_assign_unassigned_root_bus_resources(struct pci_bus *bus)
 	int pci_try_num = 1;
 	enum enable_type enable_local;
 
+	guard(mutex)(pci_res_setup_lock(bus));
 	guard(rwsem_read)(&pci_bus_sem);
 
 	/* Don't realloc if asked to do so */
@@ -2288,6 +2301,7 @@ static void pci_bridge_size_and_assign_resources(struct pci_dev *bridge)
 	int tried_times = 0;
 	LIST_HEAD(fail_head);
 
+	guard(mutex)(pci_res_setup_lock(bridge->bus));
 	guard(rwsem_read)(&pci_bus_sem);
 
 	while (1) {
@@ -2345,6 +2359,8 @@ static int pbus_reassign_bridge_resources(struct pci_bus *bus, struct resource *
 	LIST_HEAD(failed);
 	unsigned int i;
 	int ret = 0;
+
+	lockdep_assert_held(pci_res_setup_lock(bus));
 
 	while (!pci_is_root_bus(bus)) {
 		bridge = bus->self;
@@ -2417,6 +2433,7 @@ static int __pci_do_resource_release_and_resize(struct pci_dev *pdev,
 	unsigned int i;
 	int old, ret;
 
+	lockdep_assert_held(pci_res_setup_lock(bus));
 	lockdep_assert_held(&pci_bus_sem);
 
 	b_win = pbus_select_window(bus, res);
@@ -2511,6 +2528,7 @@ restore:
 int pci_do_resource_release_and_resize(struct pci_dev *pdev, int resno, int size,
 				       int exclude_bars)
 {
+	guard(mutex)(pci_res_setup_lock(pdev->bus));
 	guard(rwsem_read)(&pci_bus_sem);
 
 	return __pci_do_resource_release_and_resize(pdev, resno, size,
@@ -2532,6 +2550,7 @@ void pci_assign_unassigned_slot_resources(struct pci_bus *bus, u16 slot)
 	/* List of resources that want additional resources */
 	LIST_HEAD(add_list);
 
+	guard(mutex)(pci_res_setup_lock(bus));
 	guard(rwsem_read)(&pci_bus_sem);
 	for_each_pci_bridge(dev, bus) {
 		if (slot != PCI_SLOT_ALL_DEVICES &&
@@ -2552,6 +2571,7 @@ EXPORT_SYMBOL_GPL(pci_assign_unassigned_bus_resources);
 
 void pci_bus_size_and_assign_resources(struct pci_bus *bus)
 {
+	guard(mutex)(pci_res_setup_lock(bus));
 	guard(rwsem_read)(&pci_bus_sem);
 	__pci_bus_size_bridges(bus, NULL);
 	__pci_bus_assign_resources(bus, NULL, NULL);
