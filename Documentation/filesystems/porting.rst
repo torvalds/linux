@@ -1432,3 +1432,13 @@ ERR_PTR() then, e.g., when overlayfs can't look up the data of a metacopy file
 in a data-only layer. Use d_real_data_inode(), which returns the inode hosting
 the data or an ERR_PTR(), and handle the error. Use d_real_metadata_inode() for
 the inode hosting the metadata and handle its errors as well.
+
+---
+
+**mandatory**
+
+A dentry no longer holds a reference on its parent. Instead a parent holds
+one reference for as long as ->d_children isn't empty. So d_count() of a
+directory no longer grows with the number of its children. Anything that
+compares d_count() of a directory with the number of children it expects
+needs to be adjusted. autofs was the only in-tree user that did.

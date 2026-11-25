@@ -685,6 +685,47 @@ static void unlink_secondary_root(struct dentry *dentry)
 	spin_unlock(&dentry->d_sb->s_roots_lock);
 }
 
+/*
+ * A dentry doesn't hold a reference on its parent.  Instead a parent
+ * holds one reference for as long as ->d_children isn't empty.  Cursors
+ * on the list count like any other child.  So a dentry that is on the
+ * list can rely on its parent staying around and the refcount of the
+ * parent doesn't grow with the number of its children.
+ *
+ * All of the helpers below need @parent->d_lock.
+ */
+static inline void d_add_child(struct dentry *parent, struct dentry *child)
+{
+	if (hlist_empty(&parent->d_children))
+		parent->d_lockref.count++;
+	hlist_add_head(&child->d_sib, &parent->d_children);
+}
+
+static inline void d_del_child(struct dentry *parent, struct dentry *child)
+{
+	__hlist_del(&child->d_sib);
+	if (hlist_empty(&parent->d_children))
+		parent->d_lockref.count--;
+}
+
+/**
+ * d_detach_cursor - take a cursor off the list of children of its parent
+ * @cursor: the cursor, may be off the list already
+ *
+ * The cursor may have been the last child so the caller must hold a
+ * reference on the parent in addition to its ->d_lock.
+ */
+void d_detach_cursor(struct dentry *cursor)
+{
+	struct dentry *parent = cursor->d_parent;
+
+	if (hlist_unhashed(&cursor->d_sib))
+		return;
+	d_del_child(parent, cursor);
+	INIT_HLIST_NODE(&cursor->d_sib);
+	WARN_ON(!parent->d_lockref.count);
+}
+
 static inline void dentry_unlist(struct dentry *dentry)
 {
 	struct dentry *next;
@@ -700,7 +741,7 @@ static inline void dentry_unlist(struct dentry *dentry)
 		unlink_secondary_root(dentry); // secondary root goes away
 		return;
 	}
-	__hlist_del(&dentry->d_sib);
+	d_del_child(dentry->d_parent, dentry);
 	/*
 	 * Cursors can move around the list of children.  While we'd been
 	 * a normal list member, it didn't matter - ->d_sib.next would've
@@ -818,9 +859,10 @@ static bool lock_for_kill(struct dentry *dentry)
  * return %NULL.
  *
  * Once @dentry is detached from the filesystem objects, we complete
- * detaching it from dentry tree. The parent, if any, gets locked
- * and its refcount is decremented; dentry is carefully removed from
- * the tree (see dentry_unlist() for details) and marked killed
+ * detaching it from dentry tree. The parent, if any, gets locked;
+ * dentry is carefully removed from the tree (see dentry_unlist() for
+ * details), which drops the reference the parent holds for having
+ * children if that was the last one, and marked killed
  * (%DCACHE_DENTRY_KILLED set in ->d_flags).  At that point it's just
  * an inert chunk of memory, accessible only via RCU references
  * and possibly via a shrink list.  If it is not on any shrink lists,
@@ -874,7 +916,7 @@ static struct dentry *dentry_kill(struct dentry *dentry)
 	spin_unlock(&dentry->d_lock);
 	if (likely(can_free))
 		dentry_free(dentry);
-	if (parent && --parent->d_lockref.count) {
+	if (parent && parent->d_lockref.count) {
 		spin_unlock(&parent->d_lock);
 		return NULL;
 	}
@@ -2058,8 +2100,8 @@ struct dentry *d_alloc(struct dentry * parent, const struct qstr *name)
 	 * don't need child lock because it is not subject
 	 * to concurrency here
 	 */
-	dentry->d_parent = dget_dlock(parent);
-	hlist_add_head(&dentry->d_sib, &parent->d_children);
+	dentry->d_parent = parent;
+	d_add_child(parent, dentry);
 	spin_unlock(&parent->d_lock);
 
 	return dentry;
@@ -2106,8 +2148,8 @@ struct dentry *d_duplicate(struct dentry *dentry)
 	new->d_flags |= DCACHE_PAR_LOOKUP;
 	lock_map_acquire_try(&new->dep_map);
 	spin_lock(&parent->d_lock);
-	new->d_parent = dget_dlock(parent);
-	hlist_add_head(&new->d_sib, &parent->d_children);
+	new->d_parent = parent;
+	d_add_child(parent, new);
 	if (parent->d_flags & DCACHE_DISCONNECTED)
 		new->d_flags |= DCACHE_DISCONNECTED;
 	spin_unlock(&parent->d_lock);
@@ -2130,7 +2172,7 @@ struct dentry *d_alloc_cursor(struct dentry * parent)
 	struct dentry *dentry = d_alloc_anon(parent->d_sb);
 	if (dentry) {
 		dentry->d_flags |= DCACHE_DENTRY_CURSOR | DCACHE_NORCU;
-		dentry->d_parent = dget(parent);
+		dentry->d_parent = parent;
 	}
 	return dentry;
 }
@@ -2907,8 +2949,8 @@ struct dentry *__d_alloc_parallel(struct dentry *parent,
 
 	new->d_flags |= DCACHE_PAR_LOOKUP;
 	spin_lock(&parent->d_lock);
-	new->d_parent = dget_dlock(parent);
-	hlist_add_head(&new->d_sib, &parent->d_children);
+	new->d_parent = parent;
+	d_add_child(parent, new);
 	if (parent->d_flags & DCACHE_DISCONNECTED)
 		new->d_flags |= DCACHE_DISCONNECTED;
 	spin_unlock(&parent->d_lock);
@@ -3303,21 +3345,20 @@ static void __d_move(struct dentry *dentry, struct dentry *target,
 	if (!exchange) {
 		copy_name(dentry, target);
 		target->d_hash.pprev = NULL;
-		dentry->d_parent->d_lockref.count++;
-		if (dentry != old_parent) /* wasn't IS_ROOT */
-			WARN_ON(!--old_parent->d_lockref.count);
 	} else {
 		target->d_parent = old_parent;
 		swap_names(dentry, target);
 		if (!hlist_unhashed(&target->d_sib))
-			__hlist_del(&target->d_sib);
-		hlist_add_head(&target->d_sib, &target->d_parent->d_children);
+			d_del_child(dentry->d_parent, target);
+		d_add_child(old_parent, target);
 		__d_rehash(target);
 		fsnotify_update_flags(target);
 	}
-	if (!hlist_unhashed(&dentry->d_sib))
-		__hlist_del(&dentry->d_sib);
-	hlist_add_head(&dentry->d_sib, &dentry->d_parent->d_children);
+	if (dentry != old_parent) /* wasn't IS_ROOT */
+		d_del_child(old_parent, dentry);
+	d_add_child(dentry->d_parent, dentry);
+	/* Whoever moves the last child out of a directory has it pinned. */
+	WARN_ON(!old_parent->d_lockref.count);
 	__d_rehash(dentry);
 	fsnotify_update_flags(dentry);
 	fscrypt_handle_d_move(dentry);
