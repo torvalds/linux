@@ -784,14 +784,7 @@ stack dumps.
 
 Therefore, the most useful backtraces should distill the relevant
 information from the dump, which makes it easier to focus on the real
-issue. Here is an example of a well-trimmed backtrace::
-
-  unchecked MSR access error: WRMSR to 0xd51 (tried to write 0x0000000000000064)
-  at rIP: 0xffffffffae059994 (native_write_msr+0x4/0x20)
-  Call Trace:
-  mba_wrmsr
-  update_domains
-  rdtgroup_mkdir
+issue.
 
 Commentary
 ^^^^^^^^^^
