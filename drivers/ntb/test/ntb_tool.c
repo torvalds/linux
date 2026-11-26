@@ -1601,7 +1601,22 @@ static void tool_setup_dbgfs(struct tool_ctx *tc)
 
 static void tool_clear_dbgfs(struct tool_ctx *tc)
 {
+	int pidx, widx;
+
 	debugfs_remove_recursive(tc->dbgfs_dir);
+	tc->dbgfs_dir = NULL;
+
+	/*
+	 * The memory window files lived in tc->dbgfs_dir and are gone now.
+	 * Forget their dentries so that tool_clear_mws() doesn't remove
+	 * them a second time.
+	 */
+	for (widx = 0; widx < tc->outmw_cnt; widx++)
+		tc->outmws[widx].dbgfs_file = NULL;
+
+	for (pidx = 0; pidx < tc->peer_cnt; pidx++)
+		for (widx = 0; widx < tc->peers[pidx].inmw_cnt; widx++)
+			tc->peers[pidx].inmws[widx].dbgfs_file = NULL;
 }
 
 static int tool_probe(struct ntb_client *self, struct ntb_dev *ntb)
