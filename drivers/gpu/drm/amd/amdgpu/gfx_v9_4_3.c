@@ -2446,7 +2446,11 @@ static int gfx_v9_4_3_perf_monitor_ptl_init(struct amdgpu_device *adev, bool ena
 
 	ptl->hw_supported_state = AMDGPU_PTL_HW_SUPPORTED;
 
-	atomic_set(&ptl->disable_ref, 0);
+	/*
+	 * disable_ref counts the KFD processes holding a PTL disable request.
+	 * They survive GPU reset and suspend/resume, so it must not be reset
+	 * here.
+	 */
 	if (!enable && !amdgpu_in_reset(adev) && !adev->in_suspend) {
 		dev_dbg(adev->dev,
 			"PTL disabled (amdgpu.ptl=%d)\
