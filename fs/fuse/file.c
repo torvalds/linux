@@ -947,6 +947,21 @@ struct fuse_fill_read_data {
 	unsigned int nr_bytes;
 };
 
+/*
+ * This function checks whether the index is within the async part of the
+ * readahead window:
+ *
+ * |<---------- ra->size ---------->|
+ * ^             |<-- async_size -->|
+ * |
+ * ra->start
+ */
+static bool fuse_ra_is_async(const struct file_ra_state *ra, pgoff_t index)
+{
+	return ra->async_size && index < ra->start + ra->size &&
+		index >= ra->start + ra->size - ra->async_size;
+}
+
 /* forward declarations */
 static bool fuse_folios_need_send(struct fuse_conn *fc, loff_t pos,
 				  unsigned len, struct fuse_args_pages *ap,
@@ -975,7 +990,7 @@ static int fuse_handle_readahead(struct folio *folio,
 	}
 	if (!ia) {
 		if (fuse_chan_num_background(fc->chan) >= fc->congestion_threshold &&
-		    rac->ra->async_size >= readahead_count(rac))
+		    fuse_ra_is_async(rac->ra, readahead_index(rac)))
 			/*
 			 * Congested and only async pages left, so skip the
 			 * rest.
