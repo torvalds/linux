@@ -567,8 +567,10 @@ static int finish_verity(struct btrfs_inode *inode, const void *desc,
 	if (ret)
 		goto end_trans;
 	ret = del_orphan(trans, inode);
-	if (ret)
+	if (ret) {
+		btrfs_abort_transaction(trans, ret);
 		goto end_trans;
+	}
 	/* Now that rollback is no longer possible, set S_VERITY. */
 	btrfs_sync_inode_flags_to_i_flags(inode);
 	clear_bit(BTRFS_INODE_VERITY_IN_PROGRESS, &inode->runtime_flags);
