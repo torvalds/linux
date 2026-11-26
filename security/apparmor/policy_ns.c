@@ -325,6 +325,14 @@ static void destroy_ns(struct aa_ns *ns)
 				    ns_unconfined(ns->parent));
 		write_unlock_irqrestore(&ns->labels.lock, flags);
 	}
+	/*
+	 * Compound labels (e.g. outer//&:ns:profile) live in the labelset
+	 * of their deepest ns, and their proxy holds a ref on them. That
+	 * circular ref is only broken when the label is updated as stale.
+	 * Nothing else walks a removed ns's labelset, so do it now, else
+	 * the labels, the profiles they reference and @ns itself are leaked.
+	 */
+	__aa_labelset_update_subtree(ns);
 	__aafs_ns_rmdir(ns);
 	mutex_unlock(&ns->lock);
 }
