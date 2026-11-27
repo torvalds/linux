@@ -555,7 +555,10 @@ static int pcie_tgt_init_data(struct arm_cspmu *cspmu)
 
 	rentry = list_first_entry_or_null(
 		&resource_list, struct resource_entry, node);
-	if (rentry) {
+	if (!rentry) {
+		dev_err(dev, "no address filter resource\n");
+		ret = -ENODEV;
+	} else {
 		data->addr_filter_reg = devm_ioremap_resource(dev, rentry->res);
 		ret = 0;
 	}
