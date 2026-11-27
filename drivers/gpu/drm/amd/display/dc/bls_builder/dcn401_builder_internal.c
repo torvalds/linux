@@ -323,22 +323,34 @@ static bool check_odm_combine(const struct dc *dc,
 	return count;
 }
 
+/*
+ * Each OPP head has the same number of bottom pipes, at most one, on its OTG
+ * and OPP. The stream has at most DCN401_MAX_DPP_PIPES DPP pipes.
+ */
 static bool check_mpc_blend(const struct dc *dc,
 		const struct dc_state *state, unsigned int i)
 {
-	struct dc_state_facts facts;
+	const struct pipe_ctx *opp_head = dcn401_otg_master(state,
+			state->streams[i]);
+	const struct pipe_ctx *pipe = NULL;
+	unsigned int count = 0, per_opp_head = 0, total = 0;
 
 	(void)dc;
-	dc_state_facts_derive(state, &facts);
-	/*
-	 * At most one bottom pipe, on the master's OTG and OPP. A bottom pipe
-	 * and ODM do not go together.
-	 */
-	return facts.global.blend_tree[i].dpp_pipe_count <= 2 &&
-			facts.global.blend_tree[i].on_otg_master_blocks &&
-			(facts.global.blend_tree[i].dpp_pipe_count == 1 ||
-			!dc_state_facts_any_pipe(&facts, (uint8_t)i,
-			DC_TRAIT_MATCH(DC_PIPE_TRAIT_ODM, 0)));
+	for (; opp_head; opp_head = opp_head->next_odm_pipe) {
+		count = 0;
+		for (pipe = opp_head; pipe; pipe = pipe->bottom_pipe)
+			if (!DCN401_SAME_INST(pipe->stream_res.tg,
+					opp_head->stream_res.tg) ||
+					!DCN401_SAME_INST(pipe->stream_res.opp,
+					opp_head->stream_res.opp) ||
+					++count > 2)
+				return false;
+		if (per_opp_head && count != per_opp_head)
+			return false;
+		per_opp_head = count;
+		total += count;
+	}
+	return per_opp_head && total <= DCN401_MAX_DPP_PIPES;
 }
 
 static bool check_otg_master_blocks(const struct dc *dc,

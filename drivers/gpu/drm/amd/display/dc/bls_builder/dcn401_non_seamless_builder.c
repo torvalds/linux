@@ -16,7 +16,7 @@
  * OTG, and the commit runs the seamless update's front end for it when its
  * pipes or planes change. Planes are added later by
  * DCN_DECL_SEAMLESS_UPDATE. Each stream is in ODM bypass, 2:1, 3:1 or 4:1,
- * with one OPP head and at most one DPP pipe per slice.
+ * with one OPP head per slice and one or two DPP pipes per OPP head.
  *
  * The sequence follows legacy_commit_state_hw on dcn401: the same leaf
  * calls in the same order, including the calls DC1 repeats. Everything is

@@ -15,8 +15,8 @@
  */
 
 /*
- * The support check allows the OTG master and one MPC bottom pipe, or up to
- * four ODM slices with one DPP pipe each.
+ * The support check allows up to four ODM slices with one DPP pipe each, or
+ * up to two ODM slices with one MPC bottom pipe each.
  */
 #define DCN401_MAX_OPP_HEADS 4
 #define DCN401_MAX_DPP_PIPES DCN401_MAX_OPP_HEADS
