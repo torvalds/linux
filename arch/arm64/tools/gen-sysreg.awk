@@ -9,8 +9,8 @@ function block_current() {
 }
 
 # Log an error and terminate
-function fatal(msg) {
-	print "Error at " NR ": " msg > "/dev/stderr"
+function fatal(msg, line) {
+	print "Error at " (line ? line : NR) ": " msg > "/dev/stderr"
 
 	printf "Current block nesting:"
 
@@ -123,6 +123,11 @@ END {
 
 	if (__current_block_depth != 0)
 		fatal("Missing terminator for " block_current() " block")
+
+	# A Fields or Mapping target may be defined after its user.
+	for (line in refs)
+		if (!(refs[line] in defined_regs))
+			fatal("Undefined Fields or Mapping target " refs[line], line)
 
 	print "#endif /* __ASM_SYSREG_DEFS_H */"
 }
@@ -240,6 +245,8 @@ $1 == "EndSysreg" && block_current() == "Sysreg" {
 
 	print "/* For " reg " fields see " $2 " */"
 	print ""
+
+	refs[NR] = $2
 
 	next_bit = -1
 	res0 = $2 "_RES0"
