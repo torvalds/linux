@@ -20,9 +20,12 @@ SECTIONS
 		__efistub__gzdata_end = .;
 		*(.rodata* .init.rodata* .srodata*)
 
-		. = ALIGN(4);
+		. = ALIGN(8);
+		__efistub_zboot_load_size = .;
+		QUAD(zboot_load_size);
 		__efistub_code_size = .;
 		LONG(zboot_code_size);
+
 
 		_etext = ALIGN(4096);
 		. = _etext;

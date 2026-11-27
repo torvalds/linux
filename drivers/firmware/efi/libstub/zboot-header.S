@@ -18,7 +18,11 @@ __efistub_efi_zboot_header:
 	.ascii		"zimg"					// image type
 	.long		__efistub__gzdata_start - .Ldoshdr	// payload offset
 	.long		__efistub__gzdata_size			// payload size
-	.long		0, 0					// reserved
+#ifdef CONFIG_64BIT
+	.quad		zboot_load_size				// load size
+#else
+	.long		zboot_load_size, 0x0			// load size
+#endif
 	.asciz		COMP_TYPE				// compression type
 	.org		.Ldoshdr + 0x38
 	.long		LINUX_PE_MAGIC
