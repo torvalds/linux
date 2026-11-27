@@ -439,7 +439,7 @@ static enum bls_builder_result dcn401_check_one_stream(const struct dc *dc,
 	CHECK_STREAM_CONDITION(abm, "ABM level is set");
 	CHECK_STREAM_RESOURCE(otg_master_present,
 			"stream has no otg master, or more than one");
-	CHECK_STREAM_CONDITION(odm_combine, "odm is not bypass, 2:1 or 3:1");
+	CHECK_STREAM_CONDITION(odm_combine, "odm is not bypass, 2:1, 3:1 or 4:1");
 	CHECK_STREAM_CONDITION(mpc_blend,
 			"more than one bottom pipe, off the otg or opp, or with odm");
 	CHECK_STREAM_RESOURCE(otg_master_blocks,

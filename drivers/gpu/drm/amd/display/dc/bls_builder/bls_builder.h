@@ -14,7 +14,7 @@
 #include "bls_builder/bls_builder_legacy_init.h"
 #include "pmfw_messenger/pmfw_messenger.h"
 
-#define DC2_BLS_MAX_STEPS 192
+#define DC2_BLS_MAX_STEPS 256
 
 enum bls_builder_result {
 	BLS_BUILD_SUCCESS,

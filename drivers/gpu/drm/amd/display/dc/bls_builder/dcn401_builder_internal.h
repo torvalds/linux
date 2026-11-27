@@ -16,9 +16,9 @@
 
 /*
  * The support check allows the OTG master and one MPC bottom pipe, or up to
- * three ODM slices with one DPP pipe each.
+ * four ODM slices with one DPP pipe each.
  */
-#define DCN401_MAX_OPP_HEADS 3
+#define DCN401_MAX_OPP_HEADS 4
 #define DCN401_MAX_DPP_PIPES DCN401_MAX_OPP_HEADS
 
 void dcn401_commit_check_failed(const struct dc *dc, const char *msg);
