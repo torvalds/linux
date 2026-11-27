@@ -4522,8 +4522,23 @@ static int prepare_allocation_zoned(struct btrfs_fs_info *fs_info,
 			     &bg->runtime_flags))
 			continue;
 
-		if (avail < ffe_ctl->num_bytes)
+		/*
+		 * If we have less space available in the block-group but can
+		 * fit the allocation into the hinted block-group if we shrink
+		 * it, fill up the block-group.
+		 */
+		if (avail < ffe_ctl->num_bytes) {
+			avail = round_down(avail, fs_info->sectorsize);
+			if (avail >= ffe_ctl->min_alloc_size &&
+			    in_range(ffe_ctl->hint_byte, bg->start, bg->length)) {
+				if (ffe_ctl->ram_bytes == ffe_ctl->num_bytes)
+					ffe_ctl->ram_bytes = avail;
+				ffe_ctl->num_bytes = avail;
+				block_group = bg;
+				break;
+			}
 			continue;
+		}
 
 		/*
 		 * Remember the first block-group that fits the allocation. Then
