@@ -515,15 +515,21 @@ smb3_negotiate_wsize(struct cifs_tcon *tcon, struct smb3_fs_context *ctx)
 {
 	struct TCP_Server_Info *server = tcon->ses->server;
 	unsigned int wsize;
+#ifdef CONFIG_CIFS_SMB_DIRECT
+	struct smbdirect_socket_parameters sp;
+#endif
 
 	/* start with specified wsize, or default */
 	wsize = ctx->got_wsize ? ctx->vol_wsize : SMB3_DEFAULT_IOSIZE;
 	wsize = min_t(unsigned int, wsize, server->max_write);
 #ifdef CONFIG_CIFS_SMB_DIRECT
-	if (server->rdma) {
-		struct smbdirect_socket_parameters sp;
-
-		smbd_get_parameters(server, &sp);
+	/*
+	 * Without a connection there are no RDMA limits, the zeros would
+	 * underflow below. The caller keeps the limits of the last
+	 * connection, see cifs_negotiate_wsize(), and
+	 * cifs_renegotiate_iosize() applies the ones of the next one.
+	 */
+	if (server->rdma && smbd_get_parameters(server, &sp) == 0) {
 		if (server->sign)
 			/*
 			 * Account for SMB2 data transfer packet header and
@@ -566,15 +572,21 @@ smb3_negotiate_rsize(struct cifs_tcon *tcon, struct smb3_fs_context *ctx)
 {
 	struct TCP_Server_Info *server = tcon->ses->server;
 	unsigned int rsize;
+#ifdef CONFIG_CIFS_SMB_DIRECT
+	struct smbdirect_socket_parameters sp;
+#endif
 
 	/* start with specified rsize, or default */
 	rsize = ctx->got_rsize ? ctx->vol_rsize : SMB3_DEFAULT_IOSIZE;
 	rsize = min_t(unsigned int, rsize, server->max_read);
 #ifdef CONFIG_CIFS_SMB_DIRECT
-	if (server->rdma) {
-		struct smbdirect_socket_parameters sp;
-
-		smbd_get_parameters(server, &sp);
+	/*
+	 * Without a connection there are no RDMA limits, the zeros would
+	 * underflow below. The caller keeps the limits of the last
+	 * connection, see cifs_negotiate_rsize(), and
+	 * cifs_renegotiate_iosize() applies the ones of the next one.
+	 */
+	if (server->rdma && smbd_get_parameters(server, &sp) == 0) {
 		if (server->sign)
 			/*
 			 * Account for SMB2 data transfer packet header and

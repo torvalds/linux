@@ -394,8 +394,8 @@ out:
 	if (server->smbd_conn) {
 		struct smbdirect_socket_parameters sp;
 
-		smbd_get_parameters(server, &sp);
-		stream->sreq_max_segs = sp.max_frmr_depth;
+		if (smbd_get_parameters(server, &sp) == 0)
+			stream->sreq_max_segs = sp.max_frmr_depth;
 	}
 #endif
 }
@@ -613,8 +613,8 @@ static int cifs_prepare_read(struct netfs_io_subrequest *subreq)
 	if (server->smbd_conn) {
 		struct smbdirect_socket_parameters sp;
 
-		smbd_get_parameters(server, &sp);
-		rreq->io_streams[0].sreq_max_segs = sp.max_frmr_depth;
+		if (smbd_get_parameters(server, &sp) == 0)
+			rreq->io_streams[0].sreq_max_segs = sp.max_frmr_depth;
 	}
 #endif
 	return 0;

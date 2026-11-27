@@ -403,17 +403,24 @@ static void smbd_put_socket(struct smbdirect_socket *sc)
  * The copy is done under server->srv_lock, which also prevents
  * server->smbd_conn from being destroyed, see smbd_destroy().
  *
- * If there's no connection (anymore), *sp is filled with zeros.
+ * If there's no connection (anymore), *sp is filled with zeros and
+ * -ENOTCONN is returned, the callers must not use the zeros as limits.
  */
-void smbd_get_parameters(struct TCP_Server_Info *server,
-			 struct smbdirect_socket_parameters *sp)
+int smbd_get_parameters(struct TCP_Server_Info *server,
+			struct smbdirect_socket_parameters *sp)
 {
+	int ret = 0;
+
 	spin_lock(&server->srv_lock);
-	if (server->smbd_conn && server->smbd_conn->socket)
+	if (server->smbd_conn && server->smbd_conn->socket) {
 		*sp = *smbdirect_socket_get_current_parameters(server->smbd_conn->socket);
-	else
+	} else {
 		memset(sp, 0, sizeof(*sp));
+		ret = -ENOTCONN;
+	}
 	spin_unlock(&server->srv_lock);
+
+	return ret;
 }
 
 struct smbd_connection *smbd_get_connection(
