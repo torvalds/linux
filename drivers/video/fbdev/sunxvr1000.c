@@ -154,18 +154,21 @@ static int gfb_probe(struct platform_device *op)
 	if (err < 0) {
 		printk(KERN_ERR "gfb: Could not register framebuffer %pOF\n",
 		       dp);
-		goto err_unmap_fb;
+		goto err_dealloc_cmap;
 	}
 
 	dev_set_drvdata(&op->dev, info);
 
 	return 0;
 
+err_dealloc_cmap:
+	fb_dealloc_cmap(&gp->info->cmap);
+
 err_unmap_fb:
 	of_iounmap(&op->resource[6], gp->fb_base, gp->fb_size);
 
 err_release_fb:
-        framebuffer_release(info);
+	framebuffer_release(info);
 
 err_out:
 	return err;
