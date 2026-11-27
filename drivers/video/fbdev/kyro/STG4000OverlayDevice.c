@@ -376,6 +376,9 @@ int SetOverlayViewPort(volatile STG4000REG __iomem *pSTGReg,
 	ulFxScale = (ulDest << 11) / ulSrc;	/* fixed point scale factor */
 	ulFxOffset = (srcDest.lDstY2 - srcDest.ulDstY2) << 11;
 
+	if (!ulFxScale)
+		return -EINVAL;
+
 	ulSrcBottom = ulSrcBottom - (ulFxOffset / ulFxScale);
 	ulSrc = ulSrcBottom - ulSrcTop;
 	ulHeight = ulSrc;
