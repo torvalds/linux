@@ -2010,7 +2010,28 @@ static bool hvhe_possible(const struct arm64_cpu_capabilities *entry,
 
 bool cpu_supports_bbml3(void)
 {
-	/* CPUs that support BBML3 but dont advertise through ID_AA64MMFR2_EL1 */
+	/*
+	 * CPUs that support BBML3 but don't advertise through ID_AA64MMFR2_EL1.
+	 *
+	 * The following CPUs advertise BBML2 and are known not to raise
+	 * conflict aborts, but are excluded because of errata that can cause a
+	 * load or store to livelock when changing mapping size without
+	 * break-before-make:
+	 *
+	 *   3043240: Cortex-X925
+	 *   3043263: Cortex-X4
+	 *   3053180: Neoverse-V3 and Neoverse-V3AE
+	 *   3683289: C1-Ultra and C1-Premium (before r1p1)
+	 *   3696239: Cortex-X3
+	 *   3696242: Neoverse-V2
+	 *   3696244: Cortex-A710 and Cortex-X2
+	 *   3696250: Neoverse-N2
+	 *   3696285: Neoverse-V1
+	 *   4196850: C2-Ultra
+	 *
+	 * Cortex-A510 also advertises BBML2 but can generate conflict aborts,
+	 * independently of errata, so it does not meet the BBML3 requirements.
+	 */
 	static const struct midr_range supports_bbml3_list[] = {
 		MIDR_ALL_VERSIONS(MIDR_NVIDIA_OLYMPUS),
 		MIDR_ALL_VERSIONS(MIDR_NVIDIA_RIGEL),
