@@ -41,7 +41,7 @@
 struct yogafan_config {
 	int multiplier;
 	int fan_count;
-	const char *paths[2];
+	const char *paths[MAX_FANS];
 };
 
 struct yoga_fan_data {
@@ -98,6 +98,14 @@ static const struct yogafan_config yoga_pro_83dn_cfg = {
 	.fan_count = 2,
 	.paths = { "\\_SB.PC00.LPCB.EC0.FANS",
 		   "\\_SB.PC00.LPCB.EC0.FA2S" }
+};
+
+static const struct yogafan_config legion_8bit_triple_cfg = {
+	.multiplier = 100,
+	.fan_count = 3,
+	.paths = { "\\_SB.PCI0.LPC0.EC0.FANS",
+		   "\\_SB.PCI0.LPC0.EC0.FA2S",
+		   "\\_SB.PCI0.LPC0.EC0.FASF" }
 };
 
 static void apply_rllag_filter(struct yoga_fan_data *data, int idx, long raw_rpm)
@@ -253,7 +261,7 @@ static const struct dmi_system_id yogafan_quirks[] = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
 			DMI_MATCH(DMI_PRODUCT_FAMILY, "Legion Pro 7 16AFR10H"),
 		},
-		.driver_data = (void *)&xiaoxin_8bit_dual_cfg,
+		.driver_data = (void *)&legion_8bit_triple_cfg,
 	},
 	{
 		.ident = "Lenovo Yoga Pro 7 14IAH10",
