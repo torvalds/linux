@@ -1101,6 +1101,13 @@ static void ntb_transport_link_work(struct work_struct *work)
 	/* Publish the link only after every QP has been set up. */
 	atomic_set_release(&nt->link_is_up, true);
 
+	/*
+	 * Order the link_is_up store before the client_ready loads below, so
+	 * that this path or ntb_transport_link_up() is guaranteed to see the
+	 * other's flag. Pairs with smp_mb() in ntb_transport_link_up().
+	 */
+	smp_mb();
+
 	for (i = 0; i < nt->qp_count; i++) {
 		struct ntb_transport_qp *qp = &nt->qp_vec[i];
 
@@ -2399,6 +2406,9 @@ void ntb_transport_link_up(struct ntb_transport_qp *qp)
 		return;
 
 	atomic_set(&qp->client_ready, true);
+
+	/* Pairs with the barrier in ntb_transport_link_work(). */
+	smp_mb();
 
 	ntb_transport_schedule_qp_link(qp, 0);
 }
