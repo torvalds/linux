@@ -317,14 +317,14 @@ struct btrfs_ordered_extent *btrfs_alloc_ordered_extent(
 	 * So here we always pass 0 as offset for NOCOW/PREALLOC ordered extents,
 	 * or btrfs_split_ordered_extent() cannot handle it correctly.
 	 */
-	if (flags & ((1U << BTRFS_ORDERED_NOCOW) | (1U << BTRFS_ORDERED_PREALLOC)))
+	if (flags & ((1U << BTRFS_ORDERED_NOCOW) | (1U << BTRFS_ORDERED_PREALLOC))) {
 		entry = alloc_ordered_extent(inode, file_offset,
 					     file_extent->num_bytes,
 					     file_extent->num_bytes,
 					     file_extent->disk_bytenr + file_extent->offset,
 					     file_extent->num_bytes, 0, flags,
 					     file_extent->compression);
-	else
+	} else {
 		entry = alloc_ordered_extent(inode, file_offset,
 					     file_extent->num_bytes,
 					     file_extent->ram_bytes,
@@ -332,6 +332,9 @@ struct btrfs_ordered_extent *btrfs_alloc_ordered_extent(
 					     file_extent->disk_num_bytes,
 					     file_extent->offset, flags,
 					     file_extent->compression);
+		WRITE_ONCE(inode->last_alloc,
+			file_extent->disk_bytenr + file_extent->disk_num_bytes - 1);
+	}
 	if (!IS_ERR(entry))
 		insert_ordered_extent(entry);
 	return entry;

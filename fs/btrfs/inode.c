@@ -1142,6 +1142,10 @@ u64 btrfs_get_extent_allocation_hint(struct btrfs_inode *inode, u64 start,
 	struct extent_map_tree *em_tree = &inode->extent_tree;
 	struct extent_map *em;
 	u64 alloc_hint = 0;
+	u64 last_alloc = READ_ONCE(inode->last_alloc);
+
+	if (btrfs_is_zoned(inode->root->fs_info) && last_alloc)
+		return last_alloc;
 
 	read_lock(&em_tree->lock);
 	em = btrfs_search_extent_mapping(em_tree, start, num_bytes);
@@ -8038,6 +8042,7 @@ struct inode *btrfs_alloc_inode(struct super_block *sb)
 	ei->new_delalloc_bytes = 0;
 	ei->defrag_bytes = 0;
 	ei->disk_i_size = 0;
+	ei->last_alloc = 0;
 	ei->flags = 0;
 	ei->ro_flags = 0;
 	/*
