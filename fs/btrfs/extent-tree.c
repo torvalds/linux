@@ -4363,6 +4363,10 @@ static int find_free_extent_update_loop(struct btrfs_fs_info *fs_info,
 		return -ENOSPC;
 
 	ffe_ctl->index = 0;
+
+	if (ffe_ctl->loop == LOOP_ALLOC_CHUNK && ffe_ctl->want_new_bg &&
+	    ffe_ctl->new_bg_retries++ < BTRFS_ZONED_NEW_BG_RETRIES)
+		ffe_ctl->loop--;
 	/*
 	 * We want to skip the LOOP_CACHING_WAIT step if we don't have any
 	 * uncached bgs and we've already done a full search through.
@@ -4643,6 +4647,7 @@ static noinline int find_free_extent(struct btrfs_root *root,
 	ffe_ctl->max_extent_size = 0;
 	ffe_ctl->total_free_space = 0;
 	ffe_ctl->want_new_bg = false;
+	ffe_ctl->new_bg_retries = 0;
 	ffe_ctl->found_offset = 0;
 	ffe_ctl->policy = BTRFS_EXTENT_ALLOC_CLUSTERED;
 	ffe_ctl->size_class = btrfs_calc_block_group_size_class(ffe_ctl->num_bytes);

@@ -90,7 +90,12 @@ struct find_free_extent_ctl {
 
 	/* Allocate a new block-group */
 	bool want_new_bg;
+
+	/* Retry counter for allocating new block-groups */
+	u8 new_bg_retries;
 };
+
+#define BTRFS_ZONED_NEW_BG_RETRIES	3
 
 enum btrfs_inline_ref_type {
 	BTRFS_REF_TYPE_INVALID,
