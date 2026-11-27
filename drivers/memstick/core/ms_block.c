@@ -1276,6 +1276,11 @@ static int msb_read_bad_block_table(struct msb_data *msb, int block_nr)
 	if (!data_size)
 		return 0;
 
+	if (data_size < 0 || data_size > msb->block_size) {
+		pr_err("Invalid bad block table size: %d\n", data_size);
+		return -EINVAL;
+	}
+
 	page = data_offset / msb->page_size;
 	page_offset = data_offset % msb->page_size;
 	size_to_read =
