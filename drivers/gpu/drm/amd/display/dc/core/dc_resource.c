@@ -4688,9 +4688,12 @@ enum dc_status resource_validate_probe_set(struct dc *dc,
 		/* These global probes support a one-frame measurement and reset. */
 		case DC_PROBE_PEAK_MEM_BW:
 		case DC_PROBE_PEAK_MEM_BW_STRESSED:
-		case DC_PROBE_AVG_MEM_BW:
 		case DC_PROBE_MEM_LATENCY:
 		case DC_PROBE_PREFETCH_DATA_SIZE:
+			break;
+		/* Average bandwidth also supports a one-shot stream window. */
+		case DC_PROBE_AVG_MEM_BW:
+			supports_stream = true;
 			break;
 		/* The urgent counters additionally support polling, and a stream scope. */
 		case DC_PROBE_URGENT_ASSERTION_COUNT:

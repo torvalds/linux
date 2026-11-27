@@ -13,6 +13,11 @@
  * Each value names a measurable quantity as an abstraction. DC resolves it to
  * whatever HW measurement block fulfills it. DM never selects the HW block.
  *
+ * DC_PROBE_AVG_MEM_BW supports a one-shot stream window with
+ * DC_PROBE_SCOPE_STREAM, allowing DM to exclude vblank from the average.
+ * The stream selects the timing window, while bandwidth covers the memory
+ * subsystem. Without a window, the average covers one whole frame.
+ *
  * DC_PROBE_URGENT_ASSERTION_COUNT and DC_PROBE_URGENT_REQUEST_COUNT are
  * measured continuously with DC_PROBE_MEASURING, or as a one shot with
  * DC_PROBE_MEASURED, which can be scoped to one frame or to a window of one

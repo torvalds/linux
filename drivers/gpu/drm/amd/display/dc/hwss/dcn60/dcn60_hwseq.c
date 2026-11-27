@@ -1020,10 +1020,10 @@ static struct timing_generator *dcn60_get_ref_tg_for_hubbub_probe(
 }
 
 /**
- * dcn60_build_urgent_window_sequence - Build the BLS sequence for one urgent window.
+ * dcn60_build_hubbub_window_sequence() - Build the BLS sequence for one probe window.
  * @dc:        DC structure
  * @context:   Committed dc state to resolve streams from
- * @probe:     Urgent probe state scoped to a window of a stream
+ * @probe:     Probe state scoped to a window of a stream
  * @status:    Result sink for the sequence
  * @seq_state: Sequence to append steps to
  *
@@ -1038,7 +1038,7 @@ static struct timing_generator *dcn60_get_ref_tg_for_hubbub_probe(
  * sampled once after the counter has been read, so the sample does not disturb the
  * window. No steps are added when prerequisites are not met.
  */
-static void dcn60_build_urgent_window_sequence(
+static void dcn60_build_hubbub_window_sequence(
 		struct dc *dc,
 		struct dc_state *context,
 		const struct dc_probe_state *probe,
@@ -1062,6 +1062,22 @@ static void dcn60_build_urgent_window_sequence(
 
 	if (!start_line)
 		start_line = otg_pipe->stream->timing.v_total - otg_pipe->stream->timing.v_front_porch;
+
+	if (probe->type == DC_PROBE_AVG_MEM_BW) {
+		if (!hubbub->funcs->perfmon.start_measuring_in_order_bandwidth
+				|| !hubbub->funcs->perfmon.get_in_order_bandwidth_mbps)
+			return;
+
+		status->valid = true;
+		hwss_add_hubbub_perfmon_reset(seq_state, hubbub);
+		hwss_add_tg_wait_for_position(seq_state, ref_tg, start_line, 0, NULL);
+		hwss_add_hubbub_perfmon_start_in_order_bw(seq_state, hubbub);
+		hwss_add_tg_wait_for_position(seq_state, ref_tg, end_line, start_line,
+				&status->valid);
+		hwss_add_hubbub_perfmon_get_in_order_bw(seq_state, hubbub,
+				refclk_mhz, 0, &status->u.bandwidth_mbps, NULL);
+		return;
+	}
 
 	if (probe->type == DC_PROBE_URGENT_REQUEST_COUNT) {
 		if (!hubbub->funcs->perfmon.start_measuring_urgent_request_count ||
@@ -1136,7 +1152,7 @@ static void dcn60_build_hubbub_perfmon_sequence(
 	}
 
 	if (dc_probe_scope_is_windowed(&probe->scope)) {
-		dcn60_build_urgent_window_sequence(dc, context, probe, status, &seq_state);
+		dcn60_build_hubbub_window_sequence(dc, context, probe, status, &seq_state);
 		return;
 	}
 
@@ -1381,7 +1397,7 @@ static void dcn60_update_probe_status(
 
 	/* A window is valid only if its sequence was built and the end line was not missed. */
 	if (probe->target_state == DC_PROBE_MEASURED && dc_probe_scope_is_windowed(&probe->scope))
-		status->valid = result.valid;
+		status->valid = status->valid && result.valid;
 }
 
 /**
