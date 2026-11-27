@@ -2241,6 +2241,35 @@ TRACE_EVENT(btrfs_find_free_extent_have_block_group,
 				 BTRFS_GROUP_FLAGS))
 );
 
+TRACE_EVENT(prepare_allocation_zoned,
+
+	TP_PROTO(const struct btrfs_fs_info *fs_info,
+		 u64 hint_byte, const struct btrfs_block_group *block_group),
+
+	TP_ARGS(fs_info, hint_byte, block_group),
+
+	TP_STRUCT__entry_btrfs(
+		__field(	u64,	hint_byte		)
+		__field(	u64,	bg_start		)
+		__field(	u64,	bg_flags		)
+		__field(	bool,	hit			)
+	),
+
+	TP_fast_assign_btrfs(fs_info,
+		__entry->hint_byte	= hint_byte;
+		__entry->bg_start	= block_group ? block_group->start : 0;
+		__entry->bg_flags	= block_group ? block_group->flags : 0;
+		__entry->hit		= block_group && in_range(hint_byte,
+						block_group->start,
+						block_group->length);
+	),
+
+	TP_printk_btrfs("hint=%llu block_group=%llu bg_flags=%llu(%s) hit=%d",
+			__entry->hint_byte, __entry->bg_start, __entry->bg_flags,
+			__print_flags((unsigned long)__entry->bg_flags, "|",
+				BTRFS_GROUP_FLAGS), __entry->hit)
+);
+
 DECLARE_EVENT_CLASS(btrfs__reserve_extent,
 
 	TP_PROTO(const struct btrfs_block_group *block_group,
