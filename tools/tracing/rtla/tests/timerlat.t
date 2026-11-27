@@ -138,6 +138,8 @@ check_top_hist "with trace output at end" \
 	"timerlat TOOL -d 1s --on-end trace" 0 "^  Saving trace to timerlat_trace.txt$"
 check_top_q_hist "action with no threshold" \
 	"timerlat TOOL -d 1s --on-threshold shell,command='echo BAD'" 0 "" "BAD"
+check "action with --aa-only" \
+	"timerlat top --aa-only 1 --on-threshold shell,command='echo TestOutput'" 2 "^TestOutput$"
 
 # BPF action program tests
 if [ "$option" -eq 0 ]
