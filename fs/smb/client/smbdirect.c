@@ -220,6 +220,8 @@ void smbd_destroy(struct TCP_Server_Info *server)
  */
 int smbd_reconnect(struct TCP_Server_Info *server)
 {
+	struct smbd_connection *conn;
+
 	log_rdma_event(INFO, "reconnecting rdma session\n");
 
 	if (!server->smbd_conn) {
@@ -236,16 +238,17 @@ int smbd_reconnect(struct TCP_Server_Info *server)
 
 create_conn:
 	log_rdma_event(INFO, "creating rdma session\n");
-	server->smbd_conn = smbd_get_connection(
-		server, (struct sockaddr *) &server->dstaddr);
-
-	if (server->smbd_conn) {
-		cifs_dbg(VFS, "RDMA transport re-established\n");
-		trace_smb3_smbd_connect_done(server->hostname, server->conn_id, &server->dstaddr);
-		return 0;
+	conn = smbd_get_connection(server, (struct sockaddr *)&server->dstaddr);
+	if (IS_ERR(conn)) {
+		server->smbd_conn = NULL;
+		trace_smb3_smbd_connect_err(server->hostname, server->conn_id, &server->dstaddr);
+		return PTR_ERR(conn);
 	}
-	trace_smb3_smbd_connect_err(server->hostname, server->conn_id, &server->dstaddr);
-	return -ENOENT;
+
+	server->smbd_conn = conn;
+	cifs_dbg(VFS, "RDMA transport re-established\n");
+	trace_smb3_smbd_connect_done(server->hostname, server->conn_id, &server->dstaddr);
+	return 0;
 }
 
 /* Create a SMBD connection, called by upper layer */
@@ -302,7 +305,7 @@ static struct smbd_connection *_smbd_get_connection(
 
 	info = kzalloc_obj(*info);
 	if (!info)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 	ret = smbdirect_socket_create_kern(net, &sc);
 	if (ret)
 		goto socket_init_failed;
@@ -337,7 +340,7 @@ set_params_failed:
 	smbdirect_socket_release(sc);
 socket_init_failed:
 	kfree(info);
-	return NULL;
+	return ERR_PTR(ret);
 }
 
 const struct smbdirect_socket_parameters *smbd_get_parameters(struct smbd_connection *conn)
@@ -356,18 +359,25 @@ struct smbd_connection *smbd_get_connection(
 {
 	struct smbd_connection *ret;
 	const struct smbdirect_socket_parameters *sp;
-	int port = SMBD_PORT;
 
-try_again:
-	ret = _smbd_get_connection(server, dstaddr, port);
+	ret = _smbd_get_connection(server, dstaddr, SMBD_PORT);
 
 	/* Try SMB_PORT if SMBD_PORT doesn't work */
-	if (!ret && port == SMBD_PORT) {
-		port = SMB_PORT;
-		goto try_again;
+	if (IS_ERR(ret)) {
+		struct smbd_connection *ret2;
+
+		ret2 = _smbd_get_connection(server, dstaddr, SMB_PORT);
+		/*
+		 * SMBD_PORT only allows iWarp devices and SMB_PORT
+		 * doesn't allow them, the attempt with the wrong
+		 * device type fails with -ENODEV, so we return
+		 * the error of the other one.
+		 */
+		if (!IS_ERR(ret2) || PTR_ERR(ret) == -ENODEV)
+			ret = ret2;
 	}
-	if (!ret)
-		return NULL;
+	if (IS_ERR(ret))
+		return ret;
 
 	sp = smbd_get_parameters(ret);
 
