@@ -3766,6 +3766,11 @@ enum btrfs_loop_type {
 	LOOP_NO_EMPTY_SIZE,
 };
 
+static inline bool want_new_bg(const struct find_free_extent_ctl *ffe_ctl)
+{
+	return ffe_ctl->want_new_bg && ffe_ctl->loop <= LOOP_ALLOC_CHUNK;
+}
+
 static inline void
 btrfs_lock_block_group(struct btrfs_block_group *cache, bool delalloc)
 {
@@ -4068,7 +4073,8 @@ static int do_allocation_zoned(struct btrfs_block_group *block_group,
 
 	/* Check RO and no space case before trying to activate it */
 	spin_lock(&block_group->lock);
-	if (block_group->ro || btrfs_zoned_bg_is_full(block_group)) {
+	if (block_group->ro || btrfs_zoned_bg_is_full(block_group) ||
+	    (want_new_bg(ffe_ctl) && block_group->alloc_offset)) {
 		ret = 1;
 		/*
 		 * May need to clear fs_info->{treelog,data_reloc}_bg.
@@ -4102,6 +4108,7 @@ static int do_allocation_zoned(struct btrfs_block_group *block_group,
 	       fs_info->data_reloc_bg == 0);
 
 	if (block_group->ro ||
+	    (want_new_bg(ffe_ctl) && block_group->alloc_offset) ||
 	    (!ffe_ctl->for_data_reloc &&
 	     test_bit(BLOCK_GROUP_FLAG_ZONED_DATA_RELOC, &block_group->runtime_flags))) {
 		ret = 1;
@@ -4258,6 +4265,9 @@ static int can_allocate_chunk_zoned(struct btrfs_fs_info *fs_info,
 	/* Block group's activeness is not a requirement for METADATA block groups. */
 	if (!(ffe_ctl->flags & BTRFS_BLOCK_GROUP_DATA))
 		return 0;
+
+	if (ffe_ctl->want_new_bg)
+		return !btrfs_can_spare_active_zone(fs_info, ffe_ctl->flags);
 
 	/* If we can activate new zone, just allocate a chunk and use it */
 	if (btrfs_can_activate_zone(fs_info->fs_devices, ffe_ctl->flags))
@@ -4530,13 +4540,21 @@ static int prepare_allocation_zoned(struct btrfs_fs_info *fs_info,
 		}
 	}
 
-	if (!block_group)
-		block_group = fallback;
+	if (!block_group) {
+		if (btrfs_can_spare_active_zone(fs_info, ffe_ctl->flags)) {
+			ffe_ctl->want_new_bg = true;
+		} else {
+			block_group = fallback;
+			if (block_group)
+				list_move_tail(&block_group->active_bg_list,
+					       &fs_info->zone_active_bgs);
+		}
+	}
 
-	if (block_group)
-		ffe_ctl->hint_byte = block_group->start;
+	ffe_ctl->hint_byte = block_group ? block_group->start : 0;
 
-	trace_prepare_allocation_zoned(fs_info, hint, block_group);
+	trace_prepare_allocation_zoned(fs_info, hint, block_group,
+				       ffe_ctl->want_new_bg);
 	spin_unlock(&fs_info->zone_active_bgs_lock);
 
 	return 0;
@@ -4609,6 +4627,7 @@ static noinline int find_free_extent(struct btrfs_root *root,
 	ffe_ctl->cached = 0;
 	ffe_ctl->max_extent_size = 0;
 	ffe_ctl->total_free_space = 0;
+	ffe_ctl->want_new_bg = false;
 	ffe_ctl->found_offset = 0;
 	ffe_ctl->policy = BTRFS_EXTENT_ALLOC_CLUSTERED;
 	ffe_ctl->size_class = btrfs_calc_block_group_size_class(ffe_ctl->num_bytes);

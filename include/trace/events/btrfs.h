@@ -2244,15 +2244,17 @@ TRACE_EVENT(btrfs_find_free_extent_have_block_group,
 TRACE_EVENT(prepare_allocation_zoned,
 
 	TP_PROTO(const struct btrfs_fs_info *fs_info,
-		 u64 hint_byte, const struct btrfs_block_group *block_group),
+		 u64 hint_byte, const struct btrfs_block_group *block_group,
+		 bool want_fresh),
 
-	TP_ARGS(fs_info, hint_byte, block_group),
+	TP_ARGS(fs_info, hint_byte, block_group, want_fresh),
 
 	TP_STRUCT__entry_btrfs(
 		__field(	u64,	hint_byte		)
 		__field(	u64,	bg_start		)
 		__field(	u64,	bg_flags		)
 		__field(	bool,	hit			)
+		__field(	bool,	want_fresh		)
 	),
 
 	TP_fast_assign_btrfs(fs_info,
@@ -2262,12 +2264,14 @@ TRACE_EVENT(prepare_allocation_zoned,
 		__entry->hit		= block_group && in_range(hint_byte,
 						block_group->start,
 						block_group->length);
+		__entry->want_fresh	= want_fresh;
 	),
 
-	TP_printk_btrfs("hint=%llu block_group=%llu bg_flags=%llu(%s) hit=%d",
+	TP_printk_btrfs("hint=%llu block_group=%llu bg_flags=%llu(%s) hit=%d want_fresh=%d",
 			__entry->hint_byte, __entry->bg_start, __entry->bg_flags,
 			__print_flags((unsigned long)__entry->bg_flags, "|",
-				BTRFS_GROUP_FLAGS), __entry->hit)
+				BTRFS_GROUP_FLAGS), __entry->hit,
+			__entry->want_fresh)
 );
 
 DECLARE_EVENT_CLASS(btrfs__reserve_extent,
