@@ -1251,6 +1251,19 @@ bool __vma_private_lock(struct vm_area_struct *vma)
 		is_vma_resv_set(vma, HPAGE_RESV_OWNER);
 }
 
+static void account_new_hugetlb_folio(struct hstate *h, struct folio *folio)
+{
+	const int nid = folio_nid(folio);
+
+	lockdep_assert_held(&hugetlb_lock);
+	h->nr_huge_pages++;
+	h->nr_huge_pages_node[nid]++;
+	if (folio_test_hugetlb_temporary(folio)) {
+		h->temporary_huge_pages++;
+		h->temporary_huge_pages_node[nid]++;
+	}
+}
+
 void hugetlb_dup_vma_private(struct vm_area_struct *vma)
 {
 	VM_WARN_ON_ONCE_VMA(!vma_is_hugetlb(vma), vma);
@@ -1532,8 +1545,7 @@ void add_hugetlb_folio(struct hstate *h, struct folio *folio,
 				BIT(HPG_cma)), folio);
 
 	INIT_LIST_HEAD(&folio->lru);
-	h->nr_huge_pages++;
-	h->nr_huge_pages_node[nid]++;
+	account_new_hugetlb_folio(h, folio);
 
 	if (adjust_surplus) {
 		h->surplus_huge_pages++;
@@ -1900,22 +1912,6 @@ void free_huge_folio(struct folio *folio)
 	}
 	if (free_subpool)
 		kfree(spool);
-}
-
-/*
- * Must be called with the hugetlb lock held
- */
-static void account_new_hugetlb_folio(struct hstate *h, struct folio *folio)
-{
-	const int nid = folio_nid(folio);
-
-	lockdep_assert_held(&hugetlb_lock);
-	h->nr_huge_pages++;
-	h->nr_huge_pages_node[nid]++;
-	if (folio_test_hugetlb_temporary(folio)) {
-		h->temporary_huge_pages++;
-		h->temporary_huge_pages_node[nid]++;
-	}
 }
 
 void init_new_hugetlb_folio(struct folio *folio)
