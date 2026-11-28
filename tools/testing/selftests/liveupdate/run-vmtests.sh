@@ -94,7 +94,14 @@ function main() {
 		echo "Logs: $output_dir"
 	fi
 
-	exit $((failed != 0))
+	if (( failed > 0 )); then
+		exit 1
+	fi
+
+	if (( passed == 0 && skipped > 0 )); then
+		exit 4
+	fi
+
 }
 
 main "$@"
