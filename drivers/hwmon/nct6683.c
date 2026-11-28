@@ -194,6 +194,12 @@ superio_exit(int ioreg)
 #define NCT6687DR_CURVE_MODE_PWM	0x40
 #define NCT6687DR_CURVE_TEMP_MAX	127	/* degrees Celsius */
 
+/* Step up and step down times of the fan curves, in tenths of a second */
+#define NCT6687DR_REG_STEP_UP(x)	(0x81a + (x))		/* channels 0-9 */
+#define NCT6687DR_REG_STEP_DOWN(x)	(0x824 + (x))		/* channels 0-9 */
+#define NCT6687DR_REG_STEP_UP_SYS(x)	(0xe7e + (x) - 10)	/* channels 10-15 */
+#define NCT6687DR_REG_STEP_DOWN_SYS(x)	(0xe84 + (x) - 10)	/* channels 10-15 */
+
 #define NCT6687DR_REG_FAN_ENGINE_STS	0xcf8
 #define NCT6687DR_FAN_ENGINE_PHASE	BIT(3)
 #define NCT6687DR_FAN_ENGINE_INVALID	BIT(4)
@@ -1580,6 +1586,31 @@ unlock:
 	return err ? err : count;
 }
 
+/* Step times of the fan curves, read from the EC on each access */
+static ssize_t
+show_pwm_step_time(struct device *dev, struct device_attribute *attr,
+		   char *buf)
+{
+	struct sensor_device_attribute_2 *sattr = to_sensor_dev_attr_2(attr);
+	struct nct6683_data *data = dev_get_drvdata(dev);
+	int ch = sattr->nr;
+	u16 reg;
+	int val;
+
+	if (sattr->index)	/* step down */
+		reg = ch < 10 ? NCT6687DR_REG_STEP_DOWN(ch) :
+				NCT6687DR_REG_STEP_DOWN_SYS(ch);
+	else
+		reg = ch < 10 ? NCT6687DR_REG_STEP_UP(ch) :
+				NCT6687DR_REG_STEP_UP_SYS(ch);
+
+	mutex_lock(&data->update_lock);
+	val = nct6683_read(data, reg);
+	mutex_unlock(&data->update_lock);
+
+	return sysfs_emit(buf, "%d\n", val * 100);
+}
+
 SENSOR_TEMPLATE(pwm_auto_channels_temp, "pwm%d_auto_channels_temp", 0644,
 		show_pwm_auto_channels_temp, store_pwm_auto_channels_temp, 0);
 SENSOR_TEMPLATE_2(pwm_auto_point1_temp, "pwm%d_auto_point1_temp", 0644,
@@ -1610,9 +1641,16 @@ SENSOR_TEMPLATE_2(pwm_auto_point7_temp, "pwm%d_auto_point7_temp", 0644,
 		  show_pwm_auto_point_temp, store_pwm_auto_point_temp, 0, 6);
 SENSOR_TEMPLATE_2(pwm_auto_point7_pwm, "pwm%d_auto_point7_pwm", 0644,
 		  show_pwm_auto_point_pwm, store_pwm_auto_point_pwm, 0, 6);
+SENSOR_TEMPLATE_2(pwm_step_up_time, "pwm%d_step_up_time", 0444,
+		  show_pwm_step_time, NULL, 0, 0);
+SENSOR_TEMPLATE_2(pwm_step_down_time, "pwm%d_step_down_time", 0444,
+		  show_pwm_step_time, NULL, 0, 1);
 
-/* pwm, pwm_enable, pwm_auto_channels_temp and the fan curve points */
-#define NCT6683_PWM_TEMPLATES	(3 + 2 * NCT6687DR_CURVE_POINTS)
+/*
+ * pwm, pwm_enable, pwm_auto_channels_temp, the fan curve points and the
+ * step times
+ */
+#define NCT6683_PWM_TEMPLATES	(5 + 2 * NCT6687DR_CURVE_POINTS)
 
 static umode_t nct6683_pwm_is_visible(struct kobject *kobj,
 				      struct attribute *attr, int index)
@@ -1668,6 +1706,8 @@ static struct sensor_device_template *nct6683_attributes_pwm_template[] = {
 	&sensor_dev_template_pwm_auto_point6_pwm,
 	&sensor_dev_template_pwm_auto_point7_temp,
 	&sensor_dev_template_pwm_auto_point7_pwm,
+	&sensor_dev_template_pwm_step_up_time,
+	&sensor_dev_template_pwm_step_down_time,
 	NULL
 };
 
