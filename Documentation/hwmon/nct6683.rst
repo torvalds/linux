@@ -67,10 +67,11 @@ pwmN_enable selects the fan control mode:
   * 2: automatic mode, using the current fan curve
 
 pwmN can only be written in manual mode. Switching to manual mode keeps the
-current duty cycle.
+current duty cycle. Fans which were set to manual mode through the driver
+are switched back to automatic mode when the driver is unloaded.
 
-For each fan with a pwmN_enable attribute, the fan curve is reported with
-the following attributes, if the curve sets a duty cycle:
+On the MSI boards, the fan curve of each fan with a pwmN_enable attribute
+is reported with the following attributes, if the curve sets a duty cycle:
 
   * pwmN_auto_point[1-7]_temp: temperature of the curve point, in
     millidegrees Celsius
