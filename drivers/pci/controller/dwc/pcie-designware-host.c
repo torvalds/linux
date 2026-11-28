@@ -390,7 +390,7 @@ int dw_pcie_msi_host_init(struct dw_pcie_rp *pp)
 	ret = dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
 	if (!ret)
 		msi_vaddr = dmam_alloc_coherent(dev, sizeof(u64), &pp->msi_data,
-						GFP_KERNEL);
+						GFP_KERNEL | __GFP_NOWARN);
 
 	if (!msi_vaddr) {
 		dev_warn(dev, "Failed to allocate 32-bit MSI address\n");
