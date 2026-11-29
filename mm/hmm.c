@@ -28,6 +28,7 @@
 #include <linux/pci-p2pdma.h>
 #include <linux/mmu_notifier.h>
 #include <linux/memory_hotplug.h>
+#include <linux/secretmem.h>
 
 #include "internal.h"
 
@@ -598,7 +599,7 @@ static int hmm_vma_walk_test(unsigned long start, unsigned long end,
 
 	if (!vma_test_any(vma, VMA_IO_BIT, VMA_PFNMAP_BIT) &&
 	    !vma_test_single_mask(vma, VMA_SHADOW_STACK) &&
-	    vma_test(vma, VMA_READ_BIT))
+	    !vma_is_secretmem(vma) && vma_test(vma, VMA_READ_BIT))
 		return 0;
 
 	/*
@@ -610,6 +611,9 @@ static int hmm_vma_walk_test(unsigned long start, unsigned long end,
 	 * allow write without read.
 	 *
 	 * Devices must not gain ordinary write access to shadow stacks.
+	 *
+	 * secretmem folios have no direct map and drivers are not aware of
+	 * that; refuse such mappings, just like GUP does.
 	 *
 	 * If a fault is requested for an unsupported range then it is a hard
 	 * failure.
