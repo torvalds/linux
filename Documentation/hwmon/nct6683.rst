@@ -93,11 +93,12 @@ temperatures and the duty cycles of the curve do not decrease and the
 temperatures are at most 127 degrees Celsius; otherwise they are
 read-only. They can be written in manual and in automatic mode. In manual
 mode, a new curve is used after switching to automatic mode. Writing a
-point returns -EIO if the curve no longer meets these conditions or if the
-EC does not take the new curve. Temperatures are clamped to 0-127 degrees
-Celsius and duty cycles to 0-255, and both to the values of the adjacent
-points, so the points have to be written from point 7 to point 1 to raise
-a curve and from point 1 to point 7 to lower it.
+point returns -EBUSY if the curve no longer sets a duty cycle or no longer
+meets these conditions, and -EIO if the EC does not take the new curve.
+Temperatures are clamped to 0-127 degrees Celsius and duty cycles to
+0-255, and both to the values of the adjacent points, so the points have
+to be written from point 7 to point 1 to raise a curve and from point 1 to
+point 7 to lower it.
 
 pwmN_auto_channels_temp is writable if, when the driver is loaded, the
 curve uses a single temperature which can be selected; otherwise it is

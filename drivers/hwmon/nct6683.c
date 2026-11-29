@@ -1348,7 +1348,7 @@ static int nct6687dr_curve_set_point(struct device *dev, int ch, int p,
 	/* Do not touch a curve which is no longer supported */
 	if (!nct6687dr_curve_read(data, ch, &old) ||
 	    !nct6687dr_curve_valid(&old)) {
-		err = -EIO;
+		err = -EBUSY;
 		goto unlock;
 	}
 
