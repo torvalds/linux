@@ -2475,7 +2475,7 @@ static int __ksmbd_vfs_set_compression(struct ksmbd_work *work,
 				       bool check_access)
 {
 	const struct cred *saved_cred = NULL;
-	struct file_kattr fa;
+	struct file_kattr fa = { .flags_valid = true }; /* hint only */
 	struct dentry *dentry = fp->filp->f_path.dentry;
 	const struct mnt_idmap *idmap = file_mnt_idmap(fp->filp);
 	u32 flags;
@@ -2511,6 +2511,7 @@ static int __ksmbd_vfs_set_compression(struct ksmbd_work *work,
 	}
 
 	if (flags != fa.flags) {
+		memset(&fa, 0, sizeof(fa));
 		fileattr_fill_flags(&fa, flags);
 		rc = mnt_want_write_file(fp->filp);
 		if (rc)
