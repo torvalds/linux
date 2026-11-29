@@ -435,6 +435,7 @@ enum hp_wmi_event_ids {
 	HPWMI_FN_P_HOTKEY		= 0x1B,
 	HPWMI_OMEN_KEY			= 0x1D,
 	HPWMI_SMART_EXPERIENCE_APP	= 0x21,
+	HPWMI_DYNAMIC_SAR		= 0x24,
 };
 
 /*
@@ -1766,6 +1767,8 @@ static void hp_wmi_notify(union acpi_object *obj, void *context)
 		input_sync(camera_shutter_input_dev);
 		break;
 	case HPWMI_SMART_EXPERIENCE_APP:
+		break;
+	case HPWMI_DYNAMIC_SAR:
 		break;
 	default:
 		pr_info("Unknown event_id - %d - 0x%x\n", event_id, event_data);
