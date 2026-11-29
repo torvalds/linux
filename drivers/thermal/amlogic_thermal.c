@@ -160,6 +160,11 @@ static void amlogic_thermal_disable(struct amlogic_thermal *data)
 	clk_bulk_disable_unprepare(data->num_clks, data->clks);
 }
 
+static void amlogic_thermal_disable_action(void *data)
+{
+	amlogic_thermal_disable(data);
+}
+
 static int amlogic_thermal_get_temp(struct thermal_zone_device *tz, int *temp)
 {
 	unsigned int tval;
@@ -336,6 +341,14 @@ static int amlogic_thermal_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = amlogic_thermal_enable(pdata);
+	if (ret)
+		return ret;
+
+	ret = devm_add_action_or_reset(dev, amlogic_thermal_disable_action, pdata);
+	if (ret)
+		return ret;
+
 	pdata->tzd = devm_thermal_of_zone_register(&pdev->dev,
 						   0,
 						   pdata,
@@ -348,16 +361,7 @@ static int amlogic_thermal_probe(struct platform_device *pdev)
 
 	devm_thermal_add_hwmon_sysfs(&pdev->dev, pdata->tzd);
 
-	ret = amlogic_thermal_enable(pdata);
-
-	return ret;
-}
-
-static void amlogic_thermal_remove(struct platform_device *pdev)
-{
-	struct amlogic_thermal *data = platform_get_drvdata(pdev);
-
-	amlogic_thermal_disable(data);
+	return 0;
 }
 
 static int amlogic_thermal_suspend(struct device *dev)
@@ -387,7 +391,6 @@ static struct platform_driver amlogic_thermal_driver = {
 		.of_match_table = of_amlogic_thermal_match,
 	},
 	.probe = amlogic_thermal_probe,
-	.remove = amlogic_thermal_remove,
 };
 
 module_platform_driver(amlogic_thermal_driver);
