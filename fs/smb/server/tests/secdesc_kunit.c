@@ -639,7 +639,8 @@ static const struct t_change changes[] = {
 	{ "2.4.6 OffsetDacl past the end", O_SD_DACL + 1, 1, REFUSED },
 	{ "2.4.6 OffsetDacl MUST be 0 without DP",
 	  O_SD_CONTROL, 0x10, REFUSED },
-	{ "2.4.5 DACL AclRevision 3", B_DACL + O_ACL_REVISION, 3, REFUSED },
+	{ "2.4.5 DACL AclRevision 1", B_DACL + O_ACL_REVISION, 1, REFUSED },
+	{ "2.4.5 DACL AclRevision 5", B_DACL + O_ACL_REVISION, 5, REFUSED },
 	{ "2.4.5 DACL AclSize below 8", B_DACL + O_ACL_SIZE, 4, REFUSED },
 	{ "2.4.5 DACL AclSize past the end",
 	  B_DACL + O_ACL_SIZE + 1, 1, REFUSED },
@@ -670,6 +671,7 @@ static const struct t_change changes[] = {
 	  B_GROUP + O_SID_REVISION, 2, NO_GROUP },
 	{ "2.4.6 OffsetSacl inside the header", O_SD_SACL, 12, NO_SACL },
 	{ "2.4.5 SACL AclRevision 0", B_SACL + O_ACL_REVISION, 0, NO_SACL },
+	{ "2.4.5 SACL AclRevision 3", B_SACL + O_ACL_REVISION, 3, NO_SACL },
 	{ "2.4.4.1 SACL AceSize not a multiple of 4",
 	  B_SACE0 + O_ACE_SIZE, 21, NO_SACL },
 	/* An OffsetSacl is not read when SACL_PRESENT is clear */
@@ -680,6 +682,8 @@ static const struct t_change changes[] = {
 	 * not enforce
 	 */
 	{ "2.4.6 SR not set", O_SD_CONTROL + 1, 0x04, AS_BASE },
+	/* The DACL of base_sd holds an object ACE, so it is read as revision 4 */
+	{ "2.4.5 DACL AclRevision 3", B_DACL + O_ACL_REVISION, 3, AS_BASE },
 };
 
 KUNIT_ARRAY_PARAM_DESC(change, changes, name);
@@ -718,6 +722,24 @@ static void ksmbd_sd_decode_byte_change_test(struct kunit *test)
 		want->sacl_data = NULL;
 	}
 	t_expect_same(test, sd, want);
+}
+
+/*
+ * A DACL of revision 3 that holds no object ACE is read as revision 2, and
+ * the encoder writes it with revision 2.
+ */
+static void ksmbd_sd_decode_dacl_revision_3_test(struct kunit *test)
+{
+	const size_t len = sizeof(ace_fields_sd);
+	u8 *buf = kunit_kzalloc(test, len, GFP_KERNEL);
+	struct ksmbd_sd *sd;
+
+	KUNIT_ASSERT_NOT_NULL(test, buf);
+	memcpy(buf, ace_fields_sd, len);
+	buf[O_SD_HDR_LEN + O_ACL_REVISION] = 3;
+	sd = t_decode(test, buf, len);
+	KUNIT_EXPECT_EQ(test, sd->dacl_revision, 2);
+	t_expect_encoding(test, sd, ace_fields_sd, len);
 }
 
 /*
@@ -881,6 +903,7 @@ static struct kunit_case ksmbd_secdesc_test_cases[] = {
 	KUNIT_CASE(ksmbd_sd_decode_encode_base_test),
 	KUNIT_CASE_PARAM(ksmbd_sd_decode_accept_test, accept_gen_params),
 	KUNIT_CASE_PARAM(ksmbd_sd_decode_byte_change_test, change_gen_params),
+	KUNIT_CASE(ksmbd_sd_decode_dacl_revision_3_test),
 	KUNIT_CASE(ksmbd_sd_decode_offset_in_header_test),
 	KUNIT_CASE(ksmbd_sd_encode_refuse_test),
 	KUNIT_CASE(ksmbd_sd_decode_encode_max_dacl_test),

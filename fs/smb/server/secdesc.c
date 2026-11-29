@@ -34,6 +34,7 @@
 
 #define SD_SID_REVISION		1
 #define SD_ACL_REVISION		2
+#define SD_ACL_REVISION_3	3
 #define SD_ACL_REVISION_DS	4
 
 #define SD_ALIGN		4
@@ -240,7 +241,7 @@ sd_parse_ace(const struct sd_in *aces, size_t pos, struct ksmbd_ace *out,
 	return 0;
 }
 
-static int sd_parse_acl(const struct sd_in *src, size_t off,
+static int sd_parse_acl(const struct sd_in *src, size_t off, bool dacl,
 			struct sd_in *acl, struct smb_acl *hdr)
 {
 	const u8 *p = sd_in_at(src, off, sizeof(*hdr));
@@ -250,8 +251,13 @@ static int sd_parse_acl(const struct sd_in *src, size_t off,
 		return sd_malformed("ACL header out of bounds");
 	memcpy(hdr, p, sizeof(*hdr));
 	rev = le16_to_cpu(hdr->revision) & SD_REVISION_MASK;
-	if (rev != SD_ACL_REVISION && rev != SD_ACL_REVISION_DS)
-		return sd_malformed("ACL revision is not 2 or 4");
+	/*
+	 * MS-DTYP 2.4.5 allows revisions 2 and 4. A DACL of revision 3 is
+	 * read too, because smbcacls sends one and ksmbd has stored them.
+	 */
+	if (rev != SD_ACL_REVISION && rev != SD_ACL_REVISION_DS &&
+	    !(dacl && rev == SD_ACL_REVISION_3))
+		return sd_malformed("ACL revision is not valid");
 	size = le16_to_cpu(hdr->size);
 	if (size < sizeof(*hdr) || !sd_in_at(src, off, size))
 		return sd_malformed("ACL size out of bounds");
@@ -281,7 +287,7 @@ static int sd_check_acl(const struct sd_in *src)
 	unsigned int i;
 	int rc;
 
-	rc = sd_parse_acl(src, 0, &acl, &hdr);
+	rc = sd_parse_acl(src, 0, false, &acl, &hdr);
 	if (rc)
 		return rc;
 	aces = sd_acl_aces(&acl);
@@ -364,7 +370,8 @@ static int sd_parse_header(const struct sd_in *src,
 		parsed->dacl_state = KSMBD_ACL_NULL;
 	} else {
 		parsed->dacl_state = KSMBD_ACL_PRESENT;
-		rc = sd_parse_acl(src, dacl, &parsed->dacl, &parsed->dacl_hdr);
+		rc = sd_parse_acl(src, dacl, true, &parsed->dacl,
+				  &parsed->dacl_hdr);
 		if (rc)
 			return rc;
 	}
@@ -381,7 +388,7 @@ static int sd_parse_header(const struct sd_in *src,
 	} else if (sacl < sizeof(hdr)) {
 		sd_malformed("SACL offset inside header");
 		parsed->part_dropped = true;
-	} else if (sd_parse_acl(src, sacl, &parsed->sacl, &sacl_hdr)) {
+	} else if (sd_parse_acl(src, sacl, false, &parsed->sacl, &sacl_hdr)) {
 		parsed->part_dropped = true;
 	} else {
 		parsed->sacl_state = KSMBD_ACL_PRESENT;
@@ -414,8 +421,15 @@ static int sd_decode_dacl(struct ksmbd_sd *sd,
 			object = true;
 		pos += size;
 	}
-	/* A DACL that contains an object ACE has revision 4 (MS-DTYP 2.4.5) */
-	sd->dacl_revision = object ? SD_ACL_REVISION_DS : rev & SD_REVISION_MASK;
+	/*
+	 * A DACL that contains an object ACE has revision 4 (MS-DTYP 2.4.5).
+	 * Revision 3 is not kept, so that ksmbd never writes it.
+	 */
+	sd->dacl_revision = rev & SD_REVISION_MASK;
+	if (object)
+		sd->dacl_revision = SD_ACL_REVISION_DS;
+	else if (sd->dacl_revision == SD_ACL_REVISION_3)
+		sd->dacl_revision = SD_ACL_REVISION;
 	sd->dacl_sbz1 = rev >> SD_SBZ1_SHIFT;
 	sd->dacl_sbz2 = le16_to_cpu(parsed->dacl_hdr.reserved);
 	return 0;
@@ -441,6 +455,9 @@ static const struct smb_sid *sd_keep_sid(const struct sd_in *sid, u8 *kept)
  *
  * The decoded SD is a single allocation, and every pointer in it points
  * into that allocation and not into @buf.
+ *
+ * A DACL of revision 3 is decoded as one of revision 2, or of revision 4 if
+ * it contains an object ACE.
  *
  * A well-formed SACL is kept as bytes in sacl_data. A malformed owner SID,
  * group SID, or SACL does not fail the decode. In that case only, the
