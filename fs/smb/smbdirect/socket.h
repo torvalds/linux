@@ -115,7 +115,9 @@ struct smbdirect_socket {
 	 * still 0. INIT_[DELAYED_]WORK() resets the disable count,
 	 * so without the lock an activation could undo a disable of
 	 * a concurrent teardown. All other writers of first_error
-	 * also hold cleanup_lock.
+	 * also hold cleanup_lock. The teardown also changes the status
+	 * in the same cleanup_lock section that sets first_error, so
+	 * concurrent teardowns can't move it backwards.
 	 */
 	spinlock_t cleanup_lock;
 
