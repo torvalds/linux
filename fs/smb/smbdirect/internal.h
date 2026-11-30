@@ -57,6 +57,10 @@ void __smbdirect_socket_schedule_cleanup(struct smbdirect_socket *sc,
 					 unsigned int line,
 					 int error,
 					 enum smbdirect_socket_status *force_status);
+bool smbdirect_socket_set_status(struct smbdirect_socket *sc,
+				 enum smbdirect_socket_status old_status,
+				 enum smbdirect_socket_status new_status);
+
 #define smbdirect_socket_schedule_cleanup(__sc, __error) \
 	__smbdirect_socket_schedule_cleanup(__sc, \
 		"smbdirect_socket_schedule_cleanup", SMBDIRECT_LOG_ERR, \

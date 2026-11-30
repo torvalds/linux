@@ -409,6 +409,49 @@ void __smbdirect_socket_schedule_cleanup(struct smbdirect_socket *sc,
 	queue_work(sc->workqueues.cleanup, &sc->disconnect_work);
 }
 
+/*
+ * Moves sc->status from @old_status to @new_status for the next step
+ * of the connection setup, unless the teardown already started. The
+ * teardown sets first_error under cleanup_lock before it changes the
+ * status, so either it sees @new_status and handles it, or we see
+ * first_error and leave the status of the teardown alone.
+ *
+ * The callers already checked @old_status with
+ * SMBDIRECT_CHECK_STATUS_*(), only the teardown can change it
+ * concurrently, anything else is an internal error, then we start
+ * the teardown ourselves, so that first_error is always set if we
+ * return false.
+ */
+bool smbdirect_socket_set_status(struct smbdirect_socket *sc,
+				 enum smbdirect_socket_status old_status,
+				 enum smbdirect_socket_status new_status)
+{
+	enum smbdirect_socket_status status;
+	unsigned long flags;
+	bool unexpected = false;
+	bool ok = false;
+
+	spin_lock_irqsave(&sc->cleanup_lock, flags);
+	status = sc->status;
+	if (!sc->first_error) {
+		unexpected = status != old_status;
+		if (likely(!unexpected)) {
+			WRITE_ONCE(sc->status, new_status);
+			ok = true;
+		}
+	}
+	spin_unlock_irqrestore(&sc->cleanup_lock, flags);
+
+	if (WARN_ONCE(unexpected,
+		      "status=%s instead of %s before changing to %s\n",
+		      smbdirect_socket_status_string(status),
+		      smbdirect_socket_status_string(old_status),
+		      smbdirect_socket_status_string(new_status)))
+		smbdirect_socket_schedule_cleanup(sc, -EINVAL);
+
+	return ok;
+}
+
 static void smbdirect_socket_cleanup_work(struct work_struct *work)
 {
 	struct smbdirect_socket *sc =
