@@ -1171,17 +1171,30 @@ static int __check_local_vpod_integrity(struct amdgpu_device *adev)
 			continue;
 
 		peer_info = peer_adev->ualink.info;
+		accel_id = peer_info->ppod.accel_id;
+		/* An errored peer's accel_id may have failed validation, in
+		 * which case its vPod membership is unknown: treat it as a
+		 * member.
+		 */
+		if (peer_info->accel_state == AMDGPU_UALINK_ACCEL_STATE_ERROR) {
+			if (accel_id >= AMDGPU_UALINK_ACCEL_MAX ||
+			    test_bit(accel_id, info->vpod.active_accel_bits)) {
+				dev_warn(adev->dev,
+					 "UALINK: integrity fail: errored peer accel_id=%u is or may be a vpod member\n",
+					 accel_id);
+				return -EINVAL;
+			}
+			continue;
+		}
 		/* peer device ppod not configured */
 		if (peer_info->accel_state <
 		    AMDGPU_UALINK_ACCEL_STATE_PPOD_CONFIGURED) {
 			dev_info(adev->dev,
 				 "UALINK: integrity EAGAIN: peer accel_id=%u not ppod-configured (accel_state=%d)\n",
-				 peer_info->ppod.accel_id,
-				 peer_info->accel_state);
+				 accel_id, peer_info->accel_state);
 			return -EAGAIN;
 		}
 
-		accel_id = peer_info->ppod.accel_id;
 		if (!test_bit(accel_id, info->vpod.active_accel_bits))
 			continue;
 		/* peer device vpod not configured */
