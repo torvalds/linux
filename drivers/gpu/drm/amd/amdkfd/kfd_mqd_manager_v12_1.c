@@ -671,6 +671,18 @@ static int debugfs_show_mqd_sdma(struct seq_file *m, void *data)
 
 #endif
 
+static void checkpoint_mqd_v12_1(struct mqd_manager *mm, void *mqd,
+				 void *mqd_dst, void *ctl_stack_dst)
+{
+	uint64_t stride = get_mqd(mqd)->cp_mqd_stride_size;
+	int xcc;
+
+	for (xcc = 0; xcc < NUM_XCC(mm->dev->xcc_mask); xcc++)
+		memcpy((uint8_t *)mqd_dst + sizeof(struct v12_1_compute_mqd) * xcc,
+		       get_mqd(mqd + stride * xcc),
+		       sizeof(struct v12_1_compute_mqd));
+}
+
 static void restore_mqd_v12_1(struct mqd_manager *mm, void **mqd,
 			      struct kfd_mem_obj *mqd_mem_obj, uint64_t *gart_addr,
 			      struct queue_properties *qp, const void *mqd_src,
@@ -707,6 +719,16 @@ static void restore_mqd_v12_1(struct mqd_manager *mm, void **mqd,
 		m->cp_hqd_pq_doorbell_control =
 			qp->doorbell_off << CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_OFFSET__SHIFT;
 	}
+}
+
+static void checkpoint_mqd_sdma_v12_1(struct mqd_manager *mm, void *mqd,
+				      void *mqd_dst, void *ctl_stack_dst)
+{
+	struct v12_1_sdma_mqd *m;
+
+	m = get_sdma_mqd(mqd);
+
+	memcpy(mqd_dst, m, sizeof(struct v12_1_sdma_mqd));
 }
 
 static void restore_mqd_sdma_v12_1(struct mqd_manager *mm, void **mqd,
@@ -762,6 +784,7 @@ struct mqd_manager *mqd_manager_init_v12_1(enum KFD_MQD_TYPE type,
 		mqd->mqd_size = sizeof(struct v12_1_compute_mqd);
 		mqd->get_wave_state = get_wave_state_v12_1;
 		mqd->mqd_stride = kfd_mqd_stride;
+		mqd->checkpoint_mqd = checkpoint_mqd_v12_1;
 		mqd->restore_mqd = restore_mqd_v12_1;
 #if defined(CONFIG_DEBUG_FS)
 		mqd->debugfs_show_mqd = debugfs_show_mqd;
@@ -809,6 +832,7 @@ struct mqd_manager *mqd_manager_init_v12_1(enum KFD_MQD_TYPE type,
 		mqd->is_occupied = kfd_is_occupied_sdma;
 		mqd->mqd_size = sizeof(struct v12_1_sdma_mqd);
 		mqd->mqd_stride = kfd_mqd_stride;
+		mqd->checkpoint_mqd = checkpoint_mqd_sdma_v12_1;
 		mqd->restore_mqd = restore_mqd_sdma_v12_1;
 #if defined(CONFIG_DEBUG_FS)
 		mqd->debugfs_show_mqd = debugfs_show_mqd_sdma;
