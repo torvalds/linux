@@ -37,6 +37,7 @@ int smbdirect_connection_create_mr_list(struct smbdirect_socket *sc)
 
 		kref_init(&mr->kref);
 		mutex_init(&mr->mutex);
+		atomic_set(&mr->reg_pending, 0);
 
 		mr->mr = ib_alloc_mr(sc->ib.pd,
 				     sc->mr_io.type,
@@ -193,6 +194,16 @@ void smbdirect_connection_destroy_mr_list(struct smbdirect_socket *sc)
 		smbdirect_mr_io_disable_locked(mr);
 		list_del(&mr->list);
 		mr->socket = NULL;
+		/*
+		 * Wake a smbdirect_connection_deregister_mr_io()
+		 * waiting for reg_pending, the mr is disabled now.
+		 * wake_up_var() checks the waitqueue without a lock,
+		 * so the store of SMBDIRECT_MR_DISABLED needs to be
+		 * visible before, otherwise the waiter may miss it
+		 * and the wake up.
+		 */
+		smp_mb();
+		wake_up_var(&mr->reg_pending);
 
 		/*
 		 * No kref_put_mutex() as it's already locked.
@@ -279,6 +290,7 @@ static void smbdirect_connection_mr_io_register_done(struct ib_cq *cq, struct ib
 			ib_wc_status_msg(wc->status), wc->opcode);
 		smbdirect_socket_schedule_cleanup(sc, -ECONNABORTED);
 	}
+	atomic_dec_and_wake_up(&mr->reg_pending);
 }
 
 static void smbdirect_connection_mr_io_local_inv_done(struct ib_cq *cq, struct ib_wc *wc)
@@ -470,6 +482,7 @@ smbdirect_connection_register_mr_io(struct smbdirect_socket *sc,
 	mr->need_invalidate = true;
 	spin_unlock_irqrestore(&sc->mr_io.all.lock, flags);
 
+	atomic_inc(&mr->reg_pending);
 	/*
 	 * There is no need for waiting for complemtion on ib_post_send
 	 * on IB_WR_REG_MR. Hardware enforces a barrier and order of execution
@@ -490,6 +503,7 @@ smbdirect_connection_register_mr_io(struct smbdirect_socket *sc,
 	spin_lock_irqsave(&sc->mr_io.all.lock, flags);
 	mr->need_invalidate = false;
 	spin_unlock_irqrestore(&sc->mr_io.all.lock, flags);
+	atomic_dec_and_wake_up(&mr->reg_pending);
 
 	smbdirect_log_rdma_mr(sc, SMBDIRECT_LOG_ERR,
 		"ib_post_send failed ret=%d (%1pe) reg_wr->key=0x%x\n",
@@ -553,7 +567,7 @@ EXPORT_SYMBOL_GPL(smbdirect_mr_io_fill_buffer_descriptor);
  */
 void smbdirect_connection_deregister_mr_io(struct smbdirect_mr_io *mr)
 {
-	struct smbdirect_socket *sc = mr->socket;
+	struct smbdirect_socket *sc;
 	bool need_invalidate;
 	unsigned long flags;
 	int ret = 0;
@@ -563,7 +577,40 @@ lock_again:
 	if (mr->state == SMBDIRECT_MR_DISABLED)
 		goto put_kref;
 
+	/*
+	 * Only valid while the mr is not disabled,
+	 * smbdirect_connection_destroy_mr_list()
+	 * clears it under mr->mutex.
+	 */
+	sc = mr->socket;
+
 	if (sc->status != SMBDIRECT_SOCKET_CONNECTED) {
+		/*
+		 * The QP is only drained by smbdirect_socket_destroy(),
+		 * so our IB_WR_REG_MR may still be pending and the
+		 * device may still use mr->mr and the mapped pages.
+		 * Wait for its completion before
+		 * smbdirect_mr_io_disable_locked()
+		 * deregisters mr->mr and unmaps the pages.
+		 * reg_pending also counts the IB_WR_REG_MR of an
+		 * earlier registration of this mr, whose completion
+		 * may not be polled yet, if the peer invalidated it.
+		 *
+		 * We still hold the reference to mr
+		 * so we can unlock while waiting,
+		 * smbdirect_socket_destroy() waits for mr->mutex
+		 * before it drains the QP, which completes it.
+		 * smbdirect_connection_destroy_mr_list() also
+		 * wakes us after it disabled the mr, so we
+		 * don't depend on the completions alone.
+		 */
+		if (atomic_read(&mr->reg_pending)) {
+			mutex_unlock(&mr->mutex);
+			wait_var_event(&mr->reg_pending,
+				       !atomic_read(&mr->reg_pending) ||
+				       READ_ONCE(mr->state) == SMBDIRECT_MR_DISABLED);
+			goto lock_again;
+		}
 		smbdirect_mr_io_disable_locked(mr);
 		goto put_kref;
 	}
@@ -590,9 +637,15 @@ lock_again:
 			smbdirect_log_rdma_mr(sc, SMBDIRECT_LOG_ERR,
 				"ib_post_send failed ret=%d (%1pe)\n",
 				ret, SMBDIRECT_DEBUG_ERR_PTR(ret));
-			smbdirect_mr_io_disable_locked(mr);
+			/*
+			 * This changes the status, so we disable
+			 * the mr above once our IB_WR_REG_MR
+			 * completed.
+			 */
 			smbdirect_socket_schedule_cleanup(sc, ret);
-			goto done;
+			atomic_dec(&sc->mr_io.used.count);
+			mutex_unlock(&mr->mutex);
+			goto lock_again;
 		}
 
 		/*
@@ -621,7 +674,6 @@ lock_again:
 	if (atomic_inc_return(&sc->mr_io.ready.count) == 1)
 		wake_up(&sc->mr_io.ready.wait_queue);
 
-done:
 	atomic_dec(&sc->mr_io.used.count);
 
 put_kref:
