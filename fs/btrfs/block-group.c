@@ -3647,9 +3647,10 @@ int btrfs_update_block_group(struct btrfs_trans_handle *trans,
  * @num_bytes:	The number of bytes in question
  * @delalloc:   The blocks are allocated for the delalloc write
  *
- * This is called by the allocator when it reserves space. If this is a
- * reservation and the block group has become read only we cannot make the
- * reservation and return -EAGAIN, otherwise this function always succeeds.
+ * This is called by the allocator when it reserves space. On a non-zoned
+ * filesystem, return -EAGAIN if the block group has become read only or the
+ * size class does not match. On a zoned filesystem this function always
+ * succeeds.
  */
 int btrfs_add_reserved_bytes(struct btrfs_block_group *cache,
 			     u64 ram_bytes, u64 num_bytes, bool delalloc,
@@ -3657,13 +3658,24 @@ int btrfs_add_reserved_bytes(struct btrfs_block_group *cache,
 {
 	struct btrfs_space_info *space_info = cache->space_info;
 	enum btrfs_block_group_size_class size_class;
+	bool zoned_ro = false;
 	int ret = 0;
 
 	spin_lock(&space_info->lock);
 	spin_lock(&cache->lock);
 	if (cache->ro) {
-		ret = -EAGAIN;
-		goto out_error;
+		/*
+		 * On a zoned filesystem, do_allocation_zoned() took the range
+		 * before the block group became read only. alloc_offset cannot
+		 * move back past a later allocation, so reserve the range.
+		 * inc_block_group_ro() counted it in bytes_readonly.
+		 */
+		if (!btrfs_is_zoned(cache->fs_info)) {
+			ret = -EAGAIN;
+			goto out_error;
+		}
+		space_info->bytes_readonly -= num_bytes;
+		zoned_ro = true;
 	}
 
 	if (btrfs_block_group_should_use_size_class(cache)) {
@@ -3685,10 +3697,11 @@ int btrfs_add_reserved_bytes(struct btrfs_block_group *cache,
 	btrfs_space_info_update_bytes_may_use(space_info, -ram_bytes);
 
 	/*
-	 * Compression can use less space than we reserved, so wake tickets if
-	 * that happens.
+	 * Compression can use less space than we reserved, and a read only
+	 * zoned block group no longer counts the range in bytes_readonly. Wake
+	 * tickets if either happens.
 	 */
-	if (num_bytes < ram_bytes)
+	if (num_bytes < ram_bytes || zoned_ro)
 		btrfs_try_granting_tickets(space_info);
 	spin_unlock(&space_info->lock);
 
