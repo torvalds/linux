@@ -4105,13 +4105,25 @@ static int hidpp_input_configured(struct hid_device *hdev, struct hid_input *hid
 
 	if (hidpp->quirks & HIDPP_QUIRK_CLASS_G920) {
 		struct hidpp_ff_private_data data;
+		bool io_stopped;
 
 		if (!list_is_first(&hidinput->list, &hdev->inputs))
 			return 0;
 
+		/*
+		 * hidpp_probe() stops IO before hid_connect(), which calls us,
+		 * so the answers to the HID++ requests below would be dropped.
+		 * Allow incoming packets meanwhile: hdev->claimed is not set
+		 * yet, so they only reach hidpp_raw_event().
+		 */
+		io_stopped = !hdev->io_started;
+		if (io_stopped)
+			hid_device_io_start(hdev);
 		ret = g920_get_config(hidpp, &data);
 		if (!ret)
 			ret = hidpp_ff_init(hidpp, &data);
+		if (io_stopped)
+			hid_device_io_stop(hdev);
 
 		if (ret) {
 			hid_warn(hidpp->hid_dev,
