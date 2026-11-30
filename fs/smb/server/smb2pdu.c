@@ -4570,7 +4570,7 @@ int smb2_open(struct ksmbd_work *work)
 	char *stream_name = NULL;
 	bool file_present = false, created = false, already_permitted = false;
 	bool app_instance_id_checked = false, app_instance_closed;
-	bool stream_created = false;
+	bool stream_created = false, overwrite = false;
 	int share_ret, need_truncate = 0;
 	u64 time, alloc_size = 0;
 	umode_t posix_mode = 0;
@@ -4806,6 +4806,15 @@ int smb2_open(struct ksmbd_work *work)
 		rc = -EINVAL;
 		goto err_out2;
 	}
+	overwrite = req->CreateDisposition == FILE_SUPERSEDE_LE ||
+		    req->CreateDisposition == FILE_OVERWRITE_LE ||
+		    req->CreateDisposition == FILE_OVERWRITE_IF_LE;
+
+	/* A directory open only creates or opens */
+	if (req->CreateOptions & FILE_DIRECTORY_FILE_LE && overwrite) {
+		rc = -EINVAL;
+		goto err_out2;
+	}
 
 	if (!(req->DesiredAccess & DESIRED_ACCESS_MASK)) {
 		pr_err("Invalid desired access : 0x%x\n",
@@ -5010,6 +5019,19 @@ resolve_path:
 	if (!stream_name && file_present &&
 	    req->CreateDisposition == FILE_CREATE_LE) {
 		rc = -EEXIST;
+		goto err_out;
+	}
+
+	/* An existing directory is not overwritten */
+	if (!stream_name && file_present && overwrite &&
+	    S_ISDIR(d_inode(path.dentry)->i_mode) &&
+	    test_tree_conn_flag(tcon, KSMBD_TREE_CONN_FLAG_WRITABLE)) {
+		if (path_equal(&path, &tcon->share_conf->vfs_path)) {
+			rsp->hdr.Status = STATUS_ACCESS_DENIED;
+			rc = -EACCES;
+		} else {
+			rc = -EEXIST;
+		}
 		goto err_out;
 	}
 
