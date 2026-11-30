@@ -955,14 +955,29 @@ static void arm64_backtrace_ipi(cpumask_t *mask)
 	arm64_send_ipi(mask, IPI_CPU_BACKTRACE);
 }
 
+static bool arm64_nmi_trigger_cpumask_backtrace(const cpumask_t *mask, int exclude_cpu)
+{
+	if (!ipi_is_nmi(raw_smp_processor_id(), IPI_CPU_BACKTRACE))
+		return false;
+
+	nmi_trigger_cpumask_backtrace(mask, exclude_cpu, arm64_backtrace_ipi);
+
+	return true;
+}
+
 void arch_trigger_cpumask_backtrace(const cpumask_t *mask, int exclude_cpu)
 {
+	/*
+	 * Backtrace IPI is NMI, use that.
+	 */
+	if (arm64_nmi_trigger_cpumask_backtrace(mask, exclude_cpu))
+		return;
+
 	/*
 	 * Prefer the SDEI cross-CPU NMI provider when active: firmware
 	 * dispatches the event out of EL3 and reaches CPUs that have
 	 * interrupts locally masked, without the per-IRQ-mask cost that
-	 * pseudo-NMI pays for the same reach. The plain IPI path below
-	 * can't reach such a CPU unless pseudo-NMI is enabled.
+	 * pseudo-NMI pays for the same reach.
 	 */
 	if (sdei_nmi_trigger_cpumask_backtrace(mask, exclude_cpu))
 		return;
