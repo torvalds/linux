@@ -1382,6 +1382,21 @@ static int xe_pci_resume(struct device *dev)
 	return 0;
 }
 
+static void xe_pci_runtime_disable_pme(struct device *dev, bool pme_enabled)
+{
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct xe_device *xe = pdev_to_xe_device(pdev);
+	unsigned int flags;
+
+	if (pme_enabled) {
+		flags = memalloc_noreclaim_save();
+		pci_enable_wake(pdev, PCI_D3hot, false);
+		memalloc_noreclaim_restore(flags);
+	}
+
+	xe_pm_update_pme_enabled(xe, false);
+}
+
 static int xe_pci_runtime_suspend(struct device *dev)
 {
 	struct pci_dev *pdev = to_pci_dev(dev);
@@ -1408,20 +1423,14 @@ static int xe_pci_runtime_suspend(struct device *dev)
 
 	err = xe_pm_runtime_suspend(xe);
 	if (err) {
-		if (pme_enabled) {
-			flags = memalloc_noreclaim_save();
-			pci_enable_wake(pdev, PCI_D3hot, false);
-			memalloc_noreclaim_restore(flags);
-
-			xe_pm_update_pme_enabled(xe, false);
-		}
-
+		xe_pci_runtime_disable_pme(dev, pme_enabled);
 		return err;
 	}
 
 	err = xe_pm_wait_all_c6(xe);
 	if (err) {
 		drm_dbg(&xe->drm, "Resuming - GT C6 check failed!");
+		xe_pci_runtime_disable_pme(dev, pme_enabled);
 		ret = xe_pm_runtime_resume(xe);
 		if (ret) {
 			drm_err(&xe->drm, "Resume failed after suspend was canceled");
