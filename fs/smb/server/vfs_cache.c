@@ -345,6 +345,29 @@ struct ksmbd_inode *ksmbd_inode_lookup_lock(struct dentry *d)
 	return ci;
 }
 
+/*
+ * No reference is taken. The inode is freed only after it is unhashed under
+ * the write lock, so it stays valid under the read lock.
+ */
+__le32 ksmbd_inode_fattr(struct dentry *d)
+{
+	struct hlist_head *head = inode_hashtable +
+		inode_hash(d_inode(d)->i_sb, (unsigned long)d);
+	struct ksmbd_inode *ci;
+	__le32 fattr = 0;
+
+	read_lock(&inode_hash_lock);
+	hlist_for_each_entry(ci, head, m_hash) {
+		if (ci->m_de == d) {
+			if (atomic_read(&ci->m_count))
+				fattr = READ_ONCE(ci->m_fattr);
+			break;
+		}
+	}
+	read_unlock(&inode_hash_lock);
+	return fattr;
+}
+
 int ksmbd_query_inode_status(struct dentry *dentry)
 {
 	struct ksmbd_inode *ci;
