@@ -630,6 +630,39 @@ static bool dcn6_all_timings_support_vactive(struct dml2_pmo_stage_optimizer *st
 	return valid;
 }
 
+static bool dcn6_all_timings_support_drr(struct dml2_pmo_stage_optimizer *stage,
+		const struct dml2_optimization_worksheet *worksheet,
+		const struct dml2_display_cfg *display_cfg,
+		unsigned int mask,
+		bool alternate_in_use)
+{
+	unsigned int i;
+
+	if (!dcn5_all_timings_support_drr(stage, worksheet, display_cfg, mask))
+		return false;
+
+	if (!alternate_in_use)
+		return true;
+
+	/* with alternate in use, FW gets the longer method_drr_with_alt stretch */
+	for (i = 0; i < display_cfg->num_streams; i++) {
+		const struct dml2_pstate_meta *stream_pstate_meta = &worksheet->uclk_pstate.stream_pstate_meta[i];
+		unsigned int max_instant_vtotal_delta = display_cfg->stream_descriptors[i].timing.drr_config.max_instant_vtotal_delta;
+
+		if (!is_bit_set_in_bitfield(mask, i))
+			continue;
+
+		if (stream_pstate_meta->method_drr_with_alt.stretched_vtotal > stream_pstate_meta->max_vtotal)
+			return false;
+
+		if (max_instant_vtotal_delta > 0 &&
+				stream_pstate_meta->method_drr_with_alt.stretched_vtotal - stream_pstate_meta->nom_vtotal > (int)max_instant_vtotal_delta)
+			return false;
+	}
+
+	return true;
+}
+
 static bool validate_pstate_support_strategy_cofunctionality(struct dml2_pmo_stage_optimizer *stage,
 		struct dml2_optimization_worksheet *worksheet,
 		const struct dml2_display_cfg *display_cfg,
@@ -689,7 +722,8 @@ static bool validate_pstate_support_strategy_cofunctionality(struct dml2_pmo_sta
 	if (vblank_count > 0 && (pmo->options->disable_vblank || !dcn5_all_timings_support_vblank(stage, display_cfg, vblank_stream_mask)))
 		return false;
 
-	if (drr_count > 0 && (pmo->options->disable_drr_var || !dcn5_all_timings_support_drr(stage, worksheet, display_cfg, drr_stream_mask)))
+	if (drr_count > 0 && (pmo->options->disable_drr_var ||
+			!dcn6_all_timings_support_drr(stage, worksheet, display_cfg, drr_stream_mask, alternate_count > 0)))
 		return false;
 
 	if (alternate_count > 0 && pmo->options->disable_alternate_memory_training)
@@ -702,6 +736,42 @@ static bool validate_pstate_support_strategy_cofunctionality(struct dml2_pmo_sta
 		stage->func_locals->uclk_pstate_init.allow_delay_us,
 		&stage->func_locals->uclk_pstate_init.synchronized_timing_groups,
 		&stage->func_locals->uclk_pstate_init.scheduling_check_locals);
+}
+
+static void dcn6_build_drr_meta(const struct dml2_display_cfg *display_cfg,
+	const struct dml2_ip_capabilities *ip_caps,
+	const struct dml2_pstate_meta *stream_pstate_meta,
+	int blackout_otg_vlines,
+	/* output */
+	struct dml2_pstate_drr_meta *drr_meta)
+{
+	drr_meta->common.period_us = stream_pstate_meta->nom_frame_time_us;
+	drr_meta->programming_delay_otg_vlines =
+		(int)math_ceil(ip_caps->fams2.drr_programming_delay_us / stream_pstate_meta->otg_vline_time_us);
+	drr_meta->common.allow_start_otg_vline =
+		stream_pstate_meta->vblank_start +
+		stream_pstate_meta->allow_to_target_delay_otg_vlines;
+
+	if (display_cfg->num_streams <= 1) {
+		/* only need to stretch vblank for blackout time */
+		drr_meta->stretched_vtotal =
+			stream_pstate_meta->nom_vtotal +
+			stream_pstate_meta->allow_to_target_delay_otg_vlines +
+			stream_pstate_meta->min_allow_width_otg_vlines +
+			blackout_otg_vlines;
+	} else {
+		/* multi display needs to always be schedulable */
+		drr_meta->stretched_vtotal =
+			stream_pstate_meta->nom_vtotal * 2 +
+			stream_pstate_meta->allow_to_target_delay_otg_vlines +
+			stream_pstate_meta->min_allow_width_otg_vlines +
+			blackout_otg_vlines;
+	}
+	drr_meta->common.allow_end_otg_vline =
+		drr_meta->stretched_vtotal -
+		blackout_otg_vlines;
+
+	dcn5_build_method_scheduling_params(&drr_meta->common, stream_pstate_meta);
 }
 
 static void dcn6_build_pstate_meta_per_stream(const struct dml2_display_cfg *display_cfg,
@@ -718,6 +788,8 @@ static void dcn6_build_pstate_meta_per_stream(const struct dml2_display_cfg *dis
 {
 	const struct dml2_stream_parameters *stream_descriptor = &display_cfg->stream_descriptors[stream_index];
 	const struct dml2_timing_cfg *timing                   = &stream_descriptor->timing;
+	const struct core_stream_support_info *stream_support_info =
+		&worksheet->validation_result.mode_support.cfg_support_info.stream_support_info[stream_index];
 
 	int max_det_fill_delay_otg_vlines;
 	int min_reserved_blank_otg_vlines;
@@ -879,33 +951,14 @@ static void dcn6_build_pstate_meta_per_stream(const struct dml2_display_cfg *dis
 		stream_pstate_meta->method_alternate.common.allow_end_otg_vline = stream_pstate_meta->nom_vtotal;
 
 		/* drr */
-		stream_pstate_meta->method_drr.common.period_us = stream_pstate_meta->nom_frame_time_us;
-		stream_pstate_meta->method_drr.programming_delay_otg_vlines =
-			(int)math_ceil(ip_caps->fams2.drr_programming_delay_us / stream_pstate_meta->otg_vline_time_us);
-		stream_pstate_meta->method_drr.common.allow_start_otg_vline =
-			stream_pstate_meta->vblank_start +
-			stream_pstate_meta->allow_to_target_delay_otg_vlines;
+		dcn6_build_drr_meta(display_cfg, ip_caps, stream_pstate_meta,
+			stream_pstate_meta->blackout_otg_vlines,
+			&stream_pstate_meta->method_drr);
+		/* alternate streams block both channels in turn, so the blank must outlast svp0 + svp1 */
+		dcn6_build_drr_meta(display_cfg, ip_caps, stream_pstate_meta,
+			(int)(stream_support_info->alternate_svp0_dst_lines + stream_support_info->alternate_svp1_dst_lines),
+			&stream_pstate_meta->method_drr_with_alt);
 
-		if (display_cfg->num_streams <= 1) {
-			/* only need to stretch vblank for blackout time */
-			stream_pstate_meta->method_drr.stretched_vtotal =
-				stream_pstate_meta->nom_vtotal +
-				stream_pstate_meta->allow_to_target_delay_otg_vlines +
-				stream_pstate_meta->min_allow_width_otg_vlines +
-				stream_pstate_meta->blackout_otg_vlines;
-		} else {
-			/* multi display needs to always be schedulable */
-			stream_pstate_meta->method_drr.stretched_vtotal =
-				stream_pstate_meta->nom_vtotal * 2 +
-				stream_pstate_meta->allow_to_target_delay_otg_vlines +
-				stream_pstate_meta->min_allow_width_otg_vlines +
-				stream_pstate_meta->blackout_otg_vlines;
-		}
-		stream_pstate_meta->method_drr.common.allow_end_otg_vline =
-			stream_pstate_meta->method_drr.stretched_vtotal -
-			stream_pstate_meta->blackout_otg_vlines;
-
-		dcn5_build_method_scheduling_params(&stream_pstate_meta->method_drr.common, stream_pstate_meta);
 		dcn5_build_method_scheduling_params(&stream_pstate_meta->method_alternate.common, stream_pstate_meta);
 	}
 

@@ -438,6 +438,12 @@ struct dml2_pstate_per_method_common_meta {
 	double period_us;
 };
 
+struct dml2_pstate_drr_meta {
+	int programming_delay_otg_vlines;
+	int stretched_vtotal;
+	struct dml2_pstate_per_method_common_meta common;
+};
+
 struct dml2_pstate_meta {
 	bool valid;
 	double otg_vline_time_us;
@@ -482,11 +488,8 @@ struct dml2_pstate_meta {
 		int pmfw_throttle_delay_otg_vlines; // PMFW time it takes to throttle other clients + assert DF P-State allow
 		struct dml2_pstate_per_method_common_meta common;
 	} method_alternate;
-	struct {
-		int programming_delay_otg_vlines;
-		int stretched_vtotal;
-		struct dml2_pstate_per_method_common_meta common;
-	} method_drr;
+	struct dml2_pstate_drr_meta method_drr;
+	struct dml2_pstate_drr_meta method_drr_with_alt;
 };
 
 /* mask of synchronized timings by stream index */

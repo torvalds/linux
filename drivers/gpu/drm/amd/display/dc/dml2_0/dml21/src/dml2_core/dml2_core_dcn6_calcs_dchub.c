@@ -286,11 +286,17 @@ static unsigned int calculate_ub_copy_size_per_plane_per_dpp(const struct dml2_c
 	return (unsigned int)math_ceil2(copy_width * copy_height * byte_per_pixel, 256);
 }
 
+static bool is_alternate_plane(const struct dml2_display_cfg *display_cfg, unsigned int plane_idx)
+{
+	return display_cfg->plane_descriptors[plane_idx].overrides.uclk_pstate_change_strategy ==
+			dml2_uclk_pstate_change_strategy_force_alternate;
+}
+
 /**
  * *****************************************************************************************************************************
- * calculate_alt_copy_time_us: Calculates a tight upper bound for the copy time over all planes and streams
+ * calculate_alt_copy_time_us: Calculates a tight upper bound for the copy time over all alternate planes and streams
  *
- * This function calculates a tight upper bound for the copy time over all planes and streams. This upper bound is "tight"
+ * This function calculates a tight upper bound for the copy time over all alternate planes and streams. This upper bound is "tight"
  * because it does the calculation assuming SVP0 and SVP1 cannot both overlap with prefetch (which potentially has the "most"
  * amount of bytes to copy per dst line).
  *
@@ -313,7 +319,7 @@ static unsigned int calculate_alt_copy_time_us(const struct dml2_core_calcs_calc
     for (i = 0; i < p->display_cfg->num_streams; i++) {
 		vtotal = p->display_cfg->stream_descriptors[i].timing.v_total;
 		for (j = 0; j < p->display_cfg->num_planes; j++) {
-			if (p->display_cfg->plane_descriptors[j].stream_index != i)
+			if (p->display_cfg->plane_descriptors[j].stream_index != i || !is_alternate_plane(p->display_cfg, j))
 				continue;
 			compute_pre_rec_first_hdl(p, false, i, j, &pre_first_hdl, &rec_first_hdl);
 			rec_hdl_delta = p->recout_hdl_delta[j];
@@ -491,6 +497,8 @@ void dcn6_calculate_alternate_params(struct dml2_core_calcs_calculate_alternate_
 		if (p->svp_req_limit[i] * line_time_us > svp_req_lim_us)
 			svp_req_lim_us = p->svp_req_limit[i] * line_time_us;
 		for (j = 0; j < p->display_cfg->num_planes; j++) {
+			if (!is_alternate_plane(p->display_cfg, j))
+				continue;
 			prefetch_time_us = line_time_us * p->dst_y_prefetch[j];
 			if (prefetch_time_us > max_prefetch_time_us)
 				max_prefetch_time_us = prefetch_time_us;
@@ -504,6 +512,9 @@ void dcn6_calculate_alternate_params(struct dml2_core_calcs_calculate_alternate_
 		p->max_prefetch_in_lines[i] = (unsigned int)math_ceil(max_prefetch_time_us / line_time_us);
 		for (j = 0; j < p->display_cfg->num_planes; j++) {
 			if (p->display_cfg->plane_descriptors[j].stream_index == i) {
+				/* only alternate planes are copied, the others sit in blank through svp0 + svp1 */
+				if (!is_alternate_plane(p->display_cfg, j))
+					continue;
 				calculate_swath_params(p, j, false, &swath_params);
 				p->prefetch_swaths[j] = swath_params.prefetch_swaths;
 				p->total_swaths[j] = swath_params.total_swaths;
