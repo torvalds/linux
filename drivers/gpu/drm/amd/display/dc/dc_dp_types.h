@@ -1080,6 +1080,14 @@ union dp_cable_id {
 	uint8_t raw;
 };
 
+enum dp_cable_type {
+	DP_CABLE_TYPE_UNKNOWN = 0,
+	DP_CABLE_TYPE_PASSIVE = 1,
+	DP_CABLE_TYPE_LRD = 2,
+	DP_CABLE_TYPE_LTTPR_RETIMER = 3,
+	DP_CABLE_TYPE_MAX = DP_CABLE_TYPE_LTTPR_RETIMER,
+};
+
 struct dp_color_depth_caps {
 	uint8_t support_6bpc	:1;
 	uint8_t support_8bpc	:1;
