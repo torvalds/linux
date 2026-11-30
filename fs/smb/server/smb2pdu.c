@@ -5046,7 +5046,10 @@ resolve_path:
 	 */
 	if (file_present &&
 	    (req->CreateOptions & FILE_DELETE_ON_CLOSE_LE ||
-	     (!stream_name && !posix_ctxt && overwrite)))
+	     (!stream_name && !posix_ctxt &&
+	      (overwrite ||
+	       (!S_ISDIR(d_inode(path.dentry)->i_mode) &&
+		daccess & (FILE_WRITE_DATA_LE | FILE_APPEND_DATA_LE))))))
 		file_attrs = smb2_file_attributes(tcon, &path,
 						  !stream_name && !posix_ctxt);
 
@@ -5057,6 +5060,25 @@ resolve_path:
 	if (!stream_name && !posix_ctxt && file_present && overwrite &&
 	    file_attrs & ~req->FileAttributes &
 	    (FILE_ATTRIBUTE_HIDDEN_LE | FILE_ATTRIBUTE_SYSTEM_LE)) {
+		rsp->hdr.Status = STATUS_ACCESS_DENIED;
+		rc = -EACCES;
+		goto err_out;
+	}
+
+	/*
+	 * A read-only file refuses write access to its data. FILE_OVERWRITE
+	 * and FILE_OVERWRITE_IF write the data, so an overwrite is refused
+	 * even when the client asked only to read. FILE_SUPERSEDE needs
+	 * DELETE access instead, so a supersede is refused only when the
+	 * client asked for write access. Named streams, directories and POSIX
+	 * opens are not checked.
+	 */
+	if (!stream_name && !posix_ctxt && file_present &&
+	    !S_ISDIR(d_inode(path.dentry)->i_mode) &&
+	    (req->CreateDisposition == FILE_OVERWRITE_LE ||
+	     req->CreateDisposition == FILE_OVERWRITE_IF_LE ||
+	     daccess & (FILE_WRITE_DATA_LE | FILE_APPEND_DATA_LE)) &&
+	    file_attrs & FILE_ATTRIBUTE_READONLY_LE) {
 		rsp->hdr.Status = STATUS_ACCESS_DENIED;
 		rc = -EACCES;
 		goto err_out;
