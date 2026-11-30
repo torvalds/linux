@@ -87,8 +87,15 @@ int smbdirect_accept_connect_request(struct smbdirect_socket *sc,
 	}
 
 	recv_io = smbdirect_connection_get_recv_io(sc);
-	if (WARN_ON_ONCE(!recv_io)) {
-		ret = -EINVAL;
+	if (!recv_io) {
+		/*
+		 * The pool was just filled, so only a concurrent
+		 * teardown, which sets first_error, makes
+		 * smbdirect_connection_get_recv_io() fail here.
+		 */
+		ret = READ_ONCE(sc->first_error);
+		if (WARN_ON_ONCE(!ret))
+			ret = -EINVAL;
 		smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_ERR,
 			"smbdirect_connection_get_recv_io() failed %1pe\n",
 			SMBDIRECT_DEBUG_ERR_PTR(ret));
