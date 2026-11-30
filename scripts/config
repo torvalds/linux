@@ -86,9 +86,10 @@ txt_append() {
 
 txt_subst() {
 	local before="$1"
-	local after="$2"
+	local after="${2//\\/\\\\}"
 	local infile="$3"
 
+	after="${after//&/\\&}"
 	sed -E -i.swp -e "s$SED_DELIM$before$SED_DELIM$after$SED_DELIM" "$infile"
 	SED_EDITED=1
 }
@@ -202,8 +203,9 @@ while [ "$1" != "" ] ; do
 		;;
 
 	--set-str)
-		# sed swallows one level of escaping, so we need double-escaping
-		set_var "${CONFIG_}$ARG" "${CONFIG_}$ARG=\"${1//\"/\\\\\"}\""
+		# Escape backslashes and double quotes in the Kconfig string.
+		value="${1//\\/\\\\}"
+		set_var "${CONFIG_}$ARG" "${CONFIG_}$ARG=\"${value//\"/\\\"}\""
 		shift
 		;;
 
@@ -227,6 +229,7 @@ while [ "$1" != "" ] ; do
 				V="${V/#\"/}"
 				V="${V/%\"/}"
 				V="${V//\\\"/\"}"
+				V="${V//\\\\/\\}"
 				echo "${V}"
 			fi
 		fi
