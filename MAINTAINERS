@@ -2113,7 +2113,7 @@ APPARMOR SECURITY MODULE
 M:	John Johansen <john.johansen@canonical.com>
 M:	John Johansen <john@apparmor.net>
 M:	Georgia Garcia <georgia.garcia@canonical.com>
-L:	apparmor@lists.ubuntu.com (moderated for non-subscribers)
+L:	apparmor@lists.linux.dev
 S:	Supported
 W:	apparmor.net
 B:	https://gitlab.com/apparmor/apparmor-kernel
