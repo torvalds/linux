@@ -362,6 +362,7 @@ config SUN8I_THERMAL
 	depends on NVMEM
 	depends on OF
 	depends on RESET_CONTROLLER
+	select REGMAP_MMIO
 	help
 	  Support for the sun8i thermal sensor driver into the Linux thermal
 	  framework.
