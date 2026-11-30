@@ -504,6 +504,7 @@ config MMC_MESON_MX_SDHC
 	depends on (ARM && ARCH_MESON) || COMPILE_TEST
 	depends on COMMON_CLK
 	depends on OF
+	select REGMAP_MMIO
 	help
 	  This selects support for the SDHC Host Controller on
 	  Amlogic Meson6, Meson8, Meson8b and Meson8m2 SoCs.
