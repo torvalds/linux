@@ -122,6 +122,18 @@ int smbdirect_socket_listen(struct smbdirect_socket *sc, int backlog)
 	INIT_WORK(&sc->listen.purge_orphaned_work,
 		  smbdirect_listen_purge_orphaned_work);
 
+	/*
+	 * This is a value > 0, checked above,
+	 * so we are able to use sc->listen.backlog == -1,
+	 * as indication that the socket was never
+	 * a listener.
+	 *
+	 * It needs to be set before rdma_listen(),
+	 * which may already deliver connect requests,
+	 * even if it fails later for another device.
+	 */
+	sc->listen.backlog = backlog;
+
 	ret = rdma_listen(sc->rdma.cm_id, backlog);
 	if (ret) {
 		/*
@@ -137,8 +149,10 @@ int smbdirect_socket_listen(struct smbdirect_socket *sc, int backlog)
 		 * smbdirect_socket_destroy() calls rdma_destroy_id(),
 		 * via smbdirect_socket_release() of our caller,
 		 * which can't run while we are still here.
-		 * listen.backlog is still -1, so there are no
-		 * pending or ready child sockets to clean up either.
+		 * As listen.backlog is already set, this also
+		 * cleans up the pending and ready child sockets of
+		 * connect requests that arrived before rdma_listen()
+		 * failed.
 		 */
 		smbdirect_socket_schedule_cleanup_lvl(sc, SMBDIRECT_LOG_INFO, ret);
 		if (sc->rdma.cm_id->device)
@@ -155,14 +169,6 @@ int smbdirect_socket_listen(struct smbdirect_socket *sc, int backlog)
 				&sc->rdma.cm_id->route.addr.src_addr);
 		return ret;
 	}
-
-	/*
-	 * This is a value > 0, checked above,
-	 * so we are able to use sc->listen.backlog == -1,
-	 * as indication that the socket was never
-	 * a listener.
-	 */
-	sc->listen.backlog = backlog;
 
 	if (sc->rdma.cm_id->device)
 		smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_INFO,
