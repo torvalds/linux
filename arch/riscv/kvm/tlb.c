@@ -207,11 +207,32 @@ void kvm_riscv_local_hfence_vvma_all(unsigned long vmid)
 
 void kvm_riscv_local_tlb_sanitize(struct kvm_vcpu *vcpu)
 {
-	unsigned long vmid;
+	struct kvm_vcpu *tvcpu;
+	unsigned long i, vmid;
 
-	if (!kvm_riscv_gstage_vmid_bits() ||
-	    vcpu->arch.last_exit_cpu == vcpu->cpu)
-		return;
+	if (!cpumask_test_cpu(vcpu->cpu, &vcpu->arch.tlb_sanitize_mask)) {
+		if (!kvm_riscv_gstage_vmid_bits() ||
+		    vcpu->arch.last_exit_cpu == vcpu->cpu)
+			return;
+	}
+
+	/*
+	 * The VCPU might have left stale TLBs on the previous host CPU so
+	 * mark previous host CPU in the tlb_sanitize_mask of other VCPUs
+	 * and force VM-exit for other VCPUs using kvm_vcpu_kick().
+	 */
+	if (vcpu->arch.last_exit_cpu > -1 && vcpu->arch.last_exit_cpu != vcpu->cpu) {
+		kvm_for_each_vcpu(i, tvcpu, vcpu->kvm) {
+			if (tvcpu == vcpu)
+				continue;
+			cpumask_set_cpu(vcpu->arch.last_exit_cpu,
+					&tvcpu->arch.tlb_sanitize_mask);
+			kvm_vcpu_kick(tvcpu);
+		}
+	}
+
+	/* Clear current host CPU from the tlb_sanitize_mask */
+	cpumask_clear_cpu(vcpu->cpu, &vcpu->arch.tlb_sanitize_mask);
 
 	/*
 	 * On RISC-V platforms with hardware VMID support, we share same
