@@ -669,6 +669,24 @@ static void smbdirect_socket_destroy(struct smbdirect_socket *sc)
 			"freeing mr list\n");
 	smbdirect_connection_destroy_mr_list(sc);
 
+	/*
+	 * smbdirect_socket_release() is only called once the owner of
+	 * the socket no longer sends on it: cifs serializes smbd_send()
+	 * and smbd_destroy() with cifs_server_lock() and ksmbd waits for
+	 * all requests before it frees the transport. Our own work items
+	 * that send were disabled above.
+	 *
+	 * So this is only a safety net: first_error is set by now, so
+	 * smbdirect_connection_post_send_wr() backs off after its
+	 * re-check, and the drain above completed all posted messages,
+	 * this only makes sure every send_io.pending.count reference is
+	 * dropped before the QP and the memory pools are destroyed. It
+	 * does not block, the send completions run on the CQ workqueue
+	 * and don't take the handler lock we hold here.
+	 */
+	wait_event(sc->send_io.pending.zero_wait_queue,
+		   atomic_read(&sc->send_io.pending.count) == 0);
+
 	if (sc->listen.backlog == -1) /* was not a listener */
 		smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_INFO,
 			"destroying qp\n");
