@@ -124,8 +124,23 @@ int smbdirect_socket_listen(struct smbdirect_socket *sc, int backlog)
 
 	ret = rdma_listen(sc->rdma.cm_id, backlog);
 	if (ret) {
-		sc->first_error = ret;
-		sc->status = SMBDIRECT_SOCKET_DISCONNECTED;
+		/*
+		 * This sets first_error under cleanup_lock,
+		 * changes the status to SMBDIRECT_SOCKET_DISCONNECTED
+		 * and queues disconnect_work.
+		 *
+		 * It's safe to use sc->rdma.cm_id and
+		 * sc->rdma.cm_id->device afterwards: neither this
+		 * nor smbdirect_socket_cleanup_work() touch the cm_id
+		 * of a socket that never reached
+		 * RDMA_CM_EVENT_ESTABLISHED. Only
+		 * smbdirect_socket_destroy() calls rdma_destroy_id(),
+		 * via smbdirect_socket_release() of our caller,
+		 * which can't run while we are still here.
+		 * listen.backlog is still -1, so there are no
+		 * pending or ready child sockets to clean up either.
+		 */
+		smbdirect_socket_schedule_cleanup_lvl(sc, SMBDIRECT_LOG_INFO, ret);
 		if (sc->rdma.cm_id->device)
 			smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_INFO,
 				"listening failed %1pe on addr: %pISpsfc dev: %.*s\n",

@@ -271,7 +271,34 @@ void __smbdirect_socket_schedule_cleanup(struct smbdirect_socket *sc,
 	unsigned long flags;
 	bool was_first = false;
 
+	/*
+	 * first_error is set under cleanup_lock, together with
+	 * disabling the work items, see cleanup_lock: an activation
+	 * either happened before or sees first_error, so the
+	 * work items only need to be disabled once.
+	 */
+	spin_lock_irqsave(&sc->cleanup_lock, flags);
 	if (!sc->first_error) {
+		if (error)
+			sc->first_error = error;
+		else
+			sc->first_error = -ECONNABORTED;
+		was_first = true;
+
+		/*
+		 * make sure other work (than disconnect_work)
+		 * is not queued again but here we don't block and avoid
+		 * disable[_delayed]_work_sync()
+		 */
+		disable_work(&sc->connect.work);
+		disable_work(&sc->recv_io.posted.refill_work);
+		disable_work(&sc->idle.immediate_work);
+		sc->idle.keepalive = SMBDIRECT_KEEPALIVE_NONE;
+		disable_delayed_work(&sc->idle.timer_work);
+	}
+	spin_unlock_irqrestore(&sc->cleanup_lock, flags);
+
+	if (was_first)
 		___smbdirect_log_generic(sc, func, line,
 			lvl,
 			SMBDIRECT_LOG_RDMA_EVENT,
@@ -282,23 +309,6 @@ void __smbdirect_socket_schedule_cleanup(struct smbdirect_socket *sc,
 			force_status ? smbdirect_socket_status_string(*force_status) : "",
 			func, line,
 			smbdirect_socket_status_string(sc->status));
-		if (error)
-			sc->first_error = error;
-		else
-			sc->first_error = -ECONNABORTED;
-		was_first = true;
-	}
-
-	/*
-	 * make sure other work (than disconnect_work)
-	 * is not queued again but here we don't block and avoid
-	 * disable[_delayed]_work_sync()
-	 */
-	disable_work(&sc->connect.work);
-	disable_work(&sc->recv_io.posted.refill_work);
-	disable_work(&sc->idle.immediate_work);
-	sc->idle.keepalive = SMBDIRECT_KEEPALIVE_NONE;
-	disable_delayed_work(&sc->idle.timer_work);
 
 	/*
 	 * In case we were a listener we need to
@@ -396,6 +406,7 @@ static void smbdirect_socket_cleanup_work(struct work_struct *work)
 	struct smbdirect_socket *sc =
 		container_of(work, struct smbdirect_socket, disconnect_work);
 	struct smbdirect_socket *psc, *tsc;
+	bool was_first = false;
 	unsigned long flags;
 
 	/*
@@ -403,25 +414,35 @@ static void smbdirect_socket_cleanup_work(struct work_struct *work)
 	 */
 	WARN_ON_ONCE(in_interrupt());
 
+	/*
+	 * make sure this work is not queued again
+	 * but here we don't block and avoid
+	 * disable_work_sync()
+	 */
+	disable_work(&sc->disconnect_work);
+
+	/*
+	 * Normally __smbdirect_socket_schedule_cleanup() already
+	 * set first_error and disabled the other work items,
+	 * otherwise do it here, see cleanup_lock.
+	 */
+	spin_lock_irqsave(&sc->cleanup_lock, flags);
 	if (!sc->first_error) {
+		sc->first_error = -ECONNABORTED;
+		was_first = true;
+
+		disable_work(&sc->connect.work);
+		disable_work(&sc->recv_io.posted.refill_work);
+		disable_work(&sc->idle.immediate_work);
+		sc->idle.keepalive = SMBDIRECT_KEEPALIVE_NONE;
+		disable_delayed_work(&sc->idle.timer_work);
+	}
+	spin_unlock_irqrestore(&sc->cleanup_lock, flags);
+
+	if (was_first)
 		smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_ERR,
 			"%s called with first_error==0\n",
 			smbdirect_socket_status_string(sc->status));
-
-		sc->first_error = -ECONNABORTED;
-	}
-
-	/*
-	 * make sure this and other work is not queued again
-	 * but here we don't block and avoid
-	 * disable[_delayed]_work_sync()
-	 */
-	disable_work(&sc->disconnect_work);
-	disable_work(&sc->connect.work);
-	disable_work(&sc->recv_io.posted.refill_work);
-	disable_work(&sc->idle.immediate_work);
-	sc->idle.keepalive = SMBDIRECT_KEEPALIVE_NONE;
-	disable_delayed_work(&sc->idle.timer_work);
 
 	/*
 	 * In case we were a listener we need to
@@ -569,6 +590,14 @@ static void smbdirect_socket_destroy(struct smbdirect_socket *sc)
 	 */
 	smbdirect_socket_wake_up_all(sc);
 
+	/*
+	 * These don't need cleanup_lock: smbdirect_socket_destroy_sync()
+	 * makes sure first_error is set before we get here, so no work
+	 * item can be activated anymore, see cleanup_lock. The work items
+	 * are already disabled, either by the cleanup that set first_error
+	 * or because they were never activated, here we only wait for an
+	 * instance that is still running.
+	 */
 	disable_work_sync(&sc->disconnect_work);
 	disable_work_sync(&sc->connect.work);
 	disable_work_sync(&sc->recv_io.posted.refill_work);

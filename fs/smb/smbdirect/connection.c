@@ -190,20 +190,53 @@ void smbdirect_connection_negotiation_done(struct smbdirect_socket *sc)
 		  SMBDIRECT_DEBUG_ERR_PTR(sc->first_error));
 	sc->status = SMBDIRECT_SOCKET_CONNECTED;
 
-	/*
-	 * We need to setup the refill and send immediate work
-	 * in order to get a working connection.
-	 */
 done:
-	INIT_WORK(&sc->recv_io.posted.refill_work, smbdirect_connection_recv_io_refill_work);
-	INIT_WORK(&sc->idle.immediate_work, smbdirect_connection_send_immediate_work);
-
 	smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_INFO,
 		"negotiated: local: %pISpsfc remote: %pISpsfc\n",
 		&sc->rdma.cm_id->route.addr.src_addr,
 		&sc->rdma.cm_id->route.addr.dst_addr);
 
 	wake_up(&sc->status_wait);
+}
+
+/*
+ * INIT_WORK() on a work item that may be queued concurrently corrupts
+ * it, so the work items of the data transfer phase are activated
+ * before anything can queue them, and only if the teardown didn't
+ * start, see cleanup_lock.
+ *
+ * immediate_work is queued by smbdirect_connection_recv_io_done() and
+ * by smbdirect_connection_idle_timer_work() once the status is
+ * SMBDIRECT_SOCKET_CONNECTED. On the accept side the status changes
+ * in smbdirect_socket_accept() while the idle timer may already be
+ * armed, so it's activated before the timer is armed there.
+ */
+void smbdirect_connection_init_immediate_work(struct smbdirect_socket *sc)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&sc->cleanup_lock, flags);
+	if (!sc->first_error)
+		INIT_WORK(&sc->idle.immediate_work,
+			  smbdirect_connection_send_immediate_work);
+	spin_unlock_irqrestore(&sc->cleanup_lock, flags);
+}
+
+/*
+ * refill_work is queued by smbdirect_connection_put_recv_io() and
+ * smbdirect_connection_recv_io_done(), so it's activated right before
+ * the receives of the data transfer phase are posted, not earlier,
+ * as it would then post receives for the negotiation phase.
+ */
+void smbdirect_connection_init_refill_work(struct smbdirect_socket *sc)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&sc->cleanup_lock, flags);
+	if (!sc->first_error)
+		INIT_WORK(&sc->recv_io.posted.refill_work,
+			  smbdirect_connection_recv_io_refill_work);
+	spin_unlock_irqrestore(&sc->cleanup_lock, flags);
 }
 
 static u32 smbdirect_rdma_rw_send_wrs(struct ib_device *dev,
@@ -1786,12 +1819,11 @@ void smbdirect_connection_recv_io_done(struct ib_cq *cq, struct ib_wc *wc)
 
 error:
 	/*
-	 * Make sure smbdirect_connection_put_recv_io() does not
-	 * start recv_io.posted.refill_work.
+	 * This disables recv_io.posted.refill_work under cleanup_lock,
+	 * so smbdirect_connection_put_recv_io() does not start it.
 	 */
-	disable_work(&sc->recv_io.posted.refill_work);
-	smbdirect_connection_put_recv_io(recv_io);
 	smbdirect_socket_schedule_cleanup(sc, -ECONNABORTED);
+	smbdirect_connection_put_recv_io(recv_io);
 }
 
 int smbdirect_connection_recv_io_refill(struct smbdirect_socket *sc)
