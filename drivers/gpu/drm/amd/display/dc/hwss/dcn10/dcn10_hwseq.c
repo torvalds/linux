@@ -766,6 +766,10 @@ void dcn10_log_hw_state(struct dc *dc,
 		struct hpo_frl_link_encoder *hpo_frl_link_enc = dc->links[i]->hpo_frl_link_enc;
 		bool printed_header = false;
 
+		/* An unused encoder can have its DTBCLK_P stopped; do not read it. */
+		if (!dc->current_state->res_ctx.is_hpo_frl_stream_enc_acquired[i])
+			continue;
+
 		hpo_frl_stream_enc->funcs->read_state(hpo_frl_stream_enc, &hpo_se_state);
 		if (hpo_se_state.stream_enc_enabled)
 			hpo_frl_link_enc->funcs->read_state(hpo_frl_link_enc, &hpo_le_state);
@@ -802,6 +806,9 @@ void dcn10_log_hw_state(struct dc *dc,
 			for (i = 0; i < pool->hpo_dp_stream_enc_count; i++) {
 				struct hpo_dp_stream_encoder_state hpo_dp_se_state = {0};
 				struct hpo_dp_stream_encoder *hpo_dp_stream_enc = pool->hpo_dp_stream_enc[i];
+
+				if (!dc->current_state->res_ctx.is_hpo_dp_stream_enc_acquired[i])
+					continue;
 
 				if (hpo_dp_stream_enc && hpo_dp_stream_enc->funcs->read_state) {
 					hpo_dp_stream_enc->funcs->read_state(hpo_dp_stream_enc, &hpo_dp_se_state);
