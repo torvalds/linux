@@ -5044,9 +5044,23 @@ resolve_path:
 	 * for a named stream or a POSIX open, read only the stored attributes,
 	 * as before.
 	 */
-	if (file_present && req->CreateOptions & FILE_DELETE_ON_CLOSE_LE)
+	if (file_present &&
+	    (req->CreateOptions & FILE_DELETE_ON_CLOSE_LE ||
+	     (!stream_name && !posix_ctxt && overwrite)))
 		file_attrs = smb2_file_attributes(tcon, &path,
 						  !stream_name && !posix_ctxt);
+
+	/*
+	 * An overwrite of a file's unnamed stream keeps its hidden and system
+	 * attributes. A POSIX open does not use them.
+	 */
+	if (!stream_name && !posix_ctxt && file_present && overwrite &&
+	    file_attrs & ~req->FileAttributes &
+	    (FILE_ATTRIBUTE_HIDDEN_LE | FILE_ATTRIBUTE_SYSTEM_LE)) {
+		rsp->hdr.Status = STATUS_ACCESS_DENIED;
+		rc = -EACCES;
+		goto err_out;
+	}
 
 	/* A read-only file is not deleted on close */
 	if (file_present && req->CreateOptions & FILE_DELETE_ON_CLOSE_LE &&
