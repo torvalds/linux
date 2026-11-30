@@ -1568,7 +1568,8 @@ bool dcn60_apply_idle_power_optimizations(struct dc *dc, bool enable)
 {
 	struct clk_mgr *clk_mgr = dc->clk_mgr;
 
-	dcn60_notify_dmub_of_cab_status(dc, enable);
+	if (!ASICREV_IS_DCN6_VARIANT_LITE3(dc->ctx->asic_id.hw_internal_rev))
+		dcn60_notify_dmub_of_cab_status(dc, enable);
 
 	/* Notify clock manager and PMFW to disable PHY refclk or DF coupling. */
 	if (dc->clk_mgr && dc->clk_mgr->funcs->set_idle_power_optimizations) {
