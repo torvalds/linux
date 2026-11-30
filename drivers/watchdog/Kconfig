@@ -2149,6 +2149,7 @@ config WATCHDOG_RTAS
 config ATCWDT200_WATCHDOG
 	tristate "Andes ATCWDT200 Watchdog support"
 	depends on ARCH_ANDES || COMPILE_TEST
+	select REGMAP_MMIO
 	help
 	  Driver for the Andes ATCWDT200 watchdog timer. It provides access to
 	  programmable reset and interrupt counters with clock-source dependent
