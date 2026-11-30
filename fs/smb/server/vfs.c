@@ -762,6 +762,19 @@ int ksmbd_vfs_check_rename_share(struct ksmbd_work *work,
 	return err;
 }
 
+/* Whether the DOS attributes stored for a file include read-only */
+static bool ksmbd_vfs_is_readonly(struct ksmbd_work *work,
+				  const struct mnt_idmap *idmap,
+				  struct dentry *dentry)
+{
+	struct xattr_dos_attrib da;
+
+	return test_share_config_flag(work->tcon->share_conf,
+				      KSMBD_SHARE_FLAG_STORE_DOS_ATTRS) &&
+	       ksmbd_vfs_get_dos_attrib_xattr(idmap, dentry, &da) > 0 &&
+	       da.attr & FILE_ATTRIBUTE_READONLY;
+}
+
 int ksmbd_vfs_rename(struct ksmbd_work *work, struct ksmbd_file *old_fp,
 			     char *newname, int flags)
 {
@@ -816,6 +829,20 @@ retry:
 	    d_inode(rd.new_dentry) &&
 	    d_inode(rd.new_dentry) != d_inode(old_child) &&
 	    ksmbd_has_other_nonposix_open(rd.new_dentry)) {
+		err = -EACCES;
+		goto out3;
+	}
+
+	/*
+	 * An overwrite rename does not replace a directory or a read-only
+	 * file. A POSIX rename follows the POSIX rules instead.
+	 */
+	if (!old_fp->is_posix_ctxt &&
+	    !(flags & (RENAME_NOREPLACE | RENAME_EXCHANGE)) &&
+	    d_inode(rd.new_dentry) &&
+	    d_inode(rd.new_dentry) != d_inode(old_child) &&
+	    (d_is_dir(rd.new_dentry) ||
+	     ksmbd_vfs_is_readonly(work, rd.mnt_idmap, rd.new_dentry))) {
 		err = -EACCES;
 		goto out3;
 	}
