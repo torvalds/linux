@@ -62,8 +62,8 @@ EXPORT_SYMBOL(bvecq_dump);
  * objects in the pool than processes trying to allocate from it - guaranteeing
  * that at least some progress can be made.
  *
- * Return: The node pointer or NULL on allocation failure.  BVECQ_HIT_OOM is
- * set in *@flags if an allocation failure occurs.
+ * Return: The node pointer on success or NULL on allocation failure.
+ * BVECQ_HIT_OOM is set in @flags if an allocation failure occurs.
  */
 struct bvecq *bvecq_alloc_one(size_t nr_slots, gfp_t gfp, unsigned int *flags)
 {
@@ -138,10 +138,10 @@ EXPORT_SYMBOL(bvecq_alloc_one);
  *
  * Allocate a chain of bvecq nodes providing at least the requested cumulative
  * number of slots.  Each node is a maximum of 4KiB in size.  If
- * %BVECQ_SHORT_OKAY is set in *@flags, then the chain may be shortened on OOM.
+ * %BVECQ_SHORT_OKAY is set in @flags, then the chain may be shortened on OOM.
  *
- * Return: The first node pointer or NULL on allocation failure.  BVECQ_HIT_OOM
- * is set in *@flags if an allocation failure occurs.
+ * Return: The first node pointer on success or NULL on allocation failure.
+ * BVECQ_HIT_OOM is set in @flags if an allocation failure occurs.
  */
 struct bvecq *bvecq_alloc_chain(size_t nr_slots, gfp_t gfp, unsigned int *flags)
 {
@@ -192,10 +192,10 @@ EXPORT_SYMBOL(bvecq_alloc_chain);
  * larger than PAGE_SIZE and thus occupy fewer slots.  The pages have their
  * refcounts set to 1 and can be passed to MSG_SPLICE_PAGES.
  *
- * Return: The first node pointer or NULL on allocation failure.  BVECQ_HIT_OOM
- * is set in *@flags if a bvecq chain allocation failure occurs (though if
- * %BVECQ_SHORT_OKAY is set, the func may return early but will have at least
- * one bvecq in the allocation).
+ * Return: The first node pointer on success or NULL on allocation failure.
+ * BVECQ_HIT_OOM is set in @flags if a bvecq chain allocation failure occurs
+ * (though if %BVECQ_SHORT_OKAY is set, the function may return early but
+ * will have at least one bvecq in the allocation).
  */
 struct bvecq *bvecq_alloc_buffer2(size_t size, unsigned int pre_slots, gfp_t gfp,
 				  unsigned int *flags)
