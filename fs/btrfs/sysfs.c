@@ -893,7 +893,10 @@ static ssize_t btrfs_sinfo_periodic_reclaim_store(struct kobject *kobj,
 	if (periodic_reclaim < 0)
 		return -EINVAL;
 
+	spin_lock(&space_info->lock);
 	WRITE_ONCE(space_info->periodic_reclaim, periodic_reclaim != 0);
+	btrfs_set_periodic_reclaim_ready(space_info, true);
+	spin_unlock(&space_info->lock);
 
 	return len;
 }
