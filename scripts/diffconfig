@@ -40,7 +40,7 @@ Example usage:
 def readconfig(config_file):
     d = {}
     for line in config_file:
-        line = line[:-1]
+        line = line.rstrip()
         if line[:7] == "CONFIG_":
             name, val = line[7:].split("=", 1)
             d[name] = val
