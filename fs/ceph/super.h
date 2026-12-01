@@ -565,6 +565,9 @@ struct ceph_netfs_request_data {
 
 	/* Set it if the file is read in records at a fixed stride */
 	bool file_ra_strided;
+
+	/* Set it if the request is a random read miss, not readahead */
+	bool file_ra_random;
 };
 
 static inline struct ceph_inode_info *

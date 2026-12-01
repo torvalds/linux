@@ -370,6 +370,14 @@ static void ceph_netfs_expand_readahead(struct netfs_io_request *rreq)
 		 */
 		if (priv->file_ra_strided)
 			return;
+
+		/*
+		 * A random read miss: the VM reads just the pages asked for,
+		 * and rounding that out to the stripe unit would read up to
+		 * a whole object (4 MiB by default) for each small read.
+		 */
+		if (priv->file_ra_random)
+			return;
 	}
 
 	/* Readahead is disabled */
@@ -754,6 +762,21 @@ static int ceph_init_request(struct netfs_io_request *rreq, struct file *file)
 		priv->file_ra_pages = file->f_ra.ra_pages;
 		priv->file_ra_disabled = file->f_mode & FMODE_RANDOM;
 		priv->file_ra_strided = READ_ONCE(fi->ra_strided);
+
+		/*
+		 * The VM sets the readahead window before it reads ahead,
+		 * after a sequential miss, at the start of a file or for a
+		 * fault, but reads a random miss without touching it.  A
+		 * readahead request outside the window is a random miss.
+		 */
+		if (rreq->origin == NETFS_READAHEAD) {
+			pgoff_t index = rreq->start >> PAGE_SHIFT;
+			pgoff_t ra_start = READ_ONCE(file->f_ra.start);
+			unsigned int ra_size = READ_ONCE(file->f_ra.size);
+
+			priv->file_ra_random = index < ra_start ||
+					       index - ra_start >= ra_size;
+		}
 
 		rw_ctx = ceph_find_rw_context(fi);
 		if (rw_ctx) {
