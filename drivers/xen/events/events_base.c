@@ -2036,6 +2036,14 @@ static void restore_cpu_ipis(unsigned int cpu)
 		xen_irq_info_ipi_setup(info, cpu, evtchn, ipi);
 		/* The affinity mask is still valid */
 		bind_evtchn_to_cpu(info, cpu, false);
+
+		/*
+		 * Mark the new port pending, so IPIs that arrived in the window
+		 * between HYPERVISOR_suspend() and xen_irq_info_ipi_setup() are
+		 * delivered to the new port.
+		 */
+		if (!irqd_irq_disabled(irq_get_irq_data(irq)))
+			set_evtchn(evtchn);
 	}
 }
 
