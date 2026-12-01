@@ -564,6 +564,12 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
 		goto out;
 	}
 
+	/* A device node is opened with O_PATH, whatever access was granted */
+	if (!(filp->f_mode & FMODE_WRITE)) {
+		err = -EACCES;
+		goto out;
+	}
+
 	if (!fp->is_posix_ctxt) {
 		err = check_lock_range(filp, *pos, *pos + count - 1, WRITE);
 		if (err) {
