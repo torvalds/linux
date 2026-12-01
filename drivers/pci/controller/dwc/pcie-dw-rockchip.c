@@ -825,6 +825,8 @@ static int rockchip_pcie_configure_rc(struct platform_device *pdev,
 	ret = dw_pcie_host_init(pp);
 	if (ret) {
 		dev_err(dev, "failed to initialize host\n");
+		irq_set_chained_handler_and_data(irq, NULL, NULL);
+		irq_domain_remove(rockchip->irq_domain);
 		return ret;
 	}
 
