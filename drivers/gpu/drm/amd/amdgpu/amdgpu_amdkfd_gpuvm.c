@@ -1433,9 +1433,13 @@ static int init_kfd_vm(struct amdgpu_vm *vm, void **process_info,
 		INIT_LIST_HEAD(&info->userptr_valid_list);
 		INIT_LIST_HEAD(&info->userptr_inval_list);
 
+		/* The lookup key differs from current->mm after execve(). A
+		 * context already released by its MMU notifier has no mm.
+		 */
 		info->eviction_fence =
 			amdgpu_amdkfd_fence_create(dma_fence_context_alloc(1),
 						   current->mm,
+						   process->mm ?: current->mm,
 						   process->context_id);
 		if (!info->eviction_fence) {
 			pr_err("Failed to create eviction fence\n");
@@ -3143,6 +3147,7 @@ int amdgpu_amdkfd_gpuvm_restore_process_bos(void *info, struct dma_fence __rcu *
 			amdgpu_amdkfd_fence_create(
 				process_info->eviction_fence->base.context,
 				process_info->eviction_fence->mm,
+				process_info->eviction_fence->process_mm,
 				process_info->context_id);
 
 		if (!new_fence) {
