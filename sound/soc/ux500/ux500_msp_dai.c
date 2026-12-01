@@ -621,13 +621,8 @@ static int ux500_msp_dai_of_probe(struct snd_soc_dai *dai)
 	struct snd_dmaengine_dai_dma_data *playback_dma_data;
 	struct snd_dmaengine_dai_dma_data *capture_dma_data;
 
-	playback_dma_data = devm_kzalloc_obj(dai->dev, *playback_dma_data);
-	if (!playback_dma_data)
-		return -ENOMEM;
-
-	capture_dma_data = devm_kzalloc_obj(dai->dev, *capture_dma_data);
-	if (!capture_dma_data)
-		return -ENOMEM;
+	playback_dma_data = &drvdata->playback_dma_data;
+	capture_dma_data = &drvdata->capture_dma_data;
 
 	playback_dma_data->addr = drvdata->msp->tx_rx_addr;
 	capture_dma_data->addr = drvdata->msp->tx_rx_addr;
