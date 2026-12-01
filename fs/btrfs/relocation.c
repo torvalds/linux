@@ -5515,6 +5515,7 @@ int btrfs_relocate_block_group(struct btrfs_fs_info *fs_info, u64 group_start,
 	if (ret)
 		goto out;
 	bg_is_ro = true;
+	set_bit(BLOCK_GROUP_FLAG_RELOCATING, &rc->block_group->runtime_flags);
 
 	path = btrfs_alloc_path();
 	if (!path) {
@@ -5575,6 +5576,8 @@ int btrfs_relocate_block_group(struct btrfs_fs_info *fs_info, u64 group_start,
 	}
 
 out:
+	if (bg_is_ro)
+		clear_bit(BLOCK_GROUP_FLAG_RELOCATING, &rc->block_group->runtime_flags);
 	if (ret && bg_is_ro)
 		btrfs_dec_block_group_ro(rc->block_group);
 	if (!btrfs_fs_incompat(fs_info, REMAP_TREE))

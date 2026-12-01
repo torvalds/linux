@@ -2174,15 +2174,14 @@ again:
 	return will_reclaim;
 }
 
-void btrfs_space_info_update_reclaimable(struct btrfs_space_info *space_info, s64 bytes)
+void btrfs_space_info_update_reclaimable(struct btrfs_space_info *space_info, u64 bytes)
 {
 	u64 chunk_sz = calc_effective_data_chunk_size(space_info->fs_info);
 
 	lockdep_assert_held(&space_info->lock);
 	space_info->reclaimable_bytes += bytes;
 
-	if (space_info->reclaimable_bytes > 0 &&
-	    space_info->reclaimable_bytes >= chunk_sz)
+	if (space_info->reclaimable_bytes >= chunk_sz)
 		btrfs_set_periodic_reclaim_ready(space_info, true);
 }
 
