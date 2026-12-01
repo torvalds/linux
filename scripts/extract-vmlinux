@@ -63,3 +63,4 @@ check_vmlinux "$img" cat 0
 
 # Bail out:
 echo "$me: Cannot find vmlinux." >&2
+exit 1
