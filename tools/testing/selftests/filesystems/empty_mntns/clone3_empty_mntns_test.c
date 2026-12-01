@@ -935,4 +935,40 @@ TEST(clone3_newns_full_copy)
 	ASSERT_EQ(wait_for_pid(pid), 0);
 }
 
+/* From a chroot clone3() needs CAP_SYS_CHROOT as well. */
+TEST_F(clone3_empty_mntns, chrooted_without_cap_sys_chroot)
+{
+	pid_t pid;
+
+	pid = fork();
+	ASSERT_GE(pid, 0);
+
+	if (pid == 0) {
+		pid_t ret;
+
+		if (enter_userns())
+			_exit(1);
+
+		if (enter_jail())
+			_exit(2);
+
+		if (!cap_down(CAP_SYS_CHROOT))
+			_exit(3);
+
+		ret = clone3_empty_mntns(0);
+		if (ret == 0)
+			_exit(0);
+		if (ret > 0) {
+			wait_for_pid(ret);
+			_exit(4);
+		}
+		if (errno != EPERM)
+			_exit(5);
+
+		_exit(0);
+	}
+
+	ASSERT_EQ(wait_for_pid(pid), 0);
+}
+
 TEST_HARNESS_MAIN

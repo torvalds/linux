@@ -722,4 +722,89 @@ TEST(other_ns_unaffected)
 	ASSERT_EQ(wait_for_pid(pid), 0);
 }
 
+/* A chrooted caller needs CAP_SYS_CHROOT to leave its chroot that way. */
+TEST_F(empty_mntns, chrooted_without_cap_sys_chroot)
+{
+	pid_t pid;
+
+	pid = fork();
+	ASSERT_GE(pid, 0);
+
+	if (pid == 0) {
+		if (enter_userns())
+			_exit(1);
+
+		if (enter_jail())
+			_exit(2);
+
+		if (!cap_down(CAP_SYS_CHROOT))
+			_exit(3);
+
+		if (unshare(UNSHARE_EMPTY_MNTNS) == 0 || errno != EPERM)
+			_exit(4);
+
+		/* Still chrooted, so still no user namespaces. */
+		if (unshare(CLONE_NEWUSER) == 0 || errno != EPERM)
+			_exit(5);
+
+		_exit(0);
+	}
+
+	ASSERT_EQ(wait_for_pid(pid), 0);
+}
+
+/* With CAP_SYS_CHROOT a chrooted caller may, just like with setns(). */
+TEST_F(empty_mntns, chrooted_with_cap_sys_chroot)
+{
+	pid_t pid;
+
+	pid = fork();
+	ASSERT_GE(pid, 0);
+
+	if (pid == 0) {
+		if (enter_userns())
+			_exit(1);
+
+		if (enter_jail())
+			_exit(2);
+
+		if (unshare(UNSHARE_EMPTY_MNTNS))
+			_exit(3);
+
+		if (count_mounts() != 1)
+			_exit(4);
+
+		_exit(0);
+	}
+
+	ASSERT_EQ(wait_for_pid(pid), 0);
+}
+
+/* Without a chroot CAP_SYS_CHROOT isn't needed. */
+TEST_F(empty_mntns, unchrooted_without_cap_sys_chroot)
+{
+	pid_t pid;
+
+	pid = fork();
+	ASSERT_GE(pid, 0);
+
+	if (pid == 0) {
+		if (enter_userns())
+			_exit(1);
+
+		if (!cap_down(CAP_SYS_CHROOT))
+			_exit(2);
+
+		if (unshare(UNSHARE_EMPTY_MNTNS))
+			_exit(3);
+
+		if (count_mounts() != 1)
+			_exit(4);
+
+		_exit(0);
+	}
+
+	ASSERT_EQ(wait_for_pid(pid), 0);
+}
+
 TEST_HARNESS_MAIN
