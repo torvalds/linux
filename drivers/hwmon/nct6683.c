@@ -223,6 +223,7 @@ superio_exit(int ioreg)
 #define NCT6683_CUSTOMER_ID_ASROCK7	0x163d
 #define NCT6683_CUSTOMER_ID_ASROCK8	0x164a
 #define NCT6683_CUSTOMER_ID_ASROCK9	0x165f
+#define NCT6683_CUSTOMER_ID_ASROCK10	0x161f
 
 #define NCT6683_REG_BUILD_YEAR		0x604
 #define NCT6683_REG_BUILD_MONTH		0x605
@@ -2047,6 +2048,7 @@ static int nct6683_probe(struct platform_device *pdev)
 	case NCT6683_CUSTOMER_ID_ASROCK7:
 	case NCT6683_CUSTOMER_ID_ASROCK8:
 	case NCT6683_CUSTOMER_ID_ASROCK9:
+	case NCT6683_CUSTOMER_ID_ASROCK10:
 		break;
 	default:
 		if (!force)
