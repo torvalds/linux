@@ -315,7 +315,7 @@ static u32 nbif_v7_10_get_rom_offset(struct amdgpu_device *adev)
 
 static void nbif_v7_10_set_reg_remap(struct amdgpu_device *adev)
 {
-	if (!amdgpu_sriov_vf(adev) && (PAGE_SIZE <= 4096)) {
+	if (PAGE_SIZE <= 4096) {
 		adev->rmmio_remap.reg_offset = MMIO_REG_HOLE_OFFSET;
 		adev->rmmio_remap.bus_addr = adev->rmmio_base + MMIO_REG_HOLE_OFFSET;
 	} else {

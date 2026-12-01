@@ -420,7 +420,7 @@ static int soc_v2_0_common_hw_init(struct amdgpu_ip_block *ip_block)
 	 * to process space
 	 */
 	if (adev->nbio.funcs &&
-	    adev->nbio.funcs->remap_hdp_registers)
+	    adev->nbio.funcs->remap_hdp_registers && !amdgpu_sriov_vf(adev))
 		adev->nbio.funcs->remap_hdp_registers(adev);
 
 	if (adev->df.funcs &&
