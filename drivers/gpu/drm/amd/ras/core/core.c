@@ -745,7 +745,8 @@ int ras_core_convert_soc_pa_to_cur_nps_pages(struct ras_core_context *ras_core,
 		return -EINVAL;
 
 	memset(&record, 0, sizeof(record));
-	record.cur_nps_retired_row_pfn = RAS_ADDR_TO_PFN(soc_pa);
+	EEPROM_RECORD_SETUP_UMC_ADDR_AND_NPS(&record, RAS_ADDR_TO_PFN(soc_pa),
+					     ras_core_get_curr_nps_mode(ras_core));
 
 	return ras_umc_convert_record_to_row_pages(ras_core, &record, page_pfn, max_pages);
 }
