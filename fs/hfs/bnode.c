@@ -75,20 +75,23 @@ u8 hfs_bnode_read_u8(struct hfs_bnode *node, u32 off)
 }
 EXPORT_SYMBOL_IF_KUNIT(hfs_bnode_read_u8);
 
-void hfs_bnode_read_key(struct hfs_bnode *node, void *key, u32 off)
+void hfs_bnode_read_key(struct hfs_bnode *node, void *key, u32 off,
+			u32 key_capacity)
 {
+	const u32 key_len_size = sizeof(u8);
 	struct hfs_btree *tree;
 	u32 key_len;
 
 	tree = node->tree;
 	if (node->type == HFS_NODE_LEAF ||
 	    tree->attributes & HFS_TREE_VARIDXKEYS)
-		key_len = hfs_bnode_read_u8(node, off) + 1;
+		key_len = hfs_bnode_read_u8(node, off) + key_len_size;
 	else
-		key_len = tree->max_key_len + 1;
+		key_len = tree->max_key_len + key_len_size;
 
-	if (key_len > sizeof(hfs_btree_key) || key_len < 1) {
-		memset(key, 0, sizeof(hfs_btree_key));
+	/* A key of zero length has nothing after its key length field */
+	if (key_len <= key_len_size || key_len > key_capacity) {
+		memset(key, 0, key_capacity);
 		pr_err("hfs: Invalid key length: %u\n", key_len);
 		return;
 	}
