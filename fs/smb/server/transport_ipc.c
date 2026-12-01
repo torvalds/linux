@@ -318,6 +318,10 @@ static int ipc_server_config_on_startup(struct ksmbd_startup_request *req)
 	    !memchr(req->server_string, '\0', sizeof(req->server_string)))
 		return -EINVAL;
 
+	if (req->request_wq_mode != KSMBD_WQ_PERCPU &&
+	    req->request_wq_mode != KSMBD_WQ_UNBOUND)
+		return -EINVAL;
+
 	ksmbd_set_fd_limit(req->file_max);
 	server_conf.flags = req->flags;
 	server_conf.signing = req->signing;
@@ -392,6 +396,7 @@ out:
 			server_conf.max_protocol = ret;
 	}
 
+	WRITE_ONCE(server_conf.request_wq_mode, req->request_wq_mode);
 	if (server_conf.ipc_timeout)
 		schedule_delayed_work(&ipc_timer_work, server_conf.ipc_timeout);
 	return 0;

@@ -11,12 +11,15 @@
 #include "server.h"
 #include "connection.h"
 #include "ksmbd_work.h"
+#include "ksmbd_netlink.h"
 #include "vfs_cache.h"
 #include "mgmt/ksmbd_ida.h"
 
 static struct kmem_cache *work_cache;
 static struct workqueue_struct *ksmbd_wq;
 static struct workqueue_struct *ksmbd_break_wq;
+static struct workqueue_struct *ksmbd_unbound_wq;
+static struct workqueue_struct *ksmbd_req_wq;
 
 static int ksmbd_reserve_iov(struct ksmbd_work *work, int need_iov_cnt)
 {
@@ -114,6 +117,57 @@ int ksmbd_work_pool_init(void)
 	return 0;
 }
 
+static int ksmbd_init_unbound_wq(void)
+{
+	struct workqueue_struct *wq;
+	struct workqueue_attrs *attrs;
+	int ret = -ENOMEM;
+
+	/* Reuse the queue on subsequent server starts. */
+	if (ksmbd_unbound_wq)
+		return 0;
+
+	wq = alloc_workqueue("ksmbd-io-unbound", WQ_UNBOUND, 0);
+	if (!wq)
+		return -ENOMEM;
+	attrs = alloc_workqueue_attrs();
+	if (!attrs)
+		goto destroy_unbound_wq;
+	attrs->affn_scope = WQ_AFFN_CPU;
+	attrs->affn_strict = false;
+	ret = apply_workqueue_attrs(wq, attrs);
+	free_workqueue_attrs(attrs);
+	if (ret)
+		goto destroy_unbound_wq;
+
+	/* Set the initial policy before exposing writable sysfs attributes. */
+	ret = workqueue_sysfs_register(wq);
+	if (ret)
+		goto destroy_unbound_wq;
+	ksmbd_unbound_wq = wq;
+	return 0;
+
+destroy_unbound_wq:
+	destroy_workqueue(wq);
+	return ret;
+}
+
+/* Called under ctrl_lock before starting listeners. */
+int ksmbd_prepare_request_wq(void)
+{
+	struct workqueue_struct *wq = ksmbd_wq;
+	int ret;
+
+	if (READ_ONCE(server_conf.request_wq_mode) == KSMBD_WQ_UNBOUND) {
+		ret = ksmbd_init_unbound_wq();
+		if (ret)
+			return ret;
+		wq = ksmbd_unbound_wq;
+	}
+	WRITE_ONCE(ksmbd_req_wq, wq);
+	return 0;
+}
+
 int ksmbd_workqueue_init(void)
 {
 	ksmbd_wq = alloc_workqueue("ksmbd-io", WQ_PERCPU, 0);
@@ -125,20 +179,26 @@ int ksmbd_workqueue_init(void)
 		ksmbd_wq = NULL;
 		return -ENOMEM;
 	}
+	WRITE_ONCE(ksmbd_req_wq, ksmbd_wq);
 	return 0;
 }
 
 void ksmbd_workqueue_destroy(void)
 {
+	WRITE_ONCE(ksmbd_req_wq, NULL);
+	if (ksmbd_unbound_wq) {
+		destroy_workqueue(ksmbd_unbound_wq);
+		ksmbd_unbound_wq = NULL;
+	}
 	destroy_workqueue(ksmbd_wq);
 	ksmbd_wq = NULL;
 	destroy_workqueue(ksmbd_break_wq);
 	ksmbd_break_wq = NULL;
 }
 
-bool ksmbd_queue_work(struct ksmbd_work *work)
+bool ksmbd_queue_request(struct ksmbd_work *work)
 {
-	return queue_work(ksmbd_wq, &work->work);
+	return queue_work(READ_ONCE(ksmbd_req_wq), &work->work);
 }
 
 void ksmbd_queue_io_work(struct work_struct *work)

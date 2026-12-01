@@ -539,7 +539,7 @@ static int queue_ksmbd_work(struct ksmbd_conn *conn)
 	/* update activity on connection */
 	conn->last_active = jiffies;
 	INIT_WORK(&work->work, handle_ksmbd_work);
-	ksmbd_queue_work(work);
+	ksmbd_queue_request(work);
 	/* Negotiation can change conn->ops, finish it before reading another PDU. */
 	if (wait_for_neg)
 		wait_event(conn->req_running_q,
@@ -580,6 +580,7 @@ static void server_conf_free(void)
 
 static int server_conf_init(void)
 {
+	WRITE_ONCE(server_conf.request_wq_mode, KSMBD_WQ_PERCPU);
 	server_conf.enforced_signing = 0;
 	server_conf.min_protocol = ksmbd_min_protocol();
 	server_conf.max_protocol = ksmbd_max_protocol();
@@ -599,6 +600,12 @@ static int server_conf_init(void)
 static int server_ctrl_handle_init(void)
 {
 	int ret;
+
+	ret = ksmbd_prepare_request_wq();
+	if (ret) {
+		pr_err("Failed to configure request workqueue: %d\n", ret);
+		return ret;
+	}
 
 	ksmbd_proc_reset();
 	ret = ksmbd_conn_transport_init();
