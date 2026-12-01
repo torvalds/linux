@@ -80,6 +80,10 @@ static int calc_ntlmv2_hash(struct ksmbd_conn *conn, struct ksmbd_session *sess,
 	__le16 *uniname = NULL;
 	struct hmac_md5_ctx ctx;
 
+	/* a short key would be zero padded by HMAC into a guessable one */
+	if (user_passkey_sz(sess->user) < CIFS_ENCPWD_SIZE)
+		return -EINVAL;
+
 	hmac_md5_init_usingrawkey(&ctx, user_passkey(sess->user),
 				  CIFS_ENCPWD_SIZE);
 
