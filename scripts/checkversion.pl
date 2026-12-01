@@ -44,9 +44,7 @@ foreach my $file (@ARGV) {
 
 	# Look for uses: LINUX_VERSION_CODE, KERNEL_VERSION,
 	# LINUX_VERSION_MAJOR, LINUX_VERSION_PATCHLEVEL, LINUX_VERSION_SUBLEVEL
-	if (($_ =~ /LINUX_VERSION_CODE/) || ($_ =~ /\WKERNEL_VERSION/) ||
-	    ($_ =~ /LINUX_VERSION_MAJOR/) || ($_ =~ /LINUX_VERSION_PATCHLEVEL/) ||
-	    ($_ =~ /LINUX_VERSION_SUBLEVEL/)) {
+	if (m/\b(?:KERNEL_VERSION|LINUX_VERSION_(?:CODE|MAJOR|PATCHLEVEL|SUBLEVEL))\b/) {
 	    $fUseVersion = 1;
             last if $iLinuxVersion;
         }
