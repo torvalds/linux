@@ -361,6 +361,9 @@ static bool mpls_egress(struct net *net, struct mpls_route *rt,
 		break;
 	}
 
+	if (success)
+		skb->inner_protocol = 0;
+
 	return success;
 }
 
