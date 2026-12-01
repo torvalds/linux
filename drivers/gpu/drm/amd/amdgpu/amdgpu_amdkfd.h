@@ -102,7 +102,10 @@ struct kgd_mem {
 /* KFD Memory Eviction */
 struct amdgpu_amdkfd_fence {
 	struct dma_fence base;
+	/* mm of the task that acquired the VM, for amdkfd_fence_check_mm() */
 	struct mm_struct *mm;
+	/* mm the KFD context was created with, the eviction lookup key */
+	struct mm_struct *process_mm;
 	spinlock_t lock;
 	char timeline_name[TASK_COMM_LEN];
 	uint16_t context_id;
@@ -199,6 +202,7 @@ int amdgpu_queue_mask_bit_to_set_resource_bit(struct amdgpu_device *adev,
 
 struct amdgpu_amdkfd_fence *amdgpu_amdkfd_fence_create(u64 context,
 				struct mm_struct *mm,
+				struct mm_struct *process_mm,
 				u16 context_id);
 
 int amdgpu_amdkfd_drm_client_create(struct amdgpu_device *adev);
