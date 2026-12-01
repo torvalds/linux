@@ -1095,26 +1095,17 @@ static struct snd_soc_dai_driver twl6040_dai[] = {
 
 static int twl6040_probe(struct snd_soc_component *component)
 {
-	struct twl6040_data *priv;
+	struct twl6040_data *priv = snd_soc_component_get_drvdata(component);
 	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
 	struct platform_device *pdev = to_platform_device(component->dev);
 	int ret = 0;
 
-	priv = devm_kzalloc_obj(component->dev, *priv);
-	if (priv == NULL)
-		return -ENOMEM;
-
-	snd_soc_component_set_drvdata(component, priv);
-
 	priv->component = component;
+	priv->hs_jack.jack = NULL;
 
 	priv->plug_irq = platform_get_irq(pdev, 0);
 	if (priv->plug_irq < 0)
 		return priv->plug_irq;
-
-	INIT_DELAYED_WORK(&priv->hs_jack.work, twl6040_accessory_work);
-
-	mutex_init(&priv->mutex);
 
 	ret = request_threaded_irq(priv->plug_irq, NULL,
 					twl6040_audio_handler,
@@ -1157,6 +1148,17 @@ static const struct snd_soc_component_driver soc_component_dev_twl6040 = {
 
 static int twl6040_codec_probe(struct platform_device *pdev)
 {
+	struct twl6040_data *priv;
+
+	priv = devm_kzalloc_obj(&pdev->dev, *priv);
+	if (priv == NULL)
+		return -ENOMEM;
+
+	INIT_DELAYED_WORK(&priv->hs_jack.work, twl6040_accessory_work);
+	mutex_init(&priv->mutex);
+
+	platform_set_drvdata(pdev, priv);
+
 	return devm_snd_soc_register_component(&pdev->dev,
 				      &soc_component_dev_twl6040,
 				      twl6040_dai, ARRAY_SIZE(twl6040_dai));
