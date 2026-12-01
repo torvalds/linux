@@ -580,7 +580,6 @@ static void server_conf_free(void)
 
 static int server_conf_init(void)
 {
-	WRITE_ONCE(server_conf.state, SERVER_STATE_STARTING_UP);
 	server_conf.enforced_signing = 0;
 	server_conf.min_protocol = ksmbd_min_protocol();
 	server_conf.max_protocol = ksmbd_max_protocol();
@@ -592,6 +591,8 @@ static int server_conf_init(void)
 	server_conf.max_inflight_req = SMB2_MAX_CREDITS;
 	server_conf.max_sessions_per_connection =
 		KSMBD_DEFAULT_MAX_SESSIONS_PER_CONNECTION;
+	/* Publish the defaults before accepting a mountd startup event. */
+	smp_store_release(&server_conf.state, SERVER_STATE_STARTING_UP);
 	return 0;
 }
 
@@ -612,12 +613,12 @@ static void server_ctrl_handle_init(struct server_ctrl_struct *ctrl)
 
 static void server_ctrl_handle_reset(struct server_ctrl_struct *ctrl)
 {
+	WRITE_ONCE(server_conf.state, SERVER_STATE_RESETTING);
 	ksmbd_ipc_soft_reset();
 	ksmbd_conn_transport_destroy();
 	ksmbd_stop_durable_scavenger();
 	server_conf_free();
 	server_conf_init();
-	WRITE_ONCE(server_conf.state, SERVER_STATE_STARTING_UP);
 }
 
 static void server_ctrl_handle_work(struct work_struct *work)
@@ -695,7 +696,6 @@ static ssize_t kill_server_store(const struct class *class,
 
 	pr_info("kill command received\n");
 	mutex_lock(&ctrl_lock);
-	WRITE_ONCE(server_conf.state, SERVER_STATE_RESETTING);
 	__module_get(THIS_MODULE);
 	server_ctrl_handle_reset(NULL);
 	module_put(THIS_MODULE);
