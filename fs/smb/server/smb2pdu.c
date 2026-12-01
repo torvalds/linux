@@ -3689,6 +3689,7 @@ next:
 static noinline int smb2_set_stream_name_xattr(const struct path *path,
 					       struct ksmbd_file *fp,
 					       char *stream_name, int s_type,
+					       struct stream *stream,
 					       bool *created)
 {
 	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
@@ -3703,8 +3704,8 @@ static noinline int smb2_set_stream_name_xattr(const struct path *path,
 	if (rc)
 		return rc;
 
-	fp->stream.name = xattr_stream_name;
-	fp->stream.size = xattr_stream_size;
+	stream->name = xattr_stream_name;
+	stream->size = xattr_stream_size;
 
 	/* Keep the existing xattr's case for subsequent writes and removal. */
 	rc = ksmbd_vfs_casexattr_len(idmap,
@@ -3712,7 +3713,7 @@ static noinline int smb2_set_stream_name_xattr(const struct path *path,
 				     xattr_stream_name,
 				     xattr_stream_size, xattr_stream_name);
 	if (rc >= 0)
-		return 0;
+		return fp->cdoption == FILE_CREATE_LE ? -EEXIST : 0;
 	if (rc != -ENOENT && rc != -ENODATA)
 		return rc;
 
@@ -5370,13 +5371,23 @@ resolve_path:
 	}
 
 	if (stream_name) {
+		struct stream stream = {};
+
 		rc = smb2_set_stream_name_xattr(&path,
 						fp,
 						stream_name,
 						s_type,
+						&stream,
 						&stream_created);
-		if (rc)
+		if (rc) {
+			kfree(stream.name);
 			goto err_out;
+		}
+		/*
+		 * Attach the stream only on success, so that a failed lookup
+		 * or creation cannot delete a stream when fp is closed.
+		 */
+		fp->stream = stream;
 		file_info = FILE_CREATED;
 	}
 
