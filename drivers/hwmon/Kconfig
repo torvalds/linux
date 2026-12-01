@@ -2443,8 +2443,8 @@ config SENSORS_INA2XX
 	select REGMAP_I2C
 	help
 	  If you say yes here you get support for INA219, INA220, INA226,
-	  INA230, INA231, INA232, INA234, INA260, and SY24655 power monitor
-	  chips.
+	  INA230, INA231, INA232, INA234, INA236, INA260, and SY24655 power
+	  monitor chips.
 
 	  The INA2xx driver is configured for the default configuration of
 	  the part as described in the datasheet.
