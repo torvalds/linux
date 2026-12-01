@@ -596,19 +596,18 @@ static int server_conf_init(void)
 	return 0;
 }
 
-static void server_ctrl_handle_init(struct server_ctrl_struct *ctrl)
+static int server_ctrl_handle_init(void)
 {
 	int ret;
 
 	ksmbd_proc_reset();
 	ret = ksmbd_conn_transport_init();
-	if (ret) {
-		server_queue_ctrl_reset_work();
-		return;
-	}
+	if (ret)
+		return ret;
 
 	pr_info("running\n");
 	WRITE_ONCE(server_conf.state, SERVER_STATE_RUNNING);
+	return 0;
 }
 
 static void server_ctrl_handle_reset(struct server_ctrl_struct *ctrl)
@@ -630,7 +629,8 @@ static void server_ctrl_handle_work(struct work_struct *work)
 	mutex_lock(&ctrl_lock);
 	switch (ctrl->type) {
 	case SERVER_CTRL_TYPE_INIT:
-		server_ctrl_handle_init(ctrl);
+		if (server_ctrl_handle_init())
+			server_ctrl_handle_reset(ctrl);
 		break;
 	case SERVER_CTRL_TYPE_RESET:
 		server_ctrl_handle_reset(ctrl);
