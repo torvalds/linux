@@ -365,11 +365,14 @@ static bool cachefiles_invalidate_cookie(struct fscache_cookie *cookie)
 			struct dentry *fan = volume->fanout[(u8)cookie->key_hash];
 			struct dentry *obj;
 
-			obj = start_removing_dentry(fan, old_file->f_path.dentry);
-			if (!IS_ERR(obj))
-				cachefiles_bury_object(volume->cache, object,
-						       fan, obj,
-						       FSCACHE_OBJECT_INVALIDATED);
+			if (mnt_want_write(volume->cache->mnt) == 0) {
+				obj = start_removing_dentry(fan, old_file->f_path.dentry);
+				if (!IS_ERR(obj))
+					cachefiles_bury_object(volume->cache, object,
+							       fan, obj,
+							       FSCACHE_OBJECT_INVALIDATED);
+				mnt_drop_write(volume->cache->mnt);
+			}
 		}
 		fput(old_file);
 	}

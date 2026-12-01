@@ -7,6 +7,7 @@
 
 #include <linux/fs.h>
 #include <linux/namei.h>
+#include <linux/mount.h>
 #include "internal.h"
 
 /*
@@ -97,8 +98,12 @@ struct dentry *cachefiles_get_directory(struct cachefiles_cache *cache,
 retry:
 	ret = cachefiles_inject_read_error();
 	if (ret == 0)
+		ret = mnt_want_write(cache->mnt);
+	if (ret == 0) {
 		subdir = start_creating(&nop_mnt_idmap, dir, &QSTR(dirname));
-	else
+		if (IS_ERR(subdir))
+			mnt_drop_write(cache->mnt);
+	} else
 		subdir = ERR_PTR(ret);
 	trace_cachefiles_lookup(NULL, dir, subdir);
 	if (IS_ERR(subdir)) {
@@ -148,6 +153,7 @@ retry:
 
 		if (unlikely(d_unhashed(subdir) || d_is_negative(subdir))) {
 			end_creating(subdir);
+			mnt_drop_write(cache->mnt);
 			goto retry;
 		}
 		ASSERT(d_backing_inode(subdir));
@@ -169,6 +175,7 @@ retry:
 	}
 
 	inode_unlock(d_inode(subdir));
+	mnt_drop_write(cache->mnt);
 
 	/* we need to make sure the subdir is a directory */
 	ASSERT(d_backing_inode(subdir));
@@ -198,11 +205,13 @@ check_error:
 
 mark_error:
 	inode_unlock(d_inode(subdir));
+	mnt_drop_write(cache->mnt);
 	dput(subdir);
 	return ERR_PTR(-EBUSY);
 
 mkdir_error:
 	end_creating(subdir);
+	mnt_drop_write(cache->mnt);
 	pr_err("mkdir %s failed with error %d\n", dirname, ret);
 	return ERR_PTR(ret);
 
@@ -395,13 +404,16 @@ int cachefiles_delete_object(struct cachefiles_object *object,
 	int ret;
 
 	_enter(",OBJ%x{%pD}", object->debug_id, object->file);
-
+	ret = mnt_want_write(volume->cache->mnt);
+	if (ret)
+		return ret;
 	dentry = start_removing_dentry(fan, dentry);
 	if (IS_ERR(dentry))
 		ret = PTR_ERR(dentry);
 	else
 		ret = cachefiles_unlink(volume->cache, object, fan, dentry, why);
 	end_removing(dentry);
+	mnt_drop_write(volume->cache->mnt);
 	return ret;
 }
 
@@ -424,11 +436,15 @@ struct file *cachefiles_create_tmpfile(struct cachefiles_object *object)
 
 	ret = cachefiles_inject_write_error();
 	if (ret == 0) {
-		file = kernel_tmpfile_open(&nop_mnt_idmap, &parentpath,
-					   S_IFREG | 0600,
-					   O_RDWR | O_LARGEFILE | O_DIRECT,
-					   cache->cache_cred);
-		ret = PTR_ERR_OR_ZERO(file);
+		ret = mnt_want_write(cache->mnt);
+		if (ret == 0) {
+			file = kernel_tmpfile_open(&nop_mnt_idmap, &parentpath,
+						S_IFREG | 0600,
+						O_RDWR | O_LARGEFILE | O_DIRECT,
+						cache->cache_cred);
+			mnt_drop_write(cache->mnt);
+			ret = PTR_ERR_OR_ZERO(file);
+		}
 	}
 	if (ret) {
 		trace_cachefiles_vfs_error(object, d_inode(fan), ret,
@@ -596,13 +612,18 @@ bool cachefiles_look_up_object(struct cachefiles_object *object)
 
 	if (!d_is_reg(dentry)) {
 		pr_err("%pd is not a file\n", dentry);
-		struct dentry *de = start_removing_dentry(fan, dentry);
-		if (IS_ERR(de))
-			ret = PTR_ERR(de);
-		else
-			ret = cachefiles_bury_object(volume->cache, object,
-						     fan, de,
-						     FSCACHE_OBJECT_IS_WEIRD);
+		ret = mnt_want_write(volume->cache->mnt);
+		if (ret == 0) {
+			struct dentry *de = start_removing_dentry(fan, dentry);
+
+			if (IS_ERR(de))
+				ret = PTR_ERR(de);
+			else
+				ret = cachefiles_bury_object(volume->cache, object,
+							     fan, de,
+							     FSCACHE_OBJECT_IS_WEIRD);
+			mnt_drop_write(volume->cache->mnt);
+		}
 		dput(dentry);
 		if (ret < 0)
 			return false;
@@ -637,8 +658,12 @@ bool cachefiles_commit_tmpfile(struct cachefiles_cache *cache,
 
 	ret = cachefiles_inject_read_error();
 	if (ret == 0)
+		ret = mnt_want_write(cache->mnt);
+	if (ret == 0) {
 		dentry = start_creating(&nop_mnt_idmap, fan, &QSTR(object->d_name));
-	else
+		if (IS_ERR(dentry))
+			mnt_drop_write(cache->mnt);
+	} else
 		dentry = ERR_PTR(ret);
 	if (IS_ERR(dentry)) {
 		trace_cachefiles_vfs_error(object, d_inode(fan), PTR_ERR(dentry),
@@ -658,12 +683,17 @@ bool cachefiles_commit_tmpfile(struct cachefiles_cache *cache,
 			goto out_end;
 
 		end_creating(dentry);
+		mnt_drop_write(cache->mnt);
 
 		ret = cachefiles_inject_read_error();
 		if (ret == 0)
+			ret = mnt_want_write(cache->mnt);
+		if (ret == 0) {
 			dentry = start_creating(&nop_mnt_idmap, fan,
 						&QSTR(object->d_name));
-		else
+			if (IS_ERR(dentry))
+				mnt_drop_write(cache->mnt);
+		} else
 			dentry = ERR_PTR(ret);
 		if (IS_ERR(dentry)) {
 			trace_cachefiles_vfs_error(object, d_inode(fan), PTR_ERR(dentry),
@@ -692,6 +722,7 @@ bool cachefiles_commit_tmpfile(struct cachefiles_cache *cache,
 
 out_end:
 	end_creating(dentry);
+	mnt_drop_write(cache->mnt);
 out:
 	_leave(" = %u", success);
 	return success;
@@ -749,9 +780,15 @@ int cachefiles_cull(struct cachefiles_cache *cache, struct dentry *dir,
 
 	_enter(",%pd/,%s", dir, filename);
 
+	ret = mnt_want_write(cache->mnt);
+	if (ret)
+		return ret;
+
 	victim = cachefiles_lookup_for_cull(cache, dir, filename);
-	if (IS_ERR(victim))
+	if (IS_ERR(victim)) {
+		mnt_drop_write(cache->mnt);
 		return PTR_ERR(victim);
+	}
 
 	/* check to see if someone is using this object */
 	inode = d_inode(victim);
@@ -779,12 +816,14 @@ int cachefiles_cull(struct cachefiles_cache *cache, struct dentry *dir,
 		goto error;
 
 	fscache_count_culled();
+	mnt_drop_write(cache->mnt);
 	_leave(" = 0");
 	return 0;
 
 error_unlock:
 	end_removing(victim);
 error:
+	mnt_drop_write(cache->mnt);
 	if (ret == -ENOENT)
 		return -ESTALE; /* Probably got retired by the netfs */
 
