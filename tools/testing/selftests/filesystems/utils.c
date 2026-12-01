@@ -541,6 +541,21 @@ int enter_userns(void)
 	return 0;
 }
 
+/* enter_jail - chroot() into an empty directory and remove it right away */
+int enter_jail(void)
+{
+	char jail[] = "/tmp/jail.XXXXXX";
+	int tmpfd, ret = -1;
+
+	tmpfd = open("/tmp", O_PATH | O_DIRECTORY);
+	if (tmpfd < 0)
+		return -1;
+	if (mkdtemp(jail) && !chroot(jail) && !chdir("/"))
+		ret = unlinkat(tmpfd, jail + strlen("/tmp/"), AT_REMOVEDIR);
+	close(tmpfd);
+	return ret;
+}
+
 /* caps_down - lower all effective caps */
 int caps_down(void)
 {

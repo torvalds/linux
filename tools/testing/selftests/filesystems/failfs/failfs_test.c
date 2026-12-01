@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <link.h>
+#include <linux/capability.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -36,6 +37,10 @@
 #define FD_FAILFS_ROOT -10004
 #endif
 
+#ifndef UNSHARE_EMPTY_MNTNS
+#define UNSHARE_EMPTY_MNTNS 0x00100000
+#endif
+
 #define NOBODY_UID 65534
 
 /* Child sentinel exit code: the exec was blocked as expected. */
@@ -61,6 +66,21 @@ static long sys_getcwd(char *buf, size_t size)
 static int drop_to_nobody(void)
 {
 	return setresuid(NOBODY_UID, NOBODY_UID, NOBODY_UID);
+}
+
+/* Drop @cap from the effective and permitted sets. */
+static int drop_cap(int cap)
+{
+	struct __user_cap_header_struct hdr = {
+		.version = _LINUX_CAPABILITY_VERSION_3,
+	};
+	struct __user_cap_data_struct data[_LINUX_CAPABILITY_U32S_3];
+
+	if (syscall(SYS_capget, &hdr, data))
+		return -1;
+	data[CAP_TO_INDEX(cap)].effective &= ~CAP_TO_MASK(cap);
+	data[CAP_TO_INDEX(cap)].permitted &= ~CAP_TO_MASK(cap);
+	return syscall(SYS_capset, &hdr, data);
 }
 
 /* Parked CLONE_FS child; dies with its parent so it never leaks. */
@@ -498,6 +518,24 @@ TEST(fchroot_sentinel_setns_escape)
 	ASSERT_EQ(stat("/", &st), 0);
 	ASSERT_EQ(st.st_dev, realroot.st_dev);
 	ASSERT_EQ(st.st_ino, realroot.st_ino);
+}
+
+TEST(fchroot_sentinel_empty_mntns)
+{
+	if (geteuid() != 0)
+		SKIP(return, "unsharing a mount namespace requires privileges");
+
+	/* Keep CAP_SYS_ADMIN, give up CAP_SYS_CHROOT. */
+	ASSERT_EQ(drop_cap(CAP_SYS_CHROOT), 0);
+	ASSERT_EQ(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+	ASSERT_EQ(sys_fchroot(FD_FAILFS_ROOT, 0), 0);
+
+	/* An empty mount namespace would move the root out of failfs. */
+	ASSERT_EQ(unshare(UNSHARE_EMPTY_MNTNS), -1);
+	ASSERT_EQ(errno, EPERM);
+
+	ASSERT_EQ(unshare(CLONE_NEWUSER), -1);
+	ASSERT_EQ(errno, EPERM);
 }
 
 TEST(fchroot_sentinel_exec)
