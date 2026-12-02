@@ -50,6 +50,8 @@ obj-$(CONFIG_IWLMVM)	+= mvm/
 obj-$(CONFIG_IWLMEI)	+= mei/
 obj-$(CONFIG_IWLMLD)	+= mld/
 
+CONTEXT_ANALYSIS := y
+
 obj-$(CONFIG_IWLWIFI_KUNIT_TESTS) += tests/
 
 CFLAGS_iwl-devtrace.o := -I$(src)
