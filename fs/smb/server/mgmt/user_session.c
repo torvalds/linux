@@ -933,6 +933,15 @@ void destroy_previous_session(struct ksmbd_conn *conn,
 	bool pinned = false;
 	int err;
 
+	/*
+	 * Every guest session gets the guest account and every anonymous
+	 * session an empty user, so the comparison below would treat any two
+	 * of them as the same user.  Only let an authenticated user remove
+	 * its own previous session.
+	 */
+	if (!ksmbd_user_authenticated(user))
+		return;
+
 	down_write(&sessions_table_lock);
 	down_write(&conn->session_lock);
 	prev_sess = __session_lookup(id);
@@ -940,7 +949,7 @@ void destroy_previous_session(struct ksmbd_conn *conn,
 		goto out;
 
 	prev_user = prev_sess->user;
-	if (!prev_user ||
+	if (!ksmbd_user_authenticated(prev_user) ||
 	    strcmp(user->name, prev_user->name) ||
 	    user->passkey_sz != prev_user->passkey_sz ||
 	    memcmp(user->passkey, prev_user->passkey, user->passkey_sz))
