@@ -404,6 +404,9 @@ static int read_key_bytes(struct btrfs_inode *inode, u8 key_type, u64 offset,
 		len -= copy_bytes;
 		copied += copy_bytes;
 
+		if (len == 0)
+			break;
+
 		path->slots[0]++;
 		if (path->slots[0] >= btrfs_header_nritems(path->nodes[0])) {
 			/*
