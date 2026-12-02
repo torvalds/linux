@@ -244,6 +244,7 @@ Hardware Monitoring Kernel Drivers
    q54sj108a2
    qnap-mcu-hwmon
    raspberrypi-hwmon
+   rtq2886b
    sbrmi
    sbtsi_temp
    sch5627

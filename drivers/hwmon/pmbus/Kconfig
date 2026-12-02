@@ -742,6 +742,25 @@ config SENSORS_Q54SJ108A2
 	  This driver can also be built as a module. If so, the module will
 	  be called q54sj108a2.
 
+config SENSORS_RTQ2886B
+	tristate "Richtek RTQ2886B"
+	help
+	  If you say yes here, you get hardware monitoring support for the
+	  Richtek RTQ2886B and compatible PMBus regulators.
+
+	  This driver can also be built as a module. If so, the module will
+	  be called rtq2886b.
+
+config SENSORS_RTQ2886B_REGULATOR
+	bool "Regulator support for Richtek RTQ2886B and compatible devices"
+	depends on SENSORS_RTQ2886B && REGULATOR
+	help
+	  If you say yes here, the driver registers a regulator device for
+	  the Richtek RTQ2886B through the PMBus regulator framework.
+
+	  This allows the regulator output to be controlled through the
+	  regulator subsystem.
+
 config SENSORS_STEF48H28
 	tristate "ST STEF48H28"
 	help
