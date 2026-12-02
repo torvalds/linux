@@ -1020,6 +1020,25 @@ static struct timing_generator *dcn60_get_ref_tg_for_hubbub_probe(
 }
 
 /**
+ * dcn60_add_probe_pstate_allow() - Force P-state off for a probe that disallows it, or release the force.
+ * @dc:        DC structure
+ * @probe:     Probe whose scope selects whether P-state is disallowed
+ * @seq_state: Sequence to append the step to
+ * @allow:     False forces P-state off, true releases the force
+ *
+ * The force is added before the waits for the measurement window, so it has taken effect when the counter starts.
+ */
+static void dcn60_add_probe_pstate_allow(
+		struct dc *dc,
+		const struct dc_probe_state *probe,
+		struct block_sequence_state *seq_state,
+		bool allow)
+{
+	if (probe->scope.disallow_pstate)
+		hwss_add_hubbub_force_pstate_change_control(seq_state, dc->res_pool->hubbub, !allow, false);
+}
+
+/**
  * dcn60_build_hubbub_window_sequence() - Build the BLS sequence for one probe window.
  * @dc:        DC structure
  * @context:   Committed dc state to resolve streams from
@@ -1070,12 +1089,14 @@ static void dcn60_build_hubbub_window_sequence(
 
 		status->valid = true;
 		hwss_add_hubbub_perfmon_reset(seq_state, hubbub);
+		dcn60_add_probe_pstate_allow(dc, probe, seq_state, false);
 		hwss_add_tg_wait_for_position(seq_state, ref_tg, start_line, 0, NULL);
 		hwss_add_hubbub_perfmon_start_in_order_bw(seq_state, hubbub);
 		hwss_add_tg_wait_for_position(seq_state, ref_tg, end_line, start_line,
 				&status->valid);
 		hwss_add_hubbub_perfmon_get_in_order_bw(seq_state, hubbub,
 				refclk_mhz, 0, &status->u.bandwidth_mbps, NULL);
+		dcn60_add_probe_pstate_allow(dc, probe, seq_state, true);
 		return;
 	}
 
@@ -1229,12 +1250,14 @@ static void dcn60_build_hubbub_perfmon_sequence(
 			}
 		}
 
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, false);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VACTIVE);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VBLANK);
 		hwss_add_hubbub_perfmon_start_out_of_order_bw(&seq_state, hubbub);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VACTIVE);
 		hwss_add_hubbub_perfmon_get_out_of_order_bw(&seq_state, hubbub,
 				refclk_mhz, &status->u.bandwidth_mbps, NULL);
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, true);
 		return;
 
 	case DC_PROBE_AVG_MEM_BW:
@@ -1245,6 +1268,7 @@ static void dcn60_build_hubbub_perfmon_sequence(
 			return;
 
 		hwss_add_hubbub_perfmon_reset(&seq_state, hubbub);
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, false);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VACTIVE);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VBLANK);
 		hwss_add_hubbub_perfmon_start_in_order_bw(&seq_state, hubbub);
@@ -1252,6 +1276,7 @@ static void dcn60_build_hubbub_perfmon_sequence(
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VBLANK);
 		hwss_add_hubbub_perfmon_get_in_order_bw(&seq_state, hubbub,
 				refclk_mhz, 0, &status->u.bandwidth_mbps, NULL);
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, true);
 		return;
 
 	case DC_PROBE_MEM_LATENCY:
@@ -1260,6 +1285,7 @@ static void dcn60_build_hubbub_perfmon_sequence(
 			return;
 
 		hwss_add_hubbub_perfmon_reset(&seq_state, hubbub);
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, false);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VACTIVE);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VBLANK);
 		hwss_add_hubbub_perfmon_start_memory_latencies(&seq_state, hubbub);
@@ -1267,6 +1293,7 @@ static void dcn60_build_hubbub_perfmon_sequence(
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VBLANK);
 		hwss_add_hubbub_perfmon_get_memory_latencies(&seq_state, hubbub,
 				refclk_mhz, &status->u.latency);
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, true);
 		return;
 
 	case DC_PROBE_URGENT_ASSERTION_COUNT:

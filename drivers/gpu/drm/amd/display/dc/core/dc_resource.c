@@ -4683,17 +4683,22 @@ enum dc_status resource_validate_probe_set(struct dc *dc,
 		const struct dc_probe_state *probe = &probes[i];
 		bool supports_polling = false;
 		bool supports_stream = false;
+		bool supports_disallow_pstate = false;
 
 		switch (probe->type) {
-		/* These global probes support a one-frame measurement and reset. */
+		/* This global probe supports a one-frame measurement and reset. */
+		case DC_PROBE_PREFETCH_DATA_SIZE:
+			break;
+		/* These also support a one-frame measurement with P-state disallowed. */
 		case DC_PROBE_PEAK_MEM_BW:
 		case DC_PROBE_PEAK_MEM_BW_STRESSED:
 		case DC_PROBE_MEM_LATENCY:
-		case DC_PROBE_PREFETCH_DATA_SIZE:
+			supports_disallow_pstate = true;
 			break;
 		/* Average bandwidth also supports a one-shot stream window. */
 		case DC_PROBE_AVG_MEM_BW:
 			supports_stream = true;
+			supports_disallow_pstate = true;
 			break;
 		/* The urgent counters additionally support polling, and a stream scope. */
 		case DC_PROBE_URGENT_ASSERTION_COUNT:
@@ -4707,6 +4712,15 @@ enum dc_status resource_validate_probe_set(struct dc *dc,
 
 		if (probe->scope.type != DC_PROBE_SCOPE_GLOBAL
 				&& !(probe->scope.type == DC_PROBE_SCOPE_STREAM && supports_stream))
+			return DC_NOT_SUPPORTED;
+
+		/* Only a one-shot measurement ends, so only it has a point to allow P-state again. */
+		if (probe->scope.disallow_pstate
+				&& (!supports_disallow_pstate
+					|| probe->target_state != DC_PROBE_MEASURED
+					|| !dc->res_pool->hubbub
+					|| !dc->res_pool->hubbub->funcs
+					|| !dc->res_pool->hubbub->funcs->force_pstate_change_control))
 			return DC_NOT_SUPPORTED;
 
 		switch (probe->target_state) {

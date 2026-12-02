@@ -82,6 +82,9 @@ enum dc_probe_scope_type {
  *   wrap. Arming the counter takes a few lines. A window the position has
  *   already left when the counter is armed is missed, and its status is not
  *   valid, so a window needs to be longer than the arm latency.
+ * @disallow_pstate: disallow P-state while a one-shot probe measures. The memory
+ *   bandwidth and latency probes support it, on an ASIC whose hubbub can force
+ *   the P-state change control.
  *
  * The lines and the target state select what is measured:
  *
@@ -103,6 +106,7 @@ struct dc_probe_scope {
 			uint32_t end_line;
 		} stream;
 	} u;
+	bool disallow_pstate;
 };
 
 /**
