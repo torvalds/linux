@@ -2105,9 +2105,11 @@ static bool session_fd_check(struct ksmbd_tree_connect *tcon,
 		op->session_id = 0;
 	}
 	write_lock(&global_ft.lock);
+	spin_lock(&fp->f_lock);
 	fp->conn = NULL;
 	fp->tcon = NULL;
 	fp->volatile_id = KSMBD_NO_FID;
+	spin_unlock(&fp->f_lock);
 
 	if (fp->durable_timeout)
 		fp->durable_scavenger_timeout =
@@ -2331,8 +2333,10 @@ int ksmbd_rebind_replay_fd(struct ksmbd_work *work, struct ksmbd_file *fp)
 		goto out;
 
 	write_lock(&global_ft.lock);
+	spin_lock(&fp->f_lock);
 	old_conn = fp->conn;
 	fp->conn = ksmbd_conn_get(work->conn);
+	spin_unlock(&fp->f_lock);
 	atomic_inc(&fp->conn->stats.open_files_count);
 	atomic_dec(&old_conn->stats.open_files_count);
 	write_unlock(&global_ft.lock);
