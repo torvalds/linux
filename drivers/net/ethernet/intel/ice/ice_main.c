@@ -1708,6 +1708,22 @@ static int ice_service_task_stop(struct ice_pf *pf)
 }
 
 /**
+ * ice_service_task_shutdown - stop the service task for PF removal
+ * @pf: board private structure
+ *
+ * A caller that passed the ICE_SERVICE_DIS test before the stop can
+ * still queue the work after it, and a run in progress can arm the
+ * timer after its delete. The PF is going away, so make both
+ * permanently dead, nothing restarts them.
+ */
+static void ice_service_task_shutdown(struct ice_pf *pf)
+{
+	ice_service_task_stop(pf);
+	disable_work_sync(&pf->serv_task);
+	timer_shutdown_sync(&pf->serv_tmr);
+}
+
+/**
  * ice_service_task_restart - restart service task and schedule works
  * @pf: board private structure
  *
@@ -5377,7 +5393,7 @@ static void ice_remove(struct pci_dev *pdev)
 	}
 
 	if (ice_is_recovery_mode(&pf->hw)) {
-		ice_service_task_stop(pf);
+		ice_service_task_shutdown(pf);
 		scoped_guard(devl, priv_to_devlink(pf)) {
 			ice_deinit_devlink(pf);
 		}
@@ -5388,6 +5404,9 @@ static void ice_remove(struct pci_dev *pdev)
 		set_bit(ICE_VF_RESETS_DISABLED, pf->state);
 		ice_free_vfs(pf);
 	}
+
+	ice_service_task_shutdown(pf);
+	ice_aq_cancel_waiting_tasks(pf);
 
 	if (!ice_is_safe_mode(pf))
 		ice_remove_arfs(pf);
@@ -5409,7 +5428,6 @@ static void ice_remove(struct pci_dev *pdev)
 	ice_deinit_hw(&pf->hw);
 
 	ice_deinit_dev(pf);
-	ice_aq_cancel_waiting_tasks(pf);
 	set_bit(ICE_DOWN, pf->state);
 }
 
