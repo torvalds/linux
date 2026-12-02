@@ -6428,6 +6428,27 @@ static void dm_test_add_fs_modes_skips_illegal(struct kunit *test)
 }
 
 /**
+ * dm_test_add_fs_modes_skips_oversized_vtotal - Test vtotals above U16_MAX are dropped
+ * @test: The KUnit test context
+ *
+ * A 600MHz reference clock with an 8 pixel htotal refreshes at ~66.7kHz, so
+ * every standard rate in [min_vfreq, max_vfreq] clears the refresh check but
+ * derives a target vtotal above U16_MAX. add_fs_modes() skips each rate
+ * instead of truncating the vtotal and returns 0.
+ */
+static void dm_test_add_fs_modes_skips_oversized_vtotal(struct kunit *test)
+{
+	struct amdgpu_dm_connector *aconnector = dm_test_fs_setup(test);
+
+	aconnector->freesync_vid_base.clock = 600000;
+	aconnector->freesync_vid_base.htotal = 8;
+	aconnector->min_vfreq = 20;
+	aconnector->max_vfreq = 60;
+
+	KUNIT_EXPECT_EQ(test, (int)add_fs_modes(aconnector), 0);
+}
+
+/**
  * dm_test_add_freesync_modes_null_edid_noop - Test NULL EDID adds no modes
  * @test: The KUnit test context
  *
@@ -6582,6 +6603,46 @@ static void dm_test_i2c_xfer_oem_no_device(struct kunit *test)
 	ctx->i2c->oem = true;
 
 	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&ctx->i2c->base, msgs, 1), -EIO);
+}
+
+/**
+ * dm_test_i2c_xfer_rejects_ten_bit_addr - Test 10-bit addressed messages are rejected
+ * @test: The KUnit test context
+ *
+ * DC only supports 7-bit i2c addresses, so a message flagged I2C_M_TEN is
+ * rejected with -EINVAL before anything is submitted.
+ */
+static void dm_test_i2c_xfer_rejects_ten_bit_addr(struct kunit *test)
+{
+	struct dm_test_i2c_ctx *ctx = dm_test_i2c_setup(test);
+	u8 buf[2];
+	struct i2c_msg msgs[] = {
+		{ .addr = 0x50, .flags = I2C_M_TEN | I2C_M_RD,
+		  .len = sizeof(buf), .buf = buf },
+	};
+
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&ctx->i2c->base, msgs, 1), -EINVAL);
+}
+
+/**
+ * dm_test_i2c_xfer_rejects_addr_above_7bit - Test addresses above 0x7f are rejected
+ * @test: The KUnit test context
+ *
+ * An address that does not fit in 7 bits would be truncated by DC, so it is
+ * rejected with -EINVAL. Placing it after a valid message also checks that
+ * the partially filled payload list is released on the error path.
+ */
+static void dm_test_i2c_xfer_rejects_addr_above_7bit(struct kunit *test)
+{
+	struct dm_test_i2c_ctx *ctx = dm_test_i2c_setup(test);
+	u8 buf[2] = { 0x12, 0x34 };
+	struct i2c_msg msgs[] = {
+		{ .addr = 0x50, .flags = 0, .len = sizeof(buf), .buf = buf },
+		{ .addr = 0x80, .flags = I2C_M_RD, .len = sizeof(buf), .buf = buf },
+	};
+
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&ctx->i2c->base, msgs, 1), -EIO);
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&ctx->i2c->base, msgs, 2), -EINVAL);
 }
 
 /* Fake ddc_service chain for amdgpu_dm_create_i2c() tests. */
@@ -10100,6 +10161,150 @@ static void dm_test_fs_caps_hdmi_no_vsdb(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, dm_test_fs_caps_capable(ctx));
 }
 
+/*
+ * A CTA-861 extension carrying an HDMI Forum VSDB whose gaming bytes hold the
+ * HDMI 2.1 VRRmin/VRRmax, which drm_parse_hdmi_gaming_info() turns into
+ * connector->display_info.hdmi.vrr_cap. The base block has no range
+ * descriptor, so monitor_range.max_vfreq stays 0.
+ */
+static const struct drm_edid *
+dm_test_fs_edid_hdmi_vrr(struct kunit *test, u8 vrr_min, u16 vrr_max)
+{
+	u8 ext[EDID_LENGTH] = {0};
+
+	ext[0] = DM_TEST_CEA_EXT;
+	ext[1] = 3;
+	ext[2] = 4 + 1 + 10;
+	ext[4] = (3 << 5) | 10;		/* vendor data block, 10-byte payload */
+	ext[5] = 0xd8;			/* HDMI Forum IEEE OUI, LSB first */
+	ext[6] = 0x5d;
+	ext[7] = 0xc4;
+	ext[8] = 1;			/* HF-VSDB version */
+	ext[13] = (vrr_min & DRM_EDID_VRR_MIN_MASK) |
+		  ((vrr_max >> 2) & DRM_EDID_VRR_MAX_UPPER_MASK);
+	ext[14] = vrr_max & 0xff;
+
+	return dm_test_fs_edid_alloc(test, ext);
+}
+
+/**
+ * dm_test_fs_caps_hdmi_vrr_max - Test the HDMI 2.1 VRR range from the HF-VSDB
+ * @test: The KUnit test context
+ *
+ * Without an AMD VSDB an HDMI sink falls back to the HF-VSDB VRR range. A
+ * non-zero VRRmax is used as is and published as the monitor range.
+ */
+static void dm_test_fs_caps_hdmi_vrr_max(struct kunit *test)
+{
+	struct dm_test_fs_caps_ctx *ctx =
+		dm_test_fs_caps_ctx_alloc(test, SIGNAL_TYPE_HDMI_TYPE_A);
+	const struct drm_edid *drm_edid = dm_test_fs_edid_hdmi_vrr(test, 40, 120);
+	struct drm_connector *connector = &ctx->aconnector->base;
+
+	amdgpu_dm_update_freesync_caps(connector, drm_edid, false);
+
+	KUNIT_EXPECT_TRUE(test, connector->display_info.hdmi.vrr_cap.supported);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->max_vfreq, 120);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.max_vfreq, 120);
+	KUNIT_EXPECT_TRUE(test, dm_test_fs_caps_capable(ctx));
+}
+
+/*
+ * Give the connector a fixed highest-refresh mode so
+ * amdgpu_dm_get_highest_refresh_rate_mode() returns it as the Base Refresh
+ * Rate timing.
+ */
+static void dm_test_fs_caps_set_brr_mode(struct dm_test_fs_caps_ctx *ctx,
+					 int clock, u16 htotal)
+{
+	struct drm_display_mode *m = &ctx->aconnector->freesync_vid_base;
+
+	m->clock = clock;
+	m->hdisplay = 1920;
+	m->htotal = htotal;
+	m->vdisplay = 1080;
+	m->vsync_start = 1084;
+	m->vsync_end = 1089;
+	m->vtotal = 1125;
+}
+
+/**
+ * dm_test_fs_caps_hdmi_vrr_brr_fallback - Test VRRmax = 0 falls back to the BRR
+ * @test: The KUnit test context
+ *
+ * With VRRmax = 0 and no EDID monitor range max, the maximum refresh is taken
+ * from the 60Hz Base Refresh Rate mode, leaving a 40-60Hz range that is wide
+ * enough to mark the connector FreeSync capable.
+ */
+static void dm_test_fs_caps_hdmi_vrr_brr_fallback(struct kunit *test)
+{
+	struct dm_test_fs_caps_ctx *ctx =
+		dm_test_fs_caps_ctx_alloc(test, SIGNAL_TYPE_HDMI_TYPE_A);
+	const struct drm_edid *drm_edid = dm_test_fs_edid_hdmi_vrr(test, 40, 0);
+	struct drm_connector *connector = &ctx->aconnector->base;
+
+	dm_test_fs_caps_set_brr_mode(ctx, 148500, 2200);
+
+	amdgpu_dm_update_freesync_caps(connector, drm_edid, false);
+
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->max_vfreq, 60);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.max_vfreq, 60);
+	KUNIT_EXPECT_TRUE(test, dm_test_fs_caps_capable(ctx));
+}
+
+/**
+ * dm_test_fs_caps_hdmi_vrr_no_brr_mode - Test VRRmax = 0 without any BRR mode
+ * @test: The KUnit test context
+ *
+ * With no mode to derive a Base Refresh Rate from, the maximum refresh stays
+ * 0 and the connector is not FreeSync capable.
+ */
+static void dm_test_fs_caps_hdmi_vrr_no_brr_mode(struct kunit *test)
+{
+	struct dm_test_fs_caps_ctx *ctx =
+		dm_test_fs_caps_ctx_alloc(test, SIGNAL_TYPE_HDMI_TYPE_A);
+	const struct drm_edid *drm_edid = dm_test_fs_edid_hdmi_vrr(test, 40, 0);
+	struct drm_connector *connector = &ctx->aconnector->base;
+
+	amdgpu_dm_update_freesync_caps(connector, drm_edid, false);
+
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->max_vfreq, 0);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.max_vfreq, 0);
+	KUNIT_EXPECT_FALSE(test, dm_test_fs_caps_capable(ctx));
+}
+
+/**
+ * dm_test_fs_caps_hdmi_vrr_brr_out_of_range - Test an oversized BRR is ignored
+ * @test: The KUnit test context
+ *
+ * A Base Refresh Rate mode refreshing at ~66.7kHz exceeds U16_MAX and cannot
+ * be stored as a refresh rate, so it is ignored: the maximum refresh stays 0
+ * and the connector is not FreeSync capable.
+ */
+static void dm_test_fs_caps_hdmi_vrr_brr_out_of_range(struct kunit *test)
+{
+	struct dm_test_fs_caps_ctx *ctx =
+		dm_test_fs_caps_ctx_alloc(test, SIGNAL_TYPE_HDMI_TYPE_A);
+	const struct drm_edid *drm_edid = dm_test_fs_edid_hdmi_vrr(test, 40, 0);
+	struct drm_connector *connector = &ctx->aconnector->base;
+
+	dm_test_fs_caps_set_brr_mode(ctx, 600000, 8);
+	KUNIT_ASSERT_GT(test, drm_mode_vrefresh(&ctx->aconnector->freesync_vid_base),
+			U16_MAX);
+
+	amdgpu_dm_update_freesync_caps(connector, drm_edid, false);
+
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->max_vfreq, 0);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.max_vfreq, 0);
+	KUNIT_EXPECT_FALSE(test, dm_test_fs_caps_capable(ctx));
+}
+
 /**
  * dm_test_fs_caps_force_min_hz_quirk - Test the forced FreeSync minimum quirk
  * @test: The KUnit test context
@@ -10820,6 +11025,7 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_add_fs_modes_generates),
 	KUNIT_CASE(dm_test_add_fs_modes_out_of_range),
 	KUNIT_CASE(dm_test_add_fs_modes_skips_illegal),
+	KUNIT_CASE(dm_test_add_fs_modes_skips_oversized_vtotal),
 	/* amdgpu_dm_connector_add_freesync_modes */
 	KUNIT_CASE(dm_test_add_freesync_modes_null_edid_noop),
 	/* amdgpu_dm_i2c_func */
@@ -10828,6 +11034,8 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_i2c_xfer_no_ddc_pin),
 	KUNIT_CASE(dm_test_i2c_xfer_hw_submit_fails),
 	KUNIT_CASE(dm_test_i2c_xfer_oem_no_device),
+	KUNIT_CASE(dm_test_i2c_xfer_rejects_ten_bit_addr),
+	KUNIT_CASE(dm_test_i2c_xfer_rejects_addr_above_7bit),
 	/* amdgpu_dm_create_i2c */
 	KUNIT_CASE(dm_test_create_i2c_oem),
 	KUNIT_CASE(dm_test_create_i2c_hw_bus),
@@ -10912,6 +11120,10 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_fs_caps_dp_msa_not_allowed),
 	KUNIT_CASE(dm_test_fs_caps_edp_replay_mode),
 	KUNIT_CASE(dm_test_fs_caps_hdmi_no_vsdb),
+	KUNIT_CASE(dm_test_fs_caps_hdmi_vrr_max),
+	KUNIT_CASE(dm_test_fs_caps_hdmi_vrr_brr_fallback),
+	KUNIT_CASE(dm_test_fs_caps_hdmi_vrr_no_brr_mode),
+	KUNIT_CASE(dm_test_fs_caps_hdmi_vrr_brr_out_of_range),
 	KUNIT_CASE(dm_test_fs_caps_force_min_hz_quirk),
 	KUNIT_CASE(dm_test_fs_caps_mccs_clears_capability),
 	KUNIT_CASE(dm_test_fs_caps_disables_replay),
