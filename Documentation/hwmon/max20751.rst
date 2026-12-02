@@ -13,13 +13,21 @@ Supported chips:
 
     Application note: https://pdfserv.maximintegrated.com/en/an/AN5941.pdf
 
+  * maxim MAX20754
+
+    Prefix: 'max20754'
+
+    Addresses scanned: -
+
+    Datasheet: https://www.analog.com/media/en/technical-documentation/data-sheets/MAX20754.pdf
+
 Author: Guenter Roeck <linux@roeck-us.net>
 
 
 Description
 -----------
 
-This driver supports MAX20751 Multiphase Master with PMBus Interface
+This driver supports MAX20751 and MAX20754 Multiphase Master with PMBus Interface
 and Internal Buck Converter.
 
 The driver is a client driver to the core PMBus driver.
@@ -78,7 +86,21 @@ temp1_max		Maximum temperature.
 temp1_crit		Critical high temperature.
 temp1_max_alarm		Chip temperature high alarm.
 temp1_crit_alarm	Chip temperature critical high alarm.
+======================= =======================================================
 
+- MAX20754 only:
+
+======================= =======================================================
+temp2_input		Measured temperature at TSx input.
+temp2_max		Maximum temperature.
+temp2_crit		Critical temp2 high temperature.
+temp2_max_alarm		Chip temp2 temperature high alarm.
+temp2_crit_alarm	Chip temp2 temperature critical high alarm.
+======================= =======================================================
+
+- MAX20751 only:
+
+======================= =======================================================
 power1_input		Output power.
 power1_label		"pout1"
 ======================= =======================================================

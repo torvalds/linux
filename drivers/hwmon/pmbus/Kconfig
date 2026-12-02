@@ -401,7 +401,7 @@ config SENSORS_MAX20751
 	tristate "Maxim MAX20751"
 	help
 	  If you say yes here you get hardware monitoring support for Maxim
-	  MAX20751.
+	  MAX20751 and MAX20754.
 
 	  This driver can also be built as a module. If so, the module will
 	  be called max20751.
