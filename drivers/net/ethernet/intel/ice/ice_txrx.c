@@ -1041,7 +1041,6 @@ payload:
 
 construct_skb:
 		skb = xdp_build_skb_from_buff(&xdp->base);
-		xdp->data = NULL;
 
 		/* exit if we failed to retrieve a buffer */
 		if (!skb) {
@@ -1049,6 +1048,8 @@ construct_skb:
 			ice_stats_inc(rx_ring->ring_stats, rx_buf_failed);
 			continue;
 		}
+
+		xdp->data = NULL;
 
 		vlan_tci = ice_get_vlan_tci(rx_desc);
 
