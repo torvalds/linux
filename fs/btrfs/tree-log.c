@@ -3575,10 +3575,9 @@ int btrfs_sync_log(struct btrfs_trans_handle *trans,
 	 * root->log_commit[index1] to false and any task attempting to sync the
 	 * log must wait for the previous log transaction to commit if it's
 	 * still in progress or wait for the current log transaction commit if
-	 * someone else already started it. We use <= and not < because the
-	 * first log transaction has an ID of 0.
+	 * someone else already started it.
 	 */
-	ASSERT(btrfs_get_root_last_log_commit(root) <= log_transid,
+	ASSERT(btrfs_get_root_last_log_commit(root) < log_transid,
 	       "last_log_commit(root)=%d log_transid=%d",
 	       btrfs_get_root_last_log_commit(root), log_transid);
 	btrfs_set_root_last_log_commit(root, log_transid);
@@ -7271,8 +7270,10 @@ log_extents:
 	 *    a power failure unless the log was synced as part of an fsync
 	 *    against any other unrelated inode.
 	 */
-	if (!ctx->logging_new_name && log_mode != LOG_INODE_EXISTS)
+	if (!ctx->logging_new_name && log_mode != LOG_INODE_EXISTS) {
+		inode->last_sub_trans = ctx->log_transid;
 		inode->last_log_commit = inode->last_sub_trans;
+	}
 	spin_unlock(&inode->lock);
 
 	/*
