@@ -266,7 +266,7 @@ static int fuse_open(struct inode *inode, struct file *file)
 		return -EIO;
 
 	/* No truncate for DAX yet */
-	if ((file->f_flags & O_TRUNC) && IS_DAX(inode) && !FUSE_IS_VDAX(inode))
+	if ((file->f_flags & O_TRUNC) && FUSE_IS_EXTMAP_DAX(inode))
 		return -EINVAL;
 
 	err = generic_file_open(inode, file);
@@ -555,7 +555,7 @@ static int fuse_fsync(struct file *file, loff_t start, loff_t end,
 	if (fuse_is_bad(inode))
 		return -EIO;
 
-	if (IS_DAX(inode) && !fuse_inode_vdax(inode)) {
+	if (FUSE_IS_EXTMAP_DAX(inode)) {
 		/*
 		 * Note: the DAX fault path calls this via dax_finish_sync_fault()
 		 * and taking inode lock in that context is prohibited.
@@ -2937,7 +2937,7 @@ static long fuse_file_fallocate(struct file *file, int mode, loff_t offset,
 		return -EOPNOTSUPP;
 
 	/* No size extend/hole punch for DAX yet */
-	if (IS_DAX(inode) && !FUSE_IS_VDAX(inode))
+	if (FUSE_IS_EXTMAP_DAX(inode))
 		return -EOPNOTSUPP;
 
 	inode_lock(inode);

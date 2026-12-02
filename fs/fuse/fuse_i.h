@@ -1403,6 +1403,16 @@ extern void fuse_sysctl_unregister(void);
 
 /* ext_map.c */
 
+/*
+ * S_DAX on a plain fuse connection means a passthrough extent map on a dax
+ * device.  On virtiofs the same flag means per inode virtiofs DAX instead,
+ * which is a completely different mechanism (see FUSE_IS_VDAX()).
+ */
+static inline bool FUSE_IS_EXTMAP_DAX(struct inode *inode)
+{
+	return IS_DAX(inode) && !get_fuse_conn(inode)->is_virtiofs;
+}
+
 void fuse_ext_map_destroy(struct fuse_backing *fb);
 ssize_t fuse_ext_map_write_iter(struct kiocb *iocb, struct iov_iter *from);
 ssize_t fuse_ext_map_read_iter(struct kiocb *iocb, struct iov_iter *to);
