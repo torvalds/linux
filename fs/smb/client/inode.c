@@ -1440,7 +1440,7 @@ handle_mnt_opt:
 
 
 	/* check for Minshall+French symlinks */
-	if (sbflags & CIFS_MOUNT_MF_SYMLINKS) {
+	if (!rc && (sbflags & CIFS_MOUNT_MF_SYMLINKS)) {
 		rc = cifs_check_mf_symlink(xid, tcon, cifs_sb, full_path,
 					   *inode, fattr);
 	}
@@ -1540,7 +1540,7 @@ static int smb311_posix_get_fattr(struct cifs_open_info_data *data,
 	 * 3. Tweak fattr based on mount options
 	 */
 	/* check for Minshall+French symlinks */
-	if (cifs_sb_flags(cifs_sb) & CIFS_MOUNT_MF_SYMLINKS) {
+	if (!rc && (cifs_sb_flags(cifs_sb) & CIFS_MOUNT_MF_SYMLINKS)) {
 		rc = cifs_check_mf_symlink(xid, tcon, cifs_sb, full_path,
 					   inode, fattr);
 	}
