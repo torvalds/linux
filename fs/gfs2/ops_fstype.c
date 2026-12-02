@@ -1526,7 +1526,7 @@ static int gfs2_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		args->ar_errors = result.uint_32;
 		break;
 	case Opt_barrier:
-		args->ar_nobarrier = result.boolean;
+		args->ar_nobarrier = !result.boolean;
 		break;
 	case Opt_rgrplvb:
 		args->ar_rgrplvb = result.boolean;
