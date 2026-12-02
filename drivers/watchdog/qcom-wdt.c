@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/panic.h>
 #include <linux/platform_device.h>
 #include <linux/watchdog.h>
 
@@ -45,6 +46,7 @@ struct qcom_wdt_match_data {
 	u32 max_tick_count;
 	u32 wdt_reason_val;
 	u32 powerunder_reason_val;
+	bool bite_on_panic;
 };
 
 struct qcom_wdt {
@@ -52,6 +54,7 @@ struct qcom_wdt {
 	unsigned long		rate;
 	void __iomem		*base;
 	const u32		*layout;
+	bool			bite_on_panic;
 };
 
 static void __iomem *wdt_addr(struct qcom_wdt *wdt, enum wdt_reg reg)
@@ -123,6 +126,9 @@ static int qcom_wdt_restart(struct watchdog_device *wdd, unsigned long action,
 	struct qcom_wdt *wdt = to_qcom_wdt(wdd);
 	u32 timeout;
 
+	if (wdt->bite_on_panic && !panic_in_progress())
+		return 0;
+
 	/*
 	 * Trigger watchdog bite:
 	 *    Setup BITE_TIME to be 128ms, and enable WDT.
@@ -186,12 +192,20 @@ static const struct qcom_wdt_match_data match_data_apcs_tmr = {
 	.max_tick_count = 0x10000000U,
 };
 
+static const struct qcom_wdt_match_data match_data_ipq5210 = {
+	.offset = reg_offset_data_kpss,
+	.pretimeout = true,
+	.max_tick_count = 0xFFFFFU,
+	.bite_on_panic = true,
+};
+
 static const struct qcom_wdt_match_data match_data_ipq5424 = {
 	.offset = reg_offset_data_kpss,
 	.pretimeout = true,
 	.max_tick_count = 0xFFFFFU,
 	.wdt_reason_val = 5,
 	.powerunder_reason_val = 1,
+	.bite_on_panic = true,
 };
 
 static const struct qcom_wdt_match_data match_data_ipq9574 = {
@@ -326,6 +340,7 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 	wdt->wdd.max_timeout = data->max_tick_count / wdt->rate;
 	wdt->wdd.parent = dev;
 	wdt->layout = data->offset;
+	wdt->bite_on_panic = data->bite_on_panic;
 
 	ret = qcom_wdt_get_bootstatus(dev, wdt, data);
 	if (ret)
@@ -349,6 +364,15 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 		qcom_wdt_start(&wdt->wdd);
 		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
 	}
+
+	/*
+	 * On some IPQ SoCs, the system is restarted via the watchdog bite on
+	 * panic instead of PSCI to collect the CPU context. Register the
+	 * restart handler with the highest priority so that it runs ahead of
+	 * the PSCI restart handler.
+	 */
+	if (wdt->bite_on_panic)
+		watchdog_set_restart_priority(&wdt->wdd, 255);
 
 	ret = devm_watchdog_register_device(dev, &wdt->wdd);
 	if (ret)
@@ -383,9 +407,11 @@ static const struct dev_pm_ops qcom_wdt_pm_ops = {
 };
 
 static const struct of_device_id qcom_wdt_of_table[] = {
+	{ .compatible = "qcom,apss-wdt-ipq5210", .data = &match_data_ipq5210 },
 	{ .compatible = "qcom,apss-wdt-ipq5332", .data = &match_data_ipq9574 },
 	{ .compatible = "qcom,apss-wdt-ipq5424", .data = &match_data_ipq5424 },
 	{ .compatible = "qcom,apss-wdt-ipq9574", .data = &match_data_ipq9574 },
+	{ .compatible = "qcom,apss-wdt-ipq9650", .data = &match_data_ipq5210 },
 	{ .compatible = "qcom,kpss-timer", .data = &match_data_apcs_tmr },
 	{ .compatible = "qcom,scss-timer", .data = &match_data_apcs_tmr },
 	{ .compatible = "qcom,kpss-wdt", .data = &match_data_kpss },
