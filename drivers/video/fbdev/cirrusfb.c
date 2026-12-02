@@ -527,6 +527,10 @@ static int cirrusfb_check_pixclock(struct fb_var_screeninfo *var,
 	return 0;
 }
 
+/* keep xres_virtual * yres_virtual below 2^30 */
+#define CIRRUSFB_MAX_XRES_VIRTUAL	16384
+#define CIRRUSFB_MAX_YRES_VIRTUAL	65536
+
 static int cirrusfb_check_var(struct fb_var_screeninfo *var,
 			      struct fb_info *info)
 {
@@ -579,7 +583,8 @@ static int cirrusfb_check_var(struct fb_var_screeninfo *var,
 		var->xres_virtual = var->xres;
 	/* use highest possible virtual resolution */
 	if (var->yres_virtual == -1) {
-		var->yres_virtual = pixels / var->xres_virtual;
+		var->yres_virtual = min(pixels / var->xres_virtual,
+					CIRRUSFB_MAX_YRES_VIRTUAL);
 
 		dev_info(info->device,
 			 "virtual resolution set to maximum of %dx%d\n",
@@ -588,7 +593,9 @@ static int cirrusfb_check_var(struct fb_var_screeninfo *var,
 	if (var->yres_virtual < var->yres)
 		var->yres_virtual = var->yres;
 
-	if (var->xres_virtual * var->yres_virtual > pixels) {
+	if (var->xres_virtual > CIRRUSFB_MAX_XRES_VIRTUAL ||
+	    var->yres_virtual > CIRRUSFB_MAX_YRES_VIRTUAL ||
+	    var->xres_virtual * var->yres_virtual > pixels) {
 		dev_err(info->device, "mode %dx%dx%d rejected... "
 		      "virtual resolution too high to fit into video memory!\n",
 			var->xres_virtual, var->yres_virtual,
