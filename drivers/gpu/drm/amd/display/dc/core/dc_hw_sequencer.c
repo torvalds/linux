@@ -2243,9 +2243,6 @@ void hwss_execute_sequence(struct dc *dc,
 		case AUDIO_AZ_DISABLE:
 			hwss_audio_az_disable(params);
 			break;
-		case PREPARE_BANDWIDTH:
-			hwss_prepare_bandwidth(dc, params);
-			break;
 		case LINK_SET_DPMS_ON:
 			hwss_link_set_dpms_on(params);
 			break;
@@ -4980,13 +4977,6 @@ void hwss_dpp_set_input_transfer_func(union block_sequence_params *params)
 	itf_params->hws->funcs.set_input_transfer_func(itf_params);
 }
 
-void hwss_prepare_bandwidth(struct dc *dc, union block_sequence_params *params)
-{
-	if (dc && dc->hwss.prepare_bandwidth)
-		dc->hwss.prepare_bandwidth(dc,
-			params->prepare_bandwidth_params.context);
-}
-
 void hwss_link_set_dpms_on(union block_sequence_params *params)
 {
 	struct dc_state *state = params->link_set_dpms_on_params.state;
@@ -7163,18 +7153,6 @@ void hwss_add_hubbub_program_compbuf_segments(struct block_sequence_state *seq_s
 		seq_state->steps[*seq_state->num_steps].params.hubbub_program_compbuf_segments_params.hubbub = hubbub;
 		seq_state->steps[*seq_state->num_steps].params.hubbub_program_compbuf_segments_params.compbuf_size = compbuf_size;
 		seq_state->steps[*seq_state->num_steps].params.hubbub_program_compbuf_segments_params.safe_to_lower = safe_to_lower;
-		(*seq_state->num_steps)++;
-	}
-}
-
-void hwss_add_prepare_bandwidth(struct block_sequence_state *seq_state,
-		struct dc *dc,
-		struct dc_state *context)
-{
-	if (*seq_state->num_steps < MAX_HWSS_BLOCK_SEQUENCE_SIZE) {
-		seq_state->steps[*seq_state->num_steps].func = PREPARE_BANDWIDTH;
-		seq_state->steps[*seq_state->num_steps].params.prepare_bandwidth_params.dc = dc;
-		seq_state->steps[*seq_state->num_steps].params.prepare_bandwidth_params.context = context;
 		(*seq_state->num_steps)++;
 	}
 }

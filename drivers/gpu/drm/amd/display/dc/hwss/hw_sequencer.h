@@ -1499,11 +1499,6 @@ struct hubbub_program_compbuf_segments_params {
 	bool safe_to_lower;
 };
 
-struct prepare_bandwidth_params {
-	struct dc *dc;
-	struct dc_state *context;
-};
-
 struct link_set_dpms_on_params {
 	struct dc_state *state;
 	struct pipe_ctx *pipe_ctx;
@@ -1675,7 +1670,6 @@ union block_sequence_params {
 	struct dp_set_test_pattern_params dp_set_test_pattern_params;
 	struct link_set_dpms_off_params link_set_dpms_off_params;
 	struct audio_az_disable_params audio_az_disable_params;
-	struct prepare_bandwidth_params prepare_bandwidth_params;
 	struct link_set_dpms_on_params link_set_dpms_on_params;
 	struct clk_mgr_set_max_memclk_params clk_mgr_set_max_memclk_params;
 	struct clk_mgr_update_clocks_params clk_mgr_update_clocks_params;
@@ -1921,7 +1915,6 @@ enum block_sequence_func {
 	DP_SET_TEST_PATTERN,
 	LINK_SET_DPMS_OFF,
 	AUDIO_AZ_DISABLE,
-	PREPARE_BANDWIDTH,
 	LINK_SET_DPMS_ON,
 	CLK_MGR_SET_MAX_MEMCLK,
 	CLK_MGR_UPDATE_CLOCKS,
@@ -2605,8 +2598,6 @@ void hwss_dp_set_test_pattern(union block_sequence_params *params);
 void hwss_link_set_dpms_off(union block_sequence_params *params);
 
 void hwss_audio_az_disable(union block_sequence_params *params);
-
-void hwss_prepare_bandwidth(struct dc *dc, union block_sequence_params *params);
 
 void hwss_link_set_dpms_on(union block_sequence_params *params);
 
@@ -3489,10 +3480,6 @@ void hwss_add_link_set_dpms_off(struct block_sequence_state *seq_state,
 
 bool hwss_add_audio_az_disable(struct block_sequence_state *seq_state,
 		struct audio *audio);
-
-void hwss_add_prepare_bandwidth(struct block_sequence_state *seq_state,
-		struct dc *dc,
-		struct dc_state *context);
 
 void hwss_add_link_set_dpms_on(struct block_sequence_state *seq_state,
 		struct dc_state *state,
