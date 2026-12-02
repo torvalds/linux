@@ -594,17 +594,22 @@ static int max9860_resume(struct device *dev)
 	ret = regcache_sync(max9860->regmap);
 	if (ret) {
 		dev_err(dev, "Failed to sync cache: %d\n", ret);
-		return ret;
+		goto err_regulator;
 	}
 
 	ret = regmap_update_bits(max9860->regmap, MAX9860_SYSCLK,
 				 MAX9860_PSCLK, max9860->psclk);
 	if (ret) {
 		dev_err(dev, "Failed to enable clock: %d\n", ret);
-		return ret;
+		goto err_regulator;
 	}
 
 	return 0;
+
+err_regulator:
+	regcache_cache_only(max9860->regmap, true);
+	regulator_disable(max9860->dvddio);
+	return ret;
 }
 
 static const struct dev_pm_ops max9860_pm_ops = {
