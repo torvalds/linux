@@ -237,6 +237,8 @@ properties:
           - maxim,max15303
             # Multiphase Master with PMBus Interface and Internal Buck Converter
           - maxim,max20751
+            # Dual Output, Multiphase Master with PMBus Interface and Internal Buck Converter
+          - maxim,max20754
             # mCube 3-axis 8-bit digital accelerometer
           - mcube,mc3230
             # mCube 3-axis 8-bit digital accelerometer
