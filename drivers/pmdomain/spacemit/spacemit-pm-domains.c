@@ -415,6 +415,9 @@ static struct auxiliary_driver spacemit_pm_domain_driver = {
 	.probe          = spacemit_pm_domain_probe,
 	.remove         = spacemit_pm_domain_remove,
 	.id_table       = spacemit_pm_domain_ids,
+	.driver		= {
+		.suppress_bind_attrs = true,
+	}
 };
 module_auxiliary_driver(spacemit_pm_domain_driver);
 
