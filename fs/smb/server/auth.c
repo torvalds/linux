@@ -797,10 +797,15 @@ static int ksmbd_get_encryption_key(struct ksmbd_work *work, __u64 ses_id,
 		 * session validation reject the expired session.  This preserves the
 		 * encrypted STATUS_USER_SESSION_DELETED response without reviving
 		 * the session.
+		 *
+		 * A session that never derived encryption keys has all-zero key
+		 * buffers.  Anyone can encrypt with those, and a decrypted request
+		 * skips the signing checks, so never decrypt with them.
 		 */
 		sess = ksmbd_session_lookup_all_states(work->conn, ses_id);
-		if (sess && sess->state != SMB2_SESSION_VALID &&
-		    (sess->state != SMB2_SESSION_EXPIRED || !sess->enc)) {
+		if (sess && (!sess->enc ||
+			     (sess->state != SMB2_SESSION_VALID &&
+			      sess->state != SMB2_SESSION_EXPIRED))) {
 			ksmbd_user_session_put(sess);
 			sess = NULL;
 		}
