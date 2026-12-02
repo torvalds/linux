@@ -439,6 +439,10 @@ static int iwl_mld_send_sta_cmd(struct iwl_mld *mld,
 		return -EINVAL;
 	}
 
+	/* cip_defer overlaps trig_rnd_alloc of older versions */
+	if (cmd_ver < 4)
+		cmd->cip_defer = 0;
+
 	ret = iwl_mld_send_cmd_pdu(mld, cmd_id, cmd, len);
 	if (ret)
 		IWL_ERR(mld, "STA_CONFIG_CMD send failed, ret=0x%x\n", ret);
@@ -520,6 +524,14 @@ int iwl_mld_add_modify_sta_cmd(struct iwl_mld *mld,
 		      IEEE80211_CIP_CAP_PROTECTED_CTRL_FRAME_ONLY))
 			cmd.mic_compute_pad_delay = cmd.mic_prep_pad_delay;
 	}
+
+	/* In case of EPP connection, tell the FW to defer unicast
+	 * control frame protection until we are associated, as the
+	 * control frame protection parameters are only negotiated
+	 * during association.
+	 */
+	cmd.cip_defer = sta->epp_peer &&
+		mld_sta->sta_state < IEEE80211_STA_ASSOC;
 
 	switch (link_sta->rx_nss) {
 	case 1:
