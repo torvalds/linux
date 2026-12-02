@@ -1270,6 +1270,8 @@ struct posix_acl *fuse_get_acl(const struct mnt_idmap *idmap,
 int fuse_set_acl(const struct mnt_idmap *, struct dentry *dentry,
 		 struct posix_acl *acl, int type);
 
+bool fuse_size_change_allowed(struct inode *inode);
+
 /* readdir.c */
 int fuse_readdir(struct file *file, struct dir_context *ctx);
 

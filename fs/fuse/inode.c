@@ -328,6 +328,21 @@ u32 fuse_get_cache_mask(struct inode *inode)
 	return STATX_MTIME | STATX_CTIME | STATX_SIZE;
 }
 
+/*
+ * Changing the size of an inode with a passthrough extent map on a dax device
+ * is not supported yet: truncate_pagecache() would tear down the dax entries
+ * without waiting for page pins to go away.
+ */
+bool fuse_size_change_allowed(struct inode *inode)
+{
+	if (!FUSE_IS_EXTMAP_DAX(inode))
+		return true;
+
+	pr_notice_once("size change not yet allowed for DAX\n");
+	fuse_make_bad(inode);
+	return false;
+}
+
 static void fuse_change_attributes_i(struct inode *inode, struct fuse_attr *attr,
 				     struct fuse_statx *sx, u64 attr_valid,
 				     u64 attr_version, u64 evict_ctr)
@@ -368,6 +383,10 @@ static void fuse_change_attributes_i(struct inode *inode, struct fuse_attr *attr
 				      evict_ctr);
 
 	oldsize = inode->i_size;
+	if (oldsize != attr->size && !fuse_size_change_allowed(inode)) {
+		spin_unlock(&fi->lock);
+		return;
+	}
 	/*
 	 * In case of writeback_cache enabled, the cached writes beyond EOF
 	 * extend local i_size without keeping userspace server in sync. So,

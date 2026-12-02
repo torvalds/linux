@@ -915,10 +915,15 @@ static int fuse_create_open(const struct mnt_idmap *idmap, struct inode *dir,
 	d_instantiate(entry, inode);
 	fuse_change_entry_timeout(entry, &outentry);
 	fuse_dir_changed(dir);
-	err = generic_file_open(inode, file);
-	if (!err) {
-		file->private_data = ff;
-		err = finish_open(file, entry, fuse_finish_open);
+	/* No truncate for DAX yet */
+	if (fm->fc->atomic_o_trunc && trunc && FUSE_IS_EXTMAP_DAX(inode)) {
+		err = -EINVAL;
+	} else {
+		err = generic_file_open(inode, file);
+		if (!err) {
+			file->private_data = ff;
+			err = finish_open(file, entry, fuse_finish_open);
+		}
 	}
 	if (err) {
 		if (!(file->f_mode & FMODE_OPENED)) {
@@ -2298,8 +2303,14 @@ int fuse_do_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 				      fuse_get_cache_mask(inode), 0);
 	oldsize = inode->i_size;
 	/* see the comment in fuse_change_attributes() */
-	if (!is_wb || is_truncate)
+	if ((!is_wb || is_truncate) && oldsize != outarg.attr.size) {
+		if (!fuse_size_change_allowed(inode)) {
+			spin_unlock(&fi->lock);
+			err = -EIO;
+			goto error;
+		}
 		i_size_write(inode, outarg.attr.size);
+	}
 
 	if (is_truncate) {
 		/* NOTE: this may release/reacquire fi->lock */
