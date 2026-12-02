@@ -5,7 +5,7 @@ $id: http://devicetree.org/schemas/net/can/fsl,flexcan.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
 title:
-  Flexcan CAN controller on Freescale's ARM and PowerPC system-on-a-chip (SOC).
+  FlexCAN CAN controller
 
 maintainers:
   - Marc Kleine-Budde <mkl@pengutronix.de>
@@ -26,6 +26,7 @@ properties:
           - fsl,ls1021ar2-flexcan
           - fsl,lx2160ar1-flexcan
           - nxp,s32g2-flexcan
+          - spacemit,k1-flexcan
       - items:
           - enum:
               - fsl,imx53-flexcan
@@ -74,6 +75,9 @@ properties:
       The oscillator frequency driving the flexcan device, filled in by the
       boot loader. This property should only be used the used operating system
       doesn't support the clocks and clock-names property.
+
+  resets:
+    maxItems: 1
 
   power-domains:
     maxItems: 1
@@ -152,6 +156,21 @@ required:
 
 allOf:
   - $ref: can-controller.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: spacemit,k1-flexcan
+    then:
+      properties:
+        clock-frequency: false
+      required:
+        - clocks
+        - clock-names
+        - resets
+    else:
+      properties:
+        resets: false
   - if:
       properties:
         compatible:
