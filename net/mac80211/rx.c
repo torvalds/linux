@@ -959,6 +959,11 @@ ieee80211_rx_monitor(struct ieee80211_local *local, struct sk_buff *origskb,
 	if (!origskb)
 		return NULL;
 
+	if (only_monitor) {
+		dev_kfree_skb(origskb);
+		return NULL;
+	}
+
 	return ieee80211_clean_skb(origskb, present_fcs_len, rtap_space);
 }
 
