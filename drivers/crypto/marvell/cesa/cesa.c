@@ -577,6 +577,7 @@ static struct platform_driver marvell_cesa = {
 	.driver		= {
 		.name	= "marvell-cesa",
 		.of_match_table = mv_cesa_of_match_table,
+		.suppress_bind_attrs = true,
 	},
 };
 module_platform_driver(marvell_cesa);
