@@ -291,6 +291,7 @@ __s32 hidinput_calc_abs_res(const struct hid_field *field, __u16 code)
 	case ABS_WHEEL:
 	case ABS_TILT_X:
 	case ABS_TILT_Y:
+	case ABS_TWIST:
 		if (field->unit == 0x14) {		/* If degrees */
 			/* Convert to radians */
 			prev = logical_extents;
@@ -1062,6 +1063,10 @@ static void hidinput_configure_usage(struct hid_input *hidinput, struct hid_fiel
 
 		case 0x3e: /* Y Tilt */
 			map_abs_clear(ABS_TILT_Y);
+			break;
+
+		case 0x41: /* Twist */
+			map_abs_clear(ABS_TWIST);
 			break;
 
 		case 0x33: /* Touch */
