@@ -708,7 +708,8 @@ static const struct ieee80211_sband_iftype_data iwl_iftype_cap[] = {
 			/* Note: asymmetry is fixed later */
 			.phy.cap = cpu_to_le32(IEEE80211_UHR_PHY_CAP_ELR_RX |
 					       IEEE80211_UHR_PHY_CAP_ELR_TX |
-					       IEEE80211_UHR_PHY_CAP_2XLDPC_RX),
+					       IEEE80211_UHR_PHY_CAP_2XLDPC_RX |
+					       IEEE80211_UHR_PHY_CAP_2XLDPC_TX),
 			.mac.mac_cap = {
 				[0] = IEEE80211_UHR_MAC_CAP0_NPCA_SUPP |
 				      IEEE80211_UHR_MAC_CAP0_DPS_SUPP,
@@ -819,7 +820,8 @@ static const struct ieee80211_sband_iftype_data iwl_iftype_cap[] = {
 			/* Note: asymmetry is fixed later */
 			.phy.cap = cpu_to_le32(IEEE80211_UHR_PHY_CAP_ELR_RX |
 					       IEEE80211_UHR_PHY_CAP_ELR_TX |
-					       IEEE80211_UHR_PHY_CAP_2XLDPC_RX),
+					       IEEE80211_UHR_PHY_CAP_2XLDPC_RX |
+					       IEEE80211_UHR_PHY_CAP_2XLDPC_TX),
 		},
 	},
 };
