@@ -76,8 +76,11 @@ static void amd_pmf_populate_ta_data_v2(struct amd_pmf_dev *pdev, struct amd_pmf
 	info->socket_power = in->ev_info.socket_power;
 
 	/* Custom BIOS input parameters */
-	for (idx = 0; idx < AMD_PMF_BIOS_PARAMS_MAX; idx++)
+	for (idx = 0; idx < AMD_PMF_BIOS_PARAMS_MAX; idx++) {
 		info->bios_input[idx] = amd_pmf_get_ta_custom_bios_inputs_v2(in, idx);
+		info->bios_input_ext[idx] =
+			amd_pmf_get_ta_custom_bios_inputs_v2(in, idx + AMD_PMF_BIOS_PARAMS_MAX);
+	}
 }
 
 static int amd_pmf_populate_data(struct amd_pmf_dev *pdev, struct amd_pmf_info *info)
