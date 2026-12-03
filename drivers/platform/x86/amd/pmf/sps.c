@@ -8,11 +8,18 @@
  * Author: Shyam Sundar S K <Shyam-sundar.S-k@amd.com>
  */
 
+#include <linux/array_size.h>
+#include <linux/dev_printk.h>
+#include <linux/printk.h>
+#include <linux/string.h>
+
 #include "pmf.h"
 
 static struct amd_pmf_static_slider_granular_v2 config_store_v2;
 static struct amd_pmf_static_slider_granular config_store;
 static struct amd_pmf_apts_granular apts_config_store;
+static struct amd_pmf_apts_granular_v2 apts_config_store_v2;
+static bool apts_config_store_v2_valid;
 
 #ifdef CONFIG_AMD_PMF_DEBUG
 static const char *slider_v2_as_str(unsigned int state)
@@ -97,6 +104,27 @@ static void amd_pmf_dump_sps_defaults_v2(struct amd_pmf_static_slider_granular_v
 	pr_debug("Static Slider APTS state index data - END\n");
 }
 
+static void amd_pmf_dump_apts_sps_defaults_v2(struct amd_pmf_apts_granular_v2 *info)
+{
+	int i;
+
+	pr_debug("Static Slider APTS index default v2 values data - BEGIN\n");
+
+	for (i = 0; i < ARRAY_SIZE(info->states); i++) {
+		pr_debug("Table Version[%d] = %u\n", i, info->states[i].table_version);
+		pr_debug("Fan Index[%d] = %u\n", i, info->states[i].fan_table_idx);
+		pr_debug("PMF Slow PPT[%d] = %u\n", i, info->states[i].pmf_slow_ppt);
+		pr_debug("PPT PMF APU[%d] = %u\n", i, info->states[i].ppt_pmf_apu_only);
+		pr_debug("STT Min[%d] = %u\n", i, info->states[i].stt_min_limit);
+		pr_debug("STT APU[%d] = %u\n", i, info->states[i].stt_skin_temp_limit_apu);
+		pr_debug("STT HS2[%d] = %u\n", i, info->states[i].stt_skin_temp_limit_hs2);
+		pr_debug("PMF Fast PPT[%d] = %u\n", i, info->states[i].pmf_fast_ppt);
+		pr_debug("PPT Fast PMF APU[%d] = %u\n", i, info->states[i].ppt_fast_pmf_apu_only);
+	}
+
+	pr_debug("Static Slider APTS index default v2 values data - END\n");
+}
+
 static void amd_pmf_dump_apts_sps_defaults(struct amd_pmf_apts_granular *info)
 {
 	int i;
@@ -119,7 +147,30 @@ static void amd_pmf_dump_apts_sps_defaults(struct amd_pmf_apts_granular *info)
 static void amd_pmf_dump_sps_defaults(struct amd_pmf_static_slider_granular *data) {}
 static void amd_pmf_dump_sps_defaults_v2(struct amd_pmf_static_slider_granular_v2 *data) {}
 static void amd_pmf_dump_apts_sps_defaults(struct amd_pmf_apts_granular *info) {}
+static void amd_pmf_dump_apts_sps_defaults_v2(struct amd_pmf_apts_granular_v2 *info) {}
 #endif
+
+static void amd_pmf_load_apts_defaults_sps_v3(struct amd_pmf_dev *pdev)
+{
+	struct amd_pmf_apts_granular_output_v2 output;
+	int i, ret;
+
+	memset(&apts_config_store_v2, 0, sizeof(apts_config_store_v2));
+
+	for (i = 0; i < ARRAY_SIZE(apts_config_store_v2.states); i++) {
+		ret = apts_get_static_slider_granular_v3(pdev, &output, i);
+		if (ret) {
+			dev_err(pdev->dev, "Failed to read APTS v2 defaults: %d\n", ret);
+			return;
+		}
+
+		apts_config_store_v2.states[i] = output.val;
+	}
+
+	apts_config_store_v2_valid = true;
+
+	amd_pmf_dump_apts_sps_defaults_v2(&apts_config_store_v2);
+}
 
 static void amd_pmf_load_apts_defaults_sps_v2(struct amd_pmf_dev *pdev)
 {
@@ -145,13 +196,18 @@ static void amd_pmf_load_apts_defaults_sps_v2(struct amd_pmf_dev *pdev)
 	amd_pmf_dump_apts_sps_defaults(&apts_config_store);
 }
 
-static void amd_pmf_load_defaults_sps_v2(struct amd_pmf_dev *dev)
+static int amd_pmf_load_defaults_sps_v2(struct amd_pmf_dev *dev)
 {
 	struct apmf_static_slider_granular_output_v2 output;
 	unsigned int i, j;
+	int ret;
 
 	memset(&config_store_v2, 0, sizeof(config_store_v2));
-	apmf_get_static_slider_granular_v2(dev, &output);
+	ret = apmf_get_static_slider_granular_v2(dev, &output);
+	if (ret) {
+		dev_err(dev->dev, "Failed to read static slider v2 defaults: %d\n", ret);
+		return ret;
+	}
 
 	config_store_v2.size = output.size;
 
@@ -161,6 +217,8 @@ static void amd_pmf_load_defaults_sps_v2(struct amd_pmf_dev *dev)
 							output.sps_idx.power_states[i][j];
 
 	amd_pmf_dump_sps_defaults_v2(&config_store_v2);
+
+	return 0;
 }
 
 static void amd_pmf_load_defaults_sps(struct amd_pmf_dev *dev)
@@ -188,6 +246,26 @@ static void amd_pmf_load_defaults_sps(struct amd_pmf_dev *dev)
 		}
 	}
 	amd_pmf_dump_sps_defaults(&config_store);
+}
+
+static void amd_pmf_update_slider_v3(struct amd_pmf_dev *dev, int idx)
+{
+	amd_pmf_send_cmd(dev, SET_1AH_M80H_PMF_SPPT_SPM, SET_CMD,
+			 apts_config_store_v2.states[idx].pmf_slow_ppt, NULL);
+	amd_pmf_send_cmd(dev, SET_1AH_M80H_PMF_SPPT_APU_ONLY, SET_CMD,
+			 apts_config_store_v2.states[idx].ppt_pmf_apu_only, NULL);
+	amd_pmf_send_cmd(dev, SET_1AH_M80H_STT_MIN_LIMIT, SET_CMD,
+			 apts_config_store_v2.states[idx].stt_min_limit, NULL);
+	amd_pmf_send_cmd(dev, SET_1AH_M80H_STT_LIMIT_APU, SET_CMD,
+			 fixp_q88_fromint(apts_config_store_v2.states[idx].stt_skin_temp_limit_apu),
+			 NULL);
+	amd_pmf_send_cmd(dev, SET_1AH_M80H_STT_LIMIT_HS2, SET_CMD,
+			 fixp_q88_fromint(apts_config_store_v2.states[idx].stt_skin_temp_limit_hs2),
+			 NULL);
+	amd_pmf_send_cmd(dev, SET_1AH_M80H_PMF_FPPT_SPM, SET_CMD,
+			 apts_config_store_v2.states[idx].pmf_fast_ppt, NULL);
+	amd_pmf_send_cmd(dev, SET_1AH_M80H_PMF_FPPT_APU_ONLY, SET_CMD,
+			 apts_config_store_v2.states[idx].ppt_fast_pmf_apu_only, NULL);
 }
 
 static void amd_pmf_update_slider_v2(struct amd_pmf_dev *dev, int idx)
@@ -246,7 +324,7 @@ static int amd_pmf_update_sps_power_limits_v1(struct amd_pmf_dev *pdev, int pwr_
 	return 0;
 }
 
-static int amd_pmf_update_sps_power_limits_v2(struct amd_pmf_dev *pdev, int pwr_mode)
+static int amd_pmf_get_apts_idx(struct amd_pmf_dev *pdev, int pwr_mode)
 {
 	int src, index;
 
@@ -271,7 +349,35 @@ static int amd_pmf_update_sps_power_limits_v2(struct amd_pmf_dev *pdev, int pwr_
 		return -EINVAL;
 	}
 
+	return index;
+}
+
+static int amd_pmf_update_sps_power_limits_v2(struct amd_pmf_dev *pdev, int pwr_mode)
+{
+	int index;
+
+	index = amd_pmf_get_apts_idx(pdev, pwr_mode);
+	if (index < 0)
+		return index;
+
 	amd_pmf_update_slider_v2(pdev, index);
+
+	return 0;
+}
+
+static int amd_pmf_update_sps_power_limits_v3(struct amd_pmf_dev *pdev, int pwr_mode)
+{
+	int index;
+
+	index = amd_pmf_get_apts_idx(pdev, pwr_mode);
+	if (index < 0)
+		return index;
+
+	/* Do not send zero limits when the APTS defaults were not read */
+	if (!apts_config_store_v2_valid)
+		return 0;
+
+	amd_pmf_update_slider_v3(pdev, index);
 
 	return 0;
 }
@@ -291,6 +397,22 @@ static int amd_pmf_sps_load_defaults_v2(struct amd_pmf_dev *dev)
 	return 0;
 }
 
+static int amd_pmf_sps_load_defaults_v3(struct amd_pmf_dev *dev)
+{
+	/*
+	 * Keep the platform profile even if the BIOS tables cannot be read.
+	 * The APTS defaults then stay invalid and the slider limits are not
+	 * programmed.
+	 */
+	apts_config_store_v2_valid = false;
+	if (amd_pmf_load_defaults_sps_v2(dev))
+		return 0;
+
+	amd_pmf_load_apts_defaults_sps_v3(dev);
+
+	return 0;
+}
+
 static const struct amd_pmf_sps_ops amd_pmf_sps_ops_v1 = {
 	.load_defaults = amd_pmf_sps_load_defaults_v1,
 	.set_power_limits = amd_pmf_update_sps_power_limits_v1,
@@ -301,12 +423,19 @@ static const struct amd_pmf_sps_ops amd_pmf_sps_ops_v2 = {
 	.set_power_limits = amd_pmf_update_sps_power_limits_v2,
 };
 
+static const struct amd_pmf_sps_ops amd_pmf_sps_ops_v3 = {
+	.load_defaults = amd_pmf_sps_load_defaults_v3,
+	.set_power_limits = amd_pmf_update_sps_power_limits_v3,
+};
+
 static void amd_pmf_select_sps_ops(struct amd_pmf_dev *dev)
 {
-	if (dev->pmf_if_version == PMF_IF_V2)
-		dev->sps_ops = &amd_pmf_sps_ops_v2;
-	else
+	if (dev->pmf_if_version != PMF_IF_V2)
 		dev->sps_ops = &amd_pmf_sps_ops_v1;
+	else if (is_amd_pmf_1ah_m80h(dev))
+		dev->sps_ops = &amd_pmf_sps_ops_v3;
+	else
+		dev->sps_ops = &amd_pmf_sps_ops_v2;
 }
 
 int amd_pmf_set_sps_power_limits(struct amd_pmf_dev *pmf)
