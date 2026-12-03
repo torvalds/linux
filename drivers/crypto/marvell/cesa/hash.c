@@ -607,6 +607,16 @@ mv_cesa_ahash_dma_last_req(struct mv_cesa_tdma_chain *chain,
 			return op;
 
 		padoff += len;
+	} else if (frag_len) {
+		/*
+		 * The outstanding data fills the SRAM payload, so none of the
+		 * padding fits behind it. Hash that data on its own before the
+		 * padding transfer below overwrites it.
+		 */
+		op = mv_cesa_dma_add_frag(chain, &creq->op_tmpl, frag_len,
+					  flags);
+		if (IS_ERR(op))
+			return op;
 	}
 
 	ret = mv_cesa_dma_add_data_transfer(chain,
