@@ -278,10 +278,15 @@ static void amd_pmf_custom_bios_inputs_rb(struct amd_pmf_dev *pmf_dev)
 		break;
 	case PCI_DEVICE_ID_AMD_1AH_M20H_ROOT:
 	case PCI_DEVICE_ID_AMD_1AH_M60H_ROOT:
-	case PCI_DEVICE_ID_AMD_1AH_M80H_ROOT:
 		for (i = 0; i < ARRAY_SIZE(custom_bios_inputs); i++)
 			rb->data[rb->head].val[i] = pmf_dev->req.custom_policy[i];
 		rb->data[rb->head].preq = pmf_dev->req.pending_req;
+		break;
+	case PCI_DEVICE_ID_AMD_1AH_M80H_ROOT:
+		for (i = 0; i < ARRAY_SIZE(custom_bios_inputs_ext); i++)
+			rb->data[rb->head].val[i] =
+				apmf_get_custom_policy_ext(&pmf_dev->req_ext, i);
+		rb->data[rb->head].preq = pmf_dev->req_ext.pending_req;
 		break;
 	default:
 		return;
@@ -305,20 +310,40 @@ static void amd_pmf_handle_early_preq(struct amd_pmf_dev *pdev)
 	pdev->cb_flag = false;
 }
 
+static int amd_pmf_read_sbios_requests_v2(struct amd_pmf_dev *pdev, u32 *preq)
+{
+	int ret;
+
+	if (is_amd_pmf_1ah_m80h(pdev)) {
+		ret = apmf_get_sbios_requests_v2_ext(pdev, &pdev->req_ext);
+		if (ret)
+			return ret;
+		*preq = pdev->req_ext.pending_req;
+	} else {
+		ret = apmf_get_sbios_requests_v2(pdev, &pdev->req);
+		if (ret)
+			return ret;
+		*preq = pdev->req.pending_req;
+	}
+
+	return 0;
+}
+
 static void apmf_event_handler_v2(acpi_handle handle, u32 event, void *data)
 {
 	struct amd_pmf_dev *pmf_dev = data;
+	u32 preq;
 	int ret;
 
 	guard(mutex)(&pmf_dev->cb_mutex);
 
-	ret = apmf_get_sbios_requests_v2(pmf_dev, &pmf_dev->req);
+	ret = amd_pmf_read_sbios_requests_v2(pmf_dev, &preq);
 	if (ret) {
 		dev_err(pmf_dev->dev, "Failed to get v2 SBIOS requests: %d\n", ret);
 		return;
 	}
 
-	dev_dbg(pmf_dev->dev, "Pending request (preq): 0x%x\n", pmf_dev->req.pending_req);
+	dev_dbg(pmf_dev->dev, "Pending request (preq): 0x%x\n", preq);
 
 	amd_pmf_handle_early_preq(pmf_dev);
 
