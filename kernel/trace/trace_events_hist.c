@@ -1435,7 +1435,7 @@ static int parse_map_size(char *str)
 		goto out;
 	}
 
-	map_bits = ilog2(roundup_pow_of_two(size));
+	map_bits = order_base_2(size);
 	if (map_bits < TRACING_MAP_BITS_MIN ||
 	    map_bits > TRACING_MAP_BITS_MAX)
 		ret = -EINVAL;
