@@ -837,9 +837,13 @@ void iwl_txq_gen2_tfd_unmap(struct iwl_trans *trans,
 			    struct iwl_cmd_meta *meta,
 			    struct iwl_tfh_tfd *tfd);
 
-int iwl_txq_dyn_alloc(struct iwl_trans *trans, u32 flags,
-		      u32 sta_mask, u8 tid,
-		      int size, unsigned int timeout);
+int iwl_txq_dyn_alloc(struct iwl_trans *trans, int size,
+		      unsigned int timeout,
+		      int (*add_txq_cmd)(struct iwl_op_mode *op_mode,
+					 const struct iwl_txq_alloc_info *info,
+					 struct iwl_txq_alloc_result *result,
+					 void *data),
+		      void *data);
 
 int iwl_txq_gen2_tx(struct iwl_trans *trans, struct sk_buff *skb,
 		    struct iwl_device_tx_cmd *dev_cmd, int txq_id);
