@@ -174,6 +174,8 @@ static void mv_cesa_ahash_std_step(struct ahash_request *req)
 	struct mv_cesa_engine *engine = creq->base.engine;
 	struct mv_cesa_op_ctx *op;
 	unsigned int new_cache_ptr = 0;
+	u8 padding[CESA_HASH_MAX_PADDING_SIZE];
+	bool final;
 	u32 frag_mode;
 	size_t  len;
 	unsigned int digsize;
@@ -221,16 +223,17 @@ static void mv_cesa_ahash_std_step(struct ahash_request *req)
 
 	frag_mode = mv_cesa_get_op_cfg(op) & CESA_SA_DESC_CFG_FRAG_MSK;
 
-	if (creq->last_req && sreq->offset == req->nbytes &&
-	    creq->len <= CESA_SA_DESC_MAC_SRC_TOTAL_LEN_MAX) {
+	/* All data of the last request is in SRAM: finish the hash. */
+	final = creq->last_req && sreq->offset == req->nbytes;
+
+	if (final && creq->len <= CESA_SA_DESC_MAC_SRC_TOTAL_LEN_MAX) {
 		if (frag_mode == CESA_SA_DESC_CFG_FIRST_FRAG)
 			frag_mode = CESA_SA_DESC_CFG_NOT_FRAG;
 		else if (frag_mode == CESA_SA_DESC_CFG_MID_FRAG)
 			frag_mode = CESA_SA_DESC_CFG_LAST_FRAG;
 	}
 
-	if (frag_mode == CESA_SA_DESC_CFG_NOT_FRAG ||
-	    frag_mode == CESA_SA_DESC_CFG_LAST_FRAG) {
+	if (final) {
 		if (len &&
 		    creq->len <= CESA_SA_DESC_MAC_SRC_TOTAL_LEN_MAX) {
 			mv_cesa_set_mac_op_total_len(op, creq->len);
@@ -238,8 +241,13 @@ static void mv_cesa_ahash_std_step(struct ahash_request *req)
 			int trailerlen = mv_cesa_ahash_pad_len(creq) + 8;
 
 			if (len + trailerlen > CESA_SA_SRAM_PAYLOAD_SIZE) {
-				len &= CESA_HASH_BLOCK_SIZE_MSK;
-				new_cache_ptr = 64 - trailerlen;
+				/*
+				 * No room for the padding: hash the whole
+				 * blocks now and carry the partial one over
+				 * to the next step, which adds the padding.
+				 */
+				new_cache_ptr = len & CESA_HASH_BLOCK_SIZE_MSK;
+				len &= ~CESA_HASH_BLOCK_SIZE_MSK;
 				if (engine->pool)
 					memcpy(creq->cache,
 					       engine->sram_pool +
@@ -252,24 +260,30 @@ static void mv_cesa_ahash_std_step(struct ahash_request *req)
 						      len,
 						      new_cache_ptr);
 			} else {
-				i = mv_cesa_ahash_pad_req(creq, creq->cache);
+				/* Up to a block plus the length: not the cache. */
+				i = mv_cesa_ahash_pad_req(creq, padding);
 				if (engine->pool)
 					memcpy(engine->sram_pool + len +
 					       CESA_SA_DATA_SRAM_OFFSET,
-					       creq->cache, i);
+					       padding, i);
 				else
 					memcpy_toio(engine->sram + len +
 						    CESA_SA_DATA_SRAM_OFFSET,
-						    creq->cache, i);
+						    padding, i);
 				len += i;
+				sreq->final_issued = true;
 			}
 
 			if (frag_mode == CESA_SA_DESC_CFG_LAST_FRAG)
 				frag_mode = CESA_SA_DESC_CFG_MID_FRAG;
-			else
+			else if (frag_mode == CESA_SA_DESC_CFG_NOT_FRAG)
 				frag_mode = CESA_SA_DESC_CFG_FIRST_FRAG;
 		}
 	}
+
+	if (frag_mode == CESA_SA_DESC_CFG_NOT_FRAG ||
+	    frag_mode == CESA_SA_DESC_CFG_LAST_FRAG)
+		sreq->final_issued = true;
 
 	mv_cesa_set_mac_op_frag_len(op, len);
 	mv_cesa_update_op_cfg(op, frag_mode, CESA_SA_DESC_CFG_FRAG_MSK);
@@ -299,11 +313,12 @@ static int mv_cesa_ahash_std_process(struct ahash_request *req, u32 status)
 	struct mv_cesa_ahash_std_req *sreq = &creq->req.std;
 	unsigned int left;
 
-	if (creq->last_req) {
-		if (sreq->offset < (req->nbytes - creq->cache_ptr))
-			return -EINPROGRESS;
-		return 0;
-	}
+	/*
+	 * The last request may still hold a partial block carried over from
+	 * the previous step, and always needs its final operation.
+	 */
+	if (creq->last_req)
+		return sreq->final_issued ? 0 : -EINPROGRESS;
 
 	/*
 	 * Less than a block left: keep it in the cache for the next request
@@ -331,6 +346,7 @@ static void mv_cesa_ahash_std_prepare(struct ahash_request *req)
 	struct mv_cesa_ahash_std_req *sreq = &creq->req.std;
 
 	sreq->offset = 0;
+	sreq->final_issued = false;
 }
 
 static void mv_cesa_ahash_dma_step(struct ahash_request *req)
