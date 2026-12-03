@@ -16,6 +16,7 @@
 #include "iwl-trans.h"
 #include "iwl-op-mode.h"
 #include "iwl-agn-hw.h"
+#include "fw/regulatory.h"
 #include "fw/img.h"
 #include "iwl-dbg-tlv.h"
 #include "iwl-config.h"
@@ -811,6 +812,7 @@ static int iwl_parse_tlv_firmware(struct iwl_drv *drv,
 	char buildstr[25];
 	u32 build, paging_mem_size;
 	int num_of_cpus;
+	bool internal_fseq = false;
 	bool usniffer_req = false;
 	size_t aligned_tlv_len;
 
@@ -1318,6 +1320,7 @@ static int iwl_parse_tlv_firmware(struct iwl_drv *drv,
 
 			if (tlv_len != sizeof(*fseq_ver))
 				goto invalid_tlv_len;
+			internal_fseq = true;
 			IWL_DEBUG_INFO(drv,
 				       "TLV_FW_FSEQ_VERSION: %.32s (sha1: %.20s)\n",
 				       fseq_ver->version, fseq_ver->sha1);
@@ -1334,9 +1337,11 @@ static int iwl_parse_tlv_firmware(struct iwl_drv *drv,
 				const struct iwl_fw_fseq_bin_version *fseq;
 				u32 cnvi_id = drv->trans->info.hw_cnv_id;
 				u32 mac_id = CNVI_AUX_MISC_CHIP_PROD_TYPE(cnvi_id);
+				u32 fseq_cnvi_id;
 
 				fseq = (const void *)tlv_data;
-				if (mac_id == le32_to_cpu(fseq->mac_id)) {
+				fseq_cnvi_id = le32_to_cpu(fseq->cnvi_id);
+				if (mac_id == CNVI_AUX_MISC_CHIP_PROD_TYPE(fseq_cnvi_id)) {
 					pieces->fseq_ver.major =
 						le32_to_cpu(fseq->major);
 					pieces->fseq_ver.minor =
@@ -1345,6 +1350,7 @@ static int iwl_parse_tlv_firmware(struct iwl_drv *drv,
 			} else {
 				goto invalid_tlv_len;
 			}
+			internal_fseq = true;
 			break;
 		case IWL_UCODE_TLV_FW_NUM_STATIONS:
 			if (tlv_len != sizeof(u32))
@@ -1520,6 +1526,20 @@ static int iwl_parse_tlv_firmware(struct iwl_drv *drv,
 		return -EINVAL;
 	}
 
+	if (fw_has_capa(capa, IWL_UCODE_TLV_CAPA_EXT_FSEQ_IMAGE_MANDATORY)) {
+		if (!fw_has_capa(capa, IWL_UCODE_TLV_CAPA_EXT_FSEQ_IMAGE_SUPPORT)) {
+			IWL_ERR(drv,
+				"firmware advertises mandatory external FSEQ without external FSEQ support\n");
+			return -EINVAL;
+		}
+
+		if (internal_fseq) {
+			IWL_ERR(drv,
+				"firmware advertises mandatory external FSEQ with internal FSEQ\n");
+			return -EINVAL;
+		}
+	}
+
 	if (len) {
 		IWL_ERR(drv, "invalid TLV after parsing: %zd\n", len);
 		iwl_print_hex_dump(drv, IWL_DL_FW, data, len);
@@ -1674,29 +1694,39 @@ static int iwl_drv_load_fseq_image(struct iwl_trans *trans, struct iwl_fw *fw,
 				   struct iwl_firmware_pieces *pieces)
 	__context_unsafe("FIXME: the CNVR_AUX_MISC_CHIP access might be broken")
 {
+	bool mandatory_fseq = fw_has_capa(&fw->ucode_capa,
+					  IWL_UCODE_TLV_CAPA_EXT_FSEQ_IMAGE_MANDATORY);
+	u32 fseq_major = pieces->fseq_ver.major;
+	u32 fseq_minor = pieces->fseq_ver.minor;
 	struct fw_img_parsing fseq_pieces = {};
 	const struct iwl_fseq_file *fseq;
 	const struct iwl_ucode_tlv *tlv;
 	const struct firmware *fseq_fw;
-	u32 fseq_major = pieces->fseq_ver.major;
-	u32 fseq_minor = pieces->fseq_ver.minor;
 	u32 tlv_len, tlv_type, len;
 	const u8 *tlv_data, *data;
 	u32 cnvi_id, cnvr_id;
 	u32 aligned_tlv_len;
 	char filename[100];
+	u32 pdgc = 0;
 	int err;
 
-#define FSEQ_ID(v)	(CNVI_AUX_MISC_CHIP_MAC_STEP(v) << 12 | \
-			 CNVI_AUX_MISC_CHIP_PROD_TYPE(v))
+#define FSEQ_ID(v, extra)	((extra) << 16 | \
+				 CNVI_AUX_MISC_CHIP_MAC_STEP(v) << 12 | \
+				 CNVI_AUX_MISC_CHIP_PROD_TYPE(v))
 
 	cnvi_id = trans->info.hw_cnv_id;
 	cnvr_id = iwl_trans_read_prph_no_grab(trans, CNVR_AUX_MISC_CHIP);
+	/* some platforms with SC need differentiation */
+	if (trans->mac_cfg->device_family == IWL_DEVICE_FAMILY_SC)
+		iwl_bios_get_pdgc(trans, &pdgc);
 	scnprintf(filename, sizeof(filename), IWL_FSEQ_FILE,
-		  FSEQ_ID(cnvi_id), FSEQ_ID(cnvr_id));
+		  FSEQ_ID(cnvi_id, pdgc), FSEQ_ID(cnvr_id, 0));
 
-	if (firmware_request_nowarn(&fseq_fw, filename, trans->dev))
-		return 0;
+	err = mandatory_fseq ?
+		request_firmware(&fseq_fw, filename, trans->dev) :
+		firmware_request_nowarn(&fseq_fw, filename, trans->dev);
+	if (err)
+		return mandatory_fseq ? -ENOENT : 0;
 
 	if (fseq_fw->size < sizeof(*fseq)) {
 		IWL_ERR(trans, "invalid FSEQ file size\n");
@@ -1777,13 +1807,15 @@ static int iwl_drv_load_fseq_image(struct iwl_trans *trans, struct iwl_fw *fw,
 			} else if (tlv_len == sizeof(struct iwl_fw_fseq_bin_version)) {
 				u32 mac_id = CNVI_AUX_MISC_CHIP_PROD_TYPE(cnvi_id);
 				const struct iwl_fw_fseq_bin_version *ver;
+				u32 fseq_cnvi_id;
 
 				ver = (const void *)tlv_data;
-				if (mac_id != le32_to_cpu(ver->mac_id)) {
+				fseq_cnvi_id = le32_to_cpu(ver->cnvi_id);
+				if (mac_id != CNVI_AUX_MISC_CHIP_PROD_TYPE(fseq_cnvi_id)) {
 					IWL_ERR(trans,
 						"Invalid FSEQ MAC ID (0x%x vs 0x%x)\n",
 						mac_id,
-						le32_to_cpu(ver->mac_id));
+						CNVI_AUX_MISC_CHIP_PROD_TYPE(fseq_cnvi_id));
 					err = -EINVAL;
 					goto out;
 				}
@@ -1813,8 +1845,10 @@ static int iwl_drv_load_fseq_image(struct iwl_trans *trans, struct iwl_fw *fw,
 		goto out;
 	}
 
-	/* use external image if major version is different or minor is newer */
-	if (fseq_major == pieces->fseq_ver.major &&
+	/* always use the external image when it is mandatory, otherwise only
+	 * if major version differs or minor is newer
+	 */
+	if (!mandatory_fseq && fseq_major == pieces->fseq_ver.major &&
 	    fseq_minor <= pieces->fseq_ver.minor) {
 		err = 0;
 		goto out;
