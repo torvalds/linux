@@ -2901,7 +2901,7 @@ void __set_cpus_allowed_force(struct task_struct *p, const struct cpumask *new_m
 
 void set_cpus_allowed_force(struct task_struct *p, const struct cpumask *new_mask)
 {
-	guard(__task_rq_lock)(p);
+	guard(task_rq_lock)(p);
 	__set_cpus_allowed_force(p, new_mask);
 }
 
