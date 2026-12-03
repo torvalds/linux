@@ -995,9 +995,9 @@ static struct pipe_ctx *dcn60_get_otg_master_pipe(
  * @context: committed dc state to resolve streams from
  * @probe:   probe to resolve the OTG master for
  *
- * All probe types gate their measurement window to frame edges of the OTG
- * master of the probe's stream, or of stream 0 when the probe has no stream.
- * Returns NULL when that stream is not active.
+ * A one-shot probe gates its measurement window to frame edges of the OTG
+ * master of the probe's stream. A continuous probe has no stream and uses
+ * stream 0. Returns NULL when that stream is not active.
  */
 static struct timing_generator *dcn60_get_ref_tg_for_hubbub_probe(
 		struct dc_state *context,

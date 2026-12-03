@@ -4682,11 +4682,11 @@ enum dc_status resource_validate_probe_set(struct dc *dc,
 	for (i = 0; i < probe_count; i++) {
 		const struct dc_probe_state *probe = &probes[i];
 		bool supports_polling = false;
-		bool supports_stream = false;
+		bool supports_window = false;
 		bool supports_disallow_pstate = false;
 
 		switch (probe->type) {
-		/* This global probe supports a one-frame measurement and reset. */
+		/* This probe supports a one-frame measurement and reset. */
 		case DC_PROBE_PREFETCH_DATA_SIZE:
 			break;
 		/* These also support a one-frame measurement with P-state disallowed. */
@@ -4697,21 +4697,23 @@ enum dc_status resource_validate_probe_set(struct dc *dc,
 			break;
 		/* Average bandwidth also supports a one-shot stream window. */
 		case DC_PROBE_AVG_MEM_BW:
-			supports_stream = true;
+			supports_window = true;
 			supports_disallow_pstate = true;
 			break;
-		/* The urgent counters additionally support polling, and a stream scope. */
+		/* The urgent counters additionally support polling, and a stream window. */
 		case DC_PROBE_URGENT_ASSERTION_COUNT:
 		case DC_PROBE_URGENT_REQUEST_COUNT:
 			supports_polling = true;
-			supports_stream = true;
+			supports_window = true;
 			break;
 		default:
 			return DC_NOT_SUPPORTED;
 		}
 
-		if (probe->scope.type != DC_PROBE_SCOPE_GLOBAL
-				&& !(probe->scope.type == DC_PROBE_SCOPE_STREAM && supports_stream))
+		if (probe->scope.type != DC_PROBE_SCOPE_GLOBAL && probe->scope.type != DC_PROBE_SCOPE_STREAM)
+			return DC_NOT_SUPPORTED;
+
+		if (dc_probe_scope_is_windowed(&probe->scope) && !supports_window)
 			return DC_NOT_SUPPORTED;
 
 		/* Only a one-shot measurement ends, so only it has a point to allow P-state again. */
@@ -4735,6 +4737,9 @@ enum dc_status resource_validate_probe_set(struct dc *dc,
 				return DC_NOT_SUPPORTED;
 			break;
 		case DC_PROBE_MEASURED:
+			/* A one-shot measurement is timed by the frame edges of a stream. */
+			if (probe->scope.type != DC_PROBE_SCOPE_STREAM)
+				return DC_NOT_SUPPORTED;
 			/* A window must end on a line. Without lines, one whole frame is measured. */
 			if (dc_probe_scope_is_windowed(&probe->scope) && probe->scope.u.stream.end_line == 0)
 				return DC_NOT_SUPPORTED;

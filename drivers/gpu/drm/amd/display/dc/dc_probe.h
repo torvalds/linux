@@ -56,9 +56,11 @@ enum dc_probe_target_state {
 
 /**
  * enum dc_probe_scope_type - What the probe is scoped to.
- * @DC_PROBE_SCOPE_GLOBAL: whole memory subsystem, no stream/plane selector.
+ * @DC_PROBE_SCOPE_GLOBAL: whole memory subsystem, no stream/plane selector. It
+ *   is only valid for a continuous measurement and for a release.
  * @DC_PROBE_SCOPE_STREAM: lines of one stream, selected by u.stream of
- *   struct dc_probe_scope.
+ *   struct dc_probe_scope. A one-shot measurement needs it, because the frame
+ *   edges of the stream time the measurement.
  *
  * Per-stream/plane scoping must select targets by stable id, not object
  * pointer — dc_state copy semantics would dangle a raw pointer when the
