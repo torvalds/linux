@@ -5473,47 +5473,25 @@ static void set_hfvs_info_packet(
 	*info_packet = stream->hfvsif_infopacket;
 }
 
-static void adaptive_sync_override_dp_info_packets_sdp_line_num(
-		const struct dc_crtc_timing *timing,
-		struct enc_sdp_line_num *sdp_line_num,
-		unsigned int vstartup_start)
-{
-	uint32_t asic_blank_start = 0;
-	uint32_t asic_blank_end   = 0;
-	uint32_t v_update = 0;
-
-	const struct dc_crtc_timing *tg = timing;
-
-	/* blank_start = frame end - front porch */
-	asic_blank_start = tg->v_total - tg->v_front_porch;
-
-	/* blank_end = blank_start - active */
-	asic_blank_end = (asic_blank_start - tg->v_border_bottom -
-						tg->v_addressable - tg->v_border_top);
-
-	if (vstartup_start > asic_blank_end) {
-		v_update = (tg->v_total - (vstartup_start - asic_blank_end));
-		sdp_line_num->adaptive_sync_line_num_valid = true;
-		sdp_line_num->adaptive_sync_line_num = (tg->v_total - v_update - 1);
-	} else {
-		sdp_line_num->adaptive_sync_line_num_valid = false;
-		sdp_line_num->adaptive_sync_line_num = 0;
-	}
-}
-
 static void set_adaptive_sync_info_packet(
 		struct dc_info_packet *info_packet,
 		const struct dc_stream_state *stream,
 		struct encoder_info_frame *info_frame,
 		unsigned int vstartup_start)
 {
+	const struct resource_pool *pool = stream->ctx->dc->res_pool;
+
 	if (!stream->adaptive_sync_infopacket.valid)
 		return;
 
-	adaptive_sync_override_dp_info_packets_sdp_line_num(
-			&stream->timing,
-			&info_frame->sdp_line_num,
-			vstartup_start);
+	/* The SDP line depends on where the ASIC's OTG SOF event fires */
+	if (pool->funcs->get_adaptive_sync_sdp_line_num) {
+		pool->funcs->get_adaptive_sync_sdp_line_num(&stream->timing,
+				vstartup_start, &info_frame->sdp_line_num);
+	} else {
+		info_frame->sdp_line_num.adaptive_sync_line_num_valid = false;
+		info_frame->sdp_line_num.adaptive_sync_line_num = 0;
+	}
 
 	*info_packet = stream->adaptive_sync_infopacket;
 }

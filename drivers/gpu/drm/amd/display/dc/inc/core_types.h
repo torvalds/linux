@@ -227,6 +227,9 @@ struct resource_funcs {
 	int (*get_power_profile)(const struct dc_state *context);
 	unsigned int (*get_det_buffer_size)(const struct dc_state *context);
 	unsigned int (*get_vstartup_for_pipe)(struct pipe_ctx *pipe_ctx);
+	void (*get_adaptive_sync_sdp_line_num)(const struct dc_crtc_timing *timing,
+			unsigned int vstartup_start,
+			struct enc_sdp_line_num *sdp_line_num);
 	unsigned int (*get_max_hw_cursor_size)(const struct dc *dc,
 			struct dc_state *state,
 			const struct dc_stream_state *stream);

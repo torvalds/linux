@@ -22,6 +22,10 @@ struct resource_pool *dcn60_create_resource_pool(
 bool dcn60_program_mcache_pipe_config(struct dc_state *context,
 	const struct dc_mcache_params *mcache_params);
 
+void dcn60_get_adaptive_sync_sdp_line_num(const struct dc_crtc_timing *timing,
+		unsigned int vstartup_start,
+		struct enc_sdp_line_num *sdp_line_num);
+
 bool dcn50_program_mcache_pipe_config(struct dc_state *context,
 	const struct dc_mcache_params *mcache_params);
 

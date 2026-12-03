@@ -1306,6 +1306,32 @@ unsigned int dcn10_get_vstartup_for_pipe(struct pipe_ctx *pipe_ctx)
 	return pipe_ctx->pipe_dlg_param.vstartup_start;
 }
 
+/* OTG SOF is ~VSTARTUP: count from it so the AS SDP lands one line before VSYNC */
+void dcn10_get_adaptive_sync_sdp_line_num(const struct dc_crtc_timing *timing,
+		unsigned int vstartup_start,
+		struct enc_sdp_line_num *sdp_line_num)
+{
+	uint32_t asic_blank_start = 0;
+	uint32_t asic_blank_end   = 0;
+	uint32_t v_update = 0;
+
+	/* blank_start = frame end - front porch */
+	asic_blank_start = timing->v_total - timing->v_front_porch;
+
+	/* blank_end = blank_start - active */
+	asic_blank_end = (asic_blank_start - timing->v_border_bottom -
+						timing->v_addressable - timing->v_border_top);
+
+	if (vstartup_start > asic_blank_end) {
+		v_update = (timing->v_total - (vstartup_start - asic_blank_end));
+		sdp_line_num->adaptive_sync_line_num_valid = true;
+		sdp_line_num->adaptive_sync_line_num = (timing->v_total - v_update - 1);
+	} else {
+		sdp_line_num->adaptive_sync_line_num_valid = false;
+		sdp_line_num->adaptive_sync_line_num = 0;
+	}
+}
+
 static const struct dc_cap_funcs cap_funcs = {
 	.get_dcc_compression_cap = dcn10_get_dcc_compression_cap
 };
@@ -1328,6 +1354,7 @@ static const struct resource_funcs dcn10_res_pool_funcs = {
 	.patch_unknown_plane_state = dcn10_patch_unknown_plane_state,
 	.find_first_free_match_stream_enc_for_link = dcn10_find_first_free_match_stream_enc_for_link,
 	.get_vstartup_for_pipe = dcn10_get_vstartup_for_pipe,
+	.get_adaptive_sync_sdp_line_num = dcn10_get_adaptive_sync_sdp_line_num,
 	.get_default_tiling_info = dcn10_get_default_tiling_info
 };
 

@@ -1887,6 +1887,7 @@ static struct resource_funcs dcn316_res_pool_funcs = {
 	.get_panel_config_defaults = dcn316_get_panel_config_defaults,
 	.get_det_buffer_size = dcn31_get_det_buffer_size,
 	.get_vstartup_for_pipe = dcn10_get_vstartup_for_pipe,
+	.get_adaptive_sync_sdp_line_num = dcn10_get_adaptive_sync_sdp_line_num,
 	.update_dc_state_for_encoder_switch = dcn31_update_dc_state_for_encoder_switch,
 	.build_pipe_pix_clk_params = dcn20_build_pipe_pix_clk_params,
 	.get_default_tiling_info = dcn10_get_default_tiling_info

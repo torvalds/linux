@@ -1931,6 +1931,18 @@ static int dcn60_get_power_profile(const struct dc_state *context)
 	return dpm_level;
 }
 
+/* OTG SOF is ~VSYNC on DCN6, so line 0 is already the VSYNC leading edge */
+void dcn60_get_adaptive_sync_sdp_line_num(const struct dc_crtc_timing *timing,
+		unsigned int vstartup_start,
+		struct enc_sdp_line_num *sdp_line_num)
+{
+	(void)timing;
+	(void)vstartup_start;
+
+	sdp_line_num->adaptive_sync_line_num_valid = true;
+	sdp_line_num->adaptive_sync_line_num = 0;
+}
+
 static struct resource_funcs dcn60_res_pool_funcs = {
 	.destroy = dcn60_destroy_resource_pool,
 	.link_enc_create = dcn60_link_encoder_create,
@@ -1959,7 +1971,8 @@ static struct resource_funcs dcn60_res_pool_funcs = {
 	.get_power_profile = dcn60_get_power_profile,
 	.program_mcache_pipe_config = dcn60_program_mcache_pipe_config,
 	.get_default_tiling_info = dcn401_get_default_tiling_info,
-	.get_vstartup_for_pipe = dcn401_get_vstartup_for_pipe
+	.get_vstartup_for_pipe = dcn401_get_vstartup_for_pipe,
+	.get_adaptive_sync_sdp_line_num = dcn60_get_adaptive_sync_sdp_line_num
 };
 
 static uint32_t read_pipe_fuses(struct dc_context *ctx)
