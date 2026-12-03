@@ -247,6 +247,32 @@ A few EV_ABS codes have special meanings:
     An event is emitted only when the selected profile changes,
     indicating the newly selected profile value.
 
+* ABS_TWIST:
+
+  - Used to describe the rotation of a tool (such as a stylus) around its own
+    major (barrel) axis. Unlike ABS_MT_ORIENTATION (which describes the 2D
+    orientation of a contact ellipse on the surface), ABS_TWIST reports the
+    tool's roll around its longitudinal axis independently of tilt or azimuth.
+  - Values increase for clockwise rotation and decrease for counter-clockwise
+    rotation when viewed looking down the tool's major axis toward the
+    interaction surface (e.g., from the eraser end of a stylus toward the tip).
+  - A value of 0 corresponds to the tool's neutral reference orientation (e.g.,
+    its primary barrel button or flat edge) facing toward the top (-Y, north)
+    of the interaction surface.
+  - The [minimum, maximum] range in struct input_absinfo may be non-negative or
+    signed (symmetry around the neutral 0 position is not required). If
+    resolution is non-zero, it is specified in units/radian.
+  - For devices supporting a full revolution, the [minimum, maximum] range
+    spans one full revolution (typically covering [0, 360) degrees for
+    non-negative ranges or [-180, 180) degrees for signed ranges). Resolution
+    is optional: drivers should set it in units/radian when known, or leave it
+    as 0, in which case userspace may assume the full [minimum, maximum] range
+    represents one full revolution.
+  - For devices supporting only a restricted angular range, the
+    [minimum, maximum] range covers the supported subset of angles. Resolution
+    is required: drivers must set a non-zero resolution in units/radian so
+    userspace can convert reported values into physical angles.
+
 * ABS_MT_<name>:
 
   - Used to describe multitouch input events. Please see
