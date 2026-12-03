@@ -514,12 +514,15 @@ struct mv_cesa_hash_ctx {
  * struct mv_cesa_hash_ctx - CESA hmac operation context
  * @base:	base context structure
  * @iv:		initialization vectors
+ * @outer:	software hash used to finish the outer hash when the engine
+ *		could not finalise the message itself
  *
  * HMAC context structure.
  */
 struct mv_cesa_hmac_ctx {
 	struct mv_cesa_ctx base;
 	__be32 iv[16];
+	struct crypto_shash *outer;
 };
 
 /**
@@ -609,6 +612,10 @@ struct mv_cesa_ahash_dma_req {
  * @src_nents:		number of entries in the scatterlist
  * @last_req:		define whether the current operation is the last one
  *			or not
+ * @hmac:		HMAC request: manual padding must account for the ipad
+ *			block and the outer hash is finished in software
+ * @sw_outer:		the driver padded the last request by hand, so the
+ *			engine did not apply the HMAC outer hash
  * @state:		hash state
  */
 struct mv_cesa_ahash_req {
@@ -624,6 +631,8 @@ struct mv_cesa_ahash_req {
 	int src_nents;
 	bool last_req;
 	bool algo_le;
+	bool hmac;
+	bool sw_outer;
 	u32 state[8];
 };
 

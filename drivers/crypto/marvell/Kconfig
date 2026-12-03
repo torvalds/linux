@@ -12,6 +12,9 @@ config CRYPTO_DEV_MARVELL_CESA
 	select CRYPTO_LIB_DES
 	select CRYPTO_SKCIPHER
 	select CRYPTO_HASH
+	select CRYPTO_MD5
+	select CRYPTO_SHA1
+	select CRYPTO_SHA256
 	select SRAM
 	select CRYPTO_DEV_MARVELL
 	help

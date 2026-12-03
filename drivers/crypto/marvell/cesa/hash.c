@@ -140,6 +140,14 @@ static int mv_cesa_ahash_pad_len(struct mv_cesa_ahash_req *creq)
 static int mv_cesa_ahash_pad_req(struct mv_cesa_ahash_req *creq, u8 *buf)
 {
 	unsigned int padlen;
+	u64 len = creq->len;
+
+	/* The HMAC inner hash also covers the ipad block. */
+	if (creq->hmac)
+		len += CESA_MAX_HASH_BLOCK_SIZE;
+
+	/* The engine will not apply the HMAC outer hash to this. */
+	creq->sw_outer = true;
 
 	buf[0] = 0x80;
 	/* Pad out to 56 mod 64 */
@@ -147,11 +155,11 @@ static int mv_cesa_ahash_pad_req(struct mv_cesa_ahash_req *creq, u8 *buf)
 	memset(buf + 1, 0, padlen - 1);
 
 	if (creq->algo_le) {
-		__le64 bits = cpu_to_le64(creq->len << 3);
+		__le64 bits = cpu_to_le64(len << 3);
 
 		memcpy(buf + padlen, &bits, sizeof(bits));
 	} else {
-		__be64 bits = cpu_to_be64(creq->len << 3);
+		__be64 bits = cpu_to_be64(len << 3);
 
 		memcpy(buf + padlen, &bits, sizeof(bits));
 	}
@@ -353,6 +361,59 @@ static int mv_cesa_ahash_process(struct crypto_async_request *req, u32 status)
 	return mv_cesa_ahash_std_process(ahashreq, status);
 }
 
+/*
+ * The engine only applies the HMAC outer hash when it finalises the message
+ * itself. When the driver had to pad by hand instead (no data left for the
+ * last fragment, or a message longer than the engine's total length field),
+ * the IVDIG registers hold the inner digest. Finish the outer hash in
+ * software, starting from the opad state computed at setkey time.
+ */
+static void mv_cesa_ahmac_outer(struct ahash_request *req)
+{
+	struct mv_cesa_hmac_ctx *ctx = crypto_tfm_ctx(req->base.tfm);
+	unsigned int digsize = crypto_ahash_digestsize(crypto_ahash_reqtfm(req));
+	SHASH_DESC_ON_STACK(desc, ctx->outer);
+	u8 inner[SHA256_DIGEST_SIZE];
+	union {
+		struct md5_state md5;
+		struct sha1_state sha1;
+		struct sha256_state sha256;
+	} st = {};
+	u32 *state;
+	u64 *count;
+	int i, ret;
+
+	switch (digsize) {
+	case MD5_DIGEST_SIZE:
+		state = st.md5.hash;
+		count = &st.md5.byte_count;
+		break;
+	case SHA1_DIGEST_SIZE:
+		state = st.sha1.state;
+		count = &st.sha1.count;
+		break;
+	default:
+		state = st.sha256.state;
+		count = &st.sha256.count;
+		break;
+	}
+
+	for (i = 0; i < digsize / 4; i++)
+		state[i] = be32_to_cpu(ctx->iv[8 + i]);
+	*count = CESA_MAX_HASH_BLOCK_SIZE;
+
+	memcpy(inner, req->result, digsize);
+	desc->tfm = ctx->outer;
+	ret = crypto_shash_import_core(desc, &st);
+	if (!ret)
+		ret = crypto_shash_finup(desc, inner, digsize, req->result);
+	WARN_ON_ONCE(ret);
+
+	shash_desc_zero(desc);
+	memzero_explicit(inner, sizeof(inner));
+	memzero_explicit(&st, sizeof(st));
+}
+
 static void mv_cesa_ahash_complete(struct crypto_async_request *req)
 {
 	struct ahash_request *ahashreq = ahash_request_cast(req);
@@ -394,6 +455,9 @@ static void mv_cesa_ahash_complete(struct crypto_async_request *req)
 				for (i = 0; i < digsize / 4; i++)
 					result[i] = cpu_to_be32(creq->state[i]);
 			}
+
+			if (creq->hmac && creq->sw_outer)
+				mv_cesa_ahmac_outer(ahashreq);
 		}
 	}
 }
@@ -452,6 +516,14 @@ static void mv_cesa_ahash_init(struct ahash_request *req,
 	creq->op_tmpl = *tmpl;
 	creq->len = 0;
 	creq->algo_le = algo_le;
+
+	switch (mv_cesa_get_op_cfg(tmpl) & CESA_SA_DESC_CFG_MACM_MSK) {
+	case CESA_SA_DESC_CFG_MACM_HMAC_MD5:
+	case CESA_SA_DESC_CFG_MACM_HMAC_SHA1:
+	case CESA_SA_DESC_CFG_MACM_HMAC_SHA256:
+		creq->hmac = true;
+		break;
+	}
 }
 
 static inline int mv_cesa_ahash_cra_init(struct crypto_tfm *tfm)
@@ -1242,15 +1314,41 @@ free_ahash:
 	return ret;
 }
 
-static int mv_cesa_ahmac_cra_init(struct crypto_tfm *tfm)
+static int mv_cesa_ahmac_cra_init(struct crypto_tfm *tfm, const char *hash)
 {
 	struct mv_cesa_hmac_ctx *ctx = crypto_tfm_ctx(tfm);
+
+	ctx->outer = crypto_alloc_shash(hash, 0, 0);
+	if (IS_ERR(ctx->outer))
+		return PTR_ERR(ctx->outer);
 
 	ctx->base.ops = &mv_cesa_ahash_req_ops;
 
 	crypto_ahash_set_reqsize(__crypto_ahash_cast(tfm),
 				 sizeof(struct mv_cesa_ahash_req));
 	return 0;
+}
+
+static int mv_cesa_ahmac_md5_cra_init(struct crypto_tfm *tfm)
+{
+	return mv_cesa_ahmac_cra_init(tfm, "md5");
+}
+
+static int mv_cesa_ahmac_sha1_cra_init(struct crypto_tfm *tfm)
+{
+	return mv_cesa_ahmac_cra_init(tfm, "sha1");
+}
+
+static int mv_cesa_ahmac_sha256_cra_init(struct crypto_tfm *tfm)
+{
+	return mv_cesa_ahmac_cra_init(tfm, "sha256");
+}
+
+static void mv_cesa_ahmac_cra_exit(struct crypto_tfm *tfm)
+{
+	struct mv_cesa_hmac_ctx *ctx = crypto_tfm_ctx(tfm);
+
+	crypto_free_shash(ctx->outer);
 }
 
 static int mv_cesa_ahmac_md5_init(struct ahash_request *req)
@@ -1318,7 +1416,8 @@ struct ahash_alg mv_ahmac_md5_alg = {
 				     CRYPTO_ALG_KERN_DRIVER_ONLY,
 			.cra_blocksize = MD5_HMAC_BLOCK_SIZE,
 			.cra_ctxsize = sizeof(struct mv_cesa_hmac_ctx),
-			.cra_init = mv_cesa_ahmac_cra_init,
+			.cra_init = mv_cesa_ahmac_md5_cra_init,
+			.cra_exit = mv_cesa_ahmac_cra_exit,
 			.cra_module = THIS_MODULE,
 		}
 	}
@@ -1389,7 +1488,8 @@ struct ahash_alg mv_ahmac_sha1_alg = {
 				     CRYPTO_ALG_KERN_DRIVER_ONLY,
 			.cra_blocksize = SHA1_BLOCK_SIZE,
 			.cra_ctxsize = sizeof(struct mv_cesa_hmac_ctx),
-			.cra_init = mv_cesa_ahmac_cra_init,
+			.cra_init = mv_cesa_ahmac_sha1_cra_init,
+			.cra_exit = mv_cesa_ahmac_cra_exit,
 			.cra_module = THIS_MODULE,
 		}
 	}
@@ -1460,7 +1560,8 @@ struct ahash_alg mv_ahmac_sha256_alg = {
 				     CRYPTO_ALG_KERN_DRIVER_ONLY,
 			.cra_blocksize = SHA256_BLOCK_SIZE,
 			.cra_ctxsize = sizeof(struct mv_cesa_hmac_ctx),
-			.cra_init = mv_cesa_ahmac_cra_init,
+			.cra_init = mv_cesa_ahmac_sha256_cra_init,
+			.cra_exit = mv_cesa_ahmac_cra_exit,
 			.cra_module = THIS_MODULE,
 		}
 	}
