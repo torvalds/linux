@@ -201,6 +201,34 @@ static inline bool is_pci_p2pdma_page(const struct page *page)
 		folio_is_pci_p2pdma(page_folio(page));
 }
 
+/**
+ * zone_device_pages_dma_compatible() - Check DMA mapping compatibility
+ * @a: First page
+ * @b: Second page
+ *
+ * Check whether two pages have compatible DMA mapping requirements.
+ * The block DMA iterator determines the P2PDMA mapping state from the
+ * first segment and reuses it for subsequent segments. If either page
+ * is P2PDMA, both must belong to the same pgmap.
+ *
+ * FS_DAX, GENERIC and COHERENT pages use the same dma_map_phys() path
+ * as normal RAM and may belong to different pgmaps. DEVICE_PRIVATE
+ * pages are not CPU-addressable and are not valid inputs to this helper.
+ *
+ * Pages from different pgmaps must still remain in separate physical
+ * segments.
+ *
+ * Return: %true if the pages have compatible DMA mapping requirements,
+ * otherwise %false.
+ */
+static inline bool zone_device_pages_dma_compatible(const struct page *a,
+						    const struct page *b)
+{
+	if (is_pci_p2pdma_page(a) || is_pci_p2pdma_page(b))
+		return zone_device_pages_have_same_pgmap(a, b);
+	return true;
+}
+
 static inline bool folio_is_device_coherent(const struct folio *folio)
 {
 	return folio_is_zone_device(folio) &&
