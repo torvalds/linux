@@ -620,6 +620,22 @@ struct amd_pmf_arg_data {
 	u32 size;
 };
 
+struct amd_pmf_dev;
+
+/**
+ * struct amd_pmf_sps_ops - Static slider operations
+ * @load_defaults: Read the static slider defaults advertised by the BIOS
+ * @set_power_limits: Program the power limits of the given power mode
+ *
+ * The layout of the static slider tables and the SMU messages used to
+ * program them differ between the PMF interface versions, so the static
+ * slider handling is selected per version.
+ */
+struct amd_pmf_sps_ops {
+	int (*load_defaults)(struct amd_pmf_dev *dev);
+	int (*set_power_limits)(struct amd_pmf_dev *dev, int pwr_mode);
+};
+
 struct amd_pmf_dev {
 	void __iomem *regbase;
 	void __iomem *smu_virt_addr;
@@ -630,6 +646,7 @@ struct amd_pmf_dev {
 	struct mutex lock; /* protects the PMF interface */
 	u32 supported_func;
 	enum platform_profile_option current_profile;
+	const struct amd_pmf_sps_ops *sps_ops;
 	struct device *ppdev; /* platform profile class device */
 	struct dentry *dbgfs_dir;
 	int hb_interval; /* SBIOS heartbeat interval */

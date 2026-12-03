@@ -239,6 +239,13 @@ void amd_pmf_update_slider(struct amd_pmf_dev *dev, bool op, int idx,
 	}
 }
 
+static int amd_pmf_update_sps_power_limits_v1(struct amd_pmf_dev *pdev, int pwr_mode)
+{
+	amd_pmf_update_slider(pdev, SLIDER_OP_SET, pwr_mode, NULL);
+
+	return 0;
+}
+
 static int amd_pmf_update_sps_power_limits_v2(struct amd_pmf_dev *pdev, int pwr_mode)
 {
 	int src, index;
@@ -269,6 +276,39 @@ static int amd_pmf_update_sps_power_limits_v2(struct amd_pmf_dev *pdev, int pwr_
 	return 0;
 }
 
+static int amd_pmf_sps_load_defaults_v1(struct amd_pmf_dev *dev)
+{
+	amd_pmf_load_defaults_sps(dev);
+
+	return 0;
+}
+
+static int amd_pmf_sps_load_defaults_v2(struct amd_pmf_dev *dev)
+{
+	amd_pmf_load_defaults_sps_v2(dev);
+	amd_pmf_load_apts_defaults_sps_v2(dev);
+
+	return 0;
+}
+
+static const struct amd_pmf_sps_ops amd_pmf_sps_ops_v1 = {
+	.load_defaults = amd_pmf_sps_load_defaults_v1,
+	.set_power_limits = amd_pmf_update_sps_power_limits_v1,
+};
+
+static const struct amd_pmf_sps_ops amd_pmf_sps_ops_v2 = {
+	.load_defaults = amd_pmf_sps_load_defaults_v2,
+	.set_power_limits = amd_pmf_update_sps_power_limits_v2,
+};
+
+static void amd_pmf_select_sps_ops(struct amd_pmf_dev *dev)
+{
+	if (dev->pmf_if_version == PMF_IF_V2)
+		dev->sps_ops = &amd_pmf_sps_ops_v2;
+	else
+		dev->sps_ops = &amd_pmf_sps_ops_v1;
+}
+
 int amd_pmf_set_sps_power_limits(struct amd_pmf_dev *pmf)
 {
 	int mode;
@@ -277,12 +317,7 @@ int amd_pmf_set_sps_power_limits(struct amd_pmf_dev *pmf)
 	if (mode < 0)
 		return mode;
 
-	if (pmf->pmf_if_version == PMF_IF_V2)
-		return amd_pmf_update_sps_power_limits_v2(pmf, mode);
-
-	amd_pmf_update_slider(pmf, SLIDER_OP_SET, mode, NULL);
-
-	return 0;
+	return pmf->sps_ops->set_power_limits(pmf, mode);
 }
 
 static int amd_pmf_profile_get(struct device *dev,
@@ -418,15 +453,15 @@ static const struct platform_profile_ops amd_pmf_profile_ops = {
 
 int amd_pmf_init_sps(struct amd_pmf_dev *dev)
 {
+	int ret;
+
 	dev->current_profile = PLATFORM_PROFILE_BALANCED;
+	amd_pmf_select_sps_ops(dev);
 
 	if (is_apmf_func_supported(dev, APMF_FUNC_STATIC_SLIDER_GRANULAR)) {
-		if (dev->pmf_if_version == PMF_IF_V2) {
-			amd_pmf_load_defaults_sps_v2(dev);
-			amd_pmf_load_apts_defaults_sps_v2(dev);
-		} else {
-			amd_pmf_load_defaults_sps(dev);
-		}
+		ret = dev->sps_ops->load_defaults(dev);
+		if (ret)
+			return ret;
 
 		/* update SPS balanced power mode thermals */
 		amd_pmf_set_sps_power_limits(dev);
