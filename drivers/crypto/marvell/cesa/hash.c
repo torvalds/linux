@@ -253,7 +253,6 @@ static void mv_cesa_ahash_std_step(struct ahash_request *req)
 						      new_cache_ptr);
 			} else {
 				i = mv_cesa_ahash_pad_req(creq, creq->cache);
-				len += i;
 				if (engine->pool)
 					memcpy(engine->sram_pool + len +
 					       CESA_SA_DATA_SRAM_OFFSET,
@@ -262,6 +261,7 @@ static void mv_cesa_ahash_std_step(struct ahash_request *req)
 					memcpy_toio(engine->sram + len +
 						    CESA_SA_DATA_SRAM_OFFSET,
 						    creq->cache, i);
+				len += i;
 			}
 
 			if (frag_mode == CESA_SA_DESC_CFG_LAST_FRAG)
