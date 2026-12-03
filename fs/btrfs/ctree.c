@@ -3943,7 +3943,7 @@ static noinline int split_item(struct btrfs_trans_handle *trans,
 	orig_offset = btrfs_item_offset(leaf, path->slots[0]);
 	item_size = btrfs_item_size(leaf, path->slots[0]);
 
-	buf = kvmalloc(item_size, GFP_NOFS);
+	buf = kvmalloc(item_size, GFP_NOFS | __GFP_NOFAIL);
 	if (!buf)
 		return -ENOMEM;
 
