@@ -20,6 +20,7 @@
 #include "iwl-dbg-tlv.h"
 #include "iwl-config.h"
 #include "iwl-modparams.h"
+#include "iwl-prph.h"
 #include "fw/api/alive.h"
 #include "fw/api/mac.h"
 #include "fw/api/mac-cfg.h"
@@ -143,6 +144,7 @@ static void iwl_dealloc_ucode(struct iwl_drv *drv)
 
 	for (i = 0; i < IWL_UCODE_TYPE_MAX; i++)
 		iwl_free_fw_img(drv, drv->fw.img + i);
+	iwl_free_fw_img(drv, &drv->fw.fseq);
 
 	/* clear the data for the aborted load case */
 	memset(&drv->fw, 0, sizeof(drv->fw));
@@ -429,6 +431,9 @@ struct iwl_firmware_pieces {
 	size_t dbg_trigger_tlv_len[FW_DBG_TRIGGER_MAX];
 	struct iwl_fw_dbg_mem_seg_tlv *dbg_mem_tlv;
 	size_t n_mem_tlv;
+	struct {
+		u32 major, minor;
+	} fseq_ver;
 };
 
 static void alloc_sec_data(struct iwl_firmware_pieces *pieces,
@@ -1318,6 +1323,29 @@ static int iwl_parse_tlv_firmware(struct iwl_drv *drv,
 				       fseq_ver->version, fseq_ver->sha1);
 			}
 			break;
+		case IWL_UCODE_TLV_FSEQ_BIN_VERSION:
+			if (tlv_len == sizeof(struct iwl_fw_fseq_bin_version_v1)) {
+				const struct iwl_fw_fseq_bin_version_v1 *fseq;
+
+				fseq = (const void *)tlv_data;
+				pieces->fseq_ver.major = le32_to_cpu(fseq->major);
+				pieces->fseq_ver.minor = le32_to_cpu(fseq->minor);
+			} else if (tlv_len == sizeof(struct iwl_fw_fseq_bin_version)) {
+				const struct iwl_fw_fseq_bin_version *fseq;
+				u32 cnvi_id = drv->trans->info.hw_cnv_id;
+				u32 mac_id = CNVI_AUX_MISC_CHIP_PROD_TYPE(cnvi_id);
+
+				fseq = (const void *)tlv_data;
+				if (mac_id == le32_to_cpu(fseq->mac_id)) {
+					pieces->fseq_ver.major =
+						le32_to_cpu(fseq->major);
+					pieces->fseq_ver.minor =
+						le32_to_cpu(fseq->minor);
+				}
+			} else {
+				goto invalid_tlv_len;
+			}
+			break;
 		case IWL_UCODE_TLV_FW_NUM_STATIONS:
 			if (tlv_len != sizeof(u32))
 				goto invalid_tlv_len;
@@ -1642,6 +1670,171 @@ static void _iwl_op_mode_stop(struct iwl_drv *drv)
 	}
 }
 
+static int iwl_drv_load_fseq_image(struct iwl_trans *trans, struct iwl_fw *fw,
+				   struct iwl_firmware_pieces *pieces)
+	__context_unsafe("FIXME: the CNVR_AUX_MISC_CHIP access might be broken")
+{
+	struct fw_img_parsing fseq_pieces = {};
+	const struct iwl_fseq_file *fseq;
+	const struct iwl_ucode_tlv *tlv;
+	const struct firmware *fseq_fw;
+	u32 fseq_major = pieces->fseq_ver.major;
+	u32 fseq_minor = pieces->fseq_ver.minor;
+	u32 tlv_len, tlv_type, len;
+	const u8 *tlv_data, *data;
+	u32 cnvi_id, cnvr_id;
+	u32 aligned_tlv_len;
+	char filename[100];
+	int err;
+
+#define FSEQ_ID(v)	(CNVI_AUX_MISC_CHIP_MAC_STEP(v) << 12 | \
+			 CNVI_AUX_MISC_CHIP_PROD_TYPE(v))
+
+	cnvi_id = trans->info.hw_cnv_id;
+	cnvr_id = iwl_trans_read_prph_no_grab(trans, CNVR_AUX_MISC_CHIP);
+	scnprintf(filename, sizeof(filename), IWL_FSEQ_FILE,
+		  FSEQ_ID(cnvi_id), FSEQ_ID(cnvr_id));
+
+	if (firmware_request_nowarn(&fseq_fw, filename, trans->dev))
+		return 0;
+
+	if (fseq_fw->size < sizeof(*fseq)) {
+		IWL_ERR(trans, "invalid FSEQ file size\n");
+		err = -EINVAL;
+		goto out;
+	}
+
+	fseq = (const void *)fseq_fw->data;
+
+	if (memcmp(fseq->magic, IWL_FSEQ_MAGIC, sizeof(fseq->magic))) {
+		IWL_ERR(trans, "invalid image magic\n");
+		err = -EINVAL;
+		goto out;
+	}
+
+	if (le32_to_cpu(fseq->bt_len) > 10 * 1024 * 1024 ||
+	    le32_to_cpu(fseq->wifi_len) > 10 * 1024 * 1024 ||
+	    fseq_fw->size < sizeof(*fseq) +
+			    le32_to_cpu(fseq->bt_len) +
+			    le32_to_cpu(fseq->wifi_len)) {
+		IWL_ERR(trans, "invalid image sizes or file size\n");
+		err = -EINVAL;
+		goto out;
+	}
+
+	len = le32_to_cpu(fseq->wifi_len);
+	data = fseq->data + le32_to_cpu(fseq->bt_len);
+
+	while (len >= sizeof(*tlv)) {
+		len -= sizeof(*tlv);
+
+		tlv = (const void *)data;
+		tlv_len = le32_to_cpu(tlv->length);
+		tlv_type = le32_to_cpu(tlv->type);
+		tlv_data = tlv->data;
+
+		if (len < tlv_len) {
+			IWL_ERR(trans, "invalid TLV len: %u/%u\n",
+				len, tlv_len);
+			err = -EINVAL;
+			goto out;
+		}
+
+		aligned_tlv_len = ALIGN(tlv_len, 4);
+		if (len < aligned_tlv_len) {
+			IWL_ERR(trans, "invalid aligned TLV len: %u/%u\n",
+				len, aligned_tlv_len);
+			err = -EINVAL;
+			goto out;
+		}
+
+		len -= aligned_tlv_len;
+		data += sizeof(*tlv) + aligned_tlv_len;
+
+		switch (tlv_type) {
+		case IWL_UCODE_TLV_SEC_RT:
+			iwl_store_ucode_sec(&fseq_pieces, tlv_data, tlv_len);
+			break;
+		case IWL_UCODE_TLV_FW_FSEQ_VERSION: {
+			const struct {
+				u8 version[32];
+				u8 sha1[20];
+			} *fseq_ver = (const void *)tlv_data;
+
+			if (tlv_len != sizeof(*fseq_ver))
+				goto invalid_tlv_len;
+			IWL_INFO(trans, "External FSEQ Version: %.32s\n",
+				 fseq_ver->version);
+			}
+			break;
+		case IWL_UCODE_TLV_FSEQ_BIN_VERSION:
+			if (tlv_len == sizeof(struct iwl_fw_fseq_bin_version_v1)) {
+				const struct iwl_fw_fseq_bin_version_v1 *ver;
+
+				ver = (const void *)tlv_data;
+				fseq_major = le32_to_cpu(ver->major);
+				fseq_minor = le32_to_cpu(ver->minor);
+			} else if (tlv_len == sizeof(struct iwl_fw_fseq_bin_version)) {
+				u32 mac_id = CNVI_AUX_MISC_CHIP_PROD_TYPE(cnvi_id);
+				const struct iwl_fw_fseq_bin_version *ver;
+
+				ver = (const void *)tlv_data;
+				if (mac_id != le32_to_cpu(ver->mac_id)) {
+					IWL_ERR(trans,
+						"Invalid FSEQ MAC ID (0x%x vs 0x%x)\n",
+						mac_id,
+						le32_to_cpu(ver->mac_id));
+					err = -EINVAL;
+					goto out;
+				}
+				fseq_major = le32_to_cpu(ver->major);
+				fseq_minor = le32_to_cpu(ver->minor);
+			} else {
+				goto invalid_tlv_len;
+			}
+			break;
+		default:
+			IWL_DEBUG_INFO(trans, "unknown FSEQ image TLV: %d\n",
+				       tlv_type);
+			break;
+		}
+	}
+
+	if (len) {
+		IWL_ERR(trans, "bad FSEQ image parsing remainder: %u\n", len);
+		iwl_print_hex_dump(trans, IWL_DL_FW, data, len);
+		err = -EINVAL;
+		goto out;
+	}
+
+	if (!fseq_pieces.sec_counter) {
+		IWL_ERR(trans, "FSEQ image file without sections\n");
+		err = -EINVAL;
+		goto out;
+	}
+
+	/* use external image if major version is different or minor is newer */
+	if (fseq_major == pieces->fseq_ver.major &&
+	    fseq_minor <= pieces->fseq_ver.minor) {
+		err = 0;
+		goto out;
+	}
+
+	IWL_INFO(trans, "Using external FSEQ %.16s\n", fseq->version);
+
+	err = iwl_alloc_ucode_mem(&fw->fseq, &fseq_pieces);
+	goto out;
+
+ invalid_tlv_len:
+	err = -EINVAL;
+	IWL_ERR(trans, "TLV %d has invalid size: %u\n", tlv_type, tlv_len);
+	iwl_print_hex_dump(trans, IWL_DL_FW, tlv_data, tlv_len);
+ out:
+	kfree(fseq_pieces.sec);
+	release_firmware(fseq_fw);
+	return err;
+}
+
 /*
  * iwl_req_fw_callback - callback when firmware was loaded
  *
@@ -1894,6 +2087,11 @@ static void iwl_req_fw_callback(const struct firmware *ucode_raw, void *context)
 
 	/* We have our copies now, allow OS release its copies */
 	release_firmware(ucode_raw);
+
+	if (fw_has_capa(&fw->ucode_capa,
+			IWL_UCODE_TLV_CAPA_EXT_FSEQ_IMAGE_SUPPORT) &&
+	    iwl_drv_load_fseq_image(drv->trans, fw, pieces))
+		goto out_unbind;
 
 	iwl_dbg_tlv_load_bin(drv->trans->dev, drv->trans);
 

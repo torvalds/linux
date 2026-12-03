@@ -434,6 +434,11 @@ struct iwl_trans_config {
 
 	u32 mbx_addr_0_step;
 	u32 mbx_addr_1_step;
+
+	/**
+	 * @fseq_img: external FSEQ image
+	 */
+	const struct fw_img *fseq_img;
 };
 
 struct iwl_trans_dump_data {

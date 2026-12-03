@@ -519,6 +519,15 @@ struct iwl_trans_pcie {
 	struct iwl_dram_regions pnvm_data;
 	struct iwl_dram_regions reduced_tables_data;
 
+	/**
+	 * @fseq: allocated FSEQ image sections, if applicable
+	 */
+	struct iwl_dram_data *fseq;
+	/**
+	 * @fseq_count: number of allocated FSEQ image sections
+	 */
+	int fseq_count;
+
 	struct iwl_txq *txq_memory;
 
 	/* PCI bus related data */
