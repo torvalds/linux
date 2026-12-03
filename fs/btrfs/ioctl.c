@@ -1324,20 +1324,35 @@ static noinline int btrfs_ioctl_snap_create_v2(struct file *file,
 					 readonly, inherit);
 }
 
+/*
+ * Return the BTRFS_SUBVOL_* flags of a subvolume, as reported by
+ * BTRFS_IOC_SUBVOL_GETFLAGS.  Must be called with subvol_sem held.
+ */
+static u64 btrfs_root_subvol_flags(const struct btrfs_root *root)
+{
+	u64 flags = 0;
+
+	lockdep_assert_held(&root->fs_info->subvol_sem);
+
+	if (btrfs_root_readonly(root))
+		flags |= BTRFS_SUBVOL_RDONLY;
+
+	return flags;
+}
+
 static noinline int btrfs_ioctl_subvol_getflags(struct btrfs_inode *inode,
 						void __user *arg)
 {
 	struct btrfs_root *root = inode->root;
 	struct btrfs_fs_info *fs_info = root->fs_info;
 	int ret = 0;
-	u64 flags = 0;
+	u64 flags;
 
 	if (btrfs_ino(inode) != BTRFS_FIRST_FREE_OBJECTID)
 		return -EINVAL;
 
 	down_read(&fs_info->subvol_sem);
-	if (btrfs_root_readonly(root))
-		flags |= BTRFS_SUBVOL_RDONLY;
+	flags = btrfs_root_subvol_flags(root);
 	up_read(&fs_info->subvol_sem);
 
 	if (copy_to_user(arg, &flags, sizeof(flags)))
@@ -1355,6 +1370,7 @@ static noinline int btrfs_ioctl_subvol_setflags(struct file *file,
 	struct btrfs_trans_handle *trans;
 	u64 root_flags;
 	u64 flags;
+	bool noop;
 	int ret;
 
 	if (!inode_owner_or_capable(file_mnt_idmap(file), inode))
@@ -1379,11 +1395,23 @@ static noinline int btrfs_ioctl_subvol_setflags(struct file *file,
 		goto out_drop_write;
 	}
 
-	down_write(&fs_info->subvol_sem);
+	/*
+	 * Subvolume and snapshot creation hold subvol_sem for read for the
+	 * whole operation, including a transaction commit.  Check for a no-op
+	 * under the read lock, so that such a request neither waits for them
+	 * nor blocks new ones behind a queued writer.
+	 *
+	 * The flags may change before subvol_sem is taken for write.  That is
+	 * fine, the request is then applied as if it came after the concurrent
+	 * change, at worst writing the flags the subvolume already has.
+	 */
+	down_read(&fs_info->subvol_sem);
+	noop = (flags == btrfs_root_subvol_flags(root));
+	up_read(&fs_info->subvol_sem);
+	if (noop)
+		goto out_drop_write;
 
-	/* nothing to do */
-	if (!!(flags & BTRFS_SUBVOL_RDONLY) == btrfs_root_readonly(root))
-		goto out_drop_sem;
+	down_write(&fs_info->subvol_sem);
 
 	root_flags = btrfs_root_flags(&root->root_item);
 	if (flags & BTRFS_SUBVOL_RDONLY) {
