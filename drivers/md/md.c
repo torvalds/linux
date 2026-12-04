@@ -3823,6 +3823,12 @@ rdev_attr_store(struct kobject *kobj, struct attribute *attr,
 		    cmd_match(page, "-writemostly"))
 			suspend = true;
 	}
+	/*
+	 * slot_store() removes the device for "none". Removing needs the array
+	 * suspended, like the state_store() commands above.
+	 */
+	if (entry->store == slot_store && !strncmp(page, "none", 4))
+		suspend = true;
 
 	rv = suspend ? mddev_suspend_and_lock(mddev) : mddev_lock(mddev);
 	if (!rv) {
