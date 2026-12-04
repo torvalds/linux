@@ -269,6 +269,11 @@ endif
 # (substituting escaped spaces so multi-word overrides like MYPY="mypy --strict"
 # are removed as a single token) so child Makefile.build sub-makes inherit the
 # MYPYPATH-wrapped export MYPY environment variable.
+# One mypy process runs per file and they run in parallel. mypy's cache cannot
+# be shared by concurrent runs (opening its SQLite database fails with
+# "database is locked"), so turn it off. mypy does not start worker processes
+# without a cache, so set MYPY_NUM_WORKERS=0, which also overrides num_workers
+# in a mypy configuration file.
 ifneq ($(force_fixdep),1)
   MAKEOVERRIDES := $(subst __SPACE__,\ ,$(filter-out MYPY=%,$(subst \ ,__SPACE__,$(MAKEOVERRIDES))))
   ifeq ($(NO_MYPY),1)
@@ -278,7 +283,8 @@ ifneq ($(force_fixdep),1)
   endif
 
   ifneq ($(MYPY),)
-    override MYPY := MYPYPATH=$(srctree)/tools/perf/python $(MYPY) --ignore-missing-imports
+    override MYPY := MYPYPATH=$(srctree)/tools/perf/python MYPY_NUM_WORKERS=0 $(MYPY) \
+      --ignore-missing-imports --cache-dir=/dev/null
   endif
 endif
 
