@@ -1981,12 +1981,18 @@ static int punch_hole(struct gfs2_inode *ip, u64 offset, u64 length)
 		}
 	}
 
+out:
 	if (btotal) {
 		if (current->journal_info == NULL) {
-			ret = gfs2_trans_begin(sdp, RES_DINODE + RES_STATFS +
-					       RES_QUOTA, 0);
-			if (ret)
-				goto out;
+			int ret2;
+
+			ret2 = gfs2_trans_begin(sdp, RES_DINODE + RES_STATFS +
+						RES_QUOTA, 0);
+			if (ret2) {
+				if (!ret)
+					ret = ret2;
+				goto out2;
+			}
 			down_write(&ip->i_rw_mutex);
 		}
 		gfs2_statfs_change(sdp, 0, +btotal, 0);
@@ -1994,11 +2000,9 @@ static int punch_hole(struct gfs2_inode *ip, u64 offset, u64 length)
 		inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 		gfs2_trans_add_meta(gl, dibh);
 		gfs2_dinode_out(ip, dibh->b_data);
-		up_write(&ip->i_rw_mutex);
-		gfs2_trans_end(sdp);
 	}
 
-out:
+out2:
 	if (gfs2_holder_initialized(&rd_gh))
 		gfs2_glock_dq_uninit(&rd_gh);
 	if (current->journal_info) {
