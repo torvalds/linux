@@ -598,15 +598,15 @@ static void nf_flow_offload_gc_step(struct nf_flowtable *flow_table,
 
 	if (teardown) {
 		if (test_bit(NF_FLOW_HW, &flow->flags)) {
-			if (!test_bit(NF_FLOW_HW_DYING, &flow->flags))
+			if (!test_bit(NF_FLOW_HW_DEAD, &flow->flags))
 				nf_flow_offload_del(flow_table, flow);
-			else if (test_bit(NF_FLOW_HW_DEAD, &flow->flags))
+			else
 				flow_offload_del(flow_table, flow);
 		} else {
 			flow_offload_del(flow_table, flow);
 		}
 	} else if (test_bit(NF_FLOW_HW, &flow->flags) &&
-		   !test_bit(NF_FLOW_HW_DYING, &flow->flags)) {
+		   !test_bit(NF_FLOW_HW_DEAD, &flow->flags)) {
 		if (test_bit(NF_FLOW_CLOSING, &flow->flags))
 			nf_flow_offload_del(flow_table, flow);
 		else
