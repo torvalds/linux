@@ -839,7 +839,7 @@ int spi_nor_read_sr2(struct spi_nor *nor, u8 *sr2)
 	struct spi_nor_flash_parameter *params = nor->params;
 
 	if (!params->opcodes.read_sr2)
-		return -EINVAL;
+		return -EOPNOTSUPP;
 
 	return spi_nor_read_sr_ll(nor, params->opcodes.read_sr2, sr2, 1);
 }
