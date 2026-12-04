@@ -2790,22 +2790,32 @@ bool btrfs_can_spare_active_zone(struct btrfs_fs_info *fs_info, u64 flags)
 {
 	struct btrfs_device *device;
 	const int needed = (flags & BTRFS_BLOCK_GROUP_DUP) ? 2 : 1;
+	int meta_switch;
+	unsigned int seq;
 	bool ret = false;
 
 	if (test_bit(BTRFS_FS_NEED_ZONE_FINISH, &fs_info->flags))
 		return false;
 
+	/* Keep enough zones to switch to a new metadata block-group. */
+	do {
+		seq = read_seqbegin(&fs_info->profiles_lock);
+		meta_switch = (fs_info->avail_metadata_alloc_bits &
+			       BTRFS_BLOCK_GROUP_DUP) ? 2 : 1;
+	} while (read_seqretry(&fs_info->profiles_lock, seq));
+
 	rcu_read_lock();
 	list_for_each_entry_rcu(device, &fs_info->fs_devices->devices, dev_list) {
 		struct btrfs_zoned_device_info *zinfo = device->zone_info;
+		int reserved;
 
 		if (!device->bdev || !zinfo || !zinfo->max_active_zones ||
 		    !test_bit(BTRFS_DEV_STATE_WRITEABLE, &device->dev_state))
 			continue;
 
+		reserved = max(READ_ONCE(zinfo->reserved_active_zones), 0);
 		if (atomic_read(&zinfo->active_zones_left) >=
-		    READ_ONCE(zinfo->reserved_active_zones) + needed +
-		    BTRFS_ZONED_GC_SPARE_ZONES) {
+		    reserved + needed + meta_switch + BTRFS_ZONED_GC_SPARE_ZONES) {
 			ret = true;
 			break;
 		}
