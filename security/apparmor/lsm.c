@@ -1967,7 +1967,8 @@ module_param_named(rawdata_compression_level, aa_g_rawdata_compression_level,
 		   aacompressionlevel, 0400);
 
 /* Debug mode */
-int aa_g_debug;
+int aa_g_debug = IS_ENABLED(CONFIG_SECURITY_APPARMOR_DEBUG_MESSAGES) ?
+		 DEBUG_ALL : DEBUG_NONE;
 module_param_call(debug, param_set_debug, param_get_debug,
 		  &aa_g_debug, 0600);
 
