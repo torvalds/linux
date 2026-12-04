@@ -525,6 +525,6 @@ __must_not_hold(&card->topology_map.lock)
 }
 EXPORT_SYMBOL(fw_core_handle_bus_reset);
 
-#ifdef CONFIG_FIREWIRE_KUNIT_NODE_TREE_TEST
+#if IS_REACHABLE(CONFIG_FIREWIRE_KUNIT_NODE_TREE_TEST)
 #include "node-tree-test.c"
 #endif
