@@ -2944,6 +2944,7 @@ static int insert_ptr(struct btrfs_trans_handle *trans,
 	int nritems;
 	int ret;
 
+	ASSERT(level > 0);
 	BUG_ON(!path->nodes[level]);
 	btrfs_assert_tree_write_locked(path->nodes[level]);
 	lower = path->nodes[level];
@@ -2951,27 +2952,25 @@ static int insert_ptr(struct btrfs_trans_handle *trans,
 	BUG_ON(slot > nritems);
 	BUG_ON(nritems == BTRFS_NODEPTRS_PER_BLOCK(trans->fs_info));
 	if (slot != nritems) {
-		if (level) {
-			ret = btrfs_tree_mod_log_insert_move(lower, slot + 1,
-					slot, nritems - slot);
-			if (unlikely(ret < 0)) {
-				btrfs_abort_transaction(trans, ret);
-				return ret;
-			}
+		ret = btrfs_tree_mod_log_insert_move(lower, slot + 1, slot,
+						     nritems - slot);
+		if (unlikely(ret < 0)) {
+			btrfs_abort_transaction(trans, ret);
+			return ret;
 		}
+
 		memmove_extent_buffer(lower,
 			      btrfs_node_key_ptr_offset(lower, slot + 1),
 			      btrfs_node_key_ptr_offset(lower, slot),
 			      (nritems - slot) * sizeof(struct btrfs_key_ptr));
 	}
-	if (level) {
-		ret = btrfs_tree_mod_log_insert_key(lower, slot,
-						    BTRFS_MOD_LOG_KEY_ADD);
-		if (unlikely(ret < 0)) {
-			btrfs_abort_transaction(trans, ret);
-			return ret;
-		}
+
+	ret = btrfs_tree_mod_log_insert_key(lower, slot, BTRFS_MOD_LOG_KEY_ADD);
+	if (unlikely(ret < 0)) {
+		btrfs_abort_transaction(trans, ret);
+		return ret;
 	}
+
 	btrfs_set_node_key(lower, key, slot);
 	btrfs_set_node_blockptr(lower, slot, bytenr);
 	WARN_ON(trans->transid == 0);
