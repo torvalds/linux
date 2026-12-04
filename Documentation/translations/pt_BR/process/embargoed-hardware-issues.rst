@@ -306,7 +306,7 @@ A lista atual de embaixadores:
 
   Canonical     John Johansen <john.johansen@canonical.com>
   Debian        Ben Hutchings <ben@decadent.org.uk>
-  Oracle        Konrad Rzeszutek Wilk <konrad.wilk@oracle.com>
+  Oracle
   Red Hat       Josh Poimboeuf <jpoimboe@redhat.com>
   SUSE          Jiri Kosina <jkosina@suse.cz>
 
