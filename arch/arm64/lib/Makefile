@@ -3,6 +3,8 @@
 # KCSAN uses udelay for introducing watchpoint delay; avoid recursion.
 KCSAN_SANITIZE_delay.o := n
 
+CFLAGS_REMOVE_insn.o = $(CC_FLAGS_FTRACE)
+
 lib-y		:= clear_user.o delay.o copy_from_user.o		\
 		   copy_to_user.o copy_page.o				\
 		   csum.o insn.o memchr.o memcpy.o			\
