@@ -605,12 +605,12 @@ static void nf_flow_offload_gc_step(struct nf_flowtable *flow_table,
 		} else {
 			flow_offload_del(flow_table, flow);
 		}
-	} else if (test_bit(NF_FLOW_CLOSING, &flow->flags) &&
-		   test_bit(NF_FLOW_HW, &flow->flags) &&
+	} else if (test_bit(NF_FLOW_HW, &flow->flags) &&
 		   !test_bit(NF_FLOW_HW_DYING, &flow->flags)) {
-		nf_flow_offload_del(flow_table, flow);
-	} else if (test_bit(NF_FLOW_HW, &flow->flags)) {
-		nf_flow_offload_stats(flow_table, flow);
+		if (test_bit(NF_FLOW_CLOSING, &flow->flags))
+			nf_flow_offload_del(flow_table, flow);
+		else
+			nf_flow_offload_stats(flow_table, flow);
 	}
 }
 
