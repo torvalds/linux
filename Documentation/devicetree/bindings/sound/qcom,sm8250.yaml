@@ -17,6 +17,9 @@ properties:
   compatible:
     oneOf:
       - items:
+          - const: arduino,monza-sndcard
+          - const: qcom,qcs8275-sndcard
+      - items:
           - enum:
               - lenovo,yoga-c630-sndcard
               - qcom,db845c-sndcard
