@@ -523,6 +523,7 @@ struct xenvif *xenvif_alloc(struct device *parent, domid_t domid,
 
 	spin_lock_init(&vif->lock);
 	INIT_LIST_HEAD(&vif->fe_mcast_addr);
+	spin_lock_init(&vif->fe_mcast_lock);
 
 	dev->netdev_ops	= &xenvif_netdev_ops;
 	dev->hw_features = NETIF_F_SG |
