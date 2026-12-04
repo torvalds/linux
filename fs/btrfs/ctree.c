@@ -3918,6 +3918,91 @@ err:
 	return ret;
 }
 
+#define MEMSWAP_CHUNK	(64)
+
+static void memswap_extent_buffer(struct extent_buffer *eb,
+				  unsigned long a_offset, unsigned long b_offset,
+				  unsigned long len)
+{
+
+	while (len) {
+		u8 buf[MEMSWAP_CHUNK];
+		const unsigned long cur = min_t(unsigned long, len,
+						MEMSWAP_CHUNK);
+
+		read_extent_buffer(eb, buf, a_offset, cur);
+		memcpy_extent_buffer(eb, a_offset, b_offset, cur);
+		write_extent_buffer(eb, buf, b_offset, cur);
+		a_offset += cur;
+		b_offset += cur;
+		len -= cur;
+	}
+}
+
+/*
+ * memrotate_extent_buffer - swap two adjacent ranges of an extent buffer
+ *
+ * @eb: extent buffer containing both ranges
+ * @offset: offset inside @eb of the first range
+ * @left: length of the first range, A
+ * @right: length of the second range, B, which immediately follows A
+ *
+ * Change the layout of [@offset, @offset + @left + @right) from [A][B] to
+ * [B][A] in place.
+ *
+ * If @left <= @right, split B into [B1][B2] where |B1| == |A|:
+ *
+ *   [ A ][ B1 ][ B2 ]   swap A and B1
+ *   [ B1 ][ A ][ B2 ]   B1 is final, rotate the remaining [A][B2]
+ *
+ * If @left > @right, split A into [A1][A2] where |A1| == |B|:
+ *
+ *   [ A1 ][ A2 ][ B ]   swap A1 and B
+ *   [ B ][ A2 ][ A1 ]   B is final, rotate the remaining [A2][A1]
+ */
+static void memrotate_extent_buffer(struct extent_buffer *eb,
+				    u32 offset, u32 left,
+				    u32 right)
+{
+	/* The whole range must be inside @eb, u64 so the sum can't overflow. */
+	ASSERT((u64)offset + left + right <= eb->len,
+	       "offset=%u left=%u right=%u eb->len=%u",
+	       offset, left, right, eb->len);
+
+	while (left && right) {
+		/*
+		 * Tiny left part optimization. Read out the buffer and memmove()
+		 * the remaining. This has way less extent buffer helpers calls.
+		 */
+		if (left <= MEMSWAP_CHUNK) {
+			u8 buf[MEMSWAP_CHUNK];
+
+			read_extent_buffer(eb, buf, offset, left);
+			memmove_extent_buffer(eb, offset, offset + left, right);
+			write_extent_buffer(eb, buf, offset + right, left);
+			return;
+		}
+		/* The same optimization for tiny right part. */
+		if (right <= MEMSWAP_CHUNK) {
+			u8 buf[MEMSWAP_CHUNK];
+
+			read_extent_buffer(eb, buf, offset + left, right);
+			memmove_extent_buffer(eb, offset + right, offset, left);
+			write_extent_buffer(eb, buf, offset, right);
+			return;
+		}
+		if (left <= right) {
+			memswap_extent_buffer(eb, offset, offset + left, left);
+			offset += left;
+			right -= left;
+		} else {
+			memswap_extent_buffer(eb, offset, offset + left, right);
+			offset += right;
+			left -= right;
+		}
+	}
+}
+
 static noinline int split_item(struct btrfs_trans_handle *trans,
 			       struct btrfs_path *path,
 			       const struct btrfs_key *new_key,
@@ -3925,7 +4010,6 @@ static noinline int split_item(struct btrfs_trans_handle *trans,
 {
 	struct extent_buffer *leaf;
 	int orig_slot, slot;
-	char *buf;
 	u32 nritems;
 	u32 item_size;
 	u32 orig_offset;
@@ -3942,13 +4026,6 @@ static noinline int split_item(struct btrfs_trans_handle *trans,
 	orig_slot = path->slots[0];
 	orig_offset = btrfs_item_offset(leaf, path->slots[0]);
 	item_size = btrfs_item_size(leaf, path->slots[0]);
-
-	buf = kvmalloc(item_size, GFP_NOFS | __GFP_NOFAIL);
-	if (!buf)
-		return -ENOMEM;
-
-	read_extent_buffer(leaf, buf, btrfs_item_ptr_offset(leaf,
-			    path->slots[0]), item_size);
 
 	slot = path->slots[0] + 1;
 	nritems = btrfs_header_nritems(leaf);
@@ -3969,19 +4046,27 @@ static noinline int split_item(struct btrfs_trans_handle *trans,
 
 	btrfs_set_header_nritems(leaf, nritems + 1);
 
-	/* write the data for the start of the original item */
-	write_extent_buffer(leaf, buf,
-			    btrfs_item_ptr_offset(leaf, path->slots[0]),
-			    split_offset);
-
-	/* write the data for the new item */
-	write_extent_buffer(leaf, buf + split_offset,
-			    btrfs_item_ptr_offset(leaf, slot),
-			    item_size - split_offset);
+	/*
+	 * Old leaf, Item X owns both parts:
+	 *
+	 *    |Item X|                       |++++++++|******************|
+	 *       |                           ^
+	 *       '---------------------------'
+	 *
+	 * New leaf, Item X points to part "++", the new Item X + 1 part "**"
+	 *
+	 *    |Item X|Item X + 1|            |******************|++++++++|
+	 *       |         |                 ^                  ^
+	 *       |         '-----------------'                  |
+	 *       '----------------------------------------------'
+	 *
+	 * So we need to rotate the two parts inside the eb.
+	 */
+	memrotate_extent_buffer(leaf, btrfs_item_ptr_offset(leaf, slot),
+				split_offset, item_size - split_offset);
 	btrfs_mark_buffer_dirty(trans, leaf);
 
 	BUG_ON(btrfs_leaf_free_space(leaf) < 0);
-	kvfree(buf);
 	return 0;
 }
 
