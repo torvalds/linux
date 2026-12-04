@@ -1537,9 +1537,11 @@ static int io_issue_sqe(struct io_kiocb *req, unsigned int issue_flags)
 	ret = __io_issue_sqe(req, issue_flags, def);
 
 	if (ret == IOU_COMPLETE) {
-		/* not all handlers take care of the internal restart codes */
-		if (unlikely(req->cqe.res <= -ERESTARTSYS))
-			req->cqe.res = io_fixup_restart_res(req->cqe.res);
+		if (unlikely(req->cqe.res < 0)) {
+			if (req->cqe.res <= -ERESTARTSYS)
+				req->cqe.res = io_fixup_restart_res(req->cqe.res);
+			req_set_fail(req);
+		}
 		if (issue_flags & IO_URING_F_COMPLETE_DEFER)
 			io_req_complete_defer(req);
 		else
@@ -2369,6 +2371,14 @@ static __cold void io_ring_ctx_free(struct io_ring_ctx *ctx)
 	kfree(ctx);
 }
 
+static __cold void io_ring_ctx_free_work(struct work_struct *work)
+{
+	struct io_ring_ctx *ctx = container_of(to_rcu_work(work),
+					       struct io_ring_ctx, free_rwork);
+
+	io_ring_ctx_free(ctx);
+}
+
 static __cold void io_activate_pollwq_cb(struct callback_head *cb)
 {
 	struct io_ring_ctx *ctx = container_of(cb, struct io_ring_ctx,
@@ -2550,6 +2560,10 @@ static __cold void io_ring_ctx_wait_inflight(struct io_ring_ctx *ctx)
 	/* Only wait if this task has attached to the ring */
 	if (!tctx || !xa_load(&tctx->xa, (unsigned long)ctx))
 		return;
+	/* Requests may sit in local work that only exit work can run */
+	if ((ctx->flags & IORING_SETUP_DEFER_TASKRUN) &&
+	    !io_local_work_cancel_allowed(ctx))
+		return;
 	if (atomic_read(&tctx->in_cancel))
 		return;
 
@@ -2654,11 +2668,14 @@ static __cold void io_ring_exit_work(struct work_struct *work)
 	spin_lock(&ctx->completion_lock);
 	spin_unlock(&ctx->completion_lock);
 
-	/* pairs with the RCU read sections in the task_work add paths */
-	if (ctx->flags & (IORING_SETUP_DEFER_TASKRUN | IORING_SETUP_SQPOLL))
-		synchronize_rcu();
-
-	io_ring_ctx_free(ctx);
+	/*
+	 * Free the ring after a grace period. This pairs with the RCU read
+	 * sections in the task_work add paths, which look at the rings and
+	 * the submitter task, and with the one in io_uring_del_tctx_node(),
+	 * which may still be unlocking ->tctx_lock.
+	 */
+	INIT_RCU_WORK(&ctx->free_rwork, io_ring_ctx_free_work);
+	queue_rcu_work(iou_wq, &ctx->free_rwork);
 }
 
 static __cold void io_ring_ctx_wait_and_kill(struct io_ring_ctx *ctx)
@@ -2685,6 +2702,9 @@ static __cold void io_ring_ctx_wait_and_kill(struct io_ring_ctx *ctx)
 	if (!(current->flags & PF_IO_WORKER)) {
 		io_ring_ctx_cancel(ctx);
 		io_ring_ctx_wait_inflight(ctx);
+		/* exit is past the drop in io_uring_cancel_generic() */
+		if (current->io_uring)
+			io_uring_drop_tctx_refs(current);
 	}
 
 	INIT_WORK(&ctx->exit_work, io_ring_exit_work);

@@ -807,7 +807,7 @@ const struct bpf_func_proto bpf_get_current_task_btf_proto = {
 
 BPF_CALL_1(bpf_task_pt_regs, struct task_struct *, task)
 {
-	return (unsigned long) task_pt_regs(task);
+	return task ? (unsigned long)task_pt_regs(task) : 0;
 }
 
 BTF_ID_LIST_SINGLE(bpf_task_pt_regs_ids, struct, pt_regs)
@@ -946,6 +946,8 @@ BPF_CALL_3(bpf_d_path, const struct path *, path, char *, buf, u32, sz)
 	len = copy_from_kernel_nofault(&copy, path, sizeof(*path));
 	if (len < 0)
 		return len;
+	if (!copy.mnt || !copy.dentry)
+		return -EFAULT;
 
 	p = d_path(&copy, buf, sz);
 	if (IS_ERR(p)) {
@@ -980,6 +982,10 @@ BTF_SET_END(btf_allowlist_d_path_fentry)
 
 static bool bpf_d_path_allowed(const struct bpf_prog *prog)
 {
+	/* attach_btf_id is a function of the target program */
+	if (prog->aux->dst_prog)
+		return false;
+
 	if (prog->type == BPF_PROG_TYPE_TRACING &&
 	    prog->expected_attach_type == BPF_TRACE_ITER)
 		return true;
@@ -1397,8 +1403,16 @@ static bool kprobe_prog_is_valid_access(int off, int size, enum bpf_access_type 
 	if (off + size > sizeof(struct pt_regs))
 		return false;
 
-	if (type == BPF_WRITE)
+	if (type == BPF_WRITE) {
+		/*
+		 * pt_regs also holds what the kernel restores on the way to
+		 * user space: cs and flags on x86, pstate on arm64, status on
+		 * riscv. A prog can write the registers of the task only.
+		 */
+		if (!arch_uprobe_regs_writable(off, size))
+			return false;
 		prog->aux->kprobe_write_ctx = true;
+	}
 
 	return true;
 }
