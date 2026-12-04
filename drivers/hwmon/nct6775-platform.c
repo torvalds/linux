@@ -1310,6 +1310,7 @@ static const char * const asus_wmi_boards[] = {
 	"TUF Z390M-PRO GAMING",
 	"TUF Z390M-PRO GAMING (WI-FI)",
 	"W480/SYS",
+	"WS C246 PRO",
 	"WS Z390 PRO",
 	"Z490-GUNDAM (WI-FI)",
 };
