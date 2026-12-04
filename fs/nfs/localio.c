@@ -993,6 +993,7 @@ static void nfs_local_call_write(struct work_struct *work)
 		container_of(work, struct nfs_local_kiocb, work);
 	struct file *filp = iocb->kiocb.ki_filp;
 	unsigned long old_flags = current->flags;
+	bool done = false;
 	ssize_t status;
 	int n_iters;
 
@@ -1030,11 +1031,18 @@ static void nfs_local_call_write(struct work_struct *work)
 				set_bit(NFS_CONTEXT_WRITE_SYNC,
 					&ctx->open_context->flags);
 			}
-			nfs_local_write_iocb_done(iocb);
+			done = true;
 			break;
 		}
 	}
 	file_end_write(filp);
+
+	/*
+	 * Complete outside of file_start_write(): completion restarts a short
+	 * write, which can call back into this function in this same task.
+	 */
+	if (done)
+		nfs_local_write_iocb_done(iocb);
 
 	current->flags = old_flags;
 }
