@@ -265,6 +265,13 @@ static int create_proc_files(void) { return 0; }
 #endif
 
 static bool durable_scavenger_running;
+/*
+ * Set when a disconnect finds the scavenger thread already started. The thread
+ * may be asleep until the deadline of another handle, so the disconnect sets
+ * this flag and wakes the thread. The thread then runs a pass that sees the
+ * newly disconnected handle, and does not stop before that pass.
+ */
+static bool durable_scavenger_launched;
 static DEFINE_MUTEX(durable_scavenger_lock);
 static wait_queue_head_t dh_wq;
 
@@ -1860,6 +1867,35 @@ static bool tree_conn_fd_check(struct ksmbd_tree_connect *tcon,
 	return fp->tcon != tcon;
 }
 
+/* How soon the scavenger looks again at an expired handle that is held */
+#define DURABLE_SCAVENGER_RETRY_MS	1000
+
+/*
+ * Called when the scavenger is about to stop. Return true when a disconnect
+ * found the scavenger running since its last pass. That disconnect did not
+ * start a new scavenger, so this scavenger runs another pass for the handle
+ * that the disconnect left. Otherwise mark the scavenger stopped and return
+ * false.
+ *
+ * A disconnect takes durable_scavenger_lock too. A disconnect before this
+ * check has set durable_scavenger_launched, which this check sees. A
+ * disconnect after this check finds the scavenger stopped and starts a new
+ * one.
+ */
+static bool ksmbd_durable_scavenger_rerun(void)
+{
+	bool rerun;
+
+	mutex_lock(&durable_scavenger_lock);
+	rerun = durable_scavenger_running && durable_scavenger_launched &&
+		!kthread_should_stop();
+	durable_scavenger_launched = false;
+	if (!rerun)
+		durable_scavenger_running = false;
+	mutex_unlock(&durable_scavenger_lock);
+	return rerun;
+}
+
 static bool ksmbd_durable_scavenger_alive(void)
 {
 	if (!durable_scavenger_running)
@@ -1910,17 +1946,36 @@ static int ksmbd_durable_scavenger(void *dummy)
 	__module_get(THIS_MODULE);
 
 	set_freezable();
+again:
 	while (ksmbd_durable_scavenger_alive()) {
 		if (try_to_freeze())
 			continue;
 
 		remaining_jiffies = wait_event_interruptible_timeout(dh_wq,
-				   ksmbd_durable_scavenger_alive() == false,
+				   ksmbd_durable_scavenger_alive() == false ||
+				   READ_ONCE(durable_scavenger_launched),
 				   __msecs_to_jiffies(min_timeout));
 		if ((long)remaining_jiffies > 0)
 			min_timeout = jiffies_to_msecs(remaining_jiffies);
 		else
 			min_timeout = DURABLE_HANDLE_MAX_TIMEOUT;
+
+		/*
+		 * Clear durable_scavenger_launched before the pass. The pass
+		 * scans every handle in the table, so the pass covers the
+		 * disconnects that set the flag so far. A disconnect on another
+		 * thread can set the flag again while the pass runs, in
+		 * ksmbd_launch_ksmbd_durable_scavenger(), and the handle of
+		 * that disconnect may come too late for the pass. If the
+		 * scavenger goes on, the wait at the top of this loop sees the
+		 * flag in its condition and ends at once. If the scavenger is
+		 * about to stop, ksmbd_durable_scavenger_rerun() sees the flag,
+		 * and the scavenger runs another pass instead of stopping.
+		 * Without the clear, that wait would end at once every time.
+		 */
+		mutex_lock(&durable_scavenger_lock);
+		durable_scavenger_launched = false;
+		mutex_unlock(&durable_scavenger_lock);
 
 		do {
 			expired_fp = NULL;
@@ -1931,17 +1986,20 @@ static int ksmbd_durable_scavenger(void *dummy)
 				unsigned long durable_timeout;
 				u64 now;
 
-				if (!fp->durable_timeout)
+				if (!fp->durable_timeout || fp->conn)
 					continue;
 
-				if (atomic_read(&fp->refcount) > 1 ||
-				    fp->conn)
-					continue;
-
+				/*
+				 * A disconnected handle that a lookup holds
+				 * still waits for its timeout. Count it, so
+				 * that the scavenger does not stop and leave
+				 * it behind.
+				 */
 				found_fp_timeout = true;
 				now = get_jiffies_64();
 				if (time_after_eq64(now,
-						    fp->durable_scavenger_timeout)) {
+						    fp->durable_scavenger_timeout) &&
+				    atomic_read(&fp->refcount) == 1) {
 					__ksmbd_remove_durable_fd(fp);
 					/*
 					 * Take a transient reference so fp
@@ -1957,9 +2015,13 @@ static int ksmbd_durable_scavenger(void *dummy)
 					break;
 				}
 
-				durable_timeout =
-					jiffies64_to_msecs(fp->durable_scavenger_timeout -
-							   now);
+				if (time_after_eq64(now,
+						    fp->durable_scavenger_timeout))
+					durable_timeout = DURABLE_SCAVENGER_RETRY_MS;
+				else
+					durable_timeout =
+						jiffies64_to_msecs(fp->durable_scavenger_timeout -
+								   now);
 
 				if (min_timeout > durable_timeout)
 					min_timeout = durable_timeout;
@@ -1974,7 +2036,10 @@ static int ksmbd_durable_scavenger(void *dummy)
 			break;
 	}
 
-	durable_scavenger_running = false;
+	if (ksmbd_durable_scavenger_rerun()) {
+		min_timeout = 1;
+		goto again;
+	}
 
 	module_put(THIS_MODULE);
 
@@ -1988,6 +2053,8 @@ void ksmbd_launch_ksmbd_durable_scavenger(void)
 
 	mutex_lock(&durable_scavenger_lock);
 	if (durable_scavenger_running == true) {
+		durable_scavenger_launched = true;
+		wake_up(&dh_wq);
 		mutex_unlock(&durable_scavenger_lock);
 		return;
 	}
