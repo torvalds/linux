@@ -22,19 +22,22 @@ static const struct dma_buf_attach_ops nvme_dmabuf_importer_ops = {
 
 static struct dma_buf_io_map *nvme_dma_buf_io_map(struct dma_buf_io_ctx *ctx)
 {
-	unsigned nr_entries = ctx->dmabuf->size / NVME_CTRL_PAGE_SIZE;
 	struct nvme_dma_buf_io_ctx *nvme_ctx = ctx->dev_priv;
 	struct dma_buf_attachment *attach = nvme_ctx->attach;
 	unsigned long tmp, i = 0;
 	struct nvme_dmabuf_map *map;
 	struct scatterlist *sg;
 	struct sg_table *sgt;
+	unsigned int nr_entries;
 	int ret;
 
 	dma_resv_assert_held(ctx->dmabuf->resv);
 
-	if (ctx->dmabuf->size % NVME_CTRL_PAGE_SIZE)
+	if (!ctx->dmabuf->size || ctx->dmabuf->size > UINT_MAX ||
+	    ctx->dmabuf->size % NVME_CTRL_PAGE_SIZE)
 		return ERR_PTR(-EINVAL);
+
+	nr_entries = ctx->dmabuf->size / NVME_CTRL_PAGE_SIZE;
 
 	map = kvmalloc_flex(*map, dma_list, nr_entries);
 	if (!map)
@@ -58,10 +61,19 @@ static struct dma_buf_io_map *nvme_dma_buf_io_map(struct dma_buf_io_ctx *ctx)
 			goto err;
 		}
 		while (sg_len) {
+			if (i >= nr_entries) {
+				ret = -EINVAL;
+				goto err;
+			}
 			map->dma_list[i++] = dma_addr;
 			dma_addr += NVME_CTRL_PAGE_SIZE;
 			sg_len -= NVME_CTRL_PAGE_SIZE;
 		}
+	}
+
+	if (i != nr_entries) {
+		ret = -EINVAL;
+		goto err;
 	}
 
 	ret = dma_buf_io_init_map(ctx, &map->base, sgt);

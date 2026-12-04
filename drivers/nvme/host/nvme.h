@@ -198,6 +198,11 @@ enum nvme_quirks {
 	 * do not advertise FUA so the block layer emulates it.
 	 */
 	NVME_QUIRK_NO_FUA			= (1 << 24),
+
+	/*
+	 * The controller fetches 512 bytes for the 256 byte APST table
+	 */
+	NVME_QUIRK_APST_BUF_512			= (1 << 25),
 };
 
 static inline char *nvme_quirk_name(enum nvme_quirks q)
@@ -253,6 +258,8 @@ static inline char *nvme_quirk_name(enum nvme_quirks q)
 		return "admin_page_align";
 	case NVME_QUIRK_NO_FUA:
 		return "no_fua";
+	case NVME_QUIRK_APST_BUF_512:
+		return "apst_buf_512";
 	}
 
 	return "unknown";
@@ -596,6 +603,7 @@ struct nvme_ns_head {
 		__guarded_by(&requeue_lock);
 	spinlock_t		requeue_lock;
 	struct work_struct	requeue_work;
+	unsigned long		requeue_srcu_cookie;
 	struct work_struct	partition_scan_work;
 	struct mutex		lock;
 	unsigned long		flags;
@@ -739,7 +747,7 @@ static inline struct request *nvme_cid_to_rq(struct blk_mq_tags *tags,
  */
 static inline int nvme_strlen(char *s, int len)
 {
-	while (s[len - 1] == ' ')
+	while (len > 0 && s[len - 1] == ' ')
 		len--;
 	return len;
 }
