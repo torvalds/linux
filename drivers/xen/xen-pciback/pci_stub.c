@@ -508,7 +508,9 @@ static int __init pcistub_init_devices_late(void)
 
 		spin_unlock_irqrestore(&pcistub_devices_lock, flags);
 
+		device_lock(&psdev->dev->dev);
 		err = pcistub_init_device(psdev);
+		device_unlock(&psdev->dev->dev);
 		if (err) {
 			dev_err(&psdev->dev->dev,
 				"error %d initializing device\n", err);
