@@ -1063,6 +1063,7 @@ error:
 static u64 btrfs_dev_replace_progress(struct btrfs_fs_info *fs_info)
 {
 	struct btrfs_dev_replace *dev_replace = &fs_info->dev_replace;
+	u64 total_bytes;
 	u64 ret = 0;
 
 	switch (dev_replace->replace_state) {
@@ -1075,9 +1076,15 @@ static u64 btrfs_dev_replace_progress(struct btrfs_fs_info *fs_info)
 		break;
 	case BTRFS_IOCTL_DEV_REPLACE_STATE_STARTED:
 	case BTRFS_IOCTL_DEV_REPLACE_STATE_SUSPENDED:
-		ret = div64_u64(dev_replace->cursor_left,
-				div_u64(btrfs_device_get_total_bytes(
-						dev_replace->srcdev), 1000));
+		total_bytes = btrfs_device_get_total_bytes(dev_replace->srcdev);
+		if (!total_bytes)
+			break;
+		if (dev_replace->cursor_left >= total_bytes) {
+			ret = 1000;
+			break;
+		}
+		ret = mul_u64_u64_div_u64(dev_replace->cursor_left, 1000,
+					  total_bytes);
 		break;
 	}
 
