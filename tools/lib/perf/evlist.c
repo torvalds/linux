@@ -188,8 +188,25 @@ void perf_evlist__add(struct perf_evlist *evlist,
 void perf_evlist__remove(struct perf_evlist *evlist,
 			 struct perf_evsel *evsel)
 {
+	struct perf_evsel *pos;
+
 	list_del_init(&evsel->node);
 	evlist->nr_entries -= 1;
+
+	if (evsel->leader == evsel) {
+		if (evsel->nr_members > 1) {
+			perf_evlist__for_each_evsel(evlist, pos) {
+				if (pos->leader == evsel) {
+					pos->leader = pos;
+					pos->nr_members = 0;
+				}
+			}
+		}
+	} else if (evsel->leader && evsel->leader->nr_members > 0) {
+		evsel->leader->nr_members--;
+	}
+	evsel->leader = evsel;
+	evsel->nr_members = 0;
 }
 
 struct perf_evlist *perf_evlist__new(void)
