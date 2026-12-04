@@ -153,8 +153,7 @@ static enum hrtimer_restart dw_mci_watchdog_fn(struct hrtimer *t)
 	}
 
 	if (host->wd_events == DW_MCI_WD_DATA_EVENTS) {
-		dev_warn(host->dev,
-			 "Data timeout, state %d\n", host->state);
+		dev_dbg(host->dev, "Data timeout, state %d\n", host->state);
 		host->data_status = SDMMC_INT_DRTO;
 		set_bit(EVENT_DATA_ERROR, &host->pending_events);
 		set_bit(EVENT_DATA_COMPLETE, &host->pending_events);
