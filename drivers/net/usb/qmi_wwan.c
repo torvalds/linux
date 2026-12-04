@@ -290,17 +290,21 @@ out_free_newdev:
 	return err;
 }
 
-static void qmimux_unregister_device(struct net_device *dev,
-				     struct list_head *head)
+static void qmimux_unlink_device(struct net_device *dev)
 {
 	struct qmimux_priv *priv = netdev_priv(dev);
 	struct net_device *real_dev = priv->real_dev;
 
 	netdev_upper_dev_unlink(real_dev, dev);
-	unregister_netdevice_queue(dev, head);
 
 	/* Get rid of the reference to real_dev */
 	dev_put(real_dev);
+}
+
+static void qmimux_unregister_device(struct net_device *dev)
+{
+	qmimux_unlink_device(dev);
+	unregister_netdevice(dev);
 }
 
 static void qmi_wwan_netdev_setup(struct net_device *net)
@@ -464,7 +468,7 @@ static ssize_t del_mux_store(struct device *d,  struct device_attribute *attr, c
 		ret = -EINVAL;
 		goto err;
 	}
-	qmimux_unregister_device(del_dev, NULL);
+	qmimux_unregister_device(del_dev);
 
 	if (!qmimux_has_slaves(dev))
 		info->flags &= ~QMI_WWAN_FLAG_MUX;
@@ -1598,10 +1602,13 @@ static void qmi_wwan_disconnect(struct usb_interface *intf)
 			restart_syscall();
 			return;
 		}
+		/* Unlinking can sleep, so only collect the devices under RCU */
 		rcu_read_lock();
 		netdev_for_each_upper_dev_rcu(dev->net, ldev, iter)
-			qmimux_unregister_device(ldev, &list);
+			unregister_netdevice_queue(ldev, &list);
 		rcu_read_unlock();
+		list_for_each_entry(ldev, &list, unreg_list)
+			qmimux_unlink_device(ldev);
 		unregister_netdevice_many(&list);
 		rtnl_unlock();
 		info->flags &= ~QMI_WWAN_FLAG_MUX;
