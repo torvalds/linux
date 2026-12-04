@@ -6062,8 +6062,8 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 			mutex_lock(&mdsc->mutex);
 			ceph_put_mds_session(s);
 			ceph_kick_flushing_caps(mdsc, s);
-			mutex_unlock(&s->s_mutex);
 			wake_up_session_caps(s, RECONNECT);
+			mutex_unlock(&s->s_mutex);
 		}
 	}
 
