@@ -1360,7 +1360,8 @@ static void handle_auth_reply(struct ceph_mon_client *monc,
 		__send_prepared_auth_request(monc, ret);
 	} else {
 		finish_auth(monc, ret, was_authed);
-		finish_hunting(monc);
+		if (!ret)
+			finish_hunting(monc);
 	}
 	mutex_unlock(&monc->mutex);
 }
