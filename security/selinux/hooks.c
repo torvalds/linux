@@ -1454,7 +1454,8 @@ static int inode_doinit_with_dentry(struct inode *inode, struct dentry *opt_dent
 		goto out_unlock;
 
 	if (isec->sclass == SECCLASS_FILE)
-		isec->sclass = inode_mode_to_security_class(inode->i_mode);
+		WRITE_ONCE(isec->sclass,
+			   inode_mode_to_security_class(inode->i_mode));
 
 	sbsec = selinux_superblock(inode->i_sb);
 	if (!(sbsec->flags & SE_SBINITIALIZED)) {
@@ -1598,7 +1599,7 @@ out:
 			goto out_unlock;
 		}
 		isec->initialized = LABEL_INITIALIZED;
-		isec->sid = sid;
+		WRITE_ONCE(isec->sid, sid);
 	}
 
 out_unlock:
@@ -1609,7 +1610,7 @@ out_invalid:
 	spin_lock(&isec->lock);
 	if (isec->initialized == LABEL_PENDING) {
 		isec->initialized = LABEL_INVALID;
-		isec->sid = sid;
+		WRITE_ONCE(isec->sid, sid);
 	}
 	spin_unlock(&isec->lock);
 	return 0;
@@ -3157,16 +3158,16 @@ static int selinux_inode_follow_link(struct dentry *dentry, struct inode *inode,
 }
 
 static noinline int audit_inode_permission(struct inode *inode,
+					   u32 isid, u16 sclass,
 					   u32 perms, u32 audited, u32 denied,
 					   int result)
 {
 	struct common_audit_data ad;
-	struct inode_security_struct *isec = selinux_inode(inode);
 
 	ad.type = LSM_AUDIT_DATA_INODE;
 	ad.u.inode = inode;
 
-	return slow_avc_audit(current_sid(), isec->sid, isec->sclass, perms,
+	return slow_avc_audit(current_sid(), isid, sclass, perms,
 			    audited, denied, result, &ad);
 }
 
@@ -3188,20 +3189,21 @@ static inline void task_avdcache_reset(struct task_security_struct *tsec)
 /**
  * task_avdcache_search - Search the task's AVD cache
  * @tsec: the task's security state
- * @isec: the inode to search for in the cache
+ * @isid: the inode SID to search for in the cache
+ * @sclass: the inode security class, only SECCLASS_DIR is cached
  * @avdc: matching avd cache entry returned to the caller
  *
- * Search @tsec for a AVD cache entry that matches @isec and return it to the
+ * Search @tsec for an AVD cache entry that matches @isid and return it to the
  * caller via @avdc.  Returns 0 if a match is found, negative values otherwise.
  */
 static inline int task_avdcache_search(struct task_security_struct *tsec,
-				       struct inode_security_struct *isec,
+				       u32 isid, u16 sclass,
 				       struct avdc_entry **avdc)
 {
 	int orig, iter;
 
 	/* focused on path walk optimization, only cache directories */
-	if (isec->sclass != SECCLASS_DIR)
+	if (sclass != SECCLASS_DIR)
 		return -ENOENT;
 
 	if (unlikely(current_sid() != tsec->avdcache.sid ||
@@ -3212,7 +3214,7 @@ static inline int task_avdcache_search(struct task_security_struct *tsec,
 
 	orig = iter = tsec->avdcache.dir_spot;
 	do {
-		if (tsec->avdcache.dir[iter].isid == isec->sid) {
+		if (tsec->avdcache.dir[iter].isid == isid) {
 			/* cache hit */
 			tsec->avdcache.dir_spot = iter;
 			*avdc = &tsec->avdcache.dir[iter];
@@ -3227,26 +3229,27 @@ static inline int task_avdcache_search(struct task_security_struct *tsec,
 /**
  * task_avdcache_update - Update the task's AVD cache
  * @tsec: the task's security state
- * @isec: the inode associated with the cache entry
+ * @isid: the inode SID associated with the cache entry
+ * @sclass: the inode security class
  * @avd: the AVD to cache
  *
  * Update the AVD cache in @tsec with the @avd info associated
- * with @isec.
+ * with @isid and @sclass.
  */
 static inline void task_avdcache_update(struct task_security_struct *tsec,
-					struct inode_security_struct *isec,
+					u32 isid, u16 sclass,
 					struct av_decision *avd)
 {
 	int spot;
 
 	/* focused on path walk optimization, only cache directories */
-	if (isec->sclass != SECCLASS_DIR)
+	if (sclass != SECCLASS_DIR)
 		return;
 
 	/* update cache */
 	spot = (tsec->avdcache.dir_spot + 1) & (TSEC_AVDC_DIR_SIZE - 1);
 	tsec->avdcache.dir_spot = spot;
-	tsec->avdcache.dir[spot].isid = isec->sid;
+	tsec->avdcache.dir[spot].isid = isid;
 	tsec->avdcache.dir[spot].avd = *avd;
 	tsec->avdcache.permissive_neveraudit =
 		(avd->flags == (AVD_FLAGS_PERMISSIVE|AVD_FLAGS_NEVERAUDIT));
@@ -3265,7 +3268,8 @@ static int selinux_inode_permission(const struct mnt_idmap *idmap,
 				    struct inode *inode, int requested)
 {
 	int mask;
-	u32 perms;
+	u32 perms, isid;
+	u16 sclass;
 	u32 sid = current_sid();
 	struct task_security_struct *tsec;
 	struct inode_security_struct *isec;
@@ -3287,9 +3291,17 @@ static int selinux_inode_permission(const struct mnt_idmap *idmap,
 	isec = inode_security_rcu(inode, requested & MAY_NOT_BLOCK);
 	if (IS_ERR(isec))
 		return PTR_ERR(isec);
+
+	/*
+	 * isec->sid can change under us (relabel, /proc/<pid> revalidation);
+	 * read it once so the AVC check, the cache and the audit record
+	 * all use the same SID.
+	 */
+	isid = READ_ONCE(isec->sid);
+	sclass = READ_ONCE(isec->sclass);
 	perms = file_mask_to_av(inode->i_mode, mask);
 
-	rc = task_avdcache_search(tsec, isec, &avdc);
+	rc = task_avdcache_search(tsec, isid, sclass, &avdc);
 	if (likely(!rc)) {
 		/* Cache hit. */
 		avdp = &avdc->avd;
@@ -3299,9 +3311,8 @@ static int selinux_inode_permission(const struct mnt_idmap *idmap,
 			rc = -EACCES;
 	} else {
 		/* Cache miss. */
-		rc = avc_has_perm_noaudit(sid, isec->sid, isec->sclass,
-					  perms, 0, avdp);
-		task_avdcache_update(tsec, isec, avdp);
+		rc = avc_has_perm_noaudit(sid, isid, sclass, perms, 0, avdp);
+		task_avdcache_update(tsec, isid, sclass, avdp);
 	}
 
 	audited = avc_audit_required(perms, avdp, rc,
@@ -3310,7 +3321,8 @@ static int selinux_inode_permission(const struct mnt_idmap *idmap,
 	if (likely(!audited))
 		return rc;
 
-	rc2 = audit_inode_permission(inode, perms, audited, denied, rc);
+	rc2 = audit_inode_permission(inode, isid, sclass, perms, audited,
+				     denied, rc);
 	if (rc2)
 		return rc2;
 
@@ -3526,8 +3538,8 @@ static void selinux_inode_post_setxattr(struct dentry *dentry, const char *name,
 
 	isec = backing_inode_security(dentry);
 	spin_lock(&isec->lock);
-	isec->sclass = inode_mode_to_security_class(inode->i_mode);
-	isec->sid = newsid;
+	WRITE_ONCE(isec->sclass, inode_mode_to_security_class(inode->i_mode));
+	WRITE_ONCE(isec->sid, newsid);
 	isec->initialized = LABEL_INITIALIZED;
 	spin_unlock(&isec->lock);
 }
@@ -3695,8 +3707,8 @@ static int selinux_inode_setsecurity(struct inode *inode, const char *name,
 		return rc;
 
 	spin_lock(&isec->lock);
-	isec->sclass = inode_mode_to_security_class(inode->i_mode);
-	isec->sid = newsid;
+	WRITE_ONCE(isec->sclass, inode_mode_to_security_class(inode->i_mode));
+	WRITE_ONCE(isec->sid, newsid);
 	isec->initialized = LABEL_INITIALIZED;
 	spin_unlock(&isec->lock);
 	return 0;
@@ -4781,8 +4793,8 @@ static void selinux_task_to_inode(struct task_struct *p,
 	u32 sid = task_sid_obj(p);
 
 	spin_lock(&isec->lock);
-	isec->sclass = inode_mode_to_security_class(inode->i_mode);
-	isec->sid = sid;
+	WRITE_ONCE(isec->sclass, inode_mode_to_security_class(inode->i_mode));
+	WRITE_ONCE(isec->sid, sid);
 	isec->initialized = LABEL_INITIALIZED;
 	spin_unlock(&isec->lock);
 }
