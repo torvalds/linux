@@ -11455,6 +11455,14 @@ skip:
 							STATUS_CANCELLED);
 					release_async_work(work);
 					work->send_no_response = 1;
+					/*
+					 * flock may have waited above, and requests that
+					 * conflict with it may be queued on it; a cancel
+					 * that found no cancel_fn installed did not
+					 * unblock it.  Unblock it before it is freed, as
+					 * do_lock_file_wait() does.
+					 */
+					ksmbd_vfs_posix_lock_unblock(flock);
 					if (!smb_lock->virtual_lock) {
 						kfree(smb_lock);
 						locks_free_lock(flock);
@@ -11469,6 +11477,7 @@ skip:
 
 				rsp->hdr.Status =
 					STATUS_RANGE_NOT_LOCKED;
+				ksmbd_vfs_posix_lock_unblock(flock);
 				if (!smb_lock->virtual_lock) {
 					locks_free_lock(flock);
 					kfree(smb_lock);
@@ -11482,6 +11491,7 @@ skip:
 				ksmbd_debug(SMB, "successful in taking lock\n");
 			} else {
 				err = rc;
+				ksmbd_vfs_posix_lock_unblock(flock);
 				if (!smb_lock->virtual_lock) {
 					locks_free_lock(flock);
 					kfree(smb_lock);
