@@ -1620,6 +1620,8 @@ static int gss_renew_cred(struct rpc_task *task)
 		return PTR_ERR(new);
 
 	task->tk_rqstp->rq_cred = new;
+	/* Cached sequence numbers belong to the old GSS context */
+	task->tk_rqstp->rq_seqno_count = 0;
 	put_rpccred(oldcred);
 	return 0;
 }
