@@ -100,5 +100,7 @@ struct ksmbd_share_config *ksmbd_share_config_get(struct ksmbd_work *work,
 						  const char *name);
 bool ksmbd_share_veto_filename(struct ksmbd_share_config *share,
 			       const char *filename);
+bool ksmbd_share_veto_filename_len(struct ksmbd_share_config *share,
+				   const char *name, size_t len);
 int create_proc_shares(void);
 #endif /* __SHARE_CONFIG_MANAGEMENT_H__ */

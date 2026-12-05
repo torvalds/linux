@@ -6833,10 +6833,11 @@ static bool __query_dir(struct dir_context *ctx, const char *name, int namlen,
 	d_info	= priv->d_info;
 
 	/* dot and dotdot entries are already reserved */
-	if (!strcmp(".", name) || !strcmp("..", name))
+	if (name_is_dot_dotdot(name, namlen))
 		return true;
 	d_info->num_scan++;
-	if (ksmbd_share_veto_filename(priv->work->tcon->share_conf, name))
+	if (ksmbd_share_veto_filename_len(priv->work->tcon->share_conf, name,
+					  namlen))
 		return true;
 	if (!match_pattern(name, namlen, priv->search_pattern))
 		return true;
