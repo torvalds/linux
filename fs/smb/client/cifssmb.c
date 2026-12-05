@@ -16,6 +16,7 @@
 
 #include <linux/fs.h>
 #include <linux/filelock.h>
+#include <linux/cleanup.h>
 #include <linux/kernel.h>
 #include <linux/vfs.h>
 #include <linux/slab.h>
@@ -547,6 +548,7 @@ int CIFSTCon(const unsigned int xid, struct cifs_ses *ses, const char *tree,
 	TCONX_REQ *pSMB;
 	TCONX_RSP *pSMBr;
 	unsigned char *bcc_ptr;
+	char *native_fs;
 	int rc = 0;
 	int length, in_len;
 	__u16 bytes_left, count;
@@ -647,10 +649,11 @@ int CIFSTCon(const unsigned int xid, struct cifs_ses *ses, const char *tree,
 		strscpy(tcon->tree_name, tree, sizeof(tcon->tree_name));
 
 		/* mostly informational -- no need to fail on error here */
-		kfree(tcon->nativeFileSystem);
-		tcon->nativeFileSystem = cifs_strndup_from_utf16(bcc_ptr,
-						      bytes_left, is_unicode,
-						      ses->local_nls);
+		native_fs = cifs_strndup_from_utf16(bcc_ptr, bytes_left,
+						    is_unicode, ses->local_nls);
+		scoped_guard(spinlock, &cifs_tcp_ses_lock)
+			swap(tcon->nativeFileSystem, native_fs);
+		kfree(native_fs);
 
 		cifs_dbg(FYI, "nativeFileSystem=%s\n", tcon->nativeFileSystem);
 
