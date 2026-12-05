@@ -2182,7 +2182,13 @@ must_cow:
 		}
 		cur_offset = extent_end;
 	}
-	btrfs_release_path(path);
+
+	/*
+	 * Not needed anymore, so no need to hold allocated memory while falling
+	 * back to COW (if needed) and calling extent_clear_unlock_delalloc().
+	 */
+	btrfs_free_path(path);
+	path = NULL;
 
 	if (cur_offset <= end && cow_start == (u64)-1)
 		cow_start = cur_offset;
@@ -2204,10 +2210,12 @@ must_cow:
 	 */
 	extent_clear_unlock_delalloc(inode, start, end, locked_folio, NULL, 0, PAGE_UNLOCK);
 
-	btrfs_free_path(path);
 	return 0;
 
 error:
+	btrfs_free_path(path);
+	path = NULL;
+
 	if (cow_start == (u64)-1) {
 		/*
 		 * case a)
@@ -2293,7 +2301,6 @@ error:
 					     PAGE_END_WRITEBACK);
 		btrfs_qgroup_free_data(inode, NULL, untouched_start, untouched_len, NULL);
 	}
-	btrfs_free_path(path);
 	btrfs_err(fs_info,
 "%s failed, root=%llu inode=%llu start=%llu len=%llu cur_offset=%llu oe_cleanup=%llu oe_cleanup_len=%llu untouched_start=%llu untouched_len=%llu: %pe",
 		  __func__, btrfs_root_id(inode->root), btrfs_ino(inode),
