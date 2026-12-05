@@ -1891,7 +1891,7 @@ static int nocow_one_range(struct btrfs_inode *inode, struct folio *locked_folio
 			   struct can_nocow_file_extent_args *nocow_args,
 			   u64 file_pos, bool is_prealloc)
 {
-	struct btrfs_ordered_extent *ordered;
+	struct btrfs_ordered_extent *ordered = NULL;
 	const u64 len = nocow_args->file_extent.num_bytes;
 	const u64 end = file_pos + len - 1;
 	int ret = 0;
@@ -1921,29 +1921,43 @@ static int nocow_one_range(struct btrfs_inode *inode, struct folio *locked_folio
 		goto error;
 	}
 
-	if (btrfs_is_data_reloc_root(inode->root))
+	if (btrfs_is_data_reloc_root(inode->root)) {
 		/*
 		 * Errors are handled later, as we must prevent
 		 * extent_clear_unlock_delalloc() in error handler from freeing
 		 * metadata of the created ordered extent.
 		 */
 		ret = btrfs_reloc_clone_csums(ordered);
-	btrfs_put_ordered_extent(ordered);
+		if (ret < 0)
+			goto error;
+	}
 
-	if (ret < 0)
-		goto error;
+	btrfs_put_ordered_extent(ordered);
 	extent_clear_unlock_delalloc(inode, file_pos, end, locked_folio, cached,
 				     EXTENT_LOCKED | EXTENT_DELALLOC |
 				     EXTENT_CLEAR_DATA_RESV, 0);
 	return ret;
 
 error:
-	btrfs_cleanup_ordered_extents(inode, file_pos, len);
+	/*
+	 * Clear EXTENT_DELALLOC (decrementing outstanding_extents) and finish
+	 * folio dirty/writeback state before marking the ordered extent
+	 * finished. Otherwise btrfs_finish_one_ordered() (which skips extent
+	 * locking on BTRFS_ORDERED_IOERR) can run btrfs_remove_ordered_extent()
+	 * while outstanding_extents still accounts for EXTENT_DELALLOC, leaving
+	 * a retained metadata reservation in inode->block_rsv that is never
+	 * released.
+	 */
 	extent_clear_unlock_delalloc(inode, file_pos, end, locked_folio, cached,
 				     EXTENT_LOCKED | EXTENT_DELALLOC |
 				     EXTENT_CLEAR_DATA_RESV,
 				     PAGE_UNLOCK | PAGE_START_WRITEBACK |
 				     PAGE_END_WRITEBACK);
+	if (!IS_ERR_OR_NULL(ordered)) {
+		btrfs_finish_ordered_extent(ordered, file_pos, len, false);
+		btrfs_put_ordered_extent(ordered);
+	}
+
 	btrfs_err(inode->root->fs_info,
 		  "%s failed, root=%lld inode=%llu start=%llu len=%llu: %pe",
 		  __func__, btrfs_root_id(inode->root), btrfs_ino(inode),
