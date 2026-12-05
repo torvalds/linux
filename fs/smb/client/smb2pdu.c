@@ -5990,6 +5990,14 @@ SMB2_set_info_init(struct cifs_tcon *tcon, struct TCP_Server_Info *server,
 	unsigned int i, total_len;
 	int rc;
 
+	/*
+	 * data[0] is copied into the request buffer, which holds
+	 * CIFSMaxBufSize bytes beyond the largest SMB2 header; the other
+	 * elements are sent from where they are.
+	 */
+	if (*size > CIFSMaxBufSize)
+		return -E2BIG;
+
 	rc = smb2_plain_req_init(SMB2_SET_INFO, tcon, server,
 				 (void **) &req, &total_len);
 	if (rc)
