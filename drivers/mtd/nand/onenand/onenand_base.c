@@ -1346,8 +1346,8 @@ static int onenand_read_oob_nolock(struct mtd_info *mtd, loff_t from,
 {
 	struct onenand_chip *this = mtd->priv;
 	struct mtd_ecc_stats stats;
-	int read = 0, thislen, column, oobsize;
-	size_t len = ops->ooblen;
+	int thislen, column, oobsize;
+	size_t read = 0, len = ops->ooblen;
 	unsigned int mode = ops->mode;
 	u_char *buf = ops->oobbuf;
 	int ret = 0, readcmd;
@@ -1380,8 +1380,7 @@ static int onenand_read_oob_nolock(struct mtd_info *mtd, loff_t from,
 	while (read < len) {
 		cond_resched();
 
-		thislen = oobsize - column;
-		thislen = min_t(int, thislen, len);
+		thislen = min_t(size_t, oobsize - column, len - read);
 
 		this->command(mtd, readcmd, from, mtd->oobsize);
 
