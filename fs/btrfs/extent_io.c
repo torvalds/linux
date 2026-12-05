@@ -491,7 +491,9 @@ void extent_clear_unlock_delalloc(struct btrfs_inode *inode, u64 start, u64 end,
 				  struct extent_state **cached,
 				  u32 clear_bits, unsigned long page_ops)
 {
-	btrfs_clear_extent_bit(&inode->io_tree, start, end, clear_bits, cached);
+	if (clear_bits != 0)
+		btrfs_clear_extent_bit(&inode->io_tree, start, end, clear_bits,
+				       cached);
 
 	__process_folios_contig(inode->vfs_inode.i_mapping, locked_folio, start,
 				end, page_ops);
