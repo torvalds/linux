@@ -3971,6 +3971,11 @@ setCifsAclRetry:
 	data_offset = param_offset + param_count;
 	byte_count = 3 /* pad */  + param_count;
 
+	if (acllen > CIFSMaxBufSize + MAX_CIFS_HDR_SIZE - data_offset) {
+		cifs_buf_release(pSMB);
+		return -E2BIG;
+	}
+
 	pSMB->DataCount = cpu_to_le32(data_count);
 	pSMB->TotalDataCount = pSMB->DataCount;
 	pSMB->MaxParameterCount = cpu_to_le32(4);
