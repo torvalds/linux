@@ -2263,10 +2263,14 @@ error:
 
 	if (oe_cleanup_len) {
 		const u64 oe_cleanup_end = oe_cleanup_start + oe_cleanup_len - 1;
+
 		btrfs_cleanup_ordered_extents(inode, oe_cleanup_start, oe_cleanup_len);
+		/*
+		 * EXTENT_LOCKED and EXTENT_DELALLOC were already cleared by
+		 * nocow_one_range() or fallback_to_cow(), so don't pass them.
+		 */
 		extent_clear_unlock_delalloc(inode, oe_cleanup_start, oe_cleanup_end,
-					     locked_folio, NULL,
-					     EXTENT_LOCKED | EXTENT_DELALLOC,
+					     locked_folio, NULL, 0,
 					     PAGE_UNLOCK | PAGE_START_WRITEBACK |
 					     PAGE_END_WRITEBACK);
 	}
