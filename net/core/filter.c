@@ -3456,9 +3456,12 @@ static int bpf_skb_net_hdr_pop(struct sk_buff *skb, u32 off, u32 len)
 			/* It was in the removed bytes or before skb->data. */
 			skb_set_transport_header(skb, off);
 		}
-		/* Do not leave the inner transport header in front of @off. */
+		/*
+		 * Do not leave the inner transport header in front of @off. If
+		 * nobody has set it, its offset can have wrapped.
+		 */
 		if (skb->encapsulation &&
-		    skb_inner_transport_offset(skb) < (int)off)
+		    (s16)skb_inner_transport_offset(skb) < (int)off)
 			skb_set_inner_transport_header(skb, off);
 	}
 
