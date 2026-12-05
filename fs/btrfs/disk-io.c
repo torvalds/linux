@@ -4802,13 +4802,13 @@ static void btrfs_destroy_delalloc_inodes(struct btrfs_root *root)
 		btrfs_inode = list_first_entry(&splice, struct btrfs_inode,
 					       delalloc_inodes);
 		btrfs_del_delalloc_inode(btrfs_inode);
-		spin_unlock(&root->delalloc_lock);
 
 		/*
 		 * Make sure we get a live inode and that it'll not disappear
 		 * meanwhile.
 		 */
 		inode = igrab(&btrfs_inode->vfs_inode);
+		spin_unlock(&root->delalloc_lock);
 		if (inode) {
 			unsigned int nofs_flag;
 
