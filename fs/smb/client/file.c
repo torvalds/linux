@@ -8,6 +8,7 @@
  *              Jeremy Allison (jra@samba.org)
  *
  */
+#include <linux/cleanup.h>
 #include <linux/fs.h>
 #include <linux/fs_struct.h>
 #include <linux/filelock.h>
@@ -1603,10 +1604,13 @@ int cifs_open(struct inode *inode, struct file *file)
 			cifs_dbg(FYI, "posix open succeeded\n");
 			posix_open_ok = true;
 		} else if ((rc == -EINVAL) || (rc == -EOPNOTSUPP)) {
-			if (tcon->ses->serverNOS)
-				cifs_dbg(VFS, "server %s of type %s returned unexpected error on SMB posix open, disabling posix open support. Check if server update available.\n",
-					 tcon->ses->ip_addr,
-					 tcon->ses->serverNOS);
+			scoped_guard(spinlock, &tcon->ses->ses_lock) {
+				if (tcon->ses->serverNOS) {
+					cifs_dbg(VFS, "server %s of type %s returned unexpected error on SMB posix open, disabling posix open support. Check if server update available.\n",
+						 tcon->ses->ip_addr,
+						 tcon->ses->serverNOS);
+				}
+			}
 			tcon->broken_posix_open = true;
 		} else if ((rc != -EIO) && (rc != -EREMOTE) &&
 			 (rc != -EOPNOTSUPP)) /* path not found or net err */

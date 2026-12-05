@@ -8,6 +8,7 @@
  *
  */
 
+#include <linux/cleanup.h>
 #include "cifsproto.h"
 #include "smb1proto.h"
 #include "ntlmssp.h"
@@ -214,6 +215,13 @@ static void ascii_ssetup_strings(char **pbcc_area, struct cifs_ses *ses)
 	*pbcc_area = bcc_ptr;
 }
 
+static void ses_replace_str(struct cifs_ses *ses, char **field, char *val)
+{
+	scoped_guard(spinlock, &ses->ses_lock)
+		swap(*field, val);
+	kfree(val);
+}
+
 static void decode_unicode_ssetup(char **pbcc_area, int bleft,
 				  struct cifs_ses *ses)
 {
@@ -222,9 +230,9 @@ static void decode_unicode_ssetup(char **pbcc_area, int bleft,
 
 	cifs_dbg(FYI, "bleft %d\n", bleft);
 
-	kfree(ses->serverOS);
-	ses->serverOS = cifs_strndup_from_utf16(data, bleft, true,
-						ses->local_nls);
+	ses_replace_str(ses, &ses->serverOS,
+			cifs_strndup_from_utf16(data, bleft, true,
+						ses->local_nls));
 	cifs_dbg(FYI, "serverOS=%s\n", ses->serverOS);
 	len = (UniStrnlen((wchar_t *) data, bleft / 2) * 2) + 2;
 	data += len;
@@ -232,9 +240,9 @@ static void decode_unicode_ssetup(char **pbcc_area, int bleft,
 	if (bleft <= 0)
 		return;
 
-	kfree(ses->serverNOS);
-	ses->serverNOS = cifs_strndup_from_utf16(data, bleft, true,
-						 ses->local_nls);
+	ses_replace_str(ses, &ses->serverNOS,
+			cifs_strndup_from_utf16(data, bleft, true,
+						ses->local_nls));
 	cifs_dbg(FYI, "serverNOS=%s\n", ses->serverNOS);
 	len = (UniStrnlen((wchar_t *) data, bleft / 2) * 2) + 2;
 	data += len;
@@ -242,9 +250,9 @@ static void decode_unicode_ssetup(char **pbcc_area, int bleft,
 	if (bleft <= 0)
 		return;
 
-	kfree(ses->serverDomain);
-	ses->serverDomain = cifs_strndup_from_utf16(data, bleft, true,
-						    ses->local_nls);
+	ses_replace_str(ses, &ses->serverDomain,
+			cifs_strndup_from_utf16(data, bleft, true,
+						ses->local_nls));
 	cifs_dbg(FYI, "serverDomain=%s\n", ses->serverDomain);
 
 	return;
@@ -253,6 +261,7 @@ static void decode_unicode_ssetup(char **pbcc_area, int bleft,
 static void decode_ascii_ssetup(char **pbcc_area, __u16 bleft,
 				struct cifs_ses *ses)
 {
+	char *val;
 	int len;
 	char *bcc_ptr = *pbcc_area;
 
@@ -262,15 +271,14 @@ static void decode_ascii_ssetup(char **pbcc_area, __u16 bleft,
 	if (len >= bleft)
 		return;
 
-	kfree(ses->serverOS);
-
-	ses->serverOS = kmalloc(len + 1, GFP_KERNEL);
-	if (ses->serverOS) {
-		memcpy(ses->serverOS, bcc_ptr, len);
-		ses->serverOS[len] = 0;
-		if (strncmp(ses->serverOS, "OS/2", 4) == 0)
+	val = kmalloc(len + 1, GFP_KERNEL);
+	if (val) {
+		memcpy(val, bcc_ptr, len);
+		val[len] = 0;
+		if (strncmp(val, "OS/2", 4) == 0)
 			cifs_dbg(FYI, "OS/2 server\n");
 	}
+	ses_replace_str(ses, &ses->serverOS, val);
 
 	bcc_ptr += len + 1;
 	bleft -= len + 1;
@@ -279,13 +287,12 @@ static void decode_ascii_ssetup(char **pbcc_area, __u16 bleft,
 	if (len >= bleft)
 		return;
 
-	kfree(ses->serverNOS);
-
-	ses->serverNOS = kmalloc(len + 1, GFP_KERNEL);
-	if (ses->serverNOS) {
-		memcpy(ses->serverNOS, bcc_ptr, len);
-		ses->serverNOS[len] = 0;
+	val = kmalloc(len + 1, GFP_KERNEL);
+	if (val) {
+		memcpy(val, bcc_ptr, len);
+		val[len] = 0;
 	}
+	ses_replace_str(ses, &ses->serverNOS, val);
 
 	bcc_ptr += len + 1;
 	bleft -= len + 1;
