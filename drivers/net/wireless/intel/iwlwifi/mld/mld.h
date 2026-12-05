@@ -625,4 +625,12 @@ static inline bool iwl_mld_error_before_recovery(struct iwl_mld *mld)
 
 int iwl_mld_tdls_sta_count(struct iwl_mld *mld);
 
+static inline bool iwl_mld_queue_cmd_has_flags(struct iwl_mld *mld)
+{
+	return iwl_fw_lookup_cmd_ver(mld->fw,
+				     WIDE_ID(DATA_PATH_GROUP,
+					     SCD_QUEUE_CONFIG_CMD),
+				     0) >= 4;
+}
+
 #endif /* __iwl_mld_h__ */
