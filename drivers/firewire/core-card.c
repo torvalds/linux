@@ -548,7 +548,7 @@ static void bm_work(struct work_struct *work)
 		 * may treat it as two, causing a gap count inconsistency
 		 * again. Using a long bus reset prevents this.
 		 */
-		reset_bus(card, card_gap_count != 0);
+		reset_bus(card, card_gap_count != GAP_COUNT_MISMATCHED);
 		/* Will allocate broadcast channel after the reset. */
 	} else {
 		struct fw_device *root_device = fw_node_get_device(root_node);
