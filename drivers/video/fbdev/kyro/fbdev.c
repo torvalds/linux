@@ -687,6 +687,7 @@ static const struct fb_ops kyrofb_ops = {
 	.fb_set_par	= kyrofb_set_par,
 	.fb_setcolreg	= kyrofb_setcolreg,
 	.fb_ioctl	= kyrofb_ioctl,
+	.fb_destroy	= framebuffer_release,
 };
 
 static int kyrofb_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
@@ -802,7 +803,6 @@ static void kyrofb_remove(struct pci_dev *pdev)
 	arch_phys_wc_del(par->wc_cookie);
 
 	unregister_framebuffer(info);
-	framebuffer_release(info);
 }
 
 static int __init kyrofb_init(void)
