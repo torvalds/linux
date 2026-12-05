@@ -1260,7 +1260,6 @@ static int cow_one_range(struct btrfs_inode *inode, struct folio *locked_folio,
 			btrfs_drop_extent_map_range(inode, file_offset,
 						    cur_end, false);
 	}
-	btrfs_put_ordered_extent(ordered);
 	btrfs_dec_block_group_reservations(fs_info, ins->objectid);
 	/*
 	 * Error handling for btrfs_reloc_clone_csums().
@@ -1269,13 +1268,23 @@ static int cow_one_range(struct btrfs_inode *inode, struct folio *locked_folio,
 	 * The accounting will be done by ordered extents.
 	 */
 	if (unlikely(ret < 0)) {
-		btrfs_cleanup_ordered_extents(inode, file_offset, cur_len);
+		/*
+		 * Clear EXTENT_DELALLOC (decrementing outstanding_extents) and
+		 * finish folio dirty/writeback state before marking the ordered
+		 * extent finished. Otherwise btrfs_finish_one_ordered() (which
+		 * skips extent locking on BTRFS_ORDERED_IOERR) can run
+		 * btrfs_remove_ordered_extent() while outstanding_extents still
+		 * accounts for EXTENT_DELALLOC, leaving a retained metadata
+		 * reservation in inode->block_rsv that is never released.
+		 */
 		extent_clear_unlock_delalloc(inode, file_offset, cur_end, locked_folio, cached,
 					     EXTENT_LOCKED | EXTENT_DELALLOC,
 					     PAGE_UNLOCK | PAGE_START_WRITEBACK |
 					     PAGE_END_WRITEBACK);
+		btrfs_finish_ordered_extent(ordered, file_offset, cur_len, false);
 		mapping_set_error(inode->vfs_inode.i_mapping, -EIO);
 	}
+	btrfs_put_ordered_extent(ordered);
 	*ret_alloc_size = cur_len;
 	return ret;
 
