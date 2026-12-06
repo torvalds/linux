@@ -1204,7 +1204,7 @@ static void pvcalls_front_remove(struct xenbus_device *dev)
 	}
 	if (bedata->ref != -1)
 		gnttab_end_foreign_access(bedata->ref, NULL);
-	kfree(bedata->ring.sring);
+	free_page((unsigned long)bedata->ring.sring);
 	kfree(bedata);
 	xenbus_switch_state(dev, XenbusStateClosed);
 }
