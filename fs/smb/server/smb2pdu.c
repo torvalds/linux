@@ -9554,8 +9554,6 @@ static int smb2_set_info_sec(struct ksmbd_file *fp, int addition_info,
 {
 	struct smb_ntsd *pntsd = (struct smb_ntsd *)buffer;
 
-	fp->saccess |= FILE_SHARE_DELETE_LE;
-
 	if (!(fp->daccess & (FILE_WRITE_DAC_LE | FILE_WRITE_OWNER_LE)))
 		return -EACCES;
 
