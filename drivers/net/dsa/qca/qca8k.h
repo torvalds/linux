@@ -176,7 +176,7 @@
 
 /* EEE control registers */
 #define QCA8K_REG_EEE_CTRL				0x100
-#define  QCA8K_REG_EEE_CTRL_LPI_EN(_i)			((_i + 1) * 2)
+#define  QCA8K_REG_EEE_CTRL_LPI_EN(_i)			BIT(2 + (_i) * 2)
 
 /* TRUNK_HASH_EN registers */
 #define QCA8K_TRUNK_HASH_EN_CTRL			0x270
