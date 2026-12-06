@@ -349,9 +349,23 @@ static int send_to_group(__u32 mask, const void *data, int data_type,
 	/* clear ignored on inode modification */
 	if (mask & FS_MODIFY) {
 		fsnotify_foreach_iter_mark_type(iter_info, mark, type) {
-			if (!(READ_ONCE(mark->flags) &
+			/* The flag is never cleared once set */
+			if (READ_ONCE(mark->flags) &
+			    FSNOTIFY_MARK_FLAG_IGNORED_SURV_MODIFY)
+				continue;
+			/* Most marks have no ignore mask to clear */
+			if (!READ_ONCE(mark->ignore_mask))
+				continue;
+			/*
+			 * The ignore mask and the mark flags are updated
+			 * under mark->lock, so check the flag again and clear
+			 * the ignore mask under that lock.
+			 */
+			spin_lock(&mark->lock);
+			if (!(mark->flags &
 			      FSNOTIFY_MARK_FLAG_IGNORED_SURV_MODIFY))
-				mark->ignore_mask = 0;
+				WRITE_ONCE(mark->ignore_mask, 0);
+			spin_unlock(&mark->lock);
 		}
 	}
 
