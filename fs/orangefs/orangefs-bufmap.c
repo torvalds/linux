@@ -4,6 +4,7 @@
  *
  * See COPYING in top-level directory.
  */
+#include <linux/overflow.h>
 #include "protocol.h"
 #include "orangefs-kernel.h"
 #include "orangefs-bufmap.h"
@@ -477,6 +478,7 @@ unpin:
 int orangefs_bufmap_initialize(struct ORANGEFS_dev_map_desc *user_desc)
 {
 	struct orangefs_bufmap *bufmap;
+	int expected_size;
 	int ret = -EINVAL;
 
 	gossip_debug(GOSSIP_BUFMAP_DEBUG,
@@ -486,9 +488,9 @@ int orangefs_bufmap_initialize(struct ORANGEFS_dev_map_desc *user_desc)
 		     user_desc->size,
 		     user_desc->count);
 
-	if (user_desc->total_size < 0 ||
-	    user_desc->size < 0 ||
-	    user_desc->count < 0)
+	if (user_desc->total_size <= 0 ||
+	    user_desc->size <= 0 ||
+	    user_desc->count <= 0)
 		goto out;
 
 	/*
@@ -510,7 +512,9 @@ int orangefs_bufmap_initialize(struct ORANGEFS_dev_map_desc *user_desc)
 		goto out;
 	}
 
-	if (user_desc->total_size != (user_desc->size * user_desc->count)) {
+	if (check_mul_overflow(user_desc->size, user_desc->count,
+			       &expected_size) ||
+	    user_desc->total_size != expected_size) {
 		gossip_err("orangefs error: user provided an oddly sized buffer: (%d, %d, %d)\n",
 			   user_desc->total_size,
 			   user_desc->size,
