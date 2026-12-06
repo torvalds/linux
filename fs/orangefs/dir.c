@@ -117,7 +117,10 @@ again:
 	 * The maximum size is size per entry times the 512 entries plus
 	 * the header.  This is well under the limit.
 	 */
-	if (op->downcall.trailer_size > PART_SIZE) {
+	if (!op->downcall.trailer_buf ||
+	    op->downcall.trailer_size <
+	    (__s64)sizeof(struct orangefs_readdir_response_s) ||
+	    op->downcall.trailer_size > PART_SIZE) {
 		vfree(op->downcall.trailer_buf);
 		od->error = -EIO;
 		return -EIO;
