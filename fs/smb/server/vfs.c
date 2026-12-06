@@ -742,30 +742,17 @@ out1:
 	return err;
 }
 
-int ksmbd_vfs_check_rename_share(struct ksmbd_work *work,
-				 const struct path *old_path)
+int ksmbd_vfs_check_rename_share(const struct path *old_path)
 {
-	struct ksmbd_file *parent_fp;
 	struct dentry *parent;
 	int err = 0;
 
 	parent = dget_parent(old_path->dentry);
-	if (!d_inode(parent)) {
-		dput(parent);
-		return 0;
-	}
-	parent_fp = ksmbd_lookup_fd_inode(parent);
-	dput(parent);
-	if (!parent_fp)
-		return 0;
-
-	if ((parent_fp->daccess & FILE_DELETE_LE) ||
-	    (!parent_fp->attrib_only &&
-	     !(parent_fp->saccess & FILE_SHARE_DELETE_LE))) {
+	if (d_inode(parent) && ksmbd_dir_blocks_rename(parent)) {
 		ksmbd_debug(VFS, "parent dir blocks delete sharing\n");
 		err = -ESHARE;
 	}
-	ksmbd_fd_put(work, parent_fp);
+	dput(parent);
 	return err;
 }
 
@@ -854,7 +841,7 @@ retry:
 		goto out3;
 	}
 
-	err = ksmbd_vfs_check_rename_share(work, old_path);
+	err = ksmbd_vfs_check_rename_share(old_path);
 	if (err)
 		goto out3;
 

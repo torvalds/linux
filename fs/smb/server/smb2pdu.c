@@ -9029,7 +9029,7 @@ static int smb2_rename(struct ksmbd_work *work,
 	if (!file_info->ReplaceIfExists)
 		flags = RENAME_NOREPLACE;
 
-	rc = ksmbd_vfs_check_rename_share(work, &fp->filp->f_path);
+	rc = ksmbd_vfs_check_rename_share(&fp->filp->f_path);
 	if (rc)
 		goto out;
 

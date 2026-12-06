@@ -693,8 +693,8 @@ static void __ksmbd_remove_durable_fd(struct ksmbd_file *fp)
 	idr_remove(global_ft.idr, fp->persistent_id);
 	/*
 	 * Clear persistent_id so a later __ksmbd_close_fd() that runs from a
-	 * delayed putter (e.g. when a concurrent ksmbd_lookup_fd_inode()
-	 * walker held the final reference) does not re-issue idr_remove() on
+	 * delayed putter (e.g. when another holder of a reference dropped
+	 * the final one) does not re-issue idr_remove() on
 	 * an id that idr_alloc_cyclic() may have already handed out to a new
 	 * durable handle.
 	 */
@@ -1464,30 +1464,39 @@ struct ksmbd_file *ksmbd_lookup_fd_cguid(char *cguid)
 	return fp;
 }
 
-struct ksmbd_file *ksmbd_lookup_fd_inode(struct dentry *dentry)
+/*
+ * Returns whether an open handle of the directory @dir blocks the rename of
+ * an entry in it, because the handle has DELETE access or does not share
+ * delete. Only the first handle of @dir on the list is checked, and none if
+ * that handle is being closed. No reference to the handle is taken, so the
+ * check cannot close it and can run under the locks of the rename.
+ */
+bool ksmbd_dir_blocks_rename(struct dentry *dir)
 {
 	struct ksmbd_file	*lfp;
 	struct ksmbd_inode	*ci;
-	struct inode		*inode = d_inode(dentry);
+	struct inode		*inode = d_inode(dir);
+	bool			ret = false;
 
 	read_lock(&inode_hash_lock);
-	ci = __ksmbd_inode_lookup(dentry);
+	ci = __ksmbd_inode_lookup(dir);
 	read_unlock(&inode_hash_lock);
 	if (!ci)
-		return NULL;
+		return false;
 
 	down_read(&ci->m_lock);
 	list_for_each_entry(lfp, &ci->m_fp_list, node) {
-		if (inode == file_inode(lfp->filp)) {
-			lfp = ksmbd_fp_get(lfp);
-			up_read(&ci->m_lock);
-			ksmbd_inode_put(ci);
-			return lfp;
-		}
+		if (inode != file_inode(lfp->filp))
+			continue;
+		if (lfp->f_state == FP_INITED && atomic_read(&lfp->refcount))
+			ret = (lfp->daccess & FILE_DELETE_LE) ||
+			      (!lfp->attrib_only &&
+			       !(lfp->saccess & FILE_SHARE_DELETE_LE));
+		break;
 	}
 	up_read(&ci->m_lock);
 	ksmbd_inode_put(ci);
-	return NULL;
+	return ret;
 }
 
 bool ksmbd_has_other_nonposix_open(struct dentry *dentry)
@@ -1924,9 +1933,9 @@ static void ksmbd_scavenger_dispose_dh(struct ksmbd_file *fp)
 
 	/*
 	 * Drop both the durable lifetime reference and the transient reference
-	 * taken by the scavenger under global_ft.lock.  If a concurrent
-	 * ksmbd_lookup_fd_inode() (or any other m_fp_list walker) snatched fp
-	 * before the unlink above, that holder owns the final close via
+	 * taken by the scavenger under global_ft.lock.  If another holder
+	 * took a reference to fp before the unlink above, that holder owns
+	 * the final close via
 	 * ksmbd_fd_put() -> __ksmbd_close_fd().  Otherwise the scavenger is
 	 * the last putter and finalises fp here.
 	 */
@@ -2003,9 +2012,9 @@ again:
 					__ksmbd_remove_durable_fd(fp);
 					/*
 					 * Take a transient reference so fp
-					 * cannot be freed by an in-flight
-					 * ksmbd_lookup_fd_inode() that found
-					 * it through f_ci->m_fp_list while we
+					 * cannot be freed by another holder
+					 * that found it through
+					 * f_ci->m_fp_list while we
 					 * drop global_ft.lock and reach the
 					 * m_fp_list unlink in
 					 * ksmbd_scavenger_dispose_dh().
