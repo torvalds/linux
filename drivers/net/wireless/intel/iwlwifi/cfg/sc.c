@@ -13,7 +13,7 @@
 #define IWL_SC_UCODE_CORE_MAX	109
 
 /* Lowest firmware core release supported */
-#define IWL_SC_UCODE_CORE_MIN	102
+#define IWL_SC_UCODE_CORE_MIN	107
 
 #define IWL_SC_A_FM_B_FW_PRE		"iwlwifi-sc-a0-fm-b0"
 #define IWL_SC_A_FM_C_FW_PRE		"iwlwifi-sc-a0-fm-c0"
