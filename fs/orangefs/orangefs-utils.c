@@ -473,7 +473,7 @@ static int PINT_errno_mapping[] = {
 
 int orangefs_normalize_to_errno(__s32 error_code)
 {
-	__u32 i;
+	__u32 i, mag;
 
 	/* Success */
 	if (error_code == 0) {
@@ -485,7 +485,9 @@ int orangefs_normalize_to_errno(__s32 error_code)
 	} else if (error_code > 0) {
 		gossip_err("orangefs: error status received.\n");
 		gossip_err("orangefs: assuming error code is inverted.\n");
-		error_code = -error_code;
+		mag = (__u32)error_code;
+	} else {
+		mag = -(__u32)error_code;
 	}
 
 	/*
@@ -497,8 +499,8 @@ int orangefs_normalize_to_errno(__s32 error_code)
 	 * Convert ORANGEFS error values into errno values suitable for return
 	 * from the kernel.
 	 */
-	if ((-error_code) & ORANGEFS_NON_ERRNO_ERROR_BIT) {
-		if (((-error_code) &
+	if (mag & ORANGEFS_NON_ERRNO_ERROR_BIT) {
+		if ((mag &
 		    (ORANGEFS_ERROR_NUMBER_BITS|ORANGEFS_NON_ERRNO_ERROR_BIT|
 		    ORANGEFS_ERROR_BIT)) == ORANGEFS_ECANCEL) {
 			/*
@@ -515,9 +517,9 @@ int orangefs_normalize_to_errno(__s32 error_code)
 		}
 
 	/* Convert ORANGEFS encoded errno values into regular errno values. */
-	} else if ((-error_code) & ORANGEFS_ERROR_BIT) {
-		i = (-error_code) & ~(ORANGEFS_ERROR_BIT|ORANGEFS_ERROR_CLASS_BITS);
-		if (i < ARRAY_SIZE(PINT_errno_mapping))
+	} else if (mag & ORANGEFS_ERROR_BIT) {
+		i = mag & ~(ORANGEFS_ERROR_BIT|ORANGEFS_ERROR_CLASS_BITS);
+		if (i > 0 && i < ARRAY_SIZE(PINT_errno_mapping))
 			error_code = -PINT_errno_mapping[i];
 		else
 			error_code = -EINVAL;
