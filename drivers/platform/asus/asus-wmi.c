@@ -2462,18 +2462,18 @@ static void asus_hotplug_work(struct work_struct *work)
 
 static int asus_setup_pci_hotplug(struct asus_wmi *asus)
 {
-	int ret = -ENOMEM;
 	struct pci_bus *bus = pci_find_bus(0, 1);
+	struct workqueue_struct *workqueue;
+	int ret;
 
 	if (!bus) {
 		pr_err("Unable to find wifi PCI bus\n");
 		return -ENODEV;
 	}
 
-	asus->hotplug_workqueue =
-	    create_singlethread_workqueue("hotplug_workqueue");
-	if (!asus->hotplug_workqueue)
-		goto error_workqueue;
+	workqueue = create_singlethread_workqueue("hotplug_workqueue");
+	if (!workqueue)
+		return -ENOMEM;
 
 	INIT_WORK(&asus->hotplug_work, asus_hotplug_work);
 
@@ -2482,16 +2482,19 @@ static int asus_setup_pci_hotplug(struct asus_wmi *asus)
 	ret = pci_hp_register(&asus->hotplug_slot, bus, 0, "asus-wifi");
 	if (ret) {
 		pr_err("Unable to register hotplug slot - %d\n", ret);
-		goto error_register;
+		asus->hotplug_slot.ops = NULL;
+		/*
+		 * If another driver owns PCI hotplug, the notifier can
+		 * still update the WLAN rfkill state.
+		 */
+		if (ret != -EBUSY) {
+			destroy_workqueue(workqueue);
+			return ret;
+		}
 	}
 
+	asus->hotplug_workqueue = workqueue;
 	return 0;
-
-error_register:
-	asus->hotplug_slot.ops = NULL;
-	destroy_workqueue(asus->hotplug_workqueue);
-error_workqueue:
-	return ret;
 }
 
 /*
@@ -2574,9 +2577,13 @@ static void asus_wmi_rfkill_exit(struct asus_wmi *asus)
 	if (asus->driver->wlan_ctrl_by_user && ashs_present())
 		return;
 
-	asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P5");
-	asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P6");
-	asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P7");
+	if (asus->hotplug_workqueue) {
+		asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P5");
+		asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P6");
+		asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P7");
+		destroy_workqueue(asus->hotplug_workqueue);
+		asus->hotplug_workqueue = NULL;
+	}
 	if (asus->wlan.rfkill) {
 		rfkill_unregister(asus->wlan.rfkill);
 		rfkill_destroy(asus->wlan.rfkill);
@@ -2589,8 +2596,6 @@ static void asus_wmi_rfkill_exit(struct asus_wmi *asus)
 	asus_rfkill_hotplug(asus);
 	if (asus->hotplug_slot.ops)
 		pci_hp_deregister(&asus->hotplug_slot);
-	if (asus->hotplug_workqueue)
-		destroy_workqueue(asus->hotplug_workqueue);
 
 	if (asus->bluetooth.rfkill) {
 		rfkill_unregister(asus->bluetooth.rfkill);
@@ -2666,12 +2671,8 @@ static int asus_wmi_rfkill_init(struct asus_wmi *asus)
 		goto exit;
 
 	result = asus_setup_pci_hotplug(asus);
-	/*
-	 * If we get -EBUSY then something else is handling the PCI hotplug -
-	 * don't fail in this case
-	 */
-	if (result == -EBUSY)
-		result = 0;
+	if (result)
+		goto exit;
 
 	asus_register_rfkill_notifier(asus, "\\_SB.PCI0.P0P5");
 	asus_register_rfkill_notifier(asus, "\\_SB.PCI0.P0P6");
