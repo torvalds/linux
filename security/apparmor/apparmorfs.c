@@ -2878,8 +2878,15 @@ static const char *policy_get_link(struct dentry *dentry,
 		return ERR_PTR(-ECHILD);
 
 	ns = aa_get_current_ns();
-	path.mnt = mntget(aafs_mnt);
+	/* ns->lock serializes against __aafs_ns_rmdir() clearing ns->dents */
+	mutex_lock_nested(&ns->lock, ns->level);
 	path.dentry = dget(ns_dir(ns));
+	mutex_unlock(&ns->lock);
+	if (!path.dentry) {
+		aa_put_ns(ns);
+		return ERR_PTR(-ENOENT);
+	}
+	path.mnt = mntget(aafs_mnt);
 	error = nd_jump_link(&path);
 	aa_put_ns(ns);
 
