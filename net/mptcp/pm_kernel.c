@@ -314,6 +314,7 @@ static void mptcp_mpc_endpoint_setup(struct mptcp_sock *msk)
 	pernet = pm_nl_get_pernet_from_msk(msk);
 
 	mptcp_local_address((struct sock_common *)msk->first, &mpc_addr);
+	mpc_addr.port = 0; /* entries for ID0 don't have a specific port */
 	rcu_read_lock();
 	entry = __lookup_addr(pernet, &mpc_addr);
 	if (entry) {
@@ -368,7 +369,7 @@ static void mptcp_pm_create_subflow_or_signal_addr(struct mptcp_sock *msk)
 
 		/* Special case for ID0: set the correct ID */
 		endp_id = local.addr.id;
-		if (endp_id == msk->mpc_endpoint_id)
+		if (endp_id == msk->mpc_endpoint_id && local.addr.port == 0)
 			local.addr.id = 0;
 
 		/* If the alloc fails, we are on memory pressure, not worth
@@ -409,7 +410,7 @@ subflow:
 		__clear_bit(local.addr.id, msk->pm.id_avail_bitmap);
 
 		/* Special case for ID0: set the correct ID */
-		if (local.addr.id == msk->mpc_endpoint_id)
+		if (local.addr.id == msk->mpc_endpoint_id && !local.addr.port)
 			local.addr.id = 0;
 		else /* local_addr_used is not decr for ID 0 */
 			msk->pm.local_addr_used++;
@@ -977,6 +978,7 @@ static int mptcp_nl_add_subflow_or_signal_addr(struct net *net,
 
 		/* if the endp linked to the init sf is re-added with a != ID */
 		mptcp_local_address((struct sock_common *)msk, &mpc_addr);
+		mpc_addr.port = 0; /* entries for ID0 don't have a port */
 
 		lock_sock(sk);
 		spin_lock_bh(&msk->pm.lock);
