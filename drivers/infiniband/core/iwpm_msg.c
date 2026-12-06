@@ -106,6 +106,7 @@ int iwpm_register_pid(struct iwpm_dev_data *pm_msg, u8 nl_client)
 		goto pid_query_error;
 
 	nlmsg_end(skb, nlh);
+	nlmsg_request->data.dev = *pm_msg;
 
 	pr_debug("%s: Multicasting a nlmsg (dev = %s ifname = %s iwpm = %s)\n",
 		__func__, pm_msg->dev_name, pm_msg->if_name, iwpm_ulib_name);
@@ -117,8 +118,8 @@ int iwpm_register_pid(struct iwpm_dev_data *pm_msg, u8 nl_client)
 		err_str = "Unable to send a nlmsg";
 		goto pid_query_error;
 	}
-	nlmsg_request->req_buffer = pm_msg;
 	ret = iwpm_wait_complete_req(nlmsg_request);
+	kref_put(&nlmsg_request->kref, iwpm_free_nlmsg_request);
 	return ret;
 pid_query_error:
 	pr_info("%s: %s (client = %u)\n", __func__, err_str, nl_client);
@@ -195,7 +196,7 @@ int iwpm_add_mapping(struct iwpm_sa_data *pm_msg, u8 nl_client)
 	}
 
 	nlmsg_end(skb, nlh);
-	nlmsg_request->req_buffer = pm_msg;
+	nlmsg_request->data.sa = *pm_msg;
 
 	ret = rdma_nl_unicast_wait(&init_net, skb, iwpm_user_pid);
 	if (ret) {
@@ -205,6 +206,9 @@ int iwpm_add_mapping(struct iwpm_sa_data *pm_msg, u8 nl_client)
 		goto add_mapping_error;
 	}
 	ret = iwpm_wait_complete_req(nlmsg_request);
+	if (!ret)
+		*pm_msg = nlmsg_request->data.sa;
+	kref_put(&nlmsg_request->kref, iwpm_free_nlmsg_request);
 	return ret;
 add_mapping_error:
 	pr_info("%s: %s (client = %u)\n", __func__, err_str, nl_client);
@@ -286,7 +290,7 @@ int iwpm_add_and_query_mapping(struct iwpm_sa_data *pm_msg, u8 nl_client)
 	}
 
 	nlmsg_end(skb, nlh);
-	nlmsg_request->req_buffer = pm_msg;
+	nlmsg_request->data.sa = *pm_msg;
 
 	ret = rdma_nl_unicast_wait(&init_net, skb, iwpm_user_pid);
 	if (ret) {
@@ -295,6 +299,9 @@ int iwpm_add_and_query_mapping(struct iwpm_sa_data *pm_msg, u8 nl_client)
 		goto query_mapping_error;
 	}
 	ret = iwpm_wait_complete_req(nlmsg_request);
+	if (!ret)
+		*pm_msg = nlmsg_request->data.sa;
+	kref_put(&nlmsg_request->kref, iwpm_free_nlmsg_request);
 	return ret;
 query_mapping_error:
 	pr_info("%s: %s (client = %u)\n", __func__, err_str, nl_client);
@@ -414,7 +421,7 @@ int iwpm_register_pid_cb(struct sk_buff *skb, struct netlink_callback *cb)
 		kref_put(&nlmsg_request->kref, iwpm_free_nlmsg_request);
 		return -EINVAL;
 	}
-	pm_msg = nlmsg_request->req_buffer;
+	pm_msg = &nlmsg_request->data.dev;
 	nl_client = nlmsg_request->nl_client;
 	dev_name = (char *)nla_data(nltb[IWPM_NLA_RREG_IBDEV_NAME]);
 	iwpm_name = (char *)nla_data(nltb[IWPM_NLA_RREG_ULIB_NAME]);
@@ -493,7 +500,7 @@ int iwpm_add_mapping_cb(struct sk_buff *skb, struct netlink_callback *cb)
 		kref_put(&nlmsg_request->kref, iwpm_free_nlmsg_request);
 		return -EINVAL;
 	}
-	pm_msg = nlmsg_request->req_buffer;
+	pm_msg = &nlmsg_request->data.sa;
 	local_sockaddr = (struct sockaddr_storage *)
 			nla_data(nltb[IWPM_NLA_RMANAGE_ADDR]);
 	mapped_sockaddr = (struct sockaddr_storage *)
@@ -577,7 +584,7 @@ int iwpm_add_and_query_mapping_cb(struct sk_buff *skb,
 		kref_put(&nlmsg_request->kref, iwpm_free_nlmsg_request);
 		return -EINVAL;
 	}
-	pm_msg = nlmsg_request->req_buffer;
+	pm_msg = &nlmsg_request->data.sa;
 	local_sockaddr = (struct sockaddr_storage *)
 			nla_data(nltb[IWPM_NLA_RQUERY_LOCAL_ADDR]);
 	remote_sockaddr = (struct sockaddr_storage *)
