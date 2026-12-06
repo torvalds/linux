@@ -540,6 +540,8 @@ static void mt_get_feature(struct hid_device *hdev, struct hid_report *report)
 	if (ret < 0) {
 		dev_warn(&hdev->dev, "failed to fetch feature %d\n",
 			 report->id);
+	} else if (ret == 0) {
+		hid_dbg(hdev, "empty feature report %d\n", report->id);
 	} else {
 		/*
 		 * The report ID in the request and the response should match.
