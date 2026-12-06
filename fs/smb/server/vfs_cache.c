@@ -397,22 +397,36 @@ int ksmbd_query_inode_status(struct dentry *dentry)
 	return ret;
 }
 
-bool ksmbd_inode_pending_delete(struct ksmbd_file *fp)
+/* Whether the file itself is marked for deletion, not only a stream of it */
+bool ksmbd_inode_file_pending_delete(struct ksmbd_file *fp)
 {
 	struct ksmbd_inode *ci = fp->f_ci;
-	int ret;
+	bool ret;
 
 	down_read(&ci->m_lock);
-	ret = (ci->m_flags & S_DEL_PENDING);
+	ret = ci->m_flags & S_DEL_PENDING;
 	up_read(&ci->m_lock);
-	if (ret || !ksmbd_stream_fd(fp))
-		return ret;
+	return ret;
+}
+
+/* Whether fp is a stream handle that marked its stream for deletion */
+bool ksmbd_fd_stream_pending_delete(struct ksmbd_file *fp)
+{
+	bool ret;
+
+	if (!ksmbd_stream_fd(fp))
+		return false;
 
 	spin_lock(&fp->f_lock);
 	ret = fp->stream_del_pending;
 	spin_unlock(&fp->f_lock);
-
 	return ret;
+}
+
+bool ksmbd_inode_pending_delete(struct ksmbd_file *fp)
+{
+	return ksmbd_inode_file_pending_delete(fp) ||
+	       ksmbd_fd_stream_pending_delete(fp);
 }
 
 void ksmbd_set_inode_pending_delete(struct ksmbd_file *fp)

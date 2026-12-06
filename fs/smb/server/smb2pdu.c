@@ -7468,6 +7468,7 @@ static int get_file_standard_info(struct smb2_query_info_rsp *rsp,
 {
 	struct smb2_file_standard_info *sinfo;
 	unsigned int delete_pending;
+	bool file_pending;
 	struct kstat stat;
 	int ret;
 
@@ -7476,7 +7477,8 @@ static int get_file_standard_info(struct smb2_query_info_rsp *rsp,
 		return ret;
 
 	sinfo = (struct smb2_file_standard_info *)rsp->Buffer;
-	delete_pending = ksmbd_inode_pending_delete(fp);
+	file_pending = ksmbd_inode_file_pending_delete(fp);
+	delete_pending = file_pending || ksmbd_fd_stream_pending_delete(fp);
 
 	if (ksmbd_stream_fd(fp) == false) {
 		sinfo->AllocationSize = cpu_to_le64(fp->allocation_size);
@@ -7487,7 +7489,7 @@ static int get_file_standard_info(struct smb2_query_info_rsp *rsp,
 		sinfo->AllocationSize = cpu_to_le64((u64)seof);
 		sinfo->EndOfFile = cpu_to_le64((u64)seof);
 	}
-	sinfo->NumberOfLinks = cpu_to_le32(get_nlink(&stat) - delete_pending);
+	sinfo->NumberOfLinks = cpu_to_le32(get_nlink(&stat) - file_pending);
 	sinfo->DeletePending = delete_pending;
 	sinfo->Directory = S_ISDIR(stat.mode) ? 1 : 0;
 	rsp->OutputBufferLength =
@@ -7515,6 +7517,7 @@ static int get_file_all_info(struct ksmbd_work *work,
 	struct ksmbd_conn *conn = work->conn;
 	struct smb2_file_all_info *file_info;
 	unsigned int delete_pending;
+	bool file_pending;
 	struct kstat stat;
 	int conv_len;
 	char *filename;
@@ -7547,7 +7550,8 @@ static int get_file_all_info(struct ksmbd_work *work,
 	}
 
 	ksmbd_debug(SMB, "filename = %s\n", filename);
-	delete_pending = ksmbd_inode_pending_delete(fp);
+	file_pending = ksmbd_inode_file_pending_delete(fp);
+	delete_pending = file_pending || ksmbd_fd_stream_pending_delete(fp);
 	file_info = (struct smb2_file_all_info *)rsp->Buffer;
 
 	file_info->CreationTime = cpu_to_le64(fp->create_time);
@@ -7568,7 +7572,7 @@ static int get_file_all_info(struct ksmbd_work *work,
 		file_info->EndOfFile = cpu_to_le64((u64)seof);
 	}
 	file_info->NumberOfLinks =
-			cpu_to_le32(get_nlink(&stat) - delete_pending);
+			cpu_to_le32(get_nlink(&stat) - file_pending);
 	file_info->DeletePending = delete_pending;
 	file_info->Directory = S_ISDIR(stat.mode) ? 1 : 0;
 	file_info->Pad2 = 0;

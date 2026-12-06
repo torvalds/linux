@@ -268,6 +268,8 @@ enum KSMBD_INODE_STATUS {
 };
 
 int ksmbd_query_inode_status(struct dentry *dentry);
+bool ksmbd_inode_file_pending_delete(struct ksmbd_file *fp);
+bool ksmbd_fd_stream_pending_delete(struct ksmbd_file *fp);
 bool ksmbd_inode_pending_delete(struct ksmbd_file *fp);
 void ksmbd_set_inode_pending_delete(struct ksmbd_file *fp);
 void ksmbd_clear_inode_pending_delete(struct ksmbd_file *fp);
