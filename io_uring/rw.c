@@ -76,7 +76,11 @@ static int io_import_vec(int ddir, struct io_kiocb *req,
 	int ret, nr_segs;
 	struct iovec *iov;
 
+	ret = io_vec_reserve(&io->vec, uvec_segs);
+	if (unlikely(ret))
+		return ret;
 	if (io->vec.iovec) {
+		io_req_set_flags(req, REQ_F_NEED_CLEANUP);
 		nr_segs = io->vec.nr;
 		iov = io->vec.iovec;
 	} else {

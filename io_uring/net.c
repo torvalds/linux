@@ -217,7 +217,11 @@ static int io_net_import_vec(struct io_kiocb *req, struct io_async_msghdr *iomsg
 	struct iovec *iov;
 	int ret, nr_segs;
 
+	ret = io_vec_reserve(&iomsg->vec, uvec_seg);
+	if (unlikely(ret))
+		return ret;
 	if (iomsg->vec.iovec) {
+		io_req_set_flags(req, REQ_F_NEED_CLEANUP);
 		nr_segs = iomsg->vec.nr;
 		iov = iomsg->vec.iovec;
 	} else {
