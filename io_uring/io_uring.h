@@ -364,7 +364,7 @@ static inline bool
 io_uring_alloc_cached_async_data(struct io_alloc_cache *cache,
 				 struct io_kiocb *req)
 {
-	if (!io_cache_alloc(cache, GFP_KERNEL, &req->async_data))
+	if (!io_cache_alloc(cache, GFP_KERNEL_ACCOUNT, &req->async_data))
 		return false;
 
 	io_req_set_flags(req, REQ_F_ASYNC_DATA);
@@ -376,7 +376,7 @@ static inline void *io_uring_alloc_async_data(struct io_kiocb *req)
 	const struct io_issue_def *def = &io_issue_defs[req->opcode];
 
 	WARN_ON_ONCE(!def->async_size);
-	req->async_data = kmalloc(def->async_size, GFP_KERNEL);
+	req->async_data = kmalloc(def->async_size, GFP_KERNEL_ACCOUNT);
 	if (req->async_data)
 		io_req_set_flags(req, REQ_F_ASYNC_DATA);
 	return req->async_data;
