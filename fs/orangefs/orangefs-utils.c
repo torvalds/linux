@@ -212,7 +212,7 @@ static void orangefs_make_bad_inode(struct inode *inode)
 	}
 }
 
-static int orangefs_inode_is_stale(struct inode *inode,
+static bool orangefs_inode_is_stale(struct inode *inode,
     struct ORANGEFS_sys_attr_s *attrs, char *link_target)
 {
 	struct orangefs_inode_s *orangefs_inode = ORANGEFS_I(inode);
@@ -221,16 +221,12 @@ static int orangefs_inode_is_stale(struct inode *inode,
 	 * If the inode type or symlink target have changed then this
 	 * inode is stale.
 	 */
-	if (type == -1 || inode_wrong_type(inode, type)) {
-		orangefs_make_bad_inode(inode);
-		return 1;
-	}
+	if (type == -1 || inode_wrong_type(inode, type))
+		return true;
 	if (type == S_IFLNK && strncmp(orangefs_inode->link_target,
-	    link_target, ORANGEFS_NAME_MAX)) {
-		orangefs_make_bad_inode(inode);
-		return 1;
-	}
-	return 0;
+	    link_target, ORANGEFS_NAME_MAX))
+		return true;
+	return false;
 }
 
 int orangefs_inode_getattr(struct inode *inode, int flags)
@@ -297,14 +293,14 @@ again2:
 		goto out_unlock;
 	}
 
-	if (!(flags & ORANGEFS_GETATTR_NEW)) {
-		ret = orangefs_inode_is_stale(inode,
-		    &new_op->downcall.resp.getattr.attributes,
-		    new_op->downcall.resp.getattr.link_target);
-		if (ret) {
-			ret = -ESTALE;
-			goto out_unlock;
-		}
+	if (!(flags & ORANGEFS_GETATTR_NEW) &&
+	    orangefs_inode_is_stale(inode,
+				    &new_op->downcall.resp.getattr.attributes,
+				    new_op->downcall.resp.getattr.link_target)) {
+		spin_unlock(&inode->i_lock);
+		orangefs_make_bad_inode(inode);
+		ret = -ESTALE;
+		goto out;
 	}
 
 	type = orangefs_inode_type(new_op->
@@ -348,9 +344,10 @@ again2:
 	/* i.e. -1 */
 	default:
 		/* XXX: ESTALE?  This is what is done if it is not new. */
+		spin_unlock(&inode->i_lock);
 		orangefs_make_bad_inode(inode);
 		ret = -ESTALE;
-		goto out_unlock;
+		goto out;
 	}
 
 	inode->i_uid = make_kuid(&init_user_ns, new_op->
@@ -402,9 +399,12 @@ int orangefs_inode_check_changed(struct inode *inode)
 	if (ret != 0)
 		goto out;
 
-	ret = orangefs_inode_is_stale(inode,
+	if (orangefs_inode_is_stale(inode,
 	    &new_op->downcall.resp.getattr.attributes,
-	    new_op->downcall.resp.getattr.link_target);
+	    new_op->downcall.resp.getattr.link_target)) {
+		orangefs_make_bad_inode(inode);
+		ret = 1;
+	}
 out:
 	op_release(new_op);
 	return ret;
