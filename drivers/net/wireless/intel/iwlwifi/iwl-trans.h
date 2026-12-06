@@ -795,6 +795,7 @@ struct iwl_cmd_meta {
  * @pcie_link_speed: current PCIe link speed (%PCI_EXP_LNKSTA_CLS_*),
  *	only valid for discrete (not integrated) NICs
  * @num_rxqs: number of RX queues allocated by the transport
+ * @rx_split_rb: the device may be able to create split RBs
  */
 struct iwl_trans_info {
 	const char *name;
@@ -807,6 +808,7 @@ struct iwl_trans_info {
 	u32 hw_id;
 	u8 pcie_link_speed;
 	u8 num_rxqs;
+	bool rx_split_rb;
 };
 
 struct iwl_trans_ops;
