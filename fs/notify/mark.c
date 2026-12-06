@@ -254,11 +254,13 @@ static bool __fsnotify_recalc_mask(struct fsnotify_mark_connector *conn)
 	if (!fsnotify_valid_obj_type(conn->type))
 		return NULL;
 	hlist_for_each_entry(mark, &conn->list, obj_list) {
-		if (!(mark->flags & FSNOTIFY_MARK_FLAG_ATTACHED))
+		unsigned int flags = READ_ONCE(mark->flags);
+
+		if (!(flags & FSNOTIFY_MARK_FLAG_ATTACHED))
 			continue;
 		new_mask |= fsnotify_calc_mask(mark);
 		if (conn->type == FSNOTIFY_OBJ_TYPE_INODE &&
-		    !(mark->flags & FSNOTIFY_MARK_FLAG_NO_IREF))
+		    !(flags & FSNOTIFY_MARK_FLAG_NO_IREF))
 			want_iref = true;
 	}
 	/*
@@ -360,11 +362,11 @@ void fsnotify_modify_mark_mask(struct fsnotify_mark *mark, u32 set, u32 clear)
 	WARN_ON_ONCE(clear & set);
 
 	spin_lock(&mark->lock);
-	mask = mark->mask;
-	mark->mask |= set;
-	mark->mask &= ~clear;
-	if (mark->mask != mask)
+	mask = (mark->mask | set) & ~clear;
+	if (mark->mask != mask) {
+		WRITE_ONCE(mark->mask, mask);
 		recalc = true;
+	}
 	spin_unlock(&mark->lock);
 
 	if (recalc)
@@ -613,7 +615,8 @@ void fsnotify_detach_mark(struct fsnotify_mark *mark)
 	fsnotify_group_assert_locked(mark->group);
 	WARN_ON_ONCE(!srcu_read_lock_held(&fsnotify_mark_srcu) &&
 		     refcount_read(&mark->refcnt) < 1 +
-			!!(mark->flags & FSNOTIFY_MARK_FLAG_ATTACHED));
+			!!(READ_ONCE(mark->flags) &
+			   FSNOTIFY_MARK_FLAG_ATTACHED));
 
 	spin_lock(&mark->lock);
 	/* something else already called this function on this mark */
@@ -621,7 +624,7 @@ void fsnotify_detach_mark(struct fsnotify_mark *mark)
 		spin_unlock(&mark->lock);
 		return;
 	}
-	mark->flags &= ~FSNOTIFY_MARK_FLAG_ATTACHED;
+	WRITE_ONCE(mark->flags, mark->flags & ~FSNOTIFY_MARK_FLAG_ATTACHED);
 	list_del_init(&mark->g_list);
 	spin_unlock(&mark->lock);
 
@@ -647,7 +650,7 @@ void fsnotify_free_mark(struct fsnotify_mark *mark)
 		spin_unlock(&mark->lock);
 		return;
 	}
-	mark->flags &= ~FSNOTIFY_MARK_FLAG_ALIVE;
+	WRITE_ONCE(mark->flags, mark->flags & ~FSNOTIFY_MARK_FLAG_ALIVE);
 	spin_unlock(&mark->lock);
 
 	/*
@@ -945,7 +948,7 @@ restart:
 		last = lmark;
 
 		if ((lmark->group == mark->group) &&
-		    (lmark->flags & FSNOTIFY_MARK_FLAG_ATTACHED) &&
+		    (READ_ONCE(lmark->flags) & FSNOTIFY_MARK_FLAG_ATTACHED) &&
 		    !(mark->group->flags & FSNOTIFY_GROUP_DUPS)) {
 			err = -EEXIST;
 			goto out_err;
@@ -997,7 +1000,8 @@ int fsnotify_add_mark_locked(struct fsnotify_mark *mark,
 	 * mark->connector->lock
 	 */
 	spin_lock(&mark->lock);
-	mark->flags |= FSNOTIFY_MARK_FLAG_ALIVE | FSNOTIFY_MARK_FLAG_ATTACHED;
+	WRITE_ONCE(mark->flags, mark->flags | FSNOTIFY_MARK_FLAG_ALIVE |
+		   FSNOTIFY_MARK_FLAG_ATTACHED);
 
 	list_add(&mark->g_list, &group->marks_list);
 	fsnotify_get_mark(mark); /* for g_list */
@@ -1012,8 +1016,8 @@ int fsnotify_add_mark_locked(struct fsnotify_mark *mark,
 	return ret;
 err:
 	spin_lock(&mark->lock);
-	mark->flags &= ~(FSNOTIFY_MARK_FLAG_ALIVE |
-			 FSNOTIFY_MARK_FLAG_ATTACHED);
+	WRITE_ONCE(mark->flags, mark->flags & ~(FSNOTIFY_MARK_FLAG_ALIVE |
+						FSNOTIFY_MARK_FLAG_ATTACHED));
 	list_del_init(&mark->g_list);
 	spin_unlock(&mark->lock);
 
@@ -1054,7 +1058,7 @@ struct fsnotify_mark *fsnotify_find_mark(void *obj, unsigned int obj_type,
 
 	hlist_for_each_entry(mark, &conn->list, obj_list) {
 		if (mark->group == group &&
-		    (mark->flags & FSNOTIFY_MARK_FLAG_ATTACHED)) {
+		    (READ_ONCE(mark->flags) & FSNOTIFY_MARK_FLAG_ATTACHED)) {
 			fsnotify_get_mark(mark);
 			spin_unlock(&conn->lock);
 			return mark;

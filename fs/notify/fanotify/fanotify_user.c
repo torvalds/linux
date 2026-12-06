@@ -1205,9 +1205,10 @@ static __u32 fanotify_mark_remove_from_mask(struct fsnotify_mark *fsn_mark,
 	spin_lock(&fsn_mark->lock);
 	oldmask = fsnotify_calc_mask(fsn_mark);
 	if (!(flags & FANOTIFY_MARK_IGNORE_BITS)) {
-		fsn_mark->mask &= ~mask;
+		WRITE_ONCE(fsn_mark->mask, fsn_mark->mask & ~mask);
 	} else {
-		fsn_mark->ignore_mask &= ~mask;
+		WRITE_ONCE(fsn_mark->ignore_mask,
+			   fsn_mark->ignore_mask & ~mask);
 	}
 	newmask = fsnotify_calc_mask(fsn_mark);
 	/*
@@ -1266,7 +1267,8 @@ static bool fanotify_mark_update_flags(struct fsnotify_mark *fsn_mark,
 	 * will result in EEXIST error.
 	 */
 	if (ignore == FAN_MARK_IGNORE)
-		fsn_mark->flags |= FSNOTIFY_MARK_FLAG_HAS_IGNORE_FLAGS;
+		WRITE_ONCE(fsn_mark->flags, fsn_mark->flags |
+			   FSNOTIFY_MARK_FLAG_HAS_IGNORE_FLAGS);
 
 	/*
 	 * Setting FAN_MARK_IGNORED_SURV_MODIFY for the first time may lead to
@@ -1275,7 +1277,8 @@ static bool fanotify_mark_update_flags(struct fsnotify_mark *fsn_mark,
 	 */
 	if (ignore && (fan_flags & FAN_MARK_IGNORED_SURV_MODIFY) &&
 	    !(fsn_mark->flags & FSNOTIFY_MARK_FLAG_IGNORED_SURV_MODIFY)) {
-		fsn_mark->flags |= FSNOTIFY_MARK_FLAG_IGNORED_SURV_MODIFY;
+		WRITE_ONCE(fsn_mark->flags, fsn_mark->flags |
+			   FSNOTIFY_MARK_FLAG_IGNORED_SURV_MODIFY);
 		if (!(fsn_mark->mask & FS_MODIFY))
 			recalc = true;
 	}
@@ -1289,7 +1292,8 @@ static bool fanotify_mark_update_flags(struct fsnotify_mark *fsn_mark,
 	 * When removed, fsnotify_recalc_mask() will take the inode ref.
 	 */
 	WARN_ON_ONCE(!want_iref);
-	fsn_mark->flags &= ~FSNOTIFY_MARK_FLAG_NO_IREF;
+	WRITE_ONCE(fsn_mark->flags,
+		   fsn_mark->flags & ~FSNOTIFY_MARK_FLAG_NO_IREF);
 
 	return true;
 }
@@ -1303,10 +1307,11 @@ static bool fanotify_mark_add_to_mask(struct fsnotify_mark *fsn_mark,
 	spin_lock(&fsn_mark->lock);
 	if (!(fan_flags & FANOTIFY_MARK_IGNORE_BITS)) {
 		old_mask = fsn_mark->mask;
-		fsn_mark->mask |= mask;
+		WRITE_ONCE(fsn_mark->mask, old_mask | mask);
 		recalc = old_mask != fsn_mark->mask;
 	} else {
-		fsn_mark->ignore_mask |= mask;
+		WRITE_ONCE(fsn_mark->ignore_mask,
+			   fsn_mark->ignore_mask | mask);
 		recalc = true;
 	}
 
@@ -1354,7 +1359,8 @@ static int fanotify_set_mark_fsid(struct fsnotify_group *group,
 		return 0;
 
 	/* Do not allow mixing of marks with weak and strong fsid */
-	if ((mark->flags ^ old->flags) & FSNOTIFY_MARK_FLAG_WEAK_FSID)
+	if ((mark->flags ^ READ_ONCE(old->flags)) &
+	    FSNOTIFY_MARK_FLAG_WEAK_FSID)
 		return -EXDEV;
 
 	/* Allow mixing of marks with strong fsid from different fs */
@@ -1441,18 +1447,20 @@ static int fanotify_group_init_error_pool(struct fsnotify_group *group)
 static int fanotify_may_update_existing_mark(struct fsnotify_mark *fsn_mark,
 					     __u32 mask, unsigned int fan_flags)
 {
+	unsigned int flags = READ_ONCE(fsn_mark->flags);
+
 	/*
 	 * Non evictable mark cannot be downgraded to evictable mark.
 	 */
 	if (fan_flags & FAN_MARK_EVICTABLE &&
-	    !(fsn_mark->flags & FSNOTIFY_MARK_FLAG_NO_IREF))
+	    !(flags & FSNOTIFY_MARK_FLAG_NO_IREF))
 		return -EEXIST;
 
 	/*
 	 * New ignore mask semantics cannot be downgraded to old semantics.
 	 */
 	if (fan_flags & FAN_MARK_IGNORED_MASK &&
-	    fsn_mark->flags & FSNOTIFY_MARK_FLAG_HAS_IGNORE_FLAGS)
+	    flags & FSNOTIFY_MARK_FLAG_HAS_IGNORE_FLAGS)
 		return -EEXIST;
 
 	/*
@@ -1463,11 +1471,11 @@ static int fanotify_may_update_existing_mark(struct fsnotify_mark *fsn_mark,
 	 */
 	if (fan_flags & FAN_MARK_IGNORE &&
 	    !(fan_flags & FAN_MARK_IGNORED_SURV_MODIFY) &&
-	    fsn_mark->flags & FSNOTIFY_MARK_FLAG_IGNORED_SURV_MODIFY)
+	    flags & FSNOTIFY_MARK_FLAG_IGNORED_SURV_MODIFY)
 		return -EEXIST;
 
 	/* For now pre-content events are not generated for directories */
-	mask |= fsn_mark->mask;
+	mask |= READ_ONCE(fsn_mark->mask);
 	if (mask & FANOTIFY_PRE_CONTENT_EVENTS && mask & FAN_ONDIR)
 		return -EEXIST;
 

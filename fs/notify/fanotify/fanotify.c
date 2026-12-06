@@ -307,6 +307,7 @@ static u32 fanotify_group_event_mask(struct fsnotify_group *group,
 	unsigned int fid_mode = FAN_GROUP_FLAG(group, FANOTIFY_FID_BITS);
 	struct fsnotify_mark *mark;
 	bool ondir = event_mask & FAN_ONDIR;
+	__u32 mark_mask;
 	int type;
 
 	pr_debug("%s: report_mask=%x mask=%x data=%p data_type=%d\n",
@@ -338,10 +339,11 @@ static u32 fanotify_group_event_mask(struct fsnotify_group *group,
 		/*
 		 * Send the event depending on event flags in mark mask.
 		 */
-		if (!fsnotify_mask_applicable(mark->mask, ondir, type))
+		mark_mask = READ_ONCE(mark->mask);
+		if (!fsnotify_mask_applicable(mark_mask, ondir, type))
 			continue;
 
-		marks_mask |= mark->mask;
+		marks_mask |= mark_mask;
 
 		/* Record the mark types of this group that matched the event */
 		*match_mask |= 1U << type;
@@ -894,10 +896,12 @@ static __kernel_fsid_t fanotify_get_fsid(struct fsnotify_iter_info *iter_info)
 	__kernel_fsid_t fsid = {};
 
 	fsnotify_foreach_iter_mark_type(iter_info, mark, type) {
-		if (!(mark->flags & FSNOTIFY_MARK_FLAG_HAS_FSID))
+		unsigned int flags = READ_ONCE(mark->flags);
+
+		if (!(flags & FSNOTIFY_MARK_FLAG_HAS_FSID))
 			continue;
 		fsid = FANOTIFY_MARK(mark)->fsid;
-		if (!(mark->flags & FSNOTIFY_MARK_FLAG_WEAK_FSID) &&
+		if (!(flags & FSNOTIFY_MARK_FLAG_WEAK_FSID) &&
 		    WARN_ON_ONCE(!fsid.val[0] && !fsid.val[1]))
 			continue;
 		return fsid;

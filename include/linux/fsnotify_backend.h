@@ -799,7 +799,7 @@ extern void fsnotify_remove_queued_event(struct fsnotify_group *group,
  */
 static inline __u32 fsnotify_ignore_mask(struct fsnotify_mark *mark)
 {
-	__u32 ignore_mask = mark->ignore_mask;
+	__u32 ignore_mask = READ_ONCE(mark->ignore_mask);
 
 	/* The event flags in ignore mask take effect */
 	if (READ_ONCE(mark->flags) & FSNOTIFY_MARK_FLAG_HAS_IGNORE_FLAGS)
@@ -820,7 +820,7 @@ static inline __u32 fsnotify_ignore_mask(struct fsnotify_mark *mark)
 /* Legacy ignored_mask - only event types to ignore */
 static inline __u32 fsnotify_ignored_events(struct fsnotify_mark *mark)
 {
-	return mark->ignore_mask & ALL_FSNOTIFY_EVENTS;
+	return READ_ONCE(mark->ignore_mask) & ALL_FSNOTIFY_EVENTS;
 }
 
 /*
@@ -868,20 +868,21 @@ static inline __u32 fsnotify_effective_ignore_mask(struct fsnotify_mark *mark,
 /* Get mask for calculating object interest taking ignore mask into account */
 static inline __u32 fsnotify_calc_mask(struct fsnotify_mark *mark)
 {
-	__u32 mask = mark->mask;
+	__u32 mask = READ_ONCE(mark->mask);
+	__u32 ignore_mask = READ_ONCE(mark->ignore_mask);
 
-	if (!fsnotify_ignored_events(mark))
+	if (!(ignore_mask & ALL_FSNOTIFY_EVENTS))
 		return mask;
 
 	/* Interest in FS_MODIFY may be needed for clearing ignore mask */
-	if (!(mark->flags & FSNOTIFY_MARK_FLAG_IGNORED_SURV_MODIFY))
+	if (!(READ_ONCE(mark->flags) & FSNOTIFY_MARK_FLAG_IGNORED_SURV_MODIFY))
 		mask |= FS_MODIFY;
 
 	/*
 	 * If mark is interested in ignoring events on children, the object must
 	 * show interest in those events for fsnotify_parent() to notice it.
 	 */
-	return mask | mark->ignore_mask;
+	return mask | ignore_mask;
 }
 
 /* Get mask of events for a list of marks */
