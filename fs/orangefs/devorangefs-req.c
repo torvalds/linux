@@ -421,9 +421,12 @@ static ssize_t orangefs_devreq_write_iter(struct kiocb *iocb,
 	}
 
 	if (!copy_from_iter_full(&op->downcall, downcall_size, iter)) {
+		op->downcall.trailer_buf = NULL;
 		gossip_err("%s: failed to copy downcall.\n", __func__);
 		goto Efault;
 	}
+
+	op->downcall.trailer_buf = NULL;
 
 	if (op->downcall.status)
 		goto wakeup;
