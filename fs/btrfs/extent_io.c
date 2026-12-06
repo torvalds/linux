@@ -495,9 +495,20 @@ void extent_clear_unlock_delalloc(struct btrfs_inode *inode, u64 start, u64 end,
 		btrfs_clear_extent_bit(&inode->io_tree, start, end, clear_bits,
 				       cached);
 
-	if (page_ops != 0)
+	if (page_ops != 0) {
+		/*
+		 * If we only target the locked folio and the only page op is
+		 * PAGE_UNLOCK, we don't have anything to do, so avoid doing
+		 * page cache folio lookup.
+		 */
+		if (page_ops == PAGE_UNLOCK && locked_folio &&
+		    start >= folio_pos(locked_folio) &&
+		    end < folio_next_pos(locked_folio))
+			return;
+
 		__process_folios_contig(inode->vfs_inode.i_mapping, locked_folio,
 					start, end, page_ops);
+	}
 }
 
 static bool btrfs_verify_folio(struct fsverity_info *vi, struct folio *folio,
