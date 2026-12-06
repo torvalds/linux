@@ -140,7 +140,8 @@ void ksmbd_vfs_query_maximal_access(const struct mnt_idmap *idmap,
 	if (!inode_permission(idmap, d_inode(dentry), MAY_OPEN | MAY_READ))
 		*daccess |= FILE_READ_DATA_LE | FILE_READ_EA_LE;
 
-	if (!inode_permission(idmap, d_inode(dentry), MAY_OPEN | MAY_EXEC))
+	if (!inode_permission(idmap, d_inode(dentry), MAY_OPEN | MAY_EXEC) &&
+	    (S_ISDIR(d_inode(dentry)->i_mode) || (*daccess & FILE_READ_DATA_LE)))
 		*daccess |= FILE_EXECUTE_LE;
 
 	parent = dget_parent(dentry);
