@@ -3774,7 +3774,11 @@ static noinline int smb2_set_stream_name_xattr(const struct path *path,
 			};
 			rc = ksmbd_vfs_setxattr(idmap, path, xattr_stream_name,
 						(void *)afpinfo_empty,
-						sizeof(afpinfo_empty), 0, true);
+						sizeof(afpinfo_empty),
+						XATTR_CREATE, true);
+			/* Created since the lookup, with this name */
+			if (rc == -EEXIST)
+				return 0;
 			return rc < 0 ? rc : 0;
 		}
 		ksmbd_debug(SMB, "XATTR stream name lookup failed: %d\n", rc);
@@ -3788,7 +3792,11 @@ static noinline int smb2_set_stream_name_xattr(const struct path *path,
 	if (!test_tree_conn_flag(fp->tcon, KSMBD_TREE_CONN_FLAG_WRITABLE))
 		return -EACCES;
 
-	rc = ksmbd_vfs_setxattr(idmap, path, xattr_stream_name, NULL, 0, 0, true);
+	rc = ksmbd_vfs_setxattr(idmap, path, xattr_stream_name, NULL, 0,
+				XATTR_CREATE, true);
+	/* Created since the lookup, with this name */
+	if (rc == -EEXIST)
+		return fp->cdoption == FILE_CREATE_LE ? -EEXIST : 0;
 	if (rc < 0) {
 		pr_err("Failed to store XATTR stream name :%d\n", rc);
 		/* smb2_open() reports -EPERM as a sharing violation */
