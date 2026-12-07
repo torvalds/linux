@@ -1162,7 +1162,7 @@ static int rtase_open(struct net_device *dev)
 		ret = request_irq(pdev->irq, rtase_interrupt, 0, dev->name,
 				  ivec);
 		if (ret)
-			goto err_free_all_allocated_mem;
+			goto err_clear_rings;
 	}
 
 	rtase_hw_start(dev);
@@ -1180,7 +1180,9 @@ static int rtase_open(struct net_device *dev)
 err_free_all_allocated_irq:
 	for (j = 0; j < i; j++)
 		free_irq(tp->int_vector[j].irq, &tp->int_vector[j]);
-
+err_clear_rings:
+	rtase_unlink_rings(tp);
+	rtase_rx_clear(tp);
 err_free_all_allocated_mem:
 	rtase_free_desc(tp);
 
