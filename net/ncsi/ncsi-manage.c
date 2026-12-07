@@ -859,6 +859,8 @@ static bool ncsi_channel_is_tx(struct ncsi_dev_priv *ndp,
 	struct ncsi_channel_mode *ncm;
 	struct ncsi_channel *channel;
 	struct ncsi_package *np;
+	unsigned long flags;
+	bool is_tx = true;
 
 	/* Check if any other channel has Tx enabled; a channel may have already
 	 * been configured and removed from the channel queue.
@@ -868,30 +870,42 @@ static bool ncsi_channel_is_tx(struct ncsi_dev_priv *ndp,
 			continue;
 		NCSI_FOR_EACH_CHANNEL(np, channel) {
 			ncm = &channel->modes[NCSI_MODE_TX_ENABLE];
-			if (ncm->enable)
-				return false;
+			if (ncm->enable) {
+				is_tx = false;
+				goto out;
+			}
 		}
 	}
 
+	spin_lock_irqsave(&ndp->lock, flags);
+
 	/* This channel is the preferred channel and has link */
-	list_for_each_entry_rcu(channel, &ndp->channel_queue, link) {
+	list_for_each_entry(channel, &ndp->channel_queue, link) {
 		np = channel->package;
 		if (np->preferred_channel &&
 		    ncsi_channel_has_link(np->preferred_channel)) {
-			return np->preferred_channel == nc;
+			is_tx = np->preferred_channel == nc;
+			goto unlock;
 		}
 	}
 
 	/* This channel has link */
 	if (ncsi_channel_has_link(nc))
-		return true;
+		goto unlock;
 
-	list_for_each_entry_rcu(channel, &ndp->channel_queue, link)
-		if (ncsi_channel_has_link(channel))
-			return false;
+	/* Default to this channel if no queued channel has link. */
+	list_for_each_entry(channel, &ndp->channel_queue, link) {
+		if (ncsi_channel_has_link(channel)) {
+			is_tx = false;
+			break;
+		}
+	}
 
-	/* No other channel has link; default to this one */
-	return true;
+unlock:
+	spin_unlock_irqrestore(&ndp->lock, flags);
+
+out:
+	return is_tx;
 }
 
 /* Change the active Tx channel in a multi-channel setup */
