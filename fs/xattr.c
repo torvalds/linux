@@ -1400,6 +1400,22 @@ static const struct rhashtable_params simple_xattr_params = {
 	.automatic_shrinking = true,
 };
 
+/*
+ * rhashtable_insert_fast() fails with -EBUSY if it races with a resize of
+ * the table. That's transient so just try again.
+ */
+static int simple_xattr_insert(struct rhashtable *ht, struct simple_xattr *xattr)
+{
+	int err;
+
+	for (;;) {
+		err = rhashtable_insert_fast(ht, &xattr->hash_node, simple_xattr_params);
+		if (err != -EBUSY)
+			return err;
+		cond_resched();
+	}
+}
+
 /**
  * simple_xattr_get - get an xattr object
  * @cache: anchor for the hash table
@@ -1572,9 +1588,7 @@ struct simple_xattr *simple_xattr_set(struct simple_xattr_cache *cache, struct l
 		 * new value simply insert it.
 		 */
 		if (new_xattr) {
-			err = rhashtable_insert_fast(ht,
-						     &new_xattr->hash_node,
-						     simple_xattr_params);
+			err = simple_xattr_insert(ht, new_xattr);
 			if (err)
 				return ERR_PTR(err);
 
@@ -1799,7 +1813,7 @@ int simple_xattr_add(struct simple_xattr_cache *cache, struct list_head *xattrs,
 		return PTR_ERR(ht);
 
 	new_xattr->parent = xattrs;
-	err = rhashtable_insert_fast(ht, &new_xattr->hash_node, simple_xattr_params);
+	err = simple_xattr_insert(ht, new_xattr);
 	if (err)
 		return err;
 
