@@ -389,6 +389,119 @@ skip:
 	return rc;
 }
 
+#define PTE_COLLAPSE_BITS	(PAGE_MASK | _PAGE_PROTECT | _PAGE_NOEXEC | \
+				 _PAGE_INVALID | _PAGE_KERNEL_4K)
+
+#define PMD_COLLAPSE_BITS	(_SEGMENT_ENTRY_ORIGIN_LARGE | _SEGMENT_ENTRY_LARGE | \
+				 _SEGMENT_ENTRY_PROTECT | _SEGMENT_ENTRY_NOEXEC | \
+				 _SEGMENT_ENTRY_INVALID)
+
+static bool collapse_pmd_page(pmd_t *pmdp, unsigned long addr)
+{
+	unsigned long first, expected, prot, pa;
+	pmd_t old, new;
+	pte_t *ptep;
+	bool ro, nx;
+	int i;
+
+	if (!cpu_has_edat1())
+		return false;
+	ptep = pte_offset_kernel(pmdp, addr);
+	first = pte_val(ptep_get(ptep)) & PTE_COLLAPSE_BITS;
+	if (first & (_PAGE_INVALID | _PAGE_KERNEL_4K))
+		return false;
+	pa = first & PAGE_MASK;
+	if (!IS_ALIGNED(pa, PMD_SIZE))
+		return false;
+	expected = first;
+	for (i = 1, ptep++; i < PTRS_PER_PTE; i++, ptep++) {
+		expected += PAGE_SIZE;
+		if ((pte_val(ptep_get(ptep)) & PTE_COLLAPSE_BITS) != expected)
+			return false;
+	}
+	ro = first & _PAGE_PROTECT;
+	nx = first & _PAGE_NOEXEC;
+	prot = pgprot_val(ro ? SEGMENT_KERNEL_RO : SEGMENT_KERNEL);
+	if (!nx)
+		prot &= ~_SEGMENT_ENTRY_NOEXEC;
+	new = __pmd(pa | prot);
+	old = pmdp_replace_kernel(pmdp, new, addr);
+	vmem_pte_free((unsigned long *)pmd_deref(old));
+	update_direct_map_count(addr, PG_DIRECT_MAP_4K, -PTRS_PER_PTE);
+	update_direct_map_count(addr, PG_DIRECT_MAP_1M, 1);
+	return true;
+}
+
+static void collapse_pud_page(pud_t *pudp, unsigned long addr)
+{
+	unsigned long first, expected, prot, pa;
+	pud_t old, new;
+	pmd_t *pmdp;
+	bool ro, nx;
+	int i;
+
+	if (!cpu_has_edat2())
+		return;
+	pmdp = pmd_offset(pudp, addr & PUD_MASK);
+	first = pmd_val(pmdp_get(pmdp)) & PMD_COLLAPSE_BITS;
+	if (!(first & _SEGMENT_ENTRY_LARGE) || (first & _SEGMENT_ENTRY_INVALID))
+		return;
+	pa = first & _SEGMENT_ENTRY_ORIGIN_LARGE;
+	if (!IS_ALIGNED(pa, PUD_SIZE))
+		return;
+	expected = first;
+	for (i = 1, pmdp++; i < PTRS_PER_PMD; i++, pmdp++) {
+		expected += PMD_SIZE;
+		if ((pmd_val(pmdp_get(pmdp)) & PMD_COLLAPSE_BITS) != expected)
+			return;
+	}
+	ro = first & _SEGMENT_ENTRY_PROTECT;
+	nx = first & _SEGMENT_ENTRY_NOEXEC;
+	prot = pgprot_val(ro ? REGION3_KERNEL_RO : REGION3_KERNEL);
+	if (!nx)
+		prot &= ~_REGION_ENTRY_NOEXEC;
+	new = __pud(pa | prot);
+	old = pudp_replace_kernel(pudp, new, addr);
+	vmem_crst_free((unsigned long *)pud_deref(old));
+	update_direct_map_count(addr, PG_DIRECT_MAP_1M, -PTRS_PER_PMD);
+	update_direct_map_count(addr, PG_DIRECT_MAP_2G, 1);
+}
+
+static void collapse_page_attr_one(unsigned long addr)
+{
+	pgd_t *pgdp;
+	p4d_t *p4dp;
+	pud_t *pudp;
+	pmd_t *pmdp;
+	pmd_t pmd;
+	pud_t pud;
+
+	addr &= PMD_MASK;
+	pgdp = pgd_offset_k(addr);
+	if (pgd_none(pgdp_get(pgdp)))
+		return;
+	p4dp = p4d_offset(pgdp, addr);
+	if (p4d_none(p4dp_get(p4dp)))
+		return;
+	pudp = pud_offset(p4dp, addr);
+	pud = pudp_get(pudp);
+	if (pud_none(pud) || pud_leaf(pud))
+		return;
+	pmdp = pmd_offset(pudp, addr);
+	pmd = pmdp_get(pmdp);
+	if (pmd_none(pmd))
+		return;
+	if (!pmd_leaf(pmd) && !collapse_pmd_page(pmdp, addr))
+		return;
+	collapse_pud_page(pudp, addr);
+}
+
+static void collapse_page_attr(unsigned long addr, unsigned long end)
+{
+	for (addr &= PMD_MASK; addr < end; addr += PMD_SIZE)
+		collapse_page_attr_one(addr);
+}
+
 static int change_page_attr_alias(unsigned long addr, unsigned long end,
 				  unsigned long flags)
 {
@@ -436,8 +549,10 @@ static int change_page_attr_alias(unsigned long addr, unsigned long end,
 int __set_memory(unsigned long addr, unsigned long numpages, unsigned long flags)
 {
 	unsigned long end;
+	bool collapse;
 	int rc;
 
+	collapse = flags == (SET_MEMORY_RO | SET_MEMORY_X);
 	if (!cpu_has_nx())
 		flags &= ~(SET_MEMORY_NX | SET_MEMORY_X);
 	if (!flags)
@@ -451,6 +566,10 @@ int __set_memory(unsigned long addr, unsigned long numpages, unsigned long flags
 	if (rc)
 		goto out;
 	rc = change_page_attr_alias(addr, end, flags);
+	if (rc)
+		goto out;
+	if (collapse)
+		collapse_page_attr(addr, end);
 out:
 	mmap_write_unlock(&init_mm);
 	return rc;

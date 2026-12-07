@@ -171,6 +171,7 @@ void pte_free_defer(struct mm_struct *mm, pgtable_t pgtable);
 
 void vmem_map_init(void);
 void *vmem_crst_alloc(unsigned long val);
+void vmem_crst_free(unsigned long *table);
 pte_t *vmem_pte_alloc(void);
 void vmem_pte_free(unsigned long *table);
 

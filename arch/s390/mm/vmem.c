@@ -73,7 +73,7 @@ void __ref *vmem_crst_alloc(unsigned long val)
 	return table;
 }
 
-static void __ref vmem_crst_free(unsigned long *table)
+void __ref vmem_crst_free(unsigned long *table)
 {
 	if (slab_is_available())
 		crst_table_free(&init_mm, table);
