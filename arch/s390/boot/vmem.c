@@ -554,5 +554,6 @@ void setup_vmem(unsigned long kernel_start, unsigned long kernel_end, unsigned l
 	local_ctl_load(13, &get_lowcore()->kernel_asce);
 
 	init_mm.context.asce = get_lowcore()->kernel_asce.val;
+	init_mm.context.asce_limit = asce_limit;
 	init_mm.pgd = init_mm_pgd;
 }
