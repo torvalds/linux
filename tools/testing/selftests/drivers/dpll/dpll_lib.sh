@@ -7,8 +7,8 @@
 # script calls dpll_lib_check_prereqs first, then dpll_lib_lock unless it
 # only reads a device the user named, and dpll_lib_init when it can run
 # against an existing device. net/lib.sh
-# must be sourced first, it provides ksft_skip, ksft_fail, busywait and
-# log_info.
+# must be sourced first, the library uses its exit codes, its logging
+# and its busywait, the scripts its defer as well.
 #
 # Copyright (c) 2026 Red Hat, Inc.
 #
@@ -60,8 +60,10 @@ dpll_lib_check_prereqs()
 # The scripts that create dpllsim devices share the one dpllsim directory
 # and cannot run alongside each other, so each takes a lock on
 # DPLL_LOCK_FILE before it mounts or creates anything and skips when
-# another run holds it. The file lives under /run rather than in the
-# world-writable /tmp, where a planted symlink could redirect the open.
+# another run holds it. A run of the feature tests against a device the
+# user provided takes it as well, two of them would change the same
+# pins. The file lives under /run rather than in the world-writable
+# /tmp, where a planted symlink could redirect the open.
 DPLL_RUN_DIR="/run/dpll-selftest"
 DPLL_LOCK_FILE="$DPLL_RUN_DIR/lock"
 DPLL_LOCK_FD=""
@@ -103,6 +105,45 @@ dpll_lib_lock()
 		echo "SKIP: another dpll selftest run is in progress"
 		exit "$ksft_skip"
 	fi
+}
+
+# Print the usage block of the given command of the given object from
+# the help of the dpll tool, "dpll pin set" for instance. The help lists
+# one usage per command, each starting with "Usage: dpll <obj> <cmd>" or
+# with "dpll <obj> <cmd>" indented under the first, possibly wrapped
+# over further lines. The block starts at the line that names the
+# command, with a space after the name so that a command whose name
+# merely begins the same way does not match, and ends before the next
+# line that names another command of the object, or at the end of the
+# help when none follows. Return 1 when the help has no usage for the
+# command, in which case nothing is printed.
+__dpll_usage_block()
+{
+	local obj=$1
+	local cmd=$2
+
+	dpll "$obj" help 2>&1 | \
+		awk -v start="[[:space:]]dpll $obj $cmd([[:space:]]|$)" \
+		    -v other="[[:space:]]dpll $obj [a-z-]+([[:space:]]|$)" \
+		    '$0 ~ start { s = 1; print; next }
+		     s && $0 ~ other { exit }
+		     s { print }
+		     END { exit !s }'
+}
+
+# Return 0 when the dpll tool knows the given "pin set" keyword, such as
+# state or frequency. A test that sets something checks its keyword
+# first and skips on a tool that is too old for it. Only the "pin set"
+# usage is searched, a keyword that only "pin show" knows must not
+# count, and the keyword must follow a blank or an opening bracket and
+# be followed by a blank or the end of the line, a hyphenated compound
+# that contains it does not count.
+dpll_pin_set_supports()
+{
+	local usage
+
+	usage=$(__dpll_usage_block pin set) || return 1
+	grep -qE "(^|[[:space:][])$1([[:space:]]|$)" <<< "$usage"
 }
 
 # Detect the DPLL device to test. DPLL_DEV_ID may be set by the user to
@@ -183,6 +224,8 @@ DPLL_CREATED_DEVICE=""
 # can only mean a failed query or broken tooling. Report such a
 # condition as a failure on the created device and as a skip on a
 # device the user provided, where it is a property of the hardware.
+# A test that recorded a failure before stays failed on either, a skip
+# would hide that failure.
 # $1: test name, $2: reason
 dpll_log_test_skip_or_fail()
 {
@@ -192,6 +235,11 @@ dpll_log_test_skip_or_fail()
 	if [ -n "$DPLL_CREATED_DEVICE" ]; then
 		check_err 1 "$reason on the device created by the test"
 		log_test "$name"
+	elif [ "$RET" -ne 0 ]; then
+		# The failed test reports the message of its first failure,
+		# so this reason is logged next to it.
+		log_test "$name"
+		log_info "$name: $reason"
 	else
 		log_test_skip "$name" "$reason"
 	fi
@@ -228,6 +276,11 @@ __dpll_device_field()
 dpll_device_get_module()
 {
 	__dpll_device_field "$1" '.["module-name"]'
+}
+
+dpll_device_get_mode()
+{
+	__dpll_device_field "$1" '.mode'
 }
 
 # Look up the netlink device id by the clock-id chosen at create time,
@@ -400,6 +453,81 @@ dpll_pin_get_frequency()
 dpll_pin_get_state()
 {
 	__dpll_pin_dev_field "$1" "$2" '.state'
+}
+
+# Empty when the tool prints no operational state of the pin on the
+# device, iproute2 up to 7.1 does not.
+dpll_pin_get_operstate()
+{
+	__dpll_pin_dev_field "$1" "$2" '.operstate'
+}
+
+# Return 0 when the pin advertises the given capability, named as
+# iproute2 prints it (state-can-change, priority-can-change, ...), 1
+# when it does not and 2 when the pin could not be queried.
+dpll_pin_has_capability()
+{
+	local pin_id=$1
+	local name=$2
+	local out
+
+	out=$(dpll pin show id "$pin_id" -j 2>/dev/null) || return 2
+	# jq exits 1 when the pin does not advertise the capability and
+	# fails on output the tool should not print, which is a failed
+	# query like the failure of the tool itself.
+	jq -e --arg name "$name" \
+	   '(.pin[0]? // .) | (.capabilities // []) | index($name) != null' \
+	   <<< "$out" &> /dev/null
+	case $? in
+	0)
+		return 0
+		;;
+	1)
+		return 1
+		;;
+	*)
+		return 2
+		;;
+	esac
+}
+
+##############################################################################
+# Pin setters
+#
+# Every setter returns the status of the tool and keeps what the tool
+# printed on stderr in DPLL_LAST_ERR, the "Error: ..." line that carries
+# the extack message of the kernel, so that a caller can tell a refusal
+# it may skip on from a failure.
+
+DPLL_LAST_ERR=""
+
+# Run a setter that puts a pin back and log when it fails. The scripts
+# defer their restores through this, defer reports nothing about what
+# it runs and a pin left changed would go unnoticed. A failed restore
+# fails the run, since the test that deferred it has logged its result
+# already and defer drops the status. The status of the setter is
+# returned as well, DEFER_PAUSE_ON_FAIL stops on a failed restore.
+# $1...: setter and its arguments
+dpll_restore()
+{
+	local reason
+
+	"$@" && return 0
+	reason=${DPLL_LAST_ERR%%$'\n'*}
+	log_info "restore failed: $*${reason:+, $reason}"
+	EXIT_STATUS=$(ksft_exit_status_merge "$EXIT_STATUS" "$ksft_fail")
+	return 1
+}
+
+# $3: connected / disconnected / selectable
+dpll_pin_set_state()
+{
+	local dev_id=$1
+	local pin_id=$2
+	local state=$3
+
+	DPLL_LAST_ERR=$(dpll pin set id "$pin_id" parent-device "$dev_id" \
+			     state "$state" 2>&1 >/dev/null)
 }
 
 ##############################################################################
