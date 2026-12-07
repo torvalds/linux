@@ -518,13 +518,17 @@ static struct cfi_fixup jedec_fixup_table[] = {
  * Let jffs2 scan a linearly mapped flash in place, as cfi_cmdset_0001
  * does: without point() its mount copies every used eraseblock. Only
  * for maps read through the simple accessors - a pointer bypasses any
- * byte swapping or bus locking a map driver does in its own.
+ * byte swapping or bus locking a map driver does in its own - and only
+ * through map->cached: the caller reads the pointer as memory, and an
+ * __iomem mapping may not be read that way (unaligned loads fault on
+ * arm64 device memory, sparc64 hands out a physical address).
  */
 static void fixup_use_point(struct mtd_info *mtd)
 {
 	struct map_info *map = mtd->priv;
 
-	if (!mtd->_point && map_is_linear(map) && map_is_simple(map)) {
+	if (!mtd->_point && map->cached && map_is_linear(map) &&
+	    map_is_simple(map)) {
 		mtd->_point   = cfi_amdstd_point;
 		mtd->_unpoint = cfi_amdstd_unpoint;
 	}
@@ -1280,14 +1284,14 @@ static int cfi_amdstd_point(struct mtd_info *mtd, loff_t from, size_t len,
 	int chipnum;
 	int ret = -EINVAL;
 
-	if (!map->virt)
+	if (!map->cached)
 		return -EINVAL;
 
 	/* ofs: offset within the first chip that the first read should start */
 	chipnum = (from >> cfi->chipshift);
 	ofs = from - (chipnum << cfi->chipshift);
 
-	*virt = map->virt + cfi->chips[chipnum].start + ofs;
+	*virt = map->cached + cfi->chips[chipnum].start + ofs;
 	if (phys)
 		*phys = map->phys + cfi->chips[chipnum].start + ofs;
 
