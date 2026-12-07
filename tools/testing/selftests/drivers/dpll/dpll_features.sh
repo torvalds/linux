@@ -35,6 +35,7 @@ input_pins=()
 
 ALL_TESTS="
 	test_pin_state_transitions
+	test_pin_priority_get_set
 "
 
 ##############################################################################
@@ -171,6 +172,175 @@ pin_tune_spare()
 		;;
 	esac
 	return 1
+}
+
+test_pin_priority_get_set()
+{
+	local before target after reason candidate mode state operstate
+	local label want
+	local -a candidates
+
+	RET=0
+
+	if [ -z "$PIN_TUNE_ID" ]; then
+		dpll_log_test_skip_or_fail "DPLL pin priority set/get" \
+		    "no spare input pin"
+		return
+	fi
+	if ! dpll_pin_set_supports prio; then
+		log_test_skip "DPLL pin priority set/get" \
+		    "dpll tool lacks pin set prio"
+		return
+	fi
+	pin_tune_capable priority-can-change "DPLL pin priority set/get" \
+			 "priority cannot change" || return
+	pin_tune_spare "DPLL pin priority set/get" || return
+
+	# A query that failed is not a pin without a priority.
+	if ! before=$(dpll_pin_get_prio "$DPLL_DEV_ID" "$PIN_TUNE_ID"); then
+		check_err 1 "pin $PIN_TUNE_ID query failed"
+		log_test "DPLL pin priority set/get"
+		return
+	fi
+	if [ -z "$before" ]; then
+		dpll_log_test_skip_or_fail "DPLL pin priority set/get" \
+		    "prio not reported"
+		return
+	fi
+	if ! [[ "$before" =~ ^[0-9]+$ ]]; then
+		check_err 1 "prio '$before' is not a number"
+		log_test "DPLL pin priority set/get"
+		return
+	fi
+	# On the device the script created the priority found is the one
+	# the standard layout configured for the pin, the simulator
+	# carried it from configfs to netlink when the device went live.
+	if [ -n "$DPLL_CREATED_DEVICE" ]; then
+		if ! label=$(dpll_pin_get_label "$PIN_TUNE_ID"); then
+			check_err 1 "pin $PIN_TUNE_ID query failed"
+			log_test "DPLL pin priority set/get"
+			return
+		fi
+		want=$(dpllsim_standard_pin_prio "$label")
+		if [ "$before" != "$want" ]; then
+			check_err 1 \
+			    "prio $before of pin '$label', configured '$want'"
+			log_test "DPLL pin priority set/get"
+			return
+		fi
+	fi
+	# A device may report a priority it does not accept back, one that
+	# marks an unused pin for instance, and the pin could not be
+	# restored then. Writing the current value changes nothing, so
+	# that is tried before the pin is touched.
+	if ! dpll_pin_set_prio "$DPLL_DEV_ID" "$PIN_TUNE_ID" "$before"; then
+		reason=${DPLL_LAST_ERR%%$'\n'*}
+		dpll_log_test_skip_or_fail "DPLL pin priority set/get" \
+		    "cannot write the current prio back${reason:+, $reason}"
+		return
+	fi
+	TUNE_CHANGED=0
+	defer tune_restore dpll_pin_set_prio "$DPLL_DEV_ID" "$PIN_TUNE_ID" \
+	      "$before"
+
+	# A lower value ranks higher, and in automatic mode a pin that is
+	# selectable and outranks the reference takes over from it once its
+	# signal qualifies. So the values above the current one are tried
+	# first, and the ones that rank higher only when the selection does
+	# not consider the pin, in manual mode or when it is disconnected.
+	# The accepted range is not advertised, a refusal of all of them is
+	# a skip on a device the user provided, the simulator accepts every
+	# value tried here. No value above 255 is tried, ice hands the
+	# priority to its firmware as 8 bits and a larger value would turn
+	# into a small one, which ranks high. The last two, 1 and 7, lie in
+	# the 0 to 14 zl3073x accepts, and one of them differs from the
+	# current value whatever it is.
+	mode=$(dpll_device_get_mode "$DPLL_DEV_ID")
+	state=$(dpll_pin_get_state "$DPLL_DEV_ID" "$PIN_TUNE_ID")
+	if ! operstate=$(dpll_pin_get_operstate "$DPLL_DEV_ID" \
+		    "$PIN_TUNE_ID"); then
+		check_err 1 "pin $PIN_TUNE_ID query failed"
+		log_test "DPLL pin priority set/get"
+		return
+	fi
+	if [ -z "$mode" ] || [ -z "$state" ]; then
+		check_err 1 "device mode or pin state not reported"
+		log_test "DPLL pin priority set/get"
+		return
+	fi
+	# The selection may have taken the pin since pin_tune_spare
+	# looked, as in the state test, and a priority that ranks lower
+	# could make the device leave it for another input. zl3073x
+	# keeps reporting the reference of automatic mode as selectable
+	# and marks it by the operational state alone, so that is read
+	# here too, where the tool prints one.
+	case "$state" in
+	disconnected|selectable)
+		;;
+	*)
+		dpll_log_test_skip_or_fail "DPLL pin priority set/get" \
+		    "the input pin is not spare any more"
+		return
+		;;
+	esac
+	if [ "$operstate" = active ]; then
+		dpll_log_test_skip_or_fail "DPLL pin priority set/get" \
+		    "the input pin is not spare any more"
+		return
+	fi
+	candidates=("$((before + 1))" "$((before + 2))")
+	if [ "$mode" != automatic ] || [ "$state" = disconnected ]; then
+		candidates+=("$((before - 1))" 1 7)
+	fi
+	target=""
+	reason="no value left to try"
+	for candidate in "${candidates[@]}"; do
+		[ "$candidate" -ge 0 ] && [ "$candidate" -le 255 ] &&
+			[ "$candidate" != "$before" ] || continue
+		TUNE_CHANGED=1
+		if dpll_pin_set_prio "$DPLL_DEV_ID" "$PIN_TUNE_ID" \
+				     "$candidate"; then
+			target=$candidate
+			break
+		fi
+		TUNE_CHANGED=0
+		reason=${DPLL_LAST_ERR%%$'\n'*}
+	done
+	if [ -z "$target" ]; then
+		dpll_log_test_skip_or_fail "DPLL pin priority set/get" \
+		    "cannot set a new prio${reason:+, $reason}"
+		return
+	fi
+	after=$(dpll_pin_get_prio "$DPLL_DEV_ID" "$PIN_TUNE_ID")
+	if [ -z "$after" ]; then
+		check_err 1 "cannot read the priority back"
+	elif [ "$after" != "$target" ]; then
+		check_err 1 "priority expected $target, got '$after'"
+	fi
+
+	# A refused restore is taken like in the state test, the deferred
+	# one tries again.
+	if ! dpll_pin_set_prio "$DPLL_DEV_ID" "$PIN_TUNE_ID" "$before"; then
+		reason=${DPLL_LAST_ERR%%$'\n'*}
+		reason=${reason:+, $reason}
+		if [ "$RET" -eq 0 ]; then
+			dpll_log_test_skip_or_fail \
+			    "DPLL pin priority set/get" \
+			    "cannot restore pin priority$reason"
+			return
+		fi
+		check_err 1 "cannot restore pin priority$reason"
+	else
+		TUNE_CHANGED=0
+	fi
+	after=$(dpll_pin_get_prio "$DPLL_DEV_ID" "$PIN_TUNE_ID")
+	if [ -z "$after" ]; then
+		check_err 1 "cannot read the restored priority back"
+	elif [ "$after" != "$before" ]; then
+		check_err 1 "priority not restored, got '$after'"
+	fi
+
+	log_test "DPLL pin priority set/get"
 }
 
 test_pin_state_transitions()

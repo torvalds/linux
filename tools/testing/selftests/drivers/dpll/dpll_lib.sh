@@ -491,6 +491,16 @@ dpll_pin_has_capability()
 	esac
 }
 
+dpll_pin_get_label()
+{
+	__dpll_pin_field "$1" '.["board-label"]'
+}
+
+dpll_pin_get_prio()
+{
+	__dpll_pin_dev_field "$1" "$2" '.prio'
+}
+
 ##############################################################################
 # Pin setters
 #
@@ -528,6 +538,16 @@ dpll_pin_set_state()
 
 	DPLL_LAST_ERR=$(dpll pin set id "$pin_id" parent-device "$dev_id" \
 			     state "$state" 2>&1 >/dev/null)
+}
+
+dpll_pin_set_prio()
+{
+	local dev_id=$1
+	local pin_id=$2
+	local prio=$3
+
+	DPLL_LAST_ERR=$(dpll pin set id "$pin_id" parent-device "$dev_id" \
+			     prio "$prio" 2>&1 >/dev/null)
 }
 
 ##############################################################################
@@ -654,7 +674,9 @@ dpllsim_create_device()
 
 # $1: device name, $2: pin name (becomes the board-label), $3: type (gnss,
 # int-oscillator, ext, synce-eth-port, mux), $4: frequency in Hz,
-# $5: direction (input/output)
+# $5: direction (input/output), $6: prio (optional, input pins only).
+# The priority is written only when one is given, so a pin without one
+# keeps the default of the simulator.
 dpllsim_add_pin()
 {
 	local dev=$1
@@ -662,13 +684,16 @@ dpllsim_add_pin()
 	local type=$3
 	local frequency=$4
 	local direction=$5
+	local prio=${6:-}
 	local pin_path="$DPLLSIM_CFG/$dev/pins/$pin"
 
 	mkdir "$pin_path" 2>/dev/null || return 1
 
 	if ! echo "$type" 2>/dev/null > "$pin_path/type" ||
 	   ! echo "$frequency" 2>/dev/null > "$pin_path/frequency" ||
-	   ! echo "$direction" 2>/dev/null > "$pin_path/direction"; then
+	   ! echo "$direction" 2>/dev/null > "$pin_path/direction" ||
+	   { [ -n "$prio" ] &&
+	     ! echo "$prio" 2>/dev/null > "$pin_path/prio"; }; then
 		rmdir "$pin_path" 2>/dev/null
 		return 1
 	fi
@@ -738,20 +763,36 @@ dpllsim_alloc_clock_id()
 	DPLLSIM_CLOCK_ID=$((DPLLSIM_NEXT_CLOCK_ID++))
 }
 
+# Print the priority the standard layout gives the input pin of the
+# given name, nothing for another name.
+dpllsim_standard_pin_prio()
+{
+	case $1 in
+	gnss0)
+		echo 0
+		;;
+	ext0)
+		echo 1
+		;;
+	esac
+}
+
 # Add the pins of the standard layout, see below, to a device that is
 # not live. Return 1 when a pin cannot be added.
 dpllsim_add_standard_pins()
 {
-	dpllsim_add_pin "$1" gnss0 gnss 1 input &&
-	dpllsim_add_pin "$1" ext0 ext 10000000 input &&
+	dpllsim_add_pin "$1" gnss0 gnss 1 input \
+			"$(dpllsim_standard_pin_prio gnss0)" &&
+	dpllsim_add_pin "$1" ext0 ext 10000000 input \
+			"$(dpllsim_standard_pin_prio ext0)" &&
 	dpllsim_add_pin "$1" out0 ext 10000000 output
 }
 
 # Create a device with the standard 3-pin layout, deploy it and resolve
 # the netlink device id. Sets DPLLSIM_CREATED_NAME, DPLLSIM_CLOCK_ID and
 # DPLLSIM_DEV_ID.
-#   gnss0: GNSS, 1 Hz, input
-#   ext0: EXT, 10 MHz, input
+#   gnss0: GNSS, 1 Hz, input, prio 0
+#   ext0: EXT, 10 MHz, input, prio 1
 #   out0: EXT, 10 MHz, output
 dpllsim_setup_standard_device()
 {
