@@ -51,6 +51,7 @@ tcp_fastopen_backup_key
 tcp_inq
 tcp_mmap
 tcp_port_share
+tcp_zerocopy_receive
 tfo
 timestamping
 tls
