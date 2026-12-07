@@ -2005,6 +2005,9 @@ static int erdma_init_user_cq(struct erdma_ucontext *ctx, struct erdma_cq *cq,
 	};
 	int ret;
 
+	if (ureq->qbuf_len < ((u64)cq->depth << CQE_SHIFT))
+		return -EINVAL;
+
 	attr.start = ureq->qbuf_va;
 	attr.virt = ureq->qbuf_va;
 	attr.len = ureq->qbuf_len;
