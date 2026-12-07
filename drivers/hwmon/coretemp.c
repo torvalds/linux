@@ -59,6 +59,9 @@ enum coretemp_attr_index {
  *		IA32_TEMPERATURE_TARGET MSR.
  * @last_updated: The time when the current temperature value was updated
  *		earlier (in jiffies).
+ * @is_pkg_data: If this is true, the temp_data holds pkgtemp data.
+ *		Otherwise, temp_data holds coretemp data.
+ * @node: Entry in platform_data->core_list, for coretemp data only.
  * @cpu_core_id: The CPU Core from which temperature values should be read
  *		This value is passed as "id" field to rdmsr/wrmsr functions.
  * @status_reg: One of IA32_THERM_STATUS or IA32_PACKAGE_THERM_STATUS,
@@ -71,7 +74,8 @@ struct temp_data {
 	int tjmax;
 	u64 last_updated;
 	unsigned int cpu;
-	int index;
+	bool is_pkg_data;
+	struct list_head node;
 	u32 cpu_core_id;
 	u32 status_reg;
 	int attr_size;
@@ -86,11 +90,9 @@ struct temp_data {
 struct platform_data {
 	struct device		*hwmon_dev;
 	u16			pkg_id;
-	int			nr_cores;
-	struct ida		ida;
 	struct cpumask		cpumask;
 	struct temp_data	*pkg_data;
-	struct temp_data	**core_data;
+	struct list_head	core_list;
 };
 
 struct tjmax_pci {
@@ -152,7 +154,7 @@ static const struct tjmax_model tjmax_model_table[] = {
 
 static bool is_pkg_temp_data(struct temp_data *tdata)
 {
-	return tdata->index < 0;
+	return tdata->is_pkg_data;
 }
 
 static int adjust_tjmax(struct cpuinfo_x86 *c, u32 id, struct device *dev)
@@ -482,31 +484,15 @@ init_temp_data(struct platform_data *pdata, unsigned int cpu, int pkg_flag)
 {
 	struct temp_data *tdata;
 
-	if (!pdata->core_data) {
-		/* Packages can have different numbers of cores */
-		int nr_cores = num_possible_cpus();
-
-		pdata->core_data = kvzalloc_objs(struct temp_data *, nr_cores);
-		if (!pdata->core_data)
-			return NULL;
-		pdata->nr_cores = nr_cores;
-	}
-
 	tdata = kzalloc_obj(struct temp_data);
 	if (!tdata)
 		return NULL;
 
 	if (pkg_flag) {
 		pdata->pkg_data = tdata;
-		/* Use tdata->index as indicator of package temp data */
-		tdata->index = -1;
+		tdata->is_pkg_data = true;
 	} else {
-		tdata->index = ida_alloc_max(&pdata->ida, pdata->nr_cores - 1, GFP_KERNEL);
-		if (tdata->index < 0) {
-			kfree(tdata);
-			return NULL;
-		}
-		pdata->core_data[tdata->index] = tdata;
+		list_add_tail(&tdata->node, &pdata->core_list);
 	}
 
 	tdata->status_reg = pkg_flag ? MSR_IA32_PACKAGE_THERM_STATUS :
@@ -522,30 +508,24 @@ init_temp_data(struct platform_data *pdata, unsigned int cpu, int pkg_flag)
 
 static void destroy_temp_data(struct platform_data *pdata, struct temp_data *tdata)
 {
-	if (is_pkg_temp_data(tdata)) {
+	if (is_pkg_temp_data(tdata))
 		pdata->pkg_data = NULL;
-		kvfree(pdata->core_data);
-		pdata->core_data = NULL;
-		pdata->nr_cores = 0;
-	} else {
-		pdata->core_data[tdata->index] = NULL;
-		ida_free(&pdata->ida, tdata->index);
-	}
+	else
+		list_del(&tdata->node);
 	kfree(tdata);
 }
 
 static struct temp_data *get_temp_data(struct platform_data *pdata, int cpu)
 {
-	int i;
+	struct temp_data *tdata;
 
 	/* cpu < 0 means get pkg temp_data */
 	if (cpu < 0)
 		return pdata->pkg_data;
 
-	for (i = 0; i < pdata->nr_cores; i++) {
-		if (pdata->core_data[i] &&
-		    pdata->core_data[i]->cpu_core_id == topology_core_id(cpu))
-			return pdata->core_data[i];
+	list_for_each_entry(tdata, &pdata->core_list, node) {
+		if (tdata->cpu_core_id == topology_core_id(cpu))
+			return tdata;
 	}
 	return NULL;
 }
@@ -623,7 +603,7 @@ static int coretemp_device_add(int zoneid)
 		return -ENOMEM;
 
 	pdata->pkg_id = zoneid;
-	ida_init(&pdata->ida);
+	INIT_LIST_HEAD(&pdata->core_list);
 
 	pdev = platform_device_alloc(DRVNAME, zoneid);
 	if (!pdev) {
@@ -651,8 +631,6 @@ static void coretemp_device_remove(int zoneid)
 	struct platform_device *pdev = zone_devices[zoneid];
 	struct platform_data *pdata = platform_get_drvdata(pdev);
 
-	ida_destroy(&pdata->ida);
-	kvfree(pdata->core_data);
 	kfree(pdata);
 	platform_device_unregister(pdev);
 }
