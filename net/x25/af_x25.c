@@ -201,6 +201,33 @@ static void x25_remove_socket(struct sock *sk)
 }
 
 /*
+ * Process context only: like lock_sock() in x25_kill_by_neigh() did before,
+ * wait for the owners of the sockets it had to defer, and disconnect those
+ * sockets before NETDEV_DOWN returns.
+ */
+static void x25_kill_by_neigh_sync(struct x25_neigh *nb)
+{
+	struct sock *s;
+
+again:
+	write_lock_bh(&x25_list_lock);
+
+	sk_for_each(s, &x25_list) {
+		if (x25_sk(s)->neighbour == nb) {
+			sock_hold(s);
+			write_unlock_bh(&x25_list_lock);
+			lock_sock(s);
+			if (x25_sk(s)->neighbour == nb)
+				x25_disconnect(s, ENETUNREACH, 0, 0);
+			release_sock(s);
+			sock_put(s);
+			goto again;
+		}
+	}
+	write_unlock_bh(&x25_list_lock);
+}
+
+/*
  *	Handle device status changes.
  */
 static int x25_device_event(struct notifier_block *this, unsigned long event,
@@ -222,6 +249,7 @@ static int x25_device_event(struct notifier_block *this, unsigned long event,
 			nb = x25_get_neigh(dev);
 			if (nb) {
 				x25_link_terminated(nb);
+				x25_kill_by_neigh_sync(nb);
 				x25_neigh_put(nb);
 			}
 			x25_route_device_down(dev);
@@ -305,13 +333,16 @@ found:
 
 /*
  *	Find a connected X.25 socket given my LCI and neighbour.
+ *	Sockets flagged by x25_kill_by_neigh() are skipped: their call no
+ *	longer exists, and the LCI may already belong to a new one.
  */
 static struct sock *__x25_find_socket(unsigned int lci, struct x25_neigh *nb)
 {
 	struct sock *s;
 
 	sk_for_each(s, &x25_list)
-		if (x25_sk(s)->lci == lci && x25_sk(s)->neighbour == nb) {
+		if (x25_sk(s)->lci == lci && x25_sk(s)->neighbour == nb &&
+		    !test_bit(X25_KILL_FLAG, &x25_sk(s)->flags)) {
 			sock_hold(s);
 			goto found;
 		}
@@ -331,7 +362,8 @@ struct sock *x25_find_socket(unsigned int lci, struct x25_neigh *nb)
 }
 
 /*
- *	Find a unique LCI for a given device.
+ *	Find a unique LCI for a given device. The LCI of a socket flagged
+ *	by x25_kill_by_neigh() counts as free, its call has already ended.
  */
 static unsigned int x25_new_lci(struct x25_neigh *nb)
 {
@@ -492,10 +524,31 @@ static int x25_listen(struct socket *sock, int backlog)
 	return rc;
 }
 
+/* Finish a link teardown that hit while the socket was owned by user. */
+static void x25_release_cb(struct sock *sk)
+{
+	struct x25_sock *x25 = x25_sk(sk);
+
+	if (!test_bit(X25_KILL_FLAG, &x25->flags))
+		return;
+
+	if (x25->neighbour)
+		x25_disconnect(sk, ENETUNREACH, 0, 0);
+
+	/* Stay hidden from __x25_find_socket() until the LCI is reset. Lookups
+	 * hold x25_list_lock for reading, so none of them can see the flag
+	 * cleared together with the old LCI and neighbour.
+	 */
+	write_lock_bh(&x25_list_lock);
+	clear_bit(X25_KILL_FLAG, &x25->flags);
+	write_unlock_bh(&x25_list_lock);
+}
+
 static struct proto x25_proto = {
 	.name	  = "X25",
 	.owner	  = THIS_MODULE,
 	.obj_size = sizeof(struct x25_sock),
+	.release_cb = x25_release_cb,
 };
 
 static struct sock *x25_alloc_socket(struct net *net, int kern)
@@ -611,9 +664,37 @@ static struct sock *x25_make_new(struct sock *osk)
 	x25->cudmatchlength = ox25->cudmatchlength;
 
 	clear_bit(X25_INTERRUPT_FLAG, &x25->flags);
+	clear_bit(X25_KILL_FLAG, &x25->flags);
 	x25_init_timers(sk);
 out:
 	return sk;
+}
+
+/*
+ * x25_kill_sock() flags a socket that is owned by user while holding the
+ * socket spinlock. Transmissions in process context take it as well, so
+ * that a flagged socket sends nothing more, not even from a transmission
+ * that was already under way when the flag was set.
+ */
+static void x25_write_internal_owned(struct sock *sk, int frametype)
+{
+	spin_lock_bh(&sk->sk_lock.slock);
+	x25_write_internal(sk, frametype);
+	spin_unlock_bh(&sk->sk_lock.slock);
+}
+
+static void x25_kick_owned(struct sock *sk)
+{
+	spin_lock_bh(&sk->sk_lock.slock);
+	x25_kick(sk);
+	spin_unlock_bh(&sk->sk_lock.slock);
+}
+
+static void x25_check_rbuf_owned(struct sock *sk)
+{
+	spin_lock_bh(&sk->sk_lock.slock);
+	x25_check_rbuf(sk);
+	spin_unlock_bh(&sk->sk_lock.slock);
 }
 
 static int x25_release(struct socket *sock)
@@ -640,7 +721,7 @@ static int x25_release(struct socket *sock)
 		case X25_STATE_3:
 		case X25_STATE_4:
 			x25_clear_queues(sk);
-			x25_write_internal(sk, X25_CLEAR_REQUEST);
+			x25_write_internal_owned(sk, X25_CLEAR_REQUEST);
 			x25_start_t23timer(sk);
 			x25->state = X25_STATE_2;
 			sk->sk_state	= TCP_CLOSE;
@@ -651,7 +732,7 @@ static int x25_release(struct socket *sock)
 			break;
 
 		case X25_STATE_5:
-			x25_write_internal(sk, X25_CLEAR_REQUEST);
+			x25_write_internal_owned(sk, X25_CLEAR_REQUEST);
 			x25_disconnect(sk, 0, 0, 0);
 			__x25_destroy_socket(sk);
 			goto out;
@@ -805,7 +886,7 @@ static int x25_connect(struct socket *sock, struct sockaddr_unsized *uaddr,
 
 	x25->state = X25_STATE_1;
 
-	x25_write_internal(sk, X25_CALL_REQUEST);
+	x25_write_internal_owned(sk, X25_CALL_REQUEST);
 
 	x25_start_heartbeat(sk);
 	x25_start_t21timer(sk);
@@ -1263,7 +1344,7 @@ static int x25_sendmsg(struct socket *sock, struct msghdr *msg, size_t len)
 			len++;
 	}
 
-	x25_kick(sk);
+	x25_kick_owned(sk);
 	rc = len;
 out:
 	release_sock(sk);
@@ -1367,7 +1448,7 @@ static int x25_recvmsg(struct socket *sock, struct msghdr *msg, size_t size,
 
 	/* The call may have been cleared while the socket was unlocked */
 	if (x25->neighbour)
-		x25_check_rbuf(sk);
+		x25_check_rbuf_owned(sk);
 	rc = copied;
 out_free_dgram:
 	skb_free_datagram(sk, skb);
@@ -1606,7 +1687,7 @@ out_cud_release:
 		/* must call accptapprv above */
 		if (test_bit(X25_ACCPT_APPRV_FLAG, &x25->flags))
 			goto out_sendcallaccpt_release;
-		x25_write_internal(sk, X25_CALL_ACCEPTED);
+		x25_write_internal_owned(sk, X25_CALL_ACCEPTED);
 		x25->state = X25_STATE_3;
 		rc = 0;
 out_sendcallaccpt_release:
@@ -1770,6 +1851,23 @@ static struct notifier_block x25_dev_notifier = {
 	.notifier_call = x25_device_event,
 };
 
+/* May run in softirq, so lock_sock() is not an option. */
+static void x25_kill_sock(struct sock *sk, struct x25_neigh *nb)
+{
+	struct x25_sock *x25 = x25_sk(sk);
+
+	local_bh_disable();
+	bh_lock_sock(sk);
+	if (x25->neighbour == nb) {
+		if (sock_owned_by_user(sk))
+			set_bit(X25_KILL_FLAG, &x25->flags);
+		else
+			x25_disconnect(sk, ENETUNREACH, 0, 0);
+	}
+	bh_unlock_sock(sk);
+	local_bh_enable();
+}
+
 void x25_kill_by_neigh(struct x25_neigh *nb)
 {
 	struct sock *s;
@@ -1778,13 +1876,11 @@ again:
 	write_lock_bh(&x25_list_lock);
 
 	sk_for_each(s, &x25_list) {
-		if (x25_sk(s)->neighbour == nb) {
+		if (x25_sk(s)->neighbour == nb &&
+		    !test_bit(X25_KILL_FLAG, &x25_sk(s)->flags)) {
 			sock_hold(s);
 			write_unlock_bh(&x25_list_lock);
-			lock_sock(s);
-			if (x25_sk(s)->neighbour == nb)
-				x25_disconnect(s, ENETUNREACH, 0, 0);
-			release_sock(s);
+			x25_kill_sock(s, nb);
 			sock_put(s);
 			goto again;
 		}
