@@ -625,7 +625,6 @@ void dpaa2_eth_rx(struct dpaa2_eth_priv *priv,
 		dma_unmap_page(dev, addr, priv->rx_buf_size,
 			       DMA_BIDIRECTIONAL);
 		skb = dpaa2_eth_build_frag_skb(priv, ch, buf_data);
-		free_pages((unsigned long)vaddr, 0);
 		percpu_extras->rx_sg_frames++;
 		percpu_extras->rx_sg_bytes += dpaa2_fd_get_len(fd);
 	} else {
@@ -640,6 +639,8 @@ void dpaa2_eth_rx(struct dpaa2_eth_priv *priv,
 
 	if (recycle_rx_buf)
 		dpaa2_eth_recycle_buf(priv, ch, dpaa2_fd_get_addr(fd));
+	else if (fd_format == dpaa2_fd_sg)
+		free_pages((unsigned long)vaddr, 0);
 	return;
 
 err_build_skb:
@@ -680,9 +681,13 @@ static void dpaa2_eth_rx_err(struct dpaa2_eth_priv *priv,
 		dma_unmap_page(dev, addr, priv->rx_buf_size,
 			       DMA_BIDIRECTIONAL);
 		skb = dpaa2_eth_build_frag_skb(priv, ch, buf_data);
-		free_pages((unsigned long)vaddr, 0);
 	} else {
 		/* We don't support any other format */
+		dpaa2_eth_free_rx_fd(priv, fd, vaddr);
+		goto err_frame_format;
+	}
+
+	if (unlikely(!skb)) {
 		dpaa2_eth_free_rx_fd(priv, fd, vaddr);
 		goto err_frame_format;
 	}
@@ -692,6 +697,8 @@ static void dpaa2_eth_rx_err(struct dpaa2_eth_priv *priv,
 	if (trap_item)
 		devlink_trap_report(priv->devlink, skb, trap_item->trap_ctx,
 				    &priv->devlink_port, NULL);
+	if (fd_format == dpaa2_fd_sg)
+		free_pages((unsigned long)vaddr, 0);
 	consume_skb(skb);
 
 err_frame_format:
