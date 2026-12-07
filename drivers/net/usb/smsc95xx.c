@@ -1888,6 +1888,12 @@ static int smsc95xx_rx_fixup(struct usbnet *dev, struct sk_buff *skb)
 		unsigned char *packet;
 		u16 size;
 
+		if (unlikely(skb->len < 4 + NET_IP_ALIGN)) {
+			netif_dbg(dev, rx_err, dev->net,
+				  "short header len=%u\n", skb->len);
+			return 0;
+		}
+
 		header = get_unaligned_le32(skb->data);
 		skb_pull(skb, 4 + NET_IP_ALIGN);
 		packet = skb->data;
