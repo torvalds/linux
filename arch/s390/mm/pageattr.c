@@ -337,8 +337,6 @@ skip:
 	return rc;
 }
 
-DEFINE_MUTEX(cpa_mutex);
-
 static int change_page_attr(unsigned long addr, unsigned long end,
 			    unsigned long flags)
 {
@@ -413,13 +411,13 @@ int __set_memory(unsigned long addr, unsigned long numpages, unsigned long flags
 		return 0;
 	addr &= PAGE_MASK;
 	end = addr + numpages * PAGE_SIZE;
-	mutex_lock(&cpa_mutex);
+	mmap_write_lock(&init_mm);
 	rc = change_page_attr(addr, end, flags);
 	if (rc)
 		goto out;
 	rc = change_page_attr_alias(addr, end, flags);
 out:
-	mutex_unlock(&cpa_mutex);
+	mmap_write_unlock(&init_mm);
 	return rc;
 }
 

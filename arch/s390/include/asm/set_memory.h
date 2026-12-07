@@ -2,10 +2,6 @@
 #ifndef _ASMS390_SET_MEMORY_H
 #define _ASMS390_SET_MEMORY_H
 
-#include <linux/mutex.h>
-
-extern struct mutex cpa_mutex;
-
 enum {
 	_SET_MEMORY_RO_BIT,
 	_SET_MEMORY_RW_BIT,
