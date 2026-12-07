@@ -308,11 +308,18 @@ static void __veth_xdp_flush(struct veth_rq *rq)
 {
 	/* Write ptr_ring before reading rx_notify_masked */
 	smp_mb();
+	/* Once napi_schedule_prep() has marked the NAPI, the other producers
+	 * leave the wake-up to this caller. On PREEMPT_RT the callers are
+	 * preemptible: with threaded NAPI, a preemption here would hold the
+	 * wake-up back for all of them.
+	 */
+	preempt_disable_nested();
 	if (!READ_ONCE(rq->rx_notify_masked) &&
 	    napi_schedule_prep(&rq->xdp_napi)) {
 		WRITE_ONCE(rq->rx_notify_masked, true);
 		__napi_schedule(&rq->xdp_napi);
 	}
+	preempt_enable_nested();
 }
 
 static int veth_xdp_rx(struct veth_rq *rq, struct sk_buff *skb)
