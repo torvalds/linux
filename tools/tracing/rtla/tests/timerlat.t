@@ -69,6 +69,10 @@ check_with_osnoise_options "apply default stop_tracing_us" \
 check_with_osnoise_options "apply default stop_tracing_total_us" \
 	"timerlat top -q -i 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/stop_tracing_total_us\"" \
 	2 "^osnoise/stop_tracing_total_us=0$" "" osnoise/stop_tracing_total_us=999999
+check_with_osnoise_options "reset stop_tracing_us" \
+	"timerlat top -q -d 5s" 0 "" "timerlat hit stop tracing" osnoise/stop_tracing_us=1
+check_with_osnoise_options "reset stop_tracing_total_us" \
+	"timerlat top -q -d 5s" 0 "" "timerlat hit stop tracing" osnoise/stop_tracing_total_us=1
 
 # Non-default tracer option tests: verify CLI options correctly set tracefs values
 check_top_q_hist "verify -p sets timerlat_period_us" \

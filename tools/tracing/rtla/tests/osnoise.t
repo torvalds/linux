@@ -59,6 +59,10 @@ check_with_osnoise_options "apply default stop_tracing_us" \
 check_with_osnoise_options "apply default stop_tracing_total_us" \
 	"osnoise top -q -s 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/stop_tracing_total_us\"" \
 	2 "^osnoise/stop_tracing_total_us=0$" "" osnoise/stop_tracing_total_us=999999
+check_with_osnoise_options "reset stop_tracing_us" \
+	"osnoise top -p 100 -r 100 -q -d 2s" 0 "" "osnoise hit stop tracing" osnoise/stop_tracing_us=1
+check_with_osnoise_options "reset stop_tracing_total_us" \
+	"osnoise top -p 100 -r 100 -q -d 2s" 0 "" "osnoise hit stop tracing" osnoise/stop_tracing_total_us=1
 
 # Non-default tracer option tests: verify CLI options correctly set tracefs values
 check_top_q_hist "verify -p sets period_us" \
