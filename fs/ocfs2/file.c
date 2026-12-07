@@ -3119,7 +3119,8 @@ static loff_t ocfs2_remap_file_range(struct file *file_in, loff_t pos_in,
 		up_write(&OCFS2_I(inode_out)->ip_alloc_sem);
 	if (remapped < 0) {
 		ret = remapped;
-		mlog_errno(ret);
+		if (ret != -EOPNOTSUPP)
+			mlog_errno(ret);
 		goto out_unlock;
 	}
 
