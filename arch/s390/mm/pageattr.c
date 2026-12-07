@@ -387,8 +387,9 @@ skip:
 static int change_page_attr_alias(unsigned long addr, unsigned long end,
 				  unsigned long flags)
 {
-	unsigned long alias, offset, va_start, va_end;
+	unsigned long alias, offset, va_start, va_end, size;
 	struct vm_struct *area;
+	struct page *page;
 	int rc = 0;
 
 	/*
@@ -410,10 +411,17 @@ static int change_page_attr_alias(unsigned long addr, unsigned long end,
 		va_end = va_start + area->nr_pages * PAGE_SIZE;
 		offset = (addr - va_start) >> PAGE_SHIFT;
 		alias = (unsigned long)page_address(area->pages[offset]);
-		rc = change_page_attr(alias, alias + PAGE_SIZE, flags);
+		size = PAGE_SIZE;
+		while (addr + size < min(end, va_end)) {
+			page = area->pages[offset + (size >> PAGE_SHIFT)];
+			if ((unsigned long)page_address(page) != alias + size)
+				break;
+			size += PAGE_SIZE;
+		}
+		rc = change_page_attr(alias, alias + size, flags);
 		if (rc)
 			break;
-		addr += PAGE_SIZE;
+		addr += size;
 		if (addr >= va_end)
 			area = NULL;
 	}
