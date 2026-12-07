@@ -414,7 +414,7 @@ static int get_lvl1_pble(struct irdma_hmc_pble_rsrc *pble_rsrc,
 	struct irdma_pble_info *lvl1 = &palloc->level1;
 
 	ret_code = irdma_prm_get_pbles(&pble_rsrc->pinfo, &lvl1->chunkinfo,
-				       palloc->total_cnt << 3, &lvl1->addr,
+				       (u64)palloc->total_cnt << 3, &lvl1->addr,
 				       &fpm_addr);
 	if (ret_code)
 		return -ENOMEM;
@@ -458,12 +458,22 @@ int irdma_get_pble(struct irdma_hmc_pble_rsrc *pble_rsrc,
 		   struct irdma_pble_alloc *palloc, u32 pble_cnt,
 		   u8 lvl)
 {
+	u32 max_pbles = IRDMA_HMC_PD_CNT_IN_SD * PBLE_PER_PAGE;
 	int status = 0;
 	int max_sds = 0;
 	int i;
 
 	palloc->total_cnt = pble_cnt;
 	palloc->level = PBLE_LEVEL_0;
+
+	if (!pble_cnt)
+		return -EINVAL;
+
+	/* A PRM allocation cannot span SD chunks. */
+	if (lvl != PBLE_LEVEL_1)
+		max_pbles *= PBLE_PER_PAGE;
+	if (pble_cnt > max_pbles)
+		return -ENOMEM;
 
 	mutex_lock(&pble_rsrc->pble_mutex_lock);
 
