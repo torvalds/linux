@@ -8,7 +8,7 @@
 #define LINUX_MMC_CARD_H
 
 #include <linux/device.h>
-#include <linux/mod_devicetable.h>
+#include <linux/device-id/sdio.h>
 
 struct mmc_cid {
 	unsigned int		manfid;
