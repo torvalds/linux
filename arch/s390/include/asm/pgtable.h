@@ -432,6 +432,8 @@ void setup_protection_map(void);
 				 _PAGE_YOUNG | _PAGE_DIRTY | _PAGE_NOEXEC)
 #define __PAGE_KERNEL_RO	(_PAGE_PRESENT | _PAGE_READ | _PAGE_YOUNG | \
 				 _PAGE_PROTECT | _PAGE_NOEXEC)
+#define __PAGE_KERNEL_ROX	(_PAGE_PRESENT | _PAGE_READ | _PAGE_YOUNG | \
+				 _PAGE_PROTECT)
 
 extern unsigned long page_noexec_mask;
 
@@ -445,6 +447,7 @@ extern unsigned long page_noexec_mask;
 #define PAGE_SHARED		__pgprot_page_mask(__PAGE_SHARED)
 #define PAGE_KERNEL		__pgprot_page_mask(__PAGE_KERNEL)
 #define PAGE_KERNEL_RO		__pgprot_page_mask(__PAGE_KERNEL_RO)
+#define PAGE_KERNEL_ROX		__pgprot_page_mask(__PAGE_KERNEL_ROX)
 
 /*
  * Segment entry (large page) protection definitions.
