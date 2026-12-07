@@ -1816,6 +1816,7 @@ static int qedr_create_user_qp(struct qedr_dev *dev,
 	int alloc_and_init = rdma_protocol_roce(&dev->ibdev, 1);
 	struct qedr_ucontext *ctx = NULL;
 	struct qedr_pd *pd = NULL;
+	int destroy_rc;
 	int rc = 0;
 
 	qp->create_type = QEDR_QP_CREATE_USER;
@@ -1947,9 +1948,9 @@ static int qedr_create_user_qp(struct qedr_dev *dev,
 	qedr_qp_user_print(dev, qp);
 	return rc;
 err:
-	rc = dev->ops->rdma_destroy_qp(dev->rdma_ctx, qp->qed_qp);
-	if (rc)
-		DP_ERR(dev, "create qp: fatal fault. rc=%d", rc);
+	destroy_rc = dev->ops->rdma_destroy_qp(dev->rdma_ctx, qp->qed_qp);
+	if (destroy_rc)
+		DP_ERR(dev, "create qp: fatal fault. rc=%d", destroy_rc);
 
 err1:
 	qedr_cleanup_user(dev, ctx, qp);
