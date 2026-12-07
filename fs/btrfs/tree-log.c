@@ -4783,6 +4783,7 @@ static int log_csums_from_csum_root(struct btrfs_trans_handle *trans,
 {
 	struct btrfs_root *csum_root;
 	LIST_HEAD(ordered_sums);
+	u64 logged_len = 0;
 	int ret;
 
 	csum_root = btrfs_csum_root(trans->fs_info, start);
@@ -4803,10 +4804,22 @@ static int log_csums_from_csum_root(struct btrfs_trans_handle *trans,
 		struct btrfs_ordered_sum *sums;
 
 		sums = list_first_entry(&ordered_sums, struct btrfs_ordered_sum, list);
-		if (!ret)
+		if (!ret) {
+			logged_len += sums->len;
 			ret = log_csums(trans, inode, sums);
+		}
 		list_del(&sums->list);
 		kfree(sums);
+	}
+
+	if (unlikely(!ret && logged_len < len)) {
+		/* Be noisy so fstests reports failure if it triggers this. */
+		DEBUG_WARN();
+		btrfs_warn(trans->fs_info,
+"did not find all csums for inode %llu (root %llu), wanted %llu bytes found %llu bytes, falling back to transaction commit",
+			   btrfs_ino(inode), btrfs_root_id(inode->root),
+			   len, logged_len);
+		return BTRFS_LOG_FORCE_COMMIT;
 	}
 
 	return ret;
