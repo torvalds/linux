@@ -478,6 +478,8 @@ static int module_alloc_ftrace_hotpatch_trampolines(struct module *me,
 	int rc;
 
 	size = FTRACE_HOTPATCH_TRAMPOLINES_SIZE(s->sh_size);
+	if (!size)
+		return 0;
 	numpages = DIV_ROUND_UP(size, PAGE_SIZE);
 	start = execmem_alloc(EXECMEM_FTRACE, numpages * PAGE_SIZE);
 	if (!start)
