@@ -628,7 +628,7 @@ int jent_read_entropy(struct rand_data *ec, unsigned char *data,
 			 */
 			if (jent_entropy_init(0, 0, NULL, ec)) {
 				/* Mark the permanent error */
-				ec->health_failure &=
+				ec->health_failure |=
 					JENT_RCT_FAILURE_PERMANENT |
 					JENT_APT_FAILURE_PERMANENT;
 				return -3;
