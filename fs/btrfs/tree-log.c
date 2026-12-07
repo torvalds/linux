@@ -5068,12 +5068,12 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 			    struct btrfs_log_ctx *ctx)
 {
 	struct btrfs_ordered_extent *ordered;
-	u64 block_start;
+	const u64 em_end = btrfs_extent_map_end(em);
+	/* block_start is already adjusted for the file extent offset. */
+	const u64 block_start = btrfs_extent_map_block_start(em);
 	u64 csum_offset;
 	u64 csum_len;
 	u64 mod_start = em->start;
-	u64 mod_len = em->len;
-	int ret = 0;
 
 	if (inode->flags & BTRFS_INODE_NODATASUM ||
 	    (em->flags & EXTENT_FLAG_PREALLOC) ||
@@ -5082,72 +5082,54 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 
 	list_for_each_entry(ordered, &ctx->ordered_extents, log_list) {
 		const u64 ordered_end = ordered->file_offset + ordered->num_bytes;
-		const u64 mod_end = mod_start + mod_len;
-
-		if (mod_len == 0)
-			break;
+		int ret;
 
 		if (ordered_end <= mod_start)
 			continue;
-		if (mod_end <= ordered->file_offset)
+		if (em_end <= ordered->file_offset)
 			break;
 
 		/*
-		 * We are going to copy all the csums on this ordered extent, so
-		 * go ahead and adjust mod_start and mod_len in case this ordered
-		 * extent has already been logged.
+		 * Log csums from the csum root for any subrange before this
+		 * ordered extent. This avoids double-counting or masking
+		 * missing csums if an interior ordered extent hasn't completed
+		 * yet or completes concurrently.
 		 */
 		if (ordered->file_offset > mod_start) {
-			if (ordered_end >= mod_end)
-				mod_len = ordered->file_offset - mod_start;
-			/*
-			 * If we have this case
-			 *
-			 * |--------- logged extent ---------|
-			 *       |----- ordered extent ----|
-			 *
-			 * Just don't mess with mod_start and mod_len, we'll
-			 * just end up logging more csums than we need and it
-			 * will be ok.
-			 */
-		} else {
-			if (ordered_end < mod_end) {
-				mod_len = mod_end - ordered_end;
-				mod_start = ordered_end;
-			} else {
-				mod_len = 0;
-			}
+			const u64 gap_len = ordered->file_offset - mod_start;
+
+			csum_offset = mod_start - em->start;
+			ASSERT(!btrfs_extent_map_is_compressed(em));
+			ret = log_csums_from_csum_root(trans, inode,
+						       block_start + csum_offset,
+						       gap_len);
+			if (ret)
+				return ret;
 		}
 
-		/*
-		 * To keep us from looping for the above case of an ordered
-		 * extent that falls inside of the logged extent.
-		 */
-		if (test_and_set_bit(BTRFS_ORDERED_LOGGED_CSUM, &ordered->flags))
-			continue;
+		if (!test_and_set_bit(BTRFS_ORDERED_LOGGED_CSUM, &ordered->flags)) {
+			ret = log_csums_from_ordered_extent(trans, inode, ordered);
+			if (ret)
+				return ret;
+		}
 
-		ret = log_csums_from_ordered_extent(trans, inode, ordered);
-		if (ret)
-			return ret;
+		if (ordered_end >= em_end)
+			return 0;
+
+		mod_start = ordered_end;
 	}
-
-	/* We're done, found all csums in the ordered extents. */
-	if (mod_len == 0)
-		return 0;
 
 	/* If we're compressed we have to save the entire range of csums. */
 	if (btrfs_extent_map_is_compressed(em)) {
+		ASSERT(mod_start == em->start);
 		csum_offset = 0;
 		csum_len = em->disk_num_bytes;
 	} else {
 		csum_offset = mod_start - em->start;
-		csum_len = mod_len;
+		csum_len = em_end - mod_start;
 	}
 
-	/* block start is already adjusted for the file extent offset. */
-	block_start = btrfs_extent_map_block_start(em) + csum_offset;
-
-	return log_csums_from_csum_root(trans, inode, block_start, csum_len);
+	return log_csums_from_csum_root(trans, inode, block_start + csum_offset, csum_len);
 }
 
 static int log_one_extent(struct btrfs_trans_handle *trans,
