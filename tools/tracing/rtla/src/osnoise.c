@@ -1016,7 +1016,7 @@ int osnoise_enable(struct osnoise_tool *tool)
 		}
 	}
 
-	retval = osn_set_stop(tool);
+	retval = osn_set_stop(tool, false);
 	if (retval)
 		return retval;
 

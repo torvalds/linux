@@ -120,6 +120,16 @@ common_apply_config(struct osnoise_tool *tool, struct common_params *params)
 		goto out_err;
 	}
 
+	/*
+	 * Reset stop tracing thresholds before starting the tracers.
+	 *
+	 * This prevents a pre-set value from stopping tracing prematurely. Stop
+	 * tracing is set later after starting all instances if needed.
+	 */
+	retval = osn_set_stop(tool, true);
+	if (retval)
+		goto out_err;
+
 	return 0;
 
 out_err:
@@ -423,18 +433,18 @@ int hist_main_loop(struct osnoise_tool *tool)
 	return retval;
 }
 
-int osn_set_stop(struct osnoise_tool *tool)
+int osn_set_stop(struct osnoise_tool *tool, bool unset)
 {
 	struct common_params *params = tool->params;
 	int retval;
 
-	retval = osnoise_set_stop_us(tool->context, params->stop_us);
+	retval = osnoise_set_stop_us(tool->context, unset ? 0 : params->stop_us);
 	if (retval) {
 		err_msg("Failed to set stop us\n");
 		return retval;
 	}
 
-	retval = osnoise_set_stop_total_us(tool->context, params->stop_total_us);
+	retval = osnoise_set_stop_total_us(tool->context, unset ? 0 : params->stop_total_us);
 	if (retval) {
 		err_msg("Failed to set stop total us\n");
 		return retval;
