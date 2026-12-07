@@ -36,6 +36,7 @@ input_pins=()
 ALL_TESTS="
 	test_pin_state_transitions
 	test_pin_priority_get_set
+	test_pin_frequency_set_get
 "
 
 ##############################################################################
@@ -568,6 +569,177 @@ test_pin_state_transitions()
 	pins_around_check "$around"
 
 	log_test "DPLL pin state transitions"
+}
+
+test_pin_frequency_set_get()
+{
+	local before target after reason json near=true
+
+	RET=0
+
+	if [ -z "$PIN_TUNE_ID" ]; then
+		dpll_log_test_skip_or_fail "DPLL pin frequency set/get" \
+		    "no spare input pin"
+		return
+	fi
+	if ! dpll_pin_set_supports frequency; then
+		log_test_skip "DPLL pin frequency set/get" \
+		    "dpll tool lacks pin set frequency"
+		return
+	fi
+	# zl3073x lists the current frequency of a reference whether or not
+	# it can program it back, and reports the restore of one it cannot
+	# as done, the pin would be left at the target with no way back.
+	# Nothing in the dump tells such a pin beforehand, so the pins of
+	# that driver are left alone, and those of a driver that is built
+	# in, which reports the module name kernel and cannot be told from
+	# it.
+	case "$DPLL_MODULE_NAME" in
+	zl3073x|kernel)
+		log_test_skip "DPLL pin frequency set/get" \
+		    "the driver may not restore the frequency"
+		return
+		;;
+	esac
+	pin_tune_spare "DPLL pin frequency set/get" || return
+
+	# A selectable pin that outranks the reference and does not
+	# qualify, because its nominal frequency does not match the signal
+	# it carries, starts qualifying once the test sets the matching
+	# frequency, and the device would leave its reference for it. On
+	# a device the user provided the pin is taken only when it ranks
+	# below the reference on every device it is registered on, the
+	# check the state test runs before it offers a disconnected pin.
+	# The simulator reports no reference, so the check does not run
+	# there.
+	if [ -z "$DPLL_CREATED_DEVICE" ]; then
+		pin_ranks_below_refs "$PIN_TUNE_ID"
+		case $? in
+		0)
+			;;
+		1)
+			log_test_skip "DPLL pin frequency set/get" \
+			    "the spare input pin could take the reference"
+			return
+			;;
+		*)
+			check_err 1 "pin dump failed"
+			log_test "DPLL pin frequency set/get"
+			return
+			;;
+		esac
+	fi
+
+	# A query that failed is not a pin without a frequency.
+	if ! before=$(dpll_pin_get_frequency "$PIN_TUNE_ID"); then
+		check_err 1 "pin $PIN_TUNE_ID query failed"
+		log_test "DPLL pin frequency set/get"
+		return
+	fi
+	if [ -z "$before" ]; then
+		dpll_log_test_skip_or_fail "DPLL pin frequency set/get" \
+		    "frequency not reported"
+		return
+	fi
+	if ! [[ "$before" =~ ^[0-9]+$ ]]; then
+		check_err 1 "frequency '$before' is not a number"
+		log_test "DPLL pin frequency set/get"
+		return
+	fi
+	if ! json=$(dpll_pin_json "$PIN_TUNE_ID"); then
+		check_err 1 "pin $PIN_TUNE_ID query failed"
+		log_test "DPLL pin frequency set/get"
+		return
+	fi
+	# The core refuses a frequency outside the supported ranges, the
+	# current one included, and a driver may report one it does not
+	# offer. Such a pin could not be restored, so bail out before it is
+	# touched.
+	if ! jq -e --argjson cur "$before" \
+		'any(.["frequency-supported"][]?;
+		     .["frequency-min"] <= $cur and
+		     .["frequency-max"] >= $cur)' <<< "$json" &> /dev/null; then
+		dpll_log_test_skip_or_fail "DPLL pin frequency set/get" \
+		    "current frequency is not a supported one"
+		return
+	fi
+	# A driver without a frequency setter refuses the current value as
+	# well, writing it changes nothing otherwise. The restore is
+	# deferred once that went through.
+	if ! dpll_pin_set_frequency "$PIN_TUNE_ID" "$before"; then
+		reason=${DPLL_LAST_ERR%%$'\n'*}
+		dpll_log_test_skip_or_fail "DPLL pin frequency set/get" \
+		    "cannot write the frequency back${reason:+, $reason}"
+		return
+	fi
+	TUNE_CHANGED=0
+	defer tune_restore dpll_pin_set_frequency "$PIN_TUNE_ID" "$before"
+
+	# Pick a supported frequency different from the current one. Both
+	# ends of every supported range are candidates, so a pin with a
+	# single range still has an alternative unless it is one value wide.
+	# On hardware the one closest to the current frequency is taken, an
+	# end of a wide range is far from what the input carries, the
+	# simulator is checked with the first one.
+	[ -n "$DPLL_CREATED_DEVICE" ] && near=false
+	target=$(jq -r --argjson cur "$before" --argjson near "$near" \
+		    '[.["frequency-supported"][]? |
+		      .["frequency-min"], .["frequency-max"] |
+		      numbers | select(. != $cur)] |
+		     if $near then min_by(if . > $cur then . - $cur
+					  else $cur - . end)
+		     else .[0] end // empty' <<< "$json")
+	if [ -z "$target" ]; then
+		dpll_log_test_skip_or_fail "DPLL pin frequency set/get" \
+		    "no alternative supported frequency"
+		return
+	fi
+
+	# A driver with constraints of its own may refuse the candidate, a
+	# skip on a device the user provided, the simulator accepts every
+	# advertised value.
+	TUNE_CHANGED=1
+	if ! dpll_pin_set_frequency "$PIN_TUNE_ID" "$target"; then
+		TUNE_CHANGED=0
+		reason=${DPLL_LAST_ERR%%$'\n'*}
+		dpll_log_test_skip_or_fail "DPLL pin frequency set/get" \
+		    "cannot set frequency=$target${reason:+, $reason}"
+		return
+	fi
+	after=$(dpll_pin_get_frequency "$PIN_TUNE_ID")
+	if [ -z "$after" ]; then
+		check_err 1 "cannot read the frequency back"
+	elif [ "$after" != "$target" ]; then
+		check_err 1 "frequency expected $target, got '$after'"
+	fi
+
+	# A refused restore is taken like in the state test, the deferred
+	# one tries again. A driver may also report a restore as done
+	# without doing it, as zl3073x does for a frequency it cannot
+	# factorize back into a base and a multiplier, see above. The pin
+	# is left at the target then, which the readback reports and the
+	# interface cannot undo.
+	if ! dpll_pin_set_frequency "$PIN_TUNE_ID" "$before"; then
+		reason=${DPLL_LAST_ERR%%$'\n'*}
+		reason=${reason:+, $reason}
+		if [ "$RET" -eq 0 ]; then
+			dpll_log_test_skip_or_fail \
+			    "DPLL pin frequency set/get" \
+			    "cannot restore frequency$reason"
+			return
+		fi
+		check_err 1 "cannot restore frequency$reason"
+	else
+		TUNE_CHANGED=0
+	fi
+	after=$(dpll_pin_get_frequency "$PIN_TUNE_ID")
+	if [ -z "$after" ]; then
+		check_err 1 "cannot read the restored frequency back"
+	elif [ "$after" != "$before" ]; then
+		check_err 1 "frequency not restored, got '$after'"
+	fi
+
+	log_test "DPLL pin frequency set/get"
 }
 
 ##############################################################################
