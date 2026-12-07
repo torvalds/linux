@@ -1417,11 +1417,12 @@ static int rtsx_usb_sdmmc_drv_probe(struct platform_device *pdev)
 	host->led.default_trigger = mmc_hostname(mmc);
 	host->led.brightness_set = rtsx_usb_led_control;
 
+	INIT_WORK(&host->led_work, rtsx_usb_update_led);
+
 	err = led_classdev_register(mmc_dev(mmc), &host->led);
 	if (err)
 		dev_err(&(pdev->dev),
 				"Failed to register LED device: %d\n", err);
-	INIT_WORK(&host->led_work, rtsx_usb_update_led);
 
 #endif
 	ret = mmc_add_host(mmc);
