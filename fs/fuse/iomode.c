@@ -189,6 +189,9 @@ static int fuse_file_passthrough_open(struct inode *inode, struct file *file)
 		if (outarg->backing_id != 0)
 			return fuse_EIO("32 bit backing ID set");
 
+		if (!outarg->backing_id_64)
+			return fuse_EIO("invalid backing ID");
+
 		backing_id = outarg->backing_id_64;
 	}
 	fb = fuse_backing_lookup(fc, backing_id);
