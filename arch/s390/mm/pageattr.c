@@ -120,6 +120,18 @@ skip:
 	return 0;
 }
 
+static bool is_direct_map_addr(unsigned long addr)
+{
+	return addr >= __identity_base && addr - __identity_base < max_mappable;
+}
+
+/* Only the direct mapping is accounted in direct_pages_count[] */
+static void update_direct_map_count(unsigned long addr, int level, long count)
+{
+	if (is_direct_map_addr(addr))
+		update_page_count(level, count);
+}
+
 static int split_pmd_page(pmd_t *pmdp, unsigned long addr)
 {
 	unsigned long pte_addr, prot;
@@ -145,8 +157,8 @@ static int split_pmd_page(pmd_t *pmdp, unsigned long addr)
 	}
 	new = __pmd(__pa(pt_dir) | _SEGMENT_ENTRY);
 	pgt_set((unsigned long *)pmdp, pmd_val(new), addr, CRDTE_DTT_SEGMENT);
-	update_page_count(PG_DIRECT_MAP_4K, PTRS_PER_PTE);
-	update_page_count(PG_DIRECT_MAP_1M, -1);
+	update_direct_map_count(addr, PG_DIRECT_MAP_4K, PTRS_PER_PTE);
+	update_direct_map_count(addr, PG_DIRECT_MAP_1M, -1);
 	return 0;
 }
 
@@ -237,8 +249,8 @@ int split_pud_page(pud_t *pudp, unsigned long addr)
 	}
 	new = __pud(__pa(pm_dir) | _REGION3_ENTRY);
 	pgt_set((unsigned long *)pudp, pud_val(new), addr, CRDTE_DTT_REGION3);
-	update_page_count(PG_DIRECT_MAP_1M, PTRS_PER_PMD);
-	update_page_count(PG_DIRECT_MAP_2G, -1);
+	update_direct_map_count(addr, PG_DIRECT_MAP_1M, PTRS_PER_PMD);
+	update_direct_map_count(addr, PG_DIRECT_MAP_2G, -1);
 	return 0;
 }
 
