@@ -12,11 +12,13 @@ source "$SCRIPTDIR/../../net/lib.sh"
 source "$SCRIPTDIR/dpll_lib.sh"
 
 ALL_TESTS="
+	dpll_test_ref_tracker_probe
 	test_rapid_create_delete
 	test_concurrent_workers
 	test_pin_state_flooding
 	test_many_devices
 	test_deploy_cycle
+	test_ref_leaks
 "
 
 STRESS_ITERATIONS=${STRESS_ITERATIONS:-20}
@@ -26,6 +28,13 @@ STRESS_DEVICES=${STRESS_DEVICES:-5}
 STRESS_PINS_PER_DEVICE=${STRESS_PINS_PER_DEVICE:-10}
 STRESS_CONCURRENT_PROCS=${STRESS_CONCURRENT_PROCS:-4}
 STRESS_WORKER_ITERATIONS=${STRESS_WORKER_ITERATIONS:-10}
+
+# The leak check comes on top of the stress tests. In a full run its
+# skip on a kernel without the reference tracker stays out of the exit
+# status, see dpll_ref_tracker_log_skip. A run that TESTS restricts may
+# hold nothing but the probe test and the leak check, so the skip counts
+# there.
+[ -n "${TESTS:-}" ] || REF_TRACKER_OPTIONAL=1
 
 CREATED_DEVICES=()
 BACKGROUND_PIDS=()
@@ -181,6 +190,7 @@ cleanup()
 		dpllsim_delete_device "$DPLLSIM_CREATED_NAME" ||
 			log_info "cannot delete device $DPLLSIM_CREATED_NAME"
 	fi
+	dpll_ref_tracker_cleanup
 	dpll_lib_cleanup
 }
 
@@ -577,21 +587,57 @@ test_deploy_cycle()
 	log_test "DPLL deploy/undeploy cycling"
 }
 
+test_ref_leaks()
+{
+	local dev left=0
+
+	RET=0
+
+	# The probe test found no tracker or could not confirm that it works.
+	if [ "$REF_TRACKER" -eq 0 ]; then
+		dpll_ref_tracker_log_skip "DPLL stress ref_tracker check" \
+		    "reference tracker not confirmed by the probe"
+		return
+	fi
+
+	# A device that could not be removed still holds its references,
+	# the failure to report is that one. A worker leaves such a
+	# device untracked, so the directory of the simulator is looked
+	# at, like the cleanup of the library does. A device that was
+	# there before the script is in DPLLSIM_DEVICES_BEFORE, its
+	# references are in the snapshot and do not count.
+	[ "${#CREATED_DEVICES[@]}" -gt 0 ] && left=1
+	for dev in "$DPLLSIM_CFG"/*/; do
+		[ -d "$dev" ] || continue
+		grep -qxF -- "$dev" <<< "$DPLLSIM_DEVICES_BEFORE" || left=1
+	done
+	if [ "$left" -eq 1 ]; then
+		log_test_skip "DPLL stress ref_tracker check" \
+			      "device from an earlier test still present"
+		return
+	fi
+
+	dpll_ref_tracker_check_leaks "$REF_SNAPSHOT"
+	check_err $? "leaked DPLL references after stress"
+
+	log_test "DPLL stress ref_tracker check"
+}
+
 ##############################################################################
 
 dpll_lib_check_prereqs
-# Another run would find the devices of this one left behind, see the
-# lock in the library.
+# Another run would find the devices of this one left behind and see
+# them as leaks, see the lock in the library.
 dpll_lib_lock
 
-# The module check may mount configfs, so the exit trap that unmounts it
-# again has to be in place before. INT and TERM run the cleanup as well,
-# so that a timeout imposed by the harness still removes the devices, and
-# ignore any further signal, an exit inside the cleanup would end the
-# teardown half way. Their handler drops the exit trap and calls the
-# cleanup itself, a signal that comes while the script exits is handled
-# before the exit trap gets to the cleanup, and the exit of the handler
-# would end the exit trap there.
+# The module check and the probe test may mount configfs and debugfs, so
+# the exit trap that unmounts them again has to be in place before. INT
+# and TERM run the cleanup as well, so that a timeout imposed by the
+# harness still removes the devices, and ignore any further signal, an
+# exit inside the cleanup would end the teardown half way. Their handler
+# drops the exit trap and calls the cleanup itself, a signal that comes
+# while the script exits is handled before the exit trap gets to the
+# cleanup, and the exit of the handler would end the exit trap there.
 trap cleanup EXIT
 trap 'trap "" INT TERM; trap - EXIT; cleanup; exit 1' INT TERM
 dpllsim_check_module
