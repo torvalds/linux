@@ -4777,6 +4777,41 @@ static bool log_extent_needs_stripe_tree(struct btrfs_fs_info *fs_info,
 	return btrfs_need_stripe_tree_update(fs_info, map->type);
 }
 
+static int log_csums_from_csum_root(struct btrfs_trans_handle *trans,
+				    struct btrfs_inode *inode,
+				    u64 start, u64 len)
+{
+	struct btrfs_root *csum_root;
+	LIST_HEAD(ordered_sums);
+	int ret;
+
+	csum_root = btrfs_csum_root(trans->fs_info, start);
+	if (unlikely(!csum_root)) {
+		btrfs_err(trans->fs_info,
+			  "missing csum root for extent at bytenr %llu",
+			  start);
+		return -EUCLEAN;
+	}
+
+	ret = btrfs_lookup_csums_list(csum_root, start, start + len - 1,
+				      &ordered_sums, false);
+	if (ret < 0)
+		return ret;
+	ret = 0;
+
+	while (!list_empty(&ordered_sums)) {
+		struct btrfs_ordered_sum *sums;
+
+		sums = list_first_entry(&ordered_sums, struct btrfs_ordered_sum, list);
+		if (!ret)
+			ret = log_csums(trans, inode, inode->root->log_root, sums);
+		list_del(&sums->list);
+		kfree(sums);
+	}
+
+	return ret;
+}
+
 static noinline int copy_items(struct btrfs_trans_handle *trans,
 			       struct btrfs_inode *inode,
 			       struct btrfs_path *dst_path,
@@ -4844,10 +4879,6 @@ static noinline int copy_items(struct btrfs_trans_handle *trans,
 	dst_index = 0;
 	for (int i = 0; i < nr; i++) {
 		const int src_slot = start_slot + i;
-		struct btrfs_root *csum_root;
-		struct btrfs_ordered_sum *sums;
-		struct btrfs_ordered_sum *sums_next;
-		LIST_HEAD(ordered_sums);
 		u64 disk_bytenr;
 		u64 disk_num_bytes;
 		u64 extent_offset;
@@ -4921,28 +4952,9 @@ static noinline int copy_items(struct btrfs_trans_handle *trans,
 			extent_num_bytes = btrfs_file_extent_num_bytes(src, extent);
 		}
 
-		csum_root = btrfs_csum_root(trans->fs_info, disk_bytenr);
-		if (unlikely(!csum_root)) {
-			btrfs_err(trans->fs_info,
-				  "missing csum root for extent at bytenr %llu",
-				  disk_bytenr);
-			return -EUCLEAN;
-		}
-
 		disk_bytenr += extent_offset;
-		ret = btrfs_lookup_csums_list(csum_root, disk_bytenr,
-					      disk_bytenr + extent_num_bytes - 1,
-					      &ordered_sums, false);
-		if (ret < 0)
-			return ret;
-		ret = 0;
-
-		list_for_each_entry_safe(sums, sums_next, &ordered_sums, list) {
-			if (!ret)
-				ret = log_csums(trans, inode, log, sums);
-			list_del(&sums->list);
-			kfree(sums);
-		}
+		ret = log_csums_from_csum_root(trans, inode, disk_bytenr,
+					       extent_num_bytes);
 		if (ret)
 			return ret;
 
@@ -5040,13 +5052,11 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 			    struct btrfs_log_ctx *ctx)
 {
 	struct btrfs_ordered_extent *ordered;
-	struct btrfs_root *csum_root;
 	u64 block_start;
 	u64 csum_offset;
 	u64 csum_len;
 	u64 mod_start = em->start;
 	u64 mod_len = em->len;
-	LIST_HEAD(ordered_sums);
 	int ret = 0;
 
 	if (inode->flags & BTRFS_INODE_NODATASUM ||
@@ -5122,33 +5132,9 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 	}
 
 	/* block start is already adjusted for the file extent offset. */
-	block_start = btrfs_extent_map_block_start(em);
-	csum_root = btrfs_csum_root(trans->fs_info, block_start);
-	if (unlikely(!csum_root)) {
-		btrfs_err(trans->fs_info,
-			  "missing csum root for extent at bytenr %llu",
-			  block_start);
-		return -EUCLEAN;
-	}
+	block_start = btrfs_extent_map_block_start(em) + csum_offset;
 
-	ret = btrfs_lookup_csums_list(csum_root, block_start + csum_offset,
-				      block_start + csum_offset + csum_len - 1,
-				      &ordered_sums, false);
-	if (ret < 0)
-		return ret;
-	ret = 0;
-
-	while (!list_empty(&ordered_sums)) {
-		struct btrfs_ordered_sum *sums = list_first_entry(&ordered_sums,
-								  struct btrfs_ordered_sum,
-								  list);
-		if (!ret)
-			ret = log_csums(trans, inode, log_root, sums);
-		list_del(&sums->list);
-		kfree(sums);
-	}
-
-	return ret;
+	return log_csums_from_csum_root(trans, inode, block_start, csum_len);
 }
 
 static int log_one_extent(struct btrfs_trans_handle *trans,
