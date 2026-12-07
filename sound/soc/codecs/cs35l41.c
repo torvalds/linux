@@ -811,7 +811,8 @@ static int cs35l41_get_clk_config(int freq)
 static int cs35l41_set_pll(struct cs35l41_private *cs35l41, int clk_id,
 			   unsigned int freq)
 {
-	int extclk_cfg, clksrc;
+	unsigned int val, pll_mask, pll_val;
+	int extclk_cfg, clksrc, ret;
 
 	switch (clk_id) {
 	case CS35L41_CLKID_SCLK:
@@ -835,6 +836,14 @@ static int cs35l41_set_pll(struct cs35l41_private *cs35l41, int clk_id,
 			extclk_cfg, freq);
 		return -EINVAL;
 	}
+
+	pll_mask = CS35L41_PLL_OPENLOOP_MASK | CS35L41_REFCLK_FREQ_MASK |
+		   CS35L41_PLL_CLK_EN_MASK | CS35L41_PLL_CLK_SEL_MASK;
+	pll_val = (extclk_cfg << CS35L41_REFCLK_FREQ_SHIFT) |
+		  CS35L41_PLL_CLK_EN_MASK | clksrc;
+	ret = regmap_read(cs35l41->regmap, CS35L41_PLL_CLK_CTRL, &val);
+	if (!ret && (val & pll_mask) == pll_val)
+		return 0;
 
 	regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
 			   CS35L41_PLL_OPENLOOP_MASK,
