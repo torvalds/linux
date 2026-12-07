@@ -4,6 +4,7 @@
 #include <linux/pci.h>
 #include <linux/netdevice.h>
 #include <linux/iopoll.h>
+#include <linux/jiffies.h>
 #include <linux/etherdevice.h>
 #include <linux/vmalloc.h>
 #include <net/netdev_queues.h>
@@ -201,8 +202,10 @@ static bool mucse_alloc_mapped_page(struct mucse_ring *rx_ring,
 	}
 
 	page = page_pool_dev_alloc_pages(rx_ring->page_pool);
-	if (unlikely(!page))
+	if (unlikely(!page)) {
+		atomic64_inc(&rx_ring->stats->page_alloc_failures);
 		return false;
+	}
 	dma = page_pool_get_dma_addr(page);
 
 	bi->dma = dma;
@@ -367,7 +370,6 @@ static bool rnpgbe_is_non_eop(struct mucse_ring *rx_ring,
 		/* place skb in next buffer to be received */
 		rx_ring->rx_buffer_info[ntc].skb = skb;
 	} else {
-		rx_ring->drop_bytes = skb->len;
 		/* too much frags, force free */
 		dev_kfree_skb_any(skb);
 		rx_ring->drop_reason = MUCSE_RX_DROP_RESOURCE;
@@ -509,7 +511,6 @@ static int rnpgbe_clean_rx_irq(struct mucse_q_vector *q_vector,
 			cleaned_count++;
 			/* Length errors override resource drops. */
 			rx_ring->drop_reason = MUCSE_RX_DROP_LENGTH;
-			rx_ring->drop_bytes = 0;
 
 			/* Free the partial skb from a previous non-EOP
 			 * descriptor before advancing next_to_clean.
@@ -536,23 +537,17 @@ static int rnpgbe_clean_rx_irq(struct mucse_q_vector *q_vector,
 
 		if (unlikely(rx_ring->drop_reason != MUCSE_RX_DROP_NONE)) {
 			cleaned_count++;
-			if (rx_ring->drop_reason == MUCSE_RX_DROP_RESOURCE)
-				rx_ring->drop_bytes += size;
 
 			/* Count the packet once at EOP, using its final drop
 			 * reason even across NAPI polls.
 			 */
 			if (rnpgbe_test_staterr(rx_desc, M_RXD_STAT_EOP)) {
 				if (rx_ring->drop_reason ==
-				    MUCSE_RX_DROP_LENGTH) {
+				    MUCSE_RX_DROP_LENGTH)
 					total_rx_length_errors++;
-				} else {
-					total_rx_bytes += rx_ring->drop_bytes;
-					total_rx_packets++;
+				else
 					total_rx_dropped++;
-				}
 				rx_ring->drop_reason = MUCSE_RX_DROP_NONE;
-				rx_ring->drop_bytes = 0;
 				work_done++;
 			}
 
@@ -571,16 +566,14 @@ static int rnpgbe_clean_rx_irq(struct mucse_q_vector *q_vector,
 			skb = rnpgbe_build_skb(rx_buffer, size);
 
 		if (!skb) {
+			atomic64_inc(&rx_ring->stats->skb_alloc_failures);
 			cleaned_count++;
 
 			/* drop until eop if multiple descriptors */
 			if (rnpgbe_test_staterr(rx_desc, M_RXD_STAT_EOP)) {
-				total_rx_bytes += size;
-				total_rx_packets++;
 				total_rx_dropped++;
 				work_done++;
 			} else {
-				rx_ring->drop_bytes = size;
 				rx_ring->drop_reason = MUCSE_RX_DROP_RESOURCE;
 			}
 
@@ -600,12 +593,7 @@ static int rnpgbe_clean_rx_irq(struct mucse_q_vector *q_vector,
 			continue;
 
 		/* verify the packet layout is correct */
-		size = skb->len;
 		if (rnpgbe_cleanup_headers(skb)) {
-			if (size >= ETH_HLEN) {
-				total_rx_bytes += size;
-				total_rx_packets++;
-			}
 			/* we should clean it since we used all info in it */
 			total_rx_dropped++;
 			rx_desc->wb.cmd = 0;
@@ -1428,7 +1416,6 @@ static void rnpgbe_clean_rx_ring(struct mucse_ring *rx_ring)
 
 	rx_ring->next_to_clean = 0;
 	rx_ring->next_to_use = 0;
-	rx_ring->drop_bytes = 0;
 	rx_ring->drop_reason = MUCSE_RX_DROP_NONE;
 }
 
@@ -1456,7 +1443,7 @@ void rnpgbe_down(struct mucse *mucse)
 	int err;
 
 	spin_lock_irqsave(&mucse->link_lock, flags);
-	mucse->link_event_ready = false;
+	WRITE_ONCE(mucse->link_event_ready, false);
 	mucse->link_pending = false;
 	hw->link = false;
 	hw->speed = 0;
@@ -1491,6 +1478,7 @@ void rnpgbe_down(struct mucse *mucse)
 			 err);
 		dev_warn(&hw->pdev->dev, "Port is not truly down\n");
 	}
+	rnpgbe_update_stats(mucse);
 	rnpgbe_clean_all_rx_rings(mucse);
 }
 
@@ -1527,7 +1515,7 @@ int rnpgbe_up_complete(struct mucse *mucse)
 	hw->speed = 0;
 	hw->duplex = 0;
 	mucse_hw_wr32(hw, RNPGBE_LINK_ST, M_DEFAULT_ST);
-	mucse->link_event_ready = true;
+	WRITE_ONCE(mucse->link_event_ready, true);
 	spin_unlock_irqrestore(&mucse->link_lock, flags);
 	/* Firmware checks RNPGBE_LINK_ST (driver's last-received link state)
 	 * and only asserts LINK_CHANGE_EVT when it differs from the actual link
@@ -1541,6 +1529,7 @@ int rnpgbe_up_complete(struct mucse *mucse)
 		return err;
 	}
 
+	schedule_delayed_work(&mucse->serv_task, HZ);
 	return 0;
 }
 
@@ -1760,8 +1749,10 @@ static int rnpgbe_tx_map(struct mucse_ring *tx_ring,
 	dma_unmap_addr_set(tx_buffer, dma, 0);
 
 	for (;; frag_idx++) {
-		if (dma_mapping_error(tx_ring->dev, dma))
+		if (dma_mapping_error(tx_ring->dev, dma)) {
+			atomic64_inc(&tx_ring->stats->dma_map_failures);
 			goto err_unmap;
+		}
 
 		/* record length, and DMA address */
 		dma_unmap_len_set(tx_buffer, len, size);
@@ -1961,6 +1952,8 @@ void rnpgbe_get_stats64(struct net_device *netdev,
 		stats->rx_errors += length_errors;
 		stats->rx_length_errors += length_errors;
 	}
+
+	rnpgbe_get_hw_stats(mucse, stats);
 }
 
 static int mucse_alloc_page_pool(struct mucse_ring *rx_ring)
@@ -2115,7 +2108,6 @@ static void rnpgbe_configure_rx_ring(struct mucse *mucse,
 	ring->next_to_clean = mucse_ring_rd32(ring, RNPGBE_RX_HEAD) %
 			      ring->count;
 	ring->next_to_use = ring->next_to_clean;
-	ring->drop_bytes = 0;
 	ring->drop_reason = MUCSE_RX_DROP_NONE;
 	mucse_ring_wr32(ring, RNPGBE_RX_SG_LEN, M_DEFAULT_SG);
 	mucse_ring_wr32(ring, RNPGBE_RX_FETCH, M_DEFAULT_RX_FETCH);
@@ -2259,4 +2251,9 @@ void rnpgbe_service_task(struct work_struct *work)
 	struct mucse *mucse = container_of(work, struct mucse, serv_task.work);
 
 	rnpgbe_process_link_subtask(mucse);
+	rnpgbe_update_stats(mucse);
+
+	/* Leave an immediate invocation queued by a link event unchanged. */
+	if (READ_ONCE(mucse->link_event_ready))
+		schedule_delayed_work(&mucse->serv_task, HZ);
 }
