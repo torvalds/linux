@@ -768,15 +768,13 @@ static int max98373_init(struct sdw_slave *slave, struct regmap *regmap)
 	/* make sure the device does not suspend immediately */
 	pm_runtime_mark_last_busy(dev);
 
-	pm_runtime_enable(dev);
-
 	/* important note: the device is NOT tagged as 'active' and will remain
 	 * 'suspended' until the hardware is enumerated/initialized. This is required
 	 * to make sure the ASoC framework use of pm_runtime_get_sync() does not silently
-	 * fail with -EACCESS because of race conditions between card creation and enumeration
+	 * fail with -EACCES because of race conditions between card creation and enumeration
 	 */
 
-	return 0;
+	return devm_pm_runtime_enable(dev);
 }
 
 static int max98373_update_status(struct sdw_slave *slave,
@@ -832,11 +830,6 @@ static int max98373_sdw_probe(struct sdw_slave *slave,
 	return max98373_init(slave, regmap);
 }
 
-static void max98373_sdw_remove(struct sdw_slave *slave)
-{
-	pm_runtime_disable(&slave->dev);
-}
-
 #if defined(CONFIG_OF)
 static const struct of_device_id max98373_of_match[] = {
 	{ .compatible = "maxim,max98373", },
@@ -867,7 +860,6 @@ static struct sdw_driver max98373_sdw_driver = {
 		.pm = pm_ptr(&max98373_pm),
 	},
 	.probe = max98373_sdw_probe,
-	.remove = max98373_sdw_remove,
 	.ops = &max98373_slave_ops,
 	.id_table = max98373_id,
 };
