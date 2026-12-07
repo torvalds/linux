@@ -501,6 +501,11 @@ dpll_pin_get_prio()
 	__dpll_pin_dev_field "$1" "$2" '.prio'
 }
 
+dpll_pin_get_phase_adjust()
+{
+	__dpll_pin_field "$1" '.["phase-adjust"]'
+}
+
 ##############################################################################
 # Pin setters
 #
@@ -558,6 +563,17 @@ dpll_pin_set_frequency()
 
 	DPLL_LAST_ERR=$(dpll pin set id "$pin_id" frequency "$frequency" \
 			     2>&1 >/dev/null)
+}
+
+# $2: phase adjust in ps. The separator keeps the tool from taking a
+# negative value for an option of its own.
+dpll_pin_set_phase_adjust()
+{
+	local pin_id=$1
+	local phase_adjust=$2
+
+	DPLL_LAST_ERR=$(dpll pin set id "$pin_id" phase-adjust -- \
+			     "$phase_adjust" 2>&1 >/dev/null)
 }
 
 ##############################################################################

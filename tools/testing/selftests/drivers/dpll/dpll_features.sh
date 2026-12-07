@@ -37,6 +37,7 @@ ALL_TESTS="
 	test_pin_state_transitions
 	test_pin_priority_get_set
 	test_pin_frequency_set_get
+	test_pin_phase_adjust_set_get
 "
 
 ##############################################################################
@@ -569,6 +570,172 @@ test_pin_state_transitions()
 	pins_around_check "$around"
 
 	log_test "DPLL pin state transitions"
+}
+
+test_pin_phase_adjust_set_get()
+{
+	local before target after json min max gran step reason msg changed
+	local -a targets
+
+	RET=0
+
+	if [ -z "$PIN_TUNE_ID" ]; then
+		dpll_log_test_skip_or_fail "DPLL pin phase-adjust set/get" \
+		    "no spare input pin"
+		return
+	fi
+	if ! dpll_pin_set_supports phase-adjust; then
+		log_test_skip "DPLL pin phase-adjust set/get" \
+		    "dpll tool lacks pin set phase-adjust"
+		return
+	fi
+	pin_tune_spare "DPLL pin phase-adjust set/get" || return
+
+	# A query that failed is not a pin without a phase adjust.
+	if ! before=$(dpll_pin_get_phase_adjust "$PIN_TUNE_ID") ||
+	   ! json=$(dpll_pin_json "$PIN_TUNE_ID"); then
+		check_err 1 "pin $PIN_TUNE_ID query failed"
+		log_test "DPLL pin phase-adjust set/get"
+		return
+	fi
+	if [ -z "$before" ]; then
+		dpll_log_test_skip_or_fail "DPLL pin phase-adjust set/get" \
+		    "phase adjust not reported"
+		return
+	fi
+	if ! [[ "$before" =~ ^-?[0-9]+$ ]]; then
+		check_err 1 "phase adjust '$before' is not a number"
+		log_test "DPLL pin phase-adjust set/get"
+		return
+	fi
+
+	# Pick a target inside the advertised range different from the
+	# current value and a multiple of the granularity.
+	min=$(jq -r '.["phase-adjust-min"] // empty' <<< "$json")
+	max=$(jq -r '.["phase-adjust-max"] // empty' <<< "$json")
+	gran=$(jq -r '.["phase-adjust-gran"] // empty' <<< "$json")
+	if [ -z "$min" ] || [ -z "$max" ]; then
+		dpll_log_test_skip_or_fail "DPLL pin phase-adjust set/get" \
+		    "no adjust range"
+		return
+	fi
+	# The core refuses a value outside the range or off the
+	# granularity, the current one included. A pin that sits at such a
+	# value could not be put back, so bail out before the restore is
+	# scheduled.
+	if [ "$before" -lt "$min" ] || [ "$before" -gt "$max" ]; then
+		dpll_log_test_skip_or_fail "DPLL pin phase-adjust set/get" \
+		    "current phase adjust outside the adjust range"
+		return
+	fi
+	if [ -n "$gran" ] && [ $((before % gran)) -ne 0 ]; then
+		dpll_log_test_skip_or_fail "DPLL pin phase-adjust set/get" \
+		    "current phase adjust not a granularity multiple"
+		return
+	fi
+	# For a driver without a phase adjust setter the core refuses the
+	# current value as well, writing it changes nothing otherwise. The
+	# restore is deferred once that went through.
+	if ! dpll_pin_set_phase_adjust "$PIN_TUNE_ID" "$before"; then
+		reason=${DPLL_LAST_ERR%%$'\n'*}
+		dpll_log_test_skip_or_fail "DPLL pin phase-adjust set/get" \
+		    "cannot write the phase adjust back${reason:+, $reason}"
+		return
+	fi
+	TUNE_CHANGED=0
+	defer tune_restore dpll_pin_set_phase_adjust "$PIN_TUNE_ID" "$before"
+
+	if [ -n "$DPLL_CREATED_DEVICE" ]; then
+		# The simulator is checked at both ends of its range, the
+		# negative one included. A missing granularity on it is
+		# broken tooling, its driver reports one. Shell division
+		# truncates towards zero, which already rounds a negative
+		# bound up and a positive one down, towards the inside of
+		# the range. The explicit steps below cover the opposite
+		# case, a positive minimum or a negative maximum. An end
+		# that still does not fit, or that is the current value, is
+		# left out and the other one is checked on its own.
+		if [ -z "$gran" ]; then
+			dpll_log_test_skip_or_fail \
+			    "DPLL pin phase-adjust set/get" \
+			    "no phase-adjust granularity"
+			return
+		fi
+		targets=()
+		target=$((max / gran * gran))
+		[ "$target" -gt "$max" ] && target=$((target - gran))
+		[ "$target" != "$before" ] && [ "$target" -ge "$min" ] &&
+			[ "$target" -le "$max" ] && targets+=("$target")
+		target=$((min / gran * gran))
+		[ "$target" -lt "$min" ] && target=$((target + gran))
+		[ "$target" != "$before" ] && [ "$target" -ge "$min" ] &&
+			[ "$target" -le "$max" ] && targets+=("$target")
+	else
+		# On hardware the end of the range can be a large phase step,
+		# 2.1 ms on zl3073x, which the outputs see once the pin becomes
+		# the reference. Step by the granularity, or by 1 ns when the
+		# driver reports none, towards the inside of the range.
+		step=${gran:-1000}
+		targets=()
+		target=$((before + step))
+		[ "$target" -gt "$max" ] && target=$((before - step))
+		[ "$target" != "$before" ] && [ "$target" -ge "$min" ] &&
+			[ "$target" -le "$max" ] && targets+=("$target")
+	fi
+	if [ "${#targets[@]}" -eq 0 ]; then
+		dpll_log_test_skip_or_fail "DPLL pin phase-adjust set/get" \
+		    "range too narrow"
+		return
+	fi
+	for target in "${targets[@]}"; do
+		# A driver may enforce a granularity it does not report or
+		# another constraint, a skip on a device the user provided,
+		# the simulator accepts every value its range and granularity
+		# allow. A refused set puts the changed flag back instead of
+		# clearing it, an end checked before it may have left the pin
+		# changed and the deferred restore has to stay armed for it.
+		changed=$TUNE_CHANGED
+		TUNE_CHANGED=1
+		if ! dpll_pin_set_phase_adjust "$PIN_TUNE_ID" "$target"; then
+			TUNE_CHANGED=$changed
+			reason=${DPLL_LAST_ERR%%$'\n'*}
+			msg="cannot set phase-adjust=$target"
+			[ -n "$reason" ] && msg="$msg, $reason"
+			dpll_log_test_skip_or_fail \
+			    "DPLL pin phase-adjust set/get" "$msg"
+			return
+		fi
+		after=$(dpll_pin_get_phase_adjust "$PIN_TUNE_ID")
+		if [ -z "$after" ]; then
+			check_err 1 "cannot read the phase adjust back"
+		elif [ "$after" != "$target" ]; then
+			check_err 1 "expected $target, got '$after'"
+		fi
+
+		# A refused restore is taken like in the state test, the
+		# deferred one tries again.
+		if ! dpll_pin_set_phase_adjust "$PIN_TUNE_ID" "$before"; then
+			reason=${DPLL_LAST_ERR%%$'\n'*}
+			reason=${reason:+, $reason}
+			if [ "$RET" -eq 0 ]; then
+				dpll_log_test_skip_or_fail \
+				    "DPLL pin phase-adjust set/get" \
+				    "cannot restore phase-adjust$reason"
+				return
+			fi
+			check_err 1 "cannot restore phase-adjust$reason"
+		else
+			TUNE_CHANGED=0
+		fi
+		after=$(dpll_pin_get_phase_adjust "$PIN_TUNE_ID")
+		if [ -z "$after" ]; then
+			check_err 1 "cannot read the restored phase adjust back"
+		elif [ "$after" != "$before" ]; then
+			check_err 1 "phase-adjust not restored, got '$after'"
+		fi
+	done
+
+	log_test "DPLL pin phase-adjust set/get"
 }
 
 test_pin_frequency_set_get()
