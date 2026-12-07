@@ -189,6 +189,8 @@ static int __ref modify_pte_table(pmd_t *pmd, unsigned long addr,
 	pte_t *pte, entry;
 
 	prot = pgprot_val(PAGE_KERNEL);
+	if (direct && debug_pagealloc_enabled())
+		prot |= _PAGE_KERNEL_4K;
 	pte = pte_offset_kernel(pmd, addr);
 	for (; addr < end; addr += PAGE_SIZE, pte++) {
 		entry = ptep_get(pte);
@@ -661,6 +663,7 @@ int __vmem_map_4k_page(unsigned long addr, unsigned long phys, pgprot_t prot, bo
 	if (!ptep)
 		return -ENOMEM;
 	__ptep_ipte(addr, ptep, 0, 0, IPTE_GLOBAL);
+	prot = __pgprot(pgprot_val(prot) | _PAGE_KERNEL_4K);
 	pte = mk_pte_phys(phys, prot);
 	set_pte(ptep, pte);
 	return 0;

@@ -106,7 +106,7 @@ static unsigned long pgt_apply_perm(unsigned long val, unsigned long flags, int 
 		write = _PAGE_WRITE | _PAGE_DIRTY;
 		noexec = _PAGE_NOEXEC;
 		invalid = _PAGE_INVALID;
-		mask = PAGE_MASK;
+		mask = PAGE_MASK | _PAGE_KERNEL_4K;
 		def = pgprot_val(PAGE_KERNEL);
 		break;
 	case _SEGMENT_ENTRY_TYPE:
@@ -138,6 +138,10 @@ static unsigned long pgt_apply_perm(unsigned long val, unsigned long flags, int 
 		val |= invalid;
 	else if (flags & SET_MEMORY_DEF)
 		val = (val & mask) | def;
+	if (flags & SET_MEMORY_4K) {
+		if (type == _PAGE_ENTRY_TYPE)
+			val |= _PAGE_KERNEL_4K;
+	}
 	return val;
 }
 
@@ -161,8 +165,6 @@ static int walk_pte_level(pmd_t *pmdp, unsigned long addr, unsigned long end,
 {
 	pte_t *ptep, new;
 
-	if (flags == SET_MEMORY_4K)
-		return 0;
 	ptep = pte_offset_kernel(pmdp, addr);
 	do {
 		new = ptep_get(ptep);
@@ -172,7 +174,10 @@ static int walk_pte_level(pmd_t *pmdp, unsigned long addr, unsigned long end,
 			goto skip;
 		}
 		new = pte_apply_flags(new, flags);
-		ptep_replace_kernel(ptep, new, addr);
+		if (flags == SET_MEMORY_4K)
+			set_pte(ptep, new);
+		else
+			ptep_replace_kernel(ptep, new, addr);
 skip:
 		ptep++;
 		addr += PAGE_SIZE;
