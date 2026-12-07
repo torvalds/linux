@@ -803,6 +803,10 @@ static int erdma_mem_init(struct erdma_dev *dev, struct erdma_mem *mem,
 
 		mem->page_size = ib_umem_find_best_pgsz(
 			mem->umem, attr->req_page_size, attr->virt);
+		if (!mem->page_size) {
+			ret = -EINVAL;
+			goto err_free_mem;
+		}
 		mem->mtt_nents =
 			ib_umem_num_dma_blocks(mem->umem, mem->page_size);
 		break;
