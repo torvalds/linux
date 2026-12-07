@@ -26,15 +26,6 @@
 #include <asm/set_memory.h>
 #include <asm/physmem_info.h>
 
-static void __ref *vmem_alloc_pages(unsigned int order)
-{
-	unsigned long size = PAGE_SIZE << order;
-
-	if (slab_is_available())
-		return (void *)__get_free_pages(GFP_KERNEL, order);
-	return memblock_alloc(size, size);
-}
-
 static void vmem_free_pages(unsigned long addr, int order, struct vmem_altmap *altmap)
 {
 	struct page *page;
@@ -52,16 +43,42 @@ static void vmem_free_pages(unsigned long addr, int order, struct vmem_altmap *a
 	}
 }
 
-void *vmem_crst_alloc(unsigned long val)
+/*
+ * Allocate a crst table. Use generic page table allocators as soon
+ * as slab is available, so that the tables can be freed by generic
+ * code as well.
+ */
+void __ref *vmem_crst_alloc(unsigned long val)
 {
+	unsigned long size = PAGE_SIZE << CRST_ALLOC_ORDER;
 	unsigned long *table;
 
-	table = vmem_alloc_pages(CRST_ALLOC_ORDER);
+	if (slab_is_available()) {
+		switch (val) {
+		case _REGION2_ENTRY_EMPTY:
+			return p4d_alloc_one(&init_mm, 0);
+		case _REGION3_ENTRY_EMPTY:
+			return pud_alloc_one(&init_mm, 0);
+		case _SEGMENT_ENTRY_EMPTY:
+			return pmd_alloc_one(&init_mm, 0);
+		default:
+			return NULL;
+		}
+	}
+	table = memblock_alloc(size, size);
 	if (!table)
 		return NULL;
 	crst_table_init(table, val);
 	__arch_set_page_dat(table, 1UL << CRST_ALLOC_ORDER);
 	return table;
+}
+
+static void __ref vmem_crst_free(unsigned long *table)
+{
+	if (slab_is_available())
+		crst_table_free(&init_mm, table);
+	else
+		memblock_free(table, PAGE_SIZE << CRST_ALLOC_ORDER);
 }
 
 pte_t __ref *vmem_pte_alloc(void)
@@ -79,9 +96,12 @@ pte_t __ref *vmem_pte_alloc(void)
 	return pte;
 }
 
-static void vmem_pte_free(unsigned long *table)
+void __ref vmem_pte_free(unsigned long *table)
 {
-	page_table_free(&init_mm, table);
+	if (slab_is_available())
+		page_table_free(&init_mm, table);
+	else
+		memblock_free(table, PAGE_SIZE);
 }
 
 #define PAGE_UNUSED 0xFD
@@ -306,7 +326,7 @@ static void try_free_pmd_table(pud_t *pud, unsigned long start)
 	for (i = 0; i < PTRS_PER_PMD; i++, pmd++)
 		if (!pmd_none(pmdp_get(pmd)))
 			return;
-	vmem_free_pages(pud_deref(pudp_get(pud)), CRST_ALLOC_ORDER, NULL);
+	vmem_crst_free((unsigned long *)pud_deref(pudp_get(pud)));
 	pud_clear(pud);
 }
 
@@ -377,7 +397,7 @@ static void try_free_pud_table(p4d_t *p4d, unsigned long start)
 		if (!pud_none(pudp_get(pud)))
 			return;
 	}
-	vmem_free_pages(p4d_deref(p4dp_get(p4d)), CRST_ALLOC_ORDER, NULL);
+	vmem_crst_free((unsigned long *)p4d_deref(p4dp_get(p4d)));
 	p4d_clear(p4d);
 }
 
@@ -423,7 +443,7 @@ static void try_free_p4d_table(pgd_t *pgd, unsigned long start)
 		if (!p4d_none(p4dp_get(p4d)))
 			return;
 	}
-	vmem_free_pages(pgd_deref(pgdp_get(pgd)), CRST_ALLOC_ORDER, NULL);
+	vmem_crst_free((unsigned long *)pgd_deref(pgdp_get(pgd)));
 	pgd_clear(pgd);
 }
 
