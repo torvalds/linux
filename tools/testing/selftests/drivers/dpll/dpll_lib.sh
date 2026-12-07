@@ -62,8 +62,9 @@ dpll_lib_check_prereqs()
 # DPLL_LOCK_FILE before it mounts or creates anything and skips when
 # another run holds it. A run of the feature tests against a device the
 # user provided takes it as well, two of them would change the same
-# pins. The file lives under /run rather than in the world-writable
-# /tmp, where a planted symlink could redirect the open.
+# pins. The workers a script forks inherit the open file and keep the
+# lock until they exit. The file lives under /run rather than in the
+# world-writable /tmp, where a planted symlink could redirect the open.
 DPLL_RUN_DIR="/run/dpll-selftest"
 DPLL_LOCK_FILE="$DPLL_RUN_DIR/lock"
 DPLL_LOCK_FD=""
@@ -737,8 +738,12 @@ dpllsim_undeploy()
 
 # Take the device offline and remove it together with all its pins.
 # Every step is attempted even when an earlier one failed, the return
-# value is non-zero when any did. A device that does not exist counts as
-# deleted.
+# value is non-zero when any did. A device that does not exist counts
+# as deleted, and so does a part of it that is gone by the time its
+# step runs, the live file of the undeploy and the pin or device
+# directory of an rmdir, so that a removal running concurrently, or an
+# earlier one whose later steps failed, does not turn into a spurious
+# failure here.
 # A device this reports as deleted is dropped from DPLLSIM_CREATED_NAME,
 # a cleanup handler that found its name there later would remove a
 # directory someone else created under that name since.
@@ -748,12 +753,12 @@ dpllsim_delete_device()
 	local pin_path ret=0
 
 	if [ -d "$dev_path" ]; then
-		dpllsim_undeploy "$1" || ret=1
+		dpllsim_undeploy "$1" || [ ! -e "$dev_path/live" ] || ret=1
 		for pin_path in "$dev_path"/pins/*/; do
 			[ -d "$pin_path" ] || continue
-			rmdir "$pin_path" || ret=1
+			rmdir "$pin_path" || [ ! -d "$pin_path" ] || ret=1
 		done
-		rmdir "$dev_path" || ret=1
+		rmdir "$dev_path" || [ ! -d "$dev_path" ] || ret=1
 	fi
 	if [ "$ret" -eq 0 ] && [ "$DPLLSIM_CREATED_NAME" = "$1" ]; then
 		DPLLSIM_CREATED_NAME=""
@@ -787,6 +792,17 @@ dpllsim_alloc_clock_id()
 		DPLLSIM_NEXT_CLOCK_ID=$((DPLLSIM_NEXT_CLOCK_ID + 1))
 	done
 	DPLLSIM_CLOCK_ID=$((DPLLSIM_NEXT_CLOCK_ID++))
+}
+
+# Set DPLLSIM_CLOCK_ID to the first of $1 consecutive clock-ids unique
+# within this test run and move the allocator past them, for a worker
+# that derives the clock-ids of its devices from it. A device the parent
+# creates afterwards cannot collide with one of the worker. Must not be
+# called from a subshell, the move of the allocator would be lost.
+dpllsim_alloc_clock_id_range()
+{
+	DPLLSIM_CLOCK_ID=$DPLLSIM_NEXT_CLOCK_ID
+	DPLLSIM_NEXT_CLOCK_ID=$((DPLLSIM_NEXT_CLOCK_ID + $1))
 }
 
 # Print the priority the standard layout gives the input pin of the
