@@ -3945,6 +3945,7 @@ static int __net_init pktgen_create_thread(int cpu, struct pktgen_net *pn)
 	}
 
 	t->tsk = p;
+	t->net = pn;
 
 	pe = proc_create_data(t->tsk->comm, 0600, pn->proc_dir,
 			      &pktgen_thread_proc_ops, t);
@@ -3957,7 +3958,6 @@ static int __net_init pktgen_create_thread(int cpu, struct pktgen_net *pn)
 		return -EINVAL;
 	}
 
-	t->net = pn;
 	get_task_struct(p);
 	wake_up_process(p);
 	wait_for_completion(&t->start_done);
