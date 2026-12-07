@@ -4,6 +4,7 @@
 
 #define pr_fmt(fmt) "%s: " fmt, __func__
 
+#include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
@@ -69,6 +70,10 @@ static const struct resource_name_formats vreg_rsc_name_lookup[NUM_REGULATOR_TYP
 
 #define RPMH_REGULATOR_REG_VRM_MODE		0x8
 #define RPMH_REGULATOR_MODE_MASK		GENMASK(2, 0)
+
+#define RPMH_REGULATOR_AUX_TYPE_MASK		GENMASK(3, 0)
+#define RPMH_REGULATOR_AUX_TYPE_VRM		1
+#define RPMH_REGULATOR_AUX_TYPE_XOB		2
 
 #define PMIC4_LDO_MODE_RETENTION		4
 #define PMIC4_LDO_MODE_LPM			5
@@ -481,6 +486,11 @@ static const struct regulator_ops rpmh_regulator_xob_ops = {
 	.is_enabled		= rpmh_regulator_is_enabled,
 };
 
+static const struct rpmh_vreg_hw_data rpmh_vreg_xob_hw_data = {
+	.regulator_type = XOB,
+	.ops = &rpmh_regulator_xob_ops,
+};
+
 /**
  * rpmh_regulator_init_vreg() - initialize all attributes of an rpmh-regulator
  * @vreg:		Pointer to the individual rpmh-regulator resource
@@ -504,6 +514,8 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	const struct rpmh_vreg_init_data *rpmh_data;
 	struct regulator_init_data *init_data;
 	struct regulator_dev *rdev;
+	const __le32 *aux_data;
+	size_t aux_len = 0;
 	int ret;
 
 	vreg->dev = dev;
@@ -539,14 +551,33 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	vreg->rdesc.supply_name = rpmh_data->supply_name;
 	vreg->hw_data = rpmh_data->hw_data;
 
+	/*
+	 * In Command DB VRM v1.0+, auxiliary data indicates whether a PMIC
+	 * rail is assigned a full VRM slot (1) or an enable-only XOB slot (2)
+	 * on this board. Switch to XOB ops when firmware assigns an XOB slot
+	 * to avoid unacknowledged TCS accesses to VRM_VOLTAGE or VRM_MODE.
+	 */
+	aux_data = cmd_db_read_aux_data(rpmh_resource_name, &aux_len);
+	if (!IS_ERR(aux_data) && aux_len >= sizeof(*aux_data)) {
+		u32 aux_type = FIELD_GET(RPMH_REGULATOR_AUX_TYPE_MASK,
+					 le32_to_cpup(aux_data));
+
+		if (aux_type == RPMH_REGULATOR_AUX_TYPE_XOB &&
+		    vreg->hw_data->regulator_type != XOB) {
+			dev_dbg(dev, "%pOFn: using XOB for %s per cmd-db\n",
+				node, rpmh_resource_name);
+			vreg->hw_data = &rpmh_vreg_xob_hw_data;
+		}
+	}
+
 	vreg->enabled = -EINVAL;
 	vreg->voltage_selector = -ENOTRECOVERABLE;
 	vreg->mode = REGULATOR_MODE_INVALID;
 
-	if (rpmh_data->hw_data->n_voltages) {
-		vreg->rdesc.linear_ranges = rpmh_data->hw_data->voltage_ranges;
-		vreg->rdesc.n_linear_ranges = rpmh_data->hw_data->n_linear_ranges;
-		vreg->rdesc.n_voltages = rpmh_data->hw_data->n_voltages;
+	if (vreg->hw_data->n_voltages) {
+		vreg->rdesc.linear_ranges = vreg->hw_data->voltage_ranges;
+		vreg->rdesc.n_linear_ranges = vreg->hw_data->n_linear_ranges;
+		vreg->rdesc.n_voltages = vreg->hw_data->n_voltages;
 	}
 
 	vreg->always_wait_for_ack = of_property_read_bool(node,
@@ -561,7 +592,7 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	if (!init_data)
 		return -ENOMEM;
 
-	if (rpmh_data->hw_data->regulator_type == XOB &&
+	if (vreg->hw_data->regulator_type == XOB &&
 	    init_data->constraints.min_uV &&
 	    init_data->constraints.min_uV == init_data->constraints.max_uV) {
 		vreg->rdesc.fixed_uV = init_data->constraints.min_uV;
