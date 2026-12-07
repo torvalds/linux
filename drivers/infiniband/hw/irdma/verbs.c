@@ -3779,8 +3779,10 @@ err_hwreg:
 		irdma_free_stag(iwdev, stag);
 
 free_pble:
-	if (iwpbl->pble_alloc.level != PBLE_LEVEL_0 && iwpbl->pbl_allocated)
+	if (iwpbl->pble_alloc.level != PBLE_LEVEL_0 && iwpbl->pbl_allocated) {
 		irdma_free_pble(iwdev->rf->pble_rsrc, &iwpbl->pble_alloc);
+		iwpbl->pbl_allocated = false;
+	}
 
 	return err;
 }
