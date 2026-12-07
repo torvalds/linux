@@ -1099,14 +1099,14 @@ static int alcor_pci_sdmmc_drv_probe(struct platform_device *pdev)
 	alcor_write32(priv, 0, AU6601_REG_INT_ENABLE);
 	alcor_write32(priv, 0, AU6601_MS_INT_ENABLE);
 
+	mutex_init(&host->cmd_mutex);
+	INIT_DELAYED_WORK(&host->timeout_work, alcor_timeout_timer);
+
 	ret = devm_request_threaded_irq(&pdev->dev, priv->irq,
 			alcor_irq, alcor_irq_thread, IRQF_SHARED,
 			DRV_NAME_ALCOR_PCI_SDMMC, host);
 	if (ret)
 		return ret;
-
-	mutex_init(&host->cmd_mutex);
-	INIT_DELAYED_WORK(&host->timeout_work, alcor_timeout_timer);
 
 	alcor_init_mmc(host);
 	alcor_hw_init(host);
