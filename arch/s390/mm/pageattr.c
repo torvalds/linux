@@ -225,9 +225,9 @@ static int split_pmd_page(pmd_t *pmdp, unsigned long addr)
 static int walk_pmd_level(pud_t *pudp, unsigned long addr, unsigned long end,
 			  unsigned long flags)
 {
+	pmd_t *pmdp, pmd, new;
 	unsigned long next;
-	pmd_t *pmdp, pmd;
-	int need_split;
+	bool need_split;
 	int rc = 0;
 
 	pmdp = pmd_offset(pudp, addr);
@@ -240,16 +240,19 @@ static int walk_pmd_level(pud_t *pudp, unsigned long addr, unsigned long end,
 			goto skip;
 		}
 		if (pmd_leaf(pmd)) {
-			need_split  = !!(flags & SET_MEMORY_4K);
-			need_split |= !!(addr & ~PMD_MASK);
-			need_split |= !!(addr + PMD_SIZE > next);
+			new = pmd_apply_flags(pmd, flags);
+			need_split = flags & SET_MEMORY_4K;
+			if (pmd_val(new) != pmd_val(pmd)) {
+				need_split |= addr & ~PMD_MASK;
+				need_split |= addr + PMD_SIZE > next;
+			}
 			if (need_split) {
 				rc = split_pmd_page(pmdp, addr);
 				if (rc)
 					return rc;
 				continue;
 			}
-			pmdp_replace_kernel(pmdp, pmd_apply_flags(pmd, flags), addr);
+			pmdp_replace_kernel(pmdp, new, addr);
 		} else {
 			rc = walk_pte_level(pmdp, addr, next, flags);
 			if (rc)
@@ -295,9 +298,9 @@ int split_pud_page(pud_t *pudp, unsigned long addr)
 static int walk_pud_level(p4d_t *p4d, unsigned long addr, unsigned long end,
 			  unsigned long flags)
 {
+	pud_t *pudp, pud, new;
 	unsigned long next;
-	pud_t *pudp, pud;
-	int need_split;
+	bool need_split;
 	int rc = 0;
 
 	pudp = pud_offset(p4d, addr);
@@ -310,16 +313,19 @@ static int walk_pud_level(p4d_t *p4d, unsigned long addr, unsigned long end,
 			goto skip;
 		}
 		if (pud_leaf(pud)) {
-			need_split  = !!(flags & SET_MEMORY_4K);
-			need_split |= !!(addr & ~PUD_MASK);
-			need_split |= !!(addr + PUD_SIZE > next);
+			new = pud_apply_flags(pud, flags);
+			need_split = flags & SET_MEMORY_4K;
+			if (pud_val(new) != pud_val(pud)) {
+				need_split |= addr & ~PUD_MASK;
+				need_split |= addr + PUD_SIZE > next;
+			}
 			if (need_split) {
 				rc = split_pud_page(pudp, addr);
 				if (rc)
 					break;
 				continue;
 			}
-			pudp_replace_kernel(pudp, pud_apply_flags(pud, flags), addr);
+			pudp_replace_kernel(pudp, new, addr);
 		} else {
 			rc = walk_pmd_level(pudp, addr, next, flags);
 		}
