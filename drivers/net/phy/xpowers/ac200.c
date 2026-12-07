@@ -209,15 +209,14 @@ err_disable:
 struct acx00_ephy_control *
 ac200_ephy_ctl_create(struct phy_device *phydev,
 		      struct device_node *package_node,
-		      bool has_calibration, u8 calibration)
+		      bool has_configuration, unsigned int fuse)
 {
 	struct device *dev = &phydev->mdio.dev;
-	unsigned int internal_calibration;
 	struct device_node *ac200_node;
 	struct ac200_ephy_ctl *priv;
 	struct i2c_client *client;
 	unsigned long clk_rate;
-	u8 bps_effuse_code;
+	s8 bps_effuse_code;
 	struct clk *clk;
 	int ret;
 
@@ -259,20 +258,11 @@ ac200_ephy_ctl_create(struct phy_device *phydev,
 		goto out_put_client;
 	}
 
-	if (!has_calibration) {
-		ret = regmap_read(priv->regmap, AC200_EFUSE_EPHY_REG,
-				  &internal_calibration);
+	if (!has_configuration) {
+		ret = regmap_read(priv->regmap, AC200_EFUSE_EPHY_REG, &fuse);
 		if (ret)
 			goto out_error;
-		calibration = internal_calibration;
 	}
-
-	/* The vendor driver supplies no transfer function beyond this offset. */
-	bps_effuse_code = (calibration + AC200_EPHY_BPS_EFFUSE_OFFSET) &
-			   FIELD_MAX(AC200_EPHY_BPS_EFFUSE_MASK);
-	priv->ephy_ctl =
-		FIELD_PREP(AC200_EPHY_BPS_EFFUSE_MASK, bps_effuse_code);
-	/* EPHY_MODE and BIST_CLK_EN stay clear for normal operation. */
 
 	clk = clk_get(&client->dev, NULL);
 	if (IS_ERR(clk)) {
@@ -296,6 +286,12 @@ ac200_ephy_ctl_create(struct phy_device *phydev,
 				    clk_rate);
 		goto out_put_client;
 	}
+
+	bps_effuse_code = acx00_ephy_tx_trim(phydev, fuse,
+					     AC200_EPHY_BPS_EFFUSE_OFFSET);
+	priv->ephy_ctl |= FIELD_PREP(AC200_EPHY_BPS_EFFUSE_MASK,
+				     bps_effuse_code);
+	/* EPHY_MODE and BIST_CLK_EN stay clear for normal operation. */
 
 	priv->control.power_on = ac200_ephy_ctl_power_on;
 	priv->control.power_off = ac200_ephy_ctl_power_off;
