@@ -453,7 +453,7 @@ bool kvm_riscv_gstage_unmap_range(struct kvm_gstage *gstage,
 	u32 ptep_level;
 	bool found_leaf;
 	unsigned long page_size;
-	gpa_t addr = start, end = start + size;
+	gpa_t fstart = start, addr = start, end = start + size;
 	bool flush = false;
 
 	while (addr < end) {
@@ -480,15 +480,23 @@ bool kvm_riscv_gstage_unmap_range(struct kvm_gstage *gstage,
 		 * If the range is too large, release the kvm->mmu_lock
 		 * to prevent starvation and lockup detector warnings.
 		 */
-		if (!(gstage->flags & KVM_GSTAGE_FLAGS_LOCAL) && may_block && addr < end &&
-		    (need_resched() || rwlock_needbreak(&gstage->kvm->mmu_lock))) {
+		if (gstage->flush_tlbs_range && gstage->yield && may_block &&
+		    addr < end && (need_resched() || rwlock_needbreak(&gstage->kvm->mmu_lock))) {
 			if (flush) {
-				kvm_flush_remote_tlbs_range(gstage->kvm, start >> PAGE_SHIFT,
-							    (addr - start) >> PAGE_SHIFT);
+				gstage->flush_tlbs_range(gstage->kvm, fstart >> PAGE_SHIFT,
+							 (addr - fstart) >> PAGE_SHIFT);
+				fstart = addr;
 				flush = false;
 			}
-			cond_resched_rwlock_write(&gstage->kvm->mmu_lock);
+			gstage->yield(gstage->kvm);
 		}
+	}
+
+	if (flush && gstage->flush_tlbs_range) {
+		gstage->flush_tlbs_range(gstage->kvm, fstart >> PAGE_SHIFT,
+					 (addr - fstart) >> PAGE_SHIFT);
+		fstart = addr;
+		flush = false;
 	}
 
 	return flush;

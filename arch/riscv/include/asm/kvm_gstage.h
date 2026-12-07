@@ -16,6 +16,8 @@ struct kvm_gstage {
 	unsigned long vmid;
 	pgd_t *pgd;
 	unsigned long pgd_levels;
+	void (*flush_tlbs_range)(struct kvm *kvm, gfn_t gfn, u64 nr_pages);
+	void (*yield)(struct kvm *kvm);
 };
 
 struct kvm_gstage_mapping {
@@ -118,6 +120,8 @@ static inline void kvm_riscv_gstage_init(struct kvm_gstage *gstage, struct kvm *
 	gstage->vmid = READ_ONCE(kvm->arch.vmid.vmid);
 	gstage->pgd = READ_ONCE(kvm->arch.pgd);
 	gstage->pgd_levels = kvm->arch.pgd_levels;
+	gstage->flush_tlbs_range = NULL;
+	gstage->yield = NULL;
 }
 
 #endif
