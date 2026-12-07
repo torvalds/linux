@@ -104,6 +104,7 @@ STATIC_IFN_KUNIT void apply_edid_quirks(struct dc_link *link, struct edid *edid,
 	struct amdgpu_dm_connector *aconnector = link->priv;
 	struct drm_device *dev = aconnector->base.dev;
 	uint32_t panel_id = edid_extract_panel_id(edid);
+	aconnector->manage_secondary_link = false;
 
 	switch (panel_id) {
 	/* Workaround for monitors that need a delay after detecting the link */
@@ -144,6 +145,10 @@ STATIC_IFN_KUNIT void apply_edid_quirks(struct dc_link *link, struct edid *edid,
 	case drm_edid_encode_panel_id('D', 'E', 'L', 0x4147):
 		drm_dbg_driver(dev, "Skip PHY SSC reduction on panel id %X\n", panel_id);
 		link->wa_flags.skip_phy_ssc_reduction = true;
+		break;
+	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE22):
+	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE2E):
+		aconnector->manage_secondary_link = true;
 		break;
 	/*
 	 * Workaround for Apple Studio Display which exposes a 2x1 tiled panel

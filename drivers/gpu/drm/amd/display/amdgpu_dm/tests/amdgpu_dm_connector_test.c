@@ -15,6 +15,7 @@
 #include <drm/drm_kunit_helpers.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_mode_object.h>
+#include <drm/display/drm_dp_helper.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_modeset_helper_vtables.h>
 #include <drm/drm_property.h>
@@ -7996,6 +7997,168 @@ static void dm_test_update_after_detect_sink_unchanged(struct kunit *test)
 	KUNIT_EXPECT_NULL(test, aconnector->dc_sink);
 }
 
+/* Tests for amdgpu_dm_manage_secondary_link() */
+
+struct dm_test_secondary_link_aux {
+	unsigned int read_count;
+	unsigned int busy_reads;
+	unsigned int write_count;
+	u8 write_value;
+};
+
+struct dm_test_secondary_link_ctx {
+	struct amdgpu_device *adev;
+	struct amdgpu_dm_connector *aconnector;
+	struct dc_link *link;
+	struct dc *dc;
+	struct resource_pool *pool;
+	struct resource_caps *caps;
+	struct dm_test_secondary_link_aux *aux_mock;
+};
+
+static ssize_t dm_test_aux_transfer(struct drm_dp_aux *aux, struct drm_dp_aux_msg *msg)
+{
+	struct dm_test_secondary_link_aux *mock = aux->ddc.algo_data;
+	u8 *data = msg->buffer;
+	u8 request = msg->request & ~DP_AUX_I2C_MOT;
+
+	if (msg->address != 0x427 || msg->size != sizeof(*data))
+		return -EINVAL;
+
+	if (request == DP_AUX_NATIVE_READ) {
+		mock->read_count++;
+		*data = mock->read_count <= mock->busy_reads ? BIT(7) : 0;
+	} else if (request == DP_AUX_NATIVE_WRITE) {
+		mock->write_count++;
+		mock->write_value = *data;
+	} else {
+		return -EINVAL;
+	}
+
+	msg->reply = DP_AUX_NATIVE_REPLY_ACK;
+	return msg->size;
+}
+
+static struct dm_test_secondary_link_ctx *
+dm_test_secondary_link_ctx_alloc(struct kunit *test)
+{
+	struct dm_test_secondary_link_ctx *ctx;
+	struct dc_sink *sink;
+	struct drm_dp_aux *aux;
+
+	ctx = kunit_kzalloc(test, sizeof(*ctx), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ctx);
+	ctx->adev = dm_kunit_alloc_adev(test);
+	ctx->link = dm_kunit_alloc_link(test);
+	ctx->dc = dm_kunit_alloc_dc_with_ctx(test);
+	ctx->pool = kunit_kzalloc(test, sizeof(*ctx->pool), GFP_KERNEL);
+	ctx->caps = kunit_kzalloc(test, sizeof(*ctx->caps), GFP_KERNEL);
+	ctx->aux_mock = kunit_kzalloc(test, sizeof(*ctx->aux_mock), GFP_KERNEL);
+	sink = kunit_kzalloc(test, sizeof(*sink), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ctx->pool);
+	KUNIT_ASSERT_NOT_NULL(test, ctx->caps);
+	KUNIT_ASSERT_NOT_NULL(test, ctx->aux_mock);
+	KUNIT_ASSERT_NOT_NULL(test, sink);
+
+	ctx->aconnector = dm_kunit_alloc_connector(test, ctx->adev, ctx->link);
+	ctx->dc->ctx->driver_context = ctx->adev;
+	ctx->dc->res_pool = ctx->pool;
+	ctx->pool->res_cap = ctx->caps;
+	ctx->dc->debug.disable_dsc = true;
+	ctx->link->ctx = ctx->dc->ctx;
+	ctx->link->dc = ctx->dc;
+	ctx->link->priv = ctx->aconnector;
+	ctx->link->connector_signal = SIGNAL_TYPE_DISPLAY_PORT;
+	ctx->link->local_sink = sink;
+	sink->sink_signal = SIGNAL_TYPE_DISPLAY_PORT;
+	ctx->aconnector->manage_secondary_link = true;
+
+	aux = &ctx->aconnector->dm_dp_aux.aux;
+	aux->drm_dev = &ctx->adev->ddev;
+	aux->dev = ctx->adev->ddev.dev;
+	aux->transfer = dm_test_aux_transfer;
+	drm_dp_aux_init(aux);
+	drm_dp_dpcd_set_probe(aux, false);
+	aux->ddc.algo_data = ctx->aux_mock;
+
+	return ctx;
+}
+
+/**
+ * dm_test_manage_secondary_link_dsc - Test DSC-capable link disables secondary
+ * @test: The KUnit test context
+ *
+ * The helper retries while the control register is busy, then disables the
+ * secondary link when DSC and FEC are available.
+ */
+static void dm_test_manage_secondary_link_dsc(struct kunit *test)
+{
+	struct dm_test_secondary_link_ctx *ctx =
+		dm_test_secondary_link_ctx_alloc(test);
+
+	ctx->dc->debug.disable_dsc = false;
+	ctx->caps->num_dsc = 1;
+	ctx->link->dpcd_caps.fec_cap.bits.FEC_CAPABLE = 1;
+	ctx->link->dpcd_caps.dsc_caps.dsc_basic_caps.fields.dsc_support.DSC_SUPPORT = 1;
+	ctx->aux_mock->busy_reads = 2;
+
+	amdgpu_dm_manage_secondary_link(ctx->aconnector);
+
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->read_count, 3U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_count, 1U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_value, (u8)0x81);
+}
+
+/**
+ * dm_test_manage_secondary_link_no_dsc - Test unavailable DSC enables link
+ * @test: The KUnit test context
+ */
+static void dm_test_manage_secondary_link_no_dsc(struct kunit *test)
+{
+	struct dm_test_secondary_link_ctx *ctx =
+		dm_test_secondary_link_ctx_alloc(test);
+
+	amdgpu_dm_manage_secondary_link(ctx->aconnector);
+
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->read_count, 1U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_count, 1U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_value, (u8)0x83);
+}
+
+/**
+ * dm_test_manage_secondary_link_busy_timeout - Test busy control times out
+ * @test: The KUnit test context
+ */
+static void dm_test_manage_secondary_link_busy_timeout(struct kunit *test)
+{
+	struct dm_test_secondary_link_ctx *ctx =
+		dm_test_secondary_link_ctx_alloc(test);
+
+	ctx->aux_mock->busy_reads = 20;
+	amdgpu_dm_manage_secondary_link(ctx->aconnector);
+
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->read_count, 20U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_count, 0U);
+}
+
+/**
+ * dm_test_manage_secondary_link_skips_secondary_tile - Test secondary tile is
+ * not programmed
+ * @test: The KUnit test context
+ */
+static void dm_test_manage_secondary_link_skips_secondary_tile(struct kunit *test)
+{
+	struct dm_test_secondary_link_ctx *ctx =
+		dm_test_secondary_link_ctx_alloc(test);
+
+	ctx->aconnector->base.has_tile = true;
+	ctx->aconnector->base.tile_h_loc = 1;
+	amdgpu_dm_manage_secondary_link(ctx->aconnector);
+
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->read_count, 0U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_count, 0U);
+}
+
 /* Tests for amdgpu_dm_update_connector_after_detect() */
 
 /*
@@ -11076,6 +11239,11 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_create_validate_stream_prune_context),
 	KUNIT_CASE(dm_test_create_validate_stream_hdmi_rgb_first),
 	/* amdgpu_dm_update_connector_after_detect */
+	/* amdgpu_dm_manage_secondary_link */
+	KUNIT_CASE(dm_test_manage_secondary_link_dsc),
+	KUNIT_CASE(dm_test_manage_secondary_link_no_dsc),
+	KUNIT_CASE(dm_test_manage_secondary_link_busy_timeout),
+	KUNIT_CASE(dm_test_manage_secondary_link_skips_secondary_tile),
 	KUNIT_CASE(dm_test_update_after_detect_mst_noop),
 	KUNIT_CASE(dm_test_update_after_detect_sink_unchanged),
 	KUNIT_CASE(dm_test_update_after_detect_mst_sink),

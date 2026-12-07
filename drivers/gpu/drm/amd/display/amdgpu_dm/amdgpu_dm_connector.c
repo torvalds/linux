@@ -68,6 +68,7 @@
 #include <drm/display/drm_hdcp_helper.h>
 
 #include <linux/backlight.h>
+#include <linux/delay.h>
 
 #include <media/cec-notifier.h>
 
@@ -498,6 +499,58 @@ STATIC_IFN_KUNIT void amdgpu_dm_update_cacp_caps(struct amdgpu_dm_connector *aco
 }
 EXPORT_IF_KUNIT(amdgpu_dm_update_cacp_caps);
 
+#define DP_APPLE_SECONDARY_LINK_CTRL 0x427
+#define DP_APPLE_SECONDARY_LINK_CTRL_BUSY BIT(7)
+#define DP_APPLE_SECONDARY_LINK_CTRL_RETRIES 20
+#define DP_APPLE_SECONDARY_LINK_CTRL_DISABLE 0x81
+#define DP_APPLE_SECONDARY_LINK_CTRL_ENABLE 0x83
+
+STATIC_IFN_KUNIT void amdgpu_dm_manage_secondary_link(struct amdgpu_dm_connector *aconnector)
+{
+	struct dc_link *link = aconnector->dc_link;
+	u8 secondary_link_ctrl;
+	u8 read_link_ctrl;
+	unsigned int retry;
+	bool dsc_available;
+
+	if (!aconnector->manage_secondary_link || !link || !link->local_sink ||
+	    link->local_sink->sink_signal != SIGNAL_TYPE_DISPLAY_PORT)
+		return;
+
+	if (aconnector->base.has_tile &&
+	    (aconnector->base.tile_h_loc || aconnector->base.tile_v_loc))
+		return;
+
+	dsc_available = !link->dc->debug.disable_dsc &&
+		link->dpcd_caps.fec_cap.bits.FEC_CAPABLE &&
+		link->dpcd_caps.dsc_caps.dsc_basic_caps.fields.dsc_support.DSC_SUPPORT &&
+		dc_resource_is_dsc_encoding_supported(link->dc);
+	secondary_link_ctrl = dsc_available ? DP_APPLE_SECONDARY_LINK_CTRL_DISABLE :
+			DP_APPLE_SECONDARY_LINK_CTRL_ENABLE;
+	drm_dbg_driver(aconnector->base.dev,
+		       "Apple secondary link: DSC %s, writing DPCD 0x427=0x%02x\n",
+		       dsc_available ? "available" : "unavailable",
+		       secondary_link_ctrl);
+
+	for (retry = 0; retry < DP_APPLE_SECONDARY_LINK_CTRL_RETRIES; retry++) {
+		if (dm_helpers_dp_read_dpcd(link->ctx, link, DP_APPLE_SECONDARY_LINK_CTRL,
+					    &read_link_ctrl, sizeof(read_link_ctrl)) &&
+		    !(read_link_ctrl & DP_APPLE_SECONDARY_LINK_CTRL_BUSY)) {
+			if (!dm_helpers_dp_write_dpcd(link->ctx, link,
+						      DP_APPLE_SECONDARY_LINK_CTRL,
+						      &secondary_link_ctrl,
+						      sizeof(secondary_link_ctrl)))
+				drm_dbg_driver(aconnector->base.dev,
+					       "Failed to update Apple secondary link control\n");
+			return;
+		}
+
+		fsleep(1000);
+	}
+}
+
+EXPORT_IF_KUNIT(amdgpu_dm_manage_secondary_link);
+
 DEFINE_FREE(sink_release, struct dc_sink *, if (_T) dc_sink_release(_T))
 
 void amdgpu_dm_update_connector_after_detect(
@@ -517,6 +570,7 @@ void amdgpu_dm_update_connector_after_detect(
 	if (sink)
 		dc_sink_retain(sink);
 
+	amdgpu_dm_manage_secondary_link(aconnector);
 	/*
 	 * Edid mgmt connector gets first update only in mode_valid hook and then
 	 * the connector sink is set to either fake or physical sink depends on link status.
@@ -1829,7 +1883,7 @@ static bool amdgpu_dm_hide_secondary_tile_from_userspace(struct drm_connector *c
 		return false;
 
 	drm_dbg_kms(connector->dev,
-		    "[CONNECTOR:%d:%s] hiding secondary Apple Studio Display tile from userspace\n",
+		    "[CONNECTOR:%d:%s] hiding secondary Apple tile from userspace\n",
 		    connector->base.id, connector->name);
 
 	return true;
@@ -3048,7 +3102,7 @@ STATIC_IFN_KUNIT void amdgpu_dm_prune_primary_tile_modes(struct drm_connector *c
 			continue;
 
 		drm_dbg_kms(connector->dev,
-			    "[CONNECTOR:%d:%s] pruning per-tile %dx%d timing from primary Apple Studio Display tile\n",
+			    "[CONNECTOR:%d:%s] pruning per-tile %dx%d timing from primary Apple tile\n",
 			    connector->base.id, connector->name,
 			    mode->hdisplay, mode->vdisplay);
 
