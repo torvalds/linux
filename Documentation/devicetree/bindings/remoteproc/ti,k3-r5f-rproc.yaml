@@ -140,9 +140,10 @@ patternProperties:
           Should contain the name of the default firmware image
           file located on the firmware search path
 
-# The following properties are mandatory for R5F Core0 in both LockStep and Split
-# modes, and are mandatory for R5F Core1 _only_ in Split mode. They are unused for
-# R5F Core1 in LockStep mode:
+# The mboxes and memory-region properties are mandatory for R5F Core0 in LockStep,
+# Split, and Single-CPU modes. The mboxes and memory-region properties are mandatory
+# for R5F Core1 _only_ in Split mode. They are unused for R5F Core1 in LockStep and
+# single-CPU mode.
 
       mboxes:
         description: |
