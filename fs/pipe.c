@@ -1453,11 +1453,14 @@ out_revert_acct:
  */
 struct pipe_inode_info *get_pipe_info(struct file *file, bool for_splice)
 {
-	struct pipe_inode_info *pipe = file->private_data;
+	struct pipe_inode_info *pipe;
 
-	if (!pipe)
+	file = verify_file(file, &pipefifo_fops) ?:
+	       verify_file(file, &pipeanon_fops);
+	if (!file)
 		return NULL;
-	if (file->f_op != &pipefifo_fops && file->f_op != &pipeanon_fops)
+	pipe = file->private_data;
+	if (!pipe)
 		return NULL;
 	if (for_splice && pipe_has_watch_queue(pipe))
 		return NULL;

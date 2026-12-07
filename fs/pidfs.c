@@ -766,7 +766,8 @@ static const struct file_operations pidfs_file_operations = {
 
 struct pid *pidfd_pid(const struct file *file)
 {
-	if (file->f_op != &pidfs_file_operations)
+	file = verify_file(file, &pidfs_file_operations);
+	if (!file)
 		return ERR_PTR(-EBADF);
 	return file_inode(file)->i_private;
 }
