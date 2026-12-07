@@ -109,7 +109,6 @@ int fuse_backing_close_64(struct fuse_conn *fc, u64 backing_id)
 		err = rhashtable_remove_fast(&fc->backing_64_ht, &fb->hash_node, fuse_backing_prm);
 		WARN_ON(err);
 	}
-	fb->backing_id = 0;
 	fuse_backing_put(fb);
 
 	return 0;
