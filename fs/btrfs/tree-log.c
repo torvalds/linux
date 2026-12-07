@@ -5063,6 +5063,7 @@ static int log_csums_from_ordered_extent(struct btrfs_trans_handle *trans,
 					 struct btrfs_ordered_extent *ordered)
 {
 	struct btrfs_ordered_sum *sums;
+	u64 logged_len = 0;
 
 	list_for_each_entry(sums, &ordered->csum_list, list) {
 		int ret;
@@ -5070,6 +5071,17 @@ static int log_csums_from_ordered_extent(struct btrfs_trans_handle *trans,
 		ret = log_csums(trans, inode, sums);
 		if (ret)
 			return ret;
+		logged_len += sums->len;
+	}
+
+	if (unlikely(logged_len < ordered->disk_num_bytes)) {
+		/* Be noisy so fstests reports failure if it triggers this. */
+		DEBUG_WARN();
+		btrfs_warn(trans->fs_info,
+"did not find all csums for inode %llu (root %llu), wanted %llu bytes found %llu bytes, falling back to transaction commit",
+			   btrfs_ino(inode), btrfs_root_id(inode->root),
+			   ordered->disk_num_bytes, logged_len);
+		return BTRFS_LOG_FORCE_COMMIT;
 	}
 
 	return 0;
