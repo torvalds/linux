@@ -3963,6 +3963,13 @@ static int analyze_sbs(struct mddev *mddev)
 {
 	struct md_rdev *rdev, *freshest, *tmp;
 
+	if (mddev->major_version < 0 ||
+	    mddev->major_version >= ARRAY_SIZE(super_types)) {
+		pr_warn("md: invalid superblock major version %d\n",
+			mddev->major_version);
+		return -EINVAL;
+	}
+
 	freshest = NULL;
 	rdev_for_each_safe(rdev, tmp, mddev)
 		switch (super_types[mddev->major_version].
