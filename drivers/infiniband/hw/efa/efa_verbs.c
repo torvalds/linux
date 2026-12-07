@@ -299,6 +299,9 @@ static void efa_link_gbps_to_speed_and_width(u16 gbps,
 	} else if (gbps >= 400) {
 		*width = IB_WIDTH_8X;
 		*speed = IB_SPEED_HDR;
+	} else if (gbps >= 300) {
+		*width = IB_WIDTH_12X;
+		*speed = IB_SPEED_EDR;
 	} else if (gbps >= 200) {
 		*width = IB_WIDTH_4X;
 		*speed = IB_SPEED_HDR;
