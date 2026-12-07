@@ -288,7 +288,9 @@ int kfd_alloc_process_doorbells(struct kfd_dev *kfd, struct kfd_process_device *
 				    NULL,
 				    NULL);
 	if (r) {
-		DRM_ERROR("Failed to allocate process doorbells\n");
+		dev_err_ratelimited(kfd->adev->dev,
+				    "Failed to allocate process doorbells for pid %d (%d)\n",
+				    pdd->process->lead_thread->pid, r);
 		goto err;
 	}
 
