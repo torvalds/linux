@@ -1262,7 +1262,10 @@ int rt766_sdca_init(struct device *dev, struct regmap *regmap, struct sdw_slave 
 	/* make sure the device does not suspend immediately */
 	pm_runtime_mark_last_busy(dev);
 
-	pm_runtime_enable(dev);
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		return ret;
+
 	dev_dbg(dev, "%s\n", __func__);
 	return 0;
 
