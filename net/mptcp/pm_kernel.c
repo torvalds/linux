@@ -1273,6 +1273,7 @@ again:
 	if (!more) {
 		bitmap_fill(msk->pm.id_avail_bitmap, MPTCP_PM_MAX_ADDR_ID + 1);
 		msk->pm.local_addr_used = 0;
+		msk->mpc_endpoint_id = 0;
 	}
 	spin_unlock_bh(&msk->pm.lock);
 
