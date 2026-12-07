@@ -195,7 +195,7 @@ static int afs_parse_v1_partition(struct mtd_info *mtd,
 	for (i = 0; i < sizeof(iis.name); i++)
 		if (iis.name[i] == '\0')
 			break;
-	if (i > sizeof(iis.name))
+	if (i == sizeof(iis.name))
 		return -EINVAL;
 
 	part->name = kstrdup(iis.name, GFP_KERNEL);
