@@ -353,3 +353,84 @@ pgtable_t pgtable_trans_huge_withdraw(struct mm_struct *mm, pmd_t *pmdp)
 	return pgtable;
 }
 #endif /* CONFIG_TRANSPARENT_HUGEPAGE */
+
+int p4d_set_huge(p4d_t *p4dp, phys_addr_t addr, pgprot_t prot)
+{
+	return 0;
+}
+
+void p4d_clear_huge(p4d_t *p4dp)
+{
+}
+
+int p4d_free_pud_page(p4d_t *p4dp, unsigned long addr)
+{
+	return 0;
+}
+
+int pud_set_huge(pud_t *pudp, phys_addr_t addr, pgprot_t prot)
+{
+	unsigned long val, pte_prot;
+
+	pte_prot = pgprot_val(prot);
+	val = pgprot_val((pte_prot & _PAGE_PROTECT) ? REGION3_KERNEL_RO : REGION3_KERNEL);
+	if (!(pte_prot & _PAGE_NOEXEC))
+		val &= ~_REGION_ENTRY_NOEXEC;
+	val |= pte_prot & mio_wb_bit_mask;
+	set_pud(pudp, __pud(addr | val));
+	return 1;
+}
+
+int pud_clear_huge(pud_t *pudp)
+{
+	if (!pud_leaf(pudp_get(pudp)))
+		return 0;
+	pud_clear(pudp);
+	return 1;
+}
+
+int pud_free_pmd_page(pud_t *pudp, unsigned long addr)
+{
+	pmd_t *pmdp;
+	pud_t old;
+	int i;
+
+	old = pudp_xchg_direct(&init_mm, addr, pudp, __pud(_REGION3_ENTRY_EMPTY));
+	pmdp = (pmd_t *)pud_deref(old);
+	for (i = 0; i < PTRS_PER_PMD; i++) {
+		if (!pmd_none(pmdp_get(&pmdp[i])))
+			pte_free_kernel(&init_mm, (pte_t *)pmd_deref(pmdp_get(&pmdp[i])));
+	}
+	pmd_free(&init_mm, pmdp);
+	return 1;
+}
+
+int pmd_set_huge(pmd_t *pmdp, phys_addr_t addr, pgprot_t prot)
+{
+	unsigned long val, pte_prot;
+
+	pte_prot = pgprot_val(prot);
+	val = pgprot_val((pte_prot & _PAGE_PROTECT) ? SEGMENT_KERNEL_RO : SEGMENT_KERNEL);
+	if (!(pte_prot & _PAGE_NOEXEC))
+		val &= ~_SEGMENT_ENTRY_NOEXEC;
+	val |= pte_prot & mio_wb_bit_mask;
+	set_pmd(pmdp, __pmd(addr | val));
+	return 1;
+}
+
+int pmd_clear_huge(pmd_t *pmdp)
+{
+	if (!pmd_leaf(pmdp_get(pmdp)))
+		return 0;
+	pmd_clear(pmdp);
+	return 1;
+}
+
+int pmd_free_pte_page(pmd_t *pmdp, unsigned long addr)
+{
+	pmd_t old;
+
+	old = pmdp_xchg_direct(&init_mm, addr, pmdp, __pmd(_SEGMENT_ENTRY_EMPTY));
+	pte_free_kernel(&init_mm, (pte_t *)pmd_deref(old));
+	return 1;
+}
