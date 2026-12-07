@@ -1657,19 +1657,31 @@ static noinline int run_delalloc_cow(struct btrfs_inode *inode,
 				     struct folio *locked_folio, u64 start,
 				     u64 end, struct writeback_control *wbc)
 {
+	const u64 orig_start = start;
 	u64 done_offset = end;
+	u64 unlock_end;
 	int ret;
 
 	while (start <= end) {
 		ret = cow_file_range(inode, locked_folio, start, end,
 				     &done_offset, COW_FILE_RANGE_KEEP_LOCKED);
 		if (ret)
-			return ret;
+			goto error;
 		extent_write_locked_range(&inode->vfs_inode, locked_folio,
 					  start, done_offset, wbc);
 		start = done_offset + 1;
 	}
 
+	return 1;
+
+error:
+	if (start == orig_start || !locked_folio)
+		return ret;
+
+	unlock_end = min_t(u64, end + 1, folio_next_pos(locked_folio));
+	if (start < unlock_end)
+		btrfs_folio_end_lock(inode->root->fs_info, locked_folio, start,
+				     unlock_end - start);
 	return 1;
 }
 
