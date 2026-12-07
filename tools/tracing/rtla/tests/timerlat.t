@@ -59,16 +59,16 @@ check_top_q_hist "verify -u/--user-threads" \
 # Default tests: poison tracefs with wrong values, verify rtla resets to defaults
 check_with_osnoise_options "apply default timerlat_period_us" \
 	"timerlat top -q -T 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/timerlat_period_us\"" \
-	2 "^osnoise/timerlat_period_us=1000$" osnoise/timerlat_period_us=999999
+	2 "^osnoise/timerlat_period_us=1000$" "" osnoise/timerlat_period_us=999999
 check_with_osnoise_options "apply default print_stack" \
 	"timerlat top -q -T 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/print_stack\"" \
-	2 "^osnoise/print_stack=0$" osnoise/print_stack=999999
+	2 "^osnoise/print_stack=0$" "" osnoise/print_stack=999999
 check_with_osnoise_options "apply default stop_tracing_us" \
 	"timerlat top -q -T 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/stop_tracing_us\"" \
-	2 "^osnoise/stop_tracing_us=0$" osnoise/stop_tracing_us=999999
+	2 "^osnoise/stop_tracing_us=0$" "" osnoise/stop_tracing_us=999999
 check_with_osnoise_options "apply default stop_tracing_total_us" \
 	"timerlat top -q -i 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/stop_tracing_total_us\"" \
-	2 "^osnoise/stop_tracing_total_us=0$" osnoise/stop_tracing_total_us=999999
+	2 "^osnoise/stop_tracing_total_us=0$" "" osnoise/stop_tracing_total_us=999999
 
 # Non-default tracer option tests: verify CLI options correctly set tracefs values
 check_top_q_hist "verify -p sets timerlat_period_us" \
@@ -85,7 +85,7 @@ check_top_q_hist "verify -T sets stop_tracing_total_us" \
 	2 "^osnoise/stop_tracing_total_us=2$"
 check_with_osnoise_options "apply default TIMERLAT_ALIGN" \
 	"timerlat top -q -T 1 --on-threshold shell,command=\"$testdir/scripts/check-osnoise-option.sh TIMERLAT_ALIGN\"" \
-	2 "^TIMERLAT_ALIGN=disabled$" osnoise/options=TIMERLAT_ALIGN
+	2 "^TIMERLAT_ALIGN=disabled$" "" osnoise/options=TIMERLAT_ALIGN
 check_top_q_hist "verify -A sets TIMERLAT_ALIGN" \
 	"timerlat TOOL -A 100 -T 1 --on-threshold shell,command=\"$testdir/scripts/check-osnoise-option.sh TIMERLAT_ALIGN\"" \
 	2 "^TIMERLAT_ALIGN=enabled$"

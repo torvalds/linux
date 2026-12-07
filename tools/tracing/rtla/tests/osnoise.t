@@ -46,19 +46,19 @@ check "hist with --no-summary" \
 # Default tests: poison tracefs with wrong values, verify rtla resets to defaults
 check_with_osnoise_options "apply default period" \
 	"osnoise top -q -S 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/period_us\"" \
-	2 "^osnoise/period_us=1000000$" osnoise/period_us=600000000
+	2 "^osnoise/period_us=1000000$" "" osnoise/period_us=600000000
 check_with_osnoise_options "apply default runtime" \
 	"osnoise top -q -S 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/runtime_us\"" \
-	2 "^osnoise/runtime_us=1000000$" osnoise/runtime_us=100
+	2 "^osnoise/runtime_us=1000000$" "" osnoise/runtime_us=100
 check_with_osnoise_options "apply default tracing_thresh" \
 	"osnoise top -q -S 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh tracing_thresh\"" \
-	2 "^tracing_thresh=0$" tracing_thresh=999999
+	2 "^tracing_thresh=0$" "" tracing_thresh=999999
 check_with_osnoise_options "apply default stop_tracing_us" \
 	"osnoise top -q -S 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/stop_tracing_us\"" \
-	2 "^osnoise/stop_tracing_us=0$" osnoise/stop_tracing_us=999999
+	2 "^osnoise/stop_tracing_us=0$" "" osnoise/stop_tracing_us=999999
 check_with_osnoise_options "apply default stop_tracing_total_us" \
 	"osnoise top -q -s 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/stop_tracing_total_us\"" \
-	2 "^osnoise/stop_tracing_total_us=0$" osnoise/stop_tracing_total_us=999999
+	2 "^osnoise/stop_tracing_total_us=0$" "" osnoise/stop_tracing_total_us=999999
 
 # Non-default tracer option tests: verify CLI options correctly set tracefs values
 check_top_q_hist "verify -p sets period_us" \
