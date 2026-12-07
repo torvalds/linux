@@ -363,14 +363,21 @@ static int parse_afs_partitions(struct mtd_info *mtd,
 			ret = afs_parse_v1_partition(mtd, off, &parts[i]);
 			if (ret)
 				goto out_free_parts;
-			i++;
+			if (parts[i].name)
+				i++;
 		}
 		if (afs_is_v2(mtd, off)) {
 			ret = afs_parse_v2_partition(mtd, off, &parts[i]);
 			if (ret)
 				goto out_free_parts;
-			i++;
+			if (parts[i].name)
+				i++;
 		}
+	}
+
+	if (!i) {
+		kfree(parts);
+		return 0;
 	}
 
 	*pparts = parts;
