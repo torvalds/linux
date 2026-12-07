@@ -2788,6 +2788,9 @@ static int arm_cmn_discover(struct arm_cmn *cmn, unsigned int rgn_offset)
 	if (dn)
 		cmn->dns = dn;
 
+	/* Zero the sentinel to terminate node iteration */
+	memset(&cmn->dns[cmn->num_dns], 0, sizeof(*cmn->dns));
+
 	sz = (void *)dtm - (void *)cmn->dtms;
 	dtm = devm_krealloc(cmn->dev, cmn->dtms, sz, GFP_KERNEL);
 	if (dtm)
