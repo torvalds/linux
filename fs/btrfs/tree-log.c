@@ -5045,6 +5045,23 @@ static int extent_cmp(void *priv, const struct list_head *a,
 	return 0;
 }
 
+static int log_csums_from_ordered_extent(struct btrfs_trans_handle *trans,
+					 struct btrfs_inode *inode,
+					 struct btrfs_ordered_extent *ordered)
+{
+	struct btrfs_ordered_sum *sums;
+
+	list_for_each_entry(sums, &ordered->csum_list, list) {
+		int ret;
+
+		ret = log_csums(trans, inode, sums);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int log_extent_csums(struct btrfs_trans_handle *trans,
 			    struct btrfs_inode *inode,
 			    const struct extent_map *em,
@@ -5066,7 +5083,6 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 	list_for_each_entry(ordered, &ctx->ordered_extents, log_list) {
 		const u64 ordered_end = ordered->file_offset + ordered->num_bytes;
 		const u64 mod_end = mod_start + mod_len;
-		struct btrfs_ordered_sum *sums;
 
 		if (mod_len == 0)
 			break;
@@ -5110,11 +5126,9 @@ static int log_extent_csums(struct btrfs_trans_handle *trans,
 		if (test_and_set_bit(BTRFS_ORDERED_LOGGED_CSUM, &ordered->flags))
 			continue;
 
-		list_for_each_entry(sums, &ordered->csum_list, list) {
-			ret = log_csums(trans, inode, sums);
-			if (ret)
-				return ret;
-		}
+		ret = log_csums_from_ordered_extent(trans, inode, ordered);
+		if (ret)
+			return ret;
 	}
 
 	/* We're done, found all csums in the ordered extents. */
