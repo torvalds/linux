@@ -233,6 +233,16 @@ nogood:
 
 		nrparts++;
 	}
+
+	/*
+	 * An empty FIS table (the directory entry is present but the first
+	 * slot is the end-of-table marker) has no image to report.
+	 */
+	if (!nrparts) {
+		ret = 0;
+		goto out;
+	}
+
 #ifdef CONFIG_MTD_REDBOOT_PARTS_UNALLOCATED
 	if (fl->img->flash_base) {
 		nrparts++;
