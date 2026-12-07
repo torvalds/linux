@@ -1393,7 +1393,12 @@ static inline unsigned long pmd_deref(pmd_t pmd)
 
 static inline unsigned long pmd_pfn(pmd_t pmd)
 {
-	return __pa(pmd_deref(pmd)) >> PAGE_SHIFT;
+	unsigned long origin_mask;
+
+	origin_mask = _SEGMENT_ENTRY_ORIGIN;
+	if (pmd_leaf(pmd))
+		origin_mask = _SEGMENT_ENTRY_ORIGIN_LARGE;
+	return (pmd_val(pmd) & origin_mask) >> PAGE_SHIFT;
 }
 
 static inline unsigned long pud_deref(pud_t pud)
@@ -1409,7 +1414,12 @@ static inline unsigned long pud_deref(pud_t pud)
 #define pud_pfn pud_pfn
 static inline unsigned long pud_pfn(pud_t pud)
 {
-	return __pa(pud_deref(pud)) >> PAGE_SHIFT;
+	unsigned long origin_mask;
+
+	origin_mask = _REGION_ENTRY_ORIGIN;
+	if (pud_leaf(pud))
+		origin_mask = _REGION3_ENTRY_ORIGIN_LARGE;
+	return (pud_val(pud) & origin_mask) >> PAGE_SHIFT;
 }
 
 /*
