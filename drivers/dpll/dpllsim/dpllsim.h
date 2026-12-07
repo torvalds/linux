@@ -49,6 +49,8 @@ struct dpllsim_pin {
 	 */
 	u64 frequency;
 	u32 prio;
+	/* Starts from 0 at live=1, changed by the netlink setter */
+	s32 phase_adjust;
 };
 
 struct dpllsim_dev {

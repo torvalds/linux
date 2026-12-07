@@ -68,11 +68,16 @@ priority other than the default, and with ``ENOENT`` when a pin
 directory is being created or removed at the same time. An ``EINVAL``
 does not name the pin, the attributes of the pins show which one it is.
 
-Every live transition starts from the configured values. A frequency or
-a priority set over netlink while the instance is live is reported back
+Every live transition starts from the configured values, and every pin
+starts disconnected and with a phase adjust of 0. A frequency or a
+priority set over netlink while the instance is live is reported back
 over netlink, it is not written to the ``frequency`` or ``prio``
-attribute and is gone once the instance is taken down. The driver
-stores the priority, it does not select a reference by it.
+attribute and is gone once the instance is taken down. The same holds
+for the state of an input pin and for a phase adjust set over netlink,
+neither has an attribute. The driver stores the priority, it does not
+select a reference by it.
+Input and output pins accept a phase adjust in steps of 100 ps between
+-2147483600 and 2147483600 ps.
 
 Example
 =======
