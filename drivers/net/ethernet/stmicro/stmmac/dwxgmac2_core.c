@@ -889,7 +889,12 @@ dwxgmac3_safety_feat_config(void __iomem *ioaddr, unsigned int asp,
 		writel(value, ioaddr + XGMAC_MAC_FSM_ACT_TIMER);
 	}
 
-	/* 5. Enable Data Path Parity Protection */
+	/* 5. Enable CSR Parity Protection */
+	value = readl(ioaddr + XGMAC_MAC_SCSR_CONTROL);
+	value |= XGMAC_CPEN; /* CSR Parity Feature */
+	writel(value, ioaddr + XGMAC_MAC_SCSR_CONTROL);
+
+	/* 6. Enable Data Path Parity Protection */
 	value = readl(ioaddr + XGMAC_MTL_DPP_CONTROL);
 	/* already enabled by default, explicit enable it again */
 	value &= ~XGMAC_DPP_DISABLE;
