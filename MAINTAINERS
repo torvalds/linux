@@ -8122,6 +8122,7 @@ L:	netdev@vger.kernel.org
 S:	Maintained
 F:	Documentation/driver-api/dpllsim.rst
 F:	drivers/dpll/dpllsim/
+F:	tools/testing/selftests/drivers/dpll/
 
 DPLL SUBSYSTEM
 M:	Vadim Fedorenko <vadim.fedorenko@linux.dev>
@@ -8137,6 +8138,7 @@ F:	Documentation/netlink/specs/dpll.yaml
 F:	drivers/dpll/
 F:	include/linux/dpll.h
 F:	include/uapi/linux/dpll.h
+F:	tools/testing/selftests/drivers/dpll/
 
 DRBD DRIVER
 M:	Philipp Reisner <philipp.reisner@linbit.com>
