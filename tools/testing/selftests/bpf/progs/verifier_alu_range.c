@@ -147,12 +147,15 @@ __naked void mod32_by_zero(void)
 	ALU(0, 3, 128, 127, "w7 %%= w6;" UNLESS("w7 <= 2"));
 }
 
-/* The cpu takes the count modulo 64 or 32, and a signed division can change the sign */
+/*
+ * A count of 64 or 32 is not reduced in the same way by every cpu, and a signed
+ * division can change the sign. A 32-bit result is still 0 in its upper half.
+ */
 OK("not known: a count of 64 or 32, a signed division")
 __msg("r7 >>= r6 {{.*}} R7=scalar()")
-__msg("w8 >>= w6 {{.*}} R8=scalar()")
+__msg("w8 >>= w6 {{.*}} R8=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))")
 __msg("r7 s/= r6 {{.*}} R7=scalar()")
-__msg("w8 s%= w6 {{.*}} R8=scalar()")
+__msg("w8 s%= w6 {{.*}} R8=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))")
 __naked void not_known(void)
 {
 	ALU(63, 1, 128, 127, "r7 >>= r6; r6 += -32; w8 >>= w6;"
