@@ -1776,7 +1776,11 @@ mt7530_port_fdb_dump(struct dsa_switch *ds, int port,
 	do {
 		if (rsp & ATC_SRCH_HIT) {
 			mt7530_fdb_read(priv, &_fdb);
-			if (_fdb.port_mask & BIT(port)) {
+			/* The ARL table is shared by fdb and mdb entries,
+			 * only report unicast addresses here.
+			 */
+			if (_fdb.port_mask & BIT(port) &&
+			    !is_multicast_ether_addr(_fdb.mac)) {
 				ret = cb(_fdb.mac, _fdb.vid, _fdb.noarp,
 					 data);
 				if (ret < 0)
