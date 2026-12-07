@@ -647,7 +647,7 @@ static inline bool is_data_mapping(vm_flags_t flags)
 	return (flags & (VM_WRITE | VM_SHARED | VM_STACK)) == VM_WRITE;
 }
 
-static inline bool is_data_mapping_vma_flags(const vma_flags_t *vma_flags)
+static __always_inline bool is_data_mapping_vma_flags(const vma_flags_t *vma_flags)
 {
 	return vma_flags_test(vma_flags, VMA_WRITE_BIT) &&
 		!vma_flags_test_any(vma_flags, VMA_SHARED_BIT, VMA_STACK_BIT);
