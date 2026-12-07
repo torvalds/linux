@@ -808,11 +808,9 @@ static int cs35l41_get_clk_config(int freq)
 	return -EINVAL;
 }
 
-static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
-					int clk_id, int source,
-					unsigned int freq, int dir)
+static int cs35l41_set_pll(struct cs35l41_private *cs35l41, int clk_id,
+			   unsigned int freq)
 {
-	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
 	int extclk_cfg, clksrc;
 
 	switch (clk_id) {
@@ -857,6 +855,15 @@ static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
 			   1 << CS35L41_PLL_CLK_EN_SHIFT);
 
 	return 0;
+}
+
+static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
+					int clk_id, int source,
+					unsigned int freq, int dir)
+{
+	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
+
+	return cs35l41_set_pll(cs35l41, clk_id, freq);
 }
 
 static int cs35l41_dai_set_sysclk(struct snd_soc_dai *dai,
