@@ -2298,8 +2298,20 @@ static int tcp_zerocopy_receive(struct sock *sk,
 			}
 			zc->recv_skip_hint = skb->len - offset;
 			frags = skb_advance_to_frag(skb, offset, &offset_frag);
-			if (!frags || offset_frag)
+			if (!frags)
 				break;
+			if (offset_frag) {
+				u32 remainder, left;
+
+				remainder = skb_frag_size(frags) - offset_frag;
+				if (zc->recv_skip_hint <= remainder)
+					break;
+				left = zc->recv_skip_hint - remainder;
+				zc->recv_skip_hint = remainder +
+					find_next_mappable_frag(frags + 1,
+								left);
+				break;
+			}
 		}
 
 		mappable_offset = find_next_mappable_frag(frags,
