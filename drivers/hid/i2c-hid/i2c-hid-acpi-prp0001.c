@@ -10,11 +10,15 @@
  * Copyright (C) 2026 谢致邦 (XIE Zhibang) <Yeking@Red54.com>
  */
 
+#include <linux/acpi.h>
 #include <linux/delay.h>
-#include <linux/device.h>
+#include <linux/device/driver.h>
+#include <linux/dev_printk.h>
+#include <linux/errno.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
-#include <linux/of.h>
+#include <linux/property.h>
+#include <linux/types.h>
 
 #include "i2c-hid.h"
 #include "i2c-hid-acpi.h"
@@ -67,7 +71,7 @@ static int i2c_hid_acpi_prp0001_probe(struct i2c_client *client)
 
 static const struct of_device_id i2c_hid_acpi_prp0001_of_match[] = {
 	{ .compatible = "hid-over-i2c" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, i2c_hid_acpi_prp0001_of_match);
 
@@ -82,21 +86,13 @@ static struct i2c_driver i2c_hid_acpi_prp0001_driver = {
 		.name	= "i2c_hid_acpi_prp0001",
 		.pm	= &i2c_hid_core_pm,
 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
-		/*
-		 * of_match_ptr() makes this NULL when CONFIG_OF=n, but that's
-		 * fine: the I2C id_table with "hid-over-i2c" handles matching
-		 * via client->name (set by acpi_set_modalias() from the _DSD
-		 * compatible property).
-		 */
-		.of_match_table = of_match_ptr(i2c_hid_acpi_prp0001_of_match),
+		.of_match_table = i2c_hid_acpi_prp0001_of_match,
 	},
-
 	.probe		= i2c_hid_acpi_prp0001_probe,
 	.remove		= i2c_hid_core_remove,
 	.shutdown	= i2c_hid_core_shutdown,
 	.id_table	= i2c_hid_acpi_prp0001_id,
 };
-
 module_i2c_driver(i2c_hid_acpi_prp0001_driver);
 
 MODULE_DESCRIPTION("HID over I2C driver for PRP0001 devices missing hid-descr-addr");
