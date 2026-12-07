@@ -999,17 +999,19 @@ static s32 tas_sdw_hw_params(struct snd_pcm_substream *substream,
 	 * Without the SDCA SmartAmp function data from ACPI DisCo, the per-amp
 	 * init table is never written and both amps keep the PPU21 Posture
 	 * Number from tas2783_init_seq, so with the full mask from
-	 * snd_sdw_params_to_config() the pair does not render stereo.  On a
-	 * link with one amp per channel, give each amp a single channel, as
-	 * the prefix-based split did before; sdw_compute_slave_ports() then
-	 * places the amps in consecutive slots in link order.  Links with more
-	 * amps than channels keep the full mask, as do platforms where the
-	 * init table is applied.
+	 * snd_sdw_params_to_config() the pair does not render stereo.  When
+	 * both amps share one link, one per channel, give each a single
+	 * channel, as the prefix-based split did before;
+	 * sdw_compute_slave_ports() then places the amps in consecutive slots
+	 * in codec order in the DAI link.  Links with more amps than channels,
+	 * amps on separate links and platforms where the init table is
+	 * applied keep the full mask.
 	 */
 	if (!tas_dev->sa_func_data &&
 	    substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
 	    params_channels(params) == 2 &&
 	    snd_soc_substream_to_rtd(substream)->dai_link->num_codecs == 2 &&
+	    snd_soc_substream_to_rtd(substream)->dai_link->num_cpus == 1 &&
 	    component->name_prefix) {
 		const char *idx_str = strrchr(component->name_prefix, '-');
 		unsigned long idx;
