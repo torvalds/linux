@@ -429,15 +429,17 @@ static void rtase_rx_ring_clear(struct page_pool *page_pool,
 				struct rtase_ring *ring)
 {
 	union rtase_rx_desc *desc;
-	struct page *page;
 	u32 i;
 
 	for (i = 0; i < RTASE_NUM_DESC; i++) {
 		desc = ring->desc + sizeof(union rtase_rx_desc) * i;
-		page = virt_to_head_page(ring->data_buf[i]);
 
-		if (ring->data_buf[i])
+		if (ring->data_buf[i]) {
+			struct page *page = virt_to_head_page(ring->data_buf[i]);
+
 			page_pool_put_full_page(page_pool, page, true);
+			ring->data_buf[i] = NULL;
+		}
 
 		rtase_make_unusable_by_asic(desc);
 	}
@@ -613,6 +615,9 @@ static void rtase_rx_desc_init(struct rtase_private *tp, u16 idx)
 static void rtase_rx_clear(struct rtase_private *tp)
 {
 	u32 i;
+
+	if (!tp->page_pool)
+		return;
 
 	for (i = 0; i < tp->func_rx_queue_num; i++)
 		rtase_rx_ring_clear(tp->page_pool, &tp->rx_ring[i]);
