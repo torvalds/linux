@@ -2435,7 +2435,6 @@ struct userfaultfd_wait_queue {
 	struct uffd_msg msg;
 	wait_queue_entry_t wq;
 	struct userfaultfd_ctx *ctx;
-	bool waken;
 };
 
 struct userfaultfd_wake_range {
@@ -2502,11 +2501,6 @@ static int userfaultfd_wake_function(wait_queue_entry_t *wq, unsigned mode,
 	if (len && (start > uwq->msg.arg.pagefault.address ||
 		    start + len <= uwq->msg.arg.pagefault.address))
 		goto out;
-	WRITE_ONCE(uwq->waken, true);
-	/*
-	 * The Program-Order guarantees provided by the scheduler
-	 * ensure uwq->waken is visible before the task is woken.
-	 */
 	ret = wake_up_state(wq->private, mode);
 	if (ret) {
 		/*
@@ -2904,7 +2898,6 @@ vm_fault_t handle_userfault(struct vm_fault *vmf, unsigned long reason)
 	uwq.msg = userfault_msg(vmf->address, vmf->real_address, vmf->flags,
 				reason, ctx->features);
 	uwq.ctx = ctx;
-	uwq.waken = false;
 
 	blocking_state = userfaultfd_get_blocking_state(vmf->flags);
 
