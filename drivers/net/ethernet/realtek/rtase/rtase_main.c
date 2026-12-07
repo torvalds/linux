@@ -626,6 +626,21 @@ static void rtase_rx_clear(struct rtase_private *tp)
 	tp->page_pool = NULL;
 }
 
+static void rtase_unlink_rings(struct rtase_private *tp)
+{
+	struct rtase_ring *ring, *tmp;
+	u32 i;
+
+	for (i = 0; i < tp->int_nums; i++) {
+		struct rtase_int_vector *ivec = &tp->int_vector[i];
+
+		list_for_each_entry_safe(ring, tmp, &ivec->ring_list, ring_entry) {
+			netif_queue_set_napi(tp->dev, ring->index, ring->type, NULL);
+			list_del(&ring->ring_entry);
+		}
+	}
+}
+
 static int rtase_init_ring(const struct net_device *dev)
 {
 	struct rtase_private *tp = netdev_priv(dev);
@@ -633,6 +648,9 @@ static int rtase_init_ring(const struct net_device *dev)
 	struct page_pool *page_pool;
 	u32 num;
 	u16 i;
+
+	/* Remove old queue associations before rebuilding the rings. */
+	rtase_unlink_rings(tp);
 
 	pp_params.flags = PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV;
 	pp_params.order = 0;
@@ -669,6 +687,7 @@ static int rtase_init_ring(const struct net_device *dev)
 	return 0;
 
 err_out:
+	rtase_unlink_rings(tp);
 	rtase_rx_clear(tp);
 	return -ENOMEM;
 }
@@ -1171,21 +1190,12 @@ err_free_all_allocated_mem:
 static void rtase_down(struct net_device *dev)
 {
 	struct rtase_private *tp = netdev_priv(dev);
-	struct rtase_int_vector *ivec;
-	struct rtase_ring *ring, *tmp;
 	u32 i;
 
-	for (i = 0; i < tp->int_nums; i++) {
-		ivec = &tp->int_vector[i];
-		napi_disable(&ivec->napi);
-		list_for_each_entry_safe(ring, tmp, &ivec->ring_list,
-					 ring_entry) {
-			netif_queue_set_napi(tp->dev, ring->index,
-					     ring->type, NULL);
+	for (i = 0; i < tp->int_nums; i++)
+		napi_disable(&tp->int_vector[i].napi);
 
-			list_del(&ring->ring_entry);
-		}
-	}
+	rtase_unlink_rings(tp);
 
 	netif_tx_disable(dev);
 
@@ -1722,10 +1732,7 @@ static void rtase_wait_for_quiescence(const struct net_device *dev)
 static void rtase_sw_reset(struct net_device *dev)
 {
 	struct rtase_private *tp = netdev_priv(dev);
-	struct rtase_ring *ring, *tmp;
-	struct rtase_int_vector *ivec;
 	int ret;
-	u32 i;
 
 	netif_stop_queue(dev);
 	netif_carrier_off(dev);
@@ -1735,17 +1742,6 @@ static void rtase_sw_reset(struct net_device *dev)
 	rtase_wait_for_quiescence(dev);
 	rtase_tx_clear(tp);
 	rtase_rx_clear(tp);
-
-	for (i = 0; i < tp->int_nums; i++) {
-		ivec = &tp->int_vector[i];
-		list_for_each_entry_safe(ring, tmp, &ivec->ring_list,
-					 ring_entry) {
-			netif_queue_set_napi(tp->dev, ring->index,
-					     ring->type, NULL);
-
-			list_del(&ring->ring_entry);
-		}
-	}
 
 	ret = rtase_init_ring(dev);
 	if (ret) {
