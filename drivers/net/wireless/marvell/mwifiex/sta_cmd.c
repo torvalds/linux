@@ -1538,7 +1538,7 @@ int mwifiex_send_rgpower_table(struct mwifiex_private *priv, const u8 *data,
 
 		if (*pos == '}' && start_raw) {
 			hostcmd->len = get_unaligned_le16(&hostcmd->cmd[2]);
-			ret = mwifiex_send_cmd(priv, 0, 0, 0, hostcmd, false);
+			ret = mwifiex_send_cmd(priv, 0, 0, 0, hostcmd, true);
 			if (ret) {
 				mwifiex_dbg(adapter, ERROR,
 					    "%s: failed to send hostcmd %d\n",
