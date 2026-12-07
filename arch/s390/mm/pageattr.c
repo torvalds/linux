@@ -93,6 +93,69 @@ static bool is_identity_range(unsigned long addr, unsigned long end)
 	return addr >= __identity_base && end <= identity_end;
 }
 
+/* Page tables have no table type bits, use a fake type */
+#define _PAGE_ENTRY_TYPE	(-1)
+
+static unsigned long pgt_apply_perm(unsigned long val, unsigned long flags, int type)
+{
+	unsigned long protect, write, noexec, invalid, mask, def;
+
+	switch (type) {
+	case _PAGE_ENTRY_TYPE:
+		protect = _PAGE_PROTECT;
+		write = _PAGE_WRITE | _PAGE_DIRTY;
+		noexec = _PAGE_NOEXEC;
+		invalid = _PAGE_INVALID;
+		mask = PAGE_MASK;
+		def = pgprot_val(PAGE_KERNEL);
+		break;
+	case _SEGMENT_ENTRY_TYPE:
+		protect = _SEGMENT_ENTRY_PROTECT;
+		write = _SEGMENT_ENTRY_WRITE | _SEGMENT_ENTRY_DIRTY;
+		noexec = _SEGMENT_ENTRY_NOEXEC;
+		invalid = _SEGMENT_ENTRY_INVALID;
+		mask = PMD_MASK;
+		def = pgprot_val(SEGMENT_KERNEL);
+		break;
+	case _REGION_ENTRY_TYPE_R3:
+		protect = _REGION_ENTRY_PROTECT;
+		write = _REGION3_ENTRY_WRITE | _REGION3_ENTRY_DIRTY;
+		noexec = _REGION_ENTRY_NOEXEC;
+		invalid = _REGION_ENTRY_INVALID;
+		mask = PUD_MASK;
+		def = pgprot_val(REGION3_KERNEL);
+		break;
+	}
+	if (flags & SET_MEMORY_RO)
+		val = (val & ~write) | protect;
+	else if (flags & SET_MEMORY_RW)
+		val = (val | write) & ~protect;
+	if (flags & SET_MEMORY_NX)
+		val |= noexec;
+	else if (flags & SET_MEMORY_X)
+		val &= ~noexec;
+	if (flags & SET_MEMORY_INV)
+		val |= invalid;
+	else if (flags & SET_MEMORY_DEF)
+		val = (val & mask) | def;
+	return val;
+}
+
+static pte_t pte_apply_flags(pte_t pte, unsigned long flags)
+{
+	return __pte(pgt_apply_perm(pte_val(pte), flags, _PAGE_ENTRY_TYPE));
+}
+
+static pmd_t pmd_apply_flags(pmd_t pmd, unsigned long flags)
+{
+	return __pmd(pgt_apply_perm(pmd_val(pmd), flags, _SEGMENT_ENTRY_TYPE));
+}
+
+static pud_t pud_apply_flags(pud_t pud, unsigned long flags)
+{
+	return __pud(pgt_apply_perm(pud_val(pud), flags, _REGION_ENTRY_TYPE_R3));
+}
+
 static int walk_pte_level(pmd_t *pmdp, unsigned long addr, unsigned long end,
 			  unsigned long flags)
 {
@@ -108,20 +171,7 @@ static int walk_pte_level(pmd_t *pmdp, unsigned long addr, unsigned long end,
 				return -EINVAL;
 			goto skip;
 		}
-		if (flags & SET_MEMORY_RO)
-			new = pte_wrprotect(new);
-		else if (flags & SET_MEMORY_RW)
-			new = pte_mkwrite_novma(pte_mkdirty(new));
-		if (flags & SET_MEMORY_NX)
-			new = set_pte_bit(new, __pgprot(_PAGE_NOEXEC));
-		else if (flags & SET_MEMORY_X)
-			new = clear_pte_bit(new, __pgprot(_PAGE_NOEXEC));
-		if (flags & SET_MEMORY_INV) {
-			new = set_pte_bit(new, __pgprot(_PAGE_INVALID));
-		} else if (flags & SET_MEMORY_DEF) {
-			new = __pte(pte_val(new) & PAGE_MASK);
-			new = set_pte_bit(new, PAGE_KERNEL);
-		}
+		new = pte_apply_flags(new, flags);
 		ptep_replace_kernel(ptep, new, addr);
 skip:
 		ptep++;
@@ -172,28 +222,6 @@ static int split_pmd_page(pmd_t *pmdp, unsigned long addr)
 	return 0;
 }
 
-static void modify_pmd_page(pmd_t *pmdp, unsigned long addr,
-			    unsigned long flags)
-{
-	pmd_t new = pmdp_get(pmdp);
-
-	if (flags & SET_MEMORY_RO)
-		new = pmd_wrprotect(new);
-	else if (flags & SET_MEMORY_RW)
-		new = pmd_mkwrite_novma(pmd_mkdirty(new));
-	if (flags & SET_MEMORY_NX)
-		new = set_pmd_bit(new, __pgprot(_SEGMENT_ENTRY_NOEXEC));
-	else if (flags & SET_MEMORY_X)
-		new = clear_pmd_bit(new, __pgprot(_SEGMENT_ENTRY_NOEXEC));
-	if (flags & SET_MEMORY_INV) {
-		new = set_pmd_bit(new, __pgprot(_SEGMENT_ENTRY_INVALID));
-	} else if (flags & SET_MEMORY_DEF) {
-		new = __pmd(pmd_val(new) & PMD_MASK);
-		new = set_pmd_bit(new, SEGMENT_KERNEL);
-	}
-	pmdp_replace_kernel(pmdp, new, addr);
-}
-
 static int walk_pmd_level(pud_t *pudp, unsigned long addr, unsigned long end,
 			  unsigned long flags)
 {
@@ -221,7 +249,7 @@ static int walk_pmd_level(pud_t *pudp, unsigned long addr, unsigned long end,
 					return rc;
 				continue;
 			}
-			modify_pmd_page(pmdp, addr, flags);
+			pmdp_replace_kernel(pmdp, pmd_apply_flags(pmd, flags), addr);
 		} else {
 			rc = walk_pte_level(pmdp, addr, next, flags);
 			if (rc)
@@ -264,28 +292,6 @@ int split_pud_page(pud_t *pudp, unsigned long addr)
 	return 0;
 }
 
-static void modify_pud_page(pud_t *pudp, unsigned long addr,
-			    unsigned long flags)
-{
-	pud_t new = pudp_get(pudp);
-
-	if (flags & SET_MEMORY_RO)
-		new = pud_wrprotect(new);
-	else if (flags & SET_MEMORY_RW)
-		new = pud_mkwrite(pud_mkdirty(new));
-	if (flags & SET_MEMORY_NX)
-		new = set_pud_bit(new, __pgprot(_REGION_ENTRY_NOEXEC));
-	else if (flags & SET_MEMORY_X)
-		new = clear_pud_bit(new, __pgprot(_REGION_ENTRY_NOEXEC));
-	if (flags & SET_MEMORY_INV) {
-		new = set_pud_bit(new, __pgprot(_REGION_ENTRY_INVALID));
-	} else if (flags & SET_MEMORY_DEF) {
-		new = __pud(pud_val(new) & PUD_MASK);
-		new = set_pud_bit(new, REGION3_KERNEL);
-	}
-	pudp_replace_kernel(pudp, new, addr);
-}
-
 static int walk_pud_level(p4d_t *p4d, unsigned long addr, unsigned long end,
 			  unsigned long flags)
 {
@@ -313,7 +319,7 @@ static int walk_pud_level(p4d_t *p4d, unsigned long addr, unsigned long end,
 					break;
 				continue;
 			}
-			modify_pud_page(pudp, addr, flags);
+			pudp_replace_kernel(pudp, pud_apply_flags(pud, flags), addr);
 		} else {
 			rc = walk_pmd_level(pudp, addr, next, flags);
 		}
