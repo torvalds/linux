@@ -4933,6 +4933,13 @@ resolve_path:
 	maximal_access = 0;
 	rc = ksmbd_vfs_kern_path(work, name, LOOKUP_NO_SYMLINKS,
 				 &path, 1);
+	/* The share root must never be removed. */
+	if (!rc && (req->CreateOptions & FILE_DELETE_ON_CLOSE_LE) &&
+	    !stream_name && path.dentry == share->vfs_path.dentry) {
+		path_put(&path);
+		rc = -EACCES;
+		goto err_out1;
+	}
 
 	/* Validate takeover before disconnected delete-on-close cleanup. */
 	if (!rc && dh_info.app_instance_id && !dh_info.reconnected &&
@@ -9376,6 +9383,11 @@ static int set_file_disposition_info(struct ksmbd_work *work,
 
 	inode = file_inode(fp->filp);
 	if (file_info->DeletePending) {
+		/* The share root must never be removed. */
+		if (!ksmbd_stream_fd(fp) &&
+		    fp->filp->f_path.dentry == work->tcon->share_conf->vfs_path.dentry)
+			return -EACCES;
+
 		if (fp->f_ci->m_fattr & FILE_ATTRIBUTE_READONLY_LE) {
 			struct smb2_set_info_req *req;
 			struct smb2_set_info_rsp *rsp;
