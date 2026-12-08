@@ -937,12 +937,9 @@ static bool zswap_compress(struct folio *folio, long index,
 	 * to the active LRU list in the case.
 	 */
 	if (comp_ret) {
-		rcu_read_lock();
-		if (!memcg_zswap_writeback_enabled(folio_memcg(folio))) {
-			rcu_read_unlock();
+		if (!folio_memcg_zswap_writeback_enabled(folio))
 			goto unlock;
-		}
-		rcu_read_unlock();
+
 		comp_ret = 0;
 		dlen = PAGE_SIZE;
 		dst = kmap_local_folio(folio, index * PAGE_SIZE);
