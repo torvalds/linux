@@ -5210,19 +5210,22 @@ static int btrfs_ioctl_subvol_sync(struct btrfs_fs_info *fs_info, void __user *a
 		up_read(&fs_info->subvol_sem);
 
 		/* Subvolume does not exist. */
-		if (!root)
-			return -ENOENT;
-
-		/* Subvolume not deleted at all. */
-		if (refs > 0)
-			return -EEXIST;
-		/* We've waited and now the subvolume is gone. */
-		if (wait_for_deletion && refs == -1) {
-			/* Return the one we waited for as the last one. */
+		if (!root) {
+			if (!wait_for_deletion)
+				return -ENOENT;
+			/*
+			 * We've waited for the cleaner and the subvolume is
+			 * gone now.  Return the one we waited for as the last
+			 * one.
+			 */
 			if (copy_to_user(argp, &args, sizeof(args)))
 				return -EFAULT;
 			return 0;
 		}
+
+		/* Subvolume not deleted at all. */
+		if (refs > 0)
+			return -EEXIST;
 
 		/* Subvolume not found on the first try (deleted or never existed). */
 		if (refs == -1)
