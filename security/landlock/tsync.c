@@ -634,9 +634,13 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 	/*
 	 * Decrement num_unfinished for current, to undo that we initialized it
 	 * to 1 at the beginning.
+	 *
+	 * The siblings use shared_ctx on our stack, so we can't bail out.  A
+	 * sibling that already dequeued its task work may first run other task
+	 * work for as long as it likes, so don't trip the hung task detector.
 	 */
 	if (atomic_dec_return(&shared_ctx.num_unfinished) > 0)
-		wait_for_completion(&shared_ctx.all_finished);
+		wait_for_completion_state(&shared_ctx.all_finished, TASK_IDLE);
 
 	tsync_works_release(&works);
 	up_write(&current->signal->exec_update_lock);
