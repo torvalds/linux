@@ -143,6 +143,7 @@ static irqreturn_t octeon_wdt_poke_irq(int cpl, void *dev_id)
 	int node = cpu_to_node(cpu);
 	raw_spinlock_t *lock = per_cpu_ptr(&octeon_wdt_lock, cpu);
 	unsigned long flags;
+	bool should_panic = false;
 
 	raw_spin_lock_irqsave(lock, flags);
 	if (READ_ONCE(do_countdown)) {
@@ -154,14 +155,16 @@ static irqreturn_t octeon_wdt_poke_irq(int cpl, void *dev_id)
 			/* Bad news, you are about to reboot. */
 			disable_irq_nosync(cpl);
 			cpumask_clear_cpu(cpu, &irq_enabled_cpus);
-			if (panic_on_timeout)
-				panic("Watchdog timeout");
+			should_panic = panic_on_timeout;
 		}
 	} else {
 		/* Not open, just ping away... */
 		cvmx_write_csr_node(node, CVMX_CIU_PP_POKEX(core), 1);
 	}
 	raw_spin_unlock_irqrestore(lock, flags);
+
+	if (should_panic)
+		panic("Watchdog timeout");
 
 	return IRQ_HANDLED;
 }
