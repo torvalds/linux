@@ -5157,10 +5157,10 @@ static int btrfs_ioctl_subvol_sync(struct btrfs_fs_info *fs_info, void __user *a
 		return 0;
 	case BTRFS_SUBVOL_SYNC_PEEK_FIRST:
 		spin_lock(&fs_info->trans_lock);
-		/* Last in the list was deleted first. */
+		/* The list is in deletion order, the first one is cleaned first. */
 		if (!list_empty(&fs_info->dead_roots)) {
-			root = list_last_entry(&fs_info->dead_roots,
-					       struct btrfs_root, root_list);
+			root = list_first_entry(&fs_info->dead_roots,
+						struct btrfs_root, root_list);
 			args.subvolid = btrfs_root_id(root);
 		} else {
 			args.subvolid = 0;
@@ -5171,10 +5171,10 @@ static int btrfs_ioctl_subvol_sync(struct btrfs_fs_info *fs_info, void __user *a
 		return 0;
 	case BTRFS_SUBVOL_SYNC_PEEK_LAST:
 		spin_lock(&fs_info->trans_lock);
-		/* First in the list was deleted last. */
+		/* The list is in deletion order, the last one was deleted last. */
 		if (!list_empty(&fs_info->dead_roots)) {
-			root = list_first_entry(&fs_info->dead_roots,
-						struct btrfs_root, root_list);
+			root = list_last_entry(&fs_info->dead_roots,
+					       struct btrfs_root, root_list);
 			args.subvolid = btrfs_root_id(root);
 		} else {
 			args.subvolid = 0;
