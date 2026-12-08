@@ -584,6 +584,8 @@ static int efa_com_comp_status_to_errno(u8 comp_status)
 	case EFA_ADMIN_ILLEGAL_PARAMETER:
 	case EFA_ADMIN_UNKNOWN_ERROR:
 		return -EINVAL;
+	case EFA_ADMIN_RESOURCE_BUSY:
+		return -EBUSY;
 	default:
 		return -EINVAL;
 	}
