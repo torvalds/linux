@@ -938,7 +938,7 @@ static bool zswap_compress(struct folio *folio, long index,
 	 */
 	if (comp_ret) {
 		rcu_read_lock();
-		if (!mem_cgroup_zswap_writeback_enabled(folio_memcg(folio))) {
+		if (!memcg_zswap_writeback_enabled(folio_memcg(folio))) {
 			rcu_read_unlock();
 			goto unlock;
 		}
@@ -1285,7 +1285,7 @@ static unsigned long zswap_shrinker_scan(struct shrinker *shrinker,
 	struct blk_plug plug;
 
 	if (!zswap_shrinker_enabled ||
-			!mem_cgroup_zswap_writeback_enabled(sc->memcg)) {
+			!memcg_zswap_writeback_enabled(sc->memcg)) {
 		sc->nr_scanned = 0;
 		return SHRINK_STOP;
 	}
@@ -1313,7 +1313,7 @@ static unsigned long zswap_shrinker_count(struct shrinker *shrinker,
 	unsigned long nr_backing, nr_stored, nr_freeable, nr_disk_swapins_cur,
 		nr_remain;
 
-	if (!zswap_shrinker_enabled || !mem_cgroup_zswap_writeback_enabled(memcg))
+	if (!zswap_shrinker_enabled || !memcg_zswap_writeback_enabled(memcg))
 		return 0;
 
 	/*
@@ -1405,7 +1405,7 @@ static int shrink_memcg(struct mem_cgroup *memcg)
 	int nid, shrunk = 0, scanned = 0;
 	struct blk_plug plug;
 
-	if (!mem_cgroup_zswap_writeback_enabled(memcg))
+	if (!memcg_zswap_writeback_enabled(memcg))
 		return -ENOENT;
 
 	/*
