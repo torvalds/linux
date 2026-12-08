@@ -537,6 +537,18 @@ static int UVERBS_HANDLER(UVERBS_METHOD_QUERY_COMP_ACTION_CAPS)(
 			     UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CNTR_SUPPORTED_WR_TRIGGER_OPS,
 			     &caps.cntr_supported_wr_trigger_ops,
 			     sizeof(caps.cntr_supported_wr_trigger_ops));
+	if (IS_UVERBS_COPY_ERR(ret))
+		return ret;
+
+	ret = uverbs_copy_to(attrs, UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MAX_MEM_ACTIONS,
+			     &caps.max_mem_actions, sizeof(caps.max_mem_actions));
+	if (IS_UVERBS_COPY_ERR(ret))
+		return ret;
+
+	ret = uverbs_copy_to(attrs,
+			     UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MEM_SUPPORTED_WR_TRIGGER_OPS,
+			     &caps.mem_supported_wr_trigger_ops,
+			     sizeof(caps.mem_supported_wr_trigger_ops));
 	return IS_UVERBS_COPY_ERR(ret) ? ret : 0;
 }
 
@@ -630,6 +642,12 @@ DECLARE_UVERBS_NAMED_METHOD(
 			    UVERBS_ATTR_TYPE(u32),
 			    UA_OPTIONAL),
 	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CNTR_SUPPORTED_WR_TRIGGER_OPS,
+			    UVERBS_ATTR_TYPE(u32),
+			    UA_OPTIONAL),
+	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MAX_MEM_ACTIONS,
+			    UVERBS_ATTR_TYPE(u32),
+			    UA_OPTIONAL),
+	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MEM_SUPPORTED_WR_TRIGGER_OPS,
 			    UVERBS_ATTR_TYPE(u32),
 			    UA_OPTIONAL));
 

@@ -1780,6 +1780,17 @@ enum ib_comp_action_wr_trigger_op {
 
 enum ib_comp_action_type {
 	IB_COMP_ACTION_TYPE_CNTR,
+	IB_COMP_ACTION_TYPE_MEM,
+};
+
+enum ib_comp_mem_action_modify_type {
+	IB_COMP_MEM_ACTION_MODIFY_SET_INITIATOR_OFF_VAL =
+		IB_UVERBS_COMP_MEM_ACTION_MODIFY_SET_INITIATOR_OFF_VAL,
+};
+
+struct ib_comp_mem_action_attr {
+	u32 modify_size;
+	enum ib_comp_mem_action_modify_type modify_type;
 };
 
 struct ib_comp_action_caps {
@@ -1789,6 +1800,8 @@ struct ib_comp_action_caps {
 	u32 cap_flags; /* Bitmask of enum ib_comp_action_cap_flags */
 	u32 max_trigger_ids;
 	u32 cntr_supported_wr_trigger_ops; /* Bitmask of enum ib_comp_action_wr_trigger_op */
+	u32 max_mem_actions;
+	u32 mem_supported_wr_trigger_ops; /* Bitmask of enum ib_comp_action_wr_trigger_op */
 };
 
 struct ib_comp_action {
@@ -2726,6 +2739,14 @@ struct ib_device_ops {
 	void (*post_destroy_cq)(struct ib_cq *cq);
 	int (*create_comp_cntr)(struct ib_comp_action *ca,
 				struct uverbs_attr_bundle *attrs);
+	/*
+	 * create_comp_mem_action - The driver obtains the target memory, if it
+	 * needs one, from the optional UVERBS_ATTR_COMP_MEM_ACTION_CREATE_BUF_UMEM
+	 * attribute.
+	 */
+	int (*create_comp_mem_action)(struct ib_comp_action *ca,
+				      const struct ib_comp_mem_action_attr *attr,
+				      struct uverbs_attr_bundle *attrs);
 	int (*destroy_comp_action)(struct ib_comp_action *ca);
 	int (*modify_comp_cntr)(struct ib_comp_action *ca, enum ib_comp_cntr_entry entry,
 				enum ib_comp_cntr_modify_op op, u64 value);

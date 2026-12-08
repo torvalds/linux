@@ -70,6 +70,50 @@ err_free:
 	return ret;
 }
 
+static int UVERBS_HANDLER(UVERBS_METHOD_COMP_MEM_ACTION_CREATE)(struct uverbs_attr_bundle *attrs)
+{
+	struct ib_uobject *uobj =
+		uverbs_attr_get_uobject(attrs, UVERBS_ATTR_COMP_MEM_ACTION_CREATE_HANDLE);
+	struct ib_device *ib_dev = attrs->context->device;
+	struct ib_comp_mem_action_attr attr = {};
+	struct ib_comp_action *ca;
+	int ret;
+
+	if (!ib_dev->ops.create_comp_mem_action)
+		return -EOPNOTSUPP;
+
+	ret = uverbs_get_const(&attr.modify_type, attrs,
+			       UVERBS_ATTR_COMP_MEM_ACTION_CREATE_MODIFY_TYPE);
+	if (ret)
+		return ret;
+
+	ret = uverbs_copy_from(&attr.modify_size, attrs,
+			       UVERBS_ATTR_COMP_MEM_ACTION_CREATE_MODIFY_SIZE);
+	if (ret)
+		return ret;
+
+	if (attr.modify_size != 1 && attr.modify_size != 2 && attr.modify_size != 4)
+		return -EINVAL;
+
+	ca = rdma_zalloc_drv_obj(ib_dev, ib_comp_action);
+	if (!ca)
+		return -ENOMEM;
+
+	ca->device = ib_dev;
+	ca->uobject = uobj;
+	ca->type = IB_COMP_ACTION_TYPE_MEM;
+
+	ret = ib_dev->ops.create_comp_mem_action(ca, &attr, attrs);
+	if (ret) {
+		kfree(ca);
+		return ret;
+	}
+
+	uobj->object = ca;
+	uverbs_finalize_uobj_create(attrs, UVERBS_ATTR_COMP_MEM_ACTION_CREATE_HANDLE);
+	return 0;
+}
+
 static int UVERBS_HANDLER(UVERBS_METHOD_COMP_CNTR_MODIFY)(struct uverbs_attr_bundle *attrs)
 {
 	struct ib_comp_action *ca = uverbs_attr_get_obj(attrs, UVERBS_ATTR_COMP_CNTR_MODIFY_HANDLE);
@@ -206,6 +250,21 @@ DECLARE_UVERBS_NAMED_METHOD(
 			    UVERBS_ATTR_TYPE(u32),
 			    UA_MANDATORY));
 
+DECLARE_UVERBS_NAMED_METHOD(
+	UVERBS_METHOD_COMP_MEM_ACTION_CREATE,
+	UVERBS_ATTR_IDR(UVERBS_ATTR_COMP_MEM_ACTION_CREATE_HANDLE,
+			UVERBS_OBJECT_COMP_ACTION,
+			UVERBS_ACCESS_NEW,
+			UA_MANDATORY),
+	UVERBS_ATTR_UMEM(UVERBS_ATTR_COMP_MEM_ACTION_CREATE_BUF_UMEM,
+			 UA_OPTIONAL),
+	UVERBS_ATTR_PTR_IN(UVERBS_ATTR_COMP_MEM_ACTION_CREATE_MODIFY_SIZE,
+			   UVERBS_ATTR_TYPE(u32),
+			   UA_MANDATORY),
+	UVERBS_ATTR_CONST_IN(UVERBS_ATTR_COMP_MEM_ACTION_CREATE_MODIFY_TYPE,
+			     enum ib_uverbs_comp_mem_action_modify_type,
+			     UA_MANDATORY));
+
 DECLARE_UVERBS_NAMED_OBJECT(
 	UVERBS_OBJECT_COMP_ACTION,
 	UVERBS_TYPE_ALLOC_IDR(uverbs_free_comp_action),
@@ -213,7 +272,8 @@ DECLARE_UVERBS_NAMED_OBJECT(
 	&UVERBS_METHOD(UVERBS_METHOD_COMP_ACTION_DESTROY),
 	&UVERBS_METHOD(UVERBS_METHOD_COMP_CNTR_MODIFY),
 	&UVERBS_METHOD(UVERBS_METHOD_COMP_CNTR_READ),
-	&UVERBS_METHOD(UVERBS_METHOD_COMP_ACTION_WR_TRIGGER_ENABLE));
+	&UVERBS_METHOD(UVERBS_METHOD_COMP_ACTION_WR_TRIGGER_ENABLE),
+	&UVERBS_METHOD(UVERBS_METHOD_COMP_MEM_ACTION_CREATE));
 
 const struct uapi_definition uverbs_def_obj_comp_action[] = {
 	UAPI_DEF_CHAIN_OBJ_TREE_NAMED(UVERBS_OBJECT_COMP_ACTION,

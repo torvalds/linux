@@ -336,4 +336,8 @@ enum ib_uverbs_comp_action_wr_trigger_op {
 	IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_WRITE_IMM = 1 << 6,
 };
 
+enum ib_uverbs_comp_mem_action_modify_type {
+	IB_UVERBS_COMP_MEM_ACTION_MODIFY_SET_INITIATOR_OFF_VAL,
+};
+
 #endif
