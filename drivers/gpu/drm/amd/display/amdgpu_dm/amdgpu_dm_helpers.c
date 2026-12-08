@@ -148,6 +148,7 @@ STATIC_IFN_KUNIT void apply_edid_quirks(struct dc_link *link, struct edid *edid,
 		break;
 	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE22):
 	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE2E):
+		edid_caps->panel_patch.disable_fec = true;
 		aconnector->manage_secondary_link = true;
 		break;
 	/*
