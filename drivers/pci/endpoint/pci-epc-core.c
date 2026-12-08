@@ -6,6 +6,7 @@
  * Author: Kishon Vijay Abraham I <kishon@ti.com>
  */
 
+#include <linux/cleanup.h>
 #include <linux/device.h>
 #include <linux/slab.h>
 #include <linux/module.h>
@@ -792,29 +793,25 @@ int pci_epc_add_epf(struct pci_epc *epc, struct pci_epf *epf,
 {
 	struct list_head *list;
 	u32 func_no;
-	int ret = 0;
 
 	if (IS_ERR_OR_NULL(epc) || epf->is_vf)
 		return -EINVAL;
 
-	if (type == PRIMARY_INTERFACE && epf->epc)
+	guard(mutex)(&epc->list_lock);
+	guard(mutex)(&epf->lock);
+
+	if ((type == PRIMARY_INTERFACE && epf->epc) ||
+	    (type == SECONDARY_INTERFACE && epf->sec_epc))
 		return -EBUSY;
 
-	if (type == SECONDARY_INTERFACE && epf->sec_epc)
-		return -EBUSY;
-
-	mutex_lock(&epc->list_lock);
 	func_no = find_first_zero_bit(&epc->function_num_map,
 				      BITS_PER_LONG);
-	if (func_no >= BITS_PER_LONG) {
-		ret = -EINVAL;
-		goto ret;
-	}
+	if (func_no >= BITS_PER_LONG)
+		return -EINVAL;
 
 	if (func_no > epc->max_functions - 1) {
 		dev_err(&epc->dev, "Exceeding max supported Function Number\n");
-		ret = -EINVAL;
-		goto ret;
+		return -EINVAL;
 	}
 
 	set_bit(func_no, &epc->function_num_map);
@@ -829,10 +826,8 @@ int pci_epc_add_epf(struct pci_epc *epc, struct pci_epf *epf,
 	}
 
 	list_add_tail(list, &epc->pci_epf);
-ret:
-	mutex_unlock(&epc->list_lock);
 
-	return ret;
+	return 0;
 }
 EXPORT_SYMBOL_GPL(pci_epc_add_epf);
 
@@ -854,7 +849,8 @@ void pci_epc_remove_epf(struct pci_epc *epc, struct pci_epf *epf,
 	if (IS_ERR_OR_NULL(epc) || !epf)
 		return;
 
-	mutex_lock(&epc->list_lock);
+	guard(mutex)(&epc->list_lock);
+	guard(mutex)(&epf->lock);
 	if (type == PRIMARY_INTERFACE) {
 		func_no = epf->func_no;
 		list = &epf->list;
@@ -866,7 +862,6 @@ void pci_epc_remove_epf(struct pci_epc *epc, struct pci_epf *epf,
 	}
 	clear_bit(func_no, &epc->function_num_map);
 	list_del(list);
-	mutex_unlock(&epc->list_lock);
 }
 EXPORT_SYMBOL_GPL(pci_epc_remove_epf);
 
