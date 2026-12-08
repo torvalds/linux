@@ -310,6 +310,8 @@ static int stm32_pcie_probe(struct platform_device *pdev)
 		goto err_disable_clk;
 	}
 
+	stm32_pcie->pci.pp.use_atu_msg = true;
+
 	ret = dw_pcie_host_init(&stm32_pcie->pci.pp);
 	if (ret)
 		goto err_disable_clk;
