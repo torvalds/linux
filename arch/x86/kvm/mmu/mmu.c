@@ -4152,13 +4152,6 @@ static int mmu_first_shadow_root_alloc(struct kvm *kvm)
 	struct kvm_memory_slot *slot;
 	int r = 0, i, bkt;
 
-	/*
-	 * Check if this is the first shadow root being allocated before
-	 * taking the lock.
-	 */
-	if (kvm_shadow_root_allocated(kvm))
-		return 0;
-
 	mutex_lock(&kvm->slots_arch_lock);
 
 	/* Recheck, under the lock, whether this is the first shadow root. */
@@ -4220,6 +4213,9 @@ static int mmu_alloc_shadow_roots(struct kvm_vcpu *vcpu)
 	int quadrant, i, r;
 	hpa_t root;
 
+	if (KVM_BUG_ON(!kvm_shadow_root_allocated(vcpu->kvm), vcpu->kvm))
+		return -EIO;
+
 	root_pgd = kvm_mmu_get_guest_pgd(vcpu, w);
 	root_gfn = (root_pgd & __PT_BASE_ADDR_MASK) >> PAGE_SHIFT;
 
@@ -4242,10 +4238,6 @@ static int mmu_alloc_shadow_roots(struct kvm_vcpu *vcpu)
 				pdptrs[i] = 0;
 		}
 	}
-
-	r = mmu_first_shadow_root_alloc(vcpu->kvm);
-	if (r)
-		return r;
 
 	write_lock(&vcpu->kvm->mmu_lock);
 	r = make_mmu_pages_available(vcpu);
@@ -4401,6 +4393,11 @@ err_pml4:
 	free_page((unsigned long)pae_root);
 	return -ENOMEM;
 #endif
+}
+
+int __kvm_mmu_prepare_shadow_root(struct kvm_vcpu *vcpu)
+{
+	return mmu_first_shadow_root_alloc(vcpu->kvm);
 }
 
 static bool is_unsync_root(hpa_t root)
