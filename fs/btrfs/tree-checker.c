@@ -1134,7 +1134,7 @@ int btrfs_check_chunk_valid(const struct btrfs_fs_info *fs_info,
 		return -EUCLEAN;
 	}
 
-	if (unlikely(!remapped &&
+	if (unlikely(num_stripes &&
 		     !valid_stripe_count(type & BTRFS_BLOCK_GROUP_PROFILE_MASK,
 					 num_stripes, sub_stripes))) {
 		chunk_err(fs_info, leaf, chunk, logical,
