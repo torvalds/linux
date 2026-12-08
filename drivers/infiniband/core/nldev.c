@@ -452,6 +452,7 @@ static int fill_res_info(struct sk_buff *msg, struct ib_device *device,
 		[RDMA_RESTRACK_CTX] = "ctx",
 		[RDMA_RESTRACK_SRQ] = "srq",
 		[RDMA_RESTRACK_COMP_CNTR] = "comp_cntr",
+		[RDMA_RESTRACK_COMP_MEM_ACTION] = "comp_mem_action",
 	};
 
 	struct ib_comp_action_caps comp_action_caps = {};
@@ -491,6 +492,9 @@ static int fill_res_info(struct sk_buff *msg, struct ib_device *device,
 			break;
 		case RDMA_RESTRACK_COMP_CNTR:
 			max = comp_action_caps.max_cntr_actions;
+			break;
+		case RDMA_RESTRACK_COMP_MEM_ACTION:
+			max = comp_action_caps.max_mem_actions;
 			break;
 		default:
 			max = 0;

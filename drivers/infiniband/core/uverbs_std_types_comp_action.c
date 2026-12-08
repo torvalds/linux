@@ -103,15 +103,22 @@ static int UVERBS_HANDLER(UVERBS_METHOD_COMP_MEM_ACTION_CREATE)(struct uverbs_at
 	ca->uobject = uobj;
 	ca->type = IB_COMP_ACTION_TYPE_MEM;
 
+	rdma_restrack_new(&ca->res, RDMA_RESTRACK_COMP_MEM_ACTION);
+	rdma_restrack_set_name(&ca->res, NULL);
+
 	ret = ib_dev->ops.create_comp_mem_action(ca, &attr, attrs);
-	if (ret) {
-		kfree(ca);
-		return ret;
-	}
+	if (ret)
+		goto err_free;
 
 	uobj->object = ca;
+	rdma_restrack_add(&ca->res);
 	uverbs_finalize_uobj_create(attrs, UVERBS_ATTR_COMP_MEM_ACTION_CREATE_HANDLE);
 	return 0;
+
+err_free:
+	rdma_restrack_put(&ca->res);
+	kfree(ca);
+	return ret;
 }
 
 static int UVERBS_HANDLER(UVERBS_METHOD_COMP_CNTR_MODIFY)(struct uverbs_attr_bundle *attrs)
