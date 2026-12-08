@@ -704,6 +704,13 @@ void ceph_add_cap(struct inode *inode,
 	      ceph_vinop(inode), session->s_mds, cap_id,
 	      ceph_cap_string(issued), seq);
 
+	if (unlikely(!(issued & CEPH_CAP_PIN))) {
+		pr_warn_ratelimited_client(cl,
+		    "mds%d issued caps %s without PIN on %llx.%llx\n",
+		    mds, ceph_cap_string(issued), ceph_vinop(inode));
+		issued |= CEPH_CAP_PIN;
+	}
+
 	gen = atomic_read(&session->s_cap_gen);
 
 	cap = __get_cap_for_mds(ci, mds);
@@ -3812,6 +3819,19 @@ static void handle_cap_grant(struct inode *inode,
 	bool fill_inline = false;
 	bool revoke_wait = false;
 	int flags = 0;
+
+	/*
+	 * A live cap must always retain CEPH_CAP_PIN; clearing it from
+	 * cap->issued while cap->implemented still holds it makes
+	 * __prep_cap() strip PIN from retain and hit BUG_ON().
+	 */
+	if (unlikely(!(newcaps & CEPH_CAP_PIN))) {
+		pr_warn_ratelimited_client(cl,
+		    "mds%d cap grant %s without PIN on %llx.%llx\n",
+		    session->s_mds, ceph_cap_string(newcaps),
+		    ceph_vinop(inode));
+		newcaps |= CEPH_CAP_PIN;
+	}
 
 	/*
 	 * If there is at least one crypto block then we'll trust
