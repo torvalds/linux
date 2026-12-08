@@ -1727,11 +1727,18 @@ int irdma_modify_qp_roce(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 			}
 			if (iwqp->ibqp_state > IB_QPS_SQD &&
 			    !iwqp->flush_issued) {
+				bool last_wqe_event;
+
+				iwqp->flush_issued = 1;
+				last_wqe_event = iwqp->ibqp_state == IB_QPS_ERR;
 				spin_unlock_irqrestore(&iwqp->lock, flags);
 				irdma_flush_wqes(iwqp, IRDMA_FLUSH_SQ |
 						       IRDMA_FLUSH_RQ |
 						       IRDMA_FLUSH_WAIT);
-				iwqp->flush_issued = 1;
+				if (last_wqe_event && iwqp->ibqp.srq &&
+				    !iwqp->sc_qp.qp_uk.destroy_pending)
+					irdma_ib_qp_event(iwqp,
+							  IRDMA_QP_EVENT_LAST_WQE_REACHED);
 			} else {
 				spin_unlock_irqrestore(&iwqp->lock, flags);
 			}

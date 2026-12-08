@@ -218,6 +218,7 @@ enum irdma_qp_event_type {
 	IRDMA_QP_EVENT_CATASTROPHIC,
 	IRDMA_QP_EVENT_ACCESS_ERR,
 	IRDMA_QP_EVENT_REQ_ERR,
+	IRDMA_QP_EVENT_LAST_WQE_REACHED,
 };
 
 enum irdma_cmpl_status {
