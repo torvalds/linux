@@ -243,6 +243,17 @@ int fuse_file_io_open(struct file *file, struct inode *inode)
 	}
 
 	/*
+	 * FOPEN_DIRECT_IO overrides FOPEN_PASSTHROUGH in the read and write
+	 * paths, but not in the mmap path.  Combining the two on an inode with
+	 * an extent map would therefore send read(2) and write(2) to the
+	 * server, while a memory map keeps referring to the dax device.  Apart
+	 * from the incoherency, a write could extend the inode past the end of
+	 * its extent map, which the rest of the dax code does not expect.
+	 */
+	if ((ff->open_flags & FOPEN_DIRECT_IO) && FUSE_IS_EXTMAP_DAX(inode))
+		return fuse_EIO("FOPEN_DIRECT_IO on DAX inode");
+
+	/*
 	 * FOPEN_PARALLEL_DIRECT_WRITES requires FOPEN_DIRECT_IO.
 	 */
 	if (!(ff->open_flags & FOPEN_DIRECT_IO))
