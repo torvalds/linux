@@ -1215,10 +1215,16 @@ store_pwm_enable(struct device *dev, struct device_attribute *attr,
 	manual = val == 1;
 
 	mutex_lock(&data->update_lock);
-	/* Keep the current duty cycle when switching to manual mode */
+	/*
+	 * Keep the current duty cycle when switching to manual mode. If the
+	 * fan is already in manual mode with a duty cycle to restore, keep
+	 * that one: the fan output may not have reached it yet.
+	 */
 	cmd = manual ? nct6683_read(data, nct6683_pwm_reg(index)) : -1;
 	if (nct6683_pwm_manual(data, index) != manual)
 		err = nct6683_fan_ctrl_update(data, index, manual, cmd);
+	else if (manual && (data->pwm_manual & BIT(index)))
+		cmd = data->pwm_cmd[index];
 	if (!err) {
 		if (manual) {
 			data->pwm_manual |= BIT(index);
