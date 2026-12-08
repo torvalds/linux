@@ -1192,7 +1192,15 @@ retry:
 		ds = nfs4_ff_layout_prepare_ds(pgio->pg_lseg, mirror,
 					       mirror_ds, dss_id, OP_WRITE);
 		if (IS_ERR(ds)) {
+			int err = PTR_ERR(ds);
+
 			nfs4_ff_layout_put_deviceid(mirror_ds);
+			/* A signal interrupted the connect */
+			if (err == -ERESTARTSYS || err == -EINTR) {
+				pnfs_generic_pg_cleanup(pgio);
+				pgio->pg_error = err;
+				return;
+			}
 			if (!ff_layout_no_fallback_to_mds(pgio->pg_lseg))
 				goto out_mds;
 			pnfs_generic_pg_cleanup(pgio);
