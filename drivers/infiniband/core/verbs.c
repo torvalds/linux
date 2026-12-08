@@ -1301,7 +1301,7 @@ static struct ib_qp *create_qp(struct ib_device *dev, struct ib_pd *pd,
 	qp->qp_context = attr->qp_context;
 
 	spin_lock_init(&qp->mr_lock);
-	xa_init(&qp->comp_cntrs);
+	xa_init(&qp->comp_actions);
 	INIT_LIST_HEAD(&qp->rdma_mrs);
 	INIT_LIST_HEAD(&qp->sig_mrs);
 	init_completion(&qp->srq_completion);
@@ -1335,7 +1335,7 @@ err_security:
 	qp->device->ops.destroy_qp(qp, uverbs_get_cleared_udata(uattrs));
 err_create:
 	rdma_restrack_put(&qp->res);
-	xa_destroy(&qp->comp_cntrs);
+	xa_destroy(&qp->comp_actions);
 	kfree(qp);
 	return ERR_PTR(ret);
 
@@ -2157,7 +2157,7 @@ int ib_destroy_qp_user(struct ib_qp *qp, struct ib_udata *udata)
 	const struct ib_gid_attr *alt_path_sgid_attr = qp->alt_path_sgid_attr;
 	const struct ib_gid_attr *av_sgid_attr = qp->av_sgid_attr;
 	struct ib_qp_security *sec;
-	struct ib_comp_cntr *cc;
+	struct ib_comp_action *ca;
 	unsigned long index;
 	int ret;
 
@@ -2192,9 +2192,9 @@ int ib_destroy_qp_user(struct ib_qp *qp, struct ib_udata *udata)
 	if (av_sgid_attr)
 		rdma_put_gid_attr(av_sgid_attr);
 
-	xa_for_each(&qp->comp_cntrs, index, cc)
-		atomic_dec(&cc->usecnt);
-	xa_destroy(&qp->comp_cntrs);
+	xa_for_each(&qp->comp_actions, index, ca)
+		atomic_dec(&ca->usecnt);
+	xa_destroy(&qp->comp_actions);
 
 	ib_qp_usecnt_dec(qp);
 	if (sec)

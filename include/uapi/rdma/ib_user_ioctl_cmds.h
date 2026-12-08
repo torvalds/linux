@@ -57,7 +57,7 @@ enum uverbs_default_objects {
 	UVERBS_OBJECT_ASYNC_EVENT,
 	UVERBS_OBJECT_DMAH,
 	UVERBS_OBJECT_DMABUF,
-	UVERBS_OBJECT_COMP_CNTR,
+	UVERBS_OBJECT_COMP_ACTION,
 };
 
 enum {
@@ -76,7 +76,7 @@ enum uverbs_methods_device {
 	UVERBS_METHOD_QUERY_GID_TABLE,
 	UVERBS_METHOD_QUERY_GID_ENTRY,
 	UVERBS_METHOD_QUERY_PORT_SPEED,
-	UVERBS_METHOD_QUERY_COMP_CNTR_CAPS,
+	UVERBS_METHOD_QUERY_COMP_ACTION_CAPS,
 };
 
 enum uverbs_attrs_invoke_write_cmd_attr_ids {
@@ -95,10 +95,10 @@ enum uverbs_attrs_query_port_speed_cmd_attr_ids {
 	UVERBS_ATTR_QUERY_PORT_SPEED_RESP,
 };
 
-enum uverbs_attrs_query_comp_cntr_caps_attr_ids {
-	UVERBS_ATTR_QUERY_COMP_CNTR_CAPS_MAX_COUNTERS,
-	UVERBS_ATTR_QUERY_COMP_CNTR_CAPS_MAX_VALUE,
-	UVERBS_ATTR_QUERY_COMP_CNTR_CAPS_SUPPORTED_QP_ATTACH_OPS,
+enum uverbs_attrs_query_comp_action_caps_attr_ids {
+	UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MAX_CNTR_ACTIONS,
+	UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CNTR_MAX_VALUE,
+	UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CNTR_SUPPORTED_QP_ATTACH_OPS,
 };
 
 enum uverbs_attrs_get_context_flags {
@@ -182,16 +182,16 @@ enum uverbs_attrs_destroy_qp_cmd_attr_ids {
 	UVERBS_ATTR_DESTROY_QP_RESP,
 };
 
-enum uverbs_attrs_qp_attach_comp_cntr_cmd_attr_ids {
-	UVERBS_ATTR_QP_ATTACH_COMP_CNTR_HANDLE,
-	UVERBS_ATTR_QP_ATTACH_COMP_CNTR_CNTR_HANDLE,
-	UVERBS_ATTR_QP_ATTACH_COMP_CNTR_OP_MASK,
+enum uverbs_attrs_qp_attach_comp_action_cmd_attr_ids {
+	UVERBS_ATTR_QP_ATTACH_COMP_ACTION_HANDLE,
+	UVERBS_ATTR_QP_ATTACH_COMP_ACTION_ACTION_HANDLE,
+	UVERBS_ATTR_QP_ATTACH_COMP_ACTION_OP_MASK,
 };
 
 enum uverbs_methods_qp {
 	UVERBS_METHOD_QP_CREATE,
 	UVERBS_METHOD_QP_DESTROY,
-	UVERBS_METHOD_QP_ATTACH_COMP_CNTR,
+	UVERBS_METHOD_QP_ATTACH_COMP_ACTION,
 };
 
 enum uverbs_attrs_create_srq_cmd_attr_ids {
@@ -459,32 +459,32 @@ enum uverbs_attrs_query_gid_entry_cmd_attr_ids {
 	UVERBS_ATTR_QUERY_GID_ENTRY_RESP_ENTRY,
 };
 
-enum uverbs_methods_comp_cntr {
+enum uverbs_methods_comp_action {
 	UVERBS_METHOD_COMP_CNTR_CREATE,
-	UVERBS_METHOD_COMP_CNTR_DESTROY,
+	UVERBS_METHOD_COMP_ACTION_DESTROY,
 	UVERBS_METHOD_COMP_CNTR_MODIFY,
 	UVERBS_METHOD_COMP_CNTR_READ,
 };
 
-enum uverbs_attrs_create_comp_cntr_cmd_attr_ids {
-	UVERBS_ATTR_CREATE_COMP_CNTR_HANDLE,
+enum uverbs_attrs_comp_cntr_create_cmd_attr_ids {
+	UVERBS_ATTR_COMP_CNTR_CREATE_HANDLE,
 };
 
-enum uverbs_attrs_destroy_comp_cntr_cmd_attr_ids {
-	UVERBS_ATTR_DESTROY_COMP_CNTR_HANDLE,
+enum uverbs_attrs_comp_action_destroy_cmd_attr_ids {
+	UVERBS_ATTR_COMP_ACTION_DESTROY_HANDLE,
 };
 
-enum uverbs_attrs_modify_comp_cntr_cmd_attr_ids {
-	UVERBS_ATTR_MODIFY_COMP_CNTR_HANDLE,
-	UVERBS_ATTR_MODIFY_COMP_CNTR_ENTRY,
-	UVERBS_ATTR_MODIFY_COMP_CNTR_OP,
-	UVERBS_ATTR_MODIFY_COMP_CNTR_VALUE,
+enum uverbs_attrs_comp_cntr_modify_cmd_attr_ids {
+	UVERBS_ATTR_COMP_CNTR_MODIFY_HANDLE,
+	UVERBS_ATTR_COMP_CNTR_MODIFY_ENTRY,
+	UVERBS_ATTR_COMP_CNTR_MODIFY_OP,
+	UVERBS_ATTR_COMP_CNTR_MODIFY_VALUE,
 };
 
-enum uverbs_attrs_read_comp_cntr_cmd_attr_ids {
-	UVERBS_ATTR_READ_COMP_CNTR_HANDLE,
-	UVERBS_ATTR_READ_COMP_CNTR_ENTRY,
-	UVERBS_ATTR_READ_COMP_CNTR_RESP_VALUE,
+enum uverbs_attrs_comp_cntr_read_cmd_attr_ids {
+	UVERBS_ATTR_COMP_CNTR_READ_HANDLE,
+	UVERBS_ATTR_COMP_CNTR_READ_ENTRY,
+	UVERBS_ATTR_COMP_CNTR_READ_RESP_VALUE,
 };
 
 #endif
