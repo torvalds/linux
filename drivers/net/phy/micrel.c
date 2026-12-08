@@ -5322,7 +5322,7 @@ static bool lan8841_rxtstamp(struct mii_timestamper *mii_ts,
 		ts.tv_sec += 1;
 
 	shhwtstamps->hwtstamp =
-		ktime_set((ts.tv_sec & ~(GENMASK(1, 0))) | ts_header >> 30,
+		ktime_set((ts.tv_sec & ~(GENMASK_ULL(1, 0))) | ts_header >> 30,
 			  ts_header & GENMASK(29, 0));
 	header->reserved2 = 0;
 
