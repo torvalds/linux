@@ -110,12 +110,27 @@ struct efa_cq {
 	struct ib_umem *umem;
 };
 
-struct efa_comp_action {
-	struct ib_comp_action ibca;
+struct efa_comp_cntr {
 	struct ib_umem *comp_umem;
 	struct ib_umem *err_umem;
 	u32 comp_handle;
 	u32 err_handle;
+};
+
+struct efa_comp_mem_action {
+	struct ib_umem *umem;
+	u32 modify_size;
+};
+
+struct efa_comp_action {
+	struct ib_comp_action ibca;
+	/* Valid once work request triggering is enabled */
+	u32 action_handle;
+	bool wr_trigger_enabled;
+	union {
+		struct efa_comp_cntr cntr;
+		struct efa_comp_mem_action mem;
+	};
 };
 
 struct efa_qp {
@@ -179,6 +194,11 @@ int efa_create_comp_cntr(struct ib_comp_action *ibca,
 			 struct uverbs_attr_bundle *attrs);
 int efa_modify_comp_cntr(struct ib_comp_action *ibca, enum ib_comp_cntr_entry entry,
 			 enum ib_comp_cntr_modify_op op, u64 value);
+int efa_create_comp_mem_action(struct ib_comp_action *ibca,
+			       const struct ib_comp_mem_action_attr *attr,
+			       struct uverbs_attr_bundle *attrs);
+int efa_comp_action_wr_trigger_enable(struct ib_comp_action *ibca, struct ib_pd *ibpd,
+				      struct uverbs_attr_bundle *attrs);
 int efa_destroy_comp_action(struct ib_comp_action *ibca);
 int efa_qp_attach_comp_action(struct ib_qp *ibqp, struct ib_comp_action *ibca,
 			      struct ib_qp_attach_comp_action_attr *attr);

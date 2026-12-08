@@ -30,6 +30,14 @@ struct efa_com_create_qp_params {
 	u8 sl;
 	u8 unsolicited_write_recv : 1;
 	u8 sq_64_bit_req_id : 1;
+	/* Enablement of WQE feature blocks */
+	struct {
+		u8 action_with_data:1;
+	} wqe_blocks_en;
+	/* Offsets in SQ WQE of the enabled WQE feature blocks */
+	struct {
+		u8 action_with_data;
+	} wqe_blocks_offsets;
 };
 
 struct efa_com_create_qp_result {
@@ -151,6 +159,8 @@ struct efa_com_get_device_attr_result {
 	u32 max_event_counters;
 	u64 event_counter_max_val;
 	u32 supported_event_counter_qp_events;
+	u32 max_actions;
+	u32 supported_action_events;
 };
 
 struct efa_com_get_hw_hints_result {
@@ -345,6 +355,22 @@ struct efa_com_modify_event_counter_params {
 	u64 value;
 };
 
+struct efa_com_create_action_params {
+	dma_addr_t dma_addr;
+	u64 length;
+	u32 write_size;
+	u16 pdn;
+};
+
+struct efa_com_create_action_result {
+	u32 action_handle;
+	u32 action_id;
+};
+
+struct efa_com_destroy_action_params {
+	u32 action_handle;
+};
+
 int efa_com_create_qp(struct efa_com_dev *edev,
 		      struct efa_com_create_qp_params *params,
 		      struct efa_com_create_qp_result *res);
@@ -408,5 +434,10 @@ int efa_com_detach_event_counter(struct efa_com_dev *edev,
 				 struct efa_com_detach_event_counter_params *params);
 int efa_com_modify_event_counter(struct efa_com_dev *edev,
 				 struct efa_com_modify_event_counter_params *params);
+int efa_com_create_action(struct efa_com_dev *edev,
+			  struct efa_com_create_action_params *params,
+			  struct efa_com_create_action_result *result);
+int efa_com_destroy_action(struct efa_com_dev *edev,
+			   struct efa_com_destroy_action_params *params);
 
 #endif /* _EFA_COM_CMD_H_ */

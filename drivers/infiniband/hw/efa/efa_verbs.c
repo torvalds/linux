@@ -695,6 +695,30 @@ static int efa_qp_validate_attr(struct efa_dev *dev,
 	return 0;
 }
 
+static int efa_qp_validate_wqe_blocks(struct efa_dev *dev,
+				      struct efa_ibv_create_qp *cmd)
+{
+	u32 supported_wqe_blocks = 0;
+
+	if (EFA_DEV_CAP(dev, ACTIONS))
+		supported_wqe_blocks |= EFA_CREATE_QP_WQE_BLOCK_ACTION_WITH_DATA;
+
+	if (cmd->wqe_blocks_enablement & ~supported_wqe_blocks) {
+		ibdev_dbg(&dev->ibdev, "Unsupported WQE blocks[%#x], supported[%#x]\n",
+			  cmd->wqe_blocks_enablement, supported_wqe_blocks);
+		return -EOPNOTSUPP;
+	}
+
+	if ((cmd->wqe_blocks_enablement & EFA_CREATE_QP_WQE_BLOCK_ACTION_WITH_DATA) &&
+	    cmd->action_with_data_wqe_offset > U8_MAX) {
+		ibdev_dbg(&dev->ibdev, "Invalid action with data WQE offset[%u]\n",
+			  cmd->action_with_data_wqe_offset);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 int efa_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *init_attr,
 		  struct ib_udata *udata)
 {
@@ -715,7 +739,8 @@ int efa_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *init_attr,
 	if (err)
 		goto err_out;
 
-	if (!is_reserved_cleared(cmd.reserved_98)) {
+	if (!is_reserved_cleared(cmd.reserved_98) ||
+	    !is_reserved_cleared(cmd.reserved_d0)) {
 		ibdev_dbg(&dev->ibdev,
 			  "Incompatible ABI params, unknown fields in udata\n");
 		err = -EINVAL;
@@ -734,6 +759,10 @@ int efa_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *init_attr,
 		err = -EOPNOTSUPP;
 		goto err_out;
 	}
+
+	err = efa_qp_validate_wqe_blocks(dev, &cmd);
+	if (err)
+		goto err_out;
 
 	err = efa_qp_validate_cap(dev, init_attr, cmd.sq_ring_size);
 	if (err)
@@ -789,6 +818,12 @@ int efa_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *init_attr,
 
 	if (cmd.flags & EFA_CREATE_QP_WITH_SQ_64_BIT_REQ_ID)
 		create_qp_params.sq_64_bit_req_id = true;
+
+	if (cmd.wqe_blocks_enablement & EFA_CREATE_QP_WQE_BLOCK_ACTION_WITH_DATA) {
+		create_qp_params.wqe_blocks_en.action_with_data = true;
+		create_qp_params.wqe_blocks_offsets.action_with_data =
+			cmd.action_with_data_wqe_offset;
+	}
 
 	err = efa_com_create_qp(&dev->edev, &create_qp_params,
 				&create_qp_resp);
@@ -2289,6 +2324,53 @@ enum rdma_link_layer efa_port_link_layer(struct ib_device *ibdev,
 	return IB_LINK_LAYER_UNSPECIFIED;
 }
 
+static u32 efa_comp_cntr_qp_attach_ops(u32 dev_ops)
+{
+	u32 ops = 0;
+
+	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_SEND_COMP) &&
+	    EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_SEND_COMP_ERR))
+		ops |= IB_QP_ATTACH_COMP_ACTION_OP_SEND;
+	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_RECV_COMP) &&
+	    EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_RECV_COMP_ERR))
+		ops |= IB_QP_ATTACH_COMP_ACTION_OP_RECV;
+	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_READ_COMP) &&
+	    EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_READ_COMP_ERR))
+		ops |= IB_QP_ATTACH_COMP_ACTION_OP_RDMA_READ;
+	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_WRITE_COMP) &&
+	    EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_WRITE_COMP_ERR))
+		ops |= IB_QP_ATTACH_COMP_ACTION_OP_RDMA_WRITE;
+	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_REMOTE_READ_COMP))
+		ops |= IB_QP_ATTACH_COMP_ACTION_OP_REMOTE_RDMA_READ;
+	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_REMOTE_WRITE_COMP))
+		ops |= IB_QP_ATTACH_COMP_ACTION_OP_REMOTE_RDMA_WRITE;
+
+	return ops;
+}
+
+static u32 efa_comp_action_wr_trigger_ops(u32 action_events)
+{
+	u32 ops = 0;
+
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_SEND_COMP))
+		ops |= IB_COMP_ACTION_WR_TRIGGER_OP_SEND;
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_RECV_COMP))
+		ops |= IB_COMP_ACTION_WR_TRIGGER_OP_RECV;
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_READ_COMP))
+		ops |= IB_COMP_ACTION_WR_TRIGGER_OP_RDMA_READ;
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_REMOTE_READ_COMP))
+		ops |= IB_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_READ;
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_WRITE_COMP))
+		ops |= IB_COMP_ACTION_WR_TRIGGER_OP_RDMA_WRITE;
+	if (EFA_GET(&action_events, EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_REMOTE_WRITE_COMP))
+		ops |= IB_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_WRITE;
+	if (EFA_GET(&action_events,
+		    EFA_ADMIN_FEATURE_QUEUE_ATTR_DESC_2_ACTION_REMOTE_WRITE_IMM_COMP))
+		ops |= IB_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_WRITE_IMM;
+
+	return ops;
+}
+
 int efa_query_comp_action_caps(struct ib_device *ibdev,
 			       struct ib_comp_action_caps *caps,
 			       struct uverbs_attr_bundle *attrs)
@@ -2299,23 +2381,16 @@ int efa_query_comp_action_caps(struct ib_device *ibdev,
 	caps->max_cntr_actions = dev->dev_attr.max_event_counters / 2;
 	caps->cntr_max_value = dev->dev_attr.event_counter_max_val;
 
-	caps->cntr_supported_qp_attach_ops = 0;
-	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_SEND_COMP) &&
-	    EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_SEND_COMP_ERR))
-		caps->cntr_supported_qp_attach_ops |= IB_QP_ATTACH_COMP_ACTION_OP_SEND;
-	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_RECV_COMP) &&
-	    EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_RECV_COMP_ERR))
-		caps->cntr_supported_qp_attach_ops |= IB_QP_ATTACH_COMP_ACTION_OP_RECV;
-	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_READ_COMP) &&
-	    EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_READ_COMP_ERR))
-		caps->cntr_supported_qp_attach_ops |= IB_QP_ATTACH_COMP_ACTION_OP_RDMA_READ;
-	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_WRITE_COMP) &&
-	    EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_WRITE_COMP_ERR))
-		caps->cntr_supported_qp_attach_ops |= IB_QP_ATTACH_COMP_ACTION_OP_RDMA_WRITE;
-	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_REMOTE_READ_COMP))
-		caps->cntr_supported_qp_attach_ops |= IB_QP_ATTACH_COMP_ACTION_OP_REMOTE_RDMA_READ;
-	if (EFA_GET(&dev_ops, EFA_ADMIN_EVENT_COUNTER_ATTACH_QP_EVENTS_REMOTE_WRITE_COMP))
-		caps->cntr_supported_qp_attach_ops |= IB_QP_ATTACH_COMP_ACTION_OP_REMOTE_RDMA_WRITE;
+	caps->cntr_supported_qp_attach_ops = efa_comp_cntr_qp_attach_ops(dev_ops);
+
+	if (EFA_DEV_CAP(dev, ACTIONS)) {
+		caps->cap_flags = IB_COMP_ACTION_CAP_WR_TRIGGER |
+				  IB_COMP_ACTION_CAP_WR_TRIGGER_WITH_DATA;
+		caps->max_trigger_ids = dev->dev_attr.max_actions;
+		caps->max_mem_actions = dev->dev_attr.max_actions;
+		caps->mem_supported_wr_trigger_ops =
+			efa_comp_action_wr_trigger_ops(dev->dev_attr.supported_action_events);
+	}
 
 	return 0;
 }
@@ -2348,8 +2423,8 @@ static int efa_destroy_event_counter(struct efa_dev *dev, u32 handle)
 
 int efa_create_comp_cntr(struct ib_comp_action *ibca, struct uverbs_attr_bundle *attrs)
 {
+	struct efa_comp_cntr *cc = &to_eca(ibca)->cntr;
 	struct efa_dev *dev = to_edev(ibca->device);
-	struct efa_comp_action *ca = to_eca(ibca);
 	struct efa_ucontext *ucontext;
 	struct ib_umem *comp_umem;
 	struct ib_umem *err_umem;
@@ -2381,25 +2456,25 @@ int efa_create_comp_cntr(struct ib_comp_action *ibca, struct uverbs_attr_bundle 
 		goto err_err_umem;
 	}
 
-	err = efa_create_event_counter(dev, ucontext->uarn, comp_addr, &ca->comp_handle);
+	err = efa_create_event_counter(dev, ucontext->uarn, comp_addr, &cc->comp_handle);
 	if (err) {
 		ibdev_dbg(&dev->ibdev, "Failed to create comp event counter [%d]\n", err);
 		goto err_err_umem;
 	}
 
-	err = efa_create_event_counter(dev, ucontext->uarn, err_addr, &ca->err_handle);
+	err = efa_create_event_counter(dev, ucontext->uarn, err_addr, &cc->err_handle);
 	if (err) {
 		ibdev_dbg(&dev->ibdev, "Failed to create err event counter [%d]\n", err);
 		goto err_destroy_comp_event_cntr;
 	}
 
-	ca->comp_umem = comp_umem;
-	ca->err_umem = err_umem;
+	cc->comp_umem = comp_umem;
+	cc->err_umem = err_umem;
 
 	return 0;
 
 err_destroy_comp_event_cntr:
-	efa_destroy_event_counter(dev, ca->comp_handle);
+	efa_destroy_event_counter(dev, cc->comp_handle);
 err_err_umem:
 	ib_umem_release(err_umem);
 err_comp_umem:
@@ -2407,16 +2482,106 @@ err_comp_umem:
 	return err;
 }
 
+static void efa_destroy_comp_cntr(struct efa_dev *dev, struct efa_comp_cntr *cc)
+{
+	efa_destroy_event_counter(dev, cc->comp_handle);
+	efa_destroy_event_counter(dev, cc->err_handle);
+
+	ib_umem_release(cc->comp_umem);
+	ib_umem_release(cc->err_umem);
+}
+
+static void efa_destroy_comp_mem_action(struct efa_comp_mem_action *ma)
+{
+	ib_umem_release(ma->umem);
+}
+
 int efa_destroy_comp_action(struct ib_comp_action *ibca)
 {
+	struct efa_com_destroy_action_params params = {};
 	struct efa_dev *dev = to_edev(ibca->device);
 	struct efa_comp_action *ca = to_eca(ibca);
+	int err;
 
-	efa_destroy_event_counter(dev, ca->comp_handle);
-	efa_destroy_event_counter(dev, ca->err_handle);
+	if (ca->wr_trigger_enabled) {
+		params.action_handle = ca->action_handle;
+		err = efa_com_destroy_action(&dev->edev, &params);
+		if (err)
+			return err;
+	}
 
-	ib_umem_release(ca->comp_umem);
-	ib_umem_release(ca->err_umem);
+	switch (ibca->type) {
+	case IB_COMP_ACTION_TYPE_CNTR:
+		efa_destroy_comp_cntr(dev, &ca->cntr);
+		break;
+	case IB_COMP_ACTION_TYPE_MEM:
+		efa_destroy_comp_mem_action(&ca->mem);
+		break;
+	}
+
+	return 0;
+}
+
+int efa_create_comp_mem_action(struct ib_comp_action *ibca,
+			       const struct ib_comp_mem_action_attr *attr,
+			       struct uverbs_attr_bundle *attrs)
+{
+	struct efa_comp_mem_action *ma = &to_eca(ibca)->mem;
+	struct efa_dev *dev = to_edev(ibca->device);
+	struct ib_umem *umem;
+
+	if (!EFA_DEV_CAP(dev, ACTIONS))
+		return -EOPNOTSUPP;
+
+	if (attr->modify_type != IB_COMP_MEM_ACTION_MODIFY_SET_INITIATOR_OFF_VAL)
+		return -EOPNOTSUPP;
+
+	if (!uverbs_attr_is_valid(attrs, UVERBS_ATTR_COMP_MEM_ACTION_CREATE_BUF_UMEM))
+		return -EINVAL;
+
+	umem = ib_umem_get_attr(ibca->device, attrs, UVERBS_ATTR_COMP_MEM_ACTION_CREATE_BUF_UMEM,
+				attr->modify_size, IB_ACCESS_LOCAL_WRITE | IB_ACCESS_REMOTE_WRITE);
+	if (IS_ERR(umem))
+		return PTR_ERR(umem);
+
+	if (!ib_umem_is_contiguous(umem)) {
+		ibdev_dbg(&dev->ibdev, "Non contiguous action memory unsupported\n");
+		ib_umem_release(umem);
+		return -EINVAL;
+	}
+
+	ma->umem = umem;
+	ma->modify_size = attr->modify_size;
+	return 0;
+}
+
+int efa_comp_action_wr_trigger_enable(struct ib_comp_action *ibca, struct ib_pd *ibpd,
+				      struct uverbs_attr_bundle *attrs)
+{
+	struct efa_com_create_action_params params = {};
+	struct efa_dev *dev = to_edev(ibca->device);
+	struct efa_com_create_action_result result;
+	struct efa_comp_action *ca = to_eca(ibca);
+	struct efa_comp_mem_action *ma = &ca->mem;
+	int err;
+
+	if (ibca->type != IB_COMP_ACTION_TYPE_MEM)
+		return -EOPNOTSUPP;
+
+	params.pdn = to_epd(ibpd)->pdn;
+	params.dma_addr = ib_umem_start_dma_addr(ma->umem);
+	params.length = ma->umem->length;
+	params.write_size = ma->modify_size;
+
+	err = efa_com_create_action(&dev->edev, &params, &result);
+	if (err)
+		return err;
+
+	/* Work requests carry the trigger id; the handle is kept for the destroy command */
+	ca->action_handle = result.action_handle;
+	ca->wr_trigger_enabled = true;
+	ibca->trigger_id = result.action_id;
+
 	return 0;
 }
 
@@ -2424,9 +2589,9 @@ int efa_modify_comp_cntr(struct ib_comp_action *ibca, enum ib_comp_cntr_entry en
 			 enum ib_comp_cntr_modify_op op, u64 value)
 {
 	struct efa_com_modify_event_counter_params params = {};
-	struct efa_comp_action *ca = to_eca(ibca);
+	struct efa_comp_cntr *cc = &to_eca(ibca)->cntr;
 
-	params.cntr_handle = entry == IB_COMP_CNTR_ENTRY_ERR ? ca->err_handle : ca->comp_handle;
+	params.cntr_handle = entry == IB_COMP_CNTR_ENTRY_ERR ? cc->err_handle : cc->comp_handle;
 	params.operation = op == IB_COMP_CNTR_MODIFY_OP_SET ?
 			   EFA_ADMIN_EVENT_COUNTER_MODIFY_SET : EFA_ADMIN_EVENT_COUNTER_MODIFY_ADD;
 	params.value = value;
@@ -2475,12 +2640,15 @@ int efa_qp_attach_comp_action(struct ib_qp *ibqp, struct ib_comp_action *ibca,
 {
 	struct efa_com_detach_event_counter_params detach_params = {};
 	struct efa_com_attach_event_counter_params params = {};
+	struct efa_comp_cntr *cc = &to_eca(ibca)->cntr;
 	struct efa_dev *dev = to_edev(ibqp->device);
-	struct efa_comp_action *ca = to_eca(ibca);
 	struct efa_qp *qp = to_eqp(ibqp);
 	int err;
 
-	params.cntr_handle = ca->comp_handle;
+	if (ibca->type != IB_COMP_ACTION_TYPE_CNTR)
+		return -EOPNOTSUPP;
+
+	params.cntr_handle = cc->comp_handle;
 	params.qp_handle = qp->qp_handle;
 	params.events = efa_comp_action_op_to_comp_events(attr->op_mask);
 
@@ -2488,12 +2656,12 @@ int efa_qp_attach_comp_action(struct ib_qp *ibqp, struct ib_comp_action *ibca,
 	if (err)
 		return err;
 
-	params.cntr_handle = ca->err_handle;
+	params.cntr_handle = cc->err_handle;
 	params.events = efa_comp_action_op_to_err_events(attr->op_mask);
 
 	err = efa_com_attach_event_counter(&dev->edev, &params);
 	if (err) {
-		detach_params.cntr_handle = ca->comp_handle;
+		detach_params.cntr_handle = cc->comp_handle;
 		detach_params.qp_handle = qp->qp_handle;
 		detach_params.events = efa_comp_action_op_to_comp_events(attr->op_mask);
 		efa_com_detach_event_counter(&dev->edev, &detach_params);
