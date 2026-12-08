@@ -9,6 +9,10 @@ Supported chips:
 
     Prefix: 'mp9945'
 
+  * MPS mp9946
+
+    Prefix: 'mp9946'
+
 Author:
 
 	Cosmo Chou <chou.cosmo@gmail.com>
@@ -17,7 +21,7 @@ Description
 -----------
 
 This driver implements support for Monolithic Power Systems, Inc. (MPS)
-MP9945 Digital Single-phase Controller.
+MP9945 and MP9946 Digital Single-phase Controllers.
 
 Device compliant with:
 

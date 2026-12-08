@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Hardware monitoring driver for MPS Single-phase Digital VR Controllers(MP9945)
+ * Hardware monitoring driver for MPS Single-phase Digital VR Controllers
+ * (MP9945, MP9946)
  */
 
 #include <linux/bitfield.h>
@@ -216,12 +217,14 @@ static int mp9945_probe(struct i2c_client *client)
 
 static const struct i2c_device_id mp9945_id[] = {
 	{ .name = "mp9945" },
+	{ .name = "mp9946" },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, mp9945_id);
 
 static const struct of_device_id __maybe_unused mp9945_of_match[] = {
 	{.compatible = "mps,mp9945"},
+	{.compatible = "mps,mp9946"},
 	{}
 };
 MODULE_DEVICE_TABLE(of, mp9945_of_match);
@@ -238,6 +241,6 @@ static struct i2c_driver mp9945_driver = {
 module_i2c_driver(mp9945_driver);
 
 MODULE_AUTHOR("Cosmo Chou <chou.cosmo@gmail.com>");
-MODULE_DESCRIPTION("PMBus driver for MPS MP9945");
+MODULE_DESCRIPTION("PMBus driver for MPS MP9945 and MP9946");
 MODULE_LICENSE("GPL");
 MODULE_IMPORT_NS("PMBUS");
