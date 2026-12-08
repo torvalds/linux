@@ -348,7 +348,8 @@ static struct siw_wqe *siw_rqe_get(struct siw_qp *qp)
 
 		rqe = &qp->recvq[qp->rq_get % qp->attrs.rq_size];
 	}
-	if (likely(rqe->flags == SIW_WQE_VALID)) {
+	/* Pairs with smp_wmb() in siw_post_receive(). */
+	if (likely(smp_load_acquire(&rqe->flags) == SIW_WQE_VALID)) {
 		int num_sge = rqe->num_sge;
 
 		if (likely(num_sge <= SIW_MAX_SGE)) {
