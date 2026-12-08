@@ -3073,7 +3073,7 @@ static bool try_release_extent_state(struct extent_io_tree *tree,
 	    !(range_bits & EXTENT_FINISHING_ORDERED))
 		goto out;
 
-	clear_bits = ~(EXTENT_LOCKED | EXTENT_NODATASUM | EXTENT_DELALLOC_NEW |
+	clear_bits = ~(EXTENT_LOCK_BITS | EXTENT_NODATASUM | EXTENT_DELALLOC_NEW |
 		       EXTENT_CTLBITS | EXTENT_QGROUP_RESERVED |
 		       EXTENT_FINISHING_ORDERED);
 	/*
