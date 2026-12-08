@@ -1747,11 +1747,17 @@ int ceph_fill_trace(struct super_block *sb, struct ceph_mds_request *req)
 						    .name_len	= rinfo->dname_len,
 						    .ctext_len	= rinfo->altname_len };
 
-			BUG_ON(!rinfo->head->is_target);
+			if (unlikely(!rinfo->head->is_target)) {
+				err = -EIO;
+				goto done;
+			}
 			BUG_ON(req->r_dentry);
 
 			parent = d_find_any_alias(parent_dir);
-			BUG_ON(!parent);
+			if (unlikely(!parent)) {
+				err = -ESTALE;
+				goto done;
+			}
 
 			err = ceph_fname_alloc_buffer(parent_dir, &oname);
 			if (err < 0) {
