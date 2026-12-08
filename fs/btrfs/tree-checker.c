@@ -956,6 +956,52 @@ static bool valid_stripe_count(u64 profile, u16 num_stripes, u16 sub_stripes)
 	}
 }
 
+static u64 get_stripe_devid(const struct extent_buffer *leaf,
+			    const struct btrfs_chunk *chunk,
+			    u16 stripe_nr)
+{
+	if (leaf)
+		return btrfs_stripe_devid_nr(leaf, chunk, stripe_nr);
+	return btrfs_stack_stripe_devid(btrfs_stripe_nr(chunk, stripe_nr));
+}
+
+static bool valid_stripes(const struct extent_buffer *leaf,
+			  const struct btrfs_chunk *chunk,
+			  u64 type, u16 num_stripes)
+{
+	/* Dup stripes should be on the same device. */
+	if (type & BTRFS_BLOCK_GROUP_DUP)
+		return get_stripe_devid(leaf, chunk, 0) ==
+		       get_stripe_devid(leaf, chunk, 1);
+
+	/*
+	 * Other multi-device raid profiles should all have their stripes
+	 * on different devices.
+	 */
+	if (type & (BTRFS_BLOCK_GROUP_RAID0 |
+		    BTRFS_BLOCK_GROUP_RAID56_MASK |
+		    BTRFS_BLOCK_GROUP_RAID1_MASK |
+		    BTRFS_BLOCK_GROUP_RAID10)) {
+		/*
+		 * Compare the current stripe with all previous ones.
+		 * So we should start at the second stripe.
+		 */
+		for (int cur = 1; cur < num_stripes; cur++) {
+			const u64 cur_devid =
+				get_stripe_devid(leaf, chunk, cur);
+
+			for (int prev = 0; prev < cur; prev++) {
+				const u64 prev_devid =
+					get_stripe_devid(leaf, chunk, prev);
+
+				if (prev_devid == cur_devid)
+					return false;
+			}
+		}
+	}
+	return true;
+}
+
 /*
  * The common chunk check which could also work on super block sys chunk array.
  *
@@ -1141,6 +1187,11 @@ int btrfs_check_chunk_valid(const struct btrfs_fs_info *fs_info,
 			"invalid num_stripes:sub_stripes %u:%u for profile %llu",
 			num_stripes, sub_stripes,
 			type & BTRFS_BLOCK_GROUP_PROFILE_MASK);
+		return -EUCLEAN;
+	}
+	if (unlikely(num_stripes && !valid_stripes(leaf, chunk, type, num_stripes))) {
+		chunk_err(fs_info, leaf, chunk, logical,
+			  "invalid stripe(s) found for type 0x%llx", type);
 		return -EUCLEAN;
 	}
 
