@@ -357,6 +357,16 @@ xfs_exchange_range_checks(
 	if (IS_SWAPFILE(inode1) || IS_SWAPFILE(inode2))
 		return -ETXTBSY;
 
+	/*
+	 * Exchanging to EOF also sets each file's size from the other file's
+	 * range.  When both files are the same inode the two new sizes
+	 * conflict, and whichever is written last can leave exchanged
+	 * mappings beyond EOF.
+	 */
+	if (inode1 == inode2 &&
+	    (fxr->flags & XFS_EXCHANGE_RANGE_TO_EOF))
+		return -EINVAL;
+
 	/* Ranges cannot start after EOF. */
 	if (fxr->file1_offset > size1 || fxr->file2_offset > size2)
 		return -EINVAL;
