@@ -1577,8 +1577,12 @@ static void iwl_mvm_rx_tx_cmd_single(struct iwl_mvm *mvm,
 
 	__skb_queue_head_init(&skbs);
 
-	if (iwl_mvm_has_new_tx_api(mvm))
+	if (iwl_mvm_has_new_tx_api(mvm)) {
 		txq_id = le16_to_cpu(tx_resp->tx_queue);
+		if (IWL_FW_CHECK(mvm, txq_id >= ARRAY_SIZE(mvm->tvqm_info),
+				 "Invalid txq id %d\n", txq_id))
+			return;
+	}
 
 	seq_ctl = le16_to_cpu(tx_resp->seq_ctl);
 
@@ -1947,6 +1951,10 @@ static void iwl_mvm_tx_reclaim(struct iwl_mvm *mvm, int sta_id, int tid,
 	if (WARN_ONCE(sta_id >= mvm->fw->ucode_capa.num_stations ||
 		      tid > IWL_MAX_TID_COUNT,
 		      "sta_id %d tid %d", sta_id, tid))
+		return;
+
+	if (IWL_FW_CHECK(mvm, txq >= ARRAY_SIZE(mvm->tvqm_info),
+			 "Invalid txq id %d\n", txq))
 		return;
 
 	rcu_read_lock();
