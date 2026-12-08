@@ -230,6 +230,7 @@ static void rxe_qp_init_misc(struct rxe_dev *rxe, struct rxe_qp *qp,
 
 	atomic_set(&qp->ssn, 0);
 	atomic_set(&qp->skb_out, 0);
+	atomic_set(&qp->need_req_skb, 0);
 }
 
 static int rxe_init_sq(struct rxe_qp *qp, struct ib_qp_init_attr *init,

@@ -646,7 +646,7 @@ static void update_state(struct rxe_qp *qp, struct rxe_pkt_info *pkt)
 		qp->req.send_wqe_valid = false;
 	}
 
-	qp->need_req_skb = 0;
+	atomic_set(&qp->need_req_skb, 0);
 
 	if (qp->qp_timeout_jiffies && !timer_pending(&qp->retrans_timer))
 		mod_timer(&qp->retrans_timer,
@@ -805,8 +805,13 @@ int rxe_requester(struct rxe_qp *qp)
 	/* Limit the number of inflight SKBs per QP */
 	if (unlikely(atomic_read(&qp->skb_out) >
 		     RXE_INFLIGHT_SKBS_PER_QP_HIGH)) {
-		qp->need_req_skb = 1;
-		goto exit;
+		atomic_set(&qp->need_req_skb, 1);
+		/* Ensure need_req_skb is visible before re-checking skb_out */
+		smp_mb();
+		if (likely(atomic_read(&qp->skb_out) >=
+			   RXE_INFLIGHT_SKBS_PER_QP_LOW))
+			goto exit;
+		atomic_set(&qp->need_req_skb, 0);
 	}
 
 	opcode = next_opcode(qp, wqe, wqe->wr.opcode);

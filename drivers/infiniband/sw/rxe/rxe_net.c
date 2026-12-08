@@ -458,8 +458,8 @@ static void rxe_skb_tx_dtor(struct sk_buff *skb)
 	int skb_out;
 
 	skb_out = atomic_dec_return(&qp->skb_out);
-	if (unlikely(qp->need_req_skb &&
-		skb_out < RXE_INFLIGHT_SKBS_PER_QP_LOW))
+	if (unlikely(atomic_read(&qp->need_req_skb) &&
+		     skb_out < RXE_INFLIGHT_SKBS_PER_QP_LOW))
 		rxe_sched_task(&qp->send_task);
 
 	rxe_put(qp);
