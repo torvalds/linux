@@ -151,8 +151,8 @@ Although KVM will not advertise 32-bit EL0 support to any vCPUs on an
 asymmetric system, a broken guest at EL1 could still attempt to execute
 32-bit code at EL0. In this case, an exit from a vCPU thread in 32-bit
 mode will return to host userspace with an ``exit_reason`` of
-``KVM_EXIT_FAIL_ENTRY`` and will remain non-runnable until successfully
-re-initialised by a subsequent ``KVM_ARM_VCPU_INIT`` operation.
+``KVM_EXIT_FAIL_ENTRY`` and KVM will kill the VM, after which every
+ioctl on the VM and its vCPUs fails with ``-EIO``.
 
 SCHEDULER DOMAIN ISOLATION
 --------------------------

@@ -1578,11 +1578,9 @@ int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu)
 		if (vcpu_mode_is_bad_32bit(vcpu)) {
 			/*
 			 * As we have caught the guest red-handed, decide that
-			 * it isn't fit for purpose anymore by making the vcpu
-			 * invalid. The VMM can try and fix it by issuing  a
-			 * KVM_ARM_VCPU_INIT if it really wants to.
+			 * it isn't fit for purpose anymore.
 			 */
-			vcpu_clear_flag(vcpu, VCPU_INITIALIZED);
+			kvm_vm_dead(vcpu->kvm);
 			ret = ARM_EXCEPTION_IL;
 		}
 
