@@ -1760,6 +1760,24 @@ enum ib_qp_attach_comp_action_op {
 		IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_REMOTE_RDMA_WRITE,
 };
 
+enum ib_comp_action_cap_flags {
+	IB_COMP_ACTION_CAP_WR_TRIGGER = IB_UVERBS_COMP_ACTION_CAP_WR_TRIGGER,
+	IB_COMP_ACTION_CAP_WR_TRIGGER_WITH_DATA = IB_UVERBS_COMP_ACTION_CAP_WR_TRIGGER_WITH_DATA,
+};
+
+enum ib_comp_action_wr_trigger_op {
+	IB_COMP_ACTION_WR_TRIGGER_OP_SEND = IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_SEND,
+	IB_COMP_ACTION_WR_TRIGGER_OP_RECV = IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_RECV,
+	IB_COMP_ACTION_WR_TRIGGER_OP_RDMA_READ = IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_RDMA_READ,
+	IB_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_READ =
+		IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_READ,
+	IB_COMP_ACTION_WR_TRIGGER_OP_RDMA_WRITE = IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_RDMA_WRITE,
+	IB_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_WRITE =
+		IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_WRITE,
+	IB_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_WRITE_IMM =
+		IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_WRITE_IMM,
+};
+
 enum ib_comp_action_type {
 	IB_COMP_ACTION_TYPE_CNTR,
 };
@@ -1768,12 +1786,18 @@ struct ib_comp_action_caps {
 	u64 cntr_max_value;
 	u32 max_cntr_actions;
 	u32 cntr_supported_qp_attach_ops; /* Bitmask of enum ib_qp_attach_comp_action_op */
+	u32 cap_flags; /* Bitmask of enum ib_comp_action_cap_flags */
+	u32 max_trigger_ids;
+	u32 cntr_supported_wr_trigger_ops; /* Bitmask of enum ib_comp_action_wr_trigger_op */
 };
 
 struct ib_comp_action {
 	struct ib_device *device;
 	struct ib_uobject *uobject;
 	enum ib_comp_action_type type;
+	/* Set when work requests are allowed to trigger the action */
+	struct ib_pd *pd;
+	u32 trigger_id;
 	atomic_t usecnt;
 	struct rdma_restrack_entry res;
 };
@@ -2706,6 +2730,14 @@ struct ib_device_ops {
 	int (*modify_comp_cntr)(struct ib_comp_action *ca, enum ib_comp_cntr_entry entry,
 				enum ib_comp_cntr_modify_op op, u64 value);
 	int (*read_comp_cntr)(struct ib_comp_action *ca, enum ib_comp_cntr_entry entry, u64 *value);
+	/*
+	 * comp_action_wr_trigger_enable - Allocate a trigger ID that work
+	 * requests on QPs of @pd use to trigger the action, and set it in
+	 * ca->trigger_id. The ID is released by destroy_comp_action.
+	 */
+	int (*comp_action_wr_trigger_enable)(struct ib_comp_action *ca,
+					     struct ib_pd *pd,
+					     struct uverbs_attr_bundle *attrs);
 	int (*query_comp_action_caps)(struct ib_device *dev,
 				      struct ib_comp_action_caps *caps,
 				      struct uverbs_attr_bundle *attrs);

@@ -25,6 +25,8 @@ static int uverbs_free_comp_action(struct ib_uobject *uobject, enum rdma_remove_
 	}
 
 	rdma_restrack_commit_del(&ca->res);
+	if (ca->pd)
+		atomic_dec(&ca->pd->usecnt);
 	kfree(ca);
 	return 0;
 }
@@ -121,6 +123,32 @@ static int UVERBS_HANDLER(UVERBS_METHOD_COMP_CNTR_READ)(struct uverbs_attr_bundl
 	return uverbs_copy_to(attrs, UVERBS_ATTR_COMP_CNTR_READ_RESP_VALUE, &value, sizeof(value));
 }
 
+static int UVERBS_HANDLER(UVERBS_METHOD_COMP_ACTION_WR_TRIGGER_ENABLE)(
+	struct uverbs_attr_bundle *attrs)
+{
+	struct ib_comp_action *ca =
+		uverbs_attr_get_obj(attrs, UVERBS_ATTR_COMP_ACTION_WR_TRIGGER_ENABLE_HANDLE);
+	struct ib_pd *pd =
+		uverbs_attr_get_obj(attrs, UVERBS_ATTR_COMP_ACTION_WR_TRIGGER_ENABLE_PD_HANDLE);
+	int ret;
+
+	if (!ca->device->ops.comp_action_wr_trigger_enable)
+		return -EOPNOTSUPP;
+
+	if (ca->pd)
+		return -EBUSY;
+
+	ret = ca->device->ops.comp_action_wr_trigger_enable(ca, pd, attrs);
+	if (ret)
+		return ret;
+
+	ca->pd = pd;
+	atomic_inc(&pd->usecnt);
+
+	return uverbs_copy_to(attrs, UVERBS_ATTR_COMP_ACTION_WR_TRIGGER_ENABLE_RESP_TRIGGER_ID,
+			      &ca->trigger_id, sizeof(ca->trigger_id));
+}
+
 DECLARE_UVERBS_NAMED_METHOD(
 	UVERBS_METHOD_COMP_CNTR_CREATE,
 	UVERBS_ATTR_IDR(UVERBS_ATTR_COMP_CNTR_CREATE_HANDLE,
@@ -164,13 +192,28 @@ DECLARE_UVERBS_NAMED_METHOD(
 			    UVERBS_ATTR_TYPE(u64),
 			    UA_MANDATORY));
 
+DECLARE_UVERBS_NAMED_METHOD(
+	UVERBS_METHOD_COMP_ACTION_WR_TRIGGER_ENABLE,
+	UVERBS_ATTR_IDR(UVERBS_ATTR_COMP_ACTION_WR_TRIGGER_ENABLE_HANDLE,
+			UVERBS_OBJECT_COMP_ACTION,
+			UVERBS_ACCESS_WRITE,
+			UA_MANDATORY),
+	UVERBS_ATTR_IDR(UVERBS_ATTR_COMP_ACTION_WR_TRIGGER_ENABLE_PD_HANDLE,
+			UVERBS_OBJECT_PD,
+			UVERBS_ACCESS_READ,
+			UA_MANDATORY),
+	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_COMP_ACTION_WR_TRIGGER_ENABLE_RESP_TRIGGER_ID,
+			    UVERBS_ATTR_TYPE(u32),
+			    UA_MANDATORY));
+
 DECLARE_UVERBS_NAMED_OBJECT(
 	UVERBS_OBJECT_COMP_ACTION,
 	UVERBS_TYPE_ALLOC_IDR(uverbs_free_comp_action),
 	&UVERBS_METHOD(UVERBS_METHOD_COMP_CNTR_CREATE),
 	&UVERBS_METHOD(UVERBS_METHOD_COMP_ACTION_DESTROY),
 	&UVERBS_METHOD(UVERBS_METHOD_COMP_CNTR_MODIFY),
-	&UVERBS_METHOD(UVERBS_METHOD_COMP_CNTR_READ));
+	&UVERBS_METHOD(UVERBS_METHOD_COMP_CNTR_READ),
+	&UVERBS_METHOD(UVERBS_METHOD_COMP_ACTION_WR_TRIGGER_ENABLE));
 
 const struct uapi_definition uverbs_def_obj_comp_action[] = {
 	UAPI_DEF_CHAIN_OBJ_TREE_NAMED(UVERBS_OBJECT_COMP_ACTION,
