@@ -99,6 +99,7 @@ enum mlx5_ib_uapi_query_port_flags {
 	MLX5_IB_UAPI_QUERY_PORT_VPORT_STEERING_ICM_TX	= 1 << 3,
 	MLX5_IB_UAPI_QUERY_PORT_VPORT_REG_C0		= 1 << 4,
 	MLX5_IB_UAPI_QUERY_PORT_ESW_OWNER_VHCA_ID	= 1 << 5,
+	MLX5_IB_UAPI_QUERY_PORT_DEFAULT_Q_COUNTER_SET_ID = 1 << 6,
 };
 
 enum mlx5_ib_uapi_var_alloc_flags {
@@ -115,7 +116,7 @@ struct mlx5_ib_uapi_query_port {
 	__u16 vport;
 	__u16 vport_vhca_id;
 	__u16 esw_owner_vhca_id;
-	__u16 rsvd0;
+	__u16 default_q_counter_set_id;
 	__aligned_u64 vport_steering_icm_rx;
 	__aligned_u64 vport_steering_icm_tx;
 	struct mlx5_ib_uapi_reg reg_c0;

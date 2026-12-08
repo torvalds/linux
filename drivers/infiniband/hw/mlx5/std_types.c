@@ -10,6 +10,7 @@
 #include <linux/mlx5/eswitch.h>
 #include <linux/mlx5/vport.h>
 #include "mlx5_ib.h"
+#include "counters.h"
 
 #define UVERBS_MODULE_NAME mlx5_ib
 #include <rdma/uverbs_named_ioctl.h>
@@ -109,6 +110,19 @@ static int fill_multiport_info(struct mlx5_ib_dev *dev, u32 port_num,
 	return 0;
 }
 
+static void fill_q_counter_info(struct mlx5_ib_dev *dev, u32 port_num,
+				struct mlx5_ib_uapi_query_port *info)
+{
+	u16 set_id;
+
+	set_id = mlx5_ib_get_counters_id(dev, port_num - 1);
+	if (!set_id)
+		return;
+
+	info->default_q_counter_set_id = set_id;
+	info->flags |= MLX5_IB_UAPI_QUERY_PORT_DEFAULT_Q_COUNTER_SET_ID;
+}
+
 static int fill_switchdev_info(struct mlx5_ib_dev *dev, u32 port_num,
 			       struct mlx5_ib_uapi_query_port *info)
 {
@@ -182,6 +196,8 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_QUERY_PORT)(
 		if (ret)
 			return ret;
 	}
+
+	fill_q_counter_info(dev, port_num, &info);
 
 	return uverbs_copy_to_struct_or_zero(attrs, MLX5_IB_ATTR_QUERY_PORT, &info,
 					     sizeof(info));
