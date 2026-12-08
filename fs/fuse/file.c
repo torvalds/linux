@@ -3050,6 +3050,16 @@ static ssize_t __fuse_copy_file_range(struct file *file_in, loff_t pos_in,
 	if (file_inode(file_in)->i_sb != file_inode(file_out)->i_sb)
 		return -EXDEV;
 
+	/*
+	 * A server side copy cannot be done on a dax inode yet: the
+	 * destination's dax entries would have to be dropped, which needs
+	 * dax_break_layout() under the invalidate lock.  Return EOPNOTSUPP so
+	 * that fuse_copy_file_range() falls back to a splice copy, which goes
+	 * through the extent map.
+	 */
+	if (FUSE_IS_EXTMAP_DAX(inode_out))
+		return -EOPNOTSUPP;
+
 	inode_lock(inode_in);
 	err = fuse_writeback_range(inode_in, pos_in, pos_in + len - 1);
 	inode_unlock(inode_in);
