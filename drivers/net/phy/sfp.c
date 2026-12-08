@@ -3299,14 +3299,20 @@ static struct sfp *sfp_alloc(struct device *dev)
 	return sfp;
 }
 
+static void sfp_stop_work(void *data)
+{
+	struct sfp *sfp = data;
+
+	/* Timeout and polling can queue each other. */
+	disable_delayed_work_sync(&sfp->timeout);
+	disable_delayed_work_sync(&sfp->poll);
+	sfp_hwmon_exit(sfp);
+}
+
 static void sfp_cleanup(void *data)
 {
 	struct sfp *sfp = data;
 
-	sfp_hwmon_exit(sfp);
-
-	cancel_delayed_work_sync(&sfp->poll);
-	cancel_delayed_work_sync(&sfp->timeout);
 	if (sfp->i2c_mii) {
 		mdiobus_unregister(sfp->i2c_mii);
 		mdiobus_free(sfp->i2c_mii);
@@ -3376,6 +3382,11 @@ static int sfp_probe(struct platform_device *pdev)
 			if (IS_ERR(sfp->gpio[i]))
 				return PTR_ERR(sfp->gpio[i]);
 		}
+
+	/* Stop work after IRQ teardown, before releasing the GPIOs. */
+	err = devm_add_action_or_reset(sfp->dev, sfp_stop_work, sfp);
+	if (err < 0)
+		return err;
 
 	sfp->state_hw_mask = SFP_F_PRESENT;
 	sfp->state_hw_drive = SFP_F_TX_DISABLE;
@@ -3520,8 +3531,7 @@ static void sfp_shutdown(struct platform_device *pdev)
 		devm_free_irq(sfp->dev, sfp->gpio_irq[i], sfp);
 	}
 
-	cancel_delayed_work_sync(&sfp->poll);
-	cancel_delayed_work_sync(&sfp->timeout);
+	sfp_stop_work(sfp);
 }
 
 static struct platform_driver sfp_driver = {
