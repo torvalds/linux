@@ -817,7 +817,7 @@ static void bridge_setup_ppb(struct pci_dev *ppb,
 	pci_write_config_dword(ppb, PCI_PREF_BASE_UPPER32, 0);
 	pci_write_config_dword(ppb, PCI_PREF_LIMIT_UPPER32, 0);
 
-	pci_bus_assign_resources(ppb->subordinate);
+	pci_assign_unassigned_bus_resources(ppb->subordinate);
 }
 
 /* Map devio window @win, at its own address, in memory or I/O space. */
