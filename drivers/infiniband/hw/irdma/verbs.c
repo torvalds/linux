@@ -1725,7 +1725,7 @@ int irdma_modify_qp_roce(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 				iwqp->iwarp_state = info.next_iwarp_state;
 				iwqp->ibqp_state = attr->qp_state;
 			}
-			if (iwqp->ibqp_state > IB_QPS_RTS &&
+			if (iwqp->ibqp_state > IB_QPS_SQD &&
 			    !iwqp->flush_issued) {
 				spin_unlock_irqrestore(&iwqp->lock, flags);
 				irdma_flush_wqes(iwqp, IRDMA_FLUSH_SQ |
