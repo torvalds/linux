@@ -903,7 +903,6 @@ static struct inode *hugetlbfs_get_root(struct super_block *sb,
 		simple_inode_init_ts(inode);
 		inode->i_op = &hugetlbfs_dir_inode_operations;
 		inode->i_fop = &simple_dir_operations;
-		HUGETLBFS_I(inode)->resv_map = NULL;
 		/* directory inodes start off with i_nlink == 2 (for "." entry) */
 		inc_nlink(inode);
 		lockdep_annotate_inode_mutex_key(inode);
@@ -1210,6 +1209,7 @@ static struct inode *hugetlbfs_alloc_inode(struct super_block *sb)
 		return NULL;
 	}
 	p->vfs_inode.i_mode = 0;
+	memset_after(p, 0, vfs_inode);
 	return &p->vfs_inode;
 }
 
