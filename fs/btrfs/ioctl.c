@@ -4180,9 +4180,10 @@ static int btrfs_ioctl_get_fslabel(struct btrfs_fs_info *fs_info,
 		btrfs_warn(fs_info,
 			   "label is too long, return the first %zu bytes",
 			   --len);
+		label[len] = 0;
 	}
 
-	ret = copy_to_user(arg, label, len);
+	ret = copy_to_user(arg, label, len + 1);
 
 	return ret ? -EFAULT : 0;
 }
