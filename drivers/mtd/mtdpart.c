@@ -632,17 +632,12 @@ static int mtd_part_of_parse(struct mtd_info *master,
 		if (!parser)
 			continue;
 		ret = mtd_part_do_parse(parser, master, pparts, NULL);
-		if (ret > 0) {
-			of_platform_populate(np, NULL, NULL, dev);
-			of_node_put(np);
-			return ret;
-		}
+		if (ret > 0)
+			goto out;
 		mtd_part_parser_put(parser);
 		if (ret < 0 && !err)
 			err = ret;
 	}
-	of_platform_populate(np, NULL, NULL, dev);
-	of_node_put(np);
 
 	/*
 	 * For backward compatibility we have to try the "fixed-partitions"
@@ -656,13 +651,19 @@ static int mtd_part_of_parse(struct mtd_info *master,
 	if (parser) {
 		ret = mtd_part_do_parse(parser, master, pparts, NULL);
 		if (ret > 0)
-			return ret;
+			goto out;
 		mtd_part_parser_put(parser);
 		if (ret < 0 && !err)
 			err = ret;
 	}
 
-	return err;
+	ret = err;
+out:
+	if (ret >= 0)
+		of_platform_populate(np, NULL, NULL, dev);
+	of_node_put(np);
+
+	return ret;
 }
 
 /**
