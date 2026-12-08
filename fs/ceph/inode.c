@@ -103,9 +103,14 @@ static struct inode *ceph_get_reply_dir(struct super_block *sb,
 	if (likely(ceph_vino_matches_parent(parent, vino)))
 		return parent; /* matches – use the original reference */
 
-	/* Mismatch – this should be rare.  Emit a WARN and obtain the correct inode. */
-	WARN_ONCE(1, "ceph: reply dir mismatch (parent valid %llx.%llx reply %llx.%llx)\n",
-		  ceph_ino(parent), ceph_snap(parent), vino.ino, vino.snap);
+	/*
+	 * Mismatch - should be rare.  Warn (rate-limited, as a hostile
+	 * MDS can trigger this on unlocked lookups) and obtain the
+	 * reply's inode.
+	 */
+	pr_warn_ratelimited_client(ceph_inode_to_client(parent),
+	    "reply dir mismatch (parent valid %llx.%llx reply %llx.%llx)\n",
+	    ceph_ino(parent), ceph_snap(parent), vino.ino, vino.snap);
 
 	return ceph_get_inode(sb, vino, NULL);
 }
@@ -1683,6 +1688,28 @@ int ceph_fill_trace(struct super_block *sb, struct ceph_mds_request *req)
 	}
 
 	if (rinfo->head->is_dentry) {
+		if (rinfo->diri.in) {
+			dvino.ino = le64_to_cpu(rinfo->diri.in->ino);
+			dvino.snap = le64_to_cpu(rinfo->diri.in->snapid);
+			if (unlikely(rinfo->head->is_target &&
+				     rinfo->targeti.in &&
+				     le64_to_cpu(rinfo->targeti.in->ino) == dvino.ino &&
+				     le64_to_cpu(rinfo->targeti.in->snapid) == dvino.snap)) {
+				err = -EIO;
+				goto done;
+			}
+			if (unlikely(req->r_parent &&
+				     test_bit(CEPH_MDS_R_PARENT_LOCKED,
+					      &req->r_req_flags) &&
+				     !test_bit(CEPH_MDS_R_ABORTED,
+					       &req->r_req_flags) &&
+				     !ceph_vino_matches_parent(req->r_parent,
+							       dvino))) {
+				err = -EIO;
+				goto done;
+			}
+		}
+
 		/*
 		 * r_parent may be stale, in cases when R_PARENT_LOCKED is not set,
 		 * so we need to get the correct inode
@@ -1700,6 +1727,9 @@ int ceph_fill_trace(struct super_block *sb, struct ceph_mds_request *req)
 					      &req->r_caps_reservation);
 			if (err < 0)
 				goto done;
+			if (parent_dir != req->r_parent &&
+			    (inode_state_read_once(parent_dir) & I_NEW))
+				unlock_new_inode(parent_dir);
 		} else {
 			WARN_ON_ONCE(1);
 		}
@@ -1830,8 +1860,11 @@ retry_lookup:
 		dvino.ino = le64_to_cpu(rinfo->diri.in->ino);
 		dvino.snap = le64_to_cpu(rinfo->diri.in->snapid);
 
-		BUG_ON(ceph_ino(dir) != dvino.ino);
-		BUG_ON(ceph_snap(dir) != dvino.snap);
+		if (unlikely(ceph_ino(dir) != dvino.ino ||
+			     ceph_snap(dir) != dvino.snap)) {
+			err = -EIO;
+			goto done;
+		}
 
 		/* do we have a lease on the whole dir? */
 		have_dir_cap =
@@ -1963,9 +1996,19 @@ retry_lookup:
 					    &dvino, ptvino);
 	}
 done:
+	if (unlikely(err < 0 && req->r_target_inode &&
+		     (inode_state_read_once(req->r_target_inode) & I_NEW))) {
+		iget_failed(req->r_target_inode);
+		req->r_target_inode = NULL;
+	}
 	/* Drop extra ref from ceph_get_reply_dir() if it returned a new inode */
-	if (unlikely(!IS_ERR_OR_NULL(parent_dir) && parent_dir != req->r_parent))
-		iput(parent_dir);
+	if (!IS_ERR_OR_NULL(parent_dir) &&
+	    unlikely(parent_dir != req->r_parent)) {
+		if (inode_state_read_once(parent_dir) & I_NEW)
+			iget_failed(parent_dir);
+		else
+			iput(parent_dir);
+	}
 	doutc(cl, "done err=%d\n", err);
 	return err;
 }

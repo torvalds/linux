@@ -4373,6 +4373,11 @@ static void handle_reply(struct ceph_mds_session *session, struct ceph_msg *msg)
 		ceph_unreserve_caps(mdsc, &req->r_caps_reservation);
 	}
 out_err:
+	if (unlikely(err && req->r_target_inode &&
+		     (inode_state_read_once(req->r_target_inode) & I_NEW))) {
+		iget_failed(req->r_target_inode);
+		req->r_target_inode = NULL;
+	}
 	mutex_lock(&mdsc->mutex);
 	if (!test_bit(CEPH_MDS_R_ABORTED, &req->r_req_flags)) {
 		if (err) {
