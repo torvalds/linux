@@ -603,10 +603,8 @@ static int sock_map_fd(struct socket *sock, int flags)
 
 struct socket *sock_from_file(struct file *file)
 {
-	if (likely(file->f_op == &socket_file_ops))
-		return file->private_data;	/* set in sock_alloc_file */
-
-	return NULL;
+	return ternary_nospec_eq(file->f_op, &socket_file_ops,
+			file->private_data, NULL);
 }
 EXPORT_SYMBOL(sock_from_file);
 

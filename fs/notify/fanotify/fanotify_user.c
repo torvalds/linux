@@ -1865,6 +1865,7 @@ static int do_fanotify_mark(int fanotify_fd, unsigned int flags, __u64 mask,
 {
 	struct inode *inode = NULL;
 	struct fsnotify_group *group;
+	struct file *file;
 	struct path path;
 	struct fan_fsid __fsid, *fsid = NULL;
 	struct user_namespace *user_ns = NULL;
@@ -1944,9 +1945,10 @@ static int do_fanotify_mark(int fanotify_fd, unsigned int flags, __u64 mask,
 		return -EBADF;
 
 	/* verify that this is indeed an fanotify instance */
-	if (unlikely(fd_file(f)->f_op != &fanotify_fops))
+	file = verify_file(fd_file(f), &fanotify_fops);
+	if (unlikely(!file))
 		return -EINVAL;
-	group = fd_file(f)->private_data;
+	group = file->private_data;
 
 	/* Only report mount events on mnt namespace */
 	if (FAN_GROUP_FLAG(group, FAN_REPORT_MNT)) {
