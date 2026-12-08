@@ -2338,6 +2338,28 @@ bool ceph_pg_is_split(const struct ceph_pg *pgid, u32 old_pg_num,
 	return false;
 }
 
+/*
+ * Returns true if @pgid is a merge source going from @old_pg_num to
+ * @new_pg_num, i.e. it doesn't exist anymore and its objects now live
+ * in one of its ancestors.
+ */
+bool ceph_pg_is_merge_source(const struct ceph_pg *pgid, u32 old_pg_num,
+			     u32 new_pg_num)
+{
+	return pgid->seed < old_pg_num && pgid->seed >= new_pg_num;
+}
+
+/*
+ * Returns true if @pgid is a merge target going from @old_pg_num to
+ * @new_pg_num, i.e. one or more of its children were merged into it.
+ */
+bool ceph_pg_is_merge_target(const struct ceph_pg *pgid, u32 old_pg_num,
+			     u32 new_pg_num)
+{
+	return pgid->seed < new_pg_num &&
+	       ceph_pg_is_split(pgid, new_pg_num, old_pg_num);
+}
+
 bool ceph_is_new_interval(const struct ceph_osds *old_acting,
 			  const struct ceph_osds *new_acting,
 			  const struct ceph_osds *old_up,
@@ -2359,6 +2381,8 @@ bool ceph_is_new_interval(const struct ceph_osds *old_acting,
 	       old_size != new_size ||
 	       old_min_size != new_min_size ||
 	       ceph_pg_is_split(pgid, old_pg_num, new_pg_num) ||
+	       ceph_pg_is_merge_source(pgid, old_pg_num, new_pg_num) ||
+	       ceph_pg_is_merge_target(pgid, old_pg_num, new_pg_num) ||
 	       old_sort_bitwise != new_sort_bitwise ||
 	       old_recovery_deletes != new_recovery_deletes;
 }

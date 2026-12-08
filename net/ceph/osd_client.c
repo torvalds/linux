@@ -1594,7 +1594,7 @@ static enum calc_target_result calc_target(struct ceph_osd_client *osdc,
 	bool force_resend = false;
 	bool unpaused = false;
 	bool legacy_change = false;
-	bool split = false;
+	bool split_or_merge = false;
 	bool sort_bitwise = ceph_osdmap_flag(osdc, CEPH_OSDMAP_SORTBITWISE);
 	bool recovery_deletes = ceph_osdmap_flag(osdc,
 						 CEPH_OSDMAP_RECOVERY_DELETES);
@@ -1671,9 +1671,12 @@ static enum calc_target_result calc_target(struct ceph_osd_client *osdc,
 			ceph_osds_changed(&t->acting, &acting,
 					  t->used_replica || any_change);
 	if (t->pg_num)
-		split = ceph_pg_is_split(&last_pgid, t->pg_num, pi->pg_num);
+		split_or_merge =
+		    ceph_pg_is_split(&last_pgid, t->pg_num, pi->pg_num) ||
+		    ceph_pg_is_merge_source(&last_pgid, t->pg_num, pi->pg_num) ||
+		    ceph_pg_is_merge_target(&last_pgid, t->pg_num, pi->pg_num);
 
-	if (legacy_change || force_resend || split) {
+	if (legacy_change || force_resend || split_or_merge) {
 		t->pgid = pgid; /* struct */
 		ceph_pg_to_primary_shard(osdc->osdmap, pi, &pgid, &t->spgid);
 		ceph_osds_copy(&t->acting, &acting);
@@ -1705,14 +1708,14 @@ static enum calc_target_result calc_target(struct ceph_osd_client *osdc,
 		}
 	}
 
-	if (unpaused || legacy_change || force_resend || split)
+	if (unpaused || legacy_change || force_resend || split_or_merge)
 		ct_res = CALC_TARGET_NEED_RESEND;
 	else
 		ct_res = CALC_TARGET_NO_ACTION;
 
 out:
 	dout("%s t %p -> %d%d%d%d ct_res %d osd%d\n", __func__, t, unpaused,
-	     legacy_change, force_resend, split, ct_res, t->osd);
+	     legacy_change, force_resend, split_or_merge, ct_res, t->osd);
 	return ct_res;
 }
 
