@@ -2218,8 +2218,8 @@ static int octeon_irq_cib_map(struct irq_domain *d,
 	struct octeon_irq_cib_chip_data *cd;
 
 	if (hw >= host_data->max_bits) {
-		pr_err("ERROR: %s mapping %u is too big!\n",
-		       irq_domain_get_of_node(d)->name, (unsigned)hw);
+		pr_err("ERROR: %pOFn mapping %u is too big!\n",
+		       irq_domain_get_of_node(d), (unsigned)hw);
 		return -EINVAL;
 	}
 
