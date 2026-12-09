@@ -2356,6 +2356,27 @@ static void pci_configure_mps(struct pci_dev *dev)
 		 p_mps, mps, mpss);
 }
 
+/*
+ * A device whose MPS is smaller than that of a bridge above it may receive
+ * Completions for its own reads that are larger than its MPS, or than the
+ * MPS of a Switch between them. pci_configure_mps() leaves devices like this
+ * when it can't lower a hierarchy that is in use. Limit the MRRS of such a
+ * device to its MPS to prevent that. pcie_set_readrq() applies the same
+ * limit to later calls, so a driver can't raise the MRRS again.
+ */
+static void pci_configure_mrrs(struct pci_dev *dev)
+{
+	int mps;
+
+	if (pcie_bus_config != PCIE_BUS_DEFAULT ||
+	    !pcie_mps_smaller_than_upstream(dev))
+		return;
+
+	mps = pcie_get_mps(dev);
+	if (pcie_get_readrq(dev) > mps && !pcie_set_readrq(dev, mps))
+		pci_info(dev, "Max Read Request Size limited to %d\n", mps);
+}
+
 int pci_configure_extended_tags(struct pci_dev *dev, void *ign)
 {
 	struct pci_host_bridge *host;
@@ -2538,6 +2559,7 @@ static void pci_configure_rcb(struct pci_dev *dev)
 static void pci_configure_device(struct pci_dev *dev)
 {
 	pci_configure_mps(dev);
+	pci_configure_mrrs(dev);
 	pci_configure_extended_tags(dev, NULL);
 	pci_configure_relaxed_ordering(dev);
 	pci_configure_ltr(dev);

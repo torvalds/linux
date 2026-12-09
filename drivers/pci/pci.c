@@ -5925,6 +5925,30 @@ int pcie_get_readrq(struct pci_dev *dev)
 }
 EXPORT_SYMBOL(pcie_get_readrq);
 
+/*
+ * Return true if the MPS of @dev is smaller than that of any bridge above it.
+ * That bridge may then forward TLPs that are too large for @dev, or for a
+ * Switch between them. This happens when pci_configure_mps() can't lower a
+ * hierarchy that is in use.
+ */
+bool pcie_mps_smaller_than_upstream(struct pci_dev *dev)
+{
+	struct pci_dev *bridge;
+	int mps;
+
+	/* MPS and MRRS are of type 'RsvdP' for VFs */
+	if (!pci_is_pcie(dev) || dev->is_virtfn)
+		return false;
+
+	mps = pcie_get_mps(dev);
+	for (bridge = pci_upstream_bridge(dev); bridge && pci_is_pcie(bridge);
+	     bridge = pci_upstream_bridge(bridge))
+		if (pcie_get_mps(bridge) > mps)
+			return true;
+
+	return false;
+}
+
 /**
  * pcie_set_readrq - set PCI Express maximum memory read request
  * @dev: PCI device to query
@@ -5946,9 +5970,14 @@ int pcie_set_readrq(struct pci_dev *dev, int rq)
 	/*
 	 * If using the "performance" PCIe config, we clamp the read rq
 	 * size to the max packet size to keep the host bridge from
-	 * generating requests larger than we can cope with.
+	 * generating requests larger than we can cope with. Do the same
+	 * with the default config for a device whose MPS is smaller than
+	 * that of a bridge above it, so it never receives a Completion
+	 * larger than its MPS.
 	 */
-	if (pcie_bus_config == PCIE_BUS_PERFORMANCE) {
+	if (pcie_bus_config == PCIE_BUS_PERFORMANCE ||
+	    (pcie_bus_config == PCIE_BUS_DEFAULT &&
+	     pcie_mps_smaller_than_upstream(dev))) {
 		int mps = pcie_get_mps(dev);
 
 		if (mps < rq)
