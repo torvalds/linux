@@ -306,6 +306,10 @@ static void __veth_xdp_flush(struct veth_rq *rq)
 	if (!READ_ONCE(rq->rx_notify_masked) &&
 	    napi_schedule_prep(&rq->xdp_napi)) {
 		WRITE_ONCE(rq->rx_notify_masked, true);
+		/* Order rx_notify_masked before NAPI_STATE_SCHED_THREADED.
+		 * Pairs with try_cmpxchg() in napi_complete_done().
+		 */
+		smp_wmb();
 		__napi_schedule(&rq->xdp_napi);
 	}
 }
