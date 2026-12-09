@@ -852,7 +852,7 @@ void __mmu_notifier_subscriptions_destroy(struct mm_struct *mm)
 void mmu_notifier_unregister(struct mmu_notifier *subscription,
 			     struct mm_struct *mm)
 {
-	BUG_ON(atomic_read(&mm->mm_count) <= 0);
+	BUG_ON(atomic_long_read(&mm->mm_count) <= 0);
 
 	if (!hlist_unhashed(&subscription->hlist)) {
 		/*
@@ -885,7 +885,7 @@ void mmu_notifier_unregister(struct mmu_notifier *subscription,
 	 */
 	synchronize_srcu(&srcu);
 
-	BUG_ON(atomic_read(&mm->mm_count) <= 0);
+	BUG_ON(atomic_long_read(&mm->mm_count) <= 0);
 
 	mmdrop(mm);
 }

@@ -37,7 +37,7 @@ void task_mem(struct seq_file *m, struct mm_struct *mm)
 			size = vma->vm_end - vma->vm_start;
 		}
 
-		if (atomic_read(&mm->mm_count) > 1 ||
+		if (atomic_long_read(&mm->mm_count) > 1 ||
 		    is_nommu_shared_mapping(vma->vm_flags)) {
 			sbytes += size;
 		} else {
@@ -47,7 +47,7 @@ void task_mem(struct seq_file *m, struct mm_struct *mm)
 		}
 	}
 
-	if (atomic_read(&mm->mm_count) > 1)
+	if (atomic_long_read(&mm->mm_count) > 1)
 		sbytes += kobjsize(mm);
 	else
 		bytes += kobjsize(mm);
