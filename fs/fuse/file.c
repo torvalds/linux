@@ -2065,6 +2065,16 @@ static void fuse_writepage_end(struct fuse_args *args, int error)
 	struct fuse_inode *fi = get_fuse_inode(inode);
 	struct fuse_conn *fc = get_fuse_conn(inode);
 
+	/*
+	 * A short write cannot be reported to the caller here: the write(2)
+	 * that dirtied these folios has already returned and nothing will
+	 * resend the tail.  Record the error on the mapping instead, so that
+	 * fsync(2) reports the loss.  Compare against the size actually sent,
+	 * which fuse_send_writepage() may have cropped to i_size.
+	 */
+	if (!error && wpa->ia.write.out.size != wpa->ia.write.in.size)
+		error = -EIO;
+
 	mapping_set_error(inode->i_mapping, error);
 	/*
 	 * A writeback finished and this might have updated mtime/ctime on
