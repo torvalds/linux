@@ -628,6 +628,9 @@ static int prepare_read_message(struct ceph_connection *con)
 	lockdep_assert_held(&con->mutex);
 	BUG_ON(con->in_msg != NULL);
 	con->v1.in_base_pos = 0;
+	/* a revoked message or a fault may have left a sparse read's chunk */
+	memset(&con->v1.in_sr_kvec, 0, sizeof(con->v1.in_sr_kvec));
+	con->v1.in_sr_len = 0;
 	con->in_front_crc = con->in_middle_crc = con->in_data_crc = 0;
 	return 0;
 }
