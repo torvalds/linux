@@ -628,6 +628,7 @@ static int prepare_read_message(struct ceph_connection *con)
 	lockdep_assert_held(&con->mutex);
 	BUG_ON(con->in_msg != NULL);
 	con->v1.in_base_pos = 0;
+	con->v1.in_data_recvd = 0;
 	/* a revoked message or a fault may have left a sparse read's chunk */
 	memset(&con->v1.in_sr_kvec, 0, sizeof(con->v1.in_sr_kvec));
 	con->v1.in_sr_len = 0;
@@ -1076,6 +1077,7 @@ static int read_partial_sparse_msg_extent(struct ceph_connection *con, u32 *crc)
 		ret = ceph_tcp_recvpage(con->sock, rpage, (int)off, len);
 		if (ret <= 0)
 			return ret;
+		con->v1.in_data_recvd += ret;
 		*crc = ceph_crc32c_page(*crc, rpage, off, ret);
 		ceph_msg_data_advance(cursor, (size_t)ret);
 		cursor->sr_resid -= ret;
@@ -1098,13 +1100,18 @@ static int read_partial_sparse_msg_data(struct ceph_connection *con)
 		crc = con->in_data_crc;
 
 	while (cursor->total_resid) {
-		if (con->v1.in_sr_kvec.iov_base)
+		if (con->v1.in_sr_kvec.iov_base) {
+			size_t got = con->v1.in_sr_kvec.iov_len;
+
 			ret = read_partial_message_chunk(con,
 							 &con->v1.in_sr_kvec,
 							 con->v1.in_sr_len,
 							 &crc);
-		else if (cursor->sr_resid > 0)
+			con->v1.in_data_recvd += con->v1.in_sr_kvec.iov_len -
+						 got;
+		} else if (cursor->sr_resid > 0) {
 			ret = read_partial_sparse_msg_extent(con, &crc);
+		}
 		if (ret <= 0)
 			break;
 
@@ -1153,6 +1160,7 @@ static int read_partial_msg_data(struct ceph_connection *con)
 			return ret;
 		}
 
+		con->v1.in_data_recvd += ret;
 		if (do_datacrc)
 			crc = ceph_crc32c_page(crc, page, page_offset, ret);
 		ceph_msg_data_advance(cursor, (size_t)ret);
@@ -1195,6 +1203,7 @@ static int read_partial_msg_data_bounce(struct ceph_connection *con)
 			return ret;
 		}
 
+		con->v1.in_data_recvd += ret;
 		crc = crc32c(crc, page_address(con->bounce_page), ret);
 		memcpy_to_page(page, off, page_address(con->bounce_page), ret);
 
@@ -1674,19 +1683,28 @@ void ceph_con_v1_revoke(struct ceph_connection *con, struct ceph_msg *msg)
 
 void ceph_con_v1_revoke_incoming(struct ceph_connection *con)
 {
+	struct ceph_msg *m = con->in_msg;
 	unsigned int front_len = le32_to_cpu(con->v1.in_hdr.front_len);
 	unsigned int middle_len = le32_to_cpu(con->v1.in_hdr.middle_len);
 	unsigned int data_len = le32_to_cpu(con->v1.in_hdr.data_len);
+	int hdr_len = sizeof(struct ceph_msg_header);
+	int left;
 
 	lockdep_assert_held(&con->mutex);
 
-	/* skip rest of message */
-	con->v1.in_base_pos = con->v1.in_base_pos -
-			sizeof(struct ceph_msg_header) -
-			front_len -
-			middle_len -
-			data_len -
-			sizeof(struct ceph_msg_footer);
+	/*
+	 * Skip the rest of the message.  in_base_pos counts the header and
+	 * the footer only: the front, the middle and the data are counted
+	 * where they are read.
+	 */
+	if (con->v1.in_base_pos > hdr_len) {
+		left = sizeof_footer(con) - (con->v1.in_base_pos - hdr_len);
+	} else {
+		left = front_len - m->front.iov_len +
+		       middle_len - (m->middle ? m->middle->vec.iov_len : 0) +
+		       data_len - con->v1.in_data_recvd + sizeof_footer(con);
+	}
+	con->v1.in_base_pos = -left;
 
 	con->v1.in_tag = CEPH_MSGR_TAG_READY;
 	con->in_seq++;
