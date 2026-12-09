@@ -153,8 +153,15 @@ int btrfs_remove_free_space_inode(struct btrfs_trans_handle *trans,
 	int ret = 0;
 
 	path = btrfs_alloc_path();
-	if (!path)
+	if (!path) {
+		/*
+		 * Our callers expect us to always do the iput, reagardless of
+		 * success or error.
+		 */
+		if (!IS_ERR_OR_NULL(inode))
+			btrfs_add_delayed_iput(BTRFS_I(inode));
 		return -ENOMEM;
+	}
 
 	if (!inode)
 		inode = lookup_free_space_inode(block_group, path);
