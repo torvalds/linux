@@ -714,6 +714,13 @@
 	status = "okay";
 };
 
+&remoteproc_cdsp {
+	firmware-name = "qcom/sm8550/Samsung/gts9wifi/cdsp.mbn",
+			"qcom/sm8550/Samsung/gts9wifi/cdsp_dtb.mbn";
+
+	status = "okay";
+};
+
 &sdhc_2 {
 	cd-gpios = <&pm8550_gpios 12 GPIO_ACTIVE_LOW>;
 	pinctrl-0 = <&sdc2_default>, <&sdc2_card_det_n>;
