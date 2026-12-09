@@ -4463,6 +4463,8 @@ smb2_downgrade_oplock(struct TCP_Server_Info *server,
 	server->ops->set_oplock_level(cinode, oplock, 0, NULL);
 }
 
+static void smb2_set_oplock_level(struct cifsInodeInfo *cinode,
+				  __u32 oplock, __u16 epoch, bool *purge_cache);
 static void
 smb21_set_oplock_level(struct cifsInodeInfo *cinode, __u32 oplock,
 		       __u16 epoch, bool *purge_cache);
@@ -4476,7 +4478,14 @@ smb3_downgrade_oplock(struct TCP_Server_Info *server,
 	__u16 old_epoch = cinode->epoch;
 	unsigned int new_state;
 
-	if (epoch > old_epoch) {
+	if (!epoch) {
+		/* Oplock breaks and epoch-less lease breaks carry epoch 0 */
+		if ((server->capabilities & SMB2_GLOBAL_CAP_LEASING) &&
+		    cinode->lease_granted)
+			smb21_set_oplock_level(cinode, oplock, 0, NULL);
+		else
+			smb2_set_oplock_level(cinode, oplock, 0, NULL);
+	} else if (epoch > old_epoch) {
 		smb21_set_oplock_level(cinode, oplock, 0, NULL);
 		cinode->epoch = epoch;
 	}
