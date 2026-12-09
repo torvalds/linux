@@ -714,29 +714,36 @@ static int smc_ib_map_mr_sg(struct smc_buf_desc *buf_slot, u8 link_idx)
 			      buf_slot->sgt[link_idx].orig_nents,
 			      &offset, PAGE_SIZE);
 
-	return sg_num;
+	/* SMC protocol depends on mapping the whole SG list */
+	if (sg_num != buf_slot->sgt[link_idx].orig_nents)
+		return -EINVAL;
+
+	return 0;
 }
 
 /* Allocate a memory region and map the dma mapped SG list of buf_slot */
 int smc_ib_get_memory_region(struct ib_pd *pd, int access_flags,
 			     struct smc_buf_desc *buf_slot, u8 link_idx)
 {
+	int rc;
+
 	if (buf_slot->mr[link_idx])
 		return 0; /* already done */
 
 	buf_slot->mr[link_idx] =
 		ib_alloc_mr(pd, IB_MR_TYPE_MEM_REG, 1 << buf_slot->order);
 	if (IS_ERR(buf_slot->mr[link_idx])) {
-		int rc;
-
 		rc = PTR_ERR(buf_slot->mr[link_idx]);
 		buf_slot->mr[link_idx] = NULL;
 		return rc;
 	}
 
-	if (smc_ib_map_mr_sg(buf_slot, link_idx) !=
-			     buf_slot->sgt[link_idx].orig_nents)
-		return -EINVAL;
+	rc = smc_ib_map_mr_sg(buf_slot, link_idx);
+	if (rc) {
+		smc_ib_put_memory_region(buf_slot->mr[link_idx]);
+		buf_slot->mr[link_idx] = NULL;
+		return rc;
+	}
 
 	return 0;
 }
