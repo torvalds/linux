@@ -740,7 +740,7 @@ static int as21xxx_read_status(struct phy_device *phydev)
 		if (speed < 0)
 			return speed;
 
-		switch (speed & VEND1_SPEED_STATUS) {
+		switch (speed & VEND1_SPEED_MASK) {
 		case VEND1_SPEED_10000:
 			phydev->speed = SPEED_10000;
 			phydev->duplex = DUPLEX_FULL;
