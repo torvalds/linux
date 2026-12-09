@@ -485,8 +485,10 @@ source "drivers/crypto/intel/Kconfig"
 
 config CRYPTO_DEV_QCE
 	tristate "Qualcomm crypto engine offloader"
-	depends on ARCH_QCOM || COMPILE_TEST
+	depends on QCOM_CRYPTO_CORE || COMPILE_TEST
 	depends on HAS_IOMEM
+	depends on PM
+	select AUXILIARY_BUS
 	help
 	  This driver supports Qualcomm crypto engine offloader hardware. To
 	  compile this driver as a module, choose M here. The module will be
@@ -496,9 +498,8 @@ config CRYPTO_DEV_QCE
 	  this driver does not have exclusive access to the hardware, and may
 	  cause races with the secure world. It is also *slower* than the
 	  CPU for the same algorithms. By default it will not register crypto
-	  algorithms and only scale down the interconnect bandwidth and disable
-	  the relevant clocks. Use qcrypto.do_register_algos=1 at your own
-	  risk!
+	  algorithms and only disable the relevant clocks. Use
+	  qcrypto.do_register_algos=1 at your own risk!
 
 config CRYPTO_DEV_QCE_SKCIPHER
 	bool
