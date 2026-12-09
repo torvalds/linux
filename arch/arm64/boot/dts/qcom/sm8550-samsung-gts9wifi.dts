@@ -31,6 +31,14 @@
 		serial1 = &uart14;
 	};
 
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		charge-full-design-microamp-hours = <8400000>;
+		over-voltage-threshold-microvolt = <4520000>;
+		voltage-max-design-microvolt = <4440000>;
+	};
+
 	chosen {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -601,6 +609,18 @@
 		cirrus,gpio-ctrl2 {
 			gpio-ctrl = <2>;
 		};
+	};
+};
+
+&i2c_hub_8 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	fuel-gauge@71 {
+		compatible = "siliconmitus,sm5714-fuel-gauge";
+		reg = <0x71>;
+		monitored-battery = <&battery>;
 	};
 };
 
