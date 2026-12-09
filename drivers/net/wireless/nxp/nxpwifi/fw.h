@@ -2442,6 +2442,61 @@ struct host_cmd_mfg_tx_frame {
 	__le32 qnum;
 } __packed;
 
+struct host_cmd_mfg_he_tb_tx {
+	__le16 enable;
+	__le16 qnum;
+	__le16 aid;
+	__le16 axq_mu_timer;
+	__le16 tx_power;
+} __packed;
+
+/* Trigger frame common info, IEEE 802.11ax */
+#define MFG_TRIG_COMM_TRIGGER_TYPE	GENMASK_ULL(3, 0)
+#define MFG_TRIG_COMM_UL_LEN		GENMASK_ULL(15, 4)
+#define MFG_TRIG_COMM_MORE_TF		BIT_ULL(16)
+#define MFG_TRIG_COMM_CS_REQUIRED	BIT_ULL(17)
+#define MFG_TRIG_COMM_UL_BW		GENMASK_ULL(19, 18)
+#define MFG_TRIG_COMM_LTF_TYPE		GENMASK_ULL(21, 20)
+#define MFG_TRIG_COMM_LTF_MODE		BIT_ULL(22)
+#define MFG_TRIG_COMM_LTF_SYMBOL	GENMASK_ULL(25, 23)
+#define MFG_TRIG_COMM_UL_STBC		BIT_ULL(26)
+#define MFG_TRIG_COMM_LDPC_ESS		BIT_ULL(27)
+#define MFG_TRIG_COMM_AP_TX_PWR		GENMASK_ULL(33, 28)
+#define MFG_TRIG_COMM_PRE_FEC_PAD	GENMASK_ULL(35, 34)
+#define MFG_TRIG_COMM_PE_DISAMBIG	BIT_ULL(36)
+#define MFG_TRIG_COMM_SPATIAL_REUSE	GENMASK_ULL(52, 37)
+#define MFG_TRIG_COMM_DOPPLER		BIT_ULL(53)
+#define MFG_TRIG_COMM_HE_SIG2		GENMASK_ULL(62, 54)
+
+/* Trigger frame user info, bits 0-31 and bits 32-39 */
+#define MFG_TRIG_USER_AID12		GENMASK(11, 0)
+#define MFG_TRIG_USER_RU_ALLOC_REG	BIT(12)
+#define MFG_TRIG_USER_RU_ALLOC		GENMASK(19, 13)
+#define MFG_TRIG_USER_UL_CODING		BIT(20)
+#define MFG_TRIG_USER_UL_MCS		GENMASK(24, 21)
+#define MFG_TRIG_USER_UL_DCM		BIT(25)
+#define MFG_TRIG_USER_SS_ALLOC		GENMASK(31, 26)
+#define MFG_TRIG_USER_UL_TARGET_RSSI	GENMASK(6, 0)
+
+/* Basic trigger frame user info */
+#define MFG_TRIG_BASIC_MPDU_MU_SF	GENMASK(1, 0)
+#define MFG_TRIG_BASIC_TID_AL		GENMASK(4, 2)
+#define MFG_TRIG_BASIC_AC_PL		BIT(5)
+#define MFG_TRIG_BASIC_PREF_AC		GENMASK(7, 6)
+
+struct host_cmd_mfg_trigger_frame {
+	__le32 enable_tx;
+	__le32 standalone_hetb;
+	__le16 frame_ctrl;
+	__le16 duration;
+	u8 dest_addr[ETH_ALEN];
+	u8 src_addr[ETH_ALEN];
+	__le64 common_info;
+	__le32 user_info;
+	u8 user_info_rssi;
+	u8 basic_user_info;
+} __packed;
+
 struct host_cmd_ds_mfg_cmd {
 	__le32 mfg_cmd;
 	__le16 action;
@@ -2451,6 +2506,8 @@ struct host_cmd_ds_mfg_cmd {
 		struct host_cmd_mfg_generic generic;
 		struct host_cmd_mfg_tx_cont tx_cont;
 		struct host_cmd_mfg_tx_frame tx_frame;
+		struct host_cmd_mfg_he_tb_tx he_tb_tx;
+		struct host_cmd_mfg_trigger_frame trigger_frame;
 	} param;
 } __packed;
 

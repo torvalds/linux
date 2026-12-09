@@ -1033,12 +1033,17 @@ enum nxpwifi_mfg_cmd_id {
 	MFG_CMD_RFPWR			= 0x1033,
 	MFG_CMD_RF_BAND_AG		= 0x1034,
 	MFG_CMD_RF_CHANNELBW		= 0x1044,
+	MFG_CMD_CONFIG_MAC_HE_TB_TX	= 0x110a,
+	MFG_CMD_CONFIG_TRIGGER_FRAME	= 0x110c,
 	MFG_CMD_RADIO_MODE_CFG		= 0x1211,
 };
 
 /* TX power in dBm, or -1 for the firmware default TX power */
 #define NXPWIFI_MFG_TX_POWER_DEFAULT	(-1)
 #define NXPWIFI_MFG_TX_POWER_MAX	24
+/* TX power in dBm for HE TB PPDUs */
+#define NXPWIFI_MFG_HE_TB_TX_POWER_MIN	(-11)
+#define NXPWIFI_MFG_HE_TB_TX_POWER_MAX	9
 
 struct nxpwifi_mfg_generic {
 	u32 data1;
@@ -1080,6 +1085,53 @@ struct nxpwifi_mfg_tx_frame {
 	u8 bssid[ETH_ALEN];
 };
 
+struct nxpwifi_mfg_he_tb_tx {
+	u16 enable;
+	u16 qnum;
+	u16 aid;
+	u16 axq_mu_timer;
+	s16 tx_power;
+};
+
+struct nxpwifi_mfg_trigger_frame {
+	u32 enable_tx;
+	u32 standalone_hetb;
+	u8 frame_type;
+	u8 frame_subtype;
+	u16 duration;
+	/* common info */
+	u16 trigger_type;
+	u16 ul_len;
+	u16 more_tf;
+	u16 cs_required;
+	u16 ul_bw;
+	u16 ltf_type;
+	u16 ltf_mode;
+	u16 ltf_symbol;
+	u16 ul_stbc;
+	u16 ldpc_ess;
+	u16 ap_tx_pwr;
+	u16 pre_fec_pad_fct;
+	u16 pe_disambig;
+	u16 spatial_reuse;
+	u16 doppler;
+	u16 he_sig2;
+	/* user info */
+	u16 aid12;
+	u16 ru_alloc_reg;
+	u16 ru_alloc;
+	u16 ul_coding_type;
+	u16 ul_mcs;
+	u16 ul_dcm;
+	u16 ss_alloc;
+	u16 ul_target_rssi;
+	/* basic trigger user info */
+	u8 mpdu_mu_sf;
+	u8 tid_al;
+	u8 ac_pl;
+	u8 pref_ac;
+};
+
 /* Request and response of one HOST_CMD_MFG_COMMAND */
 struct nxpwifi_mfg_cmd {
 	u32 mfg_cmd;
@@ -1089,6 +1141,8 @@ struct nxpwifi_mfg_cmd {
 		struct nxpwifi_mfg_generic generic;
 		struct nxpwifi_mfg_tx_cont tx_cont;
 		struct nxpwifi_mfg_tx_frame tx_frame;
+		struct nxpwifi_mfg_he_tb_tx he_tb_tx;
+		struct nxpwifi_mfg_trigger_frame trigger_frame;
 	} param;
 };
 
@@ -1109,6 +1163,8 @@ struct nxpwifi_mfg_state {
 	u32 rx_pkt_fcs_error;
 	struct nxpwifi_mfg_tx_cont tx_cont;
 	struct nxpwifi_mfg_tx_frame tx_frame;
+	struct nxpwifi_mfg_he_tb_tx he_tb_tx;
+	struct nxpwifi_mfg_trigger_frame trigger_frame;
 };
 
 #endif /* !_NXPWIFI_CFG_H_ */

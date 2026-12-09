@@ -3114,6 +3114,68 @@ nxpwifi_mfg_build_tx_frame(struct host_cmd_mfg_tx_frame *cmd,
 	cmd->qnum = cpu_to_le32(tf->qnum);
 }
 
+static void
+nxpwifi_mfg_build_he_tb_tx(struct host_cmd_mfg_he_tb_tx *cmd,
+			   const struct nxpwifi_mfg_he_tb_tx *tb)
+{
+	cmd->enable = cpu_to_le16(tb->enable);
+	cmd->qnum = cpu_to_le16(tb->qnum);
+	cmd->aid = cpu_to_le16(tb->aid);
+	cmd->axq_mu_timer = cpu_to_le16(tb->axq_mu_timer);
+	cmd->tx_power = cpu_to_le16(tb->tx_power);
+}
+
+static void
+nxpwifi_mfg_build_trigger_frame(struct host_cmd_mfg_trigger_frame *cmd,
+				const struct nxpwifi_mfg_trigger_frame *tf)
+{
+	u64 common;
+	u32 user;
+	u16 fc;
+
+	cmd->enable_tx = cpu_to_le32(tf->enable_tx);
+	cmd->standalone_hetb = cpu_to_le32(tf->standalone_hetb);
+	fc = FIELD_PREP(IEEE80211_FCTL_FTYPE, tf->frame_type) |
+	     FIELD_PREP(IEEE80211_FCTL_STYPE, tf->frame_subtype);
+	cmd->frame_ctrl = cpu_to_le16(fc);
+	cmd->duration = cpu_to_le16(tf->duration);
+
+	common = FIELD_PREP(MFG_TRIG_COMM_TRIGGER_TYPE, tf->trigger_type) |
+		 FIELD_PREP(MFG_TRIG_COMM_UL_LEN, tf->ul_len) |
+		 FIELD_PREP(MFG_TRIG_COMM_MORE_TF, tf->more_tf) |
+		 FIELD_PREP(MFG_TRIG_COMM_CS_REQUIRED, tf->cs_required) |
+		 FIELD_PREP(MFG_TRIG_COMM_UL_BW, tf->ul_bw) |
+		 FIELD_PREP(MFG_TRIG_COMM_LTF_TYPE, tf->ltf_type) |
+		 FIELD_PREP(MFG_TRIG_COMM_LTF_MODE, tf->ltf_mode) |
+		 FIELD_PREP(MFG_TRIG_COMM_LTF_SYMBOL, tf->ltf_symbol) |
+		 FIELD_PREP(MFG_TRIG_COMM_UL_STBC, tf->ul_stbc) |
+		 FIELD_PREP(MFG_TRIG_COMM_LDPC_ESS, tf->ldpc_ess) |
+		 FIELD_PREP(MFG_TRIG_COMM_AP_TX_PWR, tf->ap_tx_pwr) |
+		 FIELD_PREP(MFG_TRIG_COMM_PRE_FEC_PAD, tf->pre_fec_pad_fct) |
+		 FIELD_PREP(MFG_TRIG_COMM_PE_DISAMBIG, tf->pe_disambig) |
+		 FIELD_PREP(MFG_TRIG_COMM_SPATIAL_REUSE, tf->spatial_reuse) |
+		 FIELD_PREP(MFG_TRIG_COMM_DOPPLER, tf->doppler) |
+		 FIELD_PREP(MFG_TRIG_COMM_HE_SIG2, tf->he_sig2);
+	cmd->common_info = cpu_to_le64(common);
+
+	user = FIELD_PREP(MFG_TRIG_USER_AID12, tf->aid12) |
+	       FIELD_PREP(MFG_TRIG_USER_RU_ALLOC_REG, tf->ru_alloc_reg) |
+	       FIELD_PREP(MFG_TRIG_USER_RU_ALLOC, tf->ru_alloc) |
+	       FIELD_PREP(MFG_TRIG_USER_UL_CODING, tf->ul_coding_type) |
+	       FIELD_PREP(MFG_TRIG_USER_UL_MCS, tf->ul_mcs) |
+	       FIELD_PREP(MFG_TRIG_USER_UL_DCM, tf->ul_dcm) |
+	       FIELD_PREP(MFG_TRIG_USER_SS_ALLOC, tf->ss_alloc);
+	cmd->user_info = cpu_to_le32(user);
+	cmd->user_info_rssi = FIELD_PREP(MFG_TRIG_USER_UL_TARGET_RSSI,
+					 tf->ul_target_rssi);
+
+	cmd->basic_user_info =
+		FIELD_PREP(MFG_TRIG_BASIC_MPDU_MU_SF, tf->mpdu_mu_sf) |
+		FIELD_PREP(MFG_TRIG_BASIC_TID_AL, tf->tid_al) |
+		FIELD_PREP(MFG_TRIG_BASIC_AC_PL, tf->ac_pl) |
+		FIELD_PREP(MFG_TRIG_BASIC_PREF_AC, tf->pref_ac);
+}
+
 static int
 nxpwifi_cmd_sta_mfg_cmd(struct nxpwifi_private *priv,
 			struct host_cmd_ds_command *cmd,
@@ -3148,6 +3210,16 @@ nxpwifi_cmd_sta_mfg_cmd(struct nxpwifi_private *priv,
 		nxpwifi_mfg_build_tx_frame(&mfg->param.tx_frame,
 					   &cfg->param.tx_frame);
 		len = sizeof(mfg->param.tx_frame);
+		break;
+	case MFG_CMD_CONFIG_MAC_HE_TB_TX:
+		nxpwifi_mfg_build_he_tb_tx(&mfg->param.he_tb_tx,
+					   &cfg->param.he_tb_tx);
+		len = sizeof(mfg->param.he_tb_tx);
+		break;
+	case MFG_CMD_CONFIG_TRIGGER_FRAME:
+		nxpwifi_mfg_build_trigger_frame(&mfg->param.trigger_frame,
+						&cfg->param.trigger_frame);
+		len = sizeof(mfg->param.trigger_frame);
 		break;
 	default:
 		return -EINVAL;
