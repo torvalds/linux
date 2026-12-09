@@ -375,8 +375,12 @@ static int ioam6_output(struct net *net, struct sock *sk, struct sk_buff *skb)
 	switch (ilwt->mode) {
 	case IOAM6_IPTUNNEL_MODE_INLINE:
 do_inline:
-		/* Direct insertion - if there is no Hop-by-Hop yet */
-		if (ipv6_hdr(skb)->nexthdr == NEXTHDR_HOP)
+		/* Direct insertion - if there is no Hop-by-Hop yet and the
+		 * payload length still fits in the IPv6 header
+		 */
+		if (ipv6_hdr(skb)->nexthdr == NEXTHDR_HOP ||
+		    skb->len - sizeof(struct ipv6hdr) +
+		    ipv6_optlen(&ilwt->tuninfo.eh) > IPV6_MAXPLEN)
 			goto out;
 
 		err = ioam6_do_inline(net, skb, &ilwt->tuninfo, dst);
