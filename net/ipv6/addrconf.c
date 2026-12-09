@@ -5500,6 +5500,7 @@ static int inet6_dump_addr(struct sk_buff *skb, struct netlink_callback *cb,
 		unsigned long ifindex;
 		int ip_idx;
 	} *ctx = (void *)cb->ctx;
+	unsigned long s_ifindex;
 	struct net_device *dev;
 	struct inet6_dev *idev;
 	int err = 0;
@@ -5528,7 +5529,13 @@ static int inet6_dump_addr(struct sk_buff *skb, struct netlink_callback *cb,
 	}
 
 	cb->seq = inet6_base_seq(tgt_net);
+	s_ifindex = ctx->ifindex;
 	for_each_netdev_dump(tgt_net, dev, ctx->ifindex) {
+		/* The device the dump stopped at is gone, do not
+		 * skip entries of the next one.
+		 */
+		if (dev->ifindex != s_ifindex)
+			ctx->ip_idx = 0;
 		idev = __in6_dev_get(dev);
 		if (!idev)
 			continue;
