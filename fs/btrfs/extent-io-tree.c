@@ -658,6 +658,7 @@ int btrfs_clear_extent_bit_changeset(struct extent_io_tree *tree, u64 start, u64
 	u64 last_end;
 	int ret = 0;
 	bool clear;
+	bool need_prealloc;
 	const bool delete = (bits & EXTENT_CLEAR_ALL_BITS);
 	const u32 bits_to_clear = (bits & ~EXTENT_CTLBITS);
 	gfp_t mask;
@@ -665,6 +666,17 @@ int btrfs_clear_extent_bit_changeset(struct extent_io_tree *tree, u64 start, u64
 	set_gfp_mask_from_bits(&bits, &mask);
 	btrfs_debug_check_extent_io_range(tree, start, end);
 	trace_btrfs_clear_extent_bit(tree, start, end - start + 1, bits);
+
+	/*
+	 * When unlocking we should not need to allocate extent states because
+	 * state records with locking bits are not mergeable so there should be
+	 * no need to split state records (unless a caller unlocks part of a
+	 * range it locked before, but that is very rare). So don't waste time
+	 * trying to allocate before we actually find out we need an extent
+	 * state record due to a split and we fail to allocate it with
+	 * alloc_extent_state_atomic().
+	 */
+	need_prealloc = !(bits & EXTENT_LOCK_BITS);
 
 	if (delete)
 		bits |= ~EXTENT_CTLBITS;
@@ -674,7 +686,7 @@ int btrfs_clear_extent_bit_changeset(struct extent_io_tree *tree, u64 start, u64
 
 	clear = (bits & (EXTENT_LOCK_BITS | EXTENT_BOUNDARY));
 again:
-	if (!prealloc) {
+	if (!prealloc && need_prealloc) {
 		/*
 		 * Don't care for allocation failure here because we might end
 		 * up not needing the pre-allocated extent state at all, which
@@ -779,8 +791,10 @@ hit_next:
 		}
 
 		prealloc = alloc_extent_state_atomic(prealloc);
-		if (!prealloc)
+		if (!prealloc) {
+			need_prealloc = true;
 			goto search_again;
+		}
 		ret = split_state(tree, state, prealloc, start);
 		prealloc = NULL;
 		if (unlikely(ret)) {
@@ -841,8 +855,10 @@ hit_next:
 		}
 
 		prealloc = alloc_extent_state_atomic(prealloc);
-		if (!prealloc)
+		if (!prealloc) {
+			need_prealloc = true;
 			goto search_again;
+		}
 		ret = split_state(tree, state, prealloc, end + 1);
 		if (unlikely(ret)) {
 			extent_io_tree_panic(tree, state, "split", ret);
