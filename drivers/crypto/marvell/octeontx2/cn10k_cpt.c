@@ -179,6 +179,9 @@ int cn10k_cpt_hw_ctx_init(struct pci_dev *pdev,
 	hctx = kmalloc(CN10K_CPT_HW_CTX_SIZE, GFP_KERNEL);
 	if (unlikely(!hctx))
 		return -ENOMEM;
+
+	cn10k_cpt_hw_ctx_set(hctx, 1);
+
 	cptr_dma = dma_map_single(&pdev->dev, hctx, CN10K_CPT_HW_CTX_SIZE,
 				  DMA_BIDIRECTIONAL);
 	if (dma_mapping_error(&pdev->dev, cptr_dma)) {
@@ -186,7 +189,6 @@ int cn10k_cpt_hw_ctx_init(struct pci_dev *pdev,
 		return -ENOMEM;
 	}
 
-	cn10k_cpt_hw_ctx_set(hctx, 1);
 	er_ctx->hw_ctx = hctx;
 	er_ctx->cptr_dma = cptr_dma | BIT_ULL(60);
 
