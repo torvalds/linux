@@ -425,6 +425,23 @@ static const struct soc_enum cs35l45_dacpcm_enums[] = {
 			      cs35l45_dac_val),
 };
 
+static const char * const cs35l45_ngate_txt[] = {
+	"Zero", "ASP_RX1", "ASP_RX2",
+};
+
+static const unsigned int cs35l45_ngate_val[] = {
+	CS35L45_PCM_SRC_ZERO, CS35L45_PCM_SRC_ASP_RX1, CS35L45_PCM_SRC_ASP_RX2
+};
+
+static const struct soc_enum cs35l45_ngate_enums[] = {
+	SOC_VALUE_ENUM_SINGLE(CS35L45_NGATE1_INPUT, 0, CS35L45_PCM_SRC_MASK,
+			      ARRAY_SIZE(cs35l45_ngate_txt), cs35l45_ngate_txt,
+			      cs35l45_ngate_val),
+	SOC_VALUE_ENUM_SINGLE(CS35L45_NGATE2_INPUT, 0, CS35L45_PCM_SRC_MASK,
+			      ARRAY_SIZE(cs35l45_ngate_txt), cs35l45_ngate_txt,
+			      cs35l45_ngate_val),
+};
+
 static const struct snd_kcontrol_new cs35l45_asp_muxes[] = {
 	SOC_DAPM_ENUM("ASP_TX1 Source", cs35l45_asp_tx_enums[0]),
 	SOC_DAPM_ENUM("ASP_TX2 Source", cs35l45_asp_tx_enums[1]),
@@ -447,7 +464,16 @@ static const struct snd_kcontrol_new cs35l45_dsp_muxes[] = {
 static const struct snd_kcontrol_new cs35l45_dac_muxes[] = {
 	SOC_DAPM_ENUM("DACPCM Source", cs35l45_dacpcm_enums[0]),
 };
+
+static const struct snd_kcontrol_new cs35l45_ngate_muxes[] = {
+	SOC_DAPM_ENUM("NGATE1 Source", cs35l45_ngate_enums[0]),
+	SOC_DAPM_ENUM("NGATE2 Source", cs35l45_ngate_enums[1]),
+};
+
 static const struct snd_kcontrol_new amp_en_ctl =
+	SOC_DAPM_SINGLE("Switch", SND_SOC_NOPM, 0, 1, 0);
+
+static const struct snd_kcontrol_new ngate_en_ctl =
 	SOC_DAPM_SINGLE("Switch", SND_SOC_NOPM, 0, 1, 0);
 
 static const struct snd_soc_dapm_widget cs35l45_dapm_widgets[] = {
@@ -488,6 +514,9 @@ static const struct snd_soc_dapm_widget cs35l45_dapm_widgets[] = {
 	SND_SOC_DAPM_AIF_IN("ASP_RX1", NULL, 0, CS35L45_ASP_ENABLES1, CS35L45_ASP_RX1_EN_SHIFT, 0),
 	SND_SOC_DAPM_AIF_IN("ASP_RX2", NULL, 1, CS35L45_ASP_ENABLES1, CS35L45_ASP_RX2_EN_SHIFT, 0),
 
+	SND_SOC_DAPM_AIF_IN("NGATE_CH1", NULL, 0, CS35L45_MIXER_NGATE_CH1_CFG, CS35L45_AUX_NGATE_EN_SHIFT, 0),
+	SND_SOC_DAPM_AIF_IN("NGATE_CH2", NULL, 1, CS35L45_MIXER_NGATE_CH2_CFG, CS35L45_AUX_NGATE_EN_SHIFT, 0),
+
 	SND_SOC_DAPM_AIF_OUT("ASP_TX1", NULL, 0, CS35L45_ASP_ENABLES1, CS35L45_ASP_TX1_EN_SHIFT, 0),
 	SND_SOC_DAPM_AIF_OUT("ASP_TX2", NULL, 1, CS35L45_ASP_ENABLES1, CS35L45_ASP_TX2_EN_SHIFT, 0),
 	SND_SOC_DAPM_AIF_OUT("ASP_TX3", NULL, 2, CS35L45_ASP_ENABLES1, CS35L45_ASP_TX3_EN_SHIFT, 0),
@@ -511,7 +540,11 @@ static const struct snd_soc_dapm_widget cs35l45_dapm_widgets[] = {
 
 	SND_SOC_DAPM_MUX("DACPCM Source", SND_SOC_NOPM, 0, 0, &cs35l45_dac_muxes[0]),
 
+	SND_SOC_DAPM_MUX("NGATE1 Source", SND_SOC_NOPM, 0, 0, &cs35l45_ngate_muxes[0]),
+	SND_SOC_DAPM_MUX("NGATE2 Source", SND_SOC_NOPM, 0, 0, &cs35l45_ngate_muxes[1]),
+
 	SND_SOC_DAPM_SWITCH("AMP Enable", SND_SOC_NOPM, 0, 0, &amp_en_ctl),
+	SND_SOC_DAPM_SWITCH("NGATE Enable", SND_SOC_NOPM, 0, 0, &ngate_en_ctl),
 
 	SND_SOC_DAPM_OUT_DRV("AMP", SND_SOC_NOPM, 0, 0, NULL, 0),
 
@@ -532,6 +565,10 @@ static const struct snd_soc_dapm_widget cs35l45_dapm_widgets[] = {
 	{ name" Source", "IL_TARGET",	 "IL_TARGET" }
 
 #define CS35L45_DSP_MUX_ROUTE(name) \
+	{ name" Source", "ASP_RX1",	"ASP_RX1" }, \
+	{ name" Source", "ASP_RX2",	"ASP_RX2" }
+
+#define CS35L45_NGATE_MUX_ROUTE(name) \
 	{ name" Source", "ASP_RX1",	"ASP_RX1" }, \
 	{ name" Source", "ASP_RX2",	"ASP_RX2" }
 
@@ -619,6 +656,17 @@ static const struct snd_soc_dapm_route cs35l45_dapm_routes[] = {
 	{"DSP1", NULL, "DSP1 Preloader"},
 
 	CS35L45_DAC_MUX_ROUTE("DACPCM"),
+
+	CS35L45_NGATE_MUX_ROUTE("NGATE1"),
+	CS35L45_NGATE_MUX_ROUTE("NGATE2"),
+
+	{ "NGATE_CH1", NULL, "NGATE1 Source" },
+	{ "NGATE_CH2", NULL, "NGATE2 Source" },
+
+	{ "NGATE Enable", "Switch", "NGATE_CH1" },
+	{ "NGATE Enable", "Switch", "NGATE_CH2" },
+
+	{ "DSP1", NULL, "NGATE Enable" },
 
 	{ "AMP Enable", "Switch", "AMP" },
 	{ "SPK", NULL, "AMP Enable"},
@@ -1817,6 +1865,57 @@ static int cs35l45_apply_ldpm_config(struct cs35l45_private *cs35l45)
 	return 0;
 }
 
+static int cs35l45_apply_aux_ngate_config(struct cs35l45_private *cs35l45)
+{
+	char prop_name[48];
+	u32 reg_val, val;
+	int i, ret;
+
+	for (i = AUX_NGATE_CH1; i < NUM_AUX_NGATE_CH; i++) {
+		sprintf(prop_name, "cirrus,aux-ngate-ch%d-hold-ms", i);
+		if (device_property_read_u32(cs35l45->dev, prop_name, &val) == 0) {
+			ret = cs35l45_get_aux_ngate_hold(val);
+			if (ret < 0) {
+				dev_err(cs35l45->dev, "Invalid aux ngate ch%d hold:%u\n", i, val);
+				return ret;
+			}
+		} else {
+			ret = CS35L45_AUX_NGATE_HOLD_DFLT;
+		}
+
+		reg_val = FIELD_PREP(CS35L45_AUX_NGATE_HOLD_MASK, ret);
+
+		sprintf(prop_name, "cirrus,aux-ngate-ch%d-threshold-db", i);
+		if (device_property_read_u32(cs35l45->dev, prop_name, &val) == 0) {
+			ret = cs35l45_get_aux_ngate_thr((s32)val);
+			if (ret < 0) {
+				dev_err(cs35l45->dev, "Invalid aux ngate ch%d threshold:%d\n", i,
+					(s32)val);
+				return ret;
+			}
+		} else {
+			ret = CS35L45_AUX_NGATE_THR_DFLT;
+		}
+
+		reg_val |= FIELD_PREP(CS35L45_AUX_NGATE_THR_MASK, ret);
+
+		switch (i) {
+		case AUX_NGATE_CH1:
+			ret = regmap_write(cs35l45->regmap, CS35L45_MIXER_NGATE_CH1_CFG, reg_val);
+			break;
+		case AUX_NGATE_CH2:
+			ret = regmap_write(cs35l45->regmap, CS35L45_MIXER_NGATE_CH2_CFG, reg_val);
+			break;
+		default:
+			return -EINVAL;
+		}
+		if (ret < 0)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int cs35l45_apply_property_config(struct cs35l45_private *cs35l45)
 {
 	struct device_node *node = cs35l45->dev->of_node;
@@ -1901,6 +2000,10 @@ static int cs35l45_apply_property_config(struct cs35l45_private *cs35l45)
 		return ret;
 
 	ret = cs35l45_apply_abpe_config(cs35l45);
+	if (ret < 0)
+		return ret;
+
+	ret = cs35l45_apply_aux_ngate_config(cs35l45);
 	if (ret < 0)
 		return ret;
 
