@@ -709,6 +709,14 @@ static bool smb2_compound_has_failed(struct ksmbd_work *work,
 	return true;
 }
 
+static size_t smb2_min_rsp_size(const struct smb_version_values *vals, __le16 cmd)
+{
+	/* smb2_open() appends CREATE contexts without checking the space left. */
+	if (cmd == SMB2_CREATE)
+		return max_t(size_t, MAX_CIFS_SMALL_BUFFER_SIZE, vals->create_rsp_size);
+	return MAX_CIFS_SMALL_BUFFER_SIZE;
+}
+
 /**
  * is_chained_smb2_message() - check for chained command
  * @work:	smb work containing smb request buffer
@@ -726,8 +734,8 @@ bool is_chained_smb2_message(struct ksmbd_work *work)
 	hdr = ksmbd_req_buf_next(work);
 	next_cmd = le32_to_cpu(hdr->NextCommand);
 	if (next_cmd > 0) {
-		size_t next_rsp_sz = MAX_CIFS_SMALL_BUFFER_SIZE;
 		struct smb2_hdr *next_hdr;
+		size_t next_rsp_sz;
 
 		if ((u64)work->next_smb2_rcv_hdr_off + next_cmd +
 			__SMB2_HEADER_STRUCTURE_SIZE >
@@ -737,16 +745,8 @@ bool is_chained_smb2_message(struct ksmbd_work *work)
 			goto last_rsp;
 		}
 
-		/*
-		 * The next response starts at the 8-byte aligned end of this one.
-		 * smb2_open() appends create contexts without checking the space
-		 * left, so reserve the largest CREATE response for a chained
-		 * CREATE, as smb2_allocate_rsp_buf() does for a single one.
-		 */
 		next_hdr = (struct smb2_hdr *)((char *)hdr + next_cmd);
-		if (le16_to_cpu(next_hdr->Command) == SMB2_CREATE_HE)
-			next_rsp_sz = max_t(size_t, next_rsp_sz,
-					    work->conn->vals->create_rsp_size);
+		next_rsp_sz = smb2_min_rsp_size(work->conn->vals, next_hdr->Command);
 
 		if ((u64)ALIGN(get_rfc1002_len(work->response_buf), 8) +
 		    next_rsp_sz > work->response_sz) {
@@ -997,6 +997,72 @@ static void smb2_update_lock_sequence(struct ksmbd_work *work,
 	spin_unlock(&fp->f_lock);
 }
 
+/* Bound the sizing pass since dispatch also walks the compound. */
+#define KSMBD_COMPOUND_SCAN_LIMIT	4
+
+/*
+ * Return the reply bound without the RFC1002 prefix, or 0 to fall back.
+ * On success, *req_size is the minimum request size. The reply bound
+ * must satisfy the space check in is_chained_smb2_message().
+ */
+static size_t smb2_chained_rsp_bound(const struct smb_version_values *vals,
+				     const struct smb2_hdr *hdr,
+				     unsigned int len, unsigned int *req_size)
+{
+	size_t min_payload = smb2_min_rsp_size(vals, hdr->Command) - sizeof(__be32);
+
+	switch (hdr->Command) {
+	case SMB2_CREATE:
+		*req_size = sizeof(struct smb2_create_req);
+		break;
+	case SMB2_SET_INFO:
+		*req_size = sizeof(struct smb2_set_info_req);
+		break;
+	case SMB2_CLOSE:
+		*req_size = sizeof(struct smb2_close_req);
+		break;
+	default:
+		return 0;
+	}
+
+	return len < *req_size ? 0 : min_payload;
+}
+
+static size_t smb2_compound_rsp_size(struct ksmbd_work *work, size_t large_sz)
+{
+	const struct smb2_hdr *hdr = smb_get_msg(work->request_buf);
+	unsigned int len = get_rfc1002_len(work->request_buf);
+	unsigned int i, next, req_size;
+	size_t sz = sizeof(__be32);
+
+	for (i = 0; i < KSMBD_COMPOUND_SCAN_LIMIT; i++) {
+		size_t rsp_size;
+
+		if (len < sizeof(*hdr) || hdr->ProtocolId != SMB2_PROTO_NUMBER ||
+		    hdr->StructureSize != SMB2_HEADER_STRUCTURE_SIZE)
+			return large_sz;
+
+		rsp_size = smb2_chained_rsp_bound(work->conn->vals, hdr, len,
+						  &req_size);
+		if (!rsp_size)
+			return large_sz;
+
+		sz += ALIGN(rsp_size, 8);
+		if (sz >= large_sz)
+			return large_sz;
+
+		next = le32_to_cpu(hdr->NextCommand);
+		if (!next)
+			return sz;
+		if (next < req_size || next > len || !IS_ALIGNED(next, 8))
+			return large_sz;
+
+		hdr = (const void *)((const char *)hdr + next);
+		len -= next;
+	}
+	return large_sz;
+}
+
 /**
  * smb2_allocate_rsp_buf() - allocate smb2 response buffer
  * @work:	smb work containing smb request buffer
@@ -1009,14 +1075,11 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 	struct smb_version_values *vals = work->conn->vals;
 	size_t small_sz = MAX_CIFS_SMALL_BUFFER_SIZE;
 	size_t large_sz = small_sz + vals->max_trans_size;
-	size_t sz = small_sz, pad_sz = 0;
+	size_t sz = smb2_min_rsp_size(vals, hdr->Command), pad_sz = 0;
 	int cmd = le16_to_cpu(hdr->Command);
 
 	if (cmd == SMB2_IOCTL_HE || cmd == SMB2_QUERY_DIRECTORY_HE)
 		sz = large_sz;
-
-	if (cmd == SMB2_CREATE_HE)
-		sz = max_t(size_t, sz, vals->create_rsp_size);
 
 	if (cmd == SMB2_QUERY_INFO_HE) {
 		struct smb2_query_info_req *req;
@@ -1035,9 +1098,8 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 			sz = large_sz;
 	}
 
-	/* allocate large response buf for chained commands */
 	if (le32_to_cpu(hdr->NextCommand) > 0) {
-		sz = large_sz;
+		sz = smb2_compound_rsp_size(work, large_sz);
 		/*
 		 * is_chained_smb2_message() pads the last response of a
 		 * compound to 8 bytes, which can take it past response_sz.
