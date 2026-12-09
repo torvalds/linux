@@ -23,7 +23,7 @@
 
 #define INOTIFY_EVENT_NEXT(event, length) ({         \
 	(length) -= sizeof(*(event)) + (event)->len; \
-	(event)++;                                   \
+	(void *)((event) + 1) + (event)->len;        \
 })
 
 #define INOTIFY_EVENT_OK(event, length) ((length) >= (ssize_t)sizeof(*(event)))
