@@ -161,6 +161,13 @@
 		};
 	};
 
+	vibrator {
+		compatible = "gpio-vibrator";
+		enable-gpios = <&tlmm 18 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&vib_en>;
+		pinctrl-names = "default";
+	};
+
 	wcn6855-pmu {
 		compatible = "qcom,wcn6855-pmu";
 
@@ -796,6 +803,13 @@
 	tdm0_ws_active: tdm0-ws-active-state {
 		pins = "gpio129";
 		function = "i2s0_ws";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	vib_en: vib-en-state {
+		pins = "gpio18";
+		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
 	};
