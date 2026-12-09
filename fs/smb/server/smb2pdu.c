@@ -8019,7 +8019,7 @@ static int get_file_attribute_tag_info(struct smb2_query_info_rsp *rsp,
 static int find_file_posix_info(struct ksmbd_work *work,
 				struct smb2_query_info_req *req,
 				struct smb2_query_info_rsp *rsp,
-				struct ksmbd_file *fp)
+				struct ksmbd_file *fp, struct kvec *name_iov)
 {
 	struct smb311_posix_qinfo *file_info;
 	struct inode *inode = file_inode(fp->filp);
@@ -8071,10 +8071,18 @@ static int find_file_posix_info(struct ksmbd_work *work,
 		kfree(utf16_name);
 		return conv_len;
 	}
-	if (conv_len > (max_len - fixed_len) / sizeof(*utf16_name)) {
-		kfree(utf16_name);
-		rsp->hdr.Status = STATUS_INFO_LENGTH_MISMATCH;
-		return -EINVAL;
+	name_bytes = conv_len * sizeof(*utf16_name);
+	if (name_bytes > max_len - fixed_len) {
+		/* Keep the pathname inline in compound replies for padding and chaining. */
+		if (work->next_smb2_rcv_hdr_off || req->hdr.NextCommand ||
+		    name_bytes > le32_to_cpu(req->OutputBufferLength) - fixed_len) {
+			kfree(utf16_name);
+			rsp->hdr.Status = STATUS_INFO_LENGTH_MISMATCH;
+			return -EINVAL;
+		}
+
+		name_iov->iov_base = utf16_name;
+		name_iov->iov_len = name_bytes;
 	}
 
 	file_info = (struct smb311_posix_qinfo *)rsp->Buffer;
@@ -8133,13 +8141,12 @@ static int find_file_posix_info(struct ksmbd_work *work,
 	id_to_sid(from_kgid_munged(&init_user_ns, vfsgid_into_kgid(vfsgid)),
 		  SIDUNIX_GROUP, (struct smb_sid *)&file_info->Sids[16]);
 	filename_len = (__le32 *)&file_info->Sids[32];
-	memcpy(&file_info->Sids[36], utf16_name,
-	       conv_len * sizeof(*utf16_name));
-	kfree(utf16_name);
-	*filename_len = cpu_to_le32(conv_len * sizeof(__le16));
-
-	rsp->OutputBufferLength = cpu_to_le32(fixed_len +
-					       conv_len * sizeof(__le16));
+	if (!name_iov->iov_base) {
+		memcpy(&file_info->Sids[36], utf16_name, name_bytes);
+		kfree(utf16_name);
+	}
+	*filename_len = cpu_to_le32(name_bytes);
+	rsp->OutputBufferLength = cpu_to_le32(fixed_len + name_bytes);
 
 	return 0;
 }
@@ -8148,6 +8155,7 @@ static int smb2_get_info_file(struct ksmbd_work *work,
 			      struct smb2_query_info_req *req,
 			      struct smb2_query_info_rsp *rsp)
 {
+	struct kvec name_iov = {};
 	struct ksmbd_file *fp;
 	int fileinfoclass = 0;
 	int rc = 0;
@@ -8250,7 +8258,7 @@ static int smb2_get_info_file(struct ksmbd_work *work,
 			rsp->hdr.Status = STATUS_INVALID_INFO_CLASS;
 			rc = -EOPNOTSUPP;
 		} else {
-			rc = find_file_posix_info(work, req, rsp, fp);
+			rc = find_file_posix_info(work, req, rsp, fp, &name_iov);
 		}
 		break;
 	default:
@@ -8281,10 +8289,18 @@ static int smb2_get_info_file(struct ksmbd_work *work,
 	ksmbd_fd_put(work, fp);
 
 iov_pin_out:
-	if (!rc)
-		rc = ksmbd_iov_pin_rsp(work, (void *)rsp,
-				offsetof(struct smb2_query_info_rsp, Buffer) +
-				le32_to_cpu(rsp->OutputBufferLength));
+	if (!rc) {
+		size_t inline_len = le32_to_cpu(rsp->OutputBufferLength);
+
+		/* OutputBufferLength includes the pathname carried in name_iov. */
+		inline_len -= name_iov.iov_len;
+		rc = ksmbd_iov_pin_rsp_read(work, rsp,
+					    offsetof(struct smb2_query_info_rsp, Buffer) +
+					    inline_len, name_iov.iov_base,
+					    name_iov.iov_len, NULL);
+	}
+	if (rc)
+		kfree(name_iov.iov_base);
 	return rc;
 }
 
