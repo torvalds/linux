@@ -1242,7 +1242,7 @@ again:
 		return ret;
 	}
 
-	ret = prepare_one_folio(&inode->vfs_inode, &folio, start, write_bytes, false);
+	ret = prepare_one_folio(&inode->vfs_inode, &folio, start, write_bytes, nowait);
 	if (ret) {
 		btrfs_delalloc_release_extents(inode, reserved_len);
 		release_space(inode, *data_reserved, reserved_start, reserved_len,
