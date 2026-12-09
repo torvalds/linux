@@ -997,8 +997,36 @@ static void smb2_update_lock_sequence(struct ksmbd_work *work,
 	spin_unlock(&fp->f_lock);
 }
 
+/* ksmbd emits two 16-byte UNIX SIDs followed by the filename length. */
+#define SMB311_POSIX_QINFO_FIXED_SIZE \
+	(sizeof(struct smb311_posix_qinfo) + 32 + sizeof(__le32))
+
 /* Bound the sizing pass since dispatch also walks the compound. */
 #define KSMBD_COMPOUND_SCAN_LIMIT	4
+
+/* Return the reply bound without the RFC1002 prefix, or 0 if unknown. */
+static size_t smb2_query_info_rsp_bound(u8 info_type, u8 file_info_class)
+{
+	size_t fixed_size;
+
+	if (info_type != SMB2_O_INFO_FILE)
+		return 0;
+
+	switch (file_info_class) {
+	case FILE_ALL_INFORMATION:
+		fixed_size = offsetof(struct smb2_file_all_info, FileName);
+		break;
+	case SMB_FIND_FILE_POSIX_INFO:
+		fixed_size = SMB311_POSIX_QINFO_FIXED_SIZE;
+		break;
+	default:
+		return 0;
+	}
+
+	/* Both pathnames come from the PATH_MAX-byte d_path() buffer. */
+	return offsetof(struct smb2_query_info_rsp, Buffer) +
+	       fixed_size + PATH_MAX * sizeof(__le16);
+}
 
 /*
  * Return the reply bound without the RFC1002 prefix, or 0 to fall back.
@@ -1010,6 +1038,7 @@ static size_t smb2_chained_rsp_bound(const struct smb_version_values *vals,
 				     unsigned int len, unsigned int *req_size)
 {
 	size_t min_payload = smb2_min_rsp_size(vals, hdr->Command) - sizeof(__be32);
+	size_t bound;
 
 	switch (hdr->Command) {
 	case SMB2_CREATE:
@@ -1021,6 +1050,24 @@ static size_t smb2_chained_rsp_bound(const struct smb_version_values *vals,
 	case SMB2_CLOSE:
 		*req_size = sizeof(struct smb2_close_req);
 		break;
+	case SMB2_QUERY_INFO: {
+		const struct smb2_query_info_req *req = (const void *)hdr;
+
+		*req_size = sizeof(*req);
+		if (len < *req_size)
+			return 0;
+		bound = smb2_query_info_rsp_bound(req->InfoType, req->FileInfoClass);
+		if (!bound)
+			return 0;
+		if (req->FileInfoClass == SMB_FIND_FILE_POSIX_INFO) {
+			size_t hdr_len = offsetof(struct smb2_query_info_rsp, Buffer);
+
+			/* POSIX info checks the output limit before copying the name. */
+			bound = hdr_len + min_t(size_t, bound - hdr_len,
+						le32_to_cpu(req->OutputBufferLength));
+		}
+		return max(min_payload, bound);
+	}
 	default:
 		return 0;
 	}
@@ -1089,12 +1136,15 @@ int smb2_allocate_rsp_buf(struct ksmbd_work *work)
 			return -EINVAL;
 
 		req = smb_get_msg(work->request_buf);
-		if ((req->InfoType == SMB2_O_INFO_FILE &&
-		     (req->FileInfoClass == FILE_FULL_EA_INFORMATION ||
-		      req->FileInfoClass == FILE_ALL_INFORMATION ||
-		      req->FileInfoClass == FILE_NORMALIZED_NAME_INFORMATION ||
-		      req->FileInfoClass == FILE_STREAM_INFORMATION)) ||
-		    req->InfoType == SMB2_O_INFO_SECURITY)
+		if (req->InfoType == SMB2_O_INFO_FILE &&
+		    req->FileInfoClass == FILE_ALL_INFORMATION)
+			sz = min(large_sz, sizeof(__be32) +
+				 smb2_query_info_rsp_bound(req->InfoType, req->FileInfoClass));
+		else if ((req->InfoType == SMB2_O_INFO_FILE &&
+			  (req->FileInfoClass == FILE_FULL_EA_INFORMATION ||
+			   req->FileInfoClass == FILE_NORMALIZED_NAME_INFORMATION ||
+			   req->FileInfoClass == FILE_STREAM_INFORMATION)) ||
+			 req->InfoType == SMB2_O_INFO_SECURITY)
 			sz = large_sz;
 	}
 
@@ -8094,7 +8144,7 @@ static int find_file_posix_info(struct ksmbd_work *work,
 	__le32 *filename_len;
 	size_t name_bytes;
 	u64 time;
-	int fixed_len = sizeof(struct smb311_posix_qinfo) + 32 + sizeof(__le32);
+	int fixed_len = SMB311_POSIX_QINFO_FIXED_SIZE;
 	int max_len, conv_len, ret;
 
 	if (!(fp->daccess & FILE_READ_ATTRIBUTES_LE)) {
