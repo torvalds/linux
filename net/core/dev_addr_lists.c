@@ -106,6 +106,7 @@ __hw_addr_create(const unsigned char *addr, int addr_len,
 	if (!ha)
 		return NULL;
 	memcpy(ha->addr, addr, addr_len);
+	ha->addr_len = addr_len;
 	ha->type = addr_type;
 	ha->refcount = 1;
 	ha->global_use = global;
@@ -581,6 +582,7 @@ int __hw_addr_list_snapshot(struct netdev_hw_addr_list *snap,
 			list_del(&entry->list);
 			__hw_addr_count_dec(cache);
 			memcpy(entry->addr, ha->addr, addr_len);
+			entry->addr_len = addr_len;
 			entry->type = ha->type;
 			entry->global_use = false;
 			entry->synced = 0;

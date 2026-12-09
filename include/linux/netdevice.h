@@ -244,6 +244,7 @@ struct netdev_hw_addr {
 #define NETDEV_HW_ADDR_T_UNICAST	3
 #define NETDEV_HW_ADDR_T_MULTICAST	4
 	bool			global_use;
+	unsigned char		addr_len;
 	int			sync_cnt;
 	int			refcount;
 	int			synced;
