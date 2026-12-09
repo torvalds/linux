@@ -195,10 +195,9 @@ config SAMPLE_TIMER
 
 config SAMPLE_TSM_MR
 	tristate "TSM measurement sample"
+	depends on ATTESTATION
 	select CRYPTO_LIB_SHA256
 	select CRYPTO_LIB_SHA512
-	select TSM_MEASUREMENTS
-	select VIRT_DRIVERS
 	help
 	  Build a sample module that emulates MRs (Measurement Registers) and
 	  exposes them to user mode applications through the TSM sysfs

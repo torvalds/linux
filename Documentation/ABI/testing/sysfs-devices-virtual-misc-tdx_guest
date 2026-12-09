@@ -14,7 +14,7 @@ Description:
 		https://www.intel.com/content/www/us/en/developer/tools/trust-domain-extensions/documentation.html#architecture
 
 		See also:
-		https://docs.kernel.org/driver-api/coco/measurement-registers.html
+		https://docs.kernel.org/driver-api/attestation.html
 
 What:		/sys/devices/virtual/misc/tdx_guest/measurements/mrconfigid
 Date:		April, 2025
