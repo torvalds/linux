@@ -15,6 +15,7 @@
 #include <linux/mutex.h>
 #include <linux/rcupdate.h>
 #include <linux/refcount.h>
+#include <linux/rhashtable-types.h>
 #include <linux/percpu-refcount.h>
 #include <linux/percpu-rwsem.h>
 #include <linux/sched.h>
@@ -336,10 +337,15 @@ struct css_set {
 	struct list_head threaded_csets_node;
 
 	/*
-	 * List running through all cgroup groups in the same hash
-	 * slot. Protected by css_set_lock
+	 * css_set_table is keyed by ->subsys[] and ->dfl_cgrp. The css_sets
+	 * which share a key are linked through ->key_node, newest first, and
+	 * only the newest is on the table. See css_set_table.
 	 */
-	struct hlist_node hlist;
+	struct rhash_head hash_node;
+	struct list_head key_node;
+
+	/* node on css_set_list, protected by css_set_lock */
+	struct list_head all_node;
 
 	/*
 	 * List of cgrp_cset_links pointing at cgroups referenced from this
@@ -368,6 +374,9 @@ struct css_set {
 
 	/* dead and being drained, ignore for migration */
 	bool dead;
+
+	/* on css_set_table, the newest with its key */
+	bool hashed;
 
 	/* For RCU-protected deletion */
 	struct rcu_head rcu_head;
