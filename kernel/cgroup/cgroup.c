@@ -1199,10 +1199,50 @@ static bool compare_css_sets(struct css_set *cset,
  * @old_cset: the css_set that we're using before the cgroup transition
  * @cgrp: the cgroup that we're moving into
  * @template: out param for the new set of csses, should be clear on entry
+ * @fresh: return only @old_cset or a css_set created by the current migration
+ *
+ * A migration moves tasks only to css_sets created for it, which is what @fresh
+ * asks for.
+ *
+ * A walk visits css_sets in list order. It can go through the css_sets of a
+ * cgroup, of a css, or of a thread root with its threaded css_sets. A new
+ * css_set is added at the tail of every list it is on, so a walk can't miss a
+ * task which only moves to new css_sets. If a migration used an existing
+ * css_set, the task could move to one which a walk has already passed.
+ *
+ * Two lookups run without @fresh and use an existing css_set.
+ *
+ * - A fork into a cgroup. The child is a new task and can't go back in a walk.
+ *
+ * - The domain css_set for a new threaded css_set. A walk of a thread root
+ *   visits each of the root's css_sets and, after each one, the threaded
+ *   css_sets linked to it through ->dom_cset. The lookup returns the newest of
+ *   the root's css_sets with the current csses. Only css_sets from before a
+ *   csses change can come after it on the root's list, and tasks don't move to
+ *   those. The new threaded css_set is added at the tail of its threaded
+ *   css_sets, which makes it the last stop in the walk that a task can be at.
+ *   This depends on the lookup seeing the newest css_set first.
+ *
+ *   This doesn't hold with cgroup1 hierarchies in use. The lookup then returns
+ *   the newest of the root's css_sets with the same cgroups on those
+ *   hierarchies, which may not be the last one. A walk of a thread root can
+ *   miss a task which is moved on a cgroup1 hierarchy.
+ *
+ * The cost is in the number of css_sets.
+ *
+ * - Tasks forked into a cgroup with CLONE_INTO_CGROUP share its css_set.
+ *
+ * - Each migration into a cgroup adds a css_set. That is one per process with
+ *   cgroup.procs and one per thread with cgroup.threads or a cgroup1 tasks
+ *   file.
+ *
+ * - There is at most one css_set per task, and the css_sets of a cgroup are
+ *   merged the next time its csses change.
  */
 static struct css_set *find_existing_css_set(struct css_set *old_cset,
 					struct cgroup *cgrp,
-					struct cgroup_subsys_state **template)
+					struct cgroup_subsys_state **template,
+					bool fresh)
 {
 	struct cgroup_root *root = cgrp->root;
 	struct css_set_key key = { .subsys = template };
@@ -1239,10 +1279,26 @@ static struct css_set *find_existing_css_set(struct css_set *old_cset,
 		}
 	}
 
+	/*
+	 * Nothing changes for @old_cset. With @fresh, the loop below skips
+	 * @old_cset and a task would be migrated for nothing. Without it, the
+	 * loop may return another css_set which looks the same.
+	 */
+	if (compare_css_sets(old_cset, old_cset, cgrp, template))
+		return old_cset;
+
 	key.dfl_cgrp = cgroup_on_dfl(cgrp) ? cgrp : old_cset->dfl_cgrp;
 
 	first = css_set_table_first(&key);
 	for (cset = first; cset; cset = css_set_table_next(cset, first)) {
+		/*
+		 * The destinations which the current migration created are on
+		 * its preload list and are the newest, so stop at the first
+		 * css_set which isn't one. A domain css_set created meanwhile
+		 * can end this early, which only costs a css_set.
+		 */
+		if (fresh && list_empty(&cset->mg_dst_preload_node))
+			break;
 		if (!compare_css_sets(cset, old_cset, cgrp, template))
 			continue;
 
@@ -1322,12 +1378,13 @@ static void link_css_set(struct list_head *tmp_links, struct css_set *cset,
  * find_css_set - return a new css_set with one cgroup updated
  * @old_cset: the baseline css_set
  * @cgrp: the cgroup to be updated
+ * @fresh: see find_existing_css_set()
  *
  * Return a new css_set that's equivalent to @old_cset, but with @cgrp
  * substituted into the appropriate hierarchy.
  */
 static struct css_set *find_css_set(struct css_set *old_cset,
-				    struct cgroup *cgrp)
+				    struct cgroup *cgrp, bool fresh)
 {
 	struct cgroup_subsys_state *template[CGROUP_SUBSYS_COUNT] = { };
 	struct css_set *cset;
@@ -1341,7 +1398,7 @@ static struct css_set *find_css_set(struct css_set *old_cset,
 	/* First see if we already have a cgroup group that matches
 	 * the desired set */
 	spin_lock_irq(&css_set_lock);
-	cset = find_existing_css_set(old_cset, cgrp, template);
+	cset = find_existing_css_set(old_cset, cgrp, template, fresh);
 	if (cset)
 		get_css_set(cset);
 	spin_unlock_irq(&css_set_lock);
@@ -1421,7 +1478,7 @@ static struct css_set *find_css_set(struct css_set *old_cset,
 	if (cgroup_is_threaded(cset->dfl_cgrp)) {
 		struct css_set *dcset;
 
-		dcset = find_css_set(cset, cset->dfl_cgrp->dom_cgrp);
+		dcset = find_css_set(cset, cset->dfl_cgrp->dom_cgrp, false);
 		if (!dcset) {
 			put_css_set(cset);
 			return NULL;
@@ -3155,7 +3212,8 @@ int cgroup_migrate_prepare_dst(struct cgroup_mgctx *mgctx)
 		struct cgroup_subsys *ss;
 		int ssid;
 
-		dst_cset = find_css_set(src_cset, src_cset->mg_dst_cgrp);
+		/* only to new css_sets, see find_existing_css_set() */
+		dst_cset = find_css_set(src_cset, src_cset->mg_dst_cgrp, true);
 		if (!dst_cset)
 			return -ENOMEM;
 
@@ -7137,7 +7195,7 @@ static int cgroup_css_set_fork(struct kernel_clone_args *kargs)
 	if (ret)
 		goto err;
 
-	kargs->cset = find_css_set(cset, dst_cgrp);
+	kargs->cset = find_css_set(cset, dst_cgrp, false);
 	if (!kargs->cset) {
 		ret = -ENOMEM;
 		goto err;
