@@ -196,8 +196,9 @@ static int param_check(void)
 		return -EINVAL;
 	}
 
-	if (bic_scale <= 0) {
-		pr_err_once("TCP ROCCET: bic_scale must be positive\n");
+	if (bic_scale <= 0 || bic_scale > INT_MAX / 10) {
+		pr_err_once("TCP ROCCET: bic_scale must be between 1 and %d\n",
+			    INT_MAX / 10);
 
 		return -EINVAL;
 	}
