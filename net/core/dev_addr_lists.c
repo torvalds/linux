@@ -147,7 +147,7 @@ static int __hw_addr_add_ex(struct netdev_hw_addr_list *list,
 				if (ha->global_use)
 					return 0;
 				else
-					ha->global_use = true;
+					WRITE_ONCE(ha->global_use, true);
 			}
 			if (sync) {
 				if (ha->synced && sync_count)
@@ -155,7 +155,7 @@ static int __hw_addr_add_ex(struct netdev_hw_addr_list *list,
 				else
 					ha->synced++;
 			}
-			ha->refcount++;
+			WRITE_ONCE(ha->refcount, ha->refcount + 1);
 			return 0;
 		}
 	}
@@ -192,12 +192,13 @@ static int __hw_addr_del_entry(struct netdev_hw_addr_list *list,
 		return -ENOENT;
 
 	if (global)
-		ha->global_use = false;
+		WRITE_ONCE(ha->global_use, false);
 
 	if (sync)
 		ha->synced--;
 
-	if (--ha->refcount)
+	WRITE_ONCE(ha->refcount, ha->refcount - 1);
+	if (ha->refcount)
 		return 0;
 
 	rb_erase(&ha->node, &list->tree);
@@ -265,7 +266,7 @@ static int __hw_addr_sync_one(struct netdev_hw_addr_list *to_list,
 
 	if (!err) {
 		ha->sync_cnt++;
-		ha->refcount++;
+		WRITE_ONCE(ha->refcount, ha->refcount + 1);
 	}
 
 	return 0;
@@ -389,7 +390,7 @@ int __hw_addr_sync_dev(struct netdev_hw_addr_list *list,
 			return err;
 
 		ha->sync_cnt++;
-		ha->refcount++;
+		WRITE_ONCE(ha->refcount, ha->refcount + 1);
 	}
 
 	return 0;
@@ -433,7 +434,7 @@ int __hw_addr_ref_sync_dev(struct netdev_hw_addr_list *list,
 		if (unsync && unsync(dev, ha->addr, ref_cnt))
 			continue;
 
-		ha->refcount = (ref_cnt << 1) + 1;
+		WRITE_ONCE(ha->refcount, (ref_cnt << 1) + 1);
 		ha->sync_cnt = ref_cnt;
 		__hw_addr_del_entry(list, ha, false, false);
 	}
@@ -449,7 +450,7 @@ int __hw_addr_ref_sync_dev(struct netdev_hw_addr_list *list,
 		if (err)
 			return err;
 
-		ha->refcount = ref_cnt << 1;
+		WRITE_ONCE(ha->refcount, ref_cnt << 1);
 		ha->sync_cnt = ref_cnt;
 	}
 
@@ -486,7 +487,7 @@ void __hw_addr_ref_unsync_dev(struct netdev_hw_addr_list *list,
 		if (unsync && unsync(dev, ha->addr, ha->sync_cnt))
 			continue;
 
-		ha->refcount -= ha->sync_cnt - 1;
+		WRITE_ONCE(ha->refcount, ha->refcount - (ha->sync_cnt - 1));
 		ha->sync_cnt = 0;
 		__hw_addr_del_entry(list, ha, false, false);
 	}
@@ -662,7 +663,7 @@ void __hw_addr_list_reconcile(struct netdev_hw_addr_list *real_list,
 		}
 
 		real_ha->sync_cnt += delta;
-		real_ha->refcount += delta;
+		WRITE_ONCE(real_ha->refcount, real_ha->refcount + delta);
 		if (!real_ha->refcount) {
 			rb_erase(&real_ha->node, &real_list->tree);
 			list_del_rcu(&real_ha->list);
