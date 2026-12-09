@@ -369,6 +369,7 @@ int mtd_virt_concat_create_join(void)
 			/* Arbitrary set the first device as parent */
 			concat->mtd.dev.parent = concat->subdev[0]->dev.parent;
 			concat->mtd.dev = concat->subdev[0]->dev;
+			mtd_init_master(&concat->mtd);
 
 			/* Add the mtd device */
 			ret = add_mtd_device(&concat->mtd);

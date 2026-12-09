@@ -914,7 +914,7 @@ static void mtd_set_dev_defaults(struct mtd_info *mtd)
  * Partitions use the locks of their master, so this must run before the
  * master is registered.
  */
-static void mtd_init_master(struct mtd_info *mtd)
+void mtd_init_master(struct mtd_info *mtd)
 {
 	INIT_LIST_HEAD(&mtd->partitions);
 	mutex_init(&mtd->master.partitions_lock);
