@@ -1915,13 +1915,14 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
 						  loff_t i_size)
 {
 	struct btrfs_fs_info *fs_info = inode->root->fs_info;
-	bool submitted_io = false;
 	int found_error = 0;
+	const u32 sectorsize = fs_info->sectorsize;
 	const u64 end = start + len;
 	const u64 folio_start = folio_pos(folio);
 	const u64 folio_end = folio_start + folio_size(folio);
 	const unsigned int blocks_per_folio = btrfs_blocks_per_folio(fs_info, folio);
 	u64 cur;
+	u64 last_skipped = U64_MAX;
 	int bit;
 	int ret = 0;
 
@@ -1955,7 +1956,7 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
 			struct btrfs_ordered_extent *ordered;
 
 			ordered = btrfs_lookup_first_ordered_range(inode, cur,
-								   fs_info->sectorsize);
+								   sectorsize);
 			/*
 			 * We have just run delalloc before getting here, so
 			 * there must be an ordered extent.
@@ -1965,7 +1966,7 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
 							    cur - ordered->file_offset);
 			btrfs_put_ordered_extent(ordered);
 
-			btrfs_mark_ordered_io_finished(inode, cur, fs_info->sectorsize, true);
+			btrfs_mark_ordered_io_finished(inode, cur, sectorsize, true);
 			/*
 			 * This range is beyond i_size, thus we don't need to
 			 * bother writing back.
@@ -1974,7 +1975,8 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
 			 * writeback the sectors with subpage dirty bits,
 			 * causing writeback without ordered extent.
 			 */
-			btrfs_folio_clear_dirty(fs_info, folio, cur, fs_info->sectorsize);
+			btrfs_folio_clear_dirty(fs_info, folio, cur, sectorsize);
+			last_skipped = cur;
 			continue;
 		}
 		ret = submit_write_sector(inode, folio, cur, bio_ctrl, i_size);
@@ -1983,23 +1985,19 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
 				found_error = ret;
 			continue;
 		}
-		submitted_io = true;
 	}
 
 	/*
-	 * If we didn't submitted any sector (>= i_size), folio dirty get
-	 * cleared but PAGECACHE_TAG_DIRTY is not cleared (only cleared
-	 * by folio_start_writeback() if the folio is not dirty).
-	 *
-	 * Here we set writeback and clear for the range. If the full folio
-	 * is no longer dirty then we clear the PAGECACHE_TAG_DIRTY tag.
-	 *
-	 * If we hit any error, the corresponding sector will have its dirty
-	 * flag cleared and writeback finished, thus no need to handle the error case.
+	 * If we skipped any beyond EOF sectors and the folio is now completely
+	 * clean, do a single set/clear writeback on the last skipped sector so
+	 * PAGECACHE_TAG_DIRTY and PAGECACHE_TAG_TOWRITE are cleared from the
+	 * xarray. Doing this once on a single skipped sector avoids per sector
+	 * writeback cycles (and inflated writeout accounting) while leaving any
+	 * in flight bios on earlier sectors untouched.
 	 */
-	if (!submitted_io && !found_error) {
-		btrfs_folio_set_writeback(fs_info, folio, start, len);
-		btrfs_folio_clear_writeback(fs_info, folio, start, len);
+	if (last_skipped != U64_MAX && !folio_test_dirty(folio)) {
+		btrfs_folio_set_writeback(fs_info, folio, last_skipped, sectorsize);
+		btrfs_folio_clear_writeback(fs_info, folio, last_skipped, sectorsize);
 	}
 	return found_error;
 }
