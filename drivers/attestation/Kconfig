@@ -15,3 +15,7 @@ menuconfig ATTESTATION
 	  uAPIs to get the information out to userspace.
 
 	  If you are unsure, say N.
+
+if ATTESTATION
+source "drivers/attestation/arm/Kconfig"
+endif # ATTESTATION
