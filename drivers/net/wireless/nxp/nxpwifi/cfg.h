@@ -1026,8 +1026,10 @@ enum nxpwifi_mfg_cmd_id {
 	MFG_CMD_SET_TEST_MODE		= 0x0001,
 	MFG_CMD_TX_ANT			= 0x1004,
 	MFG_CMD_RX_ANT			= 0x1005,
+	MFG_CMD_TX_CONT			= 0x1009,
 	MFG_CMD_RF_CHAN			= 0x100a,
 	MFG_CMD_CLR_RX_ERR		= 0x1010,
+	MFG_CMD_TX_FRAME		= 0x1021,
 	MFG_CMD_RFPWR			= 0x1033,
 	MFG_CMD_RF_BAND_AG		= 0x1034,
 	MFG_CMD_RF_CHANNELBW		= 0x1044,
@@ -1044,14 +1046,49 @@ struct nxpwifi_mfg_generic {
 	u32 data3;
 };
 
+struct nxpwifi_mfg_tx_cont {
+	u32 enable_tx;
+	u32 cw_mode;
+	u32 payload_pattern;
+	u32 cs_mode;
+	u32 act_sub_ch;
+	u32 tx_rate;
+};
+
+struct nxpwifi_mfg_tx_frame {
+	u32 enable;
+	u32 data_rate;
+	u32 frame_pattern;
+	u32 frame_length;
+	u16 adjust_burst_sifs;
+	u32 burst_sifs_in_us;
+	s32 short_preamble;
+	u32 act_sub_ch;
+	u32 short_gi;
+	s32 adv_coding;
+	u32 tx_bf;
+	u32 gf_mode;
+	u32 stbc;
+	s32 signal_bw;
+	s32 num_pkt;
+	s32 max_pe;
+	s32 beam_change;
+	s32 dcm;
+	s32 doppler;
+	s32 midp;
+	s32 qnum;
+	u8 bssid[ETH_ALEN];
+};
+
 /* Request and response of one HOST_CMD_MFG_COMMAND */
 struct nxpwifi_mfg_cmd {
 	u32 mfg_cmd;
 	u16 action;
 	u32 error;
 	union {
-		/* more parameter layouts are added with more commands */
 		struct nxpwifi_mfg_generic generic;
+		struct nxpwifi_mfg_tx_cont tx_cont;
+		struct nxpwifi_mfg_tx_frame tx_frame;
 	} param;
 };
 
@@ -1070,6 +1107,8 @@ struct nxpwifi_mfg_state {
 	u32 rx_tot_pkt_count;
 	u32 rx_mcast_bcast_count;
 	u32 rx_pkt_fcs_error;
+	struct nxpwifi_mfg_tx_cont tx_cont;
+	struct nxpwifi_mfg_tx_frame tx_frame;
 };
 
 #endif /* !_NXPWIFI_CFG_H_ */

@@ -3074,6 +3074,46 @@ nxpwifi_mfg_build_generic(struct host_cmd_mfg_generic *cmd,
 	cmd->data3 = cpu_to_le32(gen->data3);
 }
 
+static void
+nxpwifi_mfg_build_tx_cont(struct host_cmd_mfg_tx_cont *cmd,
+			  const struct nxpwifi_mfg_tx_cont *tc)
+{
+	cmd->enable_tx = cpu_to_le32(tc->enable_tx);
+	cmd->cw_mode = cpu_to_le32(tc->cw_mode);
+	cmd->payload_pattern = cpu_to_le32(tc->payload_pattern);
+	cmd->cs_mode = cpu_to_le32(tc->cs_mode);
+	cmd->act_sub_ch = cpu_to_le32(tc->act_sub_ch);
+	cmd->tx_rate = cpu_to_le32(tc->tx_rate);
+}
+
+static void
+nxpwifi_mfg_build_tx_frame(struct host_cmd_mfg_tx_frame *cmd,
+			   const struct nxpwifi_mfg_tx_frame *tf)
+{
+	cmd->enable = cpu_to_le32(tf->enable);
+	cmd->data_rate = cpu_to_le32(tf->data_rate);
+	cmd->frame_pattern = cpu_to_le32(tf->frame_pattern);
+	cmd->frame_length = cpu_to_le32(tf->frame_length);
+	ether_addr_copy(cmd->bssid, tf->bssid);
+	cmd->adjust_burst_sifs = cpu_to_le16(tf->adjust_burst_sifs);
+	cmd->burst_sifs_in_us = cpu_to_le32(tf->burst_sifs_in_us);
+	cmd->short_preamble = cpu_to_le32(tf->short_preamble);
+	cmd->act_sub_ch = cpu_to_le32(tf->act_sub_ch);
+	cmd->short_gi = cpu_to_le32(tf->short_gi);
+	cmd->adv_coding = cpu_to_le32(tf->adv_coding);
+	cmd->tx_bf = cpu_to_le32(tf->tx_bf);
+	cmd->gf_mode = cpu_to_le32(tf->gf_mode);
+	cmd->stbc = cpu_to_le32(tf->stbc);
+	cmd->signal_bw = cpu_to_le32(tf->signal_bw);
+	cmd->num_pkt = cpu_to_le32(tf->num_pkt);
+	cmd->max_pe = cpu_to_le32(tf->max_pe);
+	cmd->beam_change = cpu_to_le32(tf->beam_change);
+	cmd->dcm = cpu_to_le32(tf->dcm);
+	cmd->doppler = cpu_to_le32(tf->doppler);
+	cmd->midp = cpu_to_le32(tf->midp);
+	cmd->qnum = cpu_to_le32(tf->qnum);
+}
+
 static int
 nxpwifi_cmd_sta_mfg_cmd(struct nxpwifi_private *priv,
 			struct host_cmd_ds_command *cmd,
@@ -3098,6 +3138,16 @@ nxpwifi_cmd_sta_mfg_cmd(struct nxpwifi_private *priv,
 		nxpwifi_mfg_build_generic(&mfg->param.generic,
 					  &cfg->param.generic);
 		len = sizeof(mfg->param.generic);
+		break;
+	case MFG_CMD_TX_CONT:
+		nxpwifi_mfg_build_tx_cont(&mfg->param.tx_cont,
+					  &cfg->param.tx_cont);
+		len = sizeof(mfg->param.tx_cont);
+		break;
+	case MFG_CMD_TX_FRAME:
+		nxpwifi_mfg_build_tx_frame(&mfg->param.tx_frame,
+					   &cfg->param.tx_frame);
+		len = sizeof(mfg->param.tx_frame);
 		break;
 	default:
 		return -EINVAL;

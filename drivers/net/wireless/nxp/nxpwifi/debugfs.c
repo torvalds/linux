@@ -6,6 +6,7 @@
  */
 
 #include <linux/debugfs.h>
+#include <linux/hex.h>
 #include <linux/seq_file.h>
 #include <linux/string_choices.h>
 
@@ -1017,6 +1018,11 @@ nxpwifi_twt_information_write(struct file *file, const char __user *ubuf,
  *   channel <channel>
  *   tx_power <dBm|-1> <modulation> <path>
  *   get_and_reset_per
+ *   tx_continuous <enable> <cw_mode> 0x<pattern> <cs_mode> <sub_ch> <rate>
+ *   tx_frame <enable> <rate> <pattern> <len> <adj_sifs> <sifs_us>
+ *            <short_pre> <sub_ch> <sgi> <adv_coding> <txbf> <gf> <stbc>
+ *            <bw> <num_pkt> <max_pe> <beam_change> <dcm> <doppler>
+ *            <midp> <qnum> <bssid>
  *
  * "key=value" is accepted as well as "key value". All commands except
  * rf_test_mode are rejected while RF test mode is off. Normal operation
@@ -1236,6 +1242,140 @@ static int nxpwifi_mfg_get_per(struct nxpwifi_private *priv, char *args,
 	return 0;
 }
 
+static int nxpwifi_mfg_tx_cont(struct nxpwifi_private *priv, char *args,
+			       struct nxpwifi_mfg_cmd *cmd)
+{
+	struct nxpwifi_mfg_state *mfg = &priv->adapter->mfg;
+	struct nxpwifi_mfg_tx_cont *tc = &cmd->param.tx_cont;
+	s64 v[6];
+	int i, n, ret;
+
+	n = nxpwifi_mfg_parse_ints(args, v, ARRAY_SIZE(v));
+
+	if (n < 1)
+		return -EINVAL;
+
+	for (i = 0; i < n; i++)
+		if (v[i] < 0)
+			return -EINVAL;
+
+	if (v[0] > 1 || (n > 1 && v[1] > 1))
+		return -EINVAL;
+
+	memset(tc, 0, sizeof(*tc));
+
+	if (v[0]) {
+		if (n != ARRAY_SIZE(v) || v[3] > 1 || v[4] == 2 || v[4] > 3)
+			return -EINVAL;
+
+		tc->enable_tx = v[0];
+		tc->cw_mode = v[1];
+		tc->payload_pattern = v[2];
+		tc->cs_mode = v[3];
+		tc->act_sub_ch = v[4];
+		tc->tx_rate = v[5];
+	} else {
+		if (n > 2)
+			return -EINVAL;
+
+		/* The firmware needs the mode of the TX being stopped */
+		tc->cw_mode = n > 1 ? v[1] : mfg->tx_cont.cw_mode;
+	}
+
+	cmd->mfg_cmd = MFG_CMD_TX_CONT;
+	ret = nxpwifi_mfg_send(priv, cmd);
+
+	if (!ret)
+		mfg->tx_cont = *tc;
+
+	return ret;
+}
+
+static void nxpwifi_mfg_tx_frame_defaults(struct nxpwifi_mfg_tx_frame *tf)
+{
+	*tf = (struct nxpwifi_mfg_tx_frame) {
+		.data_rate = 0x1100,
+		.frame_pattern = 0xb496deb6,
+		.frame_length = 0x400,
+		.short_preamble = -1,
+		.adv_coding = -1,
+		.signal_bw = -1,
+		.num_pkt = -1,
+		.max_pe = -1,
+		.beam_change = -1,
+		.dcm = -1,
+		.doppler = -1,
+		.midp = -1,
+		.qnum = -1,
+	};
+}
+
+#define NXPWIFI_MFG_TX_FRAME_ARGS	22
+
+static int nxpwifi_mfg_tx_frame(struct nxpwifi_private *priv, char *args,
+				struct nxpwifi_mfg_cmd *cmd)
+{
+	struct nxpwifi_mfg_state *mfg = &priv->adapter->mfg;
+	struct nxpwifi_mfg_tx_frame *tf = &cmd->param.tx_frame;
+	s64 v[NXPWIFI_MFG_TX_FRAME_ARGS - 1];
+	char *bssid;
+	int n, ret;
+
+	/* The BSSID is the last argument */
+	bssid = strrchr(args, ' ');
+
+	if (bssid) {
+		*bssid++ = '\0';
+		if (!mac_pton(bssid, tf->bssid))
+			return -EINVAL;
+	}
+
+	n = nxpwifi_mfg_parse_ints(args, v, ARRAY_SIZE(v));
+
+	if (n < 1 || v[0] < 0 || v[0] > 1)
+		return -EINVAL;
+
+	if (!v[0]) {
+		if (n != 1 || bssid)
+			return -EINVAL;
+
+		nxpwifi_mfg_tx_frame_defaults(tf);
+	} else {
+		if (n != ARRAY_SIZE(v) || !bssid)
+			return -EINVAL;
+
+		tf->enable = v[0];
+		tf->data_rate = v[1];
+		tf->frame_pattern = v[2];
+		tf->frame_length = v[3];
+		tf->adjust_burst_sifs = v[4];
+		tf->burst_sifs_in_us = v[5];
+		tf->short_preamble = v[6];
+		tf->act_sub_ch = v[7];
+		tf->short_gi = v[8];
+		tf->adv_coding = v[9];
+		tf->tx_bf = v[10];
+		tf->gf_mode = v[11];
+		tf->stbc = v[12];
+		tf->signal_bw = v[13];
+		tf->num_pkt = v[14];
+		tf->max_pe = v[15];
+		tf->beam_change = v[16];
+		tf->dcm = v[17];
+		tf->doppler = v[18];
+		tf->midp = v[19];
+		tf->qnum = v[20];
+	}
+
+	cmd->mfg_cmd = MFG_CMD_TX_FRAME;
+	ret = nxpwifi_mfg_send(priv, cmd);
+
+	if (!ret)
+		mfg->tx_frame = *tf;
+
+	return ret;
+}
+
 static const struct nxpwifi_mfg_op {
 	const char *name;
 	int (*handler)(struct nxpwifi_private *priv, char *args,
@@ -1249,6 +1389,8 @@ static const struct nxpwifi_mfg_op {
 	{ "channel", nxpwifi_mfg_channel },
 	{ "tx_power", nxpwifi_mfg_tx_power },
 	{ "get_and_reset_per", nxpwifi_mfg_get_per },
+	{ "tx_continuous", nxpwifi_mfg_tx_cont },
+	{ "tx_frame", nxpwifi_mfg_tx_frame },
 };
 
 static ssize_t
@@ -1317,6 +1459,8 @@ static int nxpwifi_rf_test_show(struct seq_file *s, void *data)
 	struct nxpwifi_private *priv = s->private;
 	struct nxpwifi_adapter *adapter = priv->adapter;
 	const struct nxpwifi_mfg_state *mfg = &adapter->mfg;
+	const struct nxpwifi_mfg_tx_cont *tc = &mfg->tx_cont;
+	const struct nxpwifi_mfg_tx_frame *tf = &mfg->tx_frame;
 
 	mutex_lock(&adapter->mfg_lock);
 
@@ -1337,6 +1481,31 @@ static int nxpwifi_rf_test_show(struct seq_file *s, void *data)
 	seq_printf(s, "rx_total_pkt_count=%u\n", mfg->rx_tot_pkt_count);
 	seq_printf(s, "rx_mcast_bcast_count=%u\n", mfg->rx_mcast_bcast_count);
 	seq_printf(s, "rx_fcs_error_count=%u\n", mfg->rx_pkt_fcs_error);
+
+	seq_printf(s, "tx_continuous=%u", tc->enable_tx);
+
+	if (tc->enable_tx)
+		seq_printf(s, " %u 0x%x %u %u %u", tc->cw_mode,
+			   tc->payload_pattern, tc->cs_mode, tc->act_sub_ch,
+			   tc->tx_rate);
+
+	seq_putc(s, '\n');
+
+	seq_printf(s, "tx_frame=%u", tf->enable);
+
+	if (tf->enable) {
+		seq_printf(s, " %u 0x%x 0x%x %u %u %d %u %u %d %u %u %u",
+			   tf->data_rate, tf->frame_pattern, tf->frame_length,
+			   tf->adjust_burst_sifs, tf->burst_sifs_in_us,
+			   tf->short_preamble, tf->act_sub_ch, tf->short_gi,
+			   tf->adv_coding, tf->tx_bf, tf->gf_mode, tf->stbc);
+		seq_printf(s, " %d %d %d %d %d %d %d %d %pM",
+			   tf->signal_bw, tf->num_pkt, tf->max_pe,
+			   tf->beam_change, tf->dcm, tf->doppler, tf->midp,
+			   tf->qnum, tf->bssid);
+	}
+
+	seq_putc(s, '\n');
 
 out:
 	mutex_unlock(&adapter->mfg_lock);

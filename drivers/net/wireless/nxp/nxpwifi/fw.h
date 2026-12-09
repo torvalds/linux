@@ -2406,14 +2406,51 @@ struct host_cmd_mfg_generic {
 	__le32 data3;
 } __packed;
 
+struct host_cmd_mfg_tx_cont {
+	__le32 enable_tx;
+	__le32 cw_mode;
+	__le32 payload_pattern;
+	__le32 cs_mode;
+	__le32 act_sub_ch;
+	__le32 tx_rate;
+	__le32 reserved;
+} __packed;
+
+struct host_cmd_mfg_tx_frame {
+	__le32 enable;
+	__le32 data_rate;
+	__le32 frame_pattern;
+	__le32 frame_length;
+	u8 bssid[ETH_ALEN];
+	__le16 adjust_burst_sifs;
+	__le32 burst_sifs_in_us;
+	__le32 short_preamble;
+	__le32 act_sub_ch;
+	__le32 short_gi;
+	__le32 adv_coding;
+	__le32 tx_bf;
+	__le32 gf_mode;
+	__le32 stbc;
+	__le32 reserved;
+	__le32 signal_bw;
+	__le32 num_pkt;
+	__le32 max_pe;
+	__le32 beam_change;
+	__le32 dcm;
+	__le32 doppler;
+	__le32 midp;
+	__le32 qnum;
+} __packed;
+
 struct host_cmd_ds_mfg_cmd {
 	__le32 mfg_cmd;
 	__le16 action;
 	__le16 device_id;
 	__le32 error;
 	union {
-		/* more parameter layouts are added with more commands */
 		struct host_cmd_mfg_generic generic;
+		struct host_cmd_mfg_tx_cont tx_cont;
+		struct host_cmd_mfg_tx_frame tx_frame;
 	} param;
 } __packed;
 
