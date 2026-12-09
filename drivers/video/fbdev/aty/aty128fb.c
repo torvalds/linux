@@ -2017,14 +2017,14 @@ static int aty128_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	}
 
 	fb_addr = pci_resource_start(pdev, 0);
-	if (!pcim_request_region(pdev, 0, "aty128fb FB")) {
+	if (pcim_request_region(pdev, 0, "aty128fb FB")) {
 		printk(KERN_ERR "aty128fb: cannot reserve frame "
 				"buffer memory\n");
 		return -ENODEV;
 	}
 
 	reg_addr = pci_resource_start(pdev, 2);
-	if (!pcim_request_region(pdev, 2, "aty128fb MMIO")) {
+	if (pcim_request_region(pdev, 2, "aty128fb MMIO")) {
 		printk(KERN_ERR "aty128fb: cannot reserve MMIO region\n");
 		return -ENODEV;
 	}
