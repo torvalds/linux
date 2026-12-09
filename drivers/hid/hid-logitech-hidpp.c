@@ -3644,8 +3644,8 @@ struct hidpp_reprog_control_mapping {
 };
 
 static const struct hidpp_reprog_control_mapping m650_reprog_control_mappings[] = {
-	{ HIDPP_REPROG_CONTROL_BACK, BTN_BACK },
-	{ HIDPP_REPROG_CONTROL_FORWARD, BTN_FORWARD },
+	{ HIDPP_REPROG_CONTROL_BACK, BTN_SIDE },
+	{ HIDPP_REPROG_CONTROL_FORWARD, BTN_EXTRA },
 	{ }
 };
 
