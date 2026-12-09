@@ -3961,6 +3961,14 @@ void ceph_con_v2_revoke_incoming(struct ceph_connection *con)
 		WARN(1, "bad in_state %d", con->v2.in_state);
 		break;
 	}
+
+	/* the rest of an encrypted tail is skipped, not decrypted */
+	if (con->v2.in_enc_pages) {
+		ceph_release_page_vector(con->v2.in_enc_pages,
+					 con->v2.in_enc_page_cnt);
+		con->v2.in_enc_pages = NULL;
+		con->v2.in_enc_page_cnt = 0;
+	}
 }
 
 bool ceph_con_v2_opened(struct ceph_connection *con)
