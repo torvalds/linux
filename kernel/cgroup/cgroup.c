@@ -5373,6 +5373,21 @@ static void css_task_iter_advance_css_set(struct css_task_iter *it)
 	}
 	if (!cset) {
 		it->task_pos = NULL;
+		/*
+		 * The walk is over. Drop the css_sets now as the iterator may
+		 * stay around for long, e.g. in an open cgroup.procs file
+		 * which was read to the end, and would keep them from being
+		 * freed.
+		 */
+		if (it->cur_cset) {
+			list_del(&it->iters_node);
+			put_css_set_locked(it->cur_cset);
+			it->cur_cset = NULL;
+		}
+		if (it->cur_dcset) {
+			put_css_set_locked(it->cur_dcset);
+			it->cur_dcset = NULL;
+		}
 		return;
 	}
 	it->task_pos = it->cur_tasks_head->next;
