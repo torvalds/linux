@@ -553,13 +553,17 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
 	 *
 	 * For COMPRESSED we _have_ to read the entire extent in so we can
 	 * decompress it, so there will be buffering required no matter what we
-	 * do, so go ahead and fallback to buffered.
+	 * do, so go ahead and fallback to buffered. A write with data space
+	 * reserved does not read the extent: it can not be NOCOW, so it gets
+	 * a new extent, and only a write without the reservation falls back.
 	 *
 	 * We return -ENOTBLK because that's what makes DIO go ahead and go back
 	 * to buffered IO.  Don't blame me, this is the price we pay for using
 	 * the generic code.
 	 */
-	if (btrfs_extent_map_is_compressed(em) || em->disk_bytenr == EXTENT_MAP_INLINE) {
+	if (em->disk_bytenr == EXTENT_MAP_INLINE ||
+	    (btrfs_extent_map_is_compressed(em) &&
+	     !(write && dio_data->data_space_reserved))) {
 		btrfs_free_extent_map(em);
 		/*
 		 * If we are in a NOWAIT context, return -EAGAIN in order to
