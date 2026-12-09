@@ -420,12 +420,7 @@ theend:
 	return 0;
 
 theend_sgs:
-	if (sgs == sgd) {
-		dma_unmap_sg(rkc->dev, sgs, 1, DMA_BIDIRECTIONAL);
-	} else {
-		dma_unmap_sg(rkc->dev, sgs, 1, DMA_TO_DEVICE);
-		dma_unmap_sg(rkc->dev, sgd, 1, DMA_FROM_DEVICE);
-	}
+	dma_unmap_sg(rkc->dev, sgs, 1, DMA_TO_DEVICE);
 theend_iv:
 	pm_runtime_put_autosuspend(rkc->dev);
 	return err;
