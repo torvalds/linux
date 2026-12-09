@@ -388,6 +388,7 @@ static struct rchan_buf *relay_open_buf(struct rchan *chan, unsigned int cpu)
 	buf = relay_create_buf(chan);
 	if (!buf)
 		return NULL;
+	buf->cpu = cpu;
 
 	if (chan->has_base_filename) {
 		dentry = relay_create_buf_file(chan, buf, cpu);
@@ -403,7 +404,6 @@ static struct rchan_buf *relay_open_buf(struct rchan *chan, unsigned int cpu)
 			goto free_buf;
 	}
 
- 	buf->cpu = cpu;
  	__relay_reset(buf, 1);
 
  	if(chan->is_global) {
