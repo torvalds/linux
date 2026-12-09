@@ -25686,11 +25686,6 @@ F:	Documentation/driver-api/slimbus.rst
 F:	drivers/slimbus/
 F:	include/linux/slimbus.h
 
-SFC FALCON NETWORK DRIVER
-L:	netdev@vger.kernel.org
-S:	Orphan
-F:	drivers/net/ethernet/sfc/falcon/
-
 SFC NETWORK DRIVER
 M:	Alex Austin <alex.austin@amd.com>
 M:	Andy Moreton <andy.moreton@amd.com>
