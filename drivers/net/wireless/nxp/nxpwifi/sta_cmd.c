@@ -3065,6 +3065,91 @@ nxpwifi_ret_sta_twt_cfg(struct nxpwifi_private *priv,
 	return nxpwifi_ret_twt_cfg(priv, resp, data_buf);
 }
 
+static void
+nxpwifi_mfg_build_generic(struct host_cmd_mfg_generic *cmd,
+			  const struct nxpwifi_mfg_generic *gen)
+{
+	cmd->data1 = cpu_to_le32(gen->data1);
+	cmd->data2 = cpu_to_le32(gen->data2);
+	cmd->data3 = cpu_to_le32(gen->data3);
+}
+
+static int
+nxpwifi_cmd_sta_mfg_cmd(struct nxpwifi_private *priv,
+			struct host_cmd_ds_command *cmd,
+			u16 cmd_no, void *data_buf,
+			u16 cmd_action, u32 cmd_type)
+{
+	struct host_cmd_ds_mfg_cmd *mfg = &cmd->params.mfg_cmd;
+	const struct nxpwifi_mfg_cmd *cfg = data_buf;
+	size_t len;
+
+	switch (cfg->mfg_cmd) {
+	case MFG_CMD_UNSET_TEST_MODE:
+	case MFG_CMD_SET_TEST_MODE:
+	case MFG_CMD_TX_ANT:
+	case MFG_CMD_RX_ANT:
+	case MFG_CMD_RF_CHAN:
+	case MFG_CMD_CLR_RX_ERR:
+	case MFG_CMD_RFPWR:
+	case MFG_CMD_RF_BAND_AG:
+	case MFG_CMD_RF_CHANNELBW:
+	case MFG_CMD_RADIO_MODE_CFG:
+		nxpwifi_mfg_build_generic(&mfg->param.generic,
+					  &cfg->param.generic);
+		len = sizeof(mfg->param.generic);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	cmd->command = cpu_to_le16(HOST_CMD_MFG_COMMAND);
+	cmd->size = cpu_to_le16(S_DS_GEN +
+				offsetof(struct host_cmd_ds_mfg_cmd, param) +
+				len);
+	mfg->mfg_cmd = cpu_to_le32(cfg->mfg_cmd);
+	mfg->action = cpu_to_le16(cfg->action);
+
+	return 0;
+}
+
+static int
+nxpwifi_ret_sta_mfg_cmd(struct nxpwifi_private *priv,
+			struct host_cmd_ds_command *resp,
+			u16 cmdresp_no, void *data_buf)
+{
+	const struct host_cmd_ds_mfg_cmd *mfg = &resp->params.mfg_cmd;
+	struct nxpwifi_mfg_cmd *cfg = data_buf;
+	struct nxpwifi_mfg_generic *gen;
+
+	if (!cfg)
+		return 0;
+
+	gen = &cfg->param.generic;
+
+	cfg->error = le32_to_cpu(mfg->error);
+
+	if (cfg->error) {
+		nxpwifi_dbg(priv->adapter, ERROR,
+			    "MFG command %#x failed, error %#x\n",
+			    le32_to_cpu(mfg->mfg_cmd), cfg->error);
+		return -EIO;
+	}
+
+	switch (le32_to_cpu(mfg->mfg_cmd)) {
+	case MFG_CMD_CLR_RX_ERR:
+		/* RX packet counters, read and cleared by the firmware */
+		gen->data1 = le32_to_cpu(mfg->param.generic.data1);
+		gen->data2 = le32_to_cpu(mfg->param.generic.data2);
+		gen->data3 = le32_to_cpu(mfg->param.generic.data3);
+		break;
+	default:
+		break;
+	}
+
+	return 0;
+}
+
 static const struct nxpwifi_cmd_entry cmd_table_sta[] = {
 	{.cmd_no = HOST_CMD_GET_HW_SPEC,
 	.prepare_cmd = nxpwifi_cmd_sta_get_hw_spec,
@@ -3252,6 +3337,9 @@ static const struct nxpwifi_cmd_entry cmd_table_sta[] = {
 	{.cmd_no = HOST_CMD_TWT_CFG,
 	.prepare_cmd = nxpwifi_cmd_sta_twt_cfg,
 	.cmd_resp = nxpwifi_ret_sta_twt_cfg},
+	{.cmd_no = HOST_CMD_MFG_COMMAND,
+	.prepare_cmd = nxpwifi_cmd_sta_mfg_cmd,
+	.cmd_resp = nxpwifi_ret_sta_mfg_cmd},
 };
 
 /*

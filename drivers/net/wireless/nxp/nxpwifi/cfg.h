@@ -1019,4 +1019,57 @@ struct nxpwifi_twt_cfg {
 		struct nxpwifi_btwt_ap_config btwt_ap_config;
 	} param;
 };
+
+/* RF test mode (manufacturing) support, HOST_CMD_MFG_COMMAND */
+enum nxpwifi_mfg_cmd_id {
+	MFG_CMD_UNSET_TEST_MODE		= 0x0000,
+	MFG_CMD_SET_TEST_MODE		= 0x0001,
+	MFG_CMD_TX_ANT			= 0x1004,
+	MFG_CMD_RX_ANT			= 0x1005,
+	MFG_CMD_RF_CHAN			= 0x100a,
+	MFG_CMD_CLR_RX_ERR		= 0x1010,
+	MFG_CMD_RFPWR			= 0x1033,
+	MFG_CMD_RF_BAND_AG		= 0x1034,
+	MFG_CMD_RF_CHANNELBW		= 0x1044,
+	MFG_CMD_RADIO_MODE_CFG		= 0x1211,
+};
+
+/* TX power in dBm, or -1 for the firmware default TX power */
+#define NXPWIFI_MFG_TX_POWER_DEFAULT	(-1)
+#define NXPWIFI_MFG_TX_POWER_MAX	24
+
+struct nxpwifi_mfg_generic {
+	u32 data1;
+	u32 data2;
+	u32 data3;
+};
+
+/* Request and response of one HOST_CMD_MFG_COMMAND */
+struct nxpwifi_mfg_cmd {
+	u32 mfg_cmd;
+	u16 action;
+	u32 error;
+	union {
+		/* more parameter layouts are added with more commands */
+		struct nxpwifi_mfg_generic generic;
+	} param;
+};
+
+/* RF test mode settings last accepted by the firmware */
+struct nxpwifi_mfg_state {
+	bool rf_test_mode;
+	u32 tx_ant;
+	u32 rx_ant;
+	u32 radio_mode[2];
+	u32 channel;
+	u32 band;
+	u32 bw;
+	s32 tx_power;
+	u32 tx_mod;
+	u32 tx_path;
+	u32 rx_tot_pkt_count;
+	u32 rx_mcast_bcast_count;
+	u32 rx_pkt_fcs_error;
+};
+
 #endif /* !_NXPWIFI_CFG_H_ */

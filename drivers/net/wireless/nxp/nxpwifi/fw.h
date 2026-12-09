@@ -360,6 +360,7 @@ enum NXPWIFI_802_11_PRIVACY_FILTER {
 #define HOST_CMD_802_11_SUBSCRIBE_EVENT            0x0075
 #define HOST_CMD_802_11_TX_RATE_QUERY              0x007f
 #define HOST_CMD_MEM_ACCESS                        0x0086
+#define HOST_CMD_MFG_COMMAND                       0x0089
 #define HOST_CMD_CFG_DATA                          0x008f
 #define HOST_CMD_VERSION_EXT                       0x0097
 #define HOST_CMD_MEF_CFG                           0x009a
@@ -2399,6 +2400,23 @@ struct host_cmd_ds_802_11_cfg_data {
 	u8 data[];
 } __packed;
 
+struct host_cmd_mfg_generic {
+	__le32 data1;
+	__le32 data2;
+	__le32 data3;
+} __packed;
+
+struct host_cmd_ds_mfg_cmd {
+	__le32 mfg_cmd;
+	__le16 action;
+	__le16 device_id;
+	__le32 error;
+	union {
+		/* more parameter layouts are added with more commands */
+		struct host_cmd_mfg_generic generic;
+	} param;
+} __packed;
+
 struct host_cmd_ds_command {
 	__le16 command;
 	__le16 size;
@@ -2475,6 +2493,7 @@ struct host_cmd_ds_command {
 		struct host_cmd_ds_802_11_net_monitor net_mon;
 		struct host_cmd_twt_cfg twt_cfg;
 		struct host_cmd_ds_p2p_mode_cfg mode_cfg;
+		struct host_cmd_ds_mfg_cmd mfg_cmd;
 	} params;
 } __packed;
 

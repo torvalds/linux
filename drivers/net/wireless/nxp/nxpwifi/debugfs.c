@@ -6,6 +6,7 @@
  */
 
 #include <linux/debugfs.h>
+#include <linux/seq_file.h>
 #include <linux/string_choices.h>
 
 #include "main.h"
@@ -1001,6 +1002,350 @@ nxpwifi_twt_information_write(struct file *file, const char __user *ubuf,
 	return ret;
 }
 
+/*
+ * RF test mode
+ *
+ * The "rf_test" file drives the firmware manufacturing (MFG) commands used
+ * for RF characterization and production test. Each write is one command:
+ *
+ *   rf_test_mode <0|1>
+ *   tx_antenna <ant>
+ *   rx_antenna <ant>
+ *   radio_mode <mode0> <mode1>
+ *   band <band>
+ *   bw <bw>
+ *   channel <channel>
+ *   tx_power <dBm|-1> <modulation> <path>
+ *   get_and_reset_per
+ *
+ * "key=value" is accepted as well as "key value". All commands except
+ * rf_test_mode are rejected while RF test mode is off. Normal operation
+ * is not possible in RF test mode. Reading the file shows the current
+ * settings.
+ */
+
+/* Return the arguments if @line starts with the command @kw, else NULL */
+static char *nxpwifi_mfg_match(char *line, const char *kw)
+{
+	size_t len = strlen(kw);
+
+	if (strncmp(line, kw, len))
+		return NULL;
+
+	line += len;
+
+	if (*line == '=')
+		line++;
+	else if (*line && !isspace(*line))
+		return NULL;
+
+	return skip_spaces(line);
+}
+
+static int nxpwifi_mfg_send(struct nxpwifi_private *priv,
+			    struct nxpwifi_mfg_cmd *cmd)
+{
+	return nxpwifi_send_cmd(priv, HOST_CMD_MFG_COMMAND, HOST_ACT_GEN_SET,
+				0, cmd, true);
+}
+
+static int nxpwifi_mfg_test_mode(struct nxpwifi_private *priv, char *args,
+				 struct nxpwifi_mfg_cmd *cmd)
+{
+	struct nxpwifi_adapter *adapter = priv->adapter;
+	bool enable;
+	int ret;
+
+	if (kstrtobool(args, &enable))
+		return -EINVAL;
+
+	/* RF test mode cannot coexist with a connection or a started BSS */
+	if (enable && nxpwifi_is_any_intf_active(priv))
+		return -EBUSY;
+
+	cmd->mfg_cmd = enable ? MFG_CMD_SET_TEST_MODE :
+				MFG_CMD_UNSET_TEST_MODE;
+	ret = nxpwifi_mfg_send(priv, cmd);
+
+	if (ret)
+		return ret;
+
+	memset(&adapter->mfg, 0, sizeof(adapter->mfg));
+	adapter->mfg.rf_test_mode = enable;
+
+	return 0;
+}
+
+/* Send a command that takes one value and save the value on success */
+static int nxpwifi_mfg_send_u32(struct nxpwifi_private *priv, char *args,
+				struct nxpwifi_mfg_cmd *cmd, u32 mfg_cmd,
+				u32 *val)
+{
+	int ret;
+
+	if (kstrtou32(args, 0, &cmd->param.generic.data1))
+		return -EINVAL;
+
+	cmd->mfg_cmd = mfg_cmd;
+	ret = nxpwifi_mfg_send(priv, cmd);
+
+	if (!ret)
+		*val = cmd->param.generic.data1;
+
+	return ret;
+}
+
+static int nxpwifi_mfg_tx_ant(struct nxpwifi_private *priv, char *args,
+			      struct nxpwifi_mfg_cmd *cmd)
+{
+	return nxpwifi_mfg_send_u32(priv, args, cmd, MFG_CMD_TX_ANT,
+				    &priv->adapter->mfg.tx_ant);
+}
+
+static int nxpwifi_mfg_rx_ant(struct nxpwifi_private *priv, char *args,
+			      struct nxpwifi_mfg_cmd *cmd)
+{
+	return nxpwifi_mfg_send_u32(priv, args, cmd, MFG_CMD_RX_ANT,
+				    &priv->adapter->mfg.rx_ant);
+}
+
+static int nxpwifi_mfg_band(struct nxpwifi_private *priv, char *args,
+			    struct nxpwifi_mfg_cmd *cmd)
+{
+	return nxpwifi_mfg_send_u32(priv, args, cmd, MFG_CMD_RF_BAND_AG,
+				    &priv->adapter->mfg.band);
+}
+
+static int nxpwifi_mfg_bw(struct nxpwifi_private *priv, char *args,
+			  struct nxpwifi_mfg_cmd *cmd)
+{
+	return nxpwifi_mfg_send_u32(priv, args, cmd, MFG_CMD_RF_CHANNELBW,
+				    &priv->adapter->mfg.bw);
+}
+
+static int nxpwifi_mfg_channel(struct nxpwifi_private *priv, char *args,
+			       struct nxpwifi_mfg_cmd *cmd)
+{
+	return nxpwifi_mfg_send_u32(priv, args, cmd, MFG_CMD_RF_CHAN,
+				    &priv->adapter->mfg.channel);
+}
+
+/*
+ * Parse up to @max space separated integers (decimal, or hex with "0x")
+ * from @args into @val. Each value must fit in 32 bits, signed or
+ * unsigned. Return the number of values or -EINVAL.
+ */
+static int nxpwifi_mfg_parse_ints(char *args, s64 *val, int max)
+{
+	char *tok;
+	int n = 0;
+
+	while ((tok = strsep(&args, " \t"))) {
+		if (!*tok)
+			continue;
+
+		if (n == max || kstrtos64(tok, 0, &val[n]) ||
+		    val[n] < S32_MIN || val[n] > U32_MAX)
+			return -EINVAL;
+
+		n++;
+	}
+
+	return n;
+}
+
+static int nxpwifi_mfg_radio_mode(struct nxpwifi_private *priv, char *args,
+				  struct nxpwifi_mfg_cmd *cmd)
+{
+	struct nxpwifi_mfg_state *mfg = &priv->adapter->mfg;
+	struct nxpwifi_mfg_generic *gen = &cmd->param.generic;
+	s64 v[2];
+	int ret;
+
+	if (nxpwifi_mfg_parse_ints(args, v, ARRAY_SIZE(v)) != 2 ||
+	    v[0] < 0 || v[1] < 0)
+		return -EINVAL;
+
+	gen->data1 = v[0];
+	gen->data2 = v[1];
+	cmd->mfg_cmd = MFG_CMD_RADIO_MODE_CFG;
+	ret = nxpwifi_mfg_send(priv, cmd);
+
+	if (ret)
+		return ret;
+
+	mfg->radio_mode[0] = gen->data1;
+	mfg->radio_mode[1] = gen->data2;
+
+	return 0;
+}
+
+static int nxpwifi_mfg_tx_power(struct nxpwifi_private *priv, char *args,
+				struct nxpwifi_mfg_cmd *cmd)
+{
+	struct nxpwifi_mfg_state *mfg = &priv->adapter->mfg;
+	struct nxpwifi_mfg_generic *gen = &cmd->param.generic;
+	s64 v[3];
+	int ret;
+
+	if (nxpwifi_mfg_parse_ints(args, v, ARRAY_SIZE(v)) != 3 ||
+	    v[1] < 0 || v[2] < 0)
+		return -EINVAL;
+
+	if (v[0] == NXPWIFI_MFG_TX_POWER_DEFAULT)
+		gen->data1 = U32_MAX;
+	else if (v[0] >= 0 && v[0] <= NXPWIFI_MFG_TX_POWER_MAX)
+		gen->data1 = v[0] * 16;	/* firmware uses 1/16 dBm units */
+	else
+		return -EINVAL;
+
+	gen->data2 = v[1];
+	gen->data3 = v[2];
+	cmd->mfg_cmd = MFG_CMD_RFPWR;
+	ret = nxpwifi_mfg_send(priv, cmd);
+
+	if (ret)
+		return ret;
+
+	mfg->tx_power = v[0];
+	mfg->tx_mod = v[1];
+	mfg->tx_path = v[2];
+
+	return 0;
+}
+
+static int nxpwifi_mfg_get_per(struct nxpwifi_private *priv, char *args,
+			       struct nxpwifi_mfg_cmd *cmd)
+{
+	struct nxpwifi_mfg_state *mfg = &priv->adapter->mfg;
+	int ret;
+
+	if (*args)
+		return -EINVAL;
+
+	cmd->mfg_cmd = MFG_CMD_CLR_RX_ERR;
+	ret = nxpwifi_mfg_send(priv, cmd);
+
+	if (ret)
+		return ret;
+
+	mfg->rx_tot_pkt_count = cmd->param.generic.data1;
+	mfg->rx_mcast_bcast_count = cmd->param.generic.data2;
+	mfg->rx_pkt_fcs_error = cmd->param.generic.data3;
+
+	return 0;
+}
+
+static const struct nxpwifi_mfg_op {
+	const char *name;
+	int (*handler)(struct nxpwifi_private *priv, char *args,
+		       struct nxpwifi_mfg_cmd *cmd);
+} nxpwifi_mfg_ops[] = {
+	{ "tx_antenna", nxpwifi_mfg_tx_ant },
+	{ "rx_antenna", nxpwifi_mfg_rx_ant },
+	{ "radio_mode", nxpwifi_mfg_radio_mode },
+	{ "band", nxpwifi_mfg_band },
+	{ "bw", nxpwifi_mfg_bw },
+	{ "channel", nxpwifi_mfg_channel },
+	{ "tx_power", nxpwifi_mfg_tx_power },
+	{ "get_and_reset_per", nxpwifi_mfg_get_per },
+};
+
+static ssize_t
+nxpwifi_rf_test_write(struct file *file, const char __user *ubuf,
+		      size_t count, loff_t *ppos)
+{
+	struct seq_file *s = file->private_data;
+	struct nxpwifi_private *priv = s->private;
+	struct nxpwifi_adapter *adapter = priv->adapter;
+	struct nxpwifi_mfg_cmd *cmd;
+	char *buf, *line, *args;
+	int i, ret = -EINVAL;
+
+	if (count >= PAGE_SIZE)
+		return -EINVAL;
+
+	buf = memdup_user_nul(ubuf, count);
+
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+
+	cmd = kzalloc_obj(*cmd);
+
+	if (!cmd) {
+		ret = -ENOMEM;
+		goto out_free_buf;
+	}
+
+	cmd->action = HOST_ACT_GEN_SET;
+
+	line = strim(buf);
+	mutex_lock(&adapter->mfg_lock);
+
+	args = nxpwifi_mfg_match(line, "rf_test_mode");
+
+	if (args) {
+		ret = nxpwifi_mfg_test_mode(priv, args, cmd);
+		goto out_unlock;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(nxpwifi_mfg_ops); i++) {
+		args = nxpwifi_mfg_match(line, nxpwifi_mfg_ops[i].name);
+
+		if (!args)
+			continue;
+
+		if (adapter->mfg.rf_test_mode)
+			ret = nxpwifi_mfg_ops[i].handler(priv, args, cmd);
+		else
+			ret = -EPERM;
+
+		break;
+	}
+
+out_unlock:
+	mutex_unlock(&adapter->mfg_lock);
+	kfree(cmd);
+out_free_buf:
+	kfree(buf);
+
+	return ret ? ret : count;
+}
+
+static int nxpwifi_rf_test_show(struct seq_file *s, void *data)
+{
+	struct nxpwifi_private *priv = s->private;
+	struct nxpwifi_adapter *adapter = priv->adapter;
+	const struct nxpwifi_mfg_state *mfg = &adapter->mfg;
+
+	mutex_lock(&adapter->mfg_lock);
+
+	seq_printf(s, "rf_test_mode=%u\n", mfg->rf_test_mode);
+
+	if (!mfg->rf_test_mode)
+		goto out;
+
+	seq_printf(s, "tx_antenna=%u\n", mfg->tx_ant);
+	seq_printf(s, "rx_antenna=%u\n", mfg->rx_ant);
+	seq_printf(s, "radio_mode=%u %u\n",
+		   mfg->radio_mode[0], mfg->radio_mode[1]);
+	seq_printf(s, "band=%u\n", mfg->band);
+	seq_printf(s, "bw=%u\n", mfg->bw);
+	seq_printf(s, "channel=%u\n", mfg->channel);
+	seq_printf(s, "tx_power=%d %u %u\n",
+		   mfg->tx_power, mfg->tx_mod, mfg->tx_path);
+	seq_printf(s, "rx_total_pkt_count=%u\n", mfg->rx_tot_pkt_count);
+	seq_printf(s, "rx_mcast_bcast_count=%u\n", mfg->rx_mcast_bcast_count);
+	seq_printf(s, "rx_fcs_error_count=%u\n", mfg->rx_pkt_fcs_error);
+
+out:
+	mutex_unlock(&adapter->mfg_lock);
+
+	return 0;
+}
+
+DEFINE_SHOW_STORE_ATTRIBUTE(nxpwifi_rf_test);
+
 #define NXPWIFI_DFS_ADD_FILE(name) debugfs_create_file(#name, 0644,     \
 				   priv->dfs_dev_dir, priv,             \
 				   &nxpwifi_dfs_##name##_fops)
@@ -1072,6 +1417,8 @@ nxpwifi_dev_debugfs_init(struct nxpwifi_private *priv)
 	NXPWIFI_DFS_ADD_FILE(twt_teardown);
 	NXPWIFI_DFS_ADD_FILE(twt_report);
 	NXPWIFI_DFS_ADD_FILE(twt_information);
+	debugfs_create_file("rf_test", 0600, priv->dfs_dev_dir, priv,
+			    &nxpwifi_rf_test_fops);
 }
 
 /* Remove per-netdev debugfs directory and files. */
