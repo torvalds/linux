@@ -469,6 +469,31 @@ patternProperties:
     items:
       enum: [5, 10, 25, 50, 100, 250, 500, 1000]
 
+  "^cirrus,aux-ngate-ch[1-2]-hold-ms$":
+    description:
+      Auxiliary noise gate hold time per channel. This is the amount of time
+      the noise gate source must be below its respective channel threshold
+      before the noise gate engages and the DSP is requested to enter a low
+      power state.
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 1
+    maxItems: 1
+    items:
+      enum: [5, 10, 25, 50, 100, 250, 500, 1000, 5000, 10000,
+             20000, 30000, 40000, 50000, 60000, 120000]
+
+  "^cirrus,aux-ngate-ch[1-2]-threshold-db$":
+    description:
+      Auxiliary noise gate entry threshold per channel. This is the threshold
+      the noise gate source must be below for it respective channel hold time
+      before the noise gate engages and the DSP is requested to enter a low
+      power state.
+    $ref: /schemas/types.yaml#/definitions/int32-array
+    minItems: 1
+    maxItems: 1
+    items:
+      enum: [-66, -72, -78, -84, -90, -96, -102, -108]
+
 required:
   - compatible
   - reg
@@ -666,6 +691,10 @@ examples:
             cirrus,boost-bpe-inductor-release-rates =
               <CS35L45_BST_BPE_RELEASE_RATE_INSTANT
               CS35L45_BST_BPE_RELEASE_RATE_62P5MA_PER_US>;
+            cirrus,aux-ngate-ch1-hold-ms = <5>;
+            cirrus,aux-ngate-ch1-threshold-db = <(-66)>;
+            cirrus,aux-ngate-ch2-hold-ms = <1000>;
+            cirrus,aux-ngate-ch2-threshold-db = <(-96)>;
             cirrus,gpio-ctrl1 {
                 gpio-ctrl = <0x2>;
             };
