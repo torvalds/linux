@@ -271,6 +271,24 @@ static bool sp5100_tco_allow_unreserved_mmio(struct sp5100_tco *tco,
 	       dmi_check_system(sp5100_tco_unreserved_mmio_dmi);
 }
 
+/*
+ * The HP t630 Thin Client firmware leaves EFCH_PM_DECODEEN_WDT_TMREN clear,
+ * so the watchdog reports itself disabled. As on later EFCH versions, this
+ * bit both enables decoding of EFCH_PM_WDT_ADDR and starts the timer.
+ * The firmware also places the integrated GPU's register BAR at
+ * EFCH_PM_WDT_ADDR, so on this system set the bit, but access the
+ * watchdog only through its ACPI MMIO alias.
+ */
+static const struct dmi_system_id sp5100_tco_efch_alias_only_dmi[] = {
+	{
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "HP"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "HP t630 Thin Client"),
+		},
+	},
+	{}
+};
+
 static u32 sp5100_tco_request_region(struct device *dev,
 				     u32 mmio_addr,
 				     const char *dev_name)
@@ -527,14 +545,24 @@ static int sp5100_tco_setupdevice(struct device *dev,
 		break;
 	case efch:
 		dev_name = SB800_DEVNAME;
-		val = sp5100_tco_read_pm_reg8(EFCH_PM_DECODEEN);
-		if (val & EFCH_PM_DECODEEN_WDT_TMREN)
-			mmio_addr = EFCH_PM_WDT_ADDR;
-
 		val = sp5100_tco_read_pm_reg8(EFCH_PM_ISACONTROL);
 		if (val & EFCH_PM_ISACONTROL_MMIOEN)
 			alt_mmio_addr = EFCH_PM_ACPI_MMIO_ADDR +
 				EFCH_PM_ACPI_MMIO_WDT_OFFSET;
+
+		val = sp5100_tco_read_pm_reg8(EFCH_PM_DECODEEN);
+		if (dmi_check_system(sp5100_tco_efch_alias_only_dmi)) {
+			if (alt_mmio_addr &&
+			    !(val & EFCH_PM_DECODEEN_WDT_TMREN)) {
+				dev_info(dev, "Enabling watchdog timer\n");
+				sp5100_tco_update_pm_reg8(EFCH_PM_DECODEEN, 0xff,
+							  EFCH_PM_DECODEEN_WDT_TMREN);
+			}
+			break;
+		}
+
+		if (val & EFCH_PM_DECODEEN_WDT_TMREN)
+			mmio_addr = EFCH_PM_WDT_ADDR;
 		break;
 	default:
 		return -ENODEV;
