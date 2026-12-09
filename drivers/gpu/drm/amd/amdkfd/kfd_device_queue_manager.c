@@ -1555,6 +1555,7 @@ static int evict_process_queues_cpsch(struct device_queue_manager *dqm,
 	struct device *dev = dqm->dev->adev->dev;
 	struct kfd_process_device *pdd;
 	bool remove_all;
+	bool runlist_changed = false;
 	int retval = 0;
 
 	dqm_lock(dqm);
@@ -1597,6 +1598,7 @@ static int evict_process_queues_cpsch(struct device_queue_manager *dqm,
 
 		q->properties.is_active = false;
 		decrement_queue_count(dqm, qpd, q);
+		runlist_changed = true;
 
 		if (dqm->dev->kfd->shared_resources.enable_mes && !remove_all) {
 			retval = remove_queue_mes(dqm, q, qpd);
@@ -1620,11 +1622,16 @@ static int evict_process_queues_cpsch(struct device_queue_manager *dqm,
 
 	if (!dqm->dev->kfd->shared_resources.enable_mes) {
 		pdd->last_evict_timestamp = get_jiffies_64();
-		retval = execute_queues_cpsch(dqm,
-					      qpd->is_debug ?
-					      KFD_UNMAP_QUEUES_FILTER_ALL_QUEUES :
-					      KFD_UNMAP_QUEUES_FILTER_DYNAMIC_QUEUES, 0,
-					      USE_DEFAULT_GRACE_PERIOD);
+		/* Resubmitting the runlist preempts the queues of every
+		 * process on this device. Skip it if this process had no
+		 * active queue here, because the runlist is unchanged then.
+		 */
+		if (runlist_changed || qpd->is_debug)
+			retval = execute_queues_cpsch(dqm,
+						      qpd->is_debug ?
+						      KFD_UNMAP_QUEUES_FILTER_ALL_QUEUES :
+						      KFD_UNMAP_QUEUES_FILTER_DYNAMIC_QUEUES, 0,
+						      USE_DEFAULT_GRACE_PERIOD);
 	}
 
 out:
@@ -1784,6 +1791,7 @@ static int restore_process_queues_cpsch(struct device_queue_manager *dqm,
 	struct device *dev = dqm->dev->adev->dev;
 	struct kfd_process_device *pdd;
 	uint64_t eviction_duration;
+	bool runlist_changed = false;
 	int retval = 0;
 
 	pdd = qpd_to_pdd(qpd);
@@ -1818,6 +1826,7 @@ static int restore_process_queues_cpsch(struct device_queue_manager *dqm,
 
 		q->properties.is_active = true;
 		increment_queue_count(dqm, &pdd->qpd, q);
+		runlist_changed = true;
 
 		retval = dqm_repin_mqd_bo(dqm, q);
 		if (retval) {
@@ -1835,7 +1844,13 @@ static int restore_process_queues_cpsch(struct device_queue_manager *dqm,
 			}
 		}
 	}
-	if (!dqm->dev->kfd->shared_resources.enable_mes)
+	/*
+	 * Keep the unconditional runlist update for debug processes. Otherwise,
+	 * if no queue became active, defer the updated PD base to the next
+	 * runlist submission.
+	 */
+	if (!dqm->dev->kfd->shared_resources.enable_mes &&
+	    (runlist_changed || qpd->is_debug))
 		retval = execute_queues_cpsch(dqm,
 					      KFD_UNMAP_QUEUES_FILTER_DYNAMIC_QUEUES, 0, USE_DEFAULT_GRACE_PERIOD);
 	eviction_duration = get_jiffies_64() - pdd->last_evict_timestamp;
