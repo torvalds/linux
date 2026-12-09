@@ -25,6 +25,7 @@ struct backend_info {
 	unsigned		major;
 	unsigned		minor;
 	char			*mode;
+	bool			device_ref;
 };
 
 static struct kmem_cache *xen_blkif_cachep;
@@ -339,6 +340,11 @@ static int xen_blkif_disconnect(struct xen_blkif *blkif)
 	}
 	if (busy)
 		return -EBUSY;
+
+	if (blkif->be->device_ref) {
+		put_device(&blkif->be->dev->dev);
+		blkif->be->device_ref = false;
+	}
 
 	blkif->nr_ring_pages = 0;
 	/*
@@ -1083,6 +1089,9 @@ static int connect_ring(struct backend_info *be)
 	unsigned int ring_page_order;
 
 	pr_debug("%s %s\n", __func__, dev->otherend);
+
+	be->device_ref = true;
+	get_device(&dev->dev);
 
 	blkif->blk_protocol = BLKIF_PROTOCOL_DEFAULT;
 	err = xenbus_scanf(XBT_NIL, dev->otherend, "protocol",

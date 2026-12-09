@@ -284,6 +284,7 @@ struct xenvif {
 	u8               fe_dev_addr[6];
 	struct list_head fe_mcast_addr;
 	unsigned int     fe_mcast_count;
+	spinlock_t       fe_mcast_lock; /* serialises list updates */
 
 	/* Frontend feature information. */
 	int gso_mask;
