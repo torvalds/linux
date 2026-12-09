@@ -2021,6 +2021,7 @@ bool cpu_supports_bbml3(void)
 		/* Erratum 3683289 fixed in r1p1 */
 		MIDR_RANGE(MIDR_C1_ULTRA, 1, 1, 0xf, 0xf),
 		MIDR_RANGE(MIDR_C1_PREMIUM, 1, 1, 0xf, 0xf),
+		MIDR_RANGE(MIDR_QCOM_ORYON_104, 6, 0, 6, 0xf),
 		{}
 	};
 	u64 mmfr2 = __read_sysreg_by_encoding(SYS_ID_AA64MMFR2_EL1);
