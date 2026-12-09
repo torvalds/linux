@@ -148,6 +148,8 @@ struct mana_txq {
 	bool napi_initialized;
 
 	struct mana_stats_tx stats;
+	unsigned long last_tx_timeout;
+	u16 last_timeout_dim_cnt;
 };
 
 /* skb data and frags dma mappings */
@@ -452,6 +454,7 @@ struct mana_tx_qp {
 struct mana_ethtool_stats {
 	u64 stop_queue;
 	u64 wake_queue;
+	u64 tx_timeout_cqe_poll;
 	u64 tx_cqe_err;
 	u64 tx_cqe_unknown_type;
 	u64 tx_linear_pkt_cnt;

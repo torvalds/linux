@@ -959,11 +959,45 @@ out:
 	return err;
 }
 
+static bool mana_tx_multi_queue_stalled(struct net_device *netdev)
+{
+	struct mana_port_context *apc = netdev_priv(netdev);
+	bool queue_stalled = false;
+	struct netdev_queue *nq;
+	unsigned int i;
+
+	for (i = 0; i < apc->num_queues; i++) {
+		nq = netdev_get_tx_queue(netdev, i);
+
+		if (!netif_xmit_stopped(nq))
+			continue;
+
+		/* Paired with WRITE_ONCE() + smp_mb...() in
+		 * netdev_tx_sent_queue() and netif_tx_stop_queue().
+		 */
+		smp_mb();
+
+		if (!time_after(jiffies, READ_ONCE(nq->trans_start) +
+				netdev->watchdog_timeo))
+			continue;
+
+		if (queue_stalled)
+			return true;
+
+		queue_stalled = true;
+	}
+
+	return false;
+}
+
 static void mana_tx_timeout(struct net_device *netdev, unsigned int txqueue)
 {
 	struct mana_port_context *apc = netdev_priv(netdev);
 	struct mana_context *ac = apc->ac;
 	struct gdma_context *gc = ac->gdma_dev->gdma_context;
+	u16 last_dim_event_ctr, dim_event_ctr;
+	struct mana_tx_qp *tx_qp;
+	unsigned long last;
 
 	/* Debug knob for bringup/qualification: when set, log the timeout and
 	 * skip the reset so the failing state is preserved for telemetry.
@@ -980,9 +1014,48 @@ static void mana_tx_timeout(struct net_device *netdev, unsigned int txqueue)
 	if (test_bit(GC_IN_SERVICE, &gc->flags))
 		return;
 
-	/* Note: If there are pending queue reset work for this port(apc),
-	 * subsequent request queued up from here are ignored. This is because
-	 * we are using the same work instance per port(apc).
+	if (!apc->port_is_up || txqueue >= apc->num_queues)
+		return;
+
+	tx_qp = apc->tx_qp[txqueue];
+	last = READ_ONCE(tx_qp->txq.last_tx_timeout);
+	last_dim_event_ctr = READ_ONCE(tx_qp->txq.last_timeout_dim_cnt);
+	dim_event_ctr = READ_ONCE(tx_qp->tx_cq.dim_event_ctr);
+	WRITE_ONCE(tx_qp->txq.last_tx_timeout, jiffies);
+	WRITE_ONCE(tx_qp->txq.last_timeout_dim_cnt, dim_event_ctr);
+
+	/* If more than one queue is stalled or if particular queue has been
+	 * stalled again within 2 * timeout, progress to port level
+	 * reset recovery.
+	 */
+	if (mana_tx_multi_queue_stalled(netdev) ||
+	    (last && time_before_eq(jiffies, last +
+	     2 * netdev->watchdog_timeo)))
+		goto reset;
+
+	/* dim_event_ctr is only incremented from the EQ interrupt path
+	 *  and not by the napi_schedule() below. If it has not moved since
+	 *  the previous timeout on this queue, no interrupt arrived for this
+	 *  CQ even after the previous CQ poll re-armed it, e.g. because the
+	 *  parent EQ lost its MSI-X. Polling the CQ again will not help.
+	 */
+	if (last && last_dim_event_ctr == dim_event_ctr)
+		goto reset;
+
+	/* Try to recover by polling the TX CQ for completions before
+	 * escalating to a port level reset.
+	 */
+	apc->eth_stats.tx_timeout_cqe_poll++;
+	netdev_info(netdev,
+		    "TX timeout on queue %u: polling TX CQ\n", txqueue);
+	napi_schedule(&tx_qp->tx_cq.napi);
+	return;
+
+reset:
+	/* Note: If there are pending queue reset work for this
+	 * port(apc), subsequent request queued up from here are
+	 * ignored. This is because we are using the same work
+	 * instance per port(apc).
 	 */
 	queue_work(ac->per_port_queue_reset_wq, &apc->queue_reset_work);
 }

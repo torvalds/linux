@@ -22,6 +22,8 @@ static const struct mana_stats_desc mana_eth_stats[] = {
 				       tx_linear_pkt_cnt)},
 	{"rx_cqe_unknown_type", offsetof(struct mana_ethtool_stats,
 					rx_cqe_unknown_type)},
+	{"tx_timeout_cqe_poll", offsetof(struct mana_ethtool_stats,
+					tx_timeout_cqe_poll)},
 };
 
 static const struct mana_stats_desc mana_hc_stats[] = {
