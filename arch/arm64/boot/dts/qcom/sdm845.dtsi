@@ -4749,6 +4749,8 @@
 				operating-points-v2 = <&dp_opp_table>;
 				power-domains = <&rpmhpd SDM845_CX>;
 
+				#sound-dai-cells = <0>;
+
 				ports {
 					#address-cells = <1>;
 					#size-cells = <0>;
