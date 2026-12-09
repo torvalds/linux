@@ -905,7 +905,17 @@ static void mtd_set_dev_defaults(struct mtd_info *mtd)
 	} else {
 		pr_debug("mtd device won't show a device symlink in sysfs\n");
 	}
+}
 
+/**
+ * mtd_init_master - initialize the partition list and locks of a master
+ * @mtd: MTD device without a parent
+ *
+ * Partitions use the locks of their master, so this must run before the
+ * master is registered.
+ */
+static void mtd_init_master(struct mtd_info *mtd)
+{
 	INIT_LIST_HEAD(&mtd->partitions);
 	mutex_init(&mtd->master.partitions_lock);
 	mutex_init(&mtd->master.chrdev_lock);
@@ -1117,6 +1127,7 @@ int mtd_device_parse_register(struct mtd_info *mtd, const char * const *types,
 	int ret, err;
 
 	mtd_set_dev_defaults(mtd);
+	mtd_init_master(mtd);
 
 	ret = mtd_otp_nvmem_add(mtd);
 	if (ret)
