@@ -618,6 +618,8 @@ static int mctp_compat_ioctl(struct socket *sock, unsigned int cmd,
 	/* These have compatible ptr layouts */
 	case SIOCMCTPALLOCTAG:
 	case SIOCMCTPDROPTAG:
+	case SIOCMCTPALLOCTAG2:
+	case SIOCMCTPDROPTAG2:
 		return mctp_ioctl(sock, cmd, (unsigned long)argp);
 	}
 
