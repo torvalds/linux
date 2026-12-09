@@ -94,7 +94,7 @@ qce_skcipher_async_req_handle(struct crypto_async_request *async_req)
 	}
 	if (rctx->dst_nents < 0) {
 		dev_err(qce->dev, "Invalid numbers of dst SG.\n");
-		return -rctx->dst_nents;
+		return rctx->dst_nents;
 	}
 
 	rctx->dst_nents += 1;
