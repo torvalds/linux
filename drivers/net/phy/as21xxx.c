@@ -834,7 +834,7 @@ static int as21xxx_led_hw_control_get(struct phy_device *phydev, u8 index,
 static int as21xxx_led_hw_control_set(struct phy_device *phydev, u8 index,
 				      unsigned long rules)
 {
-	u16 val = 0;
+	u16 val;
 	int i;
 
 	if (index > AEON_MAX_LEDS)
@@ -845,6 +845,9 @@ static int as21xxx_led_hw_control_set(struct phy_device *phydev, u8 index,
 			val = as21xxx_led_supported_pattern[i].val;
 			break;
 		}
+
+	if (i == ARRAY_SIZE(as21xxx_led_supported_pattern))
+		return -EOPNOTSUPP;
 
 	return phy_modify_mmd(phydev, MDIO_MMD_VEND1,
 			      VEND1_LED_REG(index),
