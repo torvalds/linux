@@ -1248,9 +1248,10 @@ static int dev_mc_fill_addr(struct sk_buff *skb, const struct net_device *dev,
 
 	if ((netnsid >= 0 &&
 	     nla_put_s32(skb, IFA_TARGET_NETNSID, netnsid)) ||
-	    nla_put(skb, IFA_MULTICAST, dev->addr_len, ha->addr) ||
-	    nla_put_u32(skb, IFA_MC_USERS, ha->refcount) ||
-	    nla_put_u32(skb, IFA_FLAGS, ha->global_use ? IFA_F_GLOBAL : 0)) {
+	    nla_put(skb, IFA_MULTICAST, ha->addr_len, ha->addr) ||
+	    nla_put_u32(skb, IFA_MC_USERS, READ_ONCE(ha->refcount)) ||
+	    nla_put_u32(skb, IFA_FLAGS,
+			READ_ONCE(ha->global_use) ? IFA_F_GLOBAL : 0)) {
 		nlmsg_cancel(skb, nlh);
 		return -EMSGSIZE;
 	}
@@ -1281,8 +1282,7 @@ static int dev_mc_dump_dev(struct net_device *dev, struct sk_buff *skb,
 	int addr_idx = 0;
 	int err = 0;
 
-	netif_addr_lock_bh(dev);
-	netdev_for_each_mc_addr(ha, dev) {
+	list_for_each_entry_rcu(ha, &dev->mc.list, list) {
 		if (addr_idx < *s_addr_idx) {
 			addr_idx++;
 			continue;
@@ -1293,7 +1293,6 @@ static int dev_mc_dump_dev(struct net_device *dev, struct sk_buff *skb,
 			break;
 		addr_idx++;
 	}
-	netif_addr_unlock_bh(dev);
 
 	*s_addr_idx = err < 0 ? addr_idx : 0;
 
