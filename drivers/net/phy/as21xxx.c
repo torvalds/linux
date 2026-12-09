@@ -218,6 +218,11 @@ static struct as21xxx_led_pattern_info as21xxx_led_supported_pattern[] = {
 		.val = VEND1_LED_REG_A_EVENT_ON_LINK
 	},
 	{
+		.pattern = BIT(TRIGGER_NETDEV_LINK_100) |
+			   BIT(TRIGGER_NETDEV_LINK_1000),
+		.val = VEND1_LED_REG_A_EVENT_ON_FE_GE
+	},
+	{
 		.pattern = BIT(TRIGGER_NETDEV_LINK_10) |
 			   BIT(TRIGGER_NETDEV_LINK_100) |
 			   BIT(TRIGGER_NETDEV_LINK_1000),
@@ -245,6 +250,17 @@ static struct as21xxx_led_pattern_info as21xxx_led_supported_pattern[] = {
 		.pattern = BIT(TRIGGER_NETDEV_TX) |
 			   BIT(TRIGGER_NETDEV_RX),
 		.val = VEND1_LED_REG_A_EVENT_BLINK_ACT
+	},
+	{
+		.pattern = BIT(TRIGGER_NETDEV_LINK) |
+			   BIT(TRIGGER_NETDEV_TX) |
+			   BIT(TRIGGER_NETDEV_RX),
+		.val = VEND1_LED_REG_A_EVENT_ON_LINK_BLINK_ACT
+	},
+	{
+		.pattern = BIT(TRIGGER_NETDEV_LINK) |
+			   BIT(TRIGGER_NETDEV_RX),
+		.val = VEND1_LED_REG_A_EVENT_ON_LINK_BLINK_RX
 	},
 	{
 		.pattern = BIT(TRIGGER_NETDEV_LINK_10) |
@@ -275,6 +291,13 @@ static struct as21xxx_led_pattern_info as21xxx_led_supported_pattern[] = {
 			   BIT(TRIGGER_NETDEV_LINK_10000) |
 			   BIT(TRIGGER_NETDEV_RX),
 		.val = VEND1_LED_REG_A_EVENT_ON_LINK_BLINK_RX
+	},
+	{
+		.pattern = BIT(TRIGGER_NETDEV_LINK_100) |
+			   BIT(TRIGGER_NETDEV_LINK_1000) |
+			   BIT(TRIGGER_NETDEV_TX) |
+			   BIT(TRIGGER_NETDEV_RX),
+		.val = VEND1_LED_REG_A_EVENT_ON_FE_GE_BLINK_ACT
 	},
 	{
 		.pattern = BIT(TRIGGER_NETDEV_LINK_10) |
