@@ -5494,6 +5494,7 @@ static struct ceph_msg *get_reply(struct ceph_connection *con,
 
 	m = ceph_msg_get(req->r_reply);
 	m->sparse_read_total = srlen;
+	ceph_msg_hand_over(m, con);
 
 	dout("get_reply tid %lld %p\n", tid, m);
 

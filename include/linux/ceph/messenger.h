@@ -506,6 +506,8 @@ struct ceph_connection {
 	u64 in_seq, in_seq_acked;  /* last message received, acked */
 
 	struct ceph_msg *in_msg;
+	struct ceph_msg *in_msg_handover;  /* see ceph_msg_hand_over() */
+	bool in_msg_withdrawn;
 	struct ceph_msg *out_msg;        /* sending message (== tail of
 					    out_sent) */
 
@@ -611,6 +613,8 @@ extern void ceph_con_send(struct ceph_connection *con, struct ceph_msg *msg);
 
 extern void ceph_msg_revoke(struct ceph_msg *msg);
 extern void ceph_msg_revoke_incoming(struct ceph_msg *msg);
+extern void ceph_msg_hand_over(struct ceph_msg *msg,
+			       struct ceph_connection *con);
 
 extern void ceph_con_keepalive(struct ceph_connection *con);
 extern bool ceph_con_keepalive_expired(struct ceph_connection *con,

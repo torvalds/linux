@@ -520,6 +520,8 @@ static void ceph_con_reset_protocol(struct ceph_connection *con)
 		ceph_msg_put(con->in_msg);
 		con->in_msg = NULL;
 	}
+	con->in_msg_handover = NULL;
+	con->in_msg_withdrawn = false;
 	if (con->out_msg) {
 		WARN_ON(con->out_msg->con != con);
 		ceph_msg_put(con->out_msg);
@@ -1890,10 +1892,29 @@ void ceph_msg_revoke_incoming(struct ceph_msg *msg)
 			ceph_con_v1_revoke_incoming(con);
 		ceph_msg_put(con->in_msg);
 		con->in_msg = NULL;
+	} else if (con->in_msg_handover == msg) {
+		dout("%s con %p msg %p withdrawn\n", __func__, con, msg);
+		con->in_msg_withdrawn = true;
 	} else {
 		dout("%s con %p msg %p not current, in_msg %p\n", __func__,
 		     con, msg, con->in_msg);
 	}
+	mutex_unlock(&con->mutex);
+}
+
+/*
+ * For an alloc_msg op: @con is to receive into @msg.  The connection takes
+ * @msg up once it has its mutex back; ceph_msg_revoke_incoming() before
+ * that withdraws it, and the connection skips the message instead.  The
+ * hand-over is the connection's state, not the message's: a request's
+ * reply message can be handed to another connection in the meantime.
+ */
+void ceph_msg_hand_over(struct ceph_msg *msg, struct ceph_connection *con)
+{
+	mutex_lock(&con->mutex);
+	msg_con_set(msg, con);
+	con->in_msg_handover = msg;
+	con->in_msg_withdrawn = false;
 	mutex_unlock(&con->mutex);
 }
 
@@ -2129,6 +2150,7 @@ int ceph_con_in_msg_alloc(struct ceph_connection *con,
 			  struct ceph_msg_header *hdr, int *skip)
 {
 	int middle_len = le32_to_cpu(hdr->middle_len);
+	bool withdrawn = false;
 	struct ceph_msg *msg;
 	int ret = 0;
 
@@ -2138,10 +2160,21 @@ int ceph_con_in_msg_alloc(struct ceph_connection *con,
 	mutex_unlock(&con->mutex);
 	msg = con->ops->alloc_msg(con, hdr, skip);
 	mutex_lock(&con->mutex);
+	if (msg && con->in_msg_handover == msg)
+		withdrawn = con->in_msg_withdrawn;
+	con->in_msg_handover = NULL;
+	con->in_msg_withdrawn = false;
 	if (con->state != CEPH_CON_S_OPEN) {
 		if (msg)
 			ceph_msg_put(msg);
 		return -EAGAIN;
+	}
+	if (withdrawn) {
+		dout("%s con %p msg %p withdrawn, skipping\n", __func__, con,
+		     msg);
+		ceph_msg_put(msg);
+		msg = NULL;
+		*skip = 1;
 	}
 	if (msg) {
 		BUG_ON(*skip);
