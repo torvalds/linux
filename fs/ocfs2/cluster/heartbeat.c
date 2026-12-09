@@ -2262,6 +2262,7 @@ static void o2hb_heartbeat_group_drop_item(struct config_group *group,
 		if (test_bit(reg->hr_region_num, o2hb_quorum_region_bitmap))
 			quorum_region = 1;
 		clear_bit(reg->hr_region_num, o2hb_quorum_region_bitmap);
+		clear_bit(reg->hr_region_num, o2hb_failed_region_bitmap);
 		spin_unlock(&o2hb_live_lock);
 		printk(KERN_NOTICE "o2hb: Heartbeat %s on region %s (%pg)\n",
 		       ((atomic_read(&reg->hr_steady_iterations) == 0) ?
