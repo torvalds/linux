@@ -43,8 +43,6 @@ struct ip_sf_socklist {
 	__be32			sl_addr[] __counted_by(sl_max);
 };
 
-#define IP_SFBLOCK	10	/* allocate this many at once */
-
 /* ip_mc_socklist is real list now. Speed is not argument;
    this list never used in fast path code
  */
