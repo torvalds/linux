@@ -111,6 +111,7 @@
 #include <linux/init.h>
 #include <linux/highmem.h>
 #include <linux/user_namespace.h>
+#include <linux/time_namespace.h>
 #include <linux/static_key.h>
 #include <linux/memcontrol.h>
 #include <linux/prefetch.h>
@@ -3147,6 +3148,7 @@ int __sock_cmsg_send(struct sock *sk, struct cmsghdr *cmsg,
 
 		switch (sk->sk_clockid) {
 		case CLOCK_MONOTONIC:
+			txtime = timens_ktime_to_host(CLOCK_MONOTONIC, txtime);
 			tmin = 1;
 			break;
 		case CLOCK_REALTIME:
