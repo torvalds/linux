@@ -493,6 +493,16 @@ static int cdns_xspi_wait_for_controller_idle(struct cdns_xspi_dev *cdns_xspi)
 					  100, 1000);
 }
 
+static u32 cdns_xspi_clear_irq_status(struct cdns_xspi_dev *cdns_xspi)
+{
+	u32 irq_status;
+
+	irq_status = readl(cdns_xspi->iobase + CDNS_XSPI_INTR_STATUS_REG);
+	writel(irq_status, cdns_xspi->iobase + CDNS_XSPI_INTR_STATUS_REG);
+
+	return irq_status;
+}
+
 static int cdns_xspi_set_stig_mode(struct cdns_xspi_dev *cdns_xspi)
 {
 	int ret;
@@ -685,6 +695,8 @@ static int cdns_xspi_send_stig_command(struct cdns_xspi_dev *cdns_xspi,
 	if (ret)
 		return ret;
 
+	cdns_xspi_clear_irq_status(cdns_xspi);
+
 	reinit_completion(&cdns_xspi->cmd_complete);
 	reinit_completion(&cdns_xspi->sdma_complete);
 	cdns_xspi->set_interrupts_handler(cdns_xspi, true);
@@ -834,8 +846,7 @@ static irqreturn_t cdns_xspi_irq_handler(int this_irq, void *dev)
 	u32 irq_status;
 	irqreturn_t result = IRQ_NONE;
 
-	irq_status = readl(cdns_xspi->iobase + CDNS_XSPI_INTR_STATUS_REG);
-	writel(irq_status, cdns_xspi->iobase + CDNS_XSPI_INTR_STATUS_REG);
+	irq_status = cdns_xspi_clear_irq_status(cdns_xspi);
 
 	if (irq_status &
 	    (CDNS_XSPI_SDMA_ERROR | CDNS_XSPI_SDMA_TRIGGER |
@@ -1309,6 +1320,7 @@ static int cdns_xspi_transfer_one_message_b0(struct spi_controller *controller,
 				if (!cdns_xspi_is_stig_ready(cdns_xspi, true))
 					goto out;
 			} else {
+				cdns_xspi_clear_irq_status(cdns_xspi);
 				cdns_xspi_prepare_generic(cs, txd, 1, true, cmd_regs);
 				cdns_xspi_trigger_command(cdns_xspi, cmd_regs);
 				cdns_xspi_prepare_transfer(cs, 1, current_transfer_len - 1,
