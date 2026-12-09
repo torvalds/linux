@@ -2930,6 +2930,7 @@ static void btrfs_zone_finish_endio_workfn(struct work_struct *work)
 
 	wait_on_extent_buffer_writeback(bg->last_eb);
 	free_extent_buffer(bg->last_eb);
+	bg->last_eb = NULL;
 	ret = do_zone_finish(bg, true);
 	if (ret)
 		btrfs_handle_fs_error(bg->fs_info, ret,
@@ -2944,7 +2945,7 @@ void btrfs_schedule_zone_finish_bg(struct btrfs_block_group *bg,
 	    eb->start + eb->len * 2 <= bg->start + bg->zone_capacity)
 		return;
 
-	if (WARN_ON(bg->zone_finish_work.func == btrfs_zone_finish_endio_workfn)) {
+	if (WARN_ON(bg->last_eb)) {
 		btrfs_err(bg->fs_info, "double scheduling of bg %llu zone finishing",
 			  bg->start);
 		return;
