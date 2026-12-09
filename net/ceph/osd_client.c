@@ -1474,6 +1474,14 @@ static void unlink_request(struct ceph_osd *osd, struct ceph_osd_request *req)
 	dout("%s osd %p osd%d req %p tid %llu\n", __func__, osd, osd->o_osd,
 	     req, req->r_tid);
 
+	/*
+	 * A reply that is being received for it is of no use now, and the
+	 * connection's worker looks the request up as it goes through a
+	 * sparse reply: revoke it while the request can still be found.
+	 */
+	if (req->r_reply)
+		ceph_msg_revoke_incoming(req->r_reply);
+
 	req->r_osd = NULL;
 	spin_lock(&osd->o_requests_lock);
 	erase_request(&osd->o_requests, req);
@@ -2505,18 +2513,19 @@ static void finish_request(struct ceph_osd_request *req)
 
 	req->r_end_latency = ktime_get();
 
-	if (req->r_osd)
-		unlink_request(req->r_osd, req);
-	atomic_dec(&osdc->num_requests);
-
 	/*
 	 * If an OSD has failed or returned and a request has been sent
 	 * twice, it's possible to get a reply and end up here while the
 	 * request message is queued for delivery.  We will ignore the
 	 * reply, so not a big deal, but better to try and catch it.
+	 * unlink_request() revokes the reply.
 	 */
 	ceph_msg_revoke(req->r_request);
-	ceph_msg_revoke_incoming(req->r_reply);
+	if (req->r_osd)
+		unlink_request(req->r_osd, req);
+	else
+		ceph_msg_revoke_incoming(req->r_reply);
+	atomic_dec(&osdc->num_requests);
 }
 
 static void __complete_request(struct ceph_osd_request *req)
