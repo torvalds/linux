@@ -18,6 +18,7 @@ struct squashfs_inode_info {
 	unsigned int	xattr_count;
 	int		parent;
 	bool		has_xattr;
+	bool		has_fragment;
 	union {
 		struct {
 			u64		fragment_block;
