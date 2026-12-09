@@ -145,16 +145,6 @@ static int erofs_init_device(struct erofs_buf *buf, struct super_block *sb,
 	if (IS_ERR(dis))
 		return PTR_ERR(dis);
 
-	if (!sbi->devs->flatdev && !dif->path) {
-		if (!dis->tag[0]) {
-			erofs_err(sb, "empty device tag @ pos %llu", *pos);
-			return -EINVAL;
-		}
-		dif->path = kmemdup_nul(dis->tag, sizeof(dis->tag), GFP_KERNEL);
-		if (!dif->path)
-			return -ENOMEM;
-	}
-
 	if (!sbi->devs->flatdev) {
 		file = erofs_is_fileio_mode(sbi) ?
 				filp_open(dif->path, O_RDONLY | O_LARGEFILE, 0) :
