@@ -206,6 +206,7 @@ static int pci_revert_fw_address(struct resource *res, struct pci_dev *dev,
 	struct resource *root, *conflict;
 	resource_size_t fw_addr, start, end;
 	const char *res_name = pci_resource_name(dev, resno);
+	int ret;
 
 	fw_addr = pcibios_retrieve_fw_addr(dev, resno);
 	if (!fw_addr)
@@ -222,8 +223,10 @@ static int pci_revert_fw_address(struct resource *res, struct pci_dev *dev,
 		 * If dev is behind a bridge, accesses will only reach it
 		 * if res is inside the relevant bridge window.
 		 */
-		if (pci_upstream_bridge(dev))
-			return -ENXIO;
+		if (pci_upstream_bridge(dev)) {
+			ret = -ENXIO;
+			goto restore;
+		}
 
 		/*
 		 * On the root bus, assume the host bridge will forward
@@ -240,12 +243,16 @@ static int pci_revert_fw_address(struct resource *res, struct pci_dev *dev,
 	if (conflict) {
 		pci_info(dev, "%s %pR: conflicts with %s %pR\n", res_name, res,
 			 conflict->name, conflict);
-		res->start = start;
-		res->end = end;
-		res->flags |= IORESOURCE_UNSET;
-		return -EBUSY;
+		ret = -EBUSY;
+		goto restore;
 	}
 	return 0;
+
+restore:
+	res->start = start;
+	res->end = end;
+	res->flags |= IORESOURCE_UNSET;
+	return ret;
 }
 
 /*
