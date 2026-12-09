@@ -724,6 +724,10 @@
 	};
 };
 
+&pm8550vs_c {
+	status = "okay";
+};
+
 &pm8550vs_d {
 	status = "okay";
 };
