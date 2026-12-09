@@ -772,10 +772,8 @@ static int cdns_xspi_mem_op_execute(struct spi_mem *mem,
 	return ret;
 }
 
-static bool cdns_xspi_supports_op(struct spi_mem *mem,
-				  const struct spi_mem_op *op)
+static int cdns_xspi_setup(struct spi_device *spi)
 {
-	struct spi_device *spi = mem->spi;
 	struct device *dev = &spi->dev;
 	u32 value;
 
@@ -817,10 +815,7 @@ static bool cdns_xspi_supports_op(struct spi_mem *mem,
 		}
 	}
 
-	if (!spi_mem_default_supports_op(mem, op))
-		return false;
-
-	return true;
+	return 0;
 }
 
 static int cdns_xspi_adjust_mem_op_size(struct spi_mem *mem, struct spi_mem_op *op)
@@ -834,7 +829,6 @@ static int cdns_xspi_adjust_mem_op_size(struct spi_mem *mem, struct spi_mem_op *
 }
 
 static const struct spi_controller_mem_ops cadence_xspi_mem_ops = {
-	.supports_op = PTR_IF(IS_ENABLED(CONFIG_ACPI), cdns_xspi_supports_op),
 	.exec_op = cdns_xspi_mem_op_execute,
 	.adjust_op_size = cdns_xspi_adjust_mem_op_size,
 };
@@ -1131,7 +1125,6 @@ static int marvell_xspi_sdma_handle(struct cdns_xspi_dev *cdns_xspi)
 }
 
 static const struct spi_controller_mem_ops marvell_xspi_mem_ops = {
-	.supports_op = PTR_IF(IS_ENABLED(CONFIG_ACPI), cdns_xspi_supports_op),
 	.exec_op = marvell_xspi_mem_op_execute,
 	.adjust_op_size = cdns_xspi_adjust_mem_op_size,
 };
@@ -1415,6 +1408,8 @@ static int cdns_xspi_probe(struct platform_device *pdev)
 	host->mode_bits = SPI_3WIRE | SPI_TX_DUAL  | SPI_TX_QUAD  |
 		SPI_RX_DUAL | SPI_RX_QUAD | SPI_TX_OCTAL | SPI_RX_OCTAL |
 		SPI_MODE_0  | SPI_MODE_3;
+	if (has_acpi_companion(dev))
+		host->setup = cdns_xspi_setup;
 
 	cdns_xspi = spi_controller_get_devdata(host);
 	cdns_xspi->driver_data = device_get_match_data(dev);
