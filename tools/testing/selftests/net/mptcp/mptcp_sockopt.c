@@ -743,7 +743,8 @@ static void test_ip_tos_sockopt(int fd)
 	if (r != 0)
 		die_perror("getsockopt IP_TOS");
 
-	if (tos_in != tos_out)
+	/* Stream sockets preserve ECN bits; compare only the DSCP bits. */
+	if (tos_in != (tos_out & 0xfc))
 		xerror("tos %x != %x socklen_t %d\n", tos_in, tos_out, s);
 
 	if (s != 1)
