@@ -706,39 +706,49 @@ static inline bool cpusets_are_exclusive(struct cpuset *cs1, struct cpuset *cs2)
 }
 
 /**
- * cpus_excl_conflict - Check if two cpusets have exclusive CPU conflicts
- * @trial:	the trial cpuset to be checked
- * @sibling:	a sibling cpuset to be checked against
- * @xcpus_changed: set if exclusive_cpus has been set
+ * siblings_excl_conflict - Check a cpuset change for sibling conflicts
+ * @cur:	Cpuset being updated, which must have a parent
+ * @trial:	Copy of @cur with the proposed changes
  *
- * Returns: true if CPU exclusivity conflict exists, false otherwise
+ * On v2, siblings' explicit exclusive CPU masks must be disjoint. A change
+ * to the exclusive mask must also leave at least one allowed CPU for each
+ * sibling with a nonempty allowed CPU mask.
  *
- * Conflict detection rules:
- *  o cgroup v1
- *    See cpuset1_cpus_excl_conflict()
- *  o cgroup v2
- *    - The exclusive_cpus values cannot overlap.
- *    - New exclusive_cpus cannot be a superset of a sibling's cpus_allowed.
+ * Context: Caller holds cpuset_mutex and rcu_read_lock().
+ * Return: %true if @trial conflicts with an online sibling, %false otherwise.
  */
-static inline bool cpus_excl_conflict(struct cpuset *trial, struct cpuset *sibling,
-				      bool xcpus_changed)
+static bool siblings_excl_conflict(struct cpuset *cur, struct cpuset *trial)
 {
+	struct cgroup_subsys_state *css;
+	struct cpuset *sibling;
+	bool xcpus_changed;
+
 	if (!cpuset_v2())
-		return cpuset1_cpus_excl_conflict(trial, sibling);
+		return cpuset1_siblings_excl_conflict(cur, trial);
 
-	/* The cpus_allowed of a sibling cpuset cannot be a subset of the new exclusive_cpus */
-	if (xcpus_changed && !cpumask_empty(sibling->cpus_allowed) &&
-	    cpumask_subset(sibling->cpus_allowed, trial->exclusive_cpus))
-		return true;
+	xcpus_changed = !cpumask_equal(cur->exclusive_cpus, trial->exclusive_cpus);
 
-	/* Exclusive_cpus cannot intersect */
-	return cpumask_intersects(trial->exclusive_cpus, sibling->exclusive_cpus);
-}
+	/*
+	 * On v2 an unchanged, empty exclusive CPU mask cannot conflict with
+	 * a sibling's CPU masks. Only the top cpuset is memory-exclusive.
+	 */
+	if (cs_is_member(cur) && !xcpus_changed &&
+	    cpumask_empty(trial->exclusive_cpus))
+		return false;
 
-static inline bool mems_excl_conflict(struct cpuset *cs1, struct cpuset *cs2)
-{
-	if ((is_mem_exclusive(cs1) || is_mem_exclusive(cs2)))
-		return nodes_intersects(cs1->mems_allowed, cs2->mems_allowed);
+	cpuset_for_each_child(sibling, css, parent_cs(cur)) {
+		if (sibling == cur)
+			continue;
+
+		/* New exclusive CPUs must leave siblings with allowed CPUs. */
+		if (xcpus_changed && !cpumask_empty(sibling->cpus_allowed) &&
+		    cpumask_subset(sibling->cpus_allowed, trial->exclusive_cpus))
+			return true;
+
+		if (cpumask_intersects(trial->exclusive_cpus, sibling->exclusive_cpus))
+			return true;
+	}
+
 	return false;
 }
 
@@ -764,9 +774,6 @@ static inline bool mems_excl_conflict(struct cpuset *cs1, struct cpuset *cs2)
 
 int validate_change(struct cpuset *cur, struct cpuset *trial)
 {
-	struct cgroup_subsys_state *css;
-	struct cpuset *c, *par;
-	bool xcpus_changed;
 	int ret = 0;
 
 	rcu_read_lock();
@@ -779,8 +786,6 @@ int validate_change(struct cpuset *cur, struct cpuset *trial)
 	/* Remaining checks don't apply to root cpuset */
 	if (cur == &top_cpuset)
 		goto out;
-
-	par = parent_cs(cur);
 
 	/*
 	 * We can't shrink if we won't have enough room for SCHED_DEADLINE
@@ -805,32 +810,7 @@ int validate_change(struct cpuset *cur, struct cpuset *trial)
 	    !cpuset_cpumask_can_shrink(cur->effective_cpus, user_xcpus(trial)))
 		goto out;
 
-	xcpus_changed = !cpumask_equal(cur->exclusive_cpus, trial->exclusive_cpus);
-
-	/*
-	 * On v2 an unchanged, empty exclusive CPU mask cannot conflict with
-	 * a sibling's CPU masks. Only the top cpuset is memory-exclusive.
-	 */
-	if (cpuset_v2() && cs_is_member(cur) && !xcpus_changed &&
-	    cpumask_empty(trial->exclusive_cpus))
-		goto valid;
-
-	/*
-	 * If either I or some sibling (!= me) is exclusive, we can't
-	 * overlap. exclusive_cpus cannot overlap with each other if set.
-	 */
-	ret = -EINVAL;
-	cpuset_for_each_child(c, css, par) {
-		if (c == cur)
-			continue;
-		if (cpus_excl_conflict(trial, c, xcpus_changed))
-			goto out;
-		if (mems_excl_conflict(trial, c))
-			goto out;
-	}
-
-valid:
-	ret = 0;
+	ret = siblings_excl_conflict(cur, trial) ? -EINVAL : 0;
 out:
 	rcu_read_unlock();
 	return ret;

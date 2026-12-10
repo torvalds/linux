@@ -382,21 +382,35 @@ out:
 	return ret;
 }
 
-/*
- * cpuset1_cpus_excl_conflict() - Check if two cpusets have exclusive CPU conflicts
- *                                to legacy (v1)
- * @cs1: first cpuset to check
- * @cs2: second cpuset to check
+/**
+ * cpuset1_siblings_excl_conflict - Check v1 sibling CPU and memory exclusivity
+ * @cur:	Cpuset being updated, which must have a parent
+ * @trial:	Copy of @cur with the proposed changes
  *
- * Returns: true if CPU exclusivity conflict exists, false otherwise
+ * If either cpuset is CPU-exclusive, their allowed CPU masks must be
+ * disjoint. If either is memory-exclusive, their allowed memory nodes
+ * must be disjoint.
  *
- * If either cpuset is CPU exclusive, their allowed CPUs cannot intersect.
+ * Context: Caller holds cpuset_mutex and rcu_read_lock().
+ * Return: %true if @trial conflicts with an online sibling, %false otherwise.
  */
-bool cpuset1_cpus_excl_conflict(struct cpuset *cs1, struct cpuset *cs2)
+bool cpuset1_siblings_excl_conflict(struct cpuset *cur, struct cpuset *trial)
 {
-	if (is_cpu_exclusive(cs1) || is_cpu_exclusive(cs2))
-		return cpumask_intersects(cs1->cpus_allowed,
-					  cs2->cpus_allowed);
+	struct cgroup_subsys_state *css;
+	struct cpuset *sibling;
+
+	cpuset_for_each_child(sibling, css, parent_cs(cur)) {
+		if (sibling == cur)
+			continue;
+
+		if ((is_cpu_exclusive(trial) || is_cpu_exclusive(sibling)) &&
+		    cpumask_intersects(trial->cpus_allowed, sibling->cpus_allowed))
+			return true;
+
+		if ((is_mem_exclusive(trial) || is_mem_exclusive(sibling)) &&
+		    nodes_intersects(trial->mems_allowed, sibling->mems_allowed))
+			return true;
+	}
 
 	return false;
 }
