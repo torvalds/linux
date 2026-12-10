@@ -3965,7 +3965,7 @@ static void handle_cap_grant(struct inode *inode,
 	}
 
 	if ((extra_info->issued & CEPH_CAP_XATTR_EXCL) == 0 &&
-	    grant->xattr_len) {
+	    grant->xattr_len && xattr_buf) {
 		int len = le32_to_cpu(grant->xattr_len);
 		u64 version = le64_to_cpu(grant->xattr_version);
 
@@ -4772,6 +4772,20 @@ void ceph_handle_caps(struct ceph_mds_session *session,
 	if (msg->front.iov_len < sizeof(*h))
 		goto bad;
 	h = msg->front.iov_base;
+
+	/*
+	 * The xattr blob lives in the middle segment, which the messenger
+	 * only allocates when the message header says it is non-empty.
+	 */
+	if (le32_to_cpu(h->xattr_len) &&
+	    (!msg->middle ||
+	     msg->middle->vec.iov_len != le32_to_cpu(h->xattr_len))) {
+		pr_err_ratelimited_client(cl,
+			"mds%d caps msg xattr_len %u mismatch\n",
+			session->s_mds, le32_to_cpu(h->xattr_len));
+		goto bad;
+	}
+
 	op = le32_to_cpu(h->op);
 	vino.ino = le64_to_cpu(h->ino);
 	vino.snap = CEPH_NOSNAP;
