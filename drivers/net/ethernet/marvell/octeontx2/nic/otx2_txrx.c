@@ -442,7 +442,9 @@ int otx2_refill_pool_ptrs(void *dev, struct otx2_cq_queue *cq)
 	while (cq->pool_ptrs) {
 		if (otx2_alloc_buffer(pfvf, cq, &bufptr))
 			break;
-		otx2_aura_freeptr(pfvf, cq->cq_idx, bufptr + OTX2_HEAD_ROOM);
+		otx2_aura_freeptr(pfvf, cq->cq_idx,
+				  cq->rbpool->xsk_pool ? bufptr :
+				  bufptr + OTX2_HEAD_ROOM);
 		cq->pool_ptrs--;
 	}
 
