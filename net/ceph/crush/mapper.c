@@ -219,6 +219,10 @@ static int bucket_tree_choose(const struct crush_bucket_tree *bucket,
 			n = right(n);
 	}
 
+	/* node weights may still lead to a leaf past the last item */
+	if ((n >> 1) >= bucket->h.size)
+		return CRUSH_ITEM_NONE;
+
 	return bucket->h.items[n >> 1];
 }
 

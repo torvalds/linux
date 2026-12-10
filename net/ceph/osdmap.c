@@ -2,6 +2,7 @@
 
 #include <linux/ceph/ceph_debug.h>
 
+#include <linux/log2.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 
@@ -105,6 +106,14 @@ static int crush_decode_tree_bucket(void **p, void *end,
 	int j;
 	dout("crush_decode_tree_bucket %p to %p\n", *p, end);
 	ceph_decode_8_safe(p, end, b->num_nodes, bad);
+	/*
+	 * Items are the odd leaves of a complete binary tree rooted at
+	 * node num_nodes / 2, so a non-empty bucket needs a power of two
+	 * number of nodes with a leaf for each item.
+	 */
+	if (b->h.size && (!is_power_of_2(b->num_nodes) ||
+			  b->num_nodes / 2 < b->h.size))
+		goto bad;
 	b->node_weights = kcalloc(b->num_nodes, sizeof(u32), GFP_NOFS);
 	if (b->node_weights == NULL)
 		return -ENOMEM;
