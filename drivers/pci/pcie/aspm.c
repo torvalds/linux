@@ -375,7 +375,7 @@ static void pcie_set_clkpm(struct pcie_link_state *link, int enable)
 	pcie_set_clkpm_nocheck(link, enable);
 }
 
-static void pcie_clkpm_cap_init(struct pcie_link_state *link, int blacklist)
+static void pcie_clkpm_cap_init(struct pcie_link_state *link, bool allow_aspm)
 {
 	int capable = 1, enabled = 1;
 	u32 reg32;
@@ -398,7 +398,7 @@ static void pcie_clkpm_cap_init(struct pcie_link_state *link, int blacklist)
 	link->clkpm_enabled = enabled;
 	link->clkpm_default = enabled;
 	link->clkpm_capable = capable;
-	link->clkpm_disable = blacklist ? 1 : 0;
+	link->clkpm_disable = allow_aspm ? 0 : 1;
 }
 
 /*
@@ -931,14 +931,14 @@ static void pcie_aspm_override_default_link_state(struct pcie_link_state *link)
 	}
 }
 
-static void pcie_aspm_cap_init(struct pcie_link_state *link, int blacklist)
+static void pcie_aspm_cap_init(struct pcie_link_state *link, bool allow_aspm)
 {
 	struct pci_dev *child = link->downstream, *parent = link->pdev;
 	struct pci_dev *fn;
 	u16 parent_lnkctl, child_lnkctl;
 	struct pci_bus *linkbus = parent->subordinate;
 
-	if (blacklist) {
+	if (!allow_aspm) {
 		/* Set enabled/disable so that we will disable ASPM later */
 		link->aspm_enabled = PCIE_LINK_STATE_ASPM_ALL;
 		link->aspm_disable = PCIE_LINK_STATE_ASPM_ALL;
@@ -1126,7 +1126,7 @@ static void free_link_state(struct pcie_link_state *link)
 	kfree(link);
 }
 
-static int pcie_aspm_sanity_check(struct pci_dev *pdev)
+static bool pcie_allow_aspm(struct pci_dev *pdev)
 {
 	struct pci_dev *child;
 	u32 reg32;
@@ -1137,7 +1137,7 @@ static int pcie_aspm_sanity_check(struct pci_dev *pdev)
 	 */
 	list_for_each_entry(child, &pdev->subordinate->devices, bus_list) {
 		if (!pci_is_pcie(child))
-			return -EINVAL;
+			return false;
 
 		/*
 		 * If ASPM is disabled then we're not going to change
@@ -1155,10 +1155,10 @@ static int pcie_aspm_sanity_check(struct pci_dev *pdev)
 		pcie_capability_read_dword(child, PCI_EXP_DEVCAP, &reg32);
 		if (!(reg32 & PCI_EXP_DEVCAP_RBER) && !aspm_force) {
 			pci_info(child, "disabling ASPM on pre-1.1 PCIe device.  You can enable it with 'pcie_aspm=force'\n");
-			return -EINVAL;
+			return false;
 		}
 	}
-	return 0;
+	return true;
 }
 
 static struct pcie_link_state *alloc_pcie_link_state(struct pci_dev *pdev)
@@ -1218,7 +1218,7 @@ static void pcie_aspm_update_sysfs_visibility(struct pci_dev *pdev)
 void pcie_aspm_init_link_state(struct pci_dev *pdev)
 {
 	struct pcie_link_state *link;
-	int blacklist = !!pcie_aspm_sanity_check(pdev);
+	bool allow_aspm = pcie_allow_aspm(pdev);
 
 	if (!aspm_support_enabled)
 		return;
@@ -1252,10 +1252,10 @@ void pcie_aspm_init_link_state(struct pci_dev *pdev)
 	 * upstream links also because capable state of them can be
 	 * update through pcie_aspm_cap_init().
 	 */
-	pcie_aspm_cap_init(link, blacklist);
+	pcie_aspm_cap_init(link, allow_aspm);
 
 	/* Setup initial Clock PM state */
-	pcie_clkpm_cap_init(link, blacklist);
+	pcie_clkpm_cap_init(link, allow_aspm);
 
 	/*
 	 * At this stage drivers haven't had an opportunity to change the
