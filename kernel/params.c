@@ -143,6 +143,8 @@ static int parse_one(char *param,
 			if (!val &&
 			    !(params[i].ops->flags & KERNEL_PARAM_OPS_FL_NOARG))
 				return -EINVAL;
+			if (!params[i].ops->set)
+				return -EPERM;
 			pr_debug("handling %s with value '%s'\n", param,
 				val ? val : "no-arg");
 			kernel_param_lock(params[i].mod);
