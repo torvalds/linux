@@ -3741,8 +3741,7 @@ err_master_mfunc:
 		mlx4_multi_func_cleanup(dev);
 	}
 
-	if (mlx4_is_slave(dev))
-		mlx4_slave_destroy_special_qp_cap(dev);
+	mlx4_slave_destroy_special_qp_cap(dev);
 
 err_close:
 	mlx4_close_hca(dev);
