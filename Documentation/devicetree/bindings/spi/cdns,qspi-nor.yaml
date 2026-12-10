@@ -17,6 +17,14 @@ allOf:
           contains:
             const: xlnx,versal-ospi-1.0
     then:
+      properties:
+        resets:
+          maxItems: 1
+
+        reset-names:
+          items:
+            - const: qspi
+
       required:
         - power-domains
   - if:
@@ -28,21 +36,30 @@ allOf:
       properties:
         resets:
           minItems: 2
-          maxItems: 3
 
         reset-names:
           minItems: 2
-          maxItems: 3
-          items:
-            enum: [ qspi, qspi-ocp, rstc_ref ]
-
-    else:
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - amd,pensando-elba-qspi
+              - amd,versal2-ospi
+              - intel,lgm-qspi
+              - intel,socfpga-qspi
+              - mobileye,eyeq5-ospi
+              - renesas,rzn1-qspi
+              - ti,am654-ospi
+              - ti,k2g-qspi
+    then:
       properties:
         resets:
+          minItems: 2
           maxItems: 2
 
         reset-names:
-          minItems: 1
+          minItems: 2
           maxItems: 2
           items:
             enum: [ qspi, qspi-ocp ]
@@ -154,11 +171,11 @@ properties:
     maxItems: 1
 
   resets:
-    minItems: 2
+    minItems: 1
     maxItems: 3
 
   reset-names:
-    minItems: 2
+    minItems: 1
     maxItems: 3
     items:
       enum: [ qspi, qspi-ocp, rstc_ref ]
