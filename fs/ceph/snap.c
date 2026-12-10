@@ -1039,7 +1039,8 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 	void *p = msg->front.iov_base;
 	void *e = p + msg->front.iov_len;
 	struct ceph_mds_snap_head *h;
-	int num_split_inos, num_split_realms;
+	u32 num_split_inos, num_split_realms;
+	size_t split_len;
 	__le64 *split_inos = NULL, *split_realms = NULL;
 	int i;
 	int locked_rwsem = 0;
@@ -1060,6 +1061,14 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 	trace_len = le32_to_cpu(h->trace_len);
 	p += sizeof(*h);
 
+	/*
+	 * Both paths below step over the two lists. size_add() and
+	 * array_size() saturate, so bogus counts fail the room checks
+	 * instead of wrapping.
+	 */
+	split_len = size_add(array_size(num_split_inos, sizeof(u64)),
+			     array_size(num_split_realms, sizeof(u64)));
+
 	doutc(cl, "from mds%d op %s split %llx tracelen %d\n", mds,
 	      ceph_snap_op_name(op), split, trace_len);
 
@@ -1075,6 +1084,7 @@ void ceph_handle_snap(struct ceph_mds_client *mdsc,
 		 * (with caps) and child realms that belong to the new
 		 * child.
 		 */
+		ceph_decode_need(&p, e, split_len, bad);
 		split_inos = p;
 		p += sizeof(u64) * num_split_inos;
 		split_realms = p;
@@ -1155,9 +1165,16 @@ skip_inode:
 		 * Skip both lists just in case to ensure that 'p' is
 		 * positioned at the start of realm info, as expected by
 		 * ceph_update_snap_trace().
+		 *
+		 * If the lists do not fit, leave p at the end of the
+		 * message: ceph_update_snap_trace() then rejects the trace
+		 * as corrupt and fences I/O, and the MDS sessions are
+		 * closed below, as for any other corrupt trace.
 		 */
-		p += sizeof(u64) * num_split_inos;
-		p += sizeof(u64) * num_split_realms;
+		if (ceph_has_room(&p, e, split_len))
+			p += split_len;
+		else
+			p = e;
 	}
 
 	/*
