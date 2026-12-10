@@ -629,7 +629,6 @@ static int do_tls_setsockopt_conf(struct sock *sk, sockptr_t optval,
 	union tls_crypto_context tmp = {};
 	bool update = false;
 	int rc = 0;
-	int conf;
 
 	/* TLS and sockmap are mutually exclusive. A socket already in a
 	 * sockmap (i.e. with a psock attached) cannot be upgraded to TLS.
@@ -709,7 +708,6 @@ static int do_tls_setsockopt_conf(struct sock *sk, sockptr_t optval,
 
 	if (tx) {
 		rc = tls_set_device_offload(sk);
-		conf = TLS_HW;
 		if (!rc) {
 			TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSTXDEVICE);
 			TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSCURRTXDEVICE);
@@ -725,11 +723,10 @@ static int do_tls_setsockopt_conf(struct sock *sk, sockptr_t optval,
 				TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSTXSW);
 				TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSCURRTXSW);
 			}
-			conf = TLS_SW;
+			WRITE_ONCE(ctx->tx_conf, TLS_SW);
 		}
 	} else {
 		rc = tls_set_device_offload_rx(sk, ctx);
-		conf = TLS_HW;
 		if (!rc) {
 			TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSRXDEVICE);
 			TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSCURRRXDEVICE);
@@ -745,16 +742,12 @@ static int do_tls_setsockopt_conf(struct sock *sk, sockptr_t optval,
 				TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSRXSW);
 				TLS_INC_STATS(sock_net(sk), LINUX_MIB_TLSCURRRXSW);
 			}
-			conf = TLS_SW;
+			WRITE_ONCE(ctx->rx_conf, TLS_SW);
 		}
 		if (!update)
 			tls_sw_strparser_arm(sk, ctx);
 	}
 
-	if (tx)
-		ctx->tx_conf = conf;
-	else
-		ctx->rx_conf = conf;
 	update_sk_prot(sk, ctx);
 
 	if (update)
@@ -794,7 +787,7 @@ static int do_tls_setsockopt_tx_zc(struct sock *sk, sockptr_t optval,
 	if (value > 1)
 		return -EINVAL;
 
-	ctx->zerocopy_sendfile = value;
+	WRITE_ONCE(ctx->zerocopy_sendfile, value);
 
 	return 0;
 }
@@ -822,7 +815,7 @@ static int do_tls_setsockopt_no_pad(struct sock *sk, sockptr_t optval,
 	lock_sock(sk);
 	rc = -EINVAL;
 	if (ctx->rx_conf == TLS_SW || ctx->rx_conf == TLS_HW) {
-		ctx->rx_no_pad = val;
+		WRITE_ONCE(ctx->rx_no_pad, val);
 		tls_update_rx_zc_capable(ctx);
 		rc = 0;
 	}
@@ -1078,8 +1071,8 @@ static int tls_init(struct sock *sk)
 		goto out;
 	}
 
-	ctx->tx_conf = TLS_BASE;
-	ctx->rx_conf = TLS_BASE;
+	WRITE_ONCE(ctx->tx_conf, TLS_BASE);
+	WRITE_ONCE(ctx->rx_conf, TLS_BASE);
 	ctx->tx_max_payload_len = TLS_MAX_PAYLOAD_SIZE;
 	update_sk_prot(sk, ctx);
 out:
@@ -1105,10 +1098,8 @@ static void tls_update(struct sock *sk, struct proto *p,
 	}
 }
 
-static u16 tls_user_config(struct tls_context *ctx, bool tx)
+static u16 tls_user_config(u8 config)
 {
-	u16 config = tx ? ctx->tx_conf : ctx->rx_conf;
-
 	switch (config) {
 	case TLS_BASE:
 		return TLS_CONF_BASE;
@@ -1125,6 +1116,7 @@ static int tls_get_info(struct sock *sk, struct sk_buff *skb, bool net_admin)
 	u16 version, cipher_type;
 	struct tls_context *ctx;
 	struct nlattr *start;
+	u8 tx_conf, rx_conf;
 	int err;
 
 	start = nla_nest_start_noflag(skb, INET_ULP_INFO_TLS);
@@ -1149,20 +1141,22 @@ static int tls_get_info(struct sock *sk, struct sk_buff *skb, bool net_admin)
 		if (err)
 			goto nla_failure;
 	}
-	err = nla_put_u16(skb, TLS_INFO_TXCONF, tls_user_config(ctx, true));
+	tx_conf = READ_ONCE(ctx->tx_conf);
+	rx_conf = READ_ONCE(ctx->rx_conf);
+	err = nla_put_u16(skb, TLS_INFO_TXCONF, tls_user_config(tx_conf));
 	if (err)
 		goto nla_failure;
 
-	err = nla_put_u16(skb, TLS_INFO_RXCONF, tls_user_config(ctx, false));
+	err = nla_put_u16(skb, TLS_INFO_RXCONF, tls_user_config(rx_conf));
 	if (err)
 		goto nla_failure;
 
-	if (ctx->tx_conf == TLS_HW && ctx->zerocopy_sendfile) {
+	if (tx_conf == TLS_HW && READ_ONCE(ctx->zerocopy_sendfile)) {
 		err = nla_put_flag(skb, TLS_INFO_ZC_RO_TX);
 		if (err)
 			goto nla_failure;
 	}
-	if (ctx->rx_no_pad) {
+	if (READ_ONCE(ctx->rx_no_pad)) {
 		err = nla_put_flag(skb, TLS_INFO_RX_NO_PAD);
 		if (err)
 			goto nla_failure;
