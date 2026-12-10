@@ -343,7 +343,7 @@ ssize_t netfs_unbuffered_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	struct netfs_inode *ictx = netfs_inode(inode);
 	ssize_t ret;
 	uoff_t pos = iocb->ki_pos;
-	uoff_t end = pos + iov_iter_count(from) - 1;
+	uoff_t end;
 
 	_enter("%llx,%zx,%llx", pos, iov_iter_count(from), i_size_read(inode));
 
@@ -359,6 +359,8 @@ ssize_t netfs_unbuffered_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	ret = generic_write_checks(iocb, from);
 	if (ret <= 0)
 		goto out;
+	pos = iocb->ki_pos;
+	end = pos + iov_iter_count(from) - 1;
 	ret = file_remove_privs(file);
 	if (ret < 0)
 		goto out;
