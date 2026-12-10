@@ -40,6 +40,21 @@ buildid_for_path() {
 	'
 }
 
+has_path() {
+	awk -v p="$2" '
+		{
+			line = $0
+			if (line ~ /^ /)
+				sub(/^[[:space:]]+/, "", line)
+			else
+				sub(/^[^[:space:]]+[[:space:]]+/, "", line)
+			if (line == p)
+				found = 1
+		}
+		END { exit !found }
+	' "$1"
+}
+
 perf_bin=$(readlink -f "$(command -v perf)") || {
 	echo "[Skip] perf not found"
 	cleanup
@@ -142,6 +157,97 @@ test_buildid_cache_purge_all() {
 	echo "Purge an isolated build-id cache [Success]"
 }
 
+test_buildid_list_hits() {
+	echo "Check buildid-list --with-hits filtering"
+	local dir="${workdir}/hits"
+	local cache="${dir}/cache"
+	local data="${dir}/d.data"
+	local inj="${dir}/inj.data"
+	local full="${dir}/full.txt"
+	local hits="${dir}/hits.txt"
+	local full_paths="${dir}/full.paths"
+	local hits_paths="${dir}/hits.paths"
+	local unhit="${dir}/unhit.txt"
+
+	mkdir -p "${dir}" || { fail "hits: cannot create ${dir}"; return; }
+
+	perf --buildid-dir "${cache}" record --no-buildid --no-buildid-mmap \
+		-o "${data}" -e task-clock:u -- perf test -w noploop 2>/dev/null ||
+		{ fail "hits: perf record failed"; return; }
+
+	# --buildid-all adds a build-id table for every mapped DSO, including
+	# the ones that were never sampled.
+	perf --buildid-dir "${cache}" inject --buildid-all -i "${data}" \
+		-o "${inj}" 2>/dev/null ||
+		{ fail "hits: perf inject --buildid-all failed"; return; }
+
+	perf --buildid-dir "${cache}" buildid-list -i "${inj}" > "${full}" ||
+		{ fail "hits: perf buildid-list failed"; return; }
+	perf --buildid-dir "${cache}" buildid-list -H -i "${inj}" > "${hits}" ||
+		{ fail "hits: perf buildid-list --with-hits failed"; return; }
+
+	has_path "${full}" "${perf_bin}" ||
+		{ fail "hits: ${perf_bin} not in the full list"; return; }
+	has_path "${hits}" "${perf_bin}" ||
+		{ fail "hits: ${perf_bin} not in the --with-hits list"; return; }
+	[ -n "$(buildid_for_path "${perf_bin}" < "${full}")" ] ||
+		{ fail "hits: ${perf_bin} has no build id in the full list"; return; }
+	[ -n "$(buildid_for_path "${perf_bin}" < "${hits}")" ] ||
+		{ fail "hits: ${perf_bin} has no build id in the --with-hits list"; return; }
+
+	# Rows without a build id have the id column empty, i.e. they
+	# start with spaces; only rows starting with the id count below,
+	# in both listings.  Paths are the rest of the line after the id
+	# column, as they may contain spaces.
+	# comm -13 keeps the full-list paths that the --with-hits list does
+	# not have: mapped DSOs without samples.
+	awk '
+		/^ / { next }
+		{ sub(/^[^[:space:]]+[[:space:]]+/, ""); print }
+	' "${full}" | sort > "${full_paths}"
+	awk '
+		/^ / { next }
+		{ sub(/^[^[:space:]]+[[:space:]]+/, ""); print }
+	' "${hits}" | sort > "${hits_paths}"
+
+	# With only one mapped DSO with a build id (a static build, no
+	# vDSO) nothing can be unhit; skip instead of failing.
+	if [ "$(wc -l < "${full_paths}")" -lt 2 ]; then
+		echo "[Skip] hits: only one mapped DSO with a build id"
+		return
+	fi
+
+	comm -13 "${hits_paths}" "${full_paths}" > "${unhit}"
+	if [ ! -s "${unhit}" ]; then
+		fail "hits: no mapped DSO without samples"
+		return
+	fi
+
+	# comm -23 would keep hits-list paths absent from the full list:
+	# --with-hits must not invent entries.
+	if comm -23 "${hits_paths}" "${full_paths}" | grep -q .; then
+		fail "hits: --with-hits listed a DSO absent from the full list"
+		return
+	fi
+
+	# The build ids in the --with-hits listing must be the ones from
+	# the full listing.
+	awk '
+		/^ / { next }
+		{ id = $1; sub(/^[^[:space:]]+[[:space:]]+/, ""); print id " " $0 }
+	' "${full}" | sort > "${dir}/full.ids"
+	awk '
+		/^ / { next }
+		{ id = $1; sub(/^[^[:space:]]+[[:space:]]+/, ""); print id " " $0 }
+	' "${hits}" | sort > "${dir}/hits.ids"
+	if comm -23 "${dir}/hits.ids" "${dir}/full.ids" | grep -q .; then
+		fail "hits: --with-hits reported a different build id"
+		return
+	fi
+
+	echo "Check buildid-list --with-hits filtering [Success]"
+}
+
 test_archive() {
 	echo "Archive a userspace workload recording"
 	local dir="${workdir}/archive"
@@ -189,6 +295,7 @@ test_archive() {
 test_archive
 test_buildid_cache_missing
 test_buildid_cache_purge_all
+test_buildid_list_hits
 
 cleanup
 exit ${err}
