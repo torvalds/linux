@@ -774,7 +774,8 @@ static int viafb_cursor(struct fb_info *info, struct fb_cursor *cursor)
 	void __iomem *engine = viapar->shared->vdev->engine_mmio;
 	u32 temp, xx, yy, bg_color = 0, fg_color = 0,
 		chip_name = viapar->shared->chip_info.gfx_chip_name;
-	int i, j = 0, cur_size = 64;
+	int i, cur_size = 64;
+	int stride, dbl, row, col, dst;
 
 	if (info->flags & FBINFO_HWACCEL_DISABLED || info != viafbinfo)
 		return -ENODEV;
@@ -793,6 +794,8 @@ static int viafb_cursor(struct fb_info *info, struct fb_cursor *cursor)
 
 	if (cursor->set & FB_CUR_SETPOS) {
 		yy = cursor->image.dy - info->var.yoffset;
+		if (info->var.vmode & FB_VMODE_DOUBLE)
+			yy *= 2;
 		xx = cursor->image.dx - info->var.xoffset;
 		temp = yy & 0xFFFF;
 		temp |= (xx << 16);
@@ -890,19 +893,49 @@ static int viafb_cursor(struct fb_info *info, struct fb_cursor *cursor)
 			break;
 		}
 
+		stride = (cursor->image.width + 7) >> 3;
+		dbl = (info->var.vmode & FB_VMODE_DOUBLE) &&
+			  (cursor->image.height <= 32);
+		dst = 0;
+
 		if (cur_size == 32) {
-			for (i = 0; i < size; i++) {
-				cr_data->bak[j] = (u32) cr_data->data[i];
-				cr_data->bak[j + 1] = ~cr_data->bak[j];
-				j += 2;
+			for (row = 0; row < cursor->image.height; row++) {
+				u32 row_bits = 0;
+
+				for (col = 0; col < stride; col++)
+					row_bits |= (u32)cr_data->data[row * stride + col] <<
+						    (col * 8);
+				cr_data->bak[dst] = row_bits;
+				cr_data->bak[dst + 1] = ~row_bits;
+				dst += 2;
+				if (dbl) {
+					cr_data->bak[dst] = row_bits;
+					cr_data->bak[dst + 1] = ~row_bits;
+					dst += 2;
+				}
 			}
 		} else {
-			for (i = 0; i < size; i++) {
-				cr_data->bak[j] = (u32) cr_data->data[i];
-				cr_data->bak[j + 1] = 0x0;
-				cr_data->bak[j + 2] = ~cr_data->bak[j];
-				cr_data->bak[j + 3] = ~cr_data->bak[j + 1];
-				j += 4;
+			for (row = 0; row < cursor->image.height; row++) {
+				u32 row_lo = 0, row_hi = 0;
+
+				for (col = 0; col < stride && col < 4; col++)
+					row_lo |= (u32)cr_data->data[row * stride + col] <<
+						  (col * 8);
+				for (col = 4; col < stride && col < 8; col++)
+					row_hi |= (u32)cr_data->data[row * stride + col] <<
+						  ((col - 4) * 8);
+				cr_data->bak[dst] = row_lo;
+				cr_data->bak[dst + 1] = row_hi;
+				cr_data->bak[dst + 2] = ~row_lo;
+				cr_data->bak[dst + 3] = ~row_hi;
+				dst += 4;
+				if (dbl) {
+					cr_data->bak[dst] = row_lo;
+					cr_data->bak[dst + 1] = row_hi;
+					cr_data->bak[dst + 2] = ~row_lo;
+					cr_data->bak[dst + 3] = ~row_hi;
+					dst += 4;
+				}
 			}
 		}
 
