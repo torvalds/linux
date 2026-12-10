@@ -388,10 +388,10 @@ static void mtdpstore_notify_add(struct mtd_info *mtd)
 	if (cxt->mtd)
 		return;
 
+	/* blkdev names a device: stop matching it as an index */
 	if (!strcmp(mtd->name, info->device))
-		cxt->index = mtd->index;
-
-	if (mtd->index != cxt->index || cxt->index < 0)
+		cxt->index = -1;
+	else if (mtd->index != cxt->index || cxt->index < 0)
 		return;
 
 	dev_dbg(&mtd->dev, "found matching MTD device %s\n", mtd->name);
@@ -527,7 +527,7 @@ static void mtdpstore_notify_remove(struct mtd_info *mtd)
 {
 	struct mtdpstore_context *cxt = &oops_cxt;
 
-	if (mtd->index != cxt->index || cxt->index < 0)
+	if (mtd != cxt->mtd)
 		return;
 
 	mtdpstore_flush_removed(cxt);
