@@ -743,7 +743,8 @@ static int pppol2tp_connect(struct socket *sock, struct sockaddr_unsized *userva
 
 		session = l2tp_session_create(sizeof(struct pppol2tp_session),
 					      tunnel, info.session_id,
-					      info.peer_session_id, &cfg);
+					      info.peer_session_id, &cfg,
+					      THIS_MODULE);
 		if (IS_ERR(session)) {
 			error = PTR_ERR(session);
 			goto end;
@@ -843,7 +844,7 @@ static int pppol2tp_session_create(struct net *net, struct l2tp_tunnel *tunnel,
 	/* Allocate and initialize a new session context. */
 	session = l2tp_session_create(sizeof(struct pppol2tp_session),
 				      tunnel, session_id,
-				      peer_session_id, cfg);
+				      peer_session_id, cfg, THIS_MODULE);
 	if (IS_ERR(session)) {
 		error = PTR_ERR(session);
 		goto err;
@@ -1701,6 +1702,7 @@ static const struct pppox_proto pppol2tp_proto = {
 #ifdef CONFIG_L2TP_V3
 
 static const struct l2tp_nl_cmd_ops pppol2tp_nl_cmd_ops = {
+	.owner		= THIS_MODULE,
 	.session_create	= pppol2tp_session_create,
 	.session_delete	= l2tp_session_delete,
 };

@@ -168,10 +168,13 @@ static void l2tp_tunnel_free(struct l2tp_tunnel *tunnel)
 
 static void l2tp_session_free(struct l2tp_session *session)
 {
+	struct module *owner = session->owner;
+
 	trace_free_session(session);
 	if (session->tunnel)
 		l2tp_tunnel_put(session->tunnel);
 	kfree_rcu(session, rcu);
+	module_put(owner);
 }
 
 struct l2tp_tunnel *l2tp_sk_to_tunnel(const struct sock *sk)
@@ -1783,14 +1786,21 @@ static void l2tp_session_set_header_len(struct l2tp_session *session, int versio
 	}
 }
 
-struct l2tp_session *l2tp_session_create(int priv_size, struct l2tp_tunnel *tunnel, u32 session_id,
-					 u32 peer_session_id, struct l2tp_session_cfg *cfg)
+struct l2tp_session *l2tp_session_create(int priv_size,
+					 struct l2tp_tunnel *tunnel,
+					 u32 session_id, u32 peer_session_id,
+					 struct l2tp_session_cfg *cfg,
+					 struct module *owner)
 {
 	struct l2tp_session *session;
+
+	if (!try_module_get(owner))
+		return ERR_PTR(-ENODEV);
 
 	session = kzalloc(sizeof(*session) + priv_size, GFP_KERNEL);
 	if (session) {
 		session->magic = L2TP_SESSION_MAGIC;
+		session->owner = owner;
 
 		session->session_id = session_id;
 		session->peer_session_id = peer_session_id;
@@ -1836,6 +1846,7 @@ struct l2tp_session *l2tp_session_create(int priv_size, struct l2tp_tunnel *tunn
 		return session;
 	}
 
+	module_put(owner);
 	return ERR_PTR(-ENOMEM);
 }
 EXPORT_SYMBOL_GPL(l2tp_session_create);

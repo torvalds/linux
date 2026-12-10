@@ -18,6 +18,7 @@
 /* Random numbers used for internal consistency checks of tunnel and session structures */
 #define L2TP_SESSION_MAGIC	0x0C04EB7D
 
+struct module;
 struct sk_buff;
 
 struct l2tp_stats {
@@ -104,6 +105,7 @@ struct l2tp_session {
 	enum l2tp_pwtype	pwtype;
 	struct l2tp_stats	stats;
 	struct work_struct	del_work;
+	struct module		*owner;		/* pseudowire module owner */
 
 	/* Session receive handler for data packets.
 	 * Each pseudowire implementation should implement this callback in order to
@@ -185,6 +187,7 @@ struct l2tp_tunnel {
 
 /* Pseudowire ops callbacks for use with the l2tp genetlink interface */
 struct l2tp_nl_cmd_ops {
+	struct module *owner;
 	/* The pseudowire session create callback is responsible for creating a session
 	 * instance for a specific pseudowire type.
 	 * It must call l2tp_session_create and l2tp_session_register to register the
@@ -242,7 +245,8 @@ void l2tp_tunnel_delete(struct l2tp_tunnel *tunnel);
 struct l2tp_session *l2tp_session_create(int priv_size,
 					 struct l2tp_tunnel *tunnel,
 					 u32 session_id, u32 peer_session_id,
-					 struct l2tp_session_cfg *cfg);
+					 struct l2tp_session_cfg *cfg,
+					 struct module *owner);
 int l2tp_session_register(struct l2tp_session *session,
 			  struct l2tp_tunnel *tunnel);
 void l2tp_session_delete(struct l2tp_session *session);

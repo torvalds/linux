@@ -537,6 +537,7 @@ static int l2tp_nl_cmd_session_create(struct sk_buff *skb, struct genl_info *inf
 	int ret = 0;
 	struct l2tp_tunnel *tunnel;
 	struct l2tp_session *session;
+	const struct l2tp_nl_cmd_ops *ops;
 	struct l2tp_session_cfg cfg = { 0, };
 	struct net *net = genl_info_net(info);
 
@@ -635,15 +636,15 @@ static int l2tp_nl_cmd_session_create(struct sk_buff *skb, struct genl_info *inf
 		genl_lock();
 	}
 #endif
-	if (!l2tp_nl_cmd_ops[cfg.pw_type] || !l2tp_nl_cmd_ops[cfg.pw_type]->session_create) {
+	ops = l2tp_nl_cmd_ops[cfg.pw_type];
+	if (!ops || !ops->session_create || !try_module_get(ops->owner)) {
 		ret = -EPROTONOSUPPORT;
 		goto out_tunnel;
 	}
 
-	ret = l2tp_nl_cmd_ops[cfg.pw_type]->session_create(net, tunnel,
-							   session_id,
-							   peer_session_id,
-							   &cfg);
+	ret = ops->session_create(net, tunnel, session_id, peer_session_id,
+				  &cfg);
+	module_put(ops->owner);
 
 	if (ret >= 0) {
 		session = l2tp_session_get(net, tunnel->sock, tunnel->version,
@@ -677,9 +678,14 @@ static int l2tp_nl_cmd_session_delete(struct sk_buff *skb, struct genl_info *inf
 			    session, L2TP_CMD_SESSION_DELETE);
 
 	pw_type = session->pwtype;
-	if (pw_type < __L2TP_PWTYPE_MAX)
-		if (l2tp_nl_cmd_ops[pw_type] && l2tp_nl_cmd_ops[pw_type]->session_delete)
-			l2tp_nl_cmd_ops[pw_type]->session_delete(session);
+	if (pw_type < __L2TP_PWTYPE_MAX) {
+		const struct l2tp_nl_cmd_ops *ops = l2tp_nl_cmd_ops[pw_type];
+
+		if (ops && ops->session_delete && try_module_get(ops->owner)) {
+			ops->session_delete(session);
+			module_put(ops->owner);
+		}
+	}
 
 	l2tp_session_put(session);
 
