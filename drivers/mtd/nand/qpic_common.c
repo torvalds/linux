@@ -88,6 +88,7 @@ void qcom_clear_bam_transaction(struct qcom_nand_controller *nandc)
 
 	memset(&bam_txn->bam_positions, 0, sizeof(bam_txn->bam_positions));
 	bam_txn->last_data_desc = NULL;
+	bam_txn->last_cmd_desc = NULL;
 
 	sg_init_table(bam_txn->cmd_sgl, bam_txn->cmd_sgl_nitems);
 	sg_init_table(bam_txn->data_sgl, bam_txn->data_sgl_nitems);
@@ -578,6 +579,11 @@ int qcom_submit_descs(struct qcom_nand_controller *nandc)
 			if (ret)
 				goto err_unmap_free_desc;
 		}
+
+		if (!bam_txn->last_cmd_desc) {
+			ret = -EINVAL;
+			goto err_unmap_free_desc;
+		}
 	}
 
 	list_for_each_entry(desc, &nandc->desc_list, node)
@@ -592,13 +598,8 @@ int qcom_submit_descs(struct qcom_nand_controller *nandc)
 		dma_async_issue_pending(nandc->cmd_chan);
 
 		if (!wait_for_completion_timeout(&bam_txn->txn_done,
-						 QPIC_NAND_COMPLETION_TIMEOUT)) {
-			/* Retire every issued pipe before unmapping its buffers. */
-			dmaengine_terminate_sync(nandc->tx_chan);
-			dmaengine_terminate_sync(nandc->rx_chan);
-			dmaengine_terminate_sync(nandc->cmd_chan);
+						 QPIC_NAND_COMPLETION_TIMEOUT))
 			ret = -ETIMEDOUT;
-		}
 	} else {
 		if (dma_sync_wait(nandc->chan, cookie) != DMA_COMPLETE) {
 			dmaengine_terminate_sync(nandc->chan);
@@ -607,6 +608,12 @@ int qcom_submit_descs(struct qcom_nand_controller *nandc)
 	}
 
 err_unmap_free_desc:
+	if (ret && nandc->props->supports_bam) {
+		dmaengine_terminate_sync(nandc->tx_chan);
+		dmaengine_terminate_sync(nandc->rx_chan);
+		dmaengine_terminate_sync(nandc->cmd_chan);
+	}
+
 	/*
 	 * Unmap the dma sg_list and free the desc allocated by both
 	 * qcom_prepare_bam_async_desc() and qcom_prep_adm_dma_desc() functions.
