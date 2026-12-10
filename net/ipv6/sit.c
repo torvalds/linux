@@ -787,7 +787,7 @@ static int ipip6_rcv(struct sk_buff *skb)
 
 		dev_sw_netstats_rx_add(tunnel->dev, skb->len);
 
-		netif_rx(skb);
+		gro_cells_receive(&tunnel->gro_cells, skb);
 
 		return 0;
 	}
@@ -1549,6 +1549,7 @@ static void ipip6_dev_free(struct net_device *dev)
 	parms = rcu_dereference_protected(tunnel->sit_parms, 1);
 	RCU_INIT_POINTER(tunnel->sit_parms, NULL);
 	kfree(parms);
+	gro_cells_destroy(&tunnel->gro_cells);
 	if (tunnel->dst_cache.cache) {
 		dst_cache_destroy(&tunnel->dst_cache);
 		tunnel->dst_cache.cache = NULL;
@@ -1601,6 +1602,13 @@ static int ipip6_tunnel_init(struct net_device *dev)
 	err = dst_cache_init(&tunnel->dst_cache, GFP_KERNEL);
 	if (err)
 		return err;
+
+	err = gro_cells_init(&tunnel->gro_cells, dev);
+	if (err) {
+		dst_cache_destroy(&tunnel->dst_cache);
+		tunnel->dst_cache.cache = NULL;
+		return err;
+	}
 
 	netdev_hold(dev, &tunnel->dev_tracker, GFP_KERNEL);
 	netdev_lockdep_set_classes(dev);
