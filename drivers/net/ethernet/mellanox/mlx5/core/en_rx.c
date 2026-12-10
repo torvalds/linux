@@ -1911,6 +1911,20 @@ mlx5e_shampo_fill_skb_data(struct sk_buff *skb, struct mlx5e_rq *rq,
 	} while (data_bcnt);
 }
 
+static void mlx5e_mpwrq_drop_frags(struct xdp_buff *xdp,
+				   struct mlx5e_frag_page *head_page,
+				   struct mlx5e_frag_page *end)
+{
+	struct skb_shared_info *sinfo = xdp_get_shared_info_from_buff(xdp);
+	struct mlx5e_frag_page *pfp;
+
+	for (pfp = head_page; pfp < end; pfp++)
+		pfp->frags++;
+
+	for (int i = 0; i < sinfo->nr_frags; i++)
+		xdp_return_frag(skb_frag_netmem(&sinfo->frags[i]), xdp);
+}
+
 static struct sk_buff *
 mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *wi,
 				   struct mlx5_cqe64 *cqe, u16 cqe_bcnt, u32 head_offset,
@@ -2020,6 +2034,7 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 
 	if (prog) {
 		u8 nr_frags_free, old_nr_frags = sinfo->nr_frags;
+		struct mlx5e_frag_page *pagep;
 		u8 new_nr_frags;
 		u32 len;
 
@@ -2031,6 +2046,9 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 					pfp->frags++;
 
 				linear_page->frags++;
+			} else if (unlikely(sinfo->nr_frags != old_nr_frags)) {
+				mlx5e_mpwrq_drop_frags(&mxbuf->xdp, head_page,
+						       frag_page);
 			}
 			return NULL; /* page/packet was consumed by XDP */
 		}
@@ -2048,25 +2066,25 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 			rq, mxbuf->xdp.data_hard_start, linear_frame_sz,
 			mxbuf->xdp.data - mxbuf->xdp.data_hard_start, len,
 			mxbuf->xdp.data - mxbuf->xdp.data_meta);
-		if (unlikely(!skb))
+		if (unlikely(!skb)) {
+			if (unlikely(nr_frags_free))
+				mlx5e_mpwrq_drop_frags(&mxbuf->xdp, head_page,
+						       frag_page);
 			return NULL;
+		}
 
 		skb_mark_for_recycle(skb);
 		linear_page->frags++;
 
-		if (xdp_buff_has_frags(&mxbuf->xdp)) {
-			struct mlx5e_frag_page *pagep;
+		for (pagep = head_page; pagep < frag_page; pagep++)
+			pagep->frags++;
 
+		if (xdp_buff_has_frags(&mxbuf->xdp)) {
 			/* sinfo->nr_frags is reset by build_skb, calculate again. */
 			xdp_update_skb_frags_info(skb, new_nr_frags,
 						  sinfo->xdp_frags_size,
 						  truesize,
 						  xdp_buff_get_skb_flags(&mxbuf->xdp));
-
-			pagep = head_page;
-			do
-				pagep->frags++;
-			while (++pagep < frag_page);
 
 			if (len < ETH_HLEN)
 				__pskb_pull_tail(skb, min(ETH_HLEN - len,
