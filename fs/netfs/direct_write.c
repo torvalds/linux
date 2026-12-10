@@ -229,7 +229,7 @@ ssize_t netfs_unbuffered_write_iter_locked(struct kiocb *iocb, struct iov_iter *
 	uoff_t start = iocb->ki_pos;
 	uoff_t end = start + iov_iter_count(iter);
 	size_t len = iov_iter_count(iter);
-	bool async = !is_sync_kiocb(iocb);
+	bool async = !is_sync_kiocb(iocb) && !(iocb->ki_flags & IOCB_APPEND);
 
 	_enter("");
 
@@ -344,6 +344,7 @@ ssize_t netfs_unbuffered_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	ssize_t ret;
 	uoff_t pos = iocb->ki_pos;
 	uoff_t end;
+	bool append = iocb->ki_flags & IOCB_APPEND;
 
 	_enter("%llx,%zx,%llx", pos, iov_iter_count(from), i_size_read(inode));
 
@@ -353,7 +354,13 @@ ssize_t netfs_unbuffered_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	trace_netfs_write_iter(iocb, from);
 	netfs_stat(&netfs_n_wh_dio_write);
 
-	ret = netfs_start_io_direct(inode);
+	if (append) {
+		if (iocb->ki_flags & IOCB_NOWAIT)
+			return -EAGAIN;
+		ret = netfs_start_io_direct_append(inode);
+	} else {
+		ret = netfs_start_io_direct(inode);
+	}
 	if (ret < 0)
 		return ret;
 	ret = generic_write_checks(iocb, from);
@@ -407,7 +414,10 @@ ssize_t netfs_unbuffered_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			   FSCACHE_INVAL_DIO_WRITE);
 	ret = netfs_unbuffered_write_iter_locked(iocb, from, NULL);
 out:
-	netfs_end_io_direct(inode);
+	if (append)
+		netfs_end_io_direct_append(inode);
+	else
+		netfs_end_io_direct(inode);
 	return ret;
 }
 EXPORT_SYMBOL(netfs_unbuffered_write_iter);

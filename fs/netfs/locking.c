@@ -209,6 +209,42 @@ void netfs_end_io_direct(struct inode *inode)
 }
 EXPORT_SYMBOL(netfs_end_io_direct);
 
+/**
+ * netfs_start_io_direct_append - declare the file is used for a direct append
+ * @inode: file inode
+ *
+ * Declare that an unbuffered O_APPEND write is about to start, and ensure
+ * that we block all buffered I/O.
+ * On exit, the function ensures that the NETFS_ICTX_ODIRECT flag is set,
+ * and holds an exclusive lock on inode->i_rwsem, so that no other write
+ * can start until this one is done.
+ */
+int netfs_start_io_direct_append(struct inode *inode)
+	__acquires(inode->i_rwsem)
+{
+	int ret;
+
+	if (down_write_killable(&inode->i_rwsem) < 0)
+		return -ERESTARTSYS;
+	ret = netfs_block_buffered(inode);
+	if (ret < 0)
+		up_write(&inode->i_rwsem);
+	return ret;
+}
+
+/**
+ * netfs_end_io_direct_append - declare that the direct append is done
+ * @inode: file inode
+ *
+ * Declare that an unbuffered O_APPEND write is done, and release the
+ * exclusive lock on inode->i_rwsem.
+ */
+void netfs_end_io_direct_append(struct inode *inode)
+	__releases(inode->i_rwsem)
+{
+	up_write(&inode->i_rwsem);
+}
+
 /*
  * Wait to have exclusive access to writeback.
  */
