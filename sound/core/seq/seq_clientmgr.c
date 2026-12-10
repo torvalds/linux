@@ -1779,13 +1779,13 @@ static int snd_seq_ioctl_set_queue_timer(struct snd_seq_client *client,
 			return -ENXIO;
 		guard(mutex)(&q->timer_mutex);
 		tmr = q->timer;
-		snd_seq_queue_timer_close(timer->queue);
+		snd_seq_queue_timer_close(q);
 		tmr->type = timer->type;
 		if (tmr->type == SNDRV_SEQ_TIMER_ALSA) {
 			tmr->alsa_id = timer->u.alsa.id;
 			tmr->preferred_resolution = timer->u.alsa.resolution;
 		}
-		result = snd_seq_queue_timer_open(timer->queue);
+		result = snd_seq_queue_timer_open(q);
 	} else {
 		return -EPERM;
 	}	
