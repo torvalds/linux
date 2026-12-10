@@ -2025,9 +2025,12 @@ IPSET_TOKEN(HTYPE, _create)(struct net *net, struct ip_set *set,
 	if (tb[IPSET_ATTR_HASHSIZE]) {
 		/* Not used anymore, just for backwards compat, old hash
 		 * implementation used to -ENOMEM on too large hashsize.
+		 * Limit to 2^30 so that the size reported back via
+		 * mtype_head() (a power of two) is never above INT_MAX and
+		 * can always be fed back to create.
 		 */
 		hashsize = ip_set_get_h32(tb[IPSET_ATTR_HASHSIZE]);
-		if (hashsize > INT_MAX)
+		if (hashsize > (1U << 30))
 			return -ENOMEM;
 		if (hashsize < IPSET_MIMINAL_HASHSIZE)
 			hashsize = IPSET_MIMINAL_HASHSIZE;
