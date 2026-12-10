@@ -437,13 +437,15 @@ static void mtdpstore_notify_add(struct mtd_info *mtd)
 	cxt->dev.zone.panic_write = mtdpstore_panic_write;
 	cxt->dev.zone.total_size = mtd->size;
 
+	/* pstore may read or write the device before registration returns */
+	cxt->mtd = mtd;
 	ret = register_pstore_device(&cxt->dev);
 	if (ret) {
+		cxt->mtd = NULL;
 		dev_err(&mtd->dev, "mtd%d register to psblk failed\n",
 				mtd->index);
 		return;
 	}
-	cxt->mtd = mtd;
 	dev_info(&mtd->dev, "Attached to MTD device %d\n", mtd->index);
 }
 
