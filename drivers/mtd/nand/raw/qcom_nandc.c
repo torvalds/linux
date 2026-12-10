@@ -375,16 +375,16 @@ qcom_nandc_read_cw_raw(struct mtd_info *mtd, struct nand_chip *chip,
 	}
 
 	if (nandc->props->supports_bam) {
-		nandc_set_read_loc(chip, cw, 0, read_loc, data_size1, 0);
+		nandc_set_read_loc(chip, raw_cw, 0, read_loc, data_size1, 0);
 		read_loc += data_size1;
 
-		nandc_set_read_loc(chip, cw, 1, read_loc, oob_size1, 0);
+		nandc_set_read_loc(chip, raw_cw, 1, read_loc, oob_size1, 0);
 		read_loc += oob_size1;
 
-		nandc_set_read_loc(chip, cw, 2, read_loc, data_size2, 0);
+		nandc_set_read_loc(chip, raw_cw, 2, read_loc, data_size2, 0);
 		read_loc += data_size2;
 
-		nandc_set_read_loc(chip, cw, 3, read_loc, oob_size2, 1);
+		nandc_set_read_loc(chip, raw_cw, 3, read_loc, oob_size2, 1);
 	}
 
 	config_nand_cw_read(chip, false, raw_cw);
