@@ -259,9 +259,9 @@ static struct iomap_folio_state *ifs_alloc(struct inode *inode,
 		return ifs;
 
 	if (flags & IOMAP_NOWAIT)
-		gfp = GFP_NOWAIT;
+		gfp = GFP_NOWAIT | __GFP_RECLAIMABLE;
 	else
-		gfp = GFP_NOFS | __GFP_NOFAIL;
+		gfp = GFP_NOFS | __GFP_NOFAIL | __GFP_RECLAIMABLE;
 
 	/*
 	 * ifs->state tracks two sets of state flags when the
