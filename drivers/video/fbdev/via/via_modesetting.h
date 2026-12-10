@@ -31,6 +31,7 @@ struct via_display_timing {
 	u16 ver_blank_end;
 	u16 ver_sync_start;
 	u16 ver_sync_end;
+	bool doublescan;
 };
 
 

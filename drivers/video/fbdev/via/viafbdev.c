@@ -178,6 +178,8 @@ static inline int get_var_refresh(struct fb_var_screeninfo *var)
 		+ var->hsync_len;
 	vtotal = var->upper_margin + var->yres + var->lower_margin
 		+ var->vsync_len;
+	if (var->vmode & FB_VMODE_DOUBLE)
+		vtotal *= 2;
 	return PICOS2KHZ(var->pixclock) * 1000 / (htotal * vtotal);
 }
 
@@ -190,9 +192,8 @@ static int viafb_check_var(struct fb_var_screeninfo *var,
 
 	DEBUG_MSG(KERN_INFO "viafb_check_var!\n");
 	/* Sanity check */
-	/* HW neither support interlacte nor double-scanned mode */
-	if (var->vmode & FB_VMODE_INTERLACED || var->vmode & FB_VMODE_DOUBLE)
-		return -EINVAL;
+	/* HW does not support interlace */
+	if (var->vmode & FB_VMODE_INTERLACED)
 
 	/* the refresh rate is not important here, as we only want to know
 	 * whether the resolution exists

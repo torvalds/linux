@@ -1458,6 +1458,7 @@ struct via_display_timing var_to_timing(const struct fb_var_screeninfo *var,
 	struct via_display_timing timing;
 	u16 dx = (var->xres - cxres) / 2, dy = (var->yres - cyres) / 2;
 
+	timing.doublescan = !!(var->vmode & FB_VMODE_DOUBLE);
 	timing.hor_addr = cxres;
 	timing.hor_sync_start = timing.hor_addr + var->right_margin + dx;
 	timing.hor_sync_end = timing.hor_sync_start + var->hsync_len;
@@ -1470,6 +1471,14 @@ struct via_display_timing var_to_timing(const struct fb_var_screeninfo *var,
 	timing.ver_total = timing.ver_sync_end + var->upper_margin + dy;
 	timing.ver_blank_start = timing.ver_addr + dy;
 	timing.ver_blank_end = timing.ver_total - dy;
+	if (timing.doublescan) {
+		timing.ver_addr *= 2;
+		timing.ver_sync_start *= 2;
+		timing.ver_sync_end *= 2;
+		timing.ver_total = timing.ver_total * 2 + 1;
+		timing.ver_blank_start *= 2;
+		timing.ver_blank_end = timing.ver_blank_end * 2 + 1;
+	}
 	return timing;
 }
 
@@ -2116,4 +2125,5 @@ void viafb_fill_var_timing_info(struct fb_var_screeninfo *var,
 	var->lower_margin = mode->lower_margin;
 	var->vsync_len = mode->vsync_len;
 	var->sync = mode->sync;
+	var->vmode = mode->vmode;
 }
