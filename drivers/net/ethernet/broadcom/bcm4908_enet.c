@@ -284,7 +284,7 @@ static void bcm4908_enet_dma_rx_desc_arm(struct bcm4908_enet *enet,
 }
 
 static int bcm4908_enet_dma_alloc_rx_buf(struct bcm4908_enet *enet,
-					 unsigned int idx)
+					 unsigned int idx, bool napi_mode)
 {
 	struct bcm4908_enet_dma_ring_slot *slot = &enet->rx_ring.slots[idx];
 	struct device *dev = enet->dev;
@@ -292,7 +292,10 @@ static int bcm4908_enet_dma_alloc_rx_buf(struct bcm4908_enet *enet,
 	void *buf;
 	int err;
 
-	buf = napi_alloc_frag(ENET_RX_SKB_BUF_ALLOC_SIZE);
+	if (napi_mode)
+		buf = napi_alloc_frag(ENET_RX_SKB_BUF_ALLOC_SIZE);
+	else
+		buf = netdev_alloc_frag(ENET_RX_SKB_BUF_ALLOC_SIZE);
 	if (!buf)
 		return -ENOMEM;
 
@@ -377,7 +380,7 @@ static int bcm4908_enet_dma_init(struct bcm4908_enet *enet)
 	int i;
 
 	for (i = 0; i < rx_ring->length; i++) {
-		err = bcm4908_enet_dma_alloc_rx_buf(enet, i);
+		err = bcm4908_enet_dma_alloc_rx_buf(enet, i, false);
 		if (err) {
 			dev_err(dev, "Failed to alloc RX buffer: %d\n", err);
 			bcm4908_enet_dma_uninit(enet);
@@ -707,7 +710,9 @@ static int bcm4908_enet_poll_rx(struct napi_struct *napi, int weight)
 		slot = enet->rx_ring.slots[enet->rx_ring.read_idx];
 
 		/* Provide new buffer before unpinning the old one */
-		err = bcm4908_enet_dma_alloc_rx_buf(enet, enet->rx_ring.read_idx);
+		err = bcm4908_enet_dma_alloc_rx_buf(enet,
+						    enet->rx_ring.read_idx,
+						    true);
 		if (err) {
 			/* Drop the frame and give its buffer back to the DMA */
 			bcm4908_enet_dma_rx_desc_arm(enet,
