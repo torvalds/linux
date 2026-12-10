@@ -420,7 +420,7 @@ static const struct fs_parameter_spec erofs_fs_parameters[] = {
 		     erofs_param_cache_strategy),
 	fsparam_flag("dax",			Opt_dax),
 	fsparam_enum("dax",			Opt_dax_enum, erofs_dax_param_enums),
-	fsparam_string("device",		Opt_device),
+	fsparam_file_or_string("device",	Opt_device),
 	fsparam_string("domain_id",		Opt_domain_id),
 	fsparam_flag_no("directio",		Opt_directio),
 	fsparam_u64("fsoffset",			Opt_fsoffset),
@@ -532,7 +532,13 @@ static int erofs_fc_parse_param(struct fs_context *fc,
 	case Opt_device:
 		if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE)
 			break;
-		file = filp_open(param->string, O_RDONLY | O_LARGEFILE, 0);
+		if (param->type == fs_value_is_file) {
+			if (!(param->file->f_mode & FMODE_READ))
+				return -EBADF;
+			file = no_free_ptr(param->file);
+		} else {
+			file = filp_open(param->string, O_RDONLY | O_LARGEFILE, 0);
+		}
 		if (IS_ERR(file))
 			return PTR_ERR(file);
 		dif = kzalloc_obj(*dif);
