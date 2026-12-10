@@ -219,6 +219,7 @@ static struct btrfs_qgroup *add_qgroup_rb(struct btrfs_fs_info *fs_info,
 	INIT_LIST_HEAD(&prealloc->dirty);
 	INIT_LIST_HEAD(&prealloc->iterator);
 	INIT_LIST_HEAD(&prealloc->nested_iterator);
+	btrfs_sysfs_init_qgroup(prealloc);
 
 	return prealloc;
 }
@@ -683,7 +684,7 @@ void btrfs_free_qgroup_config(struct btrfs_fs_info *fs_info)
 		__del_qgroup_rb(qgroup);
 		spin_unlock(&fs_info->qgroup_lock);
 		btrfs_sysfs_del_one_qgroup(fs_info, qgroup);
-		kfree(qgroup);
+		kobject_put(&qgroup->kobj);
 		spin_lock(&fs_info->qgroup_lock);
 	}
 	spin_unlock(&fs_info->qgroup_lock);
@@ -1923,7 +1924,7 @@ int btrfs_remove_qgroup(struct btrfs_trans_handle *trans, u64 qgroupid)
 	 * the mutex kernfs_mutex through kernfs_remove_by_name_ns().
 	 */
 	btrfs_sysfs_del_one_qgroup(fs_info, qgroup);
-	kfree(qgroup);
+	kobject_put(&qgroup->kobj);
 out:
 	mutex_unlock(&fs_info->qgroup_ioctl_lock);
 	return ret;

@@ -2439,7 +2439,7 @@ static void qgroup_release(struct kobject *kobj)
 {
 	struct btrfs_qgroup *qgroup = container_of(kobj, struct btrfs_qgroup, kobj);
 
-	memset(&qgroup->kobj, 0, sizeof(*kobj));
+	kfree(qgroup);
 }
 
 static const struct kobj_type qgroup_ktype = {
@@ -2448,26 +2448,28 @@ static const struct kobj_type qgroup_ktype = {
 	.default_groups = qgroup_groups,
 };
 
+void btrfs_sysfs_init_qgroup(struct btrfs_qgroup *qgroup)
+{
+	kobject_init(&qgroup->kobj, &qgroup_ktype);
+}
+
 int btrfs_sysfs_add_one_qgroup(struct btrfs_fs_info *fs_info,
 				struct btrfs_qgroup *qgroup)
 {
 	struct kobject *qgroups_kobj = fs_info->qgroups_kobj;
-	int ret;
 
 	if (btrfs_is_testing(fs_info))
 		return 0;
-	if (qgroup->kobj.state_initialized)
+	if (qgroup->kobj.state_in_sysfs)
 		return 0;
 	if (!qgroups_kobj)
 		return -EINVAL;
 
-	ret = kobject_init_and_add(&qgroup->kobj, &qgroup_ktype, qgroups_kobj,
-			"%hu_%llu", btrfs_qgroup_level(qgroup->qgroupid),
-			btrfs_qgroup_subvolid(qgroup->qgroupid));
-	if (ret < 0)
-		kobject_put(&qgroup->kobj);
+	ASSERT(qgroup->kobj.state_initialized);
 
-	return ret;
+	return kobject_add(&qgroup->kobj, qgroups_kobj, "%hu_%llu",
+			   btrfs_qgroup_level(qgroup->qgroupid),
+			   btrfs_qgroup_subvolid(qgroup->qgroupid));
 }
 
 void btrfs_sysfs_del_qgroups(struct btrfs_fs_info *fs_info)
@@ -2531,10 +2533,8 @@ void btrfs_sysfs_del_one_qgroup(struct btrfs_fs_info *fs_info,
 	if (btrfs_is_testing(fs_info))
 		return;
 
-	if (qgroup->kobj.state_initialized) {
+	if (qgroup->kobj.state_in_sysfs)
 		kobject_del(&qgroup->kobj);
-		kobject_put(&qgroup->kobj);
-	}
 }
 
 /*
