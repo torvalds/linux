@@ -1032,7 +1032,7 @@ static int qcom_nandc_block_bad(struct nand_chip *chip, loff_t ofs)
 	struct qcom_nand_host *host = to_qcom_nand_host(chip);
 	struct qcom_nand_controller *nandc = get_qcom_nand_controller(chip);
 	struct nand_ecc_ctrl *ecc = &chip->ecc;
-	int page, ret, bbpos, bad = 0;
+	int page, ret, bbpos, bad;
 
 	page = (int)(ofs >> chip->page_shift) & chip->pagemask;
 
@@ -1047,11 +1047,12 @@ static int qcom_nandc_block_bad(struct nand_chip *chip, loff_t ofs)
 	qcom_clear_bam_transaction(nandc);
 	ret = copy_last_cw(host, page);
 	if (ret)
-		goto err;
+		return ret;
 
-	if (qcom_nandc_check_flash_errors(nandc, 1)) {
+	ret = qcom_nandc_check_flash_errors(nandc, 1);
+	if (ret) {
 		dev_warn(nandc->dev, "error when trying to read BBM\n");
-		goto err;
+		return ret;
 	}
 
 	bbpos = mtd->writesize - host->cw_size * (ecc->steps - 1);
@@ -1060,7 +1061,7 @@ static int qcom_nandc_block_bad(struct nand_chip *chip, loff_t ofs)
 
 	if (chip->options & NAND_BUSWIDTH_16)
 		bad = bad || (nandc->data_buffer[bbpos + 1] != 0xff);
-err:
+
 	return bad;
 }
 
