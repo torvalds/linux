@@ -266,6 +266,8 @@ static int jz4725b_correct(struct ingenic_ecc *bch,
 		buf[(bit >> 3)] ^= BIT(bit & 0x7);
 	}
 
+	ret = errors;
+
 out:
 	jz4725b_bch_disable(bch);
 	mutex_unlock(&bch->lock);
