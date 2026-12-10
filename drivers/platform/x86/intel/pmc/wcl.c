@@ -482,6 +482,16 @@ static void wcl_d3_fixup(void)
 	pmc_core_set_device_d3(WCL_NPU_PCI_DEV);
 }
 
+static void wcl_suspend(struct pmc_dev *pmcdev)
+{
+	/*
+	 * A runtime resume of a driverless device leaves it in D0, so put
+	 * the devices back in D3 before entering s2idle.
+	 */
+	wcl_d3_fixup();
+	cnl_suspend(pmcdev);
+}
+
 static int wcl_resume(struct pmc_dev *pmcdev)
 {
 	wcl_d3_fixup();
@@ -500,7 +510,7 @@ struct pmc_dev_info wcl_pmc_dev = {
 	.pmc_list = wcl_pmc_list,
 	.map = &wcl_pcdn_reg_map,
 	.sub_req_show = &pmc_core_substate_blk_req_fops,
-	.suspend = cnl_suspend,
+	.suspend = wcl_suspend,
 	.resume = wcl_resume,
 	.init = wcl_core_init,
 	.sub_req = pmc_core_pmt_get_blk_sub_req,
