@@ -16,8 +16,8 @@ Date:		July 2026
 Contact:	Sagi Maimon <maimon.sagi@gmail.com>
 Description:	(RO, root only) The flags set in the status register of the
 		TAP CPLD, space separated, or an empty line when none is
-		set.  Only present on ADVA x1 TAP boards (PCI ID
-		0xad5a:0x0410).
+		set.  Only present on ADVA x1 and x2 TAP boards (PCI IDs
+		0xad5a:0x0410 and 0xad5a:0x0420).
 
 		==========  ================================================
 		done        the configuration flash holds a valid image and

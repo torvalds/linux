@@ -41,6 +41,7 @@
 #define PCI_VENDOR_ID_ADVA			0xad5a
 #define PCI_DEVICE_ID_ADVA_TIMECARD		0x0400
 #define PCI_DEVICE_ID_ADVA_TIMECARD_X1		0x0410
+#define PCI_DEVICE_ID_ADVA_TIMECARD_X2		0x0420
 
 static struct class timecard_class = {
 	.name		= "timecard",
@@ -81,7 +82,7 @@ struct ptp_ocp_servo_conf {
 /*
  * Combined servo + board-variant parameters for ADVA boards.
  * Embedded in the resource table .extra so a single ptp_ocp_adva_board_init()
- * can handle both ADVA and ADVA-X1 without per-variant init functions.
+ * can handle ADVA, ADVA-X1 and ADVA-X2 without per-variant init functions.
  */
 struct ptp_ocp_adva_info {
 	struct ptp_ocp_servo_conf	servo;
@@ -90,8 +91,10 @@ struct ptp_ocp_adva_info {
 	u8				signals_nr;
 	u8				freq_in_nr;
 	const struct ocp_attr_group	*attr_groups;
-	/* x1: TAP CPLD present */
+	/* x1/x2: TAP CPLD present */
 	bool				has_cpld;
+	/* x2: image version in the OSA software format */
+	bool				osa_version;
 };
 
 #define OCP_CTRL_ENABLE		BIT(0)
@@ -170,7 +173,7 @@ struct gpio_reg {
 	u32	gpio1;
 	u32	__pad0;
 	u32	gpio2;
-	/* adva_x1: I2C bus ownership register; reserved on other variants */
+	/* adva_x1/x2: I2C bus ownership register; reserved on other variants */
 	u32	i2c_bus_ctrl;
 };
 
@@ -424,7 +427,7 @@ struct ptp_ocp {
 	dpll_tracker tracker;
 	int signals_nr;
 	int freq_in_nr;
-	/* adva_x1 CPLD I2C (internal use only) */
+	/* adva_x1/x2 CPLD I2C (internal use only) */
 	/* serialises CPLD operations */
 	struct mutex		cpld_lock;
 	/* guards cpld_i2c_adap_nr against the bus notifier */
@@ -445,7 +448,7 @@ struct ptp_ocp {
 	bool			cpld_id_tried;
 	/* failed ID read attempts so far; under cpld_lock */
 	unsigned int		cpld_id_attempts;
-	/* x1 TAP CPLD present */
+	/* x1/x2 TAP CPLD present */
 	bool			has_cpld;
 	/* EN_CFG_TP issued but not yet REFRESH'd */
 	bool			cpld_in_config_mode;
@@ -499,6 +502,7 @@ static const struct ocp_attr_group art_timecard_groups[];
 static const struct ocp_attr_group adva_timecard_groups[];
 
 static const struct ocp_attr_group adva_timecard_x1_groups[];
+static const struct ocp_attr_group adva_timecard_x2_groups[];
 
 struct ptp_ocp_eeprom_map {
 	u16	off;
@@ -1319,12 +1323,91 @@ static struct ocp_resource ocp_adva_x1_resource[] = {
 	{ }
 };
 
+static struct ocp_resource ocp_adva_x2_resource[] = {
+	{
+		OCP_MEM_RESOURCE(reg),
+		.offset = 0x01000000, .size = 0x10000,
+	},
+	{
+		OCP_MEM_RESOURCE(pps_to_clk),
+		.offset = 0x01040000, .size = 0x10000,
+	},
+	{
+		/*
+		 * PPS timestamper.  X2 exposes no external timestampers, but
+		 * this block is what raises the per-second interrupt behind
+		 * PTP_ENABLE_PPS, so /dev/ppsN stays silent without it.
+		 */
+		OCP_EXT_RESOURCE(pps),
+		.offset = 0x010C0000, .size = 0x10000, .irq_vec = 0,
+		.extra = &(struct ptp_ocp_ext_info) {
+			.index = 5,
+			.irq_fcn = ptp_ocp_ts_irq,
+			.enable = ptp_ocp_ts_enable,
+		},
+	},
+	{
+		OCP_MEM_RESOURCE(image),
+		.offset = 0x00020000, .size = 0x1000,
+	},
+	{
+		/*
+		 * The gpio_reg block.  X2 has no SMA routing to configure, but
+		 * the window's i2c_bus_ctrl word carries the MicroBlaze I2C
+		 * bus-ownership handshake that CPLD access needs; see
+		 * adva_x1_bus_claim().  The X2 FPGA places it at 0x70000
+		 * rather than at 0x130000 as on the other ADVA boards.
+		 */
+		OCP_MEM_RESOURCE(pps_select),
+		.offset = 0x00070000, .size = 0x1000,
+	},
+	{
+		OCP_SERIAL_RESOURCE(port[PORT_NMEA]),
+		.offset = 0x00190000 + 0x1000, .irq_vec = 10,
+	},
+	{
+		OCP_I2C_RESOURCE(i2c_ctrl),
+		.offset = 0x00150000, .size = 0x10000, .irq_vec = 7,
+		.extra = &(struct ptp_ocp_i2c_info) {
+			.name = "xiic-i2c",
+			.fixed_rate = 50000000,
+			.data_size = sizeof(struct xiic_i2c_platform_data),
+			.data = &(struct xiic_i2c_platform_data) {
+				.num_devices = 2,
+				.devices = (struct i2c_board_info[]) {
+					{ I2C_BOARD_INFO("24c02", 0x50) },
+					{ I2C_BOARD_INFO("24mac402", 0x58),
+					  .platform_data = "mac" },
+				},
+			},
+		},
+	},
+	{
+		.setup = ptp_ocp_adva_board_init,
+		.extra = &(struct ptp_ocp_adva_info) {
+			.servo = {
+				.servo_offset_p = 0xc000,
+				.servo_offset_i = 0x1000,
+				.servo_drift_p = 0,
+				.servo_drift_i = 0,
+			},
+			.signals_nr   = 0,
+			.freq_in_nr   = 0,
+			.attr_groups  = adva_timecard_x2_groups,
+			.has_cpld     = true,
+			.osa_version  = true,
+		},
+	},
+	{ }
+};
+
 static const struct pci_device_id ptp_ocp_pcidev_id[] = {
 	{ PCI_DEVICE_DATA(META, TIMECARD, &ocp_fb_resource) },
 	{ PCI_DEVICE_DATA(CELESTICA, TIMECARD, &ocp_fb_resource) },
 	{ PCI_DEVICE_DATA(OROLIA, ARTCARD, &ocp_art_resource) },
 	{ PCI_DEVICE_DATA(ADVA, TIMECARD, &ocp_adva_resource) },
 	{ PCI_DEVICE_DATA(ADVA, TIMECARD_X1, &ocp_adva_x1_resource) },
+	{ PCI_DEVICE_DATA(ADVA, TIMECARD_X2, &ocp_adva_x2_resource) },
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, ptp_ocp_pcidev_id);
@@ -1933,6 +2016,12 @@ ptp_ocp_tod_init(struct ptp_ocp *bp)
 {
 	u32 ctrl, reg;
 
+	/* The X2 maps no TOD block: its firmware keeps the clock's time of
+	 * day on GNSS.
+	 */
+	if (!bp->tod)
+		return;
+
 	ctrl = ioread32(&bp->tod->ctrl);
 	ctrl |= TOD_CTRL_PROTOCOL | TOD_CTRL_ENABLE;
 	ctrl &= ~(TOD_CTRL_DISABLE_FMT_A | TOD_CTRL_DISABLE_FMT_B);
@@ -2187,6 +2276,11 @@ ptp_ocp_devlink_flash_update(struct devlink *devlink,
 		devlink_flash_update_status_notify(devlink, msg,
 						   ADVA_CPLD_COMPONENT, 0, 0);
 		return err;
+	}
+
+	if (!bp->spi_flash) {
+		NL_SET_ERR_MSG_MOD(extack, "No FPGA flash to update");
+		return -EOPNOTSUPP;
 	}
 
 	dev = ptp_ocp_find_flash(bp);
@@ -3271,14 +3365,27 @@ ptp_ocp_adva_board_init(struct ptp_ocp *bp, struct ocp_resource *r)
 	bp->freq_in_nr  = info->freq_in_nr;
 
 	version = ioread32(&bp->image->version);
-	/* if lower 16 bits are empty, this is the fw loader. */
-	if ((version & 0xffff) == 0) {
-		version = version >> 16;
-		bp->fw_loader = true;
+	if (info->osa_version) {
+		/* OSA: bit 31 loader, bits 23:16 release, bits 15:0 build */
+		bp->fw_loader  = !!(version & BIT(31));
+		bp->fw_tag     = 4;
+		bp->fw_version = version & 0xffff;
+	} else {
+		/* if lower 16 bits are empty, this is the fw loader. */
+		if ((version & 0xffff) == 0) {
+			version = version >> 16;
+			bp->fw_loader = true;
+		}
+		bp->fw_tag     = 3;
+		bp->fw_version = version & 0xffff;
 	}
-	bp->fw_tag     = 3;
-	bp->fw_version = version & 0xffff;
-	bp->fw_cap     = OCP_CAP_BASIC | OCP_CAP_SIGNAL | OCP_CAP_FREQ;
+	bp->fw_cap     = OCP_CAP_BASIC;
+	if (info->signals_nr)
+		bp->fw_cap |= OCP_CAP_SIGNAL;
+	else
+		bp->ptp_info.n_per_out = 0;
+	if (info->freq_in_nr)
+		bp->fw_cap |= OCP_CAP_FREQ;
 
 	ptp_ocp_tod_init(bp);
 	ptp_ocp_nmea_out_init(bp);
@@ -3288,10 +3395,13 @@ ptp_ocp_adva_board_init(struct ptp_ocp *bp, struct ocp_resource *r)
 	if (err)
 		return err;
 
-	err = ptp_ocp_set_pins(bp);
-	if (err)
-		return err;
-	ptp_ocp_sma_init(bp);
+	/* boards without user-accessible SMA connectors have no sma_op */
+	if (bp->sma_op) {
+		err = ptp_ocp_set_pins(bp);
+		if (err)
+			return err;
+		ptp_ocp_sma_init(bp);
+	}
 
 	bp->has_cpld = info->has_cpld;
 
@@ -5180,11 +5290,36 @@ static const struct ocp_attr_group adva_timecard_x1_groups[] = {
 	{ },
 };
 
+/*
+ * X2 exposes the basic identity attributes plus the TAP CPLD status.  It
+ * has no user-accessible SMA connectors, signal generators or frequency
+ * inputs, so none of the SMA, signal or freq groups apply.
+ */
+static struct attribute *adva_timecard_x2_attrs[] = {
+	&dev_attr_serialnum.attr,
+	&dev_attr_gnss_sync.attr,
+	&dev_attr_cpld_status.attr,
+	NULL,
+};
+
+static const struct attribute_group adva_timecard_x2_group = {
+	.attrs = adva_timecard_x2_attrs,
+};
+
+static const struct ocp_attr_group adva_timecard_x2_groups[] = {
+	{ .cap = OCP_CAP_BASIC,	    .group = &adva_timecard_x2_group },
+	{ .cap = OCP_CAP_BASIC,	    .group = &ptp_ocp_timecard_tty_group },
+	{ },
+};
+
 static void
 gpio_input_map(char *buf, struct ptp_ocp *bp, u16 map[][2], u16 bit,
 	       const char *def)
 {
 	int i;
+
+	if (!bp->sma_op)
+		goto out;
 
 	for (i = 0; i < 4; i++) {
 		if (bp->sma[i].mode != SMA_MODE_IN)
@@ -5194,6 +5329,7 @@ gpio_input_map(char *buf, struct ptp_ocp *bp, u16 map[][2], u16 bit,
 			return;
 		}
 	}
+out:
 	if (!def)
 		def = "----";
 	strcpy(buf, def);
@@ -5206,6 +5342,9 @@ gpio_output_map(char *buf, struct ptp_ocp *bp, u16 map[][2], u16 bit)
 	int i;
 
 	strcpy(ans, "----");
+	if (!bp->sma_op)
+		return;
+
 	for (i = 0; i < 4; i++) {
 		if (bp->sma[i].mode != SMA_MODE_OUT)
 			continue;
@@ -5316,21 +5455,23 @@ ptp_ocp_summary_show(struct seq_file *s, void *data)
 		sma_val[1][1] = reg >> 16;
 	}
 
-	sma1_show(dev, NULL, buf);
-	seq_printf(s, "   sma1: %04x,%04x %s",
-		   sma_val[0][0], sma_val[0][1], buf);
+	if (bp->sma_op) {
+		sma1_show(dev, NULL, buf);
+		seq_printf(s, "   sma1: %04x,%04x %s",
+			   sma_val[0][0], sma_val[0][1], buf);
 
-	sma2_show(dev, NULL, buf);
-	seq_printf(s, "   sma2: %04x,%04x %s",
-		   sma_val[1][0], sma_val[1][1], buf);
+		sma2_show(dev, NULL, buf);
+		seq_printf(s, "   sma2: %04x,%04x %s",
+			   sma_val[1][0], sma_val[1][1], buf);
 
-	sma3_show(dev, NULL, buf);
-	seq_printf(s, "   sma3: %04x,%04x %s",
-		   sma_val[2][0], sma_val[2][1], buf);
+		sma3_show(dev, NULL, buf);
+		seq_printf(s, "   sma3: %04x,%04x %s",
+			   sma_val[2][0], sma_val[2][1], buf);
 
-	sma4_show(dev, NULL, buf);
-	seq_printf(s, "   sma4: %04x,%04x %s",
-		   sma_val[3][0], sma_val[3][1], buf);
+		sma4_show(dev, NULL, buf);
+		seq_printf(s, "   sma4: %04x,%04x %s",
+			   sma_val[3][0], sma_val[3][1], buf);
+	}
 
 	if (bp->ts0) {
 		ts_reg = bp->ts0->mem;
@@ -5433,8 +5574,10 @@ ptp_ocp_summary_show(struct seq_file *s, void *data)
 			   on ? " ON" : "OFF", val);
 	}
 
-	/* compute src for PPS1, used below. */
-	if (bp->pps_select) {
+	/* compute src for PPS1, used below.  Boards without SMA ops (X2) map
+	 * the gpio_reg window only for the CPLD I2C bus handshake.
+	 */
+	if (bp->pps_select && bp->sma_op) {
 		val = ioread32(&bp->pps_select->gpio1);
 		src = &buf[80];
 		mac_src = "GNSS1";
@@ -5953,11 +6096,47 @@ ptp_ocp_sync_work(struct work_struct *work)
 }
 
 static int
+ptp_ocp_dpll_pins_register(struct ptp_ocp *bp, u64 clkid)
+{
+	int err, i;
+
+	/* boards without user-accessible SMA connectors have no SMA pins */
+	if (!bp->sma_op)
+		return 0;
+
+	for (i = 0; i < OCP_SMA_NUM; i++) {
+		bp->sma[i].dpll_pin = dpll_pin_get(clkid, i, THIS_MODULE,
+						   &bp->sma[i].dpll_prop,
+						   &bp->sma[i].tracker);
+		if (IS_ERR(bp->sma[i].dpll_pin)) {
+			err = PTR_ERR(bp->sma[i].dpll_pin);
+			goto out;
+		}
+
+		err = dpll_pin_register(bp->dpll, bp->sma[i].dpll_pin,
+					&dpll_pins_ops, &bp->sma[i]);
+		if (err) {
+			dpll_pin_put(bp->sma[i].dpll_pin, &bp->sma[i].tracker);
+			goto out;
+		}
+	}
+
+	return 0;
+out:
+	while (i--) {
+		dpll_pin_unregister(bp->dpll, bp->sma[i].dpll_pin,
+				    &dpll_pins_ops, &bp->sma[i]);
+		dpll_pin_put(bp->sma[i].dpll_pin, &bp->sma[i].tracker);
+	}
+	return err;
+}
+
+static int
 ptp_ocp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	struct devlink *devlink;
 	struct ptp_ocp *bp;
-	int err, i;
+	int err;
 	u64 clkid;
 
 	devlink = devlink_alloc(&ptp_ocp_devlink_ops, sizeof(*bp), &pdev->dev);
@@ -6032,30 +6211,13 @@ ptp_ocp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (err)
 		goto out_dpll_put;
 
-	for (i = 0; i < OCP_SMA_NUM; i++) {
-		bp->sma[i].dpll_pin = dpll_pin_get(clkid, i, THIS_MODULE,
-						   &bp->sma[i].dpll_prop,
-						   &bp->sma[i].tracker);
-		if (IS_ERR(bp->sma[i].dpll_pin)) {
-			err = PTR_ERR(bp->sma[i].dpll_pin);
-			goto out_dpll;
-		}
-
-		err = dpll_pin_register(bp->dpll, bp->sma[i].dpll_pin, &dpll_pins_ops,
-					&bp->sma[i]);
-		if (err) {
-			dpll_pin_put(bp->sma[i].dpll_pin, &bp->sma[i].tracker);
-			goto out_dpll;
-		}
-	}
+	err = ptp_ocp_dpll_pins_register(bp, clkid);
+	if (err)
+		goto out_dpll;
 	queue_delayed_work(system_power_efficient_wq, &bp->sync_work, HZ);
 
 	return 0;
 out_dpll:
-	while (i--) {
-		dpll_pin_unregister(bp->dpll, bp->sma[i].dpll_pin, &dpll_pins_ops, &bp->sma[i]);
-		dpll_pin_put(bp->sma[i].dpll_pin, &bp->sma[i].tracker);
-	}
 	/* dpll_device_register() takes a second reference and stores bp; only
 	 * dpll_device_unregister() drops it.  Without this the device stays
 	 * visible with a priv pointer into storage devlink_free() will release.
