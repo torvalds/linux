@@ -644,6 +644,7 @@ void btrfs_remove_ordered_extent(struct btrfs_ordered_extent *entry)
 	struct btrfs_root *root = btrfs_inode->root;
 	struct btrfs_fs_info *fs_info = root->fs_info;
 	struct rb_node *node;
+	u64 release;
 	bool pending;
 
 	btrfs_lockdep_acquire(fs_info, btrfs_trans_pending_ordered);
@@ -651,17 +652,13 @@ void btrfs_remove_ordered_extent(struct btrfs_ordered_extent *entry)
 	spin_lock(&btrfs_inode->lock);
 	btrfs_mod_outstanding_extents(btrfs_inode, -1);
 	spin_unlock(&btrfs_inode->lock);
-	if (root != fs_info->tree_root) {
-		u64 release;
 
-		if (test_bit(BTRFS_ORDERED_ENCODED, &entry->flags))
-			release = entry->disk_num_bytes;
-		else
-			release = entry->num_bytes;
-		btrfs_delalloc_release_metadata(btrfs_inode, release,
-						test_bit(BTRFS_ORDERED_IOERR,
-							 &entry->flags));
-	}
+	if (test_bit(BTRFS_ORDERED_ENCODED, &entry->flags))
+		release = entry->disk_num_bytes;
+	else
+		release = entry->num_bytes;
+	btrfs_delalloc_release_metadata(btrfs_inode, release,
+					test_bit(BTRFS_ORDERED_IOERR, &entry->flags));
 
 	percpu_counter_add_batch(&fs_info->ordered_bytes, -entry->num_bytes,
 				 fs_info->delalloc_batch);
