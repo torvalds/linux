@@ -35,7 +35,9 @@
 #endif
 
 /* make sure libbpf doesn't use kernel-only integer typedefs */
+#ifndef LIBBPF_ALLOW_KERNEL_TYPEDEFS
 #pragma GCC poison u8 u16 u32 u64 s8 s16 s32 s64
+#endif
 
 /* prevent accidental re-addition of reallocarray() */
 #pragma GCC poison reallocarray
