@@ -1103,6 +1103,7 @@ static int spi_nor_parse_4bait(struct spi_nor *nor,
 	struct spi_nor_pp_command *params_pp = params->page_programs;
 	struct spi_nor_erase_map *map = &params->erase_map;
 	struct spi_nor_erase_type *erase_type = map->erase_type;
+	struct sfdp_header *sfdp_header = spi_nor_sfdp_get_header(nor);
 	u32 *dwords;
 	size_t len;
 	u32 addr, discard_hwcaps, read_hwcaps, pp_hwcaps, erase_mask;
@@ -1156,7 +1157,14 @@ static int spi_nor_parse_4bait(struct spi_nor *nor,
 		 * SFDP table that indicates support for Page Program Commands.
 		 * Bypass the params->hwcaps.mask and consider 4BAIT the biggest
 		 * authority for specifying Page Program support.
+		 *
+		 * The octal page program bits are reserved before JESD216C,
+		 * so skip them entirely.
 		 */
+		if ((program->hwcaps & (SNOR_HWCAPS_PP_1_1_8 | SNOR_HWCAPS_PP_1_8_8)) &&
+		    sfdp_header->minor < SFDP_JESD216C_MINOR)
+			continue;
+
 		discard_hwcaps |= program->hwcaps;
 		if (dwords[SFDP_DWORD(1)] & program->supported_bit)
 			pp_hwcaps |= program->hwcaps;
