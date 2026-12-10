@@ -551,8 +551,9 @@ ipv6_fdb_grp_fcnal()
 	run_cmd "$BRIDGE fdb add 02:02:00:00:00:17 dev vx10 nhid 102 self dynamic extern_learn"
 	log_test $? 0 "Fdb mac add with nexthop group and extern_learn"
 
-	run_cmd "$IP link set dev vx10 up type vxlan ageing 1"
+	run_cmd "$IP link set dev vx10 up"
 	run_cmd "$BRIDGE fdb add 02:02:00:00:00:18 dev vx10 dst 2001:db8:91::11 self dynamic"
+	run_cmd "$IP link set dev vx10 type vxlan ageing 1"
 	slowwait 20 fdb_entry_aged 02:02:00:00:00:18 vx10
 	log_test $? 0 "Fdb mac without nexthop group aged out"
 
@@ -705,8 +706,9 @@ ipv4_fdb_grp_fcnal()
 	run_cmd "$BRIDGE fdb add 02:02:00:00:00:17 dev vx10 nhid 102 self dynamic extern_learn"
 	log_test $? 0 "Fdb mac add with nexthop group and extern_learn"
 
-	run_cmd "$IP link set dev vx10 up type vxlan ageing 1"
+	run_cmd "$IP link set dev vx10 up"
 	run_cmd "$BRIDGE fdb add 02:02:00:00:00:18 dev vx10 dst 10.0.0.3 self dynamic"
+	run_cmd "$IP link set dev vx10 type vxlan ageing 1"
 	slowwait 20 fdb_entry_aged 02:02:00:00:00:18 vx10
 	log_test $? 0 "Fdb mac without nexthop group aged out"
 
