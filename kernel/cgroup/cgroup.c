@@ -594,12 +594,21 @@ static void cgroup_get_live(struct cgroup *cgrp)
 	cgroup_get(cgrp);
 }
 
+/* @cset gained or lost tasks, its cgroup on the default hierarchy did too */
+static void css_set_add_nr_tasks(struct css_set *cset, int delta)
+{
+	lockdep_assert_held(&css_set_lock);
+
+	cset->nr_tasks += delta;
+	cset->dfl_cgrp->freezer.nr_tasks += delta;
+}
+
 /**
  * __cgroup_task_count - count the number of tasks in a cgroup. The caller
  * is responsible for taking the css_set_lock.
  * @cgrp: the cgroup in question
  */
-int __cgroup_task_count(const struct cgroup *cgrp)
+static int __cgroup_task_count(const struct cgroup *cgrp)
 {
 	int count = 0;
 	struct cgrp_cset_link *link;
@@ -2971,9 +2980,9 @@ static int cgroup_migrate_execute(struct cgroup_mgctx *mgctx)
 			struct css_set *to_cset = cset->mg_dst_cset;
 
 			get_css_set(to_cset);
-			to_cset->nr_tasks++;
+			css_set_add_nr_tasks(to_cset, 1);
 			css_set_move_task(task, from_cset, to_cset, true);
-			from_cset->nr_tasks--;
+			css_set_add_nr_tasks(from_cset, -1);
 			/*
 			 * If the source or destination cgroup is frozen,
 			 * the task might require to change its state.
@@ -7346,7 +7355,7 @@ void cgroup_post_fork(struct task_struct *child,
 		}
 
 		WARN_ON_ONCE(!list_empty(&child->cg_list));
-		cset->nr_tasks++;
+		css_set_add_nr_tasks(cset, 1);
 		css_set_move_task(child, NULL, cset, false);
 	} else {
 		put_css_set(cset);
@@ -7437,7 +7446,7 @@ static void do_cgroup_task_dead(struct task_struct *tsk)
 	WARN_ON_ONCE(list_empty(&tsk->cg_list));
 	cset = task_css_set(tsk);
 	css_set_move_task(tsk, cset, NULL, false);
-	cset->nr_tasks--;
+	css_set_add_nr_tasks(cset, -1);
 	/* matches the signal->live check in css_task_iter_advance() */
 	if (thread_group_leader(tsk) && atomic_read(&tsk->signal->live))
 		list_add_tail(&tsk->cg_list, &cset->dying_tasks);

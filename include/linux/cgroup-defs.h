@@ -474,6 +474,12 @@ struct cgroup_freezer_state {
 	 */
 	int nr_frozen_tasks;
 
+	/*
+	 * Number of tasks in the cgroup, the sum of ->nr_tasks of its
+	 * css_sets. Only kept on the default hierarchy.
+	 */
+	int nr_tasks;
+
 	/* Freeze time data consistency protection */
 	seqcount_spinlock_t freeze_seq;
 
