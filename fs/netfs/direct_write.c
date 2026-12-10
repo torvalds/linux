@@ -304,6 +304,12 @@ ssize_t netfs_unbuffered_write_iter_locked(struct kiocb *iocb, struct iov_iter *
 			ret = wreq->error;
 		}
 
+		n = umin(wreq->transferred, wreq->len);
+		if (user_backed_iter(iter))
+			iov_iter_revert(iter, wreq->len - n);
+		else
+			iov_iter_advance(iter, n);
+
 		netfs_put_request(wreq, netfs_rreq_trace_put_complete);
 	}
 
