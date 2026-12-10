@@ -385,6 +385,9 @@ static void mtdpstore_notify_add(struct mtd_info *mtd)
 	struct pstore_blk_config *info = &cxt->info;
 	unsigned long longcnt;
 
+	if (cxt->mtd)
+		return;
+
 	if (!strcmp(mtd->name, info->device))
 		cxt->index = mtd->index;
 
