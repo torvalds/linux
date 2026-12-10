@@ -341,11 +341,6 @@ run_ip_tunnel() {
 	local csum_offload
 
 	for csum_offload in on off; do
-		# sit does not use gro_cells on receive, so with software GSO
-		# on the sender there is nothing big to receive.
-		if [ "$1" = sit ] && [ "$csum_offload" = off ]; then
-			continue
-		fi
 		setup_tunnel "$1" "$2" "$csum_offload" "$3" "$4" || exit "$?"
 		do_test "$2" "$3" "$csum_offload" || exit "$?"
 		cleanup_tunnel "$2" "$4"
