@@ -13408,7 +13408,7 @@ R:	Maciej Fijalkowski <maciej.fijalkowski@intel.com>
 L:	intel-wired-lan@lists.osuosl.org (moderated for non-subscribers)
 S:	Maintained
 W:	https://www.intel.com/content/www/us/en/support.html
-Q:	https://patchwork.ozlabs.org/project/intel-wired-lan/list/
+Q:	https://patchwork.kernel.org/project/intel-wired-lan/list/
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/tnguy/net-queue.git
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/tnguy/next-queue.git
 F:	Documentation/networking/device_drivers/ethernet/intel/
