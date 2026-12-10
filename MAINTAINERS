@@ -13451,6 +13451,16 @@ L:	intel-wired-lan@lists.osuosl.org (moderated for non-subscribers)
 S:	Supported
 F:	drivers/net/ethernet/intel/idpf/
 
+INTEL ETHERNET LEGACY DRIVERS
+M:	Tony Nguyen <anthony.l.nguyen@intel.com>
+M:	Przemek Kitszel <przemyslaw.kitszel@intel.com>
+M:	Jacob Keller <jacob.e.keller@intel.com>
+L:	intel-wired-lan@lists.osuosl.org (moderated for non-subscribers)
+S:	Odd Fixes
+F:	drivers/net/ethernet/intel/e100.c
+F:	drivers/net/ethernet/intel/e1000/
+F:	drivers/net/ethernet/intel/fm10k/
+
 INTEL ETHERNET PROTOCOL DRIVER FOR RDMA
 M:	Tatyana Nikolova <tatyana.e.nikolova@intel.com>
 M:	Jacob Moroni <jmoroni@google.com>
