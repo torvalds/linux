@@ -282,7 +282,7 @@ static int hfsplus_file_open(struct inode *inode, struct file *file)
 
 static int hfsplus_file_release(struct inode *inode, struct file *file)
 {
-	struct super_block *sb = inode->i_sb;
+	struct hfsplus_sb_info *sbi = HFSPLUS_SB(inode->i_sb);
 
 	if (HFSPLUS_IS_RSRC(inode))
 		inode = HFSPLUS_I(inode)->rsrc_inode;
@@ -290,9 +290,15 @@ static int hfsplus_file_release(struct inode *inode, struct file *file)
 		inode_lock(inode);
 		hfsplus_file_truncate(inode);
 		if (inode->i_flags & S_DEAD) {
-			hfsplus_delete_cat(inode->i_ino,
-					   HFSPLUS_SB(sb)->hidden_dir, NULL);
+			/*
+			 * Deleting the catalog record changes the hidden
+			 * directory, and hfsplus_delete_inode() changes
+			 * file_count: both are protected by vh_mutex.
+			 */
+			mutex_lock(&sbi->vh_mutex);
+			hfsplus_delete_cat(inode->i_ino, sbi->hidden_dir, NULL);
 			hfsplus_delete_inode(inode);
+			mutex_unlock(&sbi->vh_mutex);
 		}
 		inode_unlock(inode);
 	}
