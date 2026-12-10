@@ -327,11 +327,15 @@ static struct wwan_hwsim_port *wwan_hwsim_port_new(struct wwan_hwsim_dev *dev,
 	port->id = dev->port_idx++;
 	spin_unlock(&dev->ports_lock);
 
-	port->wwan = wwan_create_port(&dev->dev, type, ops, NULL, port);
+	port->wwan = wwan_alloc_port(&dev->dev, type, ops, NULL, port);
 	if (IS_ERR(port->wwan)) {
 		err = PTR_ERR(port->wwan);
 		goto err_free_port;
 	}
+
+	err = wwan_register_port(port->wwan);
+	if (err)
+		goto err_free_wwan_port;
 
 	INIT_WORK(&port->del_work, wwan_hwsim_port_del_work);
 
@@ -342,6 +346,8 @@ static struct wwan_hwsim_port *wwan_hwsim_port_new(struct wwan_hwsim_dev *dev,
 
 	return port;
 
+err_free_wwan_port:
+	wwan_release_port(port->wwan);
 err_free_port:
 	kfree(port);
 

@@ -42,7 +42,8 @@ static int t7xx_port_wwan_start(struct wwan_port *port)
 	if (atomic_read(&port_mtk->usage_cnt))
 		return -EBUSY;
 
-	atomic_inc(&port_mtk->usage_cnt);
+	/* Pairs with the acquire in t7xx_port_wwan_recv_skb() */
+	atomic_set_release(&port_mtk->usage_cnt, 1);
 	return 0;
 }
 
@@ -155,16 +156,31 @@ static void t7xx_port_wwan_create(struct t7xx_port *port)
 	const struct t7xx_port_conf *port_conf = port->port_conf;
 	unsigned int header_len = sizeof(struct ccci_header), mtu;
 	struct wwan_port_caps caps;
+	struct wwan_port *wwan_port;
 
-	if (!port->wwan.wwan_port) {
-		mtu = t7xx_get_port_mtu(port);
-		caps.frag_len = mtu - header_len;
-		caps.headroom_len = header_len;
-		port->wwan.wwan_port = wwan_create_port(port->dev, port_conf->port_type,
-							&wwan_ops, &caps, port);
-		if (IS_ERR(port->wwan.wwan_port))
-			dev_err(port->dev, "Unable to create WWAN port %s", port_conf->name);
+	if (port->wwan.wwan_port)
+		return;
+
+	mtu = t7xx_get_port_mtu(port);
+	caps.frag_len = mtu - header_len;
+	caps.headroom_len = header_len;
+	wwan_port = wwan_alloc_port(port->dev, port_conf->port_type,
+				    &wwan_ops, &caps, port);
+	if (IS_ERR(wwan_port))
+		goto err;
+
+	port->wwan.wwan_port = wwan_port;
+
+	if (wwan_register_port(wwan_port)) {
+		port->wwan.wwan_port = NULL;
+		wwan_release_port(wwan_port);
+		goto err;
 	}
+
+	return;
+
+err:
+	dev_err(port->dev, "Unable to create WWAN port %s", port_conf->name);
 }
 
 static int t7xx_port_wwan_init(struct t7xx_port *port)
@@ -192,7 +208,7 @@ static void t7xx_port_wwan_uninit(struct t7xx_port *port)
 
 static int t7xx_port_wwan_recv_skb(struct t7xx_port *port, struct sk_buff *skb)
 {
-	if (!atomic_read(&port->usage_cnt) || !port->chan_enable) {
+	if (!atomic_read_acquire(&port->usage_cnt) || !port->chan_enable) {
 		const struct t7xx_port_conf *port_conf = port->port_conf;
 
 		dev_kfree_skb_any(skb);

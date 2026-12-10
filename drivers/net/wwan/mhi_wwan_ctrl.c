@@ -345,6 +345,7 @@ static int mhi_wwan_ctrl_probe(struct mhi_device *mhi_dev,
 	struct mhi_controller *cntrl = mhi_dev->mhi_cntrl;
 	struct mhi_wwan_dev *mhiwwan;
 	struct wwan_port *port;
+	int ret;
 
 	mhiwwan = kzalloc_obj(*mhiwwan);
 	if (!mhiwwan)
@@ -365,14 +366,21 @@ static int mhi_wwan_ctrl_probe(struct mhi_device *mhi_dev,
 	dev_set_drvdata(&mhi_dev->dev, mhiwwan);
 
 	/* Register as a wwan port, id->driver_data contains wwan port type */
-	port = wwan_create_port(&cntrl->mhi_dev->dev, id->driver_data,
-				&wwan_pops, NULL, mhiwwan);
+	port = wwan_alloc_port(&cntrl->mhi_dev->dev, id->driver_data,
+			       &wwan_pops, NULL, mhiwwan);
 	if (IS_ERR(port)) {
 		kfree(mhiwwan);
 		return PTR_ERR(port);
 	}
 
 	mhiwwan->wwan_port = port;
+
+	ret = wwan_register_port(port);
+	if (ret) {
+		wwan_release_port(port);
+		kfree(mhiwwan);
+		return ret;
+	}
 
 	return 0;
 };
