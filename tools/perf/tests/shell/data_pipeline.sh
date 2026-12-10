@@ -294,6 +294,72 @@ test_buildid_list_kernel_maps() {
 	echo "Check buildid-list --kernel-maps [Success]"
 }
 
+test_inject_build_ids() {
+	echo "Inject build ids into a recording"
+	local dir="${workdir}/inject"
+	local cache="${dir}/cache"
+	local data="${dir}/d.data"
+	local inj="${dir}/inj.data"
+	local header in_id out_id real_id
+
+	mkdir -p "${dir}" || { fail "inject: cannot create ${dir}"; return; }
+
+	perf --buildid-dir "${cache}" record --no-buildid --no-buildid-mmap \
+		-o "${data}" -e task-clock:u -- perf test -w noploop 2>/dev/null ||
+		{ fail "inject: perf record failed"; return; }
+
+	header=$(perf report --header-only -i "${data}" 2>/dev/null) ||
+		{ fail "inject: perf report --header-only failed"; return; }
+	if ! printf '%s\n' "${header}" | grep -q 'missing features:.*BUILD_ID'; then
+		fail "inject: the recording unexpectedly has a build-id table"
+		return
+	fi
+
+	# The recording has no build id table, so its listing has the
+	# perf binary with an empty id column: listed, but with no id.
+	perf --buildid-dir "${cache}" buildid-list -i "${data}" \
+		> "${dir}/in.txt" ||
+		{ fail "inject: perf buildid-list failed"; return; }
+	has_path "${dir}/in.txt" "${perf_bin}" ||
+		{ fail "inject: ${perf_bin} is not listed in the recording"; return; }
+	in_id=$(buildid_for_path "${perf_bin}" < "${dir}/in.txt")
+	if [[ "${in_id}" =~ ^[0-9a-f]+$ ]]; then
+		fail "inject: ${perf_bin} already has a build id in the recording"
+		return
+	fi
+
+	perf --buildid-dir "${cache}" inject -b -i "${data}" -o "${inj}" \
+		2>/dev/null ||
+		{ fail "inject: perf inject -b failed"; return; }
+
+	out_id=$(perf --buildid-dir "${cache}" buildid-list -i "${inj}" |
+		 buildid_for_path "${perf_bin}")
+	if [[ ! "${out_id}" =~ ^[0-9a-f]+$ ]]; then
+		fail "inject: ${perf_bin} has no build id in the output"
+		return
+	fi
+
+	header=$(perf report --header-only -i "${inj}" 2>/dev/null) ||
+		{ fail "inject: perf report --header-only failed"; return; }
+	if printf '%s\n' "${header}" | grep -q 'missing features:.*BUILD_ID'; then
+		fail "inject: the output has no build-id table"
+		return
+	fi
+
+	if command -v readelf >/dev/null; then
+		real_id=$(LC_ALL=C readelf -n "${perf_bin}" 2>/dev/null |
+			  awk '/Build ID:/ { print $3 }')
+		# perf reads at most BUILD_ID_SIZE (20) bytes of the note,
+		# so a longer id is truncated to 40 hex chars in the tables.
+		if [ -n "${real_id}" ] && [ "${out_id}" != "${real_id:0:40}" ]; then
+			fail "inject: ${out_id} does not match ${real_id}"
+			return
+		fi
+	fi
+
+	echo "Inject build ids into a recording [Success]"
+}
+
 test_archive() {
 	echo "Archive a userspace workload recording"
 	local dir="${workdir}/archive"
@@ -343,6 +409,7 @@ test_buildid_cache_missing
 test_buildid_cache_purge_all
 test_buildid_list_hits
 test_buildid_list_kernel_maps
+test_inject_build_ids
 
 cleanup
 exit ${err}
