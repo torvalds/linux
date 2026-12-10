@@ -164,6 +164,7 @@ struct tbnet_ring {
  * @remote_transmit_path: HopID the other end is using to send packets to us
  * @connection_lock: Lock serializing access to @login_sent,
  *		     @login_received and @transmit_path.
+ * @accept_login: Remote login requests are acknowledged
  * @login_retries: Number of login retries currently done
  * @login_work: Worker to send ThunderboltIP login packets
  * @connected_work: Worker that finalizes the ThunderboltIP connection
@@ -193,6 +194,7 @@ struct tbnet {
 	int local_transmit_path;
 	int remote_transmit_path;
 	struct mutex connection_lock;
+	bool accept_login;
 	int login_retries;
 	struct delayed_work login_work;
 	struct work_struct connected_work;
@@ -316,16 +318,13 @@ static void start_login(struct tbnet *net)
 	net->login_received = false;
 	mutex_unlock(&net->connection_lock);
 
+	enable_work(&net->disconnect_work);
+	enable_work(&net->connected_work);
+	enable_delayed_work(&net->login_work);
+	WRITE_ONCE(net->accept_login, true);
+
 	queue_delayed_work(system_long_wq, &net->login_work,
 			   msecs_to_jiffies(1000));
-}
-
-static void stop_login(struct tbnet *net)
-{
-	cancel_delayed_work_sync(&net->login_work);
-	cancel_work_sync(&net->connected_work);
-
-	netdev_dbg(net->dev, "login stopped\n");
 }
 
 static void tbnet_free_buffers(struct tbnet_ring *ring)
@@ -368,15 +367,23 @@ static void tbnet_free_buffers(struct tbnet_ring *ring)
 
 static void tbnet_tear_down(struct tbnet *net, bool send_logout)
 {
-	netif_carrier_off(net->dev);
-	netif_stop_queue(net->dev);
+	bool connected;
+	int ret;
 
-	stop_login(net);
+	/* The works stay disabled until we accept logins again */
+	WRITE_ONCE(net->accept_login, false);
+	disable_delayed_work_sync(&net->login_work);
+	disable_work_sync(&net->connected_work);
 
 	mutex_lock(&net->connection_lock);
 
+	connected = netif_carrier_ok(net->dev);
+
+	netif_carrier_off(net->dev);
+	netif_stop_queue(net->dev);
+
 	if (net->login_sent && net->login_received) {
-		int ret, retries = TBNET_LOGOUT_RETRIES;
+		int retries = TBNET_LOGOUT_RETRIES;
 
 		while (send_logout && retries-- > 0) {
 			netdev_dbg(net->dev, "sending logout request %u\n",
@@ -385,7 +392,9 @@ static void tbnet_tear_down(struct tbnet *net, bool send_logout)
 			if (ret != -ETIMEDOUT)
 				break;
 		}
+	}
 
+	if (connected) {
 		/* Tear the paths down before stopping the rings.  This mirrors
 		 * tbnet_connected_work(), which enables the paths last so the
 		 * Rx ring is primed before packets can arrive.  Stopping a
@@ -451,7 +460,7 @@ static int tbnet_handle_packet(const void *buf, size_t size, void *data)
 	switch (pkg->hdr.type) {
 	case TBIP_LOGIN:
 		netdev_dbg(net->dev, "remote login request received\n");
-		if (!netif_running(net->dev))
+		if (!netif_running(net->dev) || !READ_ONCE(net->accept_login))
 			break;
 
 		ret = tbnet_login_response(net, route, sequence,
@@ -484,7 +493,11 @@ static int tbnet_handle_packet(const void *buf, size_t size, void *data)
 		ret = tbnet_logout_response(net, route, sequence, command_id);
 		if (!ret) {
 			netdev_dbg(net->dev, "remote logout response sent\n");
-			queue_work(system_long_wq, &net->disconnect_work);
+			if (READ_ONCE(net->accept_login)) {
+				WRITE_ONCE(net->accept_login, false);
+				queue_work(system_long_wq,
+					   &net->disconnect_work);
+			}
 		}
 		break;
 
@@ -746,6 +759,10 @@ static void tbnet_disconnect_work(struct work_struct *work)
 	struct tbnet *net = container_of(work, typeof(*net), disconnect_work);
 
 	tbnet_tear_down(net, false);
+
+	enable_work(&net->connected_work);
+	enable_delayed_work(&net->login_work);
+	WRITE_ONCE(net->accept_login, true);
 }
 
 static bool tbnet_check_frame(struct tbnet *net, const struct tbnet_frame *tf,
@@ -1000,7 +1017,7 @@ static int tbnet_stop(struct net_device *dev)
 
 	napi_disable(&net->napi);
 
-	cancel_work_sync(&net->disconnect_work);
+	disable_work_sync(&net->disconnect_work);
 	tbnet_tear_down(net, true);
 
 	tb_ring_free(net->rx_ring.ring);
@@ -1381,6 +1398,9 @@ static int tbnet_probe(struct tb_service *svc)
 	INIT_DELAYED_WORK(&net->login_work, tbnet_login_work);
 	INIT_WORK(&net->connected_work, tbnet_connected_work);
 	INIT_WORK(&net->disconnect_work, tbnet_disconnect_work);
+	disable_delayed_work(&net->login_work);
+	disable_work(&net->connected_work);
+	disable_work(&net->disconnect_work);
 	mutex_init(&net->connection_lock);
 	atomic_set(&net->command_id, 0);
 	atomic_set(&net->frame_id, 0);
@@ -1425,6 +1445,8 @@ static int tbnet_probe(struct tb_service *svc)
 
 	tb_service_set_drvdata(svc, net);
 
+	netif_carrier_off(dev);
+
 	ret = register_netdev(dev);
 	if (ret) {
 		tb_unregister_protocol_handler(&net->handler);
@@ -1446,7 +1468,10 @@ static void tbnet_remove(struct tb_service *svc)
 
 static void tbnet_shutdown(struct tb_service *svc)
 {
-	tbnet_tear_down(tb_service_get_drvdata(svc), true);
+	struct tbnet *net = tb_service_get_drvdata(svc);
+
+	disable_work_sync(&net->disconnect_work);
+	tbnet_tear_down(net, true);
 }
 
 static int tbnet_suspend(struct device *dev)
@@ -1454,9 +1479,9 @@ static int tbnet_suspend(struct device *dev)
 	struct tb_service *svc = tb_to_service(dev);
 	struct tbnet *net = tb_service_get_drvdata(svc);
 
-	stop_login(net);
 	if (netif_running(net->dev)) {
 		netif_device_detach(net->dev);
+		disable_work_sync(&net->disconnect_work);
 		tbnet_tear_down(net, true);
 	}
 
