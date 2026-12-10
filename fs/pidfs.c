@@ -360,6 +360,10 @@ static bool pidfs_task_owns_pid(struct task_struct *task, struct pid *pid)
 }
 
 static_assert(sizeof(struct pidfd_info) == PIDFD_INFO_SIZE_VER3);
+static_assert(offsetofend(struct pidfd_info, exit_code)		== PIDFD_INFO_SIZE_VER0);
+static_assert(offsetofend(struct pidfd_info, coredump_signal)	== PIDFD_INFO_SIZE_VER1);
+static_assert(offsetofend(struct pidfd_info, coredump_pad)	== PIDFD_INFO_SIZE_VER2);
+static_assert(offsetofend(struct pidfd_info, supported_mask)	== PIDFD_INFO_SIZE_VER3);
 
 static long pidfd_info(struct file *file, unsigned int cmd, unsigned long arg)
 {
