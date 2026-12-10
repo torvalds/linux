@@ -2539,7 +2539,7 @@ scsi_ioctl_reset(struct scsi_device *dev, int __user *arg)
 	struct Scsi_Host *shost = dev->host;
 	struct request *rq;
 	unsigned long flags;
-	int error = 0, val;
+	int error = 0, val, dev_pm_err;
 	enum scsi_disposition rtn;
 
 	if (!capable(CAP_SYS_ADMIN) || !capable(CAP_SYS_RAWIO))
@@ -2569,6 +2569,8 @@ scsi_ioctl_reset(struct scsi_device *dev, int __user *arg)
 	scmd->cmd_len			= 0;
 
 	scmd->sc_data_direction		= DMA_BIDIRECTIONAL;
+
+	dev_pm_err = scsi_autopm_get_device(dev);
 
 	spin_lock_irqsave(&shost->host_lock, flags);
 	shost->tmf_in_progress = 1;
@@ -2620,6 +2622,8 @@ scsi_ioctl_reset(struct scsi_device *dev, int __user *arg)
 	wake_up(&shost->host_wait);
 	scsi_run_host_queues(shost);
 
+	if (!dev_pm_err)
+		scsi_autopm_put_device(dev);
 	kfree(rq);
 
 out_put_autopm_host:
