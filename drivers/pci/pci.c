@@ -2989,7 +2989,7 @@ bool pci_suspend_retains_context(struct pci_dev *pdev)
 }
 EXPORT_SYMBOL_GPL(pci_suspend_retains_context);
 
-static const struct dmi_system_id bridge_d3_blacklist[] = {
+static const struct dmi_system_id bridge_d3_denylist[] = {
 #ifdef CONFIG_X86
 	{
 		/*
@@ -3085,7 +3085,7 @@ bool pci_bridge_d3_possible(struct pci_dev *bridge)
 		if (IS_ENABLED(CONFIG_X86) && bridge->is_pciehp)
 			return false;
 
-		if (dmi_check_system(bridge_d3_blacklist))
+		if (dmi_check_system(bridge_d3_denylist))
 			return false;
 
 		/*
