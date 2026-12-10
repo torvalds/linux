@@ -7,6 +7,15 @@ Kexec Handover Usage
 Kexec HandOver (KHO) is a mechanism that allows Linux to preserve memory
 regions, which could contain serialized system states, across kexec.
 
+.. warning::
+
+   KHO is an expert feature for controlled environments where its impact on
+   the system and workloads is understood and tested. It should not be
+   enabled by default on general-purpose systems.
+
+   Enabling KHO changes how the kernel manages memory and can affect
+   workloads even if no KHO kexec is performed.
+
 This document expects that you are familiar with the base KHO
 :ref:`concepts <kho-concepts>`. If you have not read
 them yet, please do so now.
@@ -20,7 +29,11 @@ need to enable if you would like to preserve their respective state across
 kexec.
 
 To use KHO, please boot the kernel with the ``kho=on`` command line
-parameter. You may use ``kho_bootmem`` parameter to define size of the
+parameter. KHO is disabled by default unless the kernel is built with
+``CONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=y``. Use ``kho=off`` to disable it
+at boot regardless of this configuration option.
+
+You may use ``kho_bootmem`` parameter to define size of the
 boot memory regions. For example ``kho_bootmem=16M,512M,256M`` will reserve a
 16 MiB low memory bootmem area, a 512 MiB global bootmem region, and 256 MiB
 per NUMA node bootmem regions on boot.

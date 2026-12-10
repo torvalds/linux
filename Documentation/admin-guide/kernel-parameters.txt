@@ -3024,6 +3024,11 @@ Kernel parameters
 			"0" | "off" | "n" - kexec handover is disabled
 			"1" | "on" | "y" - kexec handover is enabled
 
+			KHO is an expert feature and should not be enabled on
+			general-purpose systems by default. Enabling it restricts
+			memory use even if no KHO kexec is performed.
+			See Documentation/admin-guide/mm/kho.rst.
+
 	kho_bootmem=	[KEXEC,EARLY]
 			Format: ll[KMG],mm[KMG],nn[KMG] | nn%
 
