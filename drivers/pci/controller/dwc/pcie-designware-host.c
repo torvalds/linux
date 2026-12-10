@@ -462,7 +462,7 @@ static int dw_pcie_config_ecam_iatu(struct dw_pcie_rp *pp)
 
 	bus_range_max = resource_size(bus->res);
 
-	if (bus_range_max < 2)
+	if (bus_range_max <= 2)
 		return 0;
 
 	/* Configure remaining buses in type 1 iATU configuration */
