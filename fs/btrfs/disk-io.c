@@ -3809,6 +3809,13 @@ int __cold open_ctree(struct super_block *sb, struct btrfs_fs_devices *fs_device
 		goto fail_qgroup;
 	}
 
+	ret = btrfs_sysfs_add_label(fs_info);
+	if (ret) {
+		btrfs_err(fs_info, "failed to init sysfs label interface: %pe",
+			  ERR_PTR(ret));
+		goto fail_qgroup;
+	}
+
 	if (sb_rdonly(sb))
 		return 0;
 
@@ -4367,6 +4374,8 @@ static void warn_about_uncommitted_trans(struct btrfs_fs_info *fs_info)
 void __cold close_ctree(struct btrfs_fs_info *fs_info)
 {
 	int ret;
+
+	btrfs_sysfs_remove_label(fs_info);
 
 	set_bit(BTRFS_FS_CLOSING_START, &fs_info->flags);
 

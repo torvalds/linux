@@ -1434,7 +1434,10 @@ BTRFS_ATTR_RW(, bg_reclaim_threshold, btrfs_bg_reclaim_threshold_show,
  * Path: /sys/fs/btrfs/<uuid>/
  */
 static const struct attribute *btrfs_attrs[] = {
-	BTRFS_ATTR_PTR(, label),
+	/*
+	 * The label file is a special one, check
+	 * btrfs_sysfs_add_label() and btrfs_sysfs_remove_label().
+	 */
 	BTRFS_ATTR_PTR(, nodesize),
 	BTRFS_ATTR_PTR(, sectorsize),
 	BTRFS_ATTR_PTR(, clone_alignment),
@@ -2241,6 +2244,22 @@ int btrfs_sysfs_add_mounted(struct btrfs_fs_info *fs_info)
 failure:
 	btrfs_sysfs_remove_mounted(fs_info);
 	return ret;
+}
+
+/*
+ * The label store wakes up the transaction kthread, so the attribute must only
+ * exist while that kthread is running.
+ */
+int btrfs_sysfs_add_label(struct btrfs_fs_info *fs_info)
+{
+	return sysfs_create_file(&fs_info->fs_devices->fsid_kobj,
+				 BTRFS_ATTR_PTR(, label));
+}
+
+void btrfs_sysfs_remove_label(struct btrfs_fs_info *fs_info)
+{
+	sysfs_remove_file(&fs_info->fs_devices->fsid_kobj,
+			  BTRFS_ATTR_PTR(, label));
 }
 
 static ssize_t qgroup_enabled_show(struct kobject *qgroups_kobj,
