@@ -202,12 +202,18 @@ do-install-man: man
 install-man: check-man-tools man do-install-man
 
 ifdef missing_tools
-  DO_INSTALL_MAN = $(warning Please install $(missing_tools) to have the man pages installed)
+  DO_INSTALL_MAN = warn-missing-man-tools
 else
   DO_INSTALL_MAN = do-install-man
 endif
 
 try-install-man: $(DO_INSTALL_MAN)
+
+# A recipe, not an expanded prerequisite, so that a build that does not
+# install the man pages, 'make clean' included, doesn't print this.
+.PHONY: warn-missing-man-tools
+warn-missing-man-tools:
+	$(warning Please install $(missing_tools) to have the man pages installed)
 
 install-info: info
 	$(call QUIET_INSTALL, Documentation-info) \
