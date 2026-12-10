@@ -1866,14 +1866,14 @@ static int bcm_enet_probe(struct platform_device *pdev)
 	dev->max_mtu = BCMENET_MAX_MTU - VLAN_ETH_HLEN;
 	SET_NETDEV_DEV(dev, &pdev->dev);
 
-	ret = register_netdev(dev);
-	if (ret)
-		goto out_unregister_mdio;
-
 	netif_carrier_off(dev);
 	platform_set_drvdata(pdev, dev);
 	priv->pdev = pdev;
 	priv->net_dev = dev;
+
+	ret = register_netdev(dev);
+	if (ret)
+		goto out_unregister_mdio;
 
 	return 0;
 
@@ -2716,14 +2716,14 @@ static int bcm_enetsw_probe(struct platform_device *pdev)
 
 	spin_lock_init(&priv->enetsw_mdio_lock);
 
-	ret = register_netdev(dev);
-	if (ret)
-		goto out_disable_clk;
-
 	netif_carrier_off(dev);
 	platform_set_drvdata(pdev, dev);
 	priv->pdev = pdev;
 	priv->net_dev = dev;
+
+	ret = register_netdev(dev);
+	if (ret)
+		goto out_disable_clk;
 
 	return 0;
 
