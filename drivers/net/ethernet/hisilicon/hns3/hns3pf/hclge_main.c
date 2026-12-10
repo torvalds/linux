@@ -9220,9 +9220,9 @@ static void hclge_state_uninit(struct hclge_dev *hdev)
 	set_bit(HCLGE_STATE_REMOVING, &hdev->state);
 
 	if (hdev->reset_timer.function)
-		timer_delete_sync(&hdev->reset_timer);
+		timer_shutdown_sync(&hdev->reset_timer);
 	if (hdev->service_task.work.func)
-		cancel_delayed_work_sync(&hdev->service_task);
+		disable_delayed_work_sync(&hdev->service_task);
 }
 
 static void hclge_reset_prepare_general(struct hnae3_ae_dev *ae_dev,
