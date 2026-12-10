@@ -626,6 +626,9 @@ static int pxa3xx_gcu_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
+	priv->resource_mem = r;
+	priv->dev = dev;
+
 	/* register misc device */
 	ret = misc_register(&priv->misc_dev);
 	if (ret < 0) {
@@ -650,8 +653,6 @@ static int pxa3xx_gcu_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, priv);
-	priv->resource_mem = r;
-	priv->dev = dev;
 	pxa3xx_gcu_reset(priv);
 	pxa3xx_gcu_init_debug_timer(priv);
 
