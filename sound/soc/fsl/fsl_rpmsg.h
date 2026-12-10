@@ -6,6 +6,8 @@
 #ifndef __FSL_RPMSG_H
 #define __FSL_RPMSG_H
 
+#define FSL_RPMSG_NUM_RATES 17
+
 /*
  * struct fsl_rpmsg_soc_data
  * @rates: supported rates
@@ -43,5 +45,7 @@ struct fsl_rpmsg {
 	int force_lpa;
 	int enable_lpa;
 	int buffer_size[2];
+	struct snd_pcm_hw_constraint_list constraint_rates;
+	unsigned int constraint_rates_list[FSL_RPMSG_NUM_RATES];
 };
 #endif /* __FSL_RPMSG_H */
