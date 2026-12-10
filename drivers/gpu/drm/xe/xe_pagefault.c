@@ -201,6 +201,8 @@ static int xe_pagefault_handle_vma(struct xe_gt *gt, struct xe_vma *vma,
 		xe_validation_ctx_init(&ctx, &vm->xe->val, &exec,
 				       (struct xe_val_flags) {});
 		drm_exec_until_all_locked(&exec) {
+			struct xe_bo *bo = xe_vma_bo(vma);
+
 			err = xe_pagefault_begin(&exec, vma, tile->mem.vram,
 						 needs_vram == 1);
 			drm_exec_retry_on_contention(&exec);
@@ -220,6 +222,10 @@ static int xe_pagefault_handle_vma(struct xe_gt *gt, struct xe_vma *vma,
 				xe_validation_retry_on_oom(&ctx, &err);
 				xe_pagefault_set_error(pf, XE_PAGEFAULT_ERROR_VMA_REBIND);
 				break;
+			}
+
+			if (bo) {
+				ttm_bo_move_to_lru_tail_unlocked(&bo->ttm);
 			}
 		}
 		xe_validation_ctx_fini(&ctx);

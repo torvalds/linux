@@ -7146,6 +7146,14 @@ void *__kvmalloc_node_noprof(DECL_KMALLOC_PARAMS(size, b, token), unsigned long 
 	if (ret || size <= PAGE_SIZE)
 		return ret;
 
+	/*
+	 * vmalloc uses naked spin locks, so it must not be used if
+	 * the caller already holds a spin lock that can be used in
+	 * a soft or hard IRQ.  Use heuristics to detect this.
+	 */
+	if (irqs_disabled() || in_interrupt())
+		return NULL;
+
 	/* Don't even allow crazy sizes */
 	if (unlikely(size > INT_MAX)) {
 		WARN_ON_ONCE(!(flags & __GFP_NOWARN));

@@ -57,7 +57,7 @@ $defs:
           subnode.
         items:
           oneOf:
-            - pattern: "^gpio([0-9]|[1-9][0-9]|1[0-5][0-9]|16[0-7])$"
+            - pattern: "^gpio([0-9]|[1-9][0-9]|1[0-5][0-9]|16[0-6])$"
             - enum: [ ufs_reset, sdc2_clk, sdc2_cmd, sdc2_data ]
         minItems: 1
         maxItems: 36

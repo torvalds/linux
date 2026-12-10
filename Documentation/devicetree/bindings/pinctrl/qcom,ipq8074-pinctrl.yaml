@@ -54,7 +54,7 @@ $defs:
           List of gpio pins affected by the properties specified in this
           subnode.
         items:
-          pattern: "^gpio([0-9]|[1-6][0-9]|70)$"
+          pattern: "^gpio([0-9]|[1-6][0-9])$"
         minItems: 1
         maxItems: 36
 
