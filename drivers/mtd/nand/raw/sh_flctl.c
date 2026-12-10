@@ -397,10 +397,15 @@ static int flctl_dma_fifo0_transfer(struct sh_flctl *flctl, unsigned long *buf,
 
 	dma_dev = dmaengine_get_dma_device(chan);
 	dma_addr = dma_map_single(dma_dev, buf, len, dir);
+	if (dma_mapping_error(dma_dev, dma_addr)) {
+		flctl_release_dma(flctl);
+		dev_warn(&flctl->pdev->dev,
+			 "DMA mapping failed, falling back to PIO\n");
+		return -EIO;
+	}
 
-	if (!dma_mapping_error(dma_dev, dma_addr))
-		desc = dmaengine_prep_slave_single(chan, dma_addr, len,
-			tr_dir, DMA_PREP_INTERRUPT | DMA_CTRL_ACK);
+	desc = dmaengine_prep_slave_single(chan, dma_addr, len, tr_dir,
+					   DMA_PREP_INTERRUPT | DMA_CTRL_ACK);
 
 	if (desc) {
 		reinit_completion(&flctl->dma_complete);
@@ -422,11 +427,11 @@ static int flctl_dma_fifo0_transfer(struct sh_flctl *flctl, unsigned long *buf,
 		dma_async_issue_pending(chan);
 	} else {
 		/* DMA failed, fall back to PIO */
+		dma_unmap_single(dma_dev, dma_addr, len, dir);
 		flctl_release_dma(flctl);
 		dev_warn(&flctl->pdev->dev,
 			 "DMA failed, falling back to PIO\n");
-		ret = -EIO;
-		goto out;
+		return -EIO;
 	}
 
 	time_left =
