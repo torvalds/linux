@@ -6071,6 +6071,12 @@ static int lan8841_probe(struct phy_device *phydev)
 		p->func = PTP_PF_NONE;
 	}
 
+	/* Initialize the SW */
+	skb_queue_head_init(&ptp_priv->tx_queue);
+	ptp_priv->phydev = phydev;
+	mutex_init(&ptp_priv->ptp_lock);
+	spin_lock_init(&ptp_priv->seconds_lock);
+
 	ptp_priv->ptp_clock_info = lan8841_ptp_clock_info;
 	ptp_priv->ptp_clock_info.pin_config = ptp_priv->pin_config;
 	ptp_priv->ptp_clock = ptp_clock_register(&ptp_priv->ptp_clock_info,
@@ -6083,12 +6089,6 @@ static int lan8841_probe(struct phy_device *phydev)
 
 	if (!ptp_priv->ptp_clock)
 		return 0;
-
-	/* Initialize the SW */
-	skb_queue_head_init(&ptp_priv->tx_queue);
-	ptp_priv->phydev = phydev;
-	mutex_init(&ptp_priv->ptp_lock);
-	spin_lock_init(&ptp_priv->seconds_lock);
 
 	ptp_priv->mii_ts.rxtstamp = lan8841_rxtstamp;
 	ptp_priv->mii_ts.txtstamp = lan8814_txtstamp;
