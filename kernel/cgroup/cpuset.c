@@ -726,16 +726,14 @@ static bool siblings_excl_conflict(struct cpuset *cur, struct cpuset *trial)
 	if (!cpuset_v2())
 		return cpuset1_siblings_excl_conflict(cur, trial);
 
-	xcpus_changed = !cpumask_equal(cur->exclusive_cpus, trial->exclusive_cpus);
-
 	/*
-	 * On v2 an unchanged, empty exclusive CPU mask cannot conflict with
+	 * On v2 an empty exclusive CPU mask cannot conflict with
 	 * a sibling's CPU masks. Only the top cpuset is memory-exclusive.
 	 */
-	if (cs_is_member(cur) && !xcpus_changed &&
-	    cpumask_empty(trial->exclusive_cpus))
+	if (cpumask_empty(trial->exclusive_cpus))
 		return false;
 
+	xcpus_changed = !cpumask_equal(cur->exclusive_cpus, trial->exclusive_cpus);
 	cpuset_for_each_child(sibling, css, parent_cs(cur)) {
 		if (sibling == cur)
 			continue;
