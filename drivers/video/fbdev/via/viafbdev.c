@@ -183,10 +183,17 @@ static inline int get_var_refresh(struct fb_var_screeninfo *var)
 	return PICOS2KHZ(var->pixclock) * 1000 / (htotal * vtotal);
 }
 
+static int viafb_pixbits(struct fb_var_screeninfo *var)
+{
+	return var->red.length +
+	       var->green.length +
+	       var->blue.length;
+}
+
 static int viafb_check_var(struct fb_var_screeninfo *var,
 	struct fb_info *info)
 {
-	int depth, refresh;
+	int depth, refresh, pixfmt;
 	struct viafb_par *ppar = info->par;
 	u32 line;
 
@@ -205,25 +212,32 @@ static int viafb_check_var(struct fb_var_screeninfo *var,
 		return -EINVAL;
 	}
 
-	depth = fb_get_color_depth(var, &info->fix);
-	if (!depth)
-		depth = var->bits_per_pixel;
+	depth = var->bits_per_pixel;
 
-	if (depth < 0 || depth > 32)
+	if (depth < 0 || depth > 32) {
 		return -EINVAL;
-	else if (!depth)
-		depth = 24;
-	else if (depth == 15 && viafb_dual_fb && ppar->iga_path == IGA1)
-		depth = 15;
-	else if (depth == 30)
-		depth = 30;
-	else if (depth <= 8)
+	} else if (depth < 15) {
 		depth = 8;
-	else if (depth <= 16)
-		depth = 16;
-	else
-		depth = 24;
+	} else if (depth < 24) {
+		pixfmt = viafb_pixbits(var);
+		if (depth <= 15)
+			depth = 15;
+		else if (pixfmt == 15)
+			depth = 15;
+		else
+			depth = 16;
 
+		if (depth == 15 && !(viafb_dual_fb && ppar->iga_path == IGA1))
+			depth = 16;
+	} else if (depth < 30) {
+		depth = 24;
+	} else {
+		pixfmt = viafb_pixbits(var);
+		if (pixfmt >= 30)
+			depth = 30;
+		else
+			depth = 24;
+	}
 	viafb_fill_var_color_info(var, depth);
 	if (var->xres_virtual < var->xres)
 		var->xres_virtual = var->xres;
