@@ -13399,6 +13399,16 @@ S:	Supported
 F:	drivers/platform/x86/intel/ehl_pse_io.c
 F:	include/linux/ehl_pse_io_aux.h
 
+INTEL ETHERNET CLIENT DRIVERS
+M:	Tony Nguyen <anthony.l.nguyen@intel.com>
+M:	Przemek Kitszel <przemyslaw.kitszel@intel.com>
+M:	Jacob Keller <jacob.e.keller@intel.com>
+R:	Dima Ruinskiy <dima.ruinskiy@intel.com>
+L:	intel-wired-lan@lists.osuosl.org (moderated for non-subscribers)
+S:	Maintained
+F:	drivers/net/ethernet/intel/e1000e/
+F:	drivers/net/ethernet/intel/igc/
+
 INTEL ETHERNET DRIVERS
 M:	Tony Nguyen <anthony.l.nguyen@intel.com>
 M:	Przemek Kitszel <przemyslaw.kitszel@intel.com>
