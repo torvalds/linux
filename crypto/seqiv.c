@@ -119,6 +119,13 @@ static int seqiv_aead_decrypt(struct aead_request *req)
 	aead_request_set_ad(subreq, req->assoclen + ivsize);
 
 	scatterwalk_map_and_copy(req->iv, req->src, req->assoclen, ivsize, 0);
+	/*
+	 * The child treats the IV as associated data and does not write it
+	 * to dst, but it is part of our output.
+	 */
+	if (req->src != req->dst)
+		scatterwalk_map_and_copy(req->iv, req->dst, req->assoclen,
+					 ivsize, 1);
 
 	return crypto_aead_decrypt(subreq);
 }
