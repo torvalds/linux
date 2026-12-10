@@ -1498,7 +1498,20 @@ void viafb_fill_crtc_timing(const struct fb_var_screeninfo *var,
 		&& viaparinfo->chip_info->gfx_chip_name != UNICHROME_K400)
 		viafb_load_FIFO_reg(iga, var->xres, var->yres);
 
-	viafb_set_vclock(PICOS2KHZ(var->pixclock) * 1000, iga);
+	if (iga == IGA1) {
+		if (var->pixclock > 39750) {
+			via_write_reg_mask(VIASR, 0x01, 8, 8);
+			viafb_set_vclock(PICOS2KHZ(var->pixclock) * 2 * 1000, iga);
+		} else {
+			via_write_reg_mask(VIASR, 0x01, 0, 8);
+			viafb_set_vclock(PICOS2KHZ(var->pixclock) * 1000, iga);
+		}
+	} else {
+		if (var->pixclock > 39750)
+			pr_warn("%s: IGA2 may not support pixel clock below 25.175MHz\n",
+				__func__);
+		viafb_set_vclock(PICOS2KHZ(var->pixclock) * 1000, iga);
+	}
 }
 
 void viafb_init_chip_info(int chip_type)
