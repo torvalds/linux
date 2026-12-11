@@ -172,10 +172,8 @@ nvkm_intr(int irq, void *arg)
 
 	/* Disable all top-level interrupt sources, and re-arm MSI interrupts. */
 	spin_lock(&device->intr.lock);
-	if (!device->intr.armed) {
-		nvkm_intr_unarm_locked(device);
+	if (!device->intr.armed)
 		goto done_unlock;
-	}
 
 	nvkm_intr_unarm_locked(device);
 	nvkm_pci_msi_rearm(device);
@@ -217,7 +215,6 @@ nvkm_intr(int irq, void *arg)
 					nvkm_debug(intr->subdev, "intr%d: %08x\n",
 						   leaf, intr->stat[leaf]);
 					nvkm_intr_block_locked(intr, leaf, intr->stat[leaf]);
-					ret = IRQ_HANDLED;
 				}
 			}
 		}
