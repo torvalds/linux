@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * mt8901-afe-common.h  --  MediaTek 8901 audio driver definitions
+ *
+ * Copyright (c) 2026 MediaTek Inc.
+ * Author: Trevor Wu <trevor.wu@mediatek.com>
+ *         Weiyi Hsieh <weiyi.hsieh@mediatek.com>
+ */
+#ifndef _MT_8901_AFE_COMMON_H_
+#define _MT_8901_AFE_COMMON_H_
+
+#include <linux/list.h>
+#include <linux/regmap.h>
+#include <sound/soc.h>
+#include "../common/mtk-base-afe.h"
+
+enum {
+	MT8901_DAI_START,
+	MT8901_AFE_MEMIF_START = MT8901_DAI_START,
+	MT8901_AFE_MEMIF_DL0 = MT8901_AFE_MEMIF_START,
+	MT8901_AFE_MEMIF_DL1,
+	MT8901_AFE_MEMIF_DL2,
+	MT8901_AFE_MEMIF_DL3,
+	MT8901_AFE_MEMIF_DL4,
+	MT8901_AFE_MEMIF_DL5,
+	MT8901_AFE_MEMIF_DL_24CH_0,
+	MT8901_AFE_MEMIF_UL_START,
+	MT8901_AFE_MEMIF_UL0 = MT8901_AFE_MEMIF_UL_START,
+	MT8901_AFE_MEMIF_UL1,
+	MT8901_AFE_MEMIF_UL2,
+	MT8901_AFE_MEMIF_UL3,
+	MT8901_AFE_MEMIF_UL4,
+	MT8901_AFE_MEMIF_UL5,
+	MT8901_AFE_MEMIF_VUL_CM0,
+	MT8901_AFE_MEMIF_VUL_CM1,
+	MT8901_AFE_MEMIF_VUL_CM2,
+	MT8901_AFE_MEMIF_END,
+	MT8901_AFE_MEMIF_NUM = (MT8901_AFE_MEMIF_END - MT8901_AFE_MEMIF_START),
+	MT8901_DAI_END = MT8901_AFE_MEMIF_END,
+	MT8901_DAI_NUM = (MT8901_DAI_END - MT8901_DAI_START),
+};
+
+struct mtk_dai_memif_irq_priv {
+	unsigned int asys_timing_sel;
+};
+
+int mt8901_afe_fs_timing(struct device *dev, unsigned int rate);
+
+#endif
