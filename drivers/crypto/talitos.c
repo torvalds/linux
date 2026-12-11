@@ -987,6 +987,11 @@ static int aead_setkey(struct crypto_aead *authenc,
 	ctx->authkeylen = keys.authkeylen;
 	ctx->dma_key = dma_map_single(dev, ctx->key, ctx->keylen,
 				      DMA_TO_DEVICE);
+	if (dma_mapping_error(dev, ctx->dma_key)) {
+		ctx->keylen = 0;
+		memzero_explicit(&keys, sizeof(keys));
+		return -ENOMEM;
+	}
 
 	memzero_explicit(&keys, sizeof(keys));
 	return 0;
@@ -1027,6 +1032,10 @@ static int aead_des3_setkey(struct crypto_aead *authenc,
 	ctx->authkeylen = keys.authkeylen;
 	ctx->dma_key = dma_map_single(dev, ctx->key, ctx->keylen,
 				      DMA_TO_DEVICE);
+	if (dma_mapping_error(dev, ctx->dma_key)) {
+		ctx->keylen = 0;
+		err = -ENOMEM;
+	}
 
 out:
 	memzero_explicit(&keys, sizeof(keys));
