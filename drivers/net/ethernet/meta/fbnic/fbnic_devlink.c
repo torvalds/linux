@@ -464,6 +464,14 @@ static int fbnic_fw_reporter_dump(struct devlink_health_reporter *reporter,
 			goto cmpl_cleanup;
 		}
 
+		if (fw_cmpl->result) {
+			NL_SET_ERR_MSG_FMT_MOD(extack,
+					       "Failed to read core dump chunk (%d/%d)",
+					       index + 1, index_count);
+			err = fw_cmpl->result;
+			goto cmpl_cleanup;
+		}
+
 		/* If we didn't see the reply record as incomplete */
 		if (fw_cmpl->u.coredump.data[index]) {
 			NL_SET_ERR_MSG_FMT_MOD(extack,
