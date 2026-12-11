@@ -266,7 +266,7 @@ struct ksz_device {
 	 * This points to an external MDIO bus controller that is used to access
 	 * the  PHYs integrated within the switch. Unlike an integrated MDIO
 	 * bus, this external controller provides a direct path for managing
-	 * the switch’s internal PHYs, bypassing the main SPI interface.
+	 * the switch's internal PHYs, bypassing the main SPI interface.
 	 */
 	struct mii_bus *parent_mdio_bus;
 
