@@ -512,7 +512,7 @@ static int epf_ntb_config_spad_bar_alloc(struct epf_ntb *ntb)
 	u32 spad_size, ctrl_size;
 	struct pci_epf *epf = ntb->epf;
 	struct device *dev = &epf->dev;
-	u32 spad_count;
+	u32 spad_count, total_size;
 	void *base;
 	int i;
 	const struct pci_epc_features *epc_features = pci_epc_get_features(epf->epc,
@@ -528,9 +528,11 @@ static int epf_ntb_config_spad_bar_alloc(struct epf_ntb *ntb)
 			    ntb->db_count * PCI_MSIX_ENTRY_SIZE +
 			    BITS_TO_U64(ntb->db_count) * sizeof(u64);
 	}
-	spad_size = 2 * spad_count * sizeof(u32);
+	if (check_mul_overflow(spad_count, (u32)(2 * sizeof(u32)), &spad_size) ||
+	    check_add_overflow(ctrl_size, spad_size, &total_size))
+		return -EOVERFLOW;
 
-	base = pci_epf_alloc_space(epf, ctrl_size + spad_size,
+	base = pci_epf_alloc_space(epf, total_size,
 				   barno, epc_features, 0);
 	if (!base) {
 		dev_err(dev, "Config/Status/SPAD alloc region fail\n");
