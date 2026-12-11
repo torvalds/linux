@@ -1054,8 +1054,8 @@ static void talitos_sg_unmap(struct device *dev,
 	unsigned int dst_nents = edesc->dst_nents ? : 1;
 
 	if (is_sec1 && dst && dst_nents > 1) {
-		dma_sync_single_for_device(dev, edesc->dma_link_tbl + offset,
-					   len, DMA_FROM_DEVICE);
+		dma_sync_single_for_cpu(dev, edesc->dma_link_tbl + offset,
+					len, DMA_FROM_DEVICE);
 		sg_pcopy_from_buffer(dst, dst_nents, edesc->buf + offset, len,
 				     offset);
 	}
