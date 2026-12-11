@@ -862,6 +862,138 @@ static void macb_mac_link_down(struct phylink_config *config, unsigned int mode,
 	mutex_unlock(&bp->mac_cfg_lock);
 }
 
+static bool ptp_one_step_sync(struct sk_buff *skb)
+{
+	struct ptp_header *hdr;
+	unsigned int ptp_class;
+	u8 msgtype;
+
+	/* No need to parse packet if PTP TS is not involved */
+	if (likely(!(skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP)))
+		goto not_oss;
+
+	/* Identify and return whether PTP one step sync is being processed */
+	ptp_class = ptp_classify_raw(skb);
+	if (ptp_class == PTP_CLASS_NONE)
+		goto not_oss;
+
+	hdr = ptp_parse_header(skb, ptp_class);
+	if (!hdr)
+		goto not_oss;
+
+	if (hdr->flag_field[0] & PTP_FLAG_TWOSTEP)
+		goto not_oss;
+
+	msgtype = ptp_get_msgtype(hdr, ptp_class);
+	if (msgtype == PTP_MSGTYPE_SYNC)
+		return true;
+
+not_oss:
+	return false;
+}
+
+static void macb_tx_unmap(const struct macb_info *info,
+			  struct macb_tx_skb *tx_skb, int budget)
+{
+	if (tx_skb->mapping) {
+		if (tx_skb->mapped_as_page)
+			dma_unmap_page(&info->pdev->dev, tx_skb->mapping,
+				       tx_skb->size, DMA_TO_DEVICE);
+		else
+			dma_unmap_single(&info->pdev->dev, tx_skb->mapping,
+					 tx_skb->size, DMA_TO_DEVICE);
+		tx_skb->mapping = 0;
+	}
+
+	if (tx_skb->skb) {
+		dev_consume_skb_any(tx_skb->skb);
+		tx_skb->skb = NULL;
+	}
+}
+
+static int macb_tx_complete(struct macb_queue *queue, int budget)
+{
+	struct macb *bp = queue->bp;
+	struct macb_txq *txq = macb_txq(queue);
+	unsigned int q = queue - bp->queues;
+	struct macb_context *ctx = bp->ctx;
+	unsigned long flags;
+	unsigned int tail;
+	unsigned int head;
+	int packets = 0;
+	u32 bytes = 0;
+
+	spin_lock_irqsave(&queue->tx_ptr_lock, flags);
+	head = txq->head;
+	for (tail = txq->tail; tail != head && packets < budget; tail++) {
+		struct macb_tx_skb	*tx_skb;
+		struct sk_buff		*skb;
+		struct macb_dma_desc	*desc;
+		u32			ctrl;
+
+		desc = macb_tx_desc(ctx, q, tail);
+
+		/* Make hw descriptor updates visible to CPU */
+		rmb();
+
+		ctrl = desc->ctrl;
+
+		/* TX_USED bit is only set by hardware on the very first buffer
+		 * descriptor of the transmitted frame.
+		 */
+		if (!(ctrl & MACB_BIT(TX_USED)))
+			break;
+
+		/* Process all buffers of the current transmitted frame */
+		for (;; tail++) {
+			tx_skb = macb_tx_skb(queue, tail);
+			skb = tx_skb->skb;
+
+			/* First, update TX stats if needed */
+			if (skb) {
+				if (unlikely(skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP) &&
+				    !ptp_one_step_sync(skb))
+					gem_ptp_do_txstamp(bp, skb, desc);
+
+				netdev_vdbg(bp->netdev, "skb %u (data %p) TX complete\n",
+					    macb_tx_ring_wrap(ctx, tail),
+					    skb->data);
+				bp->netdev->stats.tx_packets++;
+				queue->stats.tx_packets++;
+				bp->netdev->stats.tx_bytes += skb->len - tx_skb->fcs_len;
+				queue->stats.tx_bytes += skb->len - tx_skb->fcs_len;
+				packets++;
+				bytes += skb->len;
+			}
+
+			/* Now we can safely release resources */
+			macb_tx_unmap(&bp->info, tx_skb, budget);
+
+			/* skb is set only for the last buffer of the frame.
+			 * WARNING: at this point skb has been freed by
+			 * macb_tx_unmap().
+			 */
+			if (skb)
+				break;
+		}
+	}
+
+	netdev_tx_completed_queue(netdev_get_tx_queue(bp->netdev, q),
+				  packets, bytes);
+
+	txq->tail = tail;
+	if (__netif_subqueue_stopped(bp->netdev, q) &&
+	    CIRC_CNT(txq->head, txq->tail,
+		     bp->ctx->tx_ring_size) <= MACB_TX_WAKEUP_THRESH(bp))
+		netif_wake_subqueue(bp->netdev, q);
+	spin_unlock_irqrestore(&queue->tx_ptr_lock, flags);
+
+	if (packets)
+		macb_tx_lpi_schedule(bp);
+
+	return packets;
+}
+
 /* Use juggling algorithm to left rotate tx ring and tx skb array */
 static void gem_shuffle_tx_one_ring(struct macb_queue *queue)
 {
@@ -1287,25 +1419,6 @@ static int macb_halt_tx(struct macb *bp)
 					bp, TSR);
 }
 
-static void macb_tx_unmap(const struct macb_info *info,
-			  struct macb_tx_skb *tx_skb, int budget)
-{
-	if (tx_skb->mapping) {
-		if (tx_skb->mapped_as_page)
-			dma_unmap_page(&info->pdev->dev, tx_skb->mapping,
-				       tx_skb->size, DMA_TO_DEVICE);
-		else
-			dma_unmap_single(&info->pdev->dev, tx_skb->mapping,
-					 tx_skb->size, DMA_TO_DEVICE);
-		tx_skb->mapping = 0;
-	}
-
-	if (tx_skb->skb) {
-		dev_consume_skb_any(tx_skb->skb);
-		tx_skb->skb = NULL;
-	}
-}
-
 static void macb_set_addr(const struct macb_info *info,
 			  struct macb_dma_desc *desc, dma_addr_t addr)
 {
@@ -1474,119 +1587,6 @@ static void macb_tx_error_task(struct work_struct *work)
 
 	if (buggy_driver)
 		netdev_err(bp->netdev, "BUG: TX buffers exhausted mid-frame\n");
-}
-
-static bool ptp_one_step_sync(struct sk_buff *skb)
-{
-	struct ptp_header *hdr;
-	unsigned int ptp_class;
-	u8 msgtype;
-
-	/* No need to parse packet if PTP TS is not involved */
-	if (likely(!(skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP)))
-		goto not_oss;
-
-	/* Identify and return whether PTP one step sync is being processed */
-	ptp_class = ptp_classify_raw(skb);
-	if (ptp_class == PTP_CLASS_NONE)
-		goto not_oss;
-
-	hdr = ptp_parse_header(skb, ptp_class);
-	if (!hdr)
-		goto not_oss;
-
-	if (hdr->flag_field[0] & PTP_FLAG_TWOSTEP)
-		goto not_oss;
-
-	msgtype = ptp_get_msgtype(hdr, ptp_class);
-	if (msgtype == PTP_MSGTYPE_SYNC)
-		return true;
-
-not_oss:
-	return false;
-}
-
-static int macb_tx_complete(struct macb_queue *queue, int budget)
-{
-	struct macb *bp = queue->bp;
-	struct macb_txq *txq = macb_txq(queue);
-	unsigned int q = queue - bp->queues;
-	struct macb_context *ctx = bp->ctx;
-	unsigned long flags;
-	unsigned int tail;
-	unsigned int head;
-	int packets = 0;
-	u32 bytes = 0;
-
-	spin_lock_irqsave(&queue->tx_ptr_lock, flags);
-	head = txq->head;
-	for (tail = txq->tail; tail != head && packets < budget; tail++) {
-		struct macb_tx_skb	*tx_skb;
-		struct sk_buff		*skb;
-		struct macb_dma_desc	*desc;
-		u32			ctrl;
-
-		desc = macb_tx_desc(ctx, q, tail);
-
-		/* Make hw descriptor updates visible to CPU */
-		rmb();
-
-		ctrl = desc->ctrl;
-
-		/* TX_USED bit is only set by hardware on the very first buffer
-		 * descriptor of the transmitted frame.
-		 */
-		if (!(ctrl & MACB_BIT(TX_USED)))
-			break;
-
-		/* Process all buffers of the current transmitted frame */
-		for (;; tail++) {
-			tx_skb = macb_tx_skb(queue, tail);
-			skb = tx_skb->skb;
-
-			/* First, update TX stats if needed */
-			if (skb) {
-				if (unlikely(skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP) &&
-				    !ptp_one_step_sync(skb))
-					gem_ptp_do_txstamp(bp, skb, desc);
-
-				netdev_vdbg(bp->netdev, "skb %u (data %p) TX complete\n",
-					    macb_tx_ring_wrap(ctx, tail),
-					    skb->data);
-				bp->netdev->stats.tx_packets++;
-				queue->stats.tx_packets++;
-				bp->netdev->stats.tx_bytes += skb->len - tx_skb->fcs_len;
-				queue->stats.tx_bytes += skb->len - tx_skb->fcs_len;
-				packets++;
-				bytes += skb->len;
-			}
-
-			/* Now we can safely release resources */
-			macb_tx_unmap(&bp->info, tx_skb, budget);
-
-			/* skb is set only for the last buffer of the frame.
-			 * WARNING: at this point skb has been freed by
-			 * macb_tx_unmap().
-			 */
-			if (skb)
-				break;
-		}
-	}
-
-	netdev_tx_completed_queue(netdev_get_tx_queue(bp->netdev, q),
-				  packets, bytes);
-
-	txq->tail = tail;
-	if (__netif_subqueue_stopped(bp->netdev, q) &&
-	    CIRC_CNT(txq->head, txq->tail,
-		     bp->ctx->tx_ring_size) <= MACB_TX_WAKEUP_THRESH(bp))
-		netif_wake_subqueue(bp->netdev, q);
-	spin_unlock_irqrestore(&queue->tx_ptr_lock, flags);
-
-	if (packets)
-		macb_tx_lpi_schedule(bp);
-
-	return packets;
 }
 
 static int gem_rx_refill(struct macb_context *ctx, unsigned int q)
