@@ -233,8 +233,7 @@ static int virtio_spi_transfer_one(struct spi_controller *ctrl,
 		incnt++;
 	}
 
-	sg_init_one(&sg_in_result, &spi_req->result,
-		    sizeof(struct spi_transfer_result));
+	sg_init_one(&sg_in_result, &spi_req->result, sizeof(spi_req->result));
 	sgs[outcnt + incnt] = &sg_in_result;
 	incnt++;
 
