@@ -49,8 +49,8 @@ static void test_arena_htab_llvm(void)
 
 	/* bpf prog will allocate more pages */
 	ret = bpf_prog_test_run_opts(bpf_program__fd(skel->progs.arena_htab_llvm), &opts);
-	ASSERT_OK(ret, "ret");
-	ASSERT_OK(opts.retval, "retval");
+	if (!ASSERT_OK(ret, "ret") || !ASSERT_OK(opts.retval, "retval"))
+		goto out;
 	if (skel->bss->skip) {
 		printf("%s:SKIP:compiler doesn't support arena_cast\n", __func__);
 		test__skip();
@@ -74,10 +74,11 @@ static void test_arena_htab_asm(void)
 		return;
 
 	ret = bpf_prog_test_run_opts(bpf_program__fd(skel->progs.arena_htab_asm), &opts);
-	ASSERT_OK(ret, "ret");
-	ASSERT_OK(opts.retval, "retval");
+	if (!ASSERT_OK(ret, "ret") || !ASSERT_OK(opts.retval, "retval"))
+		goto out;
 	htab = skel->bss->htab_for_user;
 	test_arena_htab_common(htab);
+out:
 	arena_htab_asm__destroy(skel);
 }
 
