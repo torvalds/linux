@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/spi/sstar,ssd20xd-qspi.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: SigmaStar SSD20xD SPI flash controller
+
+maintainers:
+  - Angelo Compagnucci <angelo.compagnucci@gmail.com>
+
+description:
+  The controller of the boot SPI flash. Commands go through a small
+  command engine (FSP). Reads can also go through a memory-mapped window,
+  with data on 1, 2 or 4 lines.
+
+allOf:
+  - $ref: /schemas/spi/spi-controller.yaml#
+
+properties:
+  compatible:
+    const: sstar,ssd20xd-qspi
+
+  reg:
+    items:
+      - description: FSP and QSPI registers
+      - description: Memory-mapped flash window
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    items:
+      - description: SPI clock, the clock of the flash (SCK)
+      - description: Clock of the memory-mapped read window
+
+  clock-names:
+    items:
+      - const: spi
+      - const: mmap
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - clock-names
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    spi@1f002c00 {
+        compatible = "sstar,ssd20xd-qspi";
+        reg = <0x1f002c00 0x400>, <0x14000000 0x1000000>;
+        interrupts = <GIC_SPI 5 IRQ_TYPE_LEVEL_HIGH>;
+        clocks = <&pm_spi_clk>, <&spi_clk>;
+        clock-names = "spi", "mmap";
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        flash@0 {
+            compatible = "spi-nand";
+            reg = <0>;
+            spi-max-frequency = <54000000>;
+            spi-rx-bus-width = <4>;
+        };
+    };
