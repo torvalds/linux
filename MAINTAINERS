@@ -20121,7 +20121,6 @@ F:	drivers/nvme/target/fabrics-cmd-auth.c
 F:	include/linux/nvme-auth.h
 
 NVM EXPRESS FC TRANSPORT DRIVERS
-M:	Justin Tee <justin.tee@broadcom.com>
 M:	Naresh Gottumukkala <nareshgottumukkala83@gmail.com>
 M:	Paul Ely <paul.ely@broadcom.com>
 L:	linux-nvme@lists.infradead.org
