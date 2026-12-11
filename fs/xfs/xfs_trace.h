@@ -3638,7 +3638,8 @@ TRACE_EVENT(xfs_refcount_lookup,
 
 /* single-rcext tracepoint class */
 DECLARE_EVENT_CLASS(xfs_refcount_extent_class,
-	TP_PROTO(struct xfs_btree_cur *cur, struct xfs_refcount_irec *irec),
+	TP_PROTO(struct xfs_btree_cur *cur,
+		 const struct xfs_refcount_irec *irec),
 	TP_ARGS(cur, irec),
 	TP_STRUCT__entry(
 		__field(dev_t, dev)
@@ -3670,7 +3671,8 @@ DECLARE_EVENT_CLASS(xfs_refcount_extent_class,
 
 #define DEFINE_REFCOUNT_EXTENT_EVENT(name) \
 DEFINE_EVENT(xfs_refcount_extent_class, name, \
-	TP_PROTO(struct xfs_btree_cur *cur, struct xfs_refcount_irec *irec), \
+	TP_PROTO(struct xfs_btree_cur *cur, \
+		 const struct xfs_refcount_irec *irec), \
 	TP_ARGS(cur, irec))
 
 /* single-rcext and an agbno tracepoint class */
