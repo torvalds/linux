@@ -641,7 +641,7 @@ struct ata_host {
 	struct task_struct	*eh_owner;
 
 	struct ata_port		*simplex_claimed;	/* channel owning the DMA */
-	struct ata_port		*ports[];
+	struct ata_port		*ports[] __counted_by(n_ports);
 };
 
 struct ata_queued_cmd {

@@ -5892,13 +5892,11 @@ EXPORT_SYMBOL_GPL(ata_host_put);
 struct ata_host *ata_host_alloc(struct device *dev, int n_ports)
 {
 	struct ata_host *host;
-	size_t sz;
 	int i;
 	void *dr;
 
 	/* alloc a container for our list of ATA ports (buses) */
-	sz = sizeof(struct ata_host) + n_ports * sizeof(void *);
-	host = kzalloc(sz, GFP_KERNEL);
+	host = kzalloc_flex(*host, ports, n_ports);
 	if (!host)
 		return NULL;
 
