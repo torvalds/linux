@@ -255,6 +255,33 @@ struct VPITTable VPIT = {
 /********************/
 
 static const struct fb_videomode viafb_modes[] = {
+	/* 320x200 @ 70 Hz, 31.5 kHz hsync, 8:5 aspect ratio */
+	{NULL, 70, 320, 200, 79440, 24, 8, 20, 4, 48, 1, 0, FB_VMODE_DOUBLE, 0},
+	/* 320x240 @ 60 Hz, 31.5 kHz hsync, 4:3 aspect ratio */
+	{NULL, 60, 320, 240, 79440, 24, 8, 16, 5, 48, 1, 0, FB_VMODE_DOUBLE, 0},
+	/* 320x240 @ 72 Hz, 36.5 kHz hsync */
+	{NULL, 72, 320, 240, 63492, 24, 8, 16, 4, 48, 2, 0, FB_VMODE_DOUBLE, 0},
+	/* 400x300 @ 56 Hz, 35.2 kHz hsync, 4:3 aspect ratio */
+	{NULL, 56, 400, 300, 55555, 64, 16, 10, 1, 32, 1, 0, FB_VMODE_DOUBLE, 0},
+	/* 400x300 @ 60 Hz, 37.8 kHz hsync */
+	{NULL, 60, 400, 300, 50000, 48, 16, 11, 1, 64, 2, 0, FB_VMODE_DOUBLE, 0},
+	/* 400x300 @ 72 Hz, 48.0 kHz hsync */
+	{NULL, 72, 400, 300, 40000, 32, 24, 11, 19, 64, 3, 0, FB_VMODE_DOUBLE, 0},
+	/* 480x300 @ 56 Hz, 35.2 kHz hsync, 8:5 aspect ratio */
+	{NULL, 56, 480, 300, 46176, 80, 16, 10, 1, 40, 1, 0, FB_VMODE_DOUBLE, 0},
+	/* 480x300 @ 60 Hz, 37.8 kHz hsync */
+	{NULL, 60, 480, 300, 41858, 56, 16, 11, 1, 80, 2, 0, FB_VMODE_DOUBLE, 0},
+	/* 480x300 @ 63 Hz, 39.6 kHz hsync */
+	{NULL, 63, 480, 300, 40000, 56, 16, 11, 1, 80, 2, 0, FB_VMODE_DOUBLE, 0},
+	/* 480x300 @ 72 Hz, 48.0 kHz hsync */
+	{NULL, 72, 480, 300, 33386, 40, 24, 11, 19, 80, 3, 0, FB_VMODE_DOUBLE, 0},
+	/* 512x384 @ 60 Hz, 48.4 kHz hsync, 4:3 aspect ratio */
+	{NULL, 60, 512, 384, 30769, 80, 16, 15, 1, 64, 3, 0, FB_VMODE_DOUBLE, 0},
+	/* 512x384 @ 78 Hz, 31.50 kHz hsync */
+	{NULL, 78, 512, 384, 49603, 48, 16, 16, 1, 64, 3, 0, FB_VMODE_NONINTERLACED, 0},
+	/* 512x384 @ 85 Hz, 34.38 kHz hsync */
+	{NULL, 85, 512, 384, 45454, 48, 16, 16, 1, 64, 3, 0, FB_VMODE_NONINTERLACED, 0},
+	{NULL, 60, 640, 240, 39682, 48, 16, 16, 5, 96, 1, 0, FB_VMODE_DOUBLE, 0},
 	{NULL, 60, 480, 640, 40285, 72, 24, 19, 1, 48, 3, FB_SYNC_VERT_HIGH_ACT, 0, 0},
 	{NULL, 60, 640, 480, 39682, 48, 16, 33, 10, 96, 2, 0, 0, 0},
 	{NULL, 75, 640, 480, 31746, 120, 16, 16, 1, 64, 3, 0, 0, 0},
