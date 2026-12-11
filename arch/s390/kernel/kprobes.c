@@ -485,6 +485,29 @@ int __init arch_init_kprobes(void)
 	return 0;
 }
 
+static __always_inline bool within(unsigned long addr, const void *start, const void *end)
+{
+	return addr >= (unsigned long)start && addr < (unsigned long)end;
+}
+
+bool arch_within_kprobe_blacklist(unsigned long addr)
+{
+	struct module *mod;
+
+	if (within(addr, __kprobes_text_start, __kprobes_text_end))
+		return true;
+	if (within(addr, __static_call_text_start, __static_call_text_end))
+		return true;
+	if (!IS_ENABLED(CONFIG_MODULES))
+		return false;
+	guard(rcu)();
+	mod = __module_text_address(addr);
+	if (!mod)
+		return false;
+	return within(addr, mod->arch.static_call_text_start, mod->arch.static_call_text_end);
+}
+NOKPROBE_SYMBOL(arch_within_kprobe_blacklist);
+
 int __init arch_populate_kprobe_blacklist(void)
 {
 	return kprobe_add_area_blacklist((unsigned long)__irqentry_text_start,

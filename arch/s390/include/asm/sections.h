@@ -25,5 +25,6 @@
 
 extern char *__samode31, *__eamode31;
 extern char *__stext_amode31, *__etext_amode31;
+extern char __static_call_text_start[], __static_call_text_end[];
 
 #endif

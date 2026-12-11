@@ -8,6 +8,7 @@
 #include <linux/hex.h>
 #include <linux/memory.h>
 #include <linux/printk.h>
+#include <linux/static_call.h>
 #include <asm/nospec-branch.h>
 #include <asm/abs_lowcore.h>
 #include <asm/alternative.h>
@@ -28,6 +29,7 @@ unsigned long __bootdata_preserved(machine_features[1]);
 struct alt_debug {
 	unsigned long facilities[MAX_FACILITY_BIT / BITS_PER_LONG];
 	unsigned long mfeatures[MAX_MFEATURE_BIT / BITS_PER_LONG];
+	unsigned long static_calls[MAX_FACILITY_BIT / BITS_PER_LONG];
 	int spec;
 };
 
@@ -51,10 +53,10 @@ static void alternative_dump(u8 *old, u8 *new, unsigned int len, unsigned int ty
 
 void __apply_alternatives(struct alt_instr *start, struct alt_instr *end, unsigned int ctx)
 {
+	u8 *old, *new, buffer[ALT_INSTR_MAX_LEN];
 	struct alt_debug *d;
 	struct alt_instr *a;
 	bool debug, replace;
-	u8 *old, *new;
 
 #ifndef __DECOMPRESSOR
 	guard(mutex)(&text_mutex);
@@ -67,6 +69,8 @@ void __apply_alternatives(struct alt_instr *start, struct alt_instr *end, unsign
 	for (a = start; a < end; a++) {
 		if (!(a->ctx & ctx))
 			continue;
+		old = (u8 *)&a->instr_offset + a->instr_offset;
+		new = (u8 *)&a->repl_offset + a->repl_offset;
 		switch (a->type) {
 		case ALT_TYPE_FACILITY:
 			replace = test_facility(a->data);
@@ -80,14 +84,20 @@ void __apply_alternatives(struct alt_instr *start, struct alt_instr *end, unsign
 			replace = nobp_enabled();
 			debug = d->spec;
 			break;
+		case ALT_TYPE_STATIC_CALL:
+			replace = test_facility(a->data);
+			debug = __test_facility(a->data, d->static_calls);
+			if (replace) {
+				static_call_alt_fixup(buffer, new, a->instrlen, old);
+				new = buffer;
+			}
+			break;
 		default:
 			replace = false;
 			debug = false;
 		}
 		if (!replace)
 			continue;
-		old = (u8 *)&a->instr_offset + a->instr_offset;
-		new = (u8 *)&a->repl_offset + a->repl_offset;
 		if (debug)
 			alternative_dump(old, new, a->instrlen, a->type, a->data);
 		s390_kernel_write(old, new, a->instrlen);

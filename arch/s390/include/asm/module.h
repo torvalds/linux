@@ -36,6 +36,10 @@ struct mod_arch_specific {
 	/* Next unused ftrace hotpatch trampoline slot. */
 	struct ftrace_hotpatch_trampoline *next_trampoline;
 #endif /* CONFIG_FUNCTION_TRACER */
+	/* Start of static call trampoline section. */
+	void *static_call_text_start;
+	/* End of static call trampoline section. */
+	void *static_call_text_end;
 };
 
 static inline const Elf_Shdr *find_section(const Elf_Ehdr *hdr,

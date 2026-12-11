@@ -515,6 +515,11 @@ int module_finalize(const Elf_Ehdr *hdr,
 		aseg = (void *) s->sh_addr;
 		secname = secstrings + s->sh_name;
 
+		if (!strcmp(".static_call.text", secname)) {
+			me->arch.static_call_text_start = aseg;
+			me->arch.static_call_text_end = aseg + s->sh_size;
+		}
+
 		if (!strcmp(".altinstructions", secname))
 			/* patch .altinstructions */
 			apply_alternatives(aseg, aseg + s->sh_size);
