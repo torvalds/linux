@@ -1870,10 +1870,12 @@ static struct nvmet_subsys *nvmet_find_get_subsys(struct nvmet_port *port,
 	list_for_each_entry(p, &port->subsystems, entry) {
 		if (!strncmp(p->subsys->subsysnqn, subsysnqn,
 				NVMF_NQN_SIZE)) {
-			if (!kref_get_unless_zero(&p->subsys->ref))
+			struct nvmet_subsys *subsys = p->subsys;
+
+			if (!kref_get_unless_zero(&subsys->ref))
 				break;
 			up_read(&nvmet_config_sem);
-			return p->subsys;
+			return subsys;
 		}
 	}
 	up_read(&nvmet_config_sem);
