@@ -477,6 +477,8 @@ static struct port_buffer *get_inbuf(struct port *port)
 
 	if (port->inbuf)
 		return port->inbuf;
+	if (!port->in_vq)
+		return NULL;
 
 	buf = virtqueue_get_buf(port->in_vq, &len);
 	if (buf) {
@@ -559,9 +561,12 @@ static ssize_t __send_control_msg(struct ports_device *portdev, u32 port_id,
 	if (!use_multiport(portdev))
 		return 0;
 
-	vq = portdev->c_ovq;
-
 	spin_lock(&portdev->c_ovq_lock);
+	vq = portdev->c_ovq;
+	if (!vq) {
+		spin_unlock(&portdev->c_ovq_lock);
+		return -ENODEV;
+	}
 
 	portdev->cpkt.id = cpu_to_virtio32(portdev->vdev, port_id);
 	portdev->cpkt.event = cpu_to_virtio16(portdev->vdev, event);
@@ -596,8 +601,8 @@ static void reclaim_consumed_buffers(struct port *port)
 	struct port_buffer *buf;
 	unsigned int len;
 
-	if (!port->portdev) {
-		/* Device has been unplugged.  vqs are already gone. */
+	if (!port->portdev || !port->out_vq) {
+		/* Device has been unplugged or vqs are already gone. */
 		return;
 	}
 	while ((buf = virtqueue_get_buf(port->out_vq, &len))) {
@@ -924,6 +929,7 @@ static ssize_t port_fops_splice_write(struct pipe_inode_info *pipe,
 				      size_t len, unsigned int flags)
 {
 	struct port *port = filp->private_data;
+	struct ports_device *portdev = READ_ONCE(port->portdev);
 	struct sg_list sgl;
 	ssize_t ret;
 	struct port_buffer *buf;
@@ -941,7 +947,9 @@ static ssize_t port_fops_splice_write(struct pipe_inode_info *pipe,
 	 * regular pages to dma pages. And alloc_buf and free_buf must
 	 * support allocating and freeing such a list of dma-buffers.
 	 */
-	if (is_rproc_serial(port->out_vq->vdev))
+	if (!portdev)
+		return -ENODEV;
+	if (is_rproc_serial(portdev->vdev))
 		return -EINVAL;
 
 	pipe_lock(pipe);
@@ -1191,9 +1199,6 @@ static ssize_t get_chars(u32 vtermno, u8 *buf, size_t count)
 	port = find_port_by_vtermno(vtermno);
 	if (!port)
 		return -EPIPE;
-
-	/* If we don't have an input queue yet, we can't get input. */
-	BUG_ON(!port->in_vq);
 
 	return fill_readbuf(port, (__force u8 __user *)buf, count, false);
 }
@@ -1946,7 +1951,9 @@ static int init_vqs(struct ports_device *portdev)
 
 free:
 	kfree(portdev->out_vqs);
+	portdev->out_vqs = NULL;
 	kfree(portdev->in_vqs);
+	portdev->in_vqs = NULL;
 	kfree(vqs_info);
 	kfree(vqs);
 
@@ -1960,7 +1967,20 @@ static const struct file_operations portdev_fops = {
 static void remove_vqs(struct ports_device *portdev)
 {
 	struct virtqueue *vq;
+	struct port *port;
 	bool multiport = use_multiport(portdev);
+
+	spin_lock_irq(&portdev->ports_lock);
+	list_for_each_entry(port, &portdev->ports, list) {
+		spin_lock(&port->inbuf_lock);
+		port->in_vq = NULL;
+		spin_unlock(&port->inbuf_lock);
+
+		spin_lock(&port->outvq_lock);
+		port->out_vq = NULL;
+		spin_unlock(&port->outvq_lock);
+	}
+	spin_unlock_irq(&portdev->ports_lock);
 
 	virtio_device_for_each_vq(portdev->vdev, vq) {
 		struct port_buffer *buf;
@@ -1976,6 +1996,7 @@ static void remove_vqs(struct ports_device *portdev)
 				;
 			while (virtqueue_detach_unused_buf(vq))
 				;
+			portdev->c_ovq = NULL;
 			spin_unlock(&portdev->c_ovq_lock);
 		} else {
 			flush_bufs(vq, true);
@@ -1984,9 +2005,12 @@ static void remove_vqs(struct ports_device *portdev)
 		}
 		cond_resched();
 	}
+	portdev->c_ivq = NULL;
 	portdev->vdev->config->del_vqs(portdev->vdev);
 	kfree(portdev->in_vqs);
+	portdev->in_vqs = NULL;
 	kfree(portdev->out_vqs);
+	portdev->out_vqs = NULL;
 }
 
 static void virtcons_remove(struct virtio_device *vdev)
@@ -2028,7 +2052,8 @@ static void virtcons_remove(struct virtio_device *vdev)
 	 * have to just stop using the port, as the vqs are going
 	 * away.
 	 */
-	remove_vqs(portdev);
+	if (!portdev->pm_freezing)
+		remove_vqs(portdev);
 	kfree(portdev);
 }
 
@@ -2187,6 +2212,8 @@ static int virtcons_freeze(struct virtio_device *vdev)
 	unsigned long flags;
 
 	portdev = vdev->priv;
+	if (portdev->pm_freezing)
+		return 0;
 
 	/*
 	 * Block TX paths (put_chars, __send_to_port) before resetting the
@@ -2251,8 +2278,13 @@ static int virtcons_restore(struct virtio_device *vdev)
 	virtio_device_ready(portdev->vdev);
 
 	list_for_each_entry(port, &portdev->ports, list) {
+		spin_lock_irq(&port->inbuf_lock);
 		port->in_vq = portdev->in_vqs[port->id];
+		spin_unlock_irq(&port->inbuf_lock);
+
+		spin_lock_irq(&port->outvq_lock);
 		port->out_vq = portdev->out_vqs[port->id];
+		spin_unlock_irq(&port->outvq_lock);
 
 		fill_queue(port->in_vq, &port->inbuf_lock);
 
