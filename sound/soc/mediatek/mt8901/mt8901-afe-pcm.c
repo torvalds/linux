@@ -10,8 +10,15 @@
 #include "mt8901-afe-common.h"
 #include "mt8901-reg.h"
 
+#define MICROSECONDS_PER_SECOND (1000000UL)
 #define CLK_RATE_26M		26000000
 #define CM_UPDATE_CNT_OFFSET	10
+
+/* experience values */
+#define IO_INTF_DELAY_IN_SAMPLES 3
+#define SERIAL_TO_PARALLEL_DELAY_IN_SAMPLES 1
+#define CHANNEL_MERGE_DELAY_IN_SAMPLES 1
+#define INTERCONN_DELAY_IN_SAMPLES 1
 
 struct mt8901_afe_rate {
 	unsigned int rate;
@@ -258,4 +265,179 @@ static int mt8901_afe_enable_cm(struct mtk_base_afe *afe,
 			   enable << cm->en_shift);
 
 	return 0;
+}
+
+struct mt8901_afe_memif_minlen {
+	unsigned int len;
+	unsigned int reg_value;
+};
+
+static const struct mt8901_afe_memif_minlen mt8901_memif_minlen[] = {
+	{ .len = 0, .reg_value = 0, },
+	{ .len = 16, .reg_value = 1, },
+	{ .len = 32, .reg_value = 2, },
+	{ .len = 64, .reg_value = 3, },
+};
+
+static int mt8901_memif_set_minlen(struct mtk_base_afe *afe,
+				   int id, unsigned int len)
+{
+	int i, value = 0;
+	struct mtk_base_afe_memif *memif = &afe->memif[id];
+	const struct mtk_base_memif_data *data = memif->data;
+
+	if (data->minlen_reg < 0)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(mt8901_memif_minlen); i++)
+		if (mt8901_memif_minlen[i].len == len)
+			value = mt8901_memif_minlen[i].reg_value;
+
+	regmap_update_bits(afe->regmap, data->minlen_reg,
+			   data->minlen_mask << data->minlen_shift,
+			   value << data->minlen_shift);
+	return 0;
+}
+
+struct mt8901_afe_memif_maxlen {
+	unsigned int len;
+	unsigned int reg_value;
+};
+
+static const struct mt8901_afe_memif_maxlen mt8901_memif_maxlen[] = {
+	{ .len = 4, .reg_value = 0, },
+	{ .len = 16, .reg_value = 1, },
+	{ .len = 32, .reg_value = 2, },
+	{ .len = 64, .reg_value = 3, },
+};
+
+static int mt8901_memif_set_maxlen(struct mtk_base_afe *afe,
+				   int id, unsigned int len)
+{
+	int i, value = 0;
+	struct mtk_base_afe_memif *memif = &afe->memif[id];
+	const struct mtk_base_memif_data *data = memif->data;
+
+	if (data->maxlen_reg < 0)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(mt8901_memif_maxlen); i++)
+		if (mt8901_memif_maxlen[i].len == len)
+			value = mt8901_memif_maxlen[i].reg_value;
+
+	regmap_update_bits(afe->regmap, data->maxlen_reg,
+			   data->maxlen_mask << data->maxlen_shift,
+			   value << data->maxlen_shift);
+
+	return 0;
+}
+
+static int mt8901_memif_set_domain(struct mtk_base_afe *afe,
+				   int id, unsigned int domain)
+{
+	struct mtk_base_afe_memif *memif = &afe->memif[id];
+	const struct mtk_base_memif_data *data = memif->data;
+
+	if (data->domain_reg >= 0)
+		regmap_update_bits(afe->regmap, data->domain_reg,
+				   data->domain_mask << data->domain_shift,
+				   domain << data->domain_shift);
+
+	return 0;
+}
+
+static void mt8901_afe_irq_clear(struct mtk_base_afe *afe,
+				 const struct mtk_base_irq_data *irq_data)
+{
+	unsigned int val = 0;
+
+	regmap_read(afe->regmap, irq_data->irq_clr_reg, &val);
+	regmap_update_bits(afe->regmap, irq_data->irq_clr_reg,
+			   BIT(irq_data->irq_clr_shift),
+			   ~val & BIT(irq_data->irq_clr_shift));
+}
+
+static void mt8901_afe_irq_enable(struct mtk_base_afe *afe,
+				  const struct mtk_base_irq_data *irq_data)
+{
+	if (irq_data->irq_mask_reg >= 0)
+		regmap_set_bits(afe->regmap, irq_data->irq_mask_reg,
+				BIT(irq_data->irq_mask_shift));
+
+	if (irq_data->irq_en_reg >= 0)
+		regmap_set_bits(afe->regmap, irq_data->irq_en_reg,
+				BIT(irq_data->irq_en_shift));
+}
+
+static void mt8901_afe_irq_disable(struct mtk_base_afe *afe,
+				   const struct mtk_base_irq_data *irq_data)
+{
+	if (irq_data->irq_en_reg >= 0)
+		regmap_clear_bits(afe->regmap, irq_data->irq_en_reg,
+				  BIT(irq_data->irq_en_shift));
+
+	/* clear pending IRQ */
+	mt8901_afe_irq_clear(afe, irq_data);
+
+	if (irq_data->irq_mask_reg >= 0)
+		regmap_clear_bits(afe->regmap, irq_data->irq_mask_reg,
+				  BIT(irq_data->irq_mask_shift));
+}
+
+static void mt8901_afe_irq_configure(struct mtk_base_afe *afe, int id,
+				     int fs, unsigned int domain,
+				     unsigned int counter)
+{
+	struct mtk_base_afe_memif *memif = &afe->memif[id];
+	struct mtk_base_afe_irq *irqs = &afe->irqs[memif->irq_usage];
+	const struct mtk_base_irq_data *irq_data = irqs->irq_data;
+	int msk, shift;
+
+	/* set irq counter */
+	msk = irq_data->irq_cnt_maskbit;
+	shift = irq_data->irq_cnt_shift;
+	regmap_update_bits(afe->regmap, irq_data->irq_cnt_reg,
+			   msk << shift, counter << shift);
+
+	if (irq_data->irq_fs_reg >= 0) {
+		msk = irq_data->irq_fs_maskbit;
+		shift = irq_data->irq_fs_shift;
+		regmap_update_bits(afe->regmap, irq_data->irq_fs_reg,
+				   msk << shift, fs << shift);
+	}
+
+	if (irq_data->irq_domain_reg >= 0) {
+		msk = irq_data->irq_domain_maskbit;
+		shift = irq_data->irq_domain_shift;
+		regmap_update_bits(afe->regmap, irq_data->irq_domain_reg,
+				   msk << shift, domain << shift);
+	}
+}
+
+static unsigned long mt8901_get_prefetch_delay(struct mtk_base_afe *afe,
+					       int id, unsigned int minlen,
+					       unsigned int rate,
+					       unsigned int channel,
+					       unsigned int bitwidth)
+{
+	unsigned long delay_us = 0;
+	unsigned long pbuf_delay;
+
+	if (rate == 0 || channel == 0 || bitwidth == 0) {
+		dev_warn(afe->dev,
+			 "%s(), unexpected parameter rate %u, ch %u, bit %u\n",
+			 __func__, rate, channel, bitwidth);
+		return 0;
+	}
+
+	delay_us = IO_INTF_DELAY_IN_SAMPLES +
+		   SERIAL_TO_PARALLEL_DELAY_IN_SAMPLES +
+		   CHANNEL_MERGE_DELAY_IN_SAMPLES +
+		   INTERCONN_DELAY_IN_SAMPLES;
+
+	pbuf_delay = minlen * BITS_PER_BYTE / (channel * bitwidth);
+	delay_us += pbuf_delay;
+	delay_us = delay_us * MICROSECONDS_PER_SECOND / rate;
+
+	return delay_us;
 }
