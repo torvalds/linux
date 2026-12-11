@@ -678,8 +678,14 @@ static const struct msi_parent_ops apple_msi_parent_ops = {
 	.init_dev_msi_info	= msi_lib_init_dev_msi_info,
 };
 
+static void apple_msi_domain_remove(void *data)
+{
+	irq_domain_remove(data);
+}
+
 static int apple_msi_init(struct apple_pcie *pcie)
 {
+	struct irq_domain *domain;
 	struct fwnode_handle *fwnode = dev_fwnode(pcie->dev);
 	struct irq_domain_info info = {
 		.fwnode		= fwnode,
@@ -713,11 +719,14 @@ static int apple_msi_init(struct apple_pcie *pcie)
 		return -ENXIO;
 	}
 
-	if (!msi_create_parent_irq_domain(&info, &apple_msi_parent_ops)) {
+	domain = msi_create_parent_irq_domain(&info, &apple_msi_parent_ops);
+	if (!domain) {
 		dev_err(pcie->dev, "failed to create IRQ domain\n");
 		return -ENOMEM;
 	}
-	return 0;
+
+	return devm_add_action_or_reset(pcie->dev, apple_msi_domain_remove,
+					domain);
 }
 
 static struct apple_pcie *apple_pcie_lookup(struct device *dev)
