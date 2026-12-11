@@ -207,6 +207,7 @@ static void __iomem *vmd_cfg_addr(struct vmd_dev *vmd, struct pci_bus *bus,
  * @virq:	The underlying VMD Linux interrupt number
  * @vmd:	back pointer to the owning VMD device; serializes the MTL016
  *		flush read against other config space access.
+ * @irq_enabled:	true while the MSI-X vector has an active IRQ handler.
  */
 struct vmd_irq_list {
 	struct list_head	irq_list;
@@ -214,6 +215,7 @@ struct vmd_irq_list {
 	unsigned int		count;
 	unsigned int		virq;
 	struct vmd_dev		*vmd;
+	bool			irq_enabled;
 };
 
 struct vmd_dev {
@@ -1008,6 +1010,7 @@ static int vmd_alloc_irqs(struct vmd_dev *vmd)
 				       vmd->name, &vmd->irqs[i]);
 		if (err)
 			return err;
+		vmd->irqs[i].irq_enabled = true;
 	}
 
 	return 0;
@@ -1675,6 +1678,17 @@ static void vmd_cleanup_srcu(struct vmd_dev *vmd)
 		cleanup_srcu_struct(&vmd->irqs[i].srcu);
 }
 
+static void vmd_free_irqs(struct vmd_dev *vmd)
+{
+	for (int i = 0; i < vmd->msix_count; i++) {
+		if (vmd->irqs[i].irq_enabled) {
+			devm_free_irq(&vmd->dev->dev, vmd->irqs[i].virq,
+				      &vmd->irqs[i]);
+			vmd->irqs[i].irq_enabled = false;
+		}
+	}
+}
+
 static void vmd_remove(struct pci_dev *dev)
 {
 	struct vmd_dev *vmd = pci_get_drvdata(dev);
@@ -1690,6 +1704,7 @@ static void vmd_remove(struct pci_dev *dev)
 		pci_bus_release_emul_domain_nr(vmd->sysdata[VMD_BUS_1].domain);
 	}
 
+	vmd_free_irqs(vmd);
 	vmd_cleanup_srcu(vmd);
 	vmd_detach_resources(vmd);
 	vmd_remove_irq_domain(vmd);
@@ -1709,10 +1724,8 @@ static int vmd_suspend(struct device *dev)
 {
 	struct pci_dev *pdev = to_pci_dev(dev);
 	struct vmd_dev *vmd = pci_get_drvdata(pdev);
-	int i;
 
-	for (i = 0; i < vmd->msix_count; i++)
-		devm_free_irq(dev, vmd->irqs[i].virq, &vmd->irqs[i]);
+	vmd_free_irqs(vmd);
 
 	return 0;
 }
@@ -1731,6 +1744,7 @@ static int vmd_resume(struct device *dev)
 				       vmd->name, &vmd->irqs[i]);
 		if (err)
 			return err;
+		vmd->irqs[i].irq_enabled = true;
 	}
 
 	return 0;
