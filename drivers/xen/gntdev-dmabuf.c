@@ -19,6 +19,7 @@
 
 #include <xen/xen.h>
 #include <xen/grant_table.h>
+#include <xen/page.h>
 
 #include "gntdev-common.h"
 #include "gntdev-dmabuf.h"
@@ -194,11 +195,30 @@ static int dmabuf_exp_wait_released(struct gntdev_dmabuf_priv *priv, int fd,
 
 /* DMA buffer export support. */
 
+/*
+ * Grant-mapped pages with consecutive pfns can still have discontiguous
+ * bus frames. Use the same test as xen-swiotlb, so that no segment
+ * crosses a bus frame break and has to be bounced.
+ */
+static bool dmabuf_pages_contiguous(struct page *a, struct page *b)
+{
+	unsigned long pa = page_to_xen_pfn(a), pb = page_to_xen_pfn(b);
+
+	return pb == pa + XEN_PFN_PER_PAGE &&
+	       pfn_to_bfn(pb) == pfn_to_bfn(pa) + XEN_PFN_PER_PAGE;
+}
+
 static struct sg_table *
 dmabuf_pages_to_sgt(struct page **pages, unsigned int nr_pages)
 {
+	unsigned int i, start, nents = 0;
+	struct scatterlist *sg;
 	struct sg_table *sgt;
 	int ret;
+
+	for (i = 0; i < nr_pages; i++)
+		if (!i || !dmabuf_pages_contiguous(pages[i - 1], pages[i]))
+			nents++;
 
 	sgt = kmalloc_obj(*sgt);
 	if (!sgt) {
@@ -206,11 +226,19 @@ dmabuf_pages_to_sgt(struct page **pages, unsigned int nr_pages)
 		goto out;
 	}
 
-	ret = sg_alloc_table_from_pages(sgt, pages, nr_pages, 0,
-					nr_pages << PAGE_SHIFT,
-					GFP_KERNEL);
+	ret = sg_alloc_table(sgt, nents, GFP_KERNEL);
 	if (ret)
 		goto out;
+
+	sg = sgt->sgl;
+	for (start = 0, i = 1; i <= nr_pages; i++) {
+		if (i < nr_pages &&
+		    dmabuf_pages_contiguous(pages[i - 1], pages[i]))
+			continue;
+		sg_set_page(sg, pages[start], (i - start) << PAGE_SHIFT, 0);
+		sg = sg_next(sg);
+		start = i;
+	}
 
 	return sgt;
 
