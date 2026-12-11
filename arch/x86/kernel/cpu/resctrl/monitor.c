@@ -446,7 +446,7 @@ int __init rdt_get_l3_mon_config(struct rdt_resource *r)
 	u32 num_rmid;
 
 	/* Resource monitoring leaf is 0xf. L3 monitoring details in subleaf 1 */
-	cpuid_count(0xf, 1, &eax, &ebx, &ecx, &edx);
+	cpuid_count(CPUID_LEAF_RDT_M, 1, &eax, &ebx, &ecx, &edx);
 	mbm_offset = eax & GENMASK(7, 0);
 	rdt_l3_mon_scale = ebx;
 	num_rmid = ecx + 1;
