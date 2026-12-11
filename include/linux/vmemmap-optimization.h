@@ -83,7 +83,6 @@ int vmemmap_optimize_folio(const struct folio *folio,
 			   struct list_head *vmemmap_pages, unsigned long flags);
 int vmemmap_restore_folio(const struct folio *folio, unsigned long flags);
 void vmemmap_free_page_list(struct list_head *list);
-struct page *vmemmap_shared_tail_page(unsigned int order, struct zone *zone);
 int vmemmap_optimizable_pte_populate(pte_t *pte, unsigned long addr, int node);
 void section_vmemmap_optimization_disable(unsigned long start, unsigned long end);
 #else
@@ -126,11 +125,6 @@ static inline void vmemmap_remap_write_unlock(void)
 {
 }
 
-static inline struct page *vmemmap_shared_tail_page(unsigned int order,
-						    struct zone *zone)
-{
-	return NULL;
-}
 #endif /* CONFIG_VMEMMAP_OPTIMIZATION */
 
 DEFINE_LOCK_GUARD_0(vmemmap_remap,
