@@ -765,6 +765,11 @@ xfs_zone_gc_start_chunk(
 
 	WRITE_ONCE(chunk->state, XFS_GC_BIO_NEW);
 	list_add_tail(&chunk->entry, &data->reading);
+
+	trace_xfs_zone_gc_chunk_start(chunk->ip, chunk->offset, chunk->len,
+				      chunk->old_startblock, chunk->new_daddr,
+				      chunk->victim_rtg);
+
 	xfs_zone_gc_iter_advance(iter, irec.rm_blockcount);
 
 	submit_bio(bio);
@@ -794,6 +799,11 @@ xfs_zone_gc_submit_write(
 	}
 	chunk->bio.bi_iter.bi_sector = chunk->new_daddr;
 	chunk->bio.bi_end_io = xfs_zone_gc_end_io;
+
+	trace_xfs_zone_gc_chunk_write(chunk->ip, chunk->offset, chunk->len,
+				      chunk->old_startblock, chunk->new_daddr,
+				      chunk->victim_rtg);
+
 	submit_bio(&chunk->bio);
 }
 
@@ -924,6 +934,10 @@ xfs_zone_gc_finish_chunk(
 		chunk->new_daddr = chunk->bio.bi_iter.bi_sector;
 	error = xfs_zoned_end_io(ip, chunk->offset, chunk->len,
 			chunk->new_daddr, chunk->oz, chunk->old_startblock);
+
+	trace_xfs_zone_gc_chunk_finish(chunk->ip, chunk->offset, chunk->len,
+				      chunk->old_startblock, chunk->new_daddr,
+				      chunk->victim_rtg);
 free:
 	if (error)
 		xfs_force_shutdown(mp, SHUTDOWN_META_IO_ERROR);
