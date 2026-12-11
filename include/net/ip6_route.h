@@ -100,13 +100,10 @@ static inline struct dst_entry *ip6_route_output(struct net *net,
 	return ip6_route_output_flags(net, sk, fl6, 0);
 }
 
-/* Only conditionally release dst if flags indicates
- * !RT6_LOOKUP_F_DST_NOREF or dst is uncached.
- */
+/* Release the dst unless it was looked up with RT6_LOOKUP_F_DST_NOREF */
 static inline void ip6_rt_put_flags(struct rt6_info *rt, int flags)
 {
-	if (!(flags & RT6_LOOKUP_F_DST_NOREF) ||
-	    rt->dst.rt_uncached_list)
+	if (!(flags & RT6_LOOKUP_F_DST_NOREF))
 		ip6_rt_put(rt);
 }
 
