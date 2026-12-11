@@ -704,12 +704,12 @@ static int aml_serdev_probe(struct serdev_device *serdev)
 	amldev->dev = &serdev->dev;
 	serdev_device_set_drvdata(serdev, amldev);
 
+	amldev->aml_dev_data = device_get_match_data(&serdev->dev);
+
 	err = hci_uart_register_device(&amldev->serdev_hu, &aml_hci_proto);
 	if (err)
 		return dev_err_probe(amldev->dev, err,
 			      "Failed to register hci uart device");
-
-	amldev->aml_dev_data = device_get_match_data(&serdev->dev);
 
 	return 0;
 }
