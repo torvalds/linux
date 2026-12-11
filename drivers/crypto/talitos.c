@@ -1300,13 +1300,18 @@ static int ipsec_esp(struct talitos_edesc *edesc, struct aead_request *areq,
 	to_talitos_ptr(&desc->ptr[0], ctx->dma_key, ctx->authkeylen, is_sec1);
 
 	sg_count = edesc->src_nents ?: 1;
-	if (is_sec1 && sg_count > 1)
+	if (is_sec1 && sg_count > 1) {
 		sg_copy_to_buffer(areq->src, sg_count, edesc->buf,
 				  areq->assoclen + cryptlen);
-	else
+	} else {
 		sg_count = dma_map_sg(dev, areq->src, sg_count,
 				      (areq->src == areq->dst) ?
 				      DMA_BIDIRECTIONAL : DMA_TO_DEVICE);
+		if (!sg_count) {
+			ret = -ENOMEM;
+			goto err_unmap;
+		}
+	}
 
 	/* hmac data */
 	ret = talitos_sg_map(dev, areq->src, areq->assoclen, edesc,
@@ -1344,9 +1349,15 @@ static int ipsec_esp(struct talitos_edesc *edesc, struct aead_request *areq,
 
 	/* cipher out */
 	if (areq->src != areq->dst) {
-		sg_count = edesc->dst_nents ? : 1;
-		if (!is_sec1 || sg_count == 1)
-			dma_map_sg(dev, areq->dst, sg_count, DMA_FROM_DEVICE);
+		sg_count = edesc->dst_nents ?: 1;
+		if (!is_sec1 || sg_count == 1) {
+			sg_count = dma_map_sg(dev, areq->dst, sg_count,
+					      DMA_FROM_DEVICE);
+			if (!sg_count) {
+				ret = -ENOMEM;
+				goto err_unmap_src;
+			}
+		}
 	}
 
 	if (is_ipsec_esp && encrypt)
@@ -1392,6 +1403,19 @@ static int ipsec_esp(struct talitos_edesc *edesc, struct aead_request *areq,
 		ipsec_esp_unmap(dev, edesc, areq, encrypt);
 		kfree(edesc);
 	}
+	return ret;
+
+err_unmap_src:
+	if (!is_sec1 || (edesc->src_nents ?: 1) == 1)
+		dma_unmap_sg(dev, areq->src, edesc->src_nents ?: 1,
+			     DMA_TO_DEVICE);
+err_unmap:
+	if (ivsize)
+		dma_unmap_single(dev, edesc->iv_dma, ivsize, DMA_TO_DEVICE);
+	if (edesc->dma_len)
+		dma_unmap_single(dev, edesc->dma_link_tbl, edesc->dma_len,
+				 DMA_BIDIRECTIONAL);
+	kfree(edesc);
 	return ret;
 }
 
