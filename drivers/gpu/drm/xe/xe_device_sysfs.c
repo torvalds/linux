@@ -256,9 +256,7 @@ tjmax_fan_control_enable_store(struct device *dev, struct device_attribute *attr
 static DEVICE_ATTR_RW(tjmax_fan_control_enable);
 
 static struct attribute *fan_control_attrs[] = {
-#if IS_REACHABLE(CONFIG_HWMON)
 	&dev_attr_tjmax_fan_control_enable.attr,
-#endif
 	NULL
 };
 
@@ -520,7 +518,8 @@ int xe_device_sysfs_init(struct xe_device *xe)
 			return ret;
 	}
 
-	if (xe->info.has_fan_control && !IS_SRIOV_VF(xe)) {
+	if (xe->info.has_fan_control && !IS_SRIOV_VF(xe) &&
+	    IS_REACHABLE(CONFIG_HWMON)) {
 		ret = devm_device_add_group(dev, &fan_control_attr_group);
 		if (ret)
 			return ret;
