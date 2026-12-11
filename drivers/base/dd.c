@@ -156,6 +156,31 @@ void driver_deferred_probe_del(struct device *dev)
 }
 
 static bool driver_deferred_probe_enable;
+
+static void __driver_deferred_probe_trigger(bool new_event)
+{
+	if (!driver_deferred_probe_enable)
+		return;
+
+	/*
+	 * A successful probe means that all the devices in the pending list
+	 * should be triggered to be reprobed.  Move all the deferred devices
+	 * into the active list so they can be retried by the workqueue
+	 */
+	mutex_lock(&deferred_probe_mutex);
+	if (new_event)
+		atomic_inc(&deferred_trigger_count);
+	list_splice_tail_init(&deferred_probe_pending_list,
+			      &deferred_probe_active_list);
+	mutex_unlock(&deferred_probe_mutex);
+
+	/*
+	 * Kick the re-probe thread.  It may already be scheduled, but it is
+	 * safe to kick it again.
+	 */
+	queue_work(system_dfl_wq, &deferred_probe_work);
+}
+
 /**
  * driver_deferred_probe_trigger() - Kick off re-probing deferred devices
  *
@@ -176,25 +201,7 @@ static bool driver_deferred_probe_enable;
  */
 void driver_deferred_probe_trigger(void)
 {
-	if (!driver_deferred_probe_enable)
-		return;
-
-	/*
-	 * A successful probe means that all the devices in the pending list
-	 * should be triggered to be reprobed.  Move all the deferred devices
-	 * into the active list so they can be retried by the workqueue
-	 */
-	mutex_lock(&deferred_probe_mutex);
-	atomic_inc(&deferred_trigger_count);
-	list_splice_tail_init(&deferred_probe_pending_list,
-			      &deferred_probe_active_list);
-	mutex_unlock(&deferred_probe_mutex);
-
-	/*
-	 * Kick the re-probe thread.  It may already be scheduled, but it is
-	 * safe to kick it again.
-	 */
-	queue_work(system_dfl_wq, &deferred_probe_work);
+	__driver_deferred_probe_trigger(true);
 }
 
 /**
@@ -901,11 +908,14 @@ static int driver_probe_device(const struct device_driver *drv, struct device *d
 		driver_deferred_probe_add(dev);
 
 		/*
-		 * Did a trigger occur while probing? Need to re-trigger if yes
+		 * Did a trigger occur while probing? Need to re-trigger if yes.
+		 * Don't advance the trigger count: this retry is not a new
+		 * event, and doing so would make other in-flight probes
+		 * retrigger in turn.
 		 */
 		if (trigger_count != atomic_read(&deferred_trigger_count) &&
 		    !defer_all_probes)
-			driver_deferred_probe_trigger();
+			__driver_deferred_probe_trigger(false);
 	}
 	atomic_dec(&probe_count);
 	wake_up_all(&probe_waitqueue);
