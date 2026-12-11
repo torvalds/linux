@@ -61,15 +61,22 @@ static __init bool uefi_check_ignore_db(void)
 
 /*
  * Get a certificate list blob from the named EFI variable.
+ *
+ * If @volatile_only is set, refuse a variable that has the
+ * EFI_VARIABLE_NON_VOLATILE attribute. shim creates MokListRT and
+ * MokListXRT at boot as volatile mirrors, so a non-volatile one was
+ * created by a privileged OS and must not be trusted.
  */
 static __init void *get_cert_list(efi_char16_t *name, efi_guid_t *guid,
-				  unsigned long *size, efi_status_t *status)
+				  unsigned long *size, efi_status_t *status,
+				  bool volatile_only)
 {
 	unsigned long lsize = 4;
 	unsigned long tmpdb[4];
+	u32 attr;
 	void *db;
 
-	*status = efi.get_variable(name, guid, NULL, &lsize, &tmpdb);
+	*status = efi.get_variable(name, guid, &attr, &lsize, &tmpdb);
 	if (*status == EFI_NOT_FOUND)
 		return NULL;
 
@@ -82,10 +89,17 @@ static __init void *get_cert_list(efi_char16_t *name, efi_guid_t *guid,
 	if (!db)
 		return NULL;
 
-	*status = efi.get_variable(name, guid, NULL, &lsize, db);
+	*status = efi.get_variable(name, guid, &attr, &lsize, db);
 	if (*status != EFI_SUCCESS) {
 		kfree(db);
 		pr_err("Error reading db var: 0x%lx\n", *status);
+		return NULL;
+	}
+
+	if (volatile_only && (attr & EFI_VARIABLE_NON_VOLATILE)) {
+		kfree(db);
+		*status = EFI_SECURITY_VIOLATION;
+		pr_err("Ignoring non-volatile UEFI certificate variable\n");
 		return NULL;
 	}
 
@@ -134,7 +148,7 @@ static int __init load_moklist_certs(void)
 	/* Get MokListRT. It might not exist, so it isn't an error
 	 * if we can't get it.
 	 */
-	mok = get_cert_list(L"MokListRT", &mok_var, &moksize, &status);
+	mok = get_cert_list(L"MokListRT", &mok_var, &moksize, &status, true);
 	if (mok) {
 		rc = parse_efi_signature_list("UEFI:MokListRT",
 					      mok, moksize, get_handler_for_mok);
@@ -180,7 +194,7 @@ static int __init load_uefi_certs(void)
 	 * if we can't get them.
 	 */
 	if (!uefi_check_ignore_db()) {
-		db = get_cert_list(L"db", &secure_var, &dbsize, &status);
+		db = get_cert_list(L"db", &secure_var, &dbsize, &status, false);
 		if (!db) {
 			if (status == EFI_NOT_FOUND)
 				pr_debug("MODSIGN: db variable wasn't found\n");
@@ -196,7 +210,7 @@ static int __init load_uefi_certs(void)
 		}
 	}
 
-	dbx = get_cert_list(L"dbx", &secure_var, &dbxsize, &status);
+	dbx = get_cert_list(L"dbx", &secure_var, &dbxsize, &status, false);
 	if (!dbx) {
 		if (status == EFI_NOT_FOUND)
 			pr_debug("dbx variable wasn't found\n");
@@ -215,7 +229,7 @@ static int __init load_uefi_certs(void)
 	if (!arch_get_secureboot())
 		return 0;
 
-	mokx = get_cert_list(L"MokListXRT", &mok_var, &mokxsize, &status);
+	mokx = get_cert_list(L"MokListXRT", &mok_var, &mokxsize, &status, true);
 	if (!mokx) {
 		if (status == EFI_NOT_FOUND)
 			pr_debug("mokx variable wasn't found\n");
