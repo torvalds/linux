@@ -171,7 +171,7 @@ static int vmemmap_remap_range(unsigned long start, unsigned long end,
 	return 0;
 }
 
-static void free_vmemmap_page_list(struct list_head *list)
+static void vmemmap_free_page_list(struct list_head *list)
 {
 	struct page *page, *next;
 
@@ -186,7 +186,7 @@ static void free_vmemmap_page_list(struct list_head *list)
 	}
 }
 
-static int alloc_vmemmap_page_list(struct list_head *head,
+static int vmemmap_alloc_page_list(struct list_head *head,
 		unsigned int nr_pages, int nid, gfp_t gfp_mask)
 {
 	struct page *page, *next;
@@ -364,7 +364,7 @@ static int vmemmap_optimize_folio(const struct folio *folio,
 	if (!vmemmap_optimizable_order(folio_order(folio)))
 		return -EOPNOTSUPP;
 
-	ret = alloc_vmemmap_page_list(vmemmap_pages, VMEMMAP_OPTIMIZATION_PAGES,
+	ret = vmemmap_alloc_page_list(vmemmap_pages, VMEMMAP_OPTIMIZATION_PAGES,
 				      nid, gfp_mask);
 	if (ret)
 		return ret;
@@ -402,7 +402,7 @@ static int vmemmap_restore_folio(const struct folio *folio, unsigned long flags)
 		return 0;
 
 	start += VMEMMAP_OPTIMIZATION_SIZE;
-	ret = alloc_vmemmap_page_list(&vmemmap_pages, (end - start) / PAGE_SIZE,
+	ret = vmemmap_alloc_page_list(&vmemmap_pages, (end - start) / PAGE_SIZE,
 				      nid, GFP_KERNEL);
 	if (ret)
 		return ret;
@@ -500,7 +500,7 @@ void hugetlb_vmemmap_optimize_folio(struct folio *folio)
 
 	guard(rwsem_read)(&vmemmap_remap_rwsem);
 	__hugetlb_vmemmap_optimize_folio(folio, &vmemmap_pages, 0);
-	free_vmemmap_page_list(&vmemmap_pages);
+	vmemmap_free_page_list(&vmemmap_pages);
 }
 
 void hugetlb_vmemmap_optimize_folios(struct hstate *h, struct list_head *folio_list)
@@ -550,7 +550,7 @@ void hugetlb_vmemmap_optimize_folios(struct hstate *h, struct list_head *folio_l
 		 */
 		if (ret == -ENOMEM && !list_empty(&vmemmap_pages)) {
 			flush_tlb_all();
-			free_vmemmap_page_list(&vmemmap_pages);
+			vmemmap_free_page_list(&vmemmap_pages);
 			INIT_LIST_HEAD(&vmemmap_pages);
 			__hugetlb_vmemmap_optimize_folio(folio, &vmemmap_pages, flags);
 		}
@@ -558,7 +558,7 @@ void hugetlb_vmemmap_optimize_folios(struct hstate *h, struct list_head *folio_l
 
 	flush_tlb_all();
 	up_read(&vmemmap_remap_rwsem);
-	free_vmemmap_page_list(&vmemmap_pages);
+	vmemmap_free_page_list(&vmemmap_pages);
 }
 
 void __init hugetlb_vmemmap_optimize_bootmem_page(unsigned long pfn, unsigned int order)
