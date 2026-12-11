@@ -1078,22 +1078,17 @@ bpf-skel-clean:
 	$(Q)$(MAKE) -f bpf_skel.mak clean
 
 pmu-events-clean:
-ifeq ($(OUTPUT),)
-	$(call QUIET_CLEAN, pmu-events) $(RM) \
-		pmu-events/pmu-events*.c \
-		pmu-events/jevents-flags \
-		pmu-events/metric_test.log \
-		pmu-events/test-empty-pmu-events.c \
-		pmu-events/empty-pmu-events.log
-	$(Q)find pmu-events/arch -name 'extra-metrics.json' -delete -o \
-		-name 'extra-metricgroups.json' -delete
-else # When an OUTPUT directory is present, clean up the copied pmu-events/arch directory.
-	$(call QUIET_CLEAN, pmu-events) $(RM) -r $(OUTPUT)pmu-events/arch \
+	$(call QUIET_CLEAN, pmu-events) $(RM) -r \
+		$(OUTPUT)pmu-events/gen \
 		$(OUTPUT)pmu-events/pmu-events*.c \
 		$(OUTPUT)pmu-events/jevents-flags \
+		$(OUTPUT)pmu-events/jevents-*-files \
+		$(OUTPUT)pmu-events/jevents-*-files.tmp \
 		$(OUTPUT)pmu-events/metric_test.log \
 		$(OUTPUT)pmu-events/test-empty-pmu-events.c \
 		$(OUTPUT)pmu-events/empty-pmu-events.log
+ifneq ($(realpath pmu-events/arch),$(realpath $(OUTPUT)pmu-events/arch))
+	$(Q)$(RM) -r $(OUTPUT)pmu-events/arch
 endif
 
 clean:: $(LIBAPI)-clean $(LIBBPF)-clean $(LIBSUBCMD)-clean $(LIBSYMBOL)-clean $(LIBPERF)-clean \
