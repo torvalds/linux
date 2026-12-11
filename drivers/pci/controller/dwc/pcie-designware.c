@@ -1351,7 +1351,7 @@ resource_size_t dw_pcie_parent_bus_offset(struct dw_pcie *pci,
 		 * Log a note if devicetree didn't describe a translation.
 		 */
 		if (reg_addr == cpu_phys_addr)
-			dev_info(dev, "%s reg[%d] %#010llx == cpu %#010llx\n; no fixup was ever needed for this devicetree\n",
+			dev_info(dev, "%s reg[%d] %#010llx == cpu %#010llx; no fixup was ever needed for this devicetree\n",
 				 reg_name, index, reg_addr,
 				 (unsigned long long) cpu_phys_addr);
 	} else {
