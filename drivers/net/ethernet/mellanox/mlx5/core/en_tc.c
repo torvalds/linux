@@ -2693,6 +2693,14 @@ static bool skip_key_basic(struct net_device *filter_dev,
 	return false;
 }
 
+#define MLX5E_TC_TUNNEL_KEYS (BIT_ULL(FLOW_DISSECTOR_KEY_ENC_KEYID) | \
+			      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_IPV4_ADDRS) | \
+			      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_IPV6_ADDRS) | \
+			      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_PORTS) | \
+			      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_CONTROL) | \
+			      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_IP) | \
+			      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_OPTS))
+
 static int __parse_cls_flower(struct mlx5e_priv *priv,
 			      struct mlx5e_tc_flow *flow,
 			      struct mlx5_flow_spec *spec,
@@ -2735,16 +2743,10 @@ static int __parse_cls_flower(struct mlx5e_priv *priv,
 	      BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_PORTS) |
-	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_KEYID) |
-	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_IPV4_ADDRS) |
-	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_IPV6_ADDRS) |
-	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_PORTS)	|
-	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_CONTROL) |
+	      MLX5E_TC_TUNNEL_KEYS |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_TCP) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_IP)  |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_CT) |
-	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_IP) |
-	      BIT_ULL(FLOW_DISSECTOR_KEY_ENC_OPTS) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_ICMP) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_MPLS))) {
 		NL_SET_ERR_MSG_MOD(extack, "Unsupported key");
@@ -2774,6 +2776,10 @@ static int __parse_cls_flower(struct mlx5e_priv *priv,
 		err = mlx5e_tc_verify_tunnel_ecn(priv, f, &match_inner_ecn);
 		if (err)
 			return err;
+	} else if (dissector->used_keys & MLX5E_TC_TUNNEL_KEYS) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Tunnel keys are only supported on tunnel devices");
+		return -EOPNOTSUPP;
 	}
 
 	err = mlx5e_flower_parse_meta(filter_dev, f);
