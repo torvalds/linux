@@ -39,6 +39,8 @@ struct aspeed_mc {
 	enum mem_type dram_type[2];
 	unsigned long mtype_cap;
 	bool unlock_needed;
+	/* one address register for all errors */
+	bool single_addr_reg;
 	irqreturn_t (*irq_handler)(int irq, void *arg);
 	void (*set_irq)(struct driver_priv *priv, bool enable);
 };
@@ -138,6 +140,27 @@ static void count_un_rec(struct mem_ctl_info *mci, u8 un_rec_cnt,
 	}
 }
 
+static void count_errors(struct mem_ctl_info *mci, u8 rec_cnt, u32 rec_addr,
+			 u8 un_rec_cnt, u32 un_rec_addr)
+{
+	struct driver_priv *priv = mci->pvt_info;
+
+	if (priv->mc->single_addr_reg && rec_cnt + un_rec_cnt > 1) {
+		if (rec_cnt)
+			edac_mc_handle_error(HW_EVENT_ERR_CORRECTED, mci,
+					     rec_cnt, 0, 0, 0, 0, 0, -1,
+					     "address(es) not available", "");
+		if (un_rec_cnt)
+			edac_mc_handle_error(HW_EVENT_ERR_UNCORRECTED, mci,
+					     un_rec_cnt, 0, 0, 0, 0, 0, -1,
+					     "address(es) not available", "");
+		return;
+	}
+
+	count_rec(mci, rec_cnt, rec_addr);
+	count_un_rec(mci, un_rec_cnt, un_rec_addr);
+}
+
 static irqreturn_t ast2400_irq_handler(int irq, void *arg)
 {
 	struct mem_ctl_info *mci = arg;
@@ -171,8 +194,7 @@ static irqreturn_t ast2400_irq_handler(int irq, void *arg)
 			ASPEED_MCR_INTR_CTRL_CLEAR, 0);
 
 	/* process recoverable and unrecoverable errors */
-	count_rec(mci, rec_cnt, rec_addr);
-	count_un_rec(mci, un_rec_cnt, un_rec_addr);
+	count_errors(mci, rec_cnt, rec_addr, un_rec_cnt, un_rec_addr);
 
 	if (!rec_cnt && !un_rec_cnt)
 		dev_dbg(mci->pdev, "received edac interrupt, but did not find any ECC counters\n");
