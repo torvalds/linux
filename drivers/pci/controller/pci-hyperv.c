@@ -765,12 +765,13 @@ static unsigned int hv_msi_get_int_vector(struct irq_data *irqd)
  */
 static void hv_pci_vec_irq_free(struct irq_domain *domain,
 				unsigned int virq,
+				irq_hw_number_t hwirq,
 				unsigned int nr_bm_irqs,
 				unsigned int nr_dom_irqs)
 {
 	struct hv_pci_chip_data *chip_data = domain->host_data;
-	struct irq_data *d = irq_domain_get_irq_data(domain, virq);
-	int first = d->hwirq - HV_PCI_MSI_SPI_START;
+	int first = hwirq - HV_PCI_MSI_SPI_START;
+	struct irq_data *d;
 	int i;
 
 	mutex_lock(&chip_data->map_lock);
@@ -779,19 +780,21 @@ static void hv_pci_vec_irq_free(struct irq_domain *domain,
 			      get_count_order(nr_bm_irqs));
 	mutex_unlock(&chip_data->map_lock);
 	for (i = 0; i < nr_dom_irqs; i++) {
-		if (i)
-			d = irq_domain_get_irq_data(domain, virq + i);
+		d = irq_domain_get_irq_data(domain, virq + i);
 		irq_domain_reset_irq_data(d);
 	}
 
-	irq_domain_free_irqs_parent(domain, virq, nr_dom_irqs);
+	if (nr_dom_irqs)
+		irq_domain_free_irqs_parent(domain, virq, nr_dom_irqs);
 }
 
 static void hv_pci_vec_irq_domain_free(struct irq_domain *domain,
 				       unsigned int virq,
 				       unsigned int nr_irqs)
 {
-	hv_pci_vec_irq_free(domain, virq, nr_irqs, nr_irqs);
+	struct irq_data *d = irq_domain_get_irq_data(domain, virq);
+
+	hv_pci_vec_irq_free(domain, virq, d->hwirq, nr_irqs, nr_irqs);
 }
 
 static int hv_pci_vec_alloc_device_irq(struct irq_domain *domain,
@@ -847,7 +850,11 @@ static int hv_pci_vec_irq_gic_domain_alloc(struct irq_domain *domain,
 	 */
 	d = irq_domain_get_irq_data(domain->parent, virq);
 
-	return d->chip->irq_set_type(d, IRQ_TYPE_EDGE_RISING);
+	ret = d->chip->irq_set_type(d, IRQ_TYPE_EDGE_RISING);
+	if (ret)
+		irq_domain_free_irqs_parent(domain, virq, 1);
+
+	return ret;
 }
 
 static int hv_pci_vec_irq_domain_alloc(struct irq_domain *domain,
@@ -866,7 +873,7 @@ static int hv_pci_vec_irq_domain_alloc(struct irq_domain *domain,
 		ret = hv_pci_vec_irq_gic_domain_alloc(domain, virq + i,
 						      hwirq + i);
 		if (ret) {
-			hv_pci_vec_irq_free(domain, virq, nr_irqs, i);
+			hv_pci_vec_irq_free(domain, virq, hwirq, nr_irqs, i);
 			return ret;
 		}
 
