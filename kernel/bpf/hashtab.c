@@ -174,7 +174,7 @@ static void htab_init_buckets(struct bpf_htab *htab)
 	for (i = 0; i < htab->n_buckets; i++) {
 		INIT_HLIST_NULLS_HEAD(&htab->buckets[i].head, i);
 		raw_res_spin_lock_init(&htab->buckets[i].raw_lock);
-		cond_resched();
+		cond_resched_tasks_rcu_qs();
 	}
 }
 
@@ -339,7 +339,7 @@ static void htab_free_prealloced_internal_structs(struct bpf_htab *htab)
 		elem = get_htab_elem(htab, i);
 		bpf_map_free_internal_structs(&htab->map,
 					      htab_elem_value(elem, htab->map.key_size));
-		cond_resched();
+		cond_resched_tasks_rcu_qs();
 	}
 }
 
@@ -366,14 +366,14 @@ static void htab_free_prealloced_fields(struct bpf_htab *htab)
 
 			for_each_possible_cpu(cpu) {
 				bpf_obj_free_fields(htab->map.record, per_cpu_ptr(pptr, cpu));
-				cond_resched();
+				cond_resched_tasks_rcu_qs();
 			}
 		} else {
 			bpf_obj_free_fields(htab->map.record,
 					    htab_elem_value(elem, htab->map.key_size));
-			cond_resched();
+			cond_resched_tasks_rcu_qs();
 		}
-		cond_resched();
+		cond_resched_tasks_rcu_qs();
 	}
 }
 
@@ -390,7 +390,7 @@ static void htab_free_elems(struct bpf_htab *htab)
 		pptr = htab_elem_get_ptr(get_htab_elem(htab, i),
 					 htab->map.key_size);
 		free_percpu(pptr);
-		cond_resched();
+		cond_resched_tasks_rcu_qs();
 	}
 free_elems:
 	bpf_map_area_free(htab->elems);
@@ -449,7 +449,7 @@ static int prealloc_init(struct bpf_htab *htab)
 			goto free_elems;
 		htab_elem_set_ptr(get_htab_elem(htab, i), htab->map.key_size,
 				  pptr);
-		cond_resched();
+		cond_resched_tasks_rcu_qs();
 	}
 
 skip_percpu_elems:
@@ -1824,7 +1824,7 @@ static void delete_all_elements(struct bpf_htab *htab)
 			hlist_nulls_del_rcu(&l->hash_node);
 			htab_elem_free(htab, l);
 		}
-		cond_resched();
+		cond_resched_tasks_rcu_qs();
 	}
 }
 
@@ -1843,7 +1843,9 @@ static void htab_free_malloced_internal_structs(struct bpf_htab *htab)
 			bpf_map_free_internal_structs(&htab->map,
 						      htab_elem_value(l, htab->map.key_size));
 		}
-		cond_resched_rcu();
+		rcu_read_unlock();
+		cond_resched_tasks_rcu_qs();
+		rcu_read_lock();
 	}
 	rcu_read_unlock();
 }
@@ -2882,6 +2884,7 @@ static void fd_htab_map_free(struct bpf_map *map)
 
 			map->ops->map_fd_put_ptr(map, ptr, false);
 		}
+		cond_resched_tasks_rcu_qs();
 	}
 
 	htab_map_free(map);
@@ -3351,11 +3354,18 @@ static int rhtab_map_check_btf(struct bpf_map *map, const struct btf *btf,
 			       round_up(map->key_size, 8));
 }
 
+/*
+ * Elements to process between quiescent states in the rhtab internal
+ * structs walk. Each stop/start pair takes ht->lock, so batch it.
+ */
+#define RHTAB_FREE_RESCHED_BATCH 64
+
 static void rhtab_map_free_internal_structs(struct bpf_map *map)
 {
 	struct bpf_rhtab *rhtab = container_of(map, struct bpf_rhtab, map);
 	struct rhashtable_iter iter;
 	struct rhtab_elem *elem;
+	unsigned int cnt = 0;
 
 	if (!bpf_map_has_internal_structs(map))
 		return;
@@ -3380,9 +3390,9 @@ static void rhtab_map_free_internal_structs(struct bpf_map *map)
 
 		bpf_map_free_internal_structs(map, rhtab_elem_value(elem, map->key_size));
 
-		if (need_resched()) { /* Avoid stalls on large maps */
+		if (need_resched() || !(++cnt % RHTAB_FREE_RESCHED_BATCH)) {
 			rhashtable_walk_stop(&iter);
-			cond_resched();
+			cond_resched_tasks_rcu_qs();
 			rhashtable_walk_start(&iter);
 		}
 	}

@@ -27,7 +27,7 @@ static void bpf_array_free_percpu(struct bpf_array *array)
 
 	for (i = 0; i < array->map.max_entries; i++) {
 		free_percpu(array->pptrs[i]);
-		cond_resched();
+		cond_resched_tasks_rcu_qs();
 	}
 }
 
@@ -44,7 +44,7 @@ static int bpf_array_alloc_percpu(struct bpf_array *array)
 			return -ENOMEM;
 		}
 		array->pptrs[i] = ptr;
-		cond_resched();
+		cond_resched_tasks_rcu_qs();
 	}
 
 	return 0;
@@ -499,8 +499,10 @@ static void array_map_free_internal_structs(struct bpf_map *map)
 	if (!bpf_map_has_internal_structs(map))
 		return;
 
-	for (i = 0; i < array->map.max_entries; i++)
+	for (i = 0; i < array->map.max_entries; i++) {
 		bpf_map_free_internal_structs(map, array_map_elem_ptr(array, i));
+		cond_resched_tasks_rcu_qs();
+	}
 }
 
 /* Called when map->refcnt goes to zero, either from workqueue or from syscall */
@@ -517,12 +519,14 @@ static void array_map_free(struct bpf_map *map)
 
 				for_each_possible_cpu(cpu) {
 					bpf_obj_free_fields(map->record, per_cpu_ptr(pptr, cpu));
-					cond_resched();
+					cond_resched_tasks_rcu_qs();
 				}
 			}
 		} else {
-			for (i = 0; i < array->map.max_entries; i++)
+			for (i = 0; i < array->map.max_entries; i++) {
 				bpf_obj_free_fields(map->record, array_map_elem_ptr(array, i));
+				cond_resched_tasks_rcu_qs();
+			}
 		}
 	}
 
@@ -1098,7 +1102,7 @@ static void bpf_fd_array_map_clear(struct bpf_map *map, bool need_defer)
 
 	for (i = 0; i < array->map.max_entries; i++) {
 		__fd_array_map_delete_elem(map, &i, need_defer);
-		cond_resched();
+		cond_resched_tasks_rcu_qs();
 	}
 }
 
