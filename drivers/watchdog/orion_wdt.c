@@ -21,7 +21,7 @@
 #include <linux/clk.h>
 #include <linux/err.h>
 #include <linux/of.h>
-#include <linux/of_device.h>
+#include <linux/property.h>
 #include <linux/spinlock.h>
 #include <linux/stringify.h>
 
@@ -616,7 +616,6 @@ static int orion_wdt_get_regs(struct platform_device *pdev,
 static int orion_wdt_probe(struct platform_device *pdev)
 {
 	struct orion_watchdog *dev;
-	const struct of_device_id *match;
 	unsigned int wdt_max_duration;	/* (seconds) */
 	int ret, irq, pre_irq;
 
@@ -625,16 +624,10 @@ static int orion_wdt_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	spin_lock_init(&dev->lock);
-
-	match = of_match_device(orion_wdt_of_match_table, &pdev->dev);
-	if (!match)
-		/* Default legacy match */
-		match = &orion_wdt_of_match_table[0];
-
 	dev->wdt.info = &orion_wdt_info;
 	dev->wdt.ops = &orion_wdt_ops;
 	dev->wdt.min_timeout = 1;
-	dev->data = match->data;
+	dev->data = device_get_match_data(&pdev->dev);
 
 	ret = orion_wdt_get_regs(pdev, dev);
 	if (ret)
