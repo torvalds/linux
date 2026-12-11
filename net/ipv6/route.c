@@ -1482,8 +1482,9 @@ static struct rt6_info *ip6_rt_pcpu_alloc(const struct fib6_result *res)
 
 static bool rt6_is_valid(const struct rt6_info *rt6)
 {
-	return READ_ONCE(rt6->dst.obsolete) == DST_OBSOLETE_FORCE_CHK &&
-	       rt6->sernum == rt_genid_ipv6(dev_net(rt6->dst.dev));
+	return rcu_access_pointer(rt6->from) &&
+	       READ_ONCE(rt6->dst.obsolete) == DST_OBSOLETE_FORCE_CHK &&
+	       rt6->sernum == rt_genid_ipv6(dst_dev_net_rcu(&rt6->dst));
 }
 
 /* It should be called with rcu_read_lock() acquired */
@@ -2834,9 +2835,6 @@ INDIRECT_CALLABLE_SCOPE struct dst_entry *ip6_dst_check(struct dst_entry *dst,
 
 	rt = dst_rt6_info(dst);
 
-	if (rt->sernum)
-		return rt6_is_valid(rt) ? dst : NULL;
-
 	rcu_read_lock();
 
 	/* All IPV6 dsts are created with ->obsolete set to the value
@@ -2844,16 +2842,20 @@ INDIRECT_CALLABLE_SCOPE struct dst_entry *ip6_dst_check(struct dst_entry *dst,
 	 * into this function always.
 	 */
 
-	from = rcu_dereference(rt->from);
+	if (rt->sernum) {
+		dst_ret = rt6_is_valid(rt) ? dst : NULL;
+		goto out;
+	}
 
+	from = rcu_dereference(rt->from);
 	if (from && (rt->rt6i_flags & RTF_PCPU ||
 	    unlikely(rt->dst.rt_uncached_list)))
 		dst_ret = rt6_dst_from_check(rt, from, cookie);
 	else
 		dst_ret = rt6_check(rt, from, cookie);
 
+out:
 	rcu_read_unlock();
-
 	return dst_ret;
 }
 EXPORT_INDIRECT_CALLABLE(ip6_dst_check);
