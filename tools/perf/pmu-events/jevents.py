@@ -2187,6 +2187,34 @@ def main() -> None:
           'blocks indexed by (block_id << 16) | sub_offset (e.g. zlib,none)'
       ),
   )
+  ap.add_argument(
+      '--gen-dir',
+      type=dir_path,
+      default=None,
+      help=(
+          'Optional root directory of generated JSON files laid out in the '
+          'same <arch>/... hierarchy as starting_dir, overlaid without copying '
+          'checked-in source JSON files'
+      ),
+  )
+  ap.add_argument(
+      '--gen-manifest',
+      default=None,
+      help=(
+          'Optional file listing generated JSON paths relative to --gen-dir '
+          '(whitespace-separated); when given, only listed files are read '
+          'from --gen-dir so stale files are ignored'
+      ),
+  )
+  ap.add_argument(
+      '--gen-file',
+      action='append',
+      default=[],
+      help=(
+          'Generated JSON path relative to --gen-dir (may be repeated); '
+          'behaves like entries in --gen-manifest'
+      ),
+  )
   ap.add_argument('arch', help='Architecture name like x86')
   ap.add_argument('model', help='''Select a model such as skylake to
 reduce the code size.  Normally set to "all". For architectures like
@@ -2201,6 +2229,8 @@ such as "arm/cortex-a34".''',
   ap.add_argument('output_file', nargs='?', default=None)
   ap.add_argument('output_string_file', nargs='?', default=None)
   _args = ap.parse_args()
+  if (_args.gen_manifest or _args.gen_file) and not _args.gen_dir:
+    ap.error('--gen-manifest and --gen-file require --gen-dir')
 
   if _args.output_file:
     _args.output_file = open(_args.output_file, 'w', encoding='utf-8')
@@ -2255,7 +2285,8 @@ struct pmu_table_entry {
       arch: collections.defaultdict(dict) for arch in archs
   }
 
-  def scan_arch_tree(arch: str, path: str, parents: Tuple[str, ...]) -> None:
+  def scan_arch_tree(arch: str, path: str, parents: Tuple[str, ...],
+                     skip_generated: bool) -> None:
     """Populate arch_std_files and arch_model_files from a directory tree."""
     assert _args is not None
     for item in sorted(os.scandir(path), key=lambda e: e.name):
@@ -2265,15 +2296,55 @@ struct pmu_table_entry {
         next_parents = parents + (item.name,)
         if len(next_parents) > 4 or not _parents_match_model(next_parents, _args.model):
           continue
-        scan_arch_tree(arch, item.path, next_parents)
-      elif item.is_file() and metric.IsValidJsonFilename(item.name):
+        scan_arch_tree(arch, item.path, next_parents, skip_generated)
+      elif item.is_file() and metric.IsValidJsonFilename(
+          item.name, skip_generated=skip_generated):
         if len(parents) == 0:
           arch_std_files[arch][item.name] = item.path
         elif len(parents) <= 4:
           arch_model_files[arch][parents][item.name] = item.path
 
+  skip_src_generated = bool(_args.gen_dir)
   for arch in archs:
-    scan_arch_tree(arch, f'{_args.starting_dir}/{arch}', ())
+    scan_arch_tree(arch, f'{_args.starting_dir}/{arch}', (), skip_src_generated)
+
+  if _args.gen_dir:
+    if _args.gen_manifest or _args.gen_file:
+      gen_rel_paths: list[str] = []
+      if _args.gen_manifest:
+        with open(_args.gen_manifest, encoding='utf-8') as f:
+          gen_rel_paths.extend(f.read().split())
+      gen_rel_paths.extend(_args.gen_file)
+      for raw_rel in gen_rel_paths:
+        rel_path = raw_rel.strip().replace('\\', '/')
+        if not rel_path:
+          continue
+        parts = rel_path.split('/')
+        if len(parts) < 2:
+          raise ValueError(f"Invalid generated JSON relative path '{rel_path}'")
+        arch = parts[0]
+        if not metric.IsValidDirName(arch):
+          raise ValueError(f"Invalid generated JSON architecture in '{rel_path}'")
+        if arch not in arch_model_files:
+          continue
+        parents = tuple(parts[1:-1])
+        if any(not metric.IsValidDirName(p) for p in parents):
+          raise ValueError(f"Invalid generated JSON directory in '{rel_path}'")
+        filename = parts[-1]
+        if not metric.IsValidJsonFilename(filename):
+          continue
+        full_path = os.path.join(_args.gen_dir, rel_path)
+        if not os.path.isfile(full_path):
+          raise FileNotFoundError(f"Missing generated JSON file '{full_path}'")
+        if len(parents) == 0:
+          arch_std_files[arch][filename] = full_path
+        elif len(parents) <= 4 and _parents_match_model(parents, _args.model):
+          arch_model_files[arch][parents][filename] = full_path
+    else:
+      for arch in archs:
+        gen_arch_path = f'{_args.gen_dir}/{arch}'
+        if os.path.isdir(gen_arch_path):
+          scan_arch_tree(arch, gen_arch_path, (), skip_generated=False)
 
   import concurrent.futures
   tasks: list[Tuple[str, str]] = []
