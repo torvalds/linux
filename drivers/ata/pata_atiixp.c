@@ -193,7 +193,7 @@ static void atiixp_set_dmamode(struct ata_port *ap, struct ata_device *adev)
 		wanted_pio = 0;
 	else BUG();
 
-	if (adev->pio_mode != wanted_pio)
+	if (adev->pio_mode - XFER_PIO_0 != wanted_pio)
 		atiixp_set_pio_timing(ap, adev, wanted_pio);
 	spin_unlock_irqrestore(&atiixp_lock, flags);
 }
