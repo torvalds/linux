@@ -1036,7 +1036,8 @@ static int fbnic_fw_parse_coredump_resp(void *opaque,
 	struct fbnic_tlv_msg *data_hdr;
 	u32 length, offset;
 	u32 msg_type;
-	s32 err;
+	s32 err_resp;
+	int err = 0;
 
 	/* Verify we have a completion pointer to provide with data */
 	msg_type = FBNIC_TLV_MSG_ID_COREDUMP_READ_RESP;
@@ -1044,8 +1045,8 @@ static int fbnic_fw_parse_coredump_resp(void *opaque,
 	if (!cmpl_data)
 		return -ENOSPC;
 
-	err = fta_get_sint(results, FBNIC_FW_COREDUMP_READ_ERROR);
-	if (err)
+	err_resp = fta_get_sint(results, FBNIC_FW_COREDUMP_READ_ERROR);
+	if (err_resp)
 		goto msg_err;
 
 	data_hdr = results[FBNIC_FW_COREDUMP_READ_DATA];
@@ -1093,7 +1094,7 @@ static int fbnic_fw_parse_coredump_resp(void *opaque,
 	cmpl_data->u.coredump.data[index] = NULL;
 
 msg_err:
-	cmpl_data->result = err;
+	cmpl_data->result = err_resp ? : err;
 	complete(&cmpl_data->done);
 	fbnic_fw_put_cmpl(cmpl_data);
 
@@ -1355,8 +1356,9 @@ static int fbnic_fw_parse_qsfp_read_resp(void *opaque,
 	struct fbnic_dev *fbd = opaque;
 	struct fbnic_tlv_msg *data_hdr;
 	u32 length, offset, page, bank;
+	s32 err_resp = 0;
+	int err = 0;
 	u8 *data;
-	s32 err;
 
 	/* Verify we have a completion pointer to provide with data */
 	cmpl_data = fbnic_fw_get_cmpl_by_type(fbd,
@@ -1393,8 +1395,8 @@ static int fbnic_fw_parse_qsfp_read_resp(void *opaque,
 		goto msg_err;
 	}
 
-	err = fta_get_sint(results, FBNIC_FW_QSFP_ERROR);
-	if (err)
+	err_resp = fta_get_sint(results, FBNIC_FW_QSFP_ERROR);
+	if (err_resp)
 		goto msg_err;
 
 	data_hdr = results[FBNIC_FW_QSFP_DATA];
@@ -1407,7 +1409,7 @@ static int fbnic_fw_parse_qsfp_read_resp(void *opaque,
 	data = fbnic_tlv_attr_get_value_ptr(data_hdr);
 	memcpy(cmpl_data->u.qsfp.data, data, length);
 msg_err:
-	cmpl_data->result = err;
+	cmpl_data->result = err_resp ? : err;
 	complete(&cmpl_data->done);
 	fbnic_fw_put_cmpl(cmpl_data);
 
