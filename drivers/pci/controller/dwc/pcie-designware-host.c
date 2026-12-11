@@ -238,11 +238,22 @@ EXPORT_SYMBOL_GPL(dw_pcie_allocate_msi_domains);
  */
 void dw_pcie_mask_msi(struct dw_pcie_rp *pp)
 {
+	bool masked = false;
 	u32 ctrl;
 
 	for (ctrl = 0; ctrl < MAX_MSI_CTRLS; ctrl++) {
+		if (pp->msi_irq[ctrl] > 0) {
+			irq_set_chained_handler(pp->msi_irq[ctrl], NULL);
+			masked = true;
+		}
+	}
+
+	if (masked)
+		synchronize_rcu();
+
+	for (ctrl = 0; ctrl < MAX_MSI_CTRLS; ctrl++) {
 		if (pp->msi_irq[ctrl] > 0)
-			irq_set_chained_handler_and_data(pp->msi_irq[ctrl], NULL, NULL);
+			irq_set_handler_data(pp->msi_irq[ctrl], NULL);
 	}
 }
 EXPORT_SYMBOL_GPL(dw_pcie_mask_msi);
