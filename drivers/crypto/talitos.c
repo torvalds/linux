@@ -130,8 +130,12 @@ static void unmap_single_talitos_ptr(struct device *dev,
 {
 	struct talitos_private *priv = dev_get_drvdata(dev);
 	bool is_sec1 = has_ftr_sec1(priv);
+	dma_addr_t dma_addr = be32_to_cpu(ptr->ptr);
 
-	dma_unmap_single(dev, be32_to_cpu(ptr->ptr),
+	if (!is_sec1 && sizeof(dma_addr_t) > sizeof(u32))
+		dma_addr |= (dma_addr_t)((u64)ptr->eptr << 32);
+
+	dma_unmap_single(dev, dma_addr,
 			 from_talitos_ptr_len(ptr, is_sec1), dir);
 }
 
