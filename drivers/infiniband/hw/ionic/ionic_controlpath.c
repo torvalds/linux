@@ -1787,8 +1787,19 @@ static int ionic_query_qp_cmd(struct ionic_ibdev *dev,
 
 	rc = ionic_admin_wait(dev, &wr, 0);
 
+	/* Unmap before the CPU reads the device-written buffers */
+	if (mask & IB_QP_AV) {
+		dma_unmap_single(dev->lif_cfg.hwdev, hdr_dma,
+				 PAGE_SIZE, DMA_FROM_DEVICE);
+		kfree(hdr_buf);
+	}
+	dma_unmap_single(dev->lif_cfg.hwdev, query_rqdma, PAGE_SIZE,
+			 DMA_FROM_DEVICE);
+	dma_unmap_single(dev->lif_cfg.hwdev, query_sqdma, PAGE_SIZE,
+			 DMA_FROM_DEVICE);
+
 	if (rc)
-		goto err_hdrdma;
+		goto err_sqdma;
 
 	flags = be16_to_cpu(query_sqbuf->access_perms_flags |
 			    query_rqbuf->access_perms_flags);
@@ -1828,12 +1839,13 @@ static int ionic_query_qp_cmd(struct ionic_ibdev *dev,
 		ionic_set_ah_attr(dev, &attr->ah_attr,
 				  qp->hdr, qp->sgid_index);
 
+	kfree(query_rqbuf);
+	kfree(query_sqbuf);
+
+	return 0;
+
 err_hdrdma:
-	if (mask & IB_QP_AV) {
-		dma_unmap_single(dev->lif_cfg.hwdev, hdr_dma,
-				 PAGE_SIZE, DMA_FROM_DEVICE);
-		kfree(hdr_buf);
-	}
+	kfree(hdr_buf);
 err_hdrbuf:
 	dma_unmap_single(dev->lif_cfg.hwdev, query_rqdma, PAGE_SIZE,
 			 DMA_FROM_DEVICE);
