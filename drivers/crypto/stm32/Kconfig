@@ -17,6 +17,8 @@ config CRYPTO_DEV_STM32_HASH
 config CRYPTO_DEV_STM32_CRYP
 	tristate "Support for STM32 cryp accelerators"
 	depends on ARCH_STM32 || ARCH_U8500
+	select CRYPTO_AES if ARCH_U8500
+	select CRYPTO_CTR if ARCH_U8500
 	select CRYPTO_HASH
 	select CRYPTO_ENGINE
 	select CRYPTO_LIB_DES

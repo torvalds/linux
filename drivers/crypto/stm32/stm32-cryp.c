@@ -27,6 +27,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/reset.h>
 #include <linux/string.h>
+#include <linux/unaligned.h>
 
 #define DRIVER_NAME             "stm32-cryp"
 
@@ -158,6 +159,7 @@ struct stm32_cryp_caps {
 	bool			linear_aes_key;
 	bool			kp_mode;
 	bool			iv_protection;
+	bool			broken_ctr_carry;
 	bool			swap_final;
 	bool			padding_wa;
 	u32			cr;
@@ -177,6 +179,7 @@ struct stm32_cryp_caps {
 };
 
 struct stm32_cryp_ctx {
+	struct crypto_sync_skcipher *ctr_fallback;
 	struct stm32_cryp       *cryp;
 	int                     keylen;
 	__be32                  key[AES_KEYSIZE_256 / sizeof(u32)];
@@ -1096,6 +1099,29 @@ static int stm32_cryp_init_tfm(struct crypto_skcipher *tfm)
 	return 0;
 }
 
+static int stm32_cryp_ctr_init(struct crypto_skcipher *tfm)
+{
+	struct stm32_cryp_ctx *ctx = crypto_skcipher_ctx(tfm);
+	struct stm32_cryp *cryp = stm32_cryp_find_dev(ctx);
+
+	if (!cryp)
+		return -ENODEV;
+
+	stm32_cryp_init_tfm(tfm);
+	if (!cryp->caps->broken_ctr_carry)
+		return 0;
+
+	ctx->ctr_fallback = crypto_alloc_sync_skcipher("ctr-aes-lib", 0, 0);
+	return PTR_ERR_OR_ZERO(ctx->ctr_fallback);
+}
+
+static void stm32_cryp_ctr_exit(struct crypto_skcipher *tfm)
+{
+	struct stm32_cryp_ctx *ctx = crypto_skcipher_ctx(tfm);
+
+	crypto_free_sync_skcipher(ctx->ctr_fallback);
+}
+
 static int stm32_cryp_aead_one_req(struct crypto_engine *engine, void *areq);
 
 static int stm32_cryp_aes_aead_init(struct crypto_aead *tfm)
@@ -1148,11 +1174,20 @@ static int stm32_cryp_setkey(struct crypto_skcipher *tfm, const u8 *key,
 static int stm32_cryp_aes_setkey(struct crypto_skcipher *tfm, const u8 *key,
 				 unsigned int keylen)
 {
+	struct stm32_cryp_ctx *ctx = crypto_skcipher_ctx(tfm);
+	int err;
+
 	if (keylen != AES_KEYSIZE_128 && keylen != AES_KEYSIZE_192 &&
 	    keylen != AES_KEYSIZE_256)
 		return -EINVAL;
-	else
-		return stm32_cryp_setkey(tfm, key, keylen);
+
+	if (ctx->ctr_fallback) {
+		err = crypto_sync_skcipher_setkey(ctx->ctr_fallback, key, keylen);
+		if (err)
+			return err;
+	}
+
+	return stm32_cryp_setkey(tfm, key, keylen);
 }
 
 static int stm32_cryp_des_setkey(struct crypto_skcipher *tfm, const u8 *key,
@@ -1266,20 +1301,39 @@ static int stm32_cryp_aes_cbc_decrypt(struct skcipher_request *req)
 	return stm32_cryp_crypt(req, FLG_AES | FLG_CBC);
 }
 
-static int stm32_cryp_aes_ctr_encrypt(struct skcipher_request *req)
+static int stm32_cryp_aes_ctr_crypt(struct skcipher_request *req,
+				    unsigned long mode)
 {
-	if (req->cryptlen == 0)
+	struct stm32_cryp_ctx *ctx = crypto_skcipher_ctx(crypto_skcipher_reqtfm(req));
+	unsigned int blocks = DIV_ROUND_UP((u64)req->cryptlen, AES_BLOCK_SIZE);
+
+	if (!blocks)
 		return 0;
 
-	return stm32_cryp_crypt(req, FLG_AES | FLG_CTR | FLG_ENCRYPT);
+	/* Include the carry into the IV returned after the last block. */
+	if (ctx->ctr_fallback && blocks > U32_MAX - get_unaligned_be32(req->iv + 12)) {
+		SYNC_SKCIPHER_REQUEST_ON_STACK(subreq, ctx->ctr_fallback);
+		int err;
+
+		skcipher_request_set_sync_tfm(subreq, ctx->ctr_fallback);
+		skcipher_request_set_callback(subreq, req->base.flags, NULL, NULL);
+		skcipher_request_set_crypt(subreq, req->src, req->dst, req->cryptlen, req->iv);
+		err = crypto_skcipher_encrypt(subreq);
+		skcipher_request_zero(subreq);
+		return err;
+	}
+
+	return stm32_cryp_crypt(req, FLG_AES | FLG_CTR | mode);
+}
+
+static int stm32_cryp_aes_ctr_encrypt(struct skcipher_request *req)
+{
+	return stm32_cryp_aes_ctr_crypt(req, FLG_ENCRYPT);
 }
 
 static int stm32_cryp_aes_ctr_decrypt(struct skcipher_request *req)
 {
-	if (req->cryptlen == 0)
-		return 0;
-
-	return stm32_cryp_crypt(req, FLG_AES | FLG_CTR);
+	return stm32_cryp_aes_ctr_crypt(req, 0);
 }
 
 static int stm32_cryp_aes_gcm_encrypt(struct aead_request *req)
@@ -2327,7 +2381,8 @@ static struct skcipher_engine_alg crypto_algs[] = {
 		.base.cra_alignmask	= 0,
 		.base.cra_module	= THIS_MODULE,
 
-		.init			= stm32_cryp_init_tfm,
+		.init			= stm32_cryp_ctr_init,
+		.exit			= stm32_cryp_ctr_exit,
 		.min_keysize		= AES_MIN_KEY_SIZE,
 		.max_keysize		= AES_MAX_KEY_SIZE,
 		.ivsize			= AES_BLOCK_SIZE,
@@ -2481,6 +2536,7 @@ static struct aead_engine_alg aead_algs[] = {
 };
 
 static const struct stm32_cryp_caps ux500_data = {
+	.broken_ctr_carry = true,
 	.aeads_support = false,
 	.linear_aes_key = true,
 	.kp_mode = false,
