@@ -320,7 +320,12 @@ xfs_fs_commit_blocks(
 	int			error, i;
 	loff_t			size;
 
-	xfs_ilock(ip, XFS_IOLOCK_EXCL);
+	/*
+	 * Take the invalidate lock as well, so that a page fault or read-ahead
+	 * cannot bring a range back into the page cache between its
+	 * invalidation and the conversion of its unwritten extents.
+	 */
+	xfs_ilock(ip, XFS_IOLOCK_EXCL | XFS_MMAPLOCK_EXCL);
 
 	size = i_size_read(inode);
 	if (new_size > size) {
@@ -394,7 +399,7 @@ xfs_fs_commit_blocks(
 		error = blkdev_issue_flush(xfs_inode_buftarg(ip)->bt_bdev);
 
 out_drop_iolock:
-	xfs_iunlock(ip, XFS_IOLOCK_EXCL);
+	xfs_iunlock(ip, XFS_IOLOCK_EXCL | XFS_MMAPLOCK_EXCL);
 	return error;
 }
 
