@@ -1476,6 +1476,8 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
 		}
 
 		for (plane = 0; plane < vb->num_planes; ++plane) {
+			unsigned int max_length = planes[plane].length;
+
 			/*
 			 * This is an optimization to reduce dma_buf attachment/mapping.
 			 * When the same dma_buf is used for multiple planes, there is no need
@@ -1487,6 +1489,8 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
 					vb->planes[plane].dbuf_duplicated = true;
 					vb->planes[plane].dbuf = vb->planes[i].dbuf;
 					vb->planes[plane].mem_priv = vb->planes[i].mem_priv;
+					/* Reference transferred to vb->planes[plane] */
+					planes[plane].dbuf = NULL;
 					break;
 				}
 			}
@@ -1494,20 +1498,33 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
 			if (vb->planes[plane].dbuf_duplicated)
 				continue;
 
+			/*
+			 * Find the maximum length among all planes sharing
+			 * this dma_buf and alloc_dev so that attach_dmabuf()
+			 * and map_dmabuf() validate the full required size.
+			 */
+			for (i = plane + 1; i < vb->num_planes; ++i) {
+				if (planes[i].dbuf == planes[plane].dbuf &&
+				    q->alloc_devs[i] == q->alloc_devs[plane])
+					max_length = max(max_length, planes[i].length);
+			}
+
 			/* Acquire each plane's memory */
 			mem_priv = call_ptr_memop(attach_dmabuf,
 						  vb,
 						  q->alloc_devs[plane] ? : q->dev,
 						  planes[plane].dbuf,
-						  planes[plane].length);
+						  max_length);
 			if (IS_ERR(mem_priv)) {
 				dprintk(q, 1, "failed to attach dmabuf\n");
 				ret = PTR_ERR(mem_priv);
-				goto err_put_vb2_buf;
+				goto err_put_planes;
 			}
 
 			vb->planes[plane].dbuf = planes[plane].dbuf;
 			vb->planes[plane].mem_priv = mem_priv;
+			/* Reference transferred to vb->planes[plane] */
+			planes[plane].dbuf = NULL;
 
 			/*
 			 * This pins the buffer(s) with dma_buf_map_attachment()). It's done
@@ -1518,7 +1535,7 @@ static int __prepare_dmabuf(struct vb2_buffer *vb)
 			if (ret) {
 				dprintk(q, 1, "failed to map dmabuf for plane %d\n",
 					plane);
-				goto err_put_vb2_buf;
+				goto err_put_planes;
 			}
 			vb->planes[plane].dbuf_mapped = 1;
 		}
