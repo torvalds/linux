@@ -870,6 +870,30 @@ def JsonEncodeMetricGroupDescriptions(x: MetricGroup):
   return json.dumps(x.ToMetricGroupDescriptions(), indent=2)
 
 
+def _atomic_write_text(path: str, content: str) -> None:
+  """Write content to path atomically via a sibling temporary file."""
+  tmp_path = f'{path}.tmp.{os.getpid()}'
+  try:
+    with open(tmp_path, 'w', encoding='utf-8') as f:
+      f.write(content)
+    os.replace(tmp_path, path)
+  except BaseException:
+    if os.path.exists(tmp_path):
+      os.unlink(tmp_path)
+    raise
+
+
+def WriteMetricsOutput(output_dir: str, rel_model_dir: str,
+                       all_metrics: MetricGroup) -> None:
+  """Write extra-metrics.json and extra-metricgroups.json for a model."""
+  model_out = os.path.join(output_dir, rel_model_dir)
+  os.makedirs(model_out, exist_ok=True)
+  _atomic_write_text(os.path.join(model_out, 'extra-metrics.json'),
+                     JsonEncodeMetric(all_metrics) + '\n')
+  _atomic_write_text(os.path.join(model_out, 'extra-metricgroups.json'),
+                     JsonEncodeMetricGroupDescriptions(all_metrics) + '\n')
+
+
 class _RewriteIfExpToSelect(ast.NodeTransformer):
   """Transformer to convert if-else nodes to Select expressions."""
 
