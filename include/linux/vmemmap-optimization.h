@@ -84,6 +84,7 @@ int vmemmap_optimize_folio(const struct folio *folio,
 int vmemmap_restore_folio(const struct folio *folio, unsigned long flags);
 void vmemmap_free_page_list(struct list_head *list);
 struct page *vmemmap_shared_tail_page(unsigned int order, struct zone *zone);
+int vmemmap_optimizable_pte_populate(pte_t *pte, unsigned long addr, int node);
 void section_vmemmap_optimization_disable(unsigned long start, unsigned long end);
 #else
 static inline unsigned int section_compound_order(const struct mem_section *section)
@@ -104,6 +105,12 @@ static inline void section_set_compound_order_range(unsigned long pfn,
 static inline void section_vmemmap_optimization_disable(unsigned long start,
 		unsigned long end)
 {
+}
+
+static inline int vmemmap_optimizable_pte_populate(pte_t *pte, unsigned long addr,
+		int node)
+{
+	return -EOPNOTSUPP;
 }
 
 static inline unsigned int pfn_to_section_compound_order(unsigned long pfn)
