@@ -474,7 +474,7 @@ static void vfio_bar_fixup(struct vfio_pci_core_device *vdev)
 	struct pci_dev *pdev = vdev->pdev;
 	int i;
 	__le32 *vbar;
-	u64 mask;
+	u64 mask, len;
 
 	if (!vdev->bardirty)
 		return;
@@ -484,12 +484,13 @@ static void vfio_bar_fixup(struct vfio_pci_core_device *vdev)
 	for (i = 0; i < PCI_STD_NUM_BARS; i++, vbar++) {
 		int bar = i + PCI_STD_RESOURCES;
 
-		if (!pci_resource_start(pdev, bar)) {
+		len = vfio_pci_bar_len(vdev, bar);
+		if (!pci_resource_start(pdev, bar) || !len) {
 			*vbar = 0; /* Unmapped by host = unimplemented to user */
 			continue;
 		}
 
-		mask = ~(pci_resource_len(pdev, bar) - 1);
+		mask = ~(len - 1);
 
 		*vbar &= cpu_to_le32((u32)mask);
 		*vbar |= vfio_generate_bar_flags(pdev, bar);

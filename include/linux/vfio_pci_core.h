@@ -59,6 +59,13 @@ struct vfio_pci_region {
 	u32				flags;
 };
 
+/**
+ * struct vfio_pci_device_ops - VFIO PCI variant driver callbacks
+ *
+ * @get_dmabuf_phys: Optional, fill in the physical ranges of a dma-buf export
+ * @get_bar_len: Optional, BAR length presented to userspace: zero for
+ *		 unimplemented, otherwise a power of two. Fixed while open.
+ */
 struct vfio_pci_device_ops {
 	int (*get_dmabuf_phys)(struct vfio_pci_core_device *vdev,
 			       struct p2pdma_provider **provider,
@@ -66,6 +73,8 @@ struct vfio_pci_device_ops {
 			       struct phys_vec *phys_vec,
 			       struct vfio_region_dma_range *dma_ranges,
 			       size_t nr_ranges);
+	resource_size_t (*get_bar_len)(struct vfio_pci_core_device *vdev,
+				       int bar);
 };
 
 #if IS_ENABLED(CONFIG_VFIO_PCI_DMABUF)
@@ -254,6 +263,23 @@ vfio_pci_core_get_iomap(struct vfio_pci_core_device *vdev, unsigned int bar)
 		return IOMEM_ERR_PTR(-ENODEV);
 
 	return vdev->barmap[bar];
+}
+
+/*
+ * Length of a standard BAR as presented to userspace: the variant driver's
+ * get_bar_len() if it has one, capped at the length of the PCI resource,
+ * otherwise the length of the PCI resource.
+ */
+static inline resource_size_t
+vfio_pci_bar_len(struct vfio_pci_core_device *vdev, int bar)
+{
+	resource_size_t len = pci_resource_len(vdev->pdev, bar);
+
+	if (bar < PCI_STD_NUM_BARS && vdev->pci_ops &&
+	    vdev->pci_ops->get_bar_len)
+		len = min(vdev->pci_ops->get_bar_len(vdev, bar), len);
+
+	return len;
 }
 
 int vfio_pci_dma_buf_iommufd_map(struct dma_buf_attachment *attachment,

@@ -212,7 +212,7 @@ ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 	enum vfio_pci_io_width max_width = VFIO_PCI_IO_WIDTH_8;
 
 	if (pci_resource_start(pdev, bar))
-		end = pci_resource_len(pdev, bar);
+		end = vfio_pci_bar_len(vdev, bar);
 	else if (bar == PCI_ROM_RESOURCE && pdev->rom && pdev->romlen)
 		end = roundup_pow_of_two(pdev->romlen);
 	else
@@ -404,7 +404,6 @@ static void vfio_pci_ioeventfd_thread(void *opaque, void *unused)
 int vfio_pci_ioeventfd(struct vfio_pci_core_device *vdev, loff_t offset,
 		       uint64_t data, int count, int fd)
 {
-	struct pci_dev *pdev = vdev->pdev;
 	loff_t pos = offset & VFIO_PCI_OFFSET_MASK;
 	int ret, bar = VFIO_PCI_OFFSET_TO_INDEX(offset);
 	struct vfio_pci_ioeventfd *ioeventfd;
@@ -414,7 +413,7 @@ int vfio_pci_ioeventfd(struct vfio_pci_core_device *vdev, loff_t offset,
 	if (bar > VFIO_PCI_BAR5_REGION_INDEX)
 		return -EINVAL;
 
-	if (pos + count > pci_resource_len(pdev, bar))
+	if (pos + count > vfio_pci_bar_len(vdev, bar))
 		return -EINVAL;
 
 	/* Disallow ioeventfds working around MSI-X table writes */
