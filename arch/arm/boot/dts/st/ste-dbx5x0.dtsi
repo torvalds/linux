@@ -1176,7 +1176,7 @@
 		hash@a03c2000 {
 			compatible = "stericsson,ux500-hash";
 			reg = <0xa03c2000 0x1000>;
-			clocks = <&prcc_pclk 6 2>;
+			clocks = <&prcc_pclk 6 4>;
 			power-domains = <&pm_domains DOMAIN_VAPE>;
 		};
 	};
