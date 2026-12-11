@@ -83,5 +83,7 @@ struct mt8901_afe_private {
 };
 
 int mt8901_afe_fs_timing(struct device *dev, unsigned int rate);
+/* dai register */
+int mt8901_dai_soundwire_register(struct mtk_base_afe *afe);
 
 #endif
