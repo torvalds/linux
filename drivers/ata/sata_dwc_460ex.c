@@ -1173,8 +1173,10 @@ static int sata_dwc_probe(struct platform_device *ofdev)
 #endif
 
 	hsdev->phy = devm_phy_optional_get(dev, "sata-phy");
-	if (IS_ERR(hsdev->phy))
-		return PTR_ERR(hsdev->phy);
+	if (IS_ERR(hsdev->phy)) {
+		err = PTR_ERR(hsdev->phy);
+		goto error_dma_exit;
+	}
 
 	err = phy_init(hsdev->phy);
 	if (err)
@@ -1198,6 +1200,10 @@ static int sata_dwc_probe(struct platform_device *ofdev)
 
 error_out:
 	phy_exit(hsdev->phy);
+error_dma_exit:
+#ifdef CONFIG_SATA_DWC_OLD_DMA
+	sata_dwc_dma_exit_old(hsdev);
+#endif
 	return err;
 }
 
