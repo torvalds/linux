@@ -488,19 +488,18 @@ static void ata_force_xfermask(struct ata_device *dev)
 }
 
 static const struct ata_force_ent *
-ata_force_get_fe_for_dev(struct ata_device *dev)
+ata_force_get_fe_for_dev(struct ata_device *dev, int *idx)
 {
 	const struct ata_force_ent *fe;
 	int devno = dev->link->pmp + dev->devno;
 	int alt_devno = devno;
-	int i;
 
 	/* allow n.15/16 for devices attached to host port */
 	if (ata_is_host_link(dev->link))
 		alt_devno += 15;
 
-	for (i = 0; i < ata_force_tbl_size; i++) {
-		fe = &ata_force_tbl[i];
+	for (; *idx < ata_force_tbl_size; (*idx)++) {
+		fe = &ata_force_tbl[*idx];
 		if (fe->port != -1 && fe->port != dev->link->ap->print_id)
 			continue;
 
@@ -508,6 +507,7 @@ ata_force_get_fe_for_dev(struct ata_device *dev)
 		    fe->device != alt_devno)
 			continue;
 
+		(*idx)++;
 		return fe;
 	}
 
@@ -527,19 +527,19 @@ ata_force_get_fe_for_dev(struct ata_device *dev)
  */
 static void ata_force_quirks(struct ata_device *dev)
 {
-	const struct ata_force_ent *fe = ata_force_get_fe_for_dev(dev);
+	const struct ata_force_ent *fe;
+	int idx = 0;
 
-	if (!fe)
-		return;
+	while ((fe = ata_force_get_fe_for_dev(dev, &idx))) {
+		if (!(~dev->quirks & fe->param.quirk_on) &&
+		    !(dev->quirks & fe->param.quirk_off))
+			continue;
 
-	if (!(~dev->quirks & fe->param.quirk_on) &&
-	    !(dev->quirks & fe->param.quirk_off))
-		return;
+		dev->quirks |= fe->param.quirk_on;
+		dev->quirks &= ~fe->param.quirk_off;
 
-	dev->quirks |= fe->param.quirk_on;
-	dev->quirks &= ~fe->param.quirk_off;
-
-	ata_dev_notice(dev, "FORCE: modified (%s)\n", fe->param.name);
+		ata_dev_notice(dev, "FORCE: modified (%s)\n", fe->param.name);
+	}
 }
 #else
 static inline void ata_force_pflags(struct ata_port *ap) { }
@@ -4555,9 +4555,16 @@ static u64 ata_dev_get_max_sec_quirk_value(struct ata_device *dev)
 	u64 val = 0;
 
 #ifdef CONFIG_ATA_FORCE
-	const struct ata_force_ent *fe = ata_force_get_fe_for_dev(dev);
-	if (fe && (fe->param.quirk_on & ATA_QUIRK_MAX_SEC) && fe->param.value)
-		val = fe->param.value;
+	{
+		const struct ata_force_ent *fe;
+		int idx = 0;
+
+		while ((fe = ata_force_get_fe_for_dev(dev, &idx))) {
+			if ((fe->param.quirk_on & ATA_QUIRK_MAX_SEC) &&
+			    fe->param.value)
+				val = fe->param.value;
+		}
+	}
 #endif
 	if (val)
 		goto out;
