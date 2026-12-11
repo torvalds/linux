@@ -768,12 +768,20 @@ static int get_leaf(struct gfs2_inode *dip, u64 leaf_no,
 	struct inode *inode = &dip->i_inode;
 	struct gfs2_glock *gl = gfs2_inode_glock(inode);
 	struct gfs2_sbd *sdp = GFS2_SB(inode);
+	struct gfs2_leaf *leaf;
 	int error;
 
 	error = gfs2_meta_read(gl, leaf_no, DIO_WAIT, 0, bhp);
-	if (!error && gfs2_metatype_check(sdp, *bhp, GFS2_METATYPE_LF)) {
+	if (error)
+		return error;
+	if (gfs2_metatype_check(sdp, *bhp, GFS2_METATYPE_LF)) {
 		/* pr_info("block num=%llu\n", leaf_no); */
-		error = -EIO;
+		return -EIO;
+	}
+	leaf = (struct gfs2_leaf *)(*bhp)->b_data;
+	if (be16_to_cpu(leaf->lf_depth) > dip->i_depth) {
+		gfs2_consist_inode(dip);
+		return -EIO;
 	}
 
 	return error;
