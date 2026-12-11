@@ -586,6 +586,7 @@ int pata_parport_register_driver(struct pi_protocol *pr)
 
 	pr->driver.bus = &pata_parport_bus_type;
 	pr->driver.name = pr->name;
+	pr->driver.suppress_bind_attrs = true;
 	error = driver_register(&pr->driver);
 	if (error)
 		return error;
