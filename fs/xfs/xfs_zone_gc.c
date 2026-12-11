@@ -297,6 +297,10 @@ xfs_zone_gc_query_cb(
 	ASSERT(!xfs_is_sb_inum(cur->bc_mp, irec->rm_owner));
 	ASSERT(!(irec->rm_flags & (XFS_RMAP_ATTR_FORK | XFS_RMAP_BMBT_BLOCK)));
 
+	trace_xfs_rmap_zoned_gc_record(cur, irec->rm_startblock,
+				       irec->rm_blockcount, irec->rm_owner,
+				       irec->rm_offset, irec->rm_flags);
+
 	iter->recs[iter->rec_count] = *irec;
 	if (++iter->rec_count == XFS_ZONE_GC_RECS) {
 		iter->next_startblock =
