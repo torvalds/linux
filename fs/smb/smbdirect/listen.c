@@ -111,9 +111,9 @@ int smbdirect_socket_listen(struct smbdirect_socket *sc, int backlog)
 			"try to listen on addr: %pISpsfc\n",
 			&sc->rdma.cm_id->route.addr.src_addr);
 
-	/* already checked above */
-	WARN_ON_ONCE(sc->status != SMBDIRECT_SOCKET_CREATED);
-	sc->status = SMBDIRECT_SOCKET_LISTENING;
+	if (!smbdirect_socket_set_status(sc, SMBDIRECT_SOCKET_CREATED,
+					 SMBDIRECT_SOCKET_LISTENING))
+		return sc->first_error;
 	sc->rdma.expected_event = RDMA_CM_EVENT_CONNECT_REQUEST;
 	rdma_lock_handler(sc->rdma.cm_id);
 	sc->rdma.cm_id->event_handler = smbdirect_listen_rdma_event_handler;
@@ -122,10 +122,39 @@ int smbdirect_socket_listen(struct smbdirect_socket *sc, int backlog)
 	INIT_WORK(&sc->listen.purge_orphaned_work,
 		  smbdirect_listen_purge_orphaned_work);
 
+	/*
+	 * This is a value > 0, checked above,
+	 * so we are able to use sc->listen.backlog == -1,
+	 * as indication that the socket was never
+	 * a listener.
+	 *
+	 * It needs to be set before rdma_listen(),
+	 * which may already deliver connect requests,
+	 * even if it fails later for another device.
+	 */
+	sc->listen.backlog = backlog;
+
 	ret = rdma_listen(sc->rdma.cm_id, backlog);
 	if (ret) {
-		sc->first_error = ret;
-		sc->status = SMBDIRECT_SOCKET_DISCONNECTED;
+		/*
+		 * This sets first_error under cleanup_lock,
+		 * changes the status to SMBDIRECT_SOCKET_DISCONNECTED
+		 * and queues disconnect_work.
+		 *
+		 * It's safe to use sc->rdma.cm_id and
+		 * sc->rdma.cm_id->device afterwards: neither this
+		 * nor smbdirect_socket_cleanup_work() touch the cm_id
+		 * of a socket that never reached
+		 * RDMA_CM_EVENT_ESTABLISHED. Only
+		 * smbdirect_socket_destroy() calls rdma_destroy_id(),
+		 * via smbdirect_socket_release() of our caller,
+		 * which can't run while we are still here.
+		 * As listen.backlog is already set, this also
+		 * cleans up the pending and ready child sockets of
+		 * connect requests that arrived before rdma_listen()
+		 * failed.
+		 */
+		smbdirect_socket_schedule_cleanup_lvl(sc, SMBDIRECT_LOG_INFO, ret);
 		if (sc->rdma.cm_id->device)
 			smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_INFO,
 				"listening failed %1pe on addr: %pISpsfc dev: %.*s\n",
@@ -140,14 +169,6 @@ int smbdirect_socket_listen(struct smbdirect_socket *sc, int backlog)
 				&sc->rdma.cm_id->route.addr.src_addr);
 		return ret;
 	}
-
-	/*
-	 * This is a value > 0, checked above,
-	 * so we are able to use sc->listen.backlog == -1,
-	 * as indication that the socket was never
-	 * a listener.
-	 */
-	sc->listen.backlog = backlog;
 
 	if (sc->rdma.cm_id->device)
 		smbdirect_log_rdma_event(sc, SMBDIRECT_LOG_INFO,
@@ -256,7 +277,12 @@ static int smbdirect_listen_rdma_event_handler(struct rdma_cm_id *new_id,
 
 	switch (event->event) {
 	case RDMA_CM_EVENT_CONNECT_REQUEST:
-		WARN_ON_ONCE(lsc->status != SMBDIRECT_SOCKET_LISTENING);
+		/*
+		 * A concurrent teardown of the listener may have
+		 * changed the status since the first_error check above.
+		 */
+		if (SMBDIRECT_CHECK_STATUS_WARN(lsc, SMBDIRECT_SOCKET_LISTENING))
+			return -ECONNABORTED;
 
 		/*
 		 * In case of error return it and let the caller
@@ -380,6 +406,17 @@ static int smbdirect_listen_connect_request(struct smbdirect_socket *lsc,
 	 * releases it.
 	 */
 	spin_lock_irqsave(&lsc->listen.lock, flags);
+	/*
+	 * The teardown of the listener sets first_error before it
+	 * walks the pending list under listen.lock, so either it
+	 * finds nsc there and cleans it up, or we see first_error
+	 * and don't add nsc anymore.
+	 */
+	if (READ_ONCE(lsc->first_error)) {
+		spin_unlock_irqrestore(&lsc->listen.lock, flags);
+		ret = -ECONNABORTED;
+		goto listener_teardown;
+	}
 	list_add_tail(&nsc->accept.list, &lsc->listen.pending);
 	WRITE_ONCE(nsc->accept.listener, lsc);
 	spin_unlock_irqrestore(&lsc->listen.lock, flags);
@@ -410,6 +447,7 @@ static int smbdirect_listen_connect_request(struct smbdirect_socket *lsc,
 	 */
 	return 0;
 
+listener_teardown:
 set_settings_failed:
 set_params_failed:
 	/*

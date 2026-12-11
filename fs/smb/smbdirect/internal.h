@@ -57,6 +57,10 @@ void __smbdirect_socket_schedule_cleanup(struct smbdirect_socket *sc,
 					 unsigned int line,
 					 int error,
 					 enum smbdirect_socket_status *force_status);
+bool smbdirect_socket_set_status(struct smbdirect_socket *sc,
+				 enum smbdirect_socket_status old_status,
+				 enum smbdirect_socket_status new_status);
+
 #define smbdirect_socket_schedule_cleanup(__sc, __error) \
 	__smbdirect_socket_schedule_cleanup(__sc, \
 		"smbdirect_socket_schedule_cleanup", SMBDIRECT_LOG_ERR, \
@@ -86,6 +90,10 @@ int smbdirect_socket_wait_for_credits(struct smbdirect_socket *sc,
 void smbdirect_connection_rdma_established(struct smbdirect_socket *sc);
 
 void smbdirect_connection_negotiation_done(struct smbdirect_socket *sc);
+
+void smbdirect_connection_init_immediate_work(struct smbdirect_socket *sc);
+
+void smbdirect_connection_init_refill_work(struct smbdirect_socket *sc);
 
 int smbdirect_connection_create_qp(struct smbdirect_socket *sc);
 
@@ -128,7 +136,11 @@ void smbdirect_connection_recv_io_done(struct ib_cq *cq, struct ib_wc *wc);
 
 int smbdirect_connection_recv_io_refill(struct smbdirect_socket *sc);
 
+void smbdirect_connection_invalidate_rkey(struct smbdirect_socket *sc, u32 rkey);
+
 int smbdirect_connection_create_mr_list(struct smbdirect_socket *sc);
+
+void smbdirect_connection_wait_mr_io_posts(struct smbdirect_socket *sc);
 
 void smbdirect_connection_destroy_mr_list(struct smbdirect_socket *sc);
 
