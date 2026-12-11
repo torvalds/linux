@@ -2654,7 +2654,7 @@ static int lan78xx_set_fixed_link(struct lan78xx_net *dev)
 	};
 
 	netdev_info(dev->net,
-		    "No PHY found on LAN7801 – using fixed link instead (e.g. EVB-KSZ9897-1)\n");
+		    "No PHY found on LAN7801 - using fixed link instead (e.g. EVB-KSZ9897-1)\n");
 
 	return phylink_set_fixed_link(dev->phylink, &state);
 }
