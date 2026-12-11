@@ -41,6 +41,8 @@ impl From<UnknownFlags> for Error {
 ///   ([`::core::ops::BitOr`], [`::core::ops::BitAnd`], etc.).
 /// - Conversions between the types and the underlying integer type
 ///   ([`From`] for the enum, [`TryFrom`] for the struct).
+/// - The bitwise OR operators (`|` and `|=`) between the underlying integer
+///   type and the enum.
 /// - Utility methods such as `.contains()` to check flags.
 ///
 /// # Examples
@@ -119,6 +121,13 @@ impl From<UnknownFlags> for Error {
 ///     Ok(Permissions::try_from(raw)?)
 /// }
 /// assert_eq!(parse(1 << 7), Err(EINVAL));
+///
+/// // Combine flag values directly into a raw integer, such as a field of a C
+/// // struct, with the bitwise OR (`|` and `|=`) operators.
+/// let mut raw_flags: u32 = Permission::Read.into();
+/// raw_flags |= Permission::Write;
+/// assert_eq!(raw_flags, (Permission::Read | Permission::Write).bits());
+/// assert_eq!(raw_flags | Permission::Execute, 0b111);
 /// # Ok::<(), Error>(())
 /// ```
 #[macro_export]
@@ -309,6 +318,22 @@ macro_rules! impl_flags {
             #[inline]
             fn not(self) -> Self::Output {
                 $flags((!(self as $ty)) & $flags::all_bits())
+            }
+        }
+
+        impl ::core::ops::BitOr<$flag> for $ty {
+            type Output = Self;
+
+            #[inline]
+            fn bitor(self, rhs: $flag) -> Self::Output {
+                self | <$flag as ::core::convert::Into<Self>>::into(rhs)
+            }
+        }
+
+        impl ::core::ops::BitOrAssign<$flag> for $ty {
+            #[inline]
+            fn bitor_assign(&mut self, rhs: $flag) {
+                *self = *self | rhs;
             }
         }
 
