@@ -140,7 +140,7 @@ static const struct spinand_info foresee_spinand_table[] = {
 		     SPINAND_INFO_OP_VARIANTS(&fs35nd01g_read_cache_variants,
 					      &write_cache_variants,
 					      &update_cache_variants),
-		     SPINAND_HAS_QE_BIT, SPINAND_ECCINFO(NULL, NULL)),
+		     0, SPINAND_ECCINFO(NULL, NULL)),
 };
 
 static const struct spinand_manufacturer_ops foresee_spinand_manuf_ops = {
