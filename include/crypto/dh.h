@@ -8,6 +8,8 @@
 #ifndef _CRYPTO_DH_
 #define _CRYPTO_DH_
 
+#include <linux/types.h>
+
 /**
  * DOC: DH Helper Functions
  *
@@ -94,5 +96,18 @@ int crypto_dh_decode_key(const char *buf, unsigned int len, struct dh *params);
  */
 int __crypto_dh_decode_key(const char *buf, unsigned int len,
 			   struct dh *params);
+
+/**
+ * crypto_dh_pubkey_in_range() - range-check a DH public value
+ * @y:		Big-endian public value to check, zero-padded to @p_size
+ *		bytes by the caller
+ * @p:		Big-endian modulus for the same group as @y, @p_size bytes
+ * @p_size:	Size of both @y and @p in bytes
+ *
+ * SP800-56A rev3 5.6.2.3.2 partial validation.
+ *
+ * Return:	true if 2 <= y <= p - 2, false otherwise
+ */
+bool crypto_dh_pubkey_in_range(const u8 *y, const u8 *p, unsigned int p_size);
 
 #endif
