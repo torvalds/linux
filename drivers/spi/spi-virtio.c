@@ -29,8 +29,6 @@
 
 struct virtio_spi_req {
 	struct completion completion;
-	const u8 *tx_buf;
-	u8 *rx_buf;
 	struct spi_transfer_head transfer_head;
 
 	__dma_from_device_group_begin();
@@ -217,10 +215,6 @@ static int virtio_spi_transfer_one(struct spi_controller *ctrl,
 	if (ret)
 		goto msg_done;
 
-	/* Set buffers */
-	spi_req->tx_buf = xfer->tx_buf;
-	spi_req->rx_buf = xfer->rx_buf;
-
 	/* Prepare sending of virtio message */
 	init_completion(&spi_req->completion);
 
@@ -228,14 +222,14 @@ static int virtio_spi_transfer_one(struct spi_controller *ctrl,
 	sgs[outcnt] = &sg_out_head;
 	outcnt++;
 
-	if (spi_req->tx_buf) {
-		sg_init_one(&sg_out_payload, spi_req->tx_buf, xfer->len);
+	if (xfer->tx_buf) {
+		sg_init_one(&sg_out_payload, xfer->tx_buf, xfer->len);
 		sgs[outcnt] = &sg_out_payload;
 		outcnt++;
 	}
 
-	if (spi_req->rx_buf) {
-		sg_init_one(&sg_in_payload, spi_req->rx_buf, xfer->len);
+	if (xfer->rx_buf) {
+		sg_init_one(&sg_in_payload, xfer->rx_buf, xfer->len);
 		sgs[outcnt] = &sg_in_payload;
 		incnt++;
 	}
