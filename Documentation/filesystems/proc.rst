@@ -1686,7 +1686,7 @@ The columns are:
 |                    | * C = it is preferred console                         |
 |                    | * B = it is primary boot console                      |
 |                    | * N = it is an nbcon console                          |
-|                    | * p = it is used for printk buffer                    |
+|                    | * p = it replays printk backlog on registration       |
 |                    | * b = it is not a TTY but a Braille device            |
 |                    | * a = it is safe to use when cpu is offline           |
 +--------------------+-------------------------------------------------------+
