@@ -72,6 +72,8 @@ int bnge_hwrm_cfa_ntuple_filter_alloc(struct bnge_dev *bd,
 				      struct bnge_ntuple_filter *fltr);
 int bnge_hwrm_cfa_ntuple_filter_free(struct bnge_dev *bd,
 				     struct bnge_ntuple_filter *fltr);
+int bnge_hwrm_rx_mbuf_data(struct bnge_dev *bd, u8 *reg_buf);
+int bnge_hwrm_tx_mbuf_data(struct bnge_dev *bd, u8 *reg_buf);
 void bnge_hwrm_dbg_qcaps(struct bnge_dev *bd);
 int bnge_dbg_hwrm_rd_reg(struct bnge_dev *bd, u32 reg_off,
 			 u16 num_words, u32 *reg_buf);

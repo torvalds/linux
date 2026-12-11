@@ -1888,6 +1888,9 @@ static int bnge_get_regs_len(struct net_device *dev)
 	struct bnge_net *bn = netdev_priv(dev);
 	struct bnge_dev *bd = bn->bd;
 
+	if (bd->fw_cap & BNGE_FW_CAP_MBUF_DATA)
+		return BNGE_MBUF_REG_START + BNGE_MBUF_REG_LEN;
+
 	/* Reserve room for the largest PCIe stats layout so that the size
 	 * reported here does not depend on a one-time discovery at init.
 	 */
@@ -1896,6 +1899,15 @@ static int bnge_get_regs_len(struct net_device *dev)
 
 	return BNGE_PXP_REG_LEN;
 }
+
+/* The register dump layout is a contract with the userspace decoder. Make a
+ * mismatch between the offsets and the firmware structures a build error.
+ */
+static_assert(BNGE_PXP_REG_LEN + sizeof(struct pcie_ctx_hw_stats_v2) <=
+	      BNGE_MBUF_REG_START);
+static_assert(BNGE_TX_MBUF_REG_OFFSET +
+	      sizeof(struct queue_adptv_qos_tx_info) ==
+	      BNGE_MBUF_REG_START + BNGE_MBUF_REG_LEN);
 
 #define BNGE_PCIE_REG_SIZE(reg)		\
 	sizeof_field(struct pcie_ctx_hw_stats_v2, pcie_##reg)
@@ -2010,6 +2022,23 @@ static void bnge_get_regs(struct net_device *dev, struct ethtool_regs *regs,
 
 	if (bd->stats_cap & BNGE_STATS_CAP_PCIE)
 		bnge_get_pcie_regs(bd, regs, p + BNGE_PXP_REG_LEN);
+
+	/* Version 4 is the complete PCIe statistics layout (version 3)
+	 * followed by the adaptive QoS MBUF blocks, so the MBUF data is only
+	 * collected when the PCIe statistics are complete. At least one of
+	 * the RX/TX queries is expected to be supported; a direction that is
+	 * unavailable reads back as zero.
+	 */
+	if ((bd->fw_cap & BNGE_FW_CAP_MBUF_DATA) && regs->version == 3) {
+		int rc_rx, rc_tx;
+
+		rc_rx = bnge_hwrm_rx_mbuf_data(bd,
+					       p + BNGE_RX_MBUF_REG_OFFSET);
+		rc_tx = bnge_hwrm_tx_mbuf_data(bd,
+					       p + BNGE_TX_MBUF_REG_OFFSET);
+		if (!rc_rx || !rc_tx)
+			regs->version = 4;
+	}
 }
 
 static const struct ethtool_ops bnge_ethtool_ops = {
