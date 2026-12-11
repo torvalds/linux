@@ -66,6 +66,11 @@ enum {
 	MT8901_AFE_IRQ_NUM,
 };
 
+enum {
+	MT8901_DOMAIN_HOPPING = 0,
+	MT8901_DOMAIN_APLL,
+};
+
 struct mtk_dai_memif_irq_priv {
 	unsigned int asys_timing_sel;
 };

@@ -774,3 +774,400 @@ static struct snd_soc_dai_driver mt8901_memif_dai_driver[] = {
 		.ops = &mt8901_afe_fe_dai_ops,
 	},
 };
+
+/*
+ * VUL_2CH_0: Mic 2CH
+ *   first-fit: PDI8 (I170/I171); contention: PDI12 (I178/I179),
+ *              PDI13 (I180/I181)
+ */
+static const struct snd_kcontrol_new o018_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I170 Switch", AFE_CONN018_5, 10, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("I178 Switch", AFE_CONN018_5, 18, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("I180 Switch", AFE_CONN018_5, 20, 1, 0),
+};
+
+static const struct snd_kcontrol_new o019_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I171 Switch", AFE_CONN019_5, 11, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("I179 Switch", AFE_CONN019_5, 19, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("I181 Switch", AFE_CONN019_5, 21, 1, 0),
+};
+
+/*
+ * VUL_2CH_1: HeadsetMic 2CH
+ *   first-fit: PDI7 (I168/I169); contention: PDI12~14 (I178~I183)
+ */
+static const struct snd_kcontrol_new o020_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I168 Switch", AFE_CONN020_5, 8, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("I178 Switch", AFE_CONN020_5, 18, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("I180 Switch", AFE_CONN020_5, 20, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("I182 Switch", AFE_CONN020_5, 22, 1, 0),
+};
+
+static const struct snd_kcontrol_new o021_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I169 Switch", AFE_CONN021_5, 9, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("I179 Switch", AFE_CONN021_5, 19, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("I181 Switch", AFE_CONN021_5, 21, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("I183 Switch", AFE_CONN021_5, 23, 1, 0),
+};
+
+/* VUL_2CH_4: BRA RX SDW0 - I186/I187 exclusive non-SDCA path */
+static const struct snd_kcontrol_new o026_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I186 Switch", AFE_CONN026_5, 26, 1, 0),
+};
+
+static const struct snd_kcontrol_new o027_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I187 Switch", AFE_CONN027_5, 27, 1, 0),
+};
+
+/* VUL_2CH_5: BRA RX SDW1 - I166/I167 exclusive non-SDCA path */
+static const struct snd_kcontrol_new o028_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I166 Switch", AFE_CONN028_5, 6, 1, 0),
+};
+
+static const struct snd_kcontrol_new o029_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I167 Switch", AFE_CONN029_5, 7, 1, 0),
+};
+
+/*
+ * VUL_CM2: Mic >2CH, max 16CH (PDI8~PDI15, I170~I185).
+ * O064~O079 each connect to one I port (no contention fallback in CM path).
+ */
+static const struct snd_kcontrol_new o064_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I170 Switch", AFE_CONN064_5, 10, 1, 0),
+};
+
+static const struct snd_kcontrol_new o065_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I171 Switch", AFE_CONN065_5, 11, 1, 0),
+};
+
+static const struct snd_kcontrol_new o066_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I172 Switch", AFE_CONN066_5, 12, 1, 0),
+};
+
+static const struct snd_kcontrol_new o067_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I173 Switch", AFE_CONN067_5, 13, 1, 0),
+};
+
+static const struct snd_kcontrol_new o068_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I174 Switch", AFE_CONN068_5, 14, 1, 0),
+};
+
+static const struct snd_kcontrol_new o069_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I175 Switch", AFE_CONN069_5, 15, 1, 0),
+};
+
+static const struct snd_kcontrol_new o070_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I176 Switch", AFE_CONN070_5, 16, 1, 0),
+};
+
+static const struct snd_kcontrol_new o071_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I177 Switch", AFE_CONN071_5, 17, 1, 0),
+};
+
+static const struct snd_kcontrol_new o072_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I178 Switch", AFE_CONN072_5, 18, 1, 0),
+};
+
+static const struct snd_kcontrol_new o073_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I179 Switch", AFE_CONN073_5, 19, 1, 0),
+};
+
+static const struct snd_kcontrol_new o074_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I180 Switch", AFE_CONN074_5, 20, 1, 0),
+};
+
+static const struct snd_kcontrol_new o075_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I181 Switch", AFE_CONN075_5, 21, 1, 0),
+};
+
+static const struct snd_kcontrol_new o076_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I182 Switch", AFE_CONN076_5, 22, 1, 0),
+};
+
+static const struct snd_kcontrol_new o077_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I183 Switch", AFE_CONN077_5, 23, 1, 0),
+};
+
+static const struct snd_kcontrol_new o078_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I184 Switch", AFE_CONN078_5, 24, 1, 0),
+};
+
+static const struct snd_kcontrol_new o079_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("I185 Switch", AFE_CONN079_5, 25, 1, 0),
+};
+
+static const char * const mt8901_afe_domain_sel_text[] = {
+	"hopping", "apll",
+};
+
+static const unsigned int mt8901_afe_domain_sel_values[] = {
+	MT8901_DOMAIN_HOPPING, MT8901_DOMAIN_APLL,
+};
+
+struct mt8901_memif_domain_sel {
+	struct soc_enum e;
+	unsigned int memif_id;
+};
+
+static struct mtk_dai_memif_priv *
+mt8901_memif_domain_sel_priv(struct snd_kcontrol *kcontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+	struct mt8901_afe_private *afe_priv = afe->platform_priv;
+	struct soc_enum *e = (struct soc_enum *)kcontrol->private_value;
+	struct mt8901_memif_domain_sel *sel =
+		container_of(e, struct mt8901_memif_domain_sel, e);
+
+	return afe_priv->dai_priv[sel->memif_id];
+}
+
+static int mt8901_memif_domain_sel_get(struct snd_kcontrol *kcontrol,
+				       struct snd_ctl_elem_value *ucontrol)
+{
+	struct mtk_dai_memif_priv *priv =
+		mt8901_memif_domain_sel_priv(kcontrol);
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(mt8901_afe_domain_sel_values); i++) {
+		if (mt8901_afe_domain_sel_values[i] == priv->domain) {
+			ucontrol->value.enumerated.item[0] = i;
+			return 0;
+		}
+	}
+	return -EINVAL;
+}
+
+static int mt8901_memif_domain_sel_put(struct snd_kcontrol *kcontrol,
+				       struct snd_ctl_elem_value *ucontrol)
+{
+	struct mtk_dai_memif_priv *priv =
+		mt8901_memif_domain_sel_priv(kcontrol);
+	unsigned long idx = ucontrol->value.enumerated.item[0];
+	unsigned int reg_val;
+
+	if (idx >= ARRAY_SIZE(mt8901_afe_domain_sel_values))
+		return -EINVAL;
+	reg_val = mt8901_afe_domain_sel_values[idx];
+	if (reg_val == priv->domain)
+		return 0;
+	priv->domain = reg_val;
+	return 1;
+}
+
+#define MT8901_MEMIF_DOMAIN_SEL(xname, xid) \
+	SOC_ENUM_EXT(xname, \
+		     ((const struct mt8901_memif_domain_sel) { \
+			.e = SOC_ENUM_SINGLE_EXT( \
+				ARRAY_SIZE(mt8901_afe_domain_sel_text), \
+				mt8901_afe_domain_sel_text), \
+			.memif_id = (xid), \
+		     }).e, \
+		     mt8901_memif_domain_sel_get, \
+		     mt8901_memif_domain_sel_put)
+
+static const struct snd_kcontrol_new mt8901_memif_controls[] = {
+	MT8901_MEMIF_DOMAIN_SEL("DL0_Domain_Sel", MT8901_AFE_MEMIF_DL0),
+	MT8901_MEMIF_DOMAIN_SEL("DL1_Domain_Sel", MT8901_AFE_MEMIF_DL1),
+	MT8901_MEMIF_DOMAIN_SEL("DL2_Domain_Sel", MT8901_AFE_MEMIF_DL2),
+	MT8901_MEMIF_DOMAIN_SEL("DL3_Domain_Sel", MT8901_AFE_MEMIF_DL3),
+	MT8901_MEMIF_DOMAIN_SEL("DL4_Domain_Sel", MT8901_AFE_MEMIF_DL4),
+	MT8901_MEMIF_DOMAIN_SEL("DL5_Domain_Sel", MT8901_AFE_MEMIF_DL5),
+	MT8901_MEMIF_DOMAIN_SEL("DL_24CH_Domain_Sel",
+				MT8901_AFE_MEMIF_DL_24CH_0),
+	MT8901_MEMIF_DOMAIN_SEL("UL0_Domain_Sel", MT8901_AFE_MEMIF_UL0),
+	MT8901_MEMIF_DOMAIN_SEL("UL1_Domain_Sel", MT8901_AFE_MEMIF_UL1),
+	MT8901_MEMIF_DOMAIN_SEL("UL2_Domain_Sel", MT8901_AFE_MEMIF_UL2),
+	MT8901_MEMIF_DOMAIN_SEL("UL3_Domain_Sel", MT8901_AFE_MEMIF_UL3),
+	MT8901_MEMIF_DOMAIN_SEL("UL4_Domain_Sel", MT8901_AFE_MEMIF_UL4),
+	MT8901_MEMIF_DOMAIN_SEL("UL5_Domain_Sel", MT8901_AFE_MEMIF_UL5),
+	MT8901_MEMIF_DOMAIN_SEL("VUL_CM0_Domain_Sel", MT8901_AFE_MEMIF_VUL_CM0),
+	MT8901_MEMIF_DOMAIN_SEL("VUL_CM1_Domain_Sel", MT8901_AFE_MEMIF_VUL_CM1),
+	MT8901_MEMIF_DOMAIN_SEL("VUL_CM2_Domain_Sel", MT8901_AFE_MEMIF_VUL_CM2),
+};
+
+static const struct snd_soc_dapm_widget mt8901_memif_widgets[] = {
+	/* DL0 */
+	SND_SOC_DAPM_MIXER("I032", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER("I033", SND_SOC_NOPM, 0, 0, NULL, 0),
+
+	/* DL1 */
+	SND_SOC_DAPM_MIXER("I034", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER("I035", SND_SOC_NOPM, 0, 0, NULL, 0),
+
+	/* DL4 */
+	SND_SOC_DAPM_MIXER("I040", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER("I041", SND_SOC_NOPM, 0, 0, NULL, 0),
+
+	/* DL5 */
+	SND_SOC_DAPM_MIXER("I042", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER("I043", SND_SOC_NOPM, 0, 0, NULL, 0),
+
+	/* DL_24CH */
+	SND_SOC_DAPM_MIXER("I054", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER("I055", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER("I056", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER("I057", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER("I058", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER("I059", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER("I060", SND_SOC_NOPM, 0, 0, NULL, 0),
+	SND_SOC_DAPM_MIXER("I061", SND_SOC_NOPM, 0, 0, NULL, 0),
+
+	/* UL0 */
+	SND_SOC_DAPM_MIXER("O018", SND_SOC_NOPM, 0, 0,
+			   o018_mix, ARRAY_SIZE(o018_mix)),
+	SND_SOC_DAPM_MIXER("O019", SND_SOC_NOPM, 0, 0,
+			   o019_mix, ARRAY_SIZE(o019_mix)),
+
+	/* UL1 */
+	SND_SOC_DAPM_MIXER("O020", SND_SOC_NOPM, 0, 0,
+			   o020_mix, ARRAY_SIZE(o020_mix)),
+	SND_SOC_DAPM_MIXER("O021", SND_SOC_NOPM, 0, 0,
+			   o021_mix, ARRAY_SIZE(o021_mix)),
+
+	/* UL4 */
+	SND_SOC_DAPM_MIXER("O026", SND_SOC_NOPM, 0, 0,
+			   o026_mix, ARRAY_SIZE(o026_mix)),
+	SND_SOC_DAPM_MIXER("O027", SND_SOC_NOPM, 0, 0,
+			   o027_mix, ARRAY_SIZE(o027_mix)),
+
+	/* UL5 */
+	SND_SOC_DAPM_MIXER("O028", SND_SOC_NOPM, 0, 0,
+			   o028_mix, ARRAY_SIZE(o028_mix)),
+	SND_SOC_DAPM_MIXER("O029", SND_SOC_NOPM, 0, 0,
+			   o029_mix, ARRAY_SIZE(o029_mix)),
+
+	/* VUL_CM2: O64~O79 (link0 UL pool PDI8~PDI15, max 16ch) */
+	SND_SOC_DAPM_MIXER("O064", SND_SOC_NOPM, 0, 0,
+			   o064_mix, ARRAY_SIZE(o064_mix)),
+	SND_SOC_DAPM_MIXER("O065", SND_SOC_NOPM, 0, 0,
+			   o065_mix, ARRAY_SIZE(o065_mix)),
+	SND_SOC_DAPM_MIXER("O066", SND_SOC_NOPM, 0, 0,
+			   o066_mix, ARRAY_SIZE(o066_mix)),
+	SND_SOC_DAPM_MIXER("O067", SND_SOC_NOPM, 0, 0,
+			   o067_mix, ARRAY_SIZE(o067_mix)),
+	SND_SOC_DAPM_MIXER("O068", SND_SOC_NOPM, 0, 0,
+			   o068_mix, ARRAY_SIZE(o068_mix)),
+	SND_SOC_DAPM_MIXER("O069", SND_SOC_NOPM, 0, 0,
+			   o069_mix, ARRAY_SIZE(o069_mix)),
+	SND_SOC_DAPM_MIXER("O070", SND_SOC_NOPM, 0, 0,
+			   o070_mix, ARRAY_SIZE(o070_mix)),
+	SND_SOC_DAPM_MIXER("O071", SND_SOC_NOPM, 0, 0,
+			   o071_mix, ARRAY_SIZE(o071_mix)),
+	SND_SOC_DAPM_MIXER("O072", SND_SOC_NOPM, 0, 0,
+			   o072_mix, ARRAY_SIZE(o072_mix)),
+	SND_SOC_DAPM_MIXER("O073", SND_SOC_NOPM, 0, 0,
+			   o073_mix, ARRAY_SIZE(o073_mix)),
+	SND_SOC_DAPM_MIXER("O074", SND_SOC_NOPM, 0, 0,
+			   o074_mix, ARRAY_SIZE(o074_mix)),
+	SND_SOC_DAPM_MIXER("O075", SND_SOC_NOPM, 0, 0,
+			   o075_mix, ARRAY_SIZE(o075_mix)),
+	SND_SOC_DAPM_MIXER("O076", SND_SOC_NOPM, 0, 0,
+			   o076_mix, ARRAY_SIZE(o076_mix)),
+	SND_SOC_DAPM_MIXER("O077", SND_SOC_NOPM, 0, 0,
+			   o077_mix, ARRAY_SIZE(o077_mix)),
+	SND_SOC_DAPM_MIXER("O078", SND_SOC_NOPM, 0, 0,
+			   o078_mix, ARRAY_SIZE(o078_mix)),
+	SND_SOC_DAPM_MIXER("O079", SND_SOC_NOPM, 0, 0,
+			   o079_mix, ARRAY_SIZE(o079_mix)),
+};
+
+static const struct snd_soc_dapm_route mt8901_memif_routes[] = {
+	{"I032", NULL, "DL0"},
+	{"I033", NULL, "DL0"},
+
+	{"I034", NULL, "DL1"},
+	{"I035", NULL, "DL1"},
+
+	{"I040", NULL, "DL4"},
+	{"I041", NULL, "DL4"},
+
+	{"I042", NULL, "DL5"},
+	{"I043", NULL, "DL5"},
+
+	{"I054", NULL, "DL_24CH"},
+	{"I055", NULL, "DL_24CH"},
+	{"I056", NULL, "DL_24CH"},
+	{"I057", NULL, "DL_24CH"},
+	{"I058", NULL, "DL_24CH"},
+	{"I059", NULL, "DL_24CH"},
+	{"I060", NULL, "DL_24CH"},
+	{"I061", NULL, "DL_24CH"},
+
+	{"UL0", NULL, "O018"},
+	{"UL0", NULL, "O019"},
+
+	{"UL1", NULL, "O020"},
+	{"UL1", NULL, "O021"},
+
+	{"UL4", NULL, "O026"},
+	{"UL4", NULL, "O027"},
+
+	{"UL5", NULL, "O028"},
+	{"UL5", NULL, "O029"},
+
+	{"VUL_CM2", NULL, "O064"},
+	{"VUL_CM2", NULL, "O065"},
+	{"VUL_CM2", NULL, "O066"},
+	{"VUL_CM2", NULL, "O067"},
+	{"VUL_CM2", NULL, "O068"},
+	{"VUL_CM2", NULL, "O069"},
+	{"VUL_CM2", NULL, "O070"},
+	{"VUL_CM2", NULL, "O071"},
+	{"VUL_CM2", NULL, "O072"},
+	{"VUL_CM2", NULL, "O073"},
+	{"VUL_CM2", NULL, "O074"},
+	{"VUL_CM2", NULL, "O075"},
+	{"VUL_CM2", NULL, "O076"},
+	{"VUL_CM2", NULL, "O077"},
+	{"VUL_CM2", NULL, "O078"},
+	{"VUL_CM2", NULL, "O079"},
+
+	/* UL5: BRA RX SDW1 - I166/I167 exclusive */
+	{"O028", "I166 Switch", "I166"},
+	{"O029", "I167 Switch", "I167"},
+
+	/* UL1: HeadsetMic 2CH - I168/I169 first-fit (PDI7),
+	 * I178~I183 contention (PDI12~14)
+	 */
+	{"O020", "I168 Switch", "I168"},
+	{"O020", "I178 Switch", "I178"},
+	{"O020", "I180 Switch", "I180"},
+	{"O020", "I182 Switch", "I182"},
+	{"O021", "I169 Switch", "I169"},
+	{"O021", "I179 Switch", "I179"},
+	{"O021", "I181 Switch", "I181"},
+	{"O021", "I183 Switch", "I183"},
+
+	/* UL0: Mic 2CH - I170/I171 first-fit (PDI8),
+	 * I178~I181 contention (PDI12/13)
+	 */
+	{"O018", "I170 Switch", "I170"},
+	{"O018", "I178 Switch", "I178"},
+	{"O018", "I180 Switch", "I180"},
+	{"O019", "I171 Switch", "I171"},
+	{"O019", "I179 Switch", "I179"},
+	{"O019", "I181 Switch", "I181"},
+
+	/* VUL_CM2: Mic >2CH - I170~I185 (PDI8~PDI15, max 16CH) */
+	{"O064", "I170 Switch", "I170"},
+	{"O065", "I171 Switch", "I171"},
+	{"O066", "I172 Switch", "I172"},
+	{"O067", "I173 Switch", "I173"},
+	{"O068", "I174 Switch", "I174"},
+	{"O069", "I175 Switch", "I175"},
+	{"O070", "I176 Switch", "I176"},
+	{"O071", "I177 Switch", "I177"},
+	{"O072", "I178 Switch", "I178"},
+	{"O073", "I179 Switch", "I179"},
+	{"O074", "I180 Switch", "I180"},
+	{"O075", "I181 Switch", "I181"},
+	{"O076", "I182 Switch", "I182"},
+	{"O077", "I183 Switch", "I183"},
+	{"O078", "I184 Switch", "I184"},
+	{"O079", "I185 Switch", "I185"},
+
+	/* UL4: BRA RX SDW0 - I186/I187 exclusive */
+	{"O026", "I186 Switch", "I186"},
+	{"O027", "I187 Switch", "I187"},
+};
