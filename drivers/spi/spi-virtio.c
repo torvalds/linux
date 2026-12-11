@@ -18,7 +18,6 @@
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
-#include <linux/stddef.h>
 #include <linux/types.h>
 #include <linux/virtio.h>
 #include <linux/virtio_config.h>
@@ -279,14 +278,13 @@ static void virtio_spi_read_config(struct virtio_device *vdev)
 	u8 tx_nbits_supported;
 	u8 rx_nbits_supported;
 
-	cs_max_number = virtio_cread8(vdev, offsetof(struct virtio_spi_config,
-						     cs_max_number));
+	virtio_cread_le(vdev, struct virtio_spi_config, cs_max_number,
+			&cs_max_number);
 	ctrl->num_chipselect = cs_max_number;
 
 	/* Set the mode bits which are understood by this driver */
-	mode_func_supported =
-		virtio_cread32(vdev, offsetof(struct virtio_spi_config,
-					      mode_func_supported));
+	virtio_cread_le(vdev, struct virtio_spi_config, mode_func_supported,
+			&mode_func_supported);
 	ctrl->mode_bits = 0;
 	if (mode_func_supported & VIRTIO_SPI_MF_SUPPORT_CS_HIGH)
 		ctrl->mode_bits |= SPI_CS_HIGH;
@@ -298,18 +296,18 @@ static void virtio_spi_read_config(struct virtio_device *vdev)
 		ctrl->mode_bits |= SPI_LSB_FIRST;
 	if (mode_func_supported & VIRTIO_SPI_MF_SUPPORT_LOOPBACK)
 		ctrl->mode_bits |= SPI_LOOP;
-	tx_nbits_supported =
-		virtio_cread8(vdev, offsetof(struct virtio_spi_config,
-					     tx_nbits_supported));
+
+	virtio_cread_le(vdev, struct virtio_spi_config, tx_nbits_supported,
+			&tx_nbits_supported);
 	if (tx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_DUAL)
 		ctrl->mode_bits |= SPI_TX_DUAL;
 	if (tx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_QUAD)
 		ctrl->mode_bits |= SPI_TX_QUAD;
 	if (tx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_OCTAL)
 		ctrl->mode_bits |= SPI_TX_OCTAL;
-	rx_nbits_supported =
-		virtio_cread8(vdev, offsetof(struct virtio_spi_config,
-					     rx_nbits_supported));
+
+	virtio_cread_le(vdev, struct virtio_spi_config, rx_nbits_supported,
+			&rx_nbits_supported);
 	if (rx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_DUAL)
 		ctrl->mode_bits |= SPI_RX_DUAL;
 	if (rx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_QUAD)
@@ -317,13 +315,11 @@ static void virtio_spi_read_config(struct virtio_device *vdev)
 	if (rx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_OCTAL)
 		ctrl->mode_bits |= SPI_RX_OCTAL;
 
-	ctrl->bits_per_word_mask =
-		virtio_cread32(vdev, offsetof(struct virtio_spi_config,
-					      bits_per_word_mask));
+	virtio_cread_le(vdev, struct virtio_spi_config, bits_per_word_mask,
+			&ctrl->bits_per_word_mask);
 
-	ctrl->max_speed_hz =
-		virtio_cread32(vdev, offsetof(struct virtio_spi_config,
-					      max_freq_hz));
+	virtio_cread_le(vdev, struct virtio_spi_config, max_freq_hz,
+			&ctrl->max_speed_hz);
 }
 
 static int virtio_spi_find_vqs(struct virtio_spi_priv *priv)
