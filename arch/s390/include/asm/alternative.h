@@ -51,6 +51,8 @@
 					 ALT_TYPE_SPEC << ALT_TYPE_SHIFT	| \
 					 (facility) << ALT_DATA_SHIFT)
 
+#define ALT_INSTR_MAX_LEN		32
+
 #ifndef __ASSEMBLER__
 
 #include <linux/types.h>
@@ -122,7 +124,8 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
 	"\t.byte " oldinstr_len "\n"		/* instruction len */	\
 	"\t.org . - (" oldinstr_len ") & 1\n"				\
 	"\t.org . - (" oldinstr_len ") + (" altinstr_len(num) ")\n"	\
-	"\t.org . - (" altinstr_len(num) ") + (" oldinstr_len ")\n"
+	"\t.org . - (" altinstr_len(num) ") + (" oldinstr_len ")\n"	\
+	"\t.org . + (" oldinstr_len " > " __stringify(ALT_INSTR_MAX_LEN) ")\n"
 
 #define ALTINSTR_REPLACEMENT(altinstr, num)	/* replacement */	\
 	b_altinstr(num)":\n\t" altinstr "\n" e_altinstr(num) ":\n"
@@ -201,6 +204,7 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
 	.org	. - ( \orig_end - \orig_start ) & 1
 	.org	. - ( \orig_end - \orig_start ) + ( \alt_end - \alt_start )
 	.org	. - ( \alt_end - \alt_start ) + ( \orig_end - \orig_start )
+	.org	. + ((\orig_end - \orig_start) > ALT_INSTR_MAX_LEN)
 .endm
 
 /*

@@ -35,14 +35,14 @@ static struct alt_debug __bootdata_preserved(alt_debug);
 
 static void alternative_dump(u8 *old, u8 *new, unsigned int len, unsigned int type, unsigned int data)
 {
-	char oinsn[33], ninsn[33];
+	char oinsn[2 * ALT_INSTR_MAX_LEN + 1], ninsn[2 * ALT_INSTR_MAX_LEN + 1];
 	unsigned long kptr;
 	unsigned int pos;
 
-	for (pos = 0; pos < len && 2 * pos < sizeof(oinsn) - 3; pos++)
+	for (pos = 0; pos < len && 2 * pos < sizeof(oinsn) - 2; pos++)
 		hex_byte_pack(&oinsn[2 * pos], old[pos]);
 	oinsn[2 * pos] = 0;
-	for (pos = 0; pos < len && 2 * pos < sizeof(ninsn) - 3; pos++)
+	for (pos = 0; pos < len && 2 * pos < sizeof(ninsn) - 2; pos++)
 		hex_byte_pack(&ninsn[2 * pos], new[pos]);
 	ninsn[2 * pos] = 0;
 	kptr = (unsigned long)__kernel_va(old);
