@@ -18,6 +18,7 @@ properties:
       - items:
           - enum:
               - allwinner,sun20i-d1-dmic
+              - allwinner,sun60i-a733-dmic
           - const: allwinner,sun50i-h6-dmic
       - const: allwinner,sun50i-h6-dmic
 

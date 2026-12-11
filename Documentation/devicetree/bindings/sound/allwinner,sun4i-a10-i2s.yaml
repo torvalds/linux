@@ -36,6 +36,7 @@ properties:
           - enum:
               - allwinner,sun20i-d1-i2s
               - allwinner,sun55i-a523-i2s
+              - allwinner,sun60i-a733-i2s
           - const: allwinner,sun50i-r329-i2s
 
   reg:

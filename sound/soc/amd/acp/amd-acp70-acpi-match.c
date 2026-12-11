@@ -864,7 +864,37 @@ static const struct snd_soc_acpi_link_adr acp70_tas2783a_l0_rt712_vb_l1[] = {
 	{}
 };
 
+static const struct snd_soc_acpi_endpoint es9356_endpoints[] = {
+	{ .num = 0 }, /* Jack playback */
+	{ .num = 1 }, /* DMIC capture */
+	{ .num = 2 }, /* Jack capture */
+	{ .num = 3 }, /* Speaker playback */
+};
+
+static const struct snd_soc_acpi_adr_device es9356_0_adr[] = {
+	{
+		.adr = 0x00003004b3935601ull,
+		.num_endpoints = ARRAY_SIZE(es9356_endpoints),
+		.endpoints = es9356_endpoints,
+		.name_prefix = "es9356",
+	},
+};
+
+static const struct snd_soc_acpi_link_adr acp70_es9356_only[] = {
+	{
+		.mask = BIT(0),
+		.num_adr = ARRAY_SIZE(es9356_0_adr),
+		.adr_d = es9356_0_adr,
+	},
+	{}
+};
+
 struct snd_soc_acpi_mach snd_soc_acpi_amd_acp70_sdw_machines[] = {
+	{
+		.link_mask = BIT(0),
+		.links = acp70_es9356_only,
+		.drv_name = "amd_sdw",
+	},
 	{
 		.link_mask = BIT(0) | BIT(1),
 		.links = acp70_tas2783a_l0_rt712_vb_l1,
