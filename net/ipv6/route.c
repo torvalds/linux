@@ -1495,14 +1495,16 @@ static struct rt6_info *rt6_get_pcpu_route(const struct fib6_result *res)
 	pcpu_rt = this_cpu_read(*res->nh->rt6i_pcpu);
 
 	if (pcpu_rt && pcpu_rt->sernum && !rt6_is_valid(pcpu_rt)) {
-		struct rt6_info *prev, **p;
+		struct fib6_info *from;
+		struct rt6_info **p;
 
 		p = this_cpu_ptr(res->nh->rt6i_pcpu);
 		/* Paired with READ_ONCE() in __fib6_drop_pcpu_from() */
-		prev = xchg(p, NULL);
-		if (prev) {
-			dst_dev_put(&prev->dst);
-			dst_release(&prev->dst);
+		if (try_cmpxchg(p, &pcpu_rt, NULL)) {
+			from = unrcu_pointer(xchg(&pcpu_rt->from, NULL));
+			fib6_info_release(from);
+			rt6_uncached_list_add(pcpu_rt);
+			dst_release(&pcpu_rt->dst);
 		}
 
 		pcpu_rt = NULL;
