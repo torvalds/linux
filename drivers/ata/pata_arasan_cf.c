@@ -903,7 +903,7 @@ static int arasan_cf_probe(struct platform_device *pdev)
 static void arasan_cf_remove(struct platform_device *pdev)
 {
 	struct ata_host *host = platform_get_drvdata(pdev);
-	struct arasan_cf_dev *acdev = host->ports[0]->private_data;
+	struct arasan_cf_dev *acdev = host->private_data;
 
 	ata_host_detach(host);
 	cf_exit(acdev);
@@ -913,7 +913,7 @@ static void arasan_cf_remove(struct platform_device *pdev)
 static int arasan_cf_suspend(struct device *dev)
 {
 	struct ata_host *host = dev_get_drvdata(dev);
-	struct arasan_cf_dev *acdev = host->ports[0]->private_data;
+	struct arasan_cf_dev *acdev = host->private_data;
 
 	if (acdev->dma_chan)
 		dmaengine_terminate_all(acdev->dma_chan);
@@ -926,7 +926,7 @@ static int arasan_cf_suspend(struct device *dev)
 static int arasan_cf_resume(struct device *dev)
 {
 	struct ata_host *host = dev_get_drvdata(dev);
-	struct arasan_cf_dev *acdev = host->ports[0]->private_data;
+	struct arasan_cf_dev *acdev = host->private_data;
 
 	cf_init(acdev);
 	ata_host_resume(host);
