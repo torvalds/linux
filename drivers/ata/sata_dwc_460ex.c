@@ -1180,7 +1180,7 @@ static int sata_dwc_probe(struct platform_device *ofdev)
 
 	err = phy_init(hsdev->phy);
 	if (err)
-		goto error_out;
+		goto error_dma_exit;
 
 	/*
 	 * Now, register with libATA core, this will also initiate the
