@@ -109,11 +109,10 @@ static int vmemmap_pmd_entry(pmd_t *pmd, unsigned long addr,
 	spin_lock(&init_mm.page_table_lock);
 	head = pmd_leaf(*pmd) ? pmd_page(*pmd) : NULL;
 	/*
-	 * Due to HugeTLB alignment requirements and the vmemmap
-	 * pages being at the start of the hotplugged memory
-	 * region in memory_hotplug.memmap_on_memory case. Checking
-	 * the vmemmap page associated with the first vmemmap page
-	 * if it is self-hosted is sufficient.
+	 * When using memmap_on_memory, vmemmap backing pages are at the start
+	 * of the hotplugged memory region. Due to the natural alignment of
+	 * large folios, it is sufficient to check whether the first vmemmap
+	 * backing page of the folio is self-hosted.
 	 *
 	 * [                  hotplugged memory                  ]
 	 * [        section        ][...][        section        ]
