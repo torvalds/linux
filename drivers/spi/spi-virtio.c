@@ -419,7 +419,7 @@ static int virtio_spi_restore(struct virtio_device *vdev)
 	return ret;
 }
 
-static struct virtio_device_id virtio_spi_id_table[] = {
+static const struct virtio_device_id virtio_spi_id_table[] = {
 	{ VIRTIO_ID_SPI, VIRTIO_DEV_ANY_ID },
 	{}
 };
