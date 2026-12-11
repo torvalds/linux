@@ -1408,6 +1408,12 @@ static int fbnic_fw_parse_qsfp_read_resp(void *opaque,
 		goto msg_err;
 	}
 
+	if (length > le16_to_cpu(data_hdr->hdr.len) - sizeof(u32)) {
+		dev_err(fbd->dev, "length greater than size of message\n");
+		err = -EINVAL;
+		goto msg_err;
+	}
+
 	/* Copy data */
 	data = fbnic_tlv_attr_get_value_ptr(data_hdr);
 	memcpy(cmpl_data->u.qsfp.data, data, length);
