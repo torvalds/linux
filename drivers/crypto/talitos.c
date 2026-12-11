@@ -1468,6 +1468,10 @@ static struct talitos_edesc *talitos_edesc_alloc(struct device *dev,
 	if (ivsize) {
 		iv = memcpy(((u8 *)edesc) + alloc_len - ivsize, iv, ivsize);
 		iv_dma = dma_map_single(dev, iv, ivsize, DMA_TO_DEVICE);
+		if (dma_mapping_error(dev, iv_dma)) {
+			kfree(edesc);
+			return ERR_PTR(-ENOMEM);
+		}
 	}
 	memset(&edesc->desc, 0, sizeof(edesc->desc));
 
@@ -1476,10 +1480,18 @@ static struct talitos_edesc *talitos_edesc_alloc(struct device *dev,
 	edesc->iv_dma = iv_dma;
 	edesc->dma_len = dma_len;
 	edesc->next_desc = NULL;
-	if (dma_len)
+	if (dma_len) {
 		edesc->dma_link_tbl = dma_map_single(dev, &edesc->link_tbl[0],
 						     edesc->dma_len,
 						     DMA_BIDIRECTIONAL);
+		if (dma_mapping_error(dev, edesc->dma_link_tbl)) {
+			if (ivsize)
+				dma_unmap_single(dev, iv_dma, ivsize,
+						 DMA_TO_DEVICE);
+			kfree(edesc);
+			return ERR_PTR(-ENOMEM);
+		}
+	}
 
 	return edesc;
 }
