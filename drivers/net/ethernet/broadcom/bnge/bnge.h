@@ -87,6 +87,10 @@ enum {
 	BNGE_RSS_CAP_IPV6_FLOW_LABEL_RSS_CAP		= BIT(7),
 };
 
+enum {
+	BNGE_STATS_CAP_PCIE				= BIT(0),
+};
+
 #define BNGE_MAX_QUEUE		8
 struct bnge_queue_info {
 	u8      queue_id;
@@ -147,6 +151,8 @@ struct bnge_dev {
 #define BNGE_STATE_OPEN			1
 
 	u64			fw_cap;
+	u32			stats_cap;
+	u32			fw_dbg_cap;
 
 	/* Backing stores */
 	struct bnge_ctx_mem_info	*ctx;
@@ -239,6 +245,8 @@ struct bnge_dev {
 
 #define bnge_for_each_open_nq(i, bd) \
 	for ((i) = BNGE_FIRST_OPEN_NQ; (i) < (bd)->nq_nr_rings; (i)++)
+
+#define CHIMP_REG_VIEW_ADDR	0x80000000
 
 static inline bool bnge_is_roce_en(struct bnge_dev *bd)
 {

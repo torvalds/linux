@@ -8,6 +8,7 @@
 
 #include "bnge.h"
 #include "bnge_devlink.h"
+#include "bnge_ethtool.h"
 #include "bnge_hwrm.h"
 #include "bnge_hwrm_lib.h"
 #include "bnge_link.h"
@@ -74,6 +75,8 @@ static int bnge_func_qcaps(struct bnge_dev *bd)
 		return rc;
 	}
 
+	bnge_hwrm_dbg_qcaps(bd);
+
 	return 0;
 }
 
@@ -124,6 +127,7 @@ static int bnge_fw_register_dev(struct bnge_dev *bd)
 	int rc;
 
 	bd->fw_cap = 0;
+	bd->stats_cap = 0;
 	rc = bnge_hwrm_ver_get(bd);
 	if (rc) {
 		dev_err(bd->dev, "Get Version command failed rc: %d\n", rc);
