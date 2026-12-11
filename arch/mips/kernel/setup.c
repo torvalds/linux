@@ -122,8 +122,12 @@ void __init detect_memory_region(phys_addr_t start, phys_addr_t sz_min, phys_add
 
 static int __init rd_start_early(char *p)
 {
-	unsigned long start = memparse(p, &p);
+	unsigned long start;
 
+	if (!p)
+		return -EINVAL;
+
+	start = memparse(p, &p);
 #ifdef CONFIG_64BIT
 	/* Guess if the sign extension was forgotten by bootloader */
 	if (start < XKPHYS)
@@ -137,6 +141,9 @@ early_param("rd_start", rd_start_early);
 
 static int __init rd_size_early(char *p)
 {
+	if (!p)
+		return -EINVAL;
+
 	initrd_end += memparse(p, &p);
 	return 0;
 }
