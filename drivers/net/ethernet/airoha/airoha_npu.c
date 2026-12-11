@@ -586,7 +586,7 @@ static u32 airoha_npu_wlan_irq_status_get(struct airoha_npu *npu, int q)
 	u32 val;
 
 	regmap_read(npu->regmap, REG_IRQ_STATUS, &val);
-	return val;
+	return val & NPU_IRQ_RX_MASK(q);
 }
 
 static void airoha_npu_wlan_irq_enable(struct airoha_npu *npu, int q)
