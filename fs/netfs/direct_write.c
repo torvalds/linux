@@ -38,8 +38,7 @@ static void netfs_unbuffered_write_done(struct netfs_io_request *wreq)
 		invalidate_inode_pages2_range(wreq->mapping, first, last);
 	}
 
-	if (wreq->origin == NETFS_DIO_WRITE)
-		inode_dio_end(wreq->inode);
+	inode_dio_end(wreq->inode);
 
 	_debug("finished");
 	netfs_wake_rreq_flag(wreq, NETFS_RREQ_IN_PROGRESS, netfs_rreq_trace_wake_ip);
@@ -98,9 +97,6 @@ static int netfs_unbuffered_write(struct netfs_io_request *wreq)
 	int ret = 0;
 
 	_enter("%llx", wreq->len);
-
-	if (wreq->origin == NETFS_DIO_WRITE)
-		inode_dio_begin(wreq->inode);
 
 	stream->collected_to = wreq->start;
 
@@ -289,6 +285,7 @@ ssize_t netfs_unbuffered_write_iter_locked(struct kiocb *iocb, struct iov_iter *
 
 	/* Dispatch the write. */
 	__set_bit(NETFS_RREQ_UPLOAD_TO_SERVER, &wreq->flags);
+	inode_dio_begin(wreq->inode);
 
 	if (async) {
 		INIT_WORK(&wreq->work, netfs_unbuffered_write_async);

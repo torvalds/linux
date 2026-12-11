@@ -214,7 +214,7 @@ EXPORT_SYMBOL(netfs_end_io_direct);
  * @inode: file inode
  *
  * Declare that an unbuffered O_APPEND write is about to start, and ensure
- * that we block all buffered I/O.
+ * that we block all buffered I/O and wait for any direct I/O in flight.
  * On exit, the function ensures that the NETFS_ICTX_ODIRECT flag is set,
  * and holds an exclusive lock on inode->i_rwsem, so that no other write
  * can start until this one is done.
@@ -227,6 +227,8 @@ int netfs_start_io_direct_append(struct inode *inode)
 	if (down_write_killable(&inode->i_rwsem) < 0)
 		return -ERESTARTSYS;
 	ret = netfs_block_buffered(inode);
+	if (!ret)
+		ret = netfs_inode_dio_wait_interruptible(inode);
 	if (ret < 0)
 		up_write(&inode->i_rwsem);
 	return ret;
