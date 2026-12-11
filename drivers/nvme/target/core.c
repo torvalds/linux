@@ -592,7 +592,7 @@ int nvmet_ns_enable(struct nvmet_ns *ns)
 	mutex_lock(&subsys->lock);
 	ret = 0;
 
-	if (nvmet_is_passthru_subsys(subsys)) {
+	if (nvmet_is_passthru_subsys_locked(subsys)) {
 		pr_info("cannot enable both passthru and regular namespaces for a single subsystem");
 		goto out_unlock;
 	}
@@ -1203,7 +1203,7 @@ bool nvmet_req_init(struct nvmet_req *req, struct nvmet_sq *sq,
 	req->error_loc = NVMET_NO_ERROR_LOC;
 	req->error_slba = 0;
 	req->pc_ref = NULL;
-	req->p.ref_held = false;
+	req->passthru = NULL;
 
 	/* no support for fused commands yet */
 	if (unlikely(flags & (NVME_CMD_FUSE_FIRST | NVME_CMD_FUSE_SECOND))) {
@@ -1257,11 +1257,15 @@ EXPORT_SYMBOL_GPL(nvmet_req_init);
 
 void nvmet_req_uninit(struct nvmet_req *req)
 {
+	struct nvmet_passthru *passthru = nvmet_passthru_ref_held(req);
+
 	percpu_ref_put(&req->sq->ref);
 	if (req->pc_ref)
 		nvmet_pr_put_ns_pc_ref(req->pc_ref);
 	if (req->ns)
 		nvmet_put_namespace(req->ns);
+	if (passthru)
+		nvmet_put_passthru_ref(passthru);
 }
 EXPORT_SYMBOL_GPL(nvmet_req_uninit);
 
@@ -1487,7 +1491,7 @@ static void nvmet_init_cap(struct nvmet_ctrl *ctrl)
 	else
 		ctrl->cap |= ctrl->port->max_queue_size - 1;
 
-	if (nvmet_is_passthru_subsys(ctrl->subsys))
+	if (nvmet_is_passthru_subsys_locked(ctrl->subsys))
 		nvmet_passthrough_override_cap(ctrl);
 }
 
@@ -1685,7 +1689,6 @@ struct nvmet_ctrl *nvmet_alloc_ctrl(struct nvmet_alloc_ctrl_args *args)
 	kref_init(&ctrl->ref);
 	ctrl->subsys = subsys;
 	ctrl->pi_support = ctrl->port->pi_enable && ctrl->subsys->pi_support;
-	nvmet_init_cap(ctrl);
 	WRITE_ONCE(ctrl->aen_enabled, NVMET_AEN_CFG_OPTIONAL);
 
 	ctrl->changed_ns_list = kmalloc_objs(__le32,
@@ -1709,6 +1712,7 @@ struct nvmet_ctrl *nvmet_alloc_ctrl(struct nvmet_alloc_ctrl_args *args)
 	down_read(&nvmet_config_sem);
 	mutex_lock(&subsys->lock);
 
+	nvmet_init_cap(ctrl);
 	ctrl->max_qid = subsys->max_qid;
 	ctrl->tbkas = subsys->tbkas;
 

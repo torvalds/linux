@@ -488,7 +488,6 @@ struct nvmet_req {
 			struct request		*rq;
 			struct work_struct      work;
 			bool			use_workqueue;
-			bool			ref_held;
 		} p;
 #ifdef CONFIG_BLK_DEV_ZONED
 		struct {
@@ -516,6 +515,7 @@ struct nvmet_req {
 	u16			error_loc;
 	u64			error_slba;
 	struct nvmet_pr_per_ctrl_ref *pc_ref;
+	struct nvmet_passthru	*passthru;
 };
 
 #define NVMET_MAX_MPOOL_BVEC		16
@@ -815,39 +815,73 @@ u16 nvmet_parse_passthru_admin_cmd(struct nvmet_req *req);
 u16 nvmet_parse_passthru_io_cmd(struct nvmet_req *req);
 static inline bool nvmet_is_passthru_subsys(struct nvmet_subsys *subsys)
 {
-	return subsys->passthru &&
-		test_bit(NVMET_PASSTHRU_ENABLED, &subsys->passthru->flags);
+	/*
+	 * Pair with smp_store_release() in nvmet_subsys_passthru().
+	 * Loading @passthru using READ_ONCE() and subsequently
+	 * dereferencing it creates an address dependency, which
+	 * provides the required ordering.
+	 */
+	struct nvmet_passthru *passthru = READ_ONCE(subsys->passthru);
+
+	return passthru &&
+		test_bit(NVMET_PASSTHRU_ENABLED, &passthru->flags);
+}
+
+static inline bool nvmet_is_passthru_subsys_locked(struct nvmet_subsys *subsys)
+{
+	lockdep_assert_held(&subsys->lock);
+
+	return subsys->passthru && subsys->passthru->ctrl;
 }
 
 static inline struct nvmet_passthru *nvmet_subsys_passthru(
 		struct nvmet_subsys *subsys)
 {
+	struct nvmet_passthru *passthru;
+
 	lockdep_assert_held(&subsys->lock);
 
-	if (!subsys->passthru) {
-		subsys->passthru = kzalloc_obj(*subsys->passthru);
-		if (!subsys->passthru)
+	passthru = subsys->passthru;
+	if (!passthru) {
+		passthru = kzalloc_obj(*passthru);
+		if (!passthru)
 			return NULL;
+		/* Publish initialized struct before lockless readers see it */
+		smp_store_release(&subsys->passthru, passthru);
 	}
-	return subsys->passthru;
+	return passthru;
 }
 
 static inline struct nvmet_passthru *nvmet_passthru_ref_held(
 		struct nvmet_req *req)
 {
-	if (req->p.ref_held)
-		return nvmet_req_subsys(req)->passthru;
+	struct nvmet_passthru *passthru = req->passthru;
 
-	return NULL;
+	req->passthru = NULL;
+	return passthru;
 }
 
 static inline bool nvmet_get_passthru_ref(struct nvmet_req *req)
 {
-	if (!percpu_ref_tryget_live(&nvmet_req_subsys(req)->passthru->ref))
-		return false;
+	struct nvmet_passthru *passthru;
+	bool ret = false;
 
-	req->p.ref_held = true;
-	return true;
+	rcu_read_lock();
+	/*
+	 * Pair with smp_store_release() in nvmet_subsys_passthru().
+	 * Loading @passthru using READ_ONCE() and subsequently
+	 * dereferencing it creates an address dependency, which
+	 * provides the required ordering.
+	 */
+	passthru = READ_ONCE(nvmet_req_subsys(req)->passthru);
+	if (passthru &&
+	    test_bit_acquire(NVMET_PASSTHRU_ENABLED, &passthru->flags) &&
+	    percpu_ref_tryget_live_rcu(&passthru->ref)) {
+		req->passthru = passthru;
+		ret = true;
+	}
+	rcu_read_unlock();
+	return ret;
 }
 
 static inline void nvmet_put_passthru_ref(struct nvmet_passthru *passthru)
@@ -871,7 +905,12 @@ static inline u16 nvmet_parse_passthru_io_cmd(struct nvmet_req *req)
 }
 static inline bool nvmet_is_passthru_subsys(struct nvmet_subsys *subsys)
 {
-	return NULL;
+	return false;
+}
+
+static inline bool nvmet_is_passthru_subsys_locked(struct nvmet_subsys *subsys)
+{
+	return false;
 }
 static inline struct nvmet_passthru *nvmet_subsys_passthru(
 		struct nvmet_subsys *subsys)
