@@ -7,18 +7,44 @@
  *         Weiyi Hsieh <weiyi.hsieh@mediatek.com>
  */
 
+#include <linux/delay.h>
+#include <sound/pcm_params.h>
 #include "mt8901-afe-common.h"
 #include "mt8901-reg.h"
+#include "../common/mtk-afe-fe-dai.h"
 
 #define MICROSECONDS_PER_SECOND (1000000UL)
+#define STEREO_CH 2
 #define CLK_RATE_26M		26000000
 #define CM_UPDATE_CNT_OFFSET	10
+#define MT8901_CM0_MAX_CH 8
+#define MT8901_CM1_MAX_CH 16
+#define MT8901_CM2_MAX_CH 32
 
 /* experience values */
 #define IO_INTF_DELAY_IN_SAMPLES 3
 #define SERIAL_TO_PARALLEL_DELAY_IN_SAMPLES 1
 #define CHANNEL_MERGE_DELAY_IN_SAMPLES 1
 #define INTERCONN_DELAY_IN_SAMPLES 1
+
+#define MTK_PCM_RATES (SNDRV_PCM_RATE_8000_48000 |\
+		       SNDRV_PCM_RATE_88200 |\
+		       SNDRV_PCM_RATE_96000 |\
+		       SNDRV_PCM_RATE_176400 |\
+		       SNDRV_PCM_RATE_192000 |\
+		       SNDRV_PCM_RATE_352800 |\
+		       SNDRV_PCM_RATE_384000)
+
+#define MTK_PCM_FORMATS (SNDRV_PCM_FMTBIT_S16_LE |\
+			 SNDRV_PCM_FMTBIT_S24_LE |\
+			 SNDRV_PCM_FMTBIT_S32_LE)
+
+struct mtk_dai_memif_priv {
+	unsigned int fs_timing;
+	unsigned int domain;
+	unsigned int minlen;
+	unsigned int maxlen;
+};
 
 struct mt8901_afe_rate {
 	unsigned int rate;
@@ -441,3 +467,310 @@ static unsigned long mt8901_get_prefetch_delay(struct mtk_base_afe *afe,
 
 	return delay_us;
 }
+
+static int mt8901_afe_fe_hw_params(struct snd_pcm_substream *substream,
+				   struct snd_pcm_hw_params *params,
+				   struct snd_soc_dai *dai)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
+	struct mt8901_afe_private *afe_priv = afe->platform_priv;
+	int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
+	const struct mt8901_afe_channel_merge *cm = mt8901_afe_found_cm(dai);
+	struct mtk_dai_memif_priv *memif_priv = afe_priv->dai_priv[id];
+	unsigned int channels = params_channels(params);
+	unsigned int rate = params_rate(params);
+	unsigned int domain = memif_priv->domain;
+	int ret;
+
+	/* only the UL memifs behind a channel merge have a cm */
+	if (cm) {
+		ret = mt8901_afe_config_cm(afe, cm, channels, rate, domain);
+		if (ret)
+			return ret;
+	}
+
+	mt8901_memif_set_domain(afe, id, domain);
+
+	mt8901_memif_set_minlen(afe, id, memif_priv->minlen);
+
+	mt8901_memif_set_maxlen(afe, id, memif_priv->maxlen);
+
+	return mtk_afe_fe_hw_params(substream, params, dai);
+}
+
+static int mt8901_afe_fe_trigger(struct snd_pcm_substream *substream, int cmd,
+				 struct snd_soc_dai *dai)
+{
+	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
+	const struct mt8901_afe_channel_merge *cm = mt8901_afe_found_cm(dai);
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_pcm_runtime * const runtime = substream->runtime;
+	int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
+	struct mtk_base_afe_memif *memif = &afe->memif[id];
+	struct mtk_base_afe_irq *irqs = &afe->irqs[memif->irq_usage];
+	const struct mtk_base_irq_data *irq_data = irqs->irq_data;
+	unsigned int counter = runtime->period_size;
+	struct mt8901_afe_private *afe_priv = afe->platform_priv;
+	struct mtk_dai_memif_priv *memif_priv = afe_priv->dai_priv[id];
+	int fs;
+	int ret;
+
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+		/* set irq fs */
+		fs = afe->irq_fs(substream, runtime->rate);
+		if (fs < 0)
+			return -EINVAL;
+
+		ret = mtk_memif_set_enable(afe, id);
+		if (ret) {
+			dev_err(afe->dev,
+				"%s(), error, id %d, memif enable, ret %d\n",
+				__func__, id, ret);
+			return ret;
+		}
+
+		mt8901_afe_enable_cm(afe, cm, true);
+
+		mt8901_afe_irq_configure(afe, id, fs, memif_priv->domain,
+					 counter);
+
+		/* delay for uplink */
+		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+			unsigned long prefetch_delay =
+				mt8901_get_prefetch_delay(afe, id,
+							  memif_priv->minlen,
+							  runtime->rate,
+							  runtime->channels,
+							  runtime->sample_bits);
+
+			udelay(prefetch_delay);
+		}
+
+		/* enable interrupt */
+		mt8901_afe_irq_enable(afe, irq_data);
+		return 0;
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+		mt8901_afe_enable_cm(afe, cm, false);
+
+		ret = mtk_memif_set_disable(afe, id);
+		if (ret)
+			dev_err(afe->dev,
+				"%s(), error, id %d, memif enable, ret %d\n",
+				__func__, id, ret);
+
+		/* disable interrupt */
+		mt8901_afe_irq_disable(afe, irq_data);
+		return ret;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const struct snd_soc_dai_ops mt8901_afe_fe_dai_ops = {
+	.startup	= mtk_afe_fe_startup,
+	.shutdown	= mtk_afe_fe_shutdown,
+	.hw_params	= mt8901_afe_fe_hw_params,
+	.hw_free	= mtk_afe_fe_hw_free,
+	.prepare	= mtk_afe_fe_prepare,
+	.trigger	= mt8901_afe_fe_trigger,
+};
+
+static struct snd_soc_dai_driver mt8901_memif_dai_driver[] = {
+	/* FE DAIs: memory interfaces to CPU */
+	{
+		.name = "DL0",
+		.id = MT8901_AFE_MEMIF_DL0,
+		.playback = {
+			.stream_name = "DL0",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "DL1",
+		.id = MT8901_AFE_MEMIF_DL1,
+		.playback = {
+			.stream_name = "DL1",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "DL2",
+		.id = MT8901_AFE_MEMIF_DL2,
+		.playback = {
+			.stream_name = "DL2",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "DL3",
+		.id = MT8901_AFE_MEMIF_DL3,
+		.playback = {
+			.stream_name = "DL3",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "DL4",
+		.id = MT8901_AFE_MEMIF_DL4,
+		.playback = {
+			.stream_name = "DL4",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "DL5",
+		.id = MT8901_AFE_MEMIF_DL5,
+		.playback = {
+			.stream_name = "DL5",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "DL_24CH",
+		.id = MT8901_AFE_MEMIF_DL_24CH_0,
+		.playback = {
+			.stream_name = "DL_24CH",
+			.channels_min = 1,
+			.channels_max = MT8901_CM0_MAX_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "UL0",
+		.id = MT8901_AFE_MEMIF_UL0,
+		.capture = {
+			.stream_name = "UL0",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "UL1",
+		.id = MT8901_AFE_MEMIF_UL1,
+		.capture = {
+			.stream_name = "UL1",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "UL2",
+		.id = MT8901_AFE_MEMIF_UL2,
+		.capture = {
+			.stream_name = "UL2",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "UL3",
+		.id = MT8901_AFE_MEMIF_UL3,
+		.capture = {
+			.stream_name = "UL3",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "UL4",
+		.id = MT8901_AFE_MEMIF_UL4,
+		.capture = {
+			.stream_name = "UL4",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "UL5",
+		.id = MT8901_AFE_MEMIF_UL5,
+		.capture = {
+			.stream_name = "UL5",
+			.channels_min = 1,
+			.channels_max = STEREO_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "VUL_CM0",
+		.id = MT8901_AFE_MEMIF_VUL_CM0,
+		.capture = {
+			.stream_name = "VUL_CM0",
+			.channels_min = 1,
+			.channels_max = MT8901_CM0_MAX_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "VUL_CM1",
+		.id = MT8901_AFE_MEMIF_VUL_CM1,
+		.capture = {
+			.stream_name = "VUL_CM1",
+			.channels_min = 1,
+			.channels_max = MT8901_CM1_MAX_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+	{
+		.name = "VUL_CM2",
+		.id = MT8901_AFE_MEMIF_VUL_CM2,
+		.capture = {
+			.stream_name = "VUL_CM2",
+			.channels_min = 1,
+			.channels_max = MT8901_CM2_MAX_CH,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt8901_afe_fe_dai_ops,
+	},
+};

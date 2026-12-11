@@ -40,8 +40,41 @@ enum {
 	MT8901_DAI_NUM = (MT8901_DAI_END - MT8901_DAI_START),
 };
 
+enum {
+	MT8901_AFE_IRQ_0 = 0,
+	MT8901_AFE_IRQ_1,
+	MT8901_AFE_IRQ_2,
+	MT8901_AFE_IRQ_3,
+	MT8901_AFE_IRQ_4,
+	MT8901_AFE_IRQ_5,
+	MT8901_AFE_IRQ_6,
+	MT8901_AFE_IRQ_7,
+	MT8901_AFE_IRQ_8,
+	MT8901_AFE_IRQ_9,
+	MT8901_AFE_IRQ_10,
+	MT8901_AFE_IRQ_11,
+	MT8901_AFE_IRQ_12,
+	MT8901_AFE_IRQ_13,
+	MT8901_AFE_IRQ_14,
+	MT8901_AFE_IRQ_15,
+	MT8901_AFE_IRQ_16,
+	MT8901_AFE_IRQ_17,
+	MT8901_AFE_IRQ_18,
+	MT8901_AFE_IRQ_19,
+	MT8901_AFE_IRQ_20,
+	MT8901_AFE_IRQ_21,
+	MT8901_AFE_IRQ_NUM,
+};
+
 struct mtk_dai_memif_irq_priv {
 	unsigned int asys_timing_sel;
+};
+
+struct mt8901_afe_private {
+	struct mtk_dai_memif_irq_priv irq_priv[MT8901_AFE_IRQ_NUM];
+
+	/* dai */
+	void *dai_priv[MT8901_DAI_NUM];
 };
 
 int mt8901_afe_fs_timing(struct device *dev, unsigned int rate);
