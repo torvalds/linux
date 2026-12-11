@@ -2,6 +2,31 @@
 
 //! Bitflag type generator.
 
+use crate::error::{
+    code::EINVAL,
+    Error, //
+};
+
+/// Error returned when an integer has bits set that are not declared flags.
+///
+/// This is the error type of the [`TryFrom`] implementation that
+/// [`impl_flags!`] generates for converting the underlying integer type to the
+/// bitmask type.
+///
+/// It converts to [`EINVAL`], so it can be propagated with the `?` operator in
+/// functions that return [`Result`](crate::error::Result).
+///
+/// [`impl_flags!`]: crate::impl_flags!
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownFlags;
+
+impl From<UnknownFlags> for Error {
+    #[inline]
+    fn from(_: UnknownFlags) -> Self {
+        EINVAL
+    }
+}
+
 /// Common helper for declaring bitflag and bitmask types.
 ///
 /// This macro takes as input:
@@ -14,6 +39,8 @@
 /// - The struct and enum types with appropriate `#[repr]` attributes.
 /// - Implementations of common bitflag operators
 ///   ([`::core::ops::BitOr`], [`::core::ops::BitAnd`], etc.).
+/// - Conversions between the types and the underlying integer type
+///   ([`From`] for the enum, [`TryFrom`] for the struct).
 /// - Utility methods such as `.contains()` to check flags.
 ///
 /// # Examples
@@ -21,7 +48,8 @@
 /// ```
 /// use kernel::{
 ///     bits::bit_u32,
-///     impl_flags, //
+///     impl_flags,
+///     impl_flags::UnknownFlags, //
 /// };
 ///
 /// impl_flags!(
@@ -73,6 +101,25 @@
 /// // useful for passing the value to a C API.
 /// let raw: u32 = read_only.bits();
 /// assert_eq!(raw, Permission::Read as u32);
+///
+/// // Convert a single flag value to its underlying integer representation.
+/// let raw_read: u32 = Permission::Read.into();
+/// assert_eq!(raw_read, Permission::Read as u32);
+///
+/// // Construct a `Permissions` value from a raw integer. `TryFrom` rejects
+/// // integers whose set bits do not all correspond to declared flags.
+/// let parsed = Permissions::try_from(raw_read | Permission::Write as u32)?;
+/// assert!(parsed.contains(Permission::Read));
+/// assert!(parsed.contains(Permission::Write));
+/// assert_eq!(Permissions::try_from(1 << 7), Err(UnknownFlags));
+///
+/// // `UnknownFlags` converts to `EINVAL`, so the `?` operator works in
+/// // functions that return `Result`.
+/// fn parse(raw: u32) -> Result<Permissions> {
+///     Ok(Permissions::try_from(raw)?)
+/// }
+/// assert_eq!(parse(1 << 7), Err(EINVAL));
+/// # Ok::<(), Error>(())
 /// ```
 #[macro_export]
 macro_rules! impl_flags {
@@ -112,6 +159,26 @@ macro_rules! impl_flags {
             #[inline]
             fn from(value: $flags) -> Self {
                 value.0
+            }
+        }
+
+        impl ::core::convert::From<$flag> for $ty {
+            #[inline]
+            fn from(value: $flag) -> Self {
+                value as Self
+            }
+        }
+
+        impl ::core::convert::TryFrom<$ty> for $flags {
+            type Error = ::kernel::impl_flags::UnknownFlags;
+
+            #[inline]
+            fn try_from(value: $ty) -> ::core::result::Result<Self, Self::Error> {
+                if value & !Self::all_bits() != 0 {
+                    return ::core::result::Result::Err(::kernel::impl_flags::UnknownFlags);
+                }
+
+                ::core::result::Result::Ok(Self(value))
             }
         }
 
