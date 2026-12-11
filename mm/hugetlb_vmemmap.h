@@ -22,12 +22,12 @@ void hugetlb_vmemmap_optimize_folio(struct folio *folio);
 void hugetlb_vmemmap_optimize_folios(struct hstate *h, struct list_head *folio_list);
 void hugetlb_vmemmap_optimize_bootmem_page(unsigned long pfn, unsigned int order);
 
-static inline void hugetlb_vmemmap_write_lock(void)
+static inline void vmemmap_remap_write_lock(void)
 {
 	down_write(&vmemmap_remap_rwsem);
 }
 
-static inline void hugetlb_vmemmap_write_unlock(void)
+static inline void vmemmap_remap_write_unlock(void)
 {
 	up_write(&vmemmap_remap_rwsem);
 }
@@ -53,11 +53,11 @@ static inline void hugetlb_vmemmap_optimize_folios(struct hstate *h, struct list
 {
 }
 
-static inline void hugetlb_vmemmap_write_lock(void)
+static inline void vmemmap_remap_write_lock(void)
 {
 }
 
-static inline void hugetlb_vmemmap_write_unlock(void)
+static inline void vmemmap_remap_write_unlock(void)
 {
 }
 
@@ -67,7 +67,7 @@ static inline void hugetlb_vmemmap_optimize_bootmem_page(unsigned long pfn, unsi
 #endif /* CONFIG_HUGETLB_PAGE_OPTIMIZE_VMEMMAP */
 
 DEFINE_LOCK_GUARD_0(vmemmap_remap,
-		    hugetlb_vmemmap_write_lock(), hugetlb_vmemmap_write_unlock())
+		    vmemmap_remap_write_lock(), vmemmap_remap_write_unlock())
 
 static inline bool hugetlb_vmemmap_optimizable(const struct hstate *h)
 {
