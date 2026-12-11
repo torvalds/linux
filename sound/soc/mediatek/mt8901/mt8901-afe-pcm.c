@@ -8,15 +8,23 @@
  */
 
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
+#include <linux/module.h>
+#include <linux/acpi.h>
 #include <sound/pcm_params.h>
 #include "mt8901-afe-common.h"
+#include "mt8901-afe-clk.h"
 #include "mt8901-reg.h"
+#include "../common/mtk-afe-platform-driver.h"
 #include "../common/mtk-afe-fe-dai.h"
 
 #define MICROSECONDS_PER_SECOND (1000000UL)
 #define STEREO_CH 2
 #define CLK_RATE_26M		26000000
 #define CM_UPDATE_CNT_OFFSET	10
+
+/* hardware constants */
+#define MT8901_DMA_ADDR_BITS 33
 #define MT8901_MEMIF_MINLEN 64
 #define MT8901_MEMIF_MAXLEN 64
 #define MT8901_CM0_MAX_CH 8
@@ -46,6 +54,21 @@ struct mtk_dai_memif_priv {
 	unsigned int domain;
 	unsigned int minlen;
 	unsigned int maxlen;
+};
+
+static const struct snd_pcm_hardware mt8901_afe_hardware = {
+	.info = SNDRV_PCM_INFO_MMAP |
+		SNDRV_PCM_INFO_INTERLEAVED |
+		SNDRV_PCM_INFO_MMAP_VALID |
+		SNDRV_PCM_INFO_NO_PERIOD_WAKEUP,
+	.formats = SNDRV_PCM_FMTBIT_S16_LE |
+		   SNDRV_PCM_FMTBIT_S24_LE |
+		   SNDRV_PCM_FMTBIT_S32_LE,
+	.period_bytes_min = 64,
+	.period_bytes_max = 256 * 1024,
+	.periods_min = 2,
+	.periods_max = 256,
+	.buffer_bytes_max = 256 * 2 * 1024,
 };
 
 struct mt8901_afe_rate {
@@ -82,6 +105,30 @@ int mt8901_afe_fs_timing(struct device *dev, unsigned int rate)
 	dev_err(dev, "rate %u invalid!!!\n", rate);
 
 	return -EINVAL;
+}
+
+static int mt8901_memif_fs(struct snd_pcm_substream *substream,
+			   unsigned int rate)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_component *component = NULL;
+	struct mtk_base_afe *afe = NULL;
+
+	component = snd_soc_rtdcom_lookup(rtd, AFE_PCM_NAME);
+	if (!component)
+		return -EINVAL;
+
+	afe = snd_soc_component_get_drvdata(component);
+	if (!afe)
+		return -EINVAL;
+
+	return mt8901_afe_fs_timing(afe->dev, rate);
+}
+
+static int mt8901_irq_fs(struct snd_pcm_substream *substream,
+			 unsigned int rate)
+{
+	return mt8901_memif_fs(substream, rate);
 }
 
 enum {
@@ -1736,3 +1783,140 @@ static int mt8901_afe_init_regs(struct mtk_base_afe *afe)
 	return regmap_multi_reg_write(afe->regmap,
 				      init_regs, ARRAY_SIZE(init_regs));
 }
+
+static int mt8901_afe_pcm_dev_probe(struct platform_device *pdev)
+{
+	struct mtk_base_afe *afe;
+	struct mt8901_afe_private *afe_priv;
+	struct device *dev = &pdev->dev;
+	int i, irq_id, ret;
+
+	ret = dma_set_mask_and_coherent(dev,
+					DMA_BIT_MASK(MT8901_DMA_ADDR_BITS));
+	if (ret)
+		return ret;
+
+	afe = devm_kzalloc(dev, sizeof(*afe), GFP_KERNEL);
+	if (!afe)
+		return -ENOMEM;
+
+	afe->platform_priv = devm_kzalloc(dev, sizeof(*afe_priv),
+					  GFP_KERNEL);
+	if (!afe->platform_priv)
+		return -ENOMEM;
+
+	afe_priv = afe->platform_priv;
+	afe->dev = &pdev->dev;
+
+	afe->base_addr = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(afe->base_addr))
+		return dev_err_probe(dev, PTR_ERR(afe->base_addr),
+				     "AFE base_addr not found\n");
+
+	mutex_init(&afe->irq_alloc_lock);
+
+	/* irq initialize */
+	afe->irqs_size = MT8901_AFE_IRQ_NUM;
+	afe->irqs = devm_kcalloc(dev, afe->irqs_size, sizeof(*afe->irqs),
+				 GFP_KERNEL);
+	if (!afe->irqs)
+		return -ENOMEM;
+
+	for (i = 0; i < afe->irqs_size; i++)
+		afe->irqs[i].irq_data = &irq_data[i];
+
+	/* init memif */
+	afe->memif_size = MT8901_AFE_MEMIF_NUM;
+	afe->memif = devm_kcalloc(dev, afe->memif_size, sizeof(*afe->memif),
+				  GFP_KERNEL);
+	if (!afe->memif)
+		return -ENOMEM;
+
+	for (i = 0; i < afe->memif_size; i++) {
+		afe->memif[i].data = &memif_data[i];
+		afe->memif[i].irq_usage = mt8901_afe_memif_const_irqs[i];
+		afe->memif[i].const_irq = 1;
+		afe->irqs[afe->memif[i].irq_usage].irq_occupyed = true;
+	}
+
+	irq_id = platform_get_irq(pdev, 0);
+	if (irq_id < 0)
+		return dev_err_probe(dev, irq_id, "no irq found");
+
+	/* init sub_dais */
+	INIT_LIST_HEAD(&afe->sub_dais);
+
+	for (i = 0; i < ARRAY_SIZE(dai_register_cbs); i++) {
+		ret = dai_register_cbs[i](afe);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "dai register i %d fail\n", i);
+	}
+
+	/* init dai_driver and component_driver */
+	ret = mtk_afe_combine_sub_dai(afe);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "mtk_afe_combine_sub_dai fail\n");
+
+	afe->mtk_afe_hardware = &mt8901_afe_hardware;
+	afe->memif_fs = mt8901_memif_fs;
+	afe->irq_fs = mt8901_irq_fs;
+	afe->memif_32bit_supported = 1;
+
+	platform_set_drvdata(pdev, afe);
+
+	afe->regmap = devm_regmap_init_mmio(&pdev->dev, afe->base_addr,
+					    &mt8901_afe_regmap_config);
+	if (IS_ERR(afe->regmap))
+		return PTR_ERR(afe->regmap);
+
+	/* always on clock */
+	ret = mt8901_afe_enable_main_clock(afe);
+	if (ret)
+		return ret;
+
+	ret = mt8901_afe_init_regs(afe);
+	if (ret) {
+		dev_err(dev, "afe init regs failed: %d\n", ret);
+		return ret;
+	}
+
+	ret = devm_request_threaded_irq(dev, irq_id, NULL,
+					mt8901_afe_irq_handler,
+					IRQF_ONESHOT,
+					"AFE_ISR_Handle", (void *)afe);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "could not request AFE IRQ\n");
+
+	ret = devm_snd_soc_register_component(dev, &mtk_afe_pcm_platform,
+					      afe->dai_drivers,
+					      afe->num_dai_drivers);
+	if (ret)
+		return dev_err_probe(dev, ret, "err_platform\n");
+
+	return 0;
+}
+
+/* ACPI HID of the MT8901 AFE */
+static const struct acpi_device_id mt8901_afe_acpi_match[] = {
+	{ "NVDA9022", 0 },
+	{ }
+};
+MODULE_DEVICE_TABLE(acpi, mt8901_afe_acpi_match);
+
+static struct platform_driver mt8901_afe_pcm_driver = {
+	.driver = {
+		   .name = "mt8901-audio",
+		   .acpi_match_table = ACPI_PTR(mt8901_afe_acpi_match),
+	},
+	.probe = mt8901_afe_pcm_dev_probe,
+};
+
+module_platform_driver(mt8901_afe_pcm_driver);
+
+MODULE_DESCRIPTION("MediaTek SoC AFE platform driver for ALSA 8901");
+MODULE_AUTHOR("Weiyi Hsieh <weiyi.hsieh@mediatek.com>");
+MODULE_AUTHOR("Trevor Wu <trevor.wu@mediatek.com>");
+MODULE_LICENSE("GPL");
