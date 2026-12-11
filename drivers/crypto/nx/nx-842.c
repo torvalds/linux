@@ -355,7 +355,8 @@ static int decompress(struct nx842_crypto_ctx *ctx,
 	if (!slen || !required_len)
 		return -EINVAL;
 
-	if (p->iremain <= 0 || padding + slen > p->iremain)
+	if (p->iremain <= 0 || padding > p->iremain ||
+	    slen > p->iremain - padding)
 		return -EOVERFLOW;
 
 	if (p->oremain <= 0 || required_len - ignore > p->oremain)
