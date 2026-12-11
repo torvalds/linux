@@ -382,7 +382,7 @@ static int virtio_spi_freeze(struct virtio_device *vdev)
 
 	ret = spi_controller_suspend(ctrl);
 	if (ret) {
-		dev_warn(&vdev->dev, "cannot suspend controller (%d)\n", ret);
+		dev_err(&vdev->dev, "Cannot suspend controller: %pe\n", ERR_PTR(ret));
 		return ret;
 	}
 
@@ -398,7 +398,7 @@ static int virtio_spi_restore(struct virtio_device *vdev)
 
 	ret = virtio_spi_find_vqs(vdev->priv);
 	if (ret) {
-		dev_err(&vdev->dev, "problem starting vqueue (%d)\n", ret);
+		dev_err(&vdev->dev, "Cannot setup virtqueues: %pe\n", ERR_PTR(ret));
 		return ret;
 	}
 
@@ -406,7 +406,7 @@ static int virtio_spi_restore(struct virtio_device *vdev)
 
 	ret = spi_controller_resume(ctrl);
 	if (ret)
-		dev_err(&vdev->dev, "problem resuming controller (%d)\n", ret);
+		dev_err(&vdev->dev, "Cannot resume controller: %pe\n", ERR_PTR(ret));
 
 	return ret;
 }
