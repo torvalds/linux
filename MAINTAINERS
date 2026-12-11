@@ -6898,7 +6898,7 @@ F:	include/linux/coreboot.h
 
 CORETEMP HARDWARE MONITORING DRIVER
 M:	Aveline Noir <jm5905938@gmail.com>
-R:	Asaf Nuri Bertizlioğlu <asafbertizlioglu@gmail.com>
+M:	Asaf Nuri Bertizlioğlu <asafbertizlioglu@gmail.com>
 L:	linux-hwmon@vger.kernel.org
 S:	Maintained
 F:	Documentation/hwmon/coretemp.rst
