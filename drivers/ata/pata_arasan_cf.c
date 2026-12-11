@@ -401,6 +401,7 @@ dma_xfer(struct arasan_cf_dev *acdev, dma_addr_t src, dma_addr_t dest, u32 len)
 		return -EAGAIN;
 	}
 
+	reinit_completion(&acdev->dma_completion);
 	dmaengine_desc_set_callback(tx, dma_callback, NULL, acdev);
 	cookie = dmaengine_submit(tx);
 
@@ -414,7 +415,7 @@ dma_xfer(struct arasan_cf_dev *acdev, dma_addr_t src, dma_addr_t dest, u32 len)
 
 	/* Wait for DMA to complete */
 	if (!wait_for_completion_timeout(&acdev->dma_completion, TIMEOUT)) {
-		dmaengine_terminate_all(chan);
+		dmaengine_terminate_sync(chan);
 		dev_err(acdev->host->dev, "wait_for_completion_timeout\n");
 		return -ETIMEDOUT;
 	}
@@ -449,6 +450,7 @@ static int sg_xfer(struct arasan_cf_dev *acdev, struct scatterlist *sg)
 	while (sglen) {
 		xfer_cnt = min(sglen, MAX_XFER_COUNT);
 		spin_lock_irqsave(&acdev->host->lock, flags);
+		reinit_completion(&acdev->cf_completion);
 		xfer_ctr = readl(acdev->vbase + XFER_CTR) &
 			~XFER_COUNT_MASK;
 		writel(xfer_ctr | xfer_cnt | XFER_START,
@@ -613,26 +615,23 @@ static irqreturn_t arasan_cf_interrupt(int irq, void *dev)
 		acdev->dma_status = ATA_DMA_ERR;
 		writel(readl(acdev->vbase + XFER_CTR) & ~XFER_START,
 				acdev->vbase + XFER_CTR);
-		spin_unlock_irqrestore(&acdev->host->lock, flags);
 		complete(&acdev->cf_completion);
+		spin_unlock_irqrestore(&acdev->host->lock, flags);
 		dev_err(acdev->host->dev, "pio xfer err irq\n");
 		return IRQ_HANDLED;
 	}
 
-	spin_unlock_irqrestore(&acdev->host->lock, flags);
-
 	if (irqsts & BUF_AVAIL_IRQ) {
 		complete(&acdev->cf_completion);
-		return IRQ_HANDLED;
-	}
-
-	if (irqsts & XFER_DONE_IRQ) {
+	} else if (irqsts & XFER_DONE_IRQ) {
 		struct ata_queued_cmd *qc = acdev->qc;
 
 		/* Send Complete only for write */
 		if (qc->tf.flags & ATA_TFLAG_WRITE)
 			complete(&acdev->cf_completion);
 	}
+
+	spin_unlock_irqrestore(&acdev->host->lock, flags);
 
 	return IRQ_HANDLED;
 }
