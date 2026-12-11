@@ -664,7 +664,7 @@ static int mchp_spdiftx_subcode_put(struct snd_kcontrol *kcontrol,
 	return changed;
 }
 
-static struct snd_kcontrol_new mchp_spdiftx_ctrls[] = {
+static const struct snd_kcontrol_new mchp_spdiftx_ctrls[] = {
 	/* Channel status controller */
 	{
 		.iface = SNDRV_CTL_ELEM_IFACE_PCM,

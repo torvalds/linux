@@ -884,7 +884,7 @@ unlock:
 	return ret;
 }
 
-static struct snd_kcontrol_new mchp_spdifrx_ctrls[] = {
+static const struct snd_kcontrol_new mchp_spdifrx_ctrls[] = {
 	/* Channel status controller */
 	{
 		.iface = SNDRV_CTL_ELEM_IFACE_PCM,
