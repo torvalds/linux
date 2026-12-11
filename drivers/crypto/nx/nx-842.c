@@ -207,7 +207,7 @@ static int compress(struct nx842_crypto_ctx *ctx,
 	if (dlen < c->minimum) {
 nospc:
 		dst = ctx->dbounce;
-		dlen = min(p->oremain, BOUNCE_BUFFER_SIZE);
+		dlen = min(p->oremain - hdrsize, BOUNCE_BUFFER_SIZE);
 		dlen = round_down(dlen, c->multiple);
 		dskip = 0;
 		pr_debug("using comp dbounce buffer, len %x\n", dlen);
