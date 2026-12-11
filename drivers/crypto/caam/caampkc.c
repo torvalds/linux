@@ -364,7 +364,12 @@ static struct rsa_edesc *rsa_edesc_alloc(struct akcipher_request *req,
 
 	src_nents = sg_nents_for_len(req_ctx->fixup_src,
 				     req_ctx->fixup_src_len);
+	if (src_nents < 0)
+		return ERR_PTR(src_nents);
+
 	dst_nents = sg_nents_for_len(req->dst, req->dst_len);
+	if (dst_nents < 0)
+		return ERR_PTR(dst_nents);
 
 	req_ctx->bounce_buf = NULL;
 	req_ctx->fixup_dst = req->dst;
