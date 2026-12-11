@@ -4922,8 +4922,8 @@ crypt_message(struct TCP_Server_Info *server, int num_rqst,
 /*
  * Copy data from an iterator to the folios in a folio queue buffer.
  */
-static bool cifs_copy_iter_to_folioq(struct iov_iter *iter, size_t size,
-				     struct folio_queue *buffer)
+bool cifs_copy_iter_to_folioq(struct iov_iter *iter, size_t size,
+			      struct folio_queue *buffer)
 {
 	for (; buffer; buffer = buffer->next) {
 		for (int s = 0; s < folioq_count(buffer); s++) {

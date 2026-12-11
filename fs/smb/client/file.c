@@ -400,6 +400,48 @@ out:
 #endif
 }
 
+/**
+ * cifs_copy_write_data - Copy the data of a signed unbuffered write
+ * @wdata: The write subrequest
+ * @rqst: The request to be sent
+ *
+ * The buffer of an unbuffered write may be changed by userspace while the
+ * request is being signed and sent, which would make the signature not match
+ * the data that went out and cause the server to reject the write.  Copy the
+ * data into a private buffer and repoint @rqst at it so that the signature
+ * and the payload are computed from the same bytes.
+ *
+ * This is done per subrequest, once its size has been fixed by the credits
+ * obtained for it, so only the amount being sent is held at any one time.
+ * The buffer is left in @rqst->rq_buffer for the caller to free once the
+ * request has been sent.  O_DIRECT and swap writes and empty subrequests are
+ * left alone.
+ *
+ * Return: 0 on success or if no copy is needed, -ENOMEM if the buffer cannot
+ * be allocated, or -EIO if the data cannot be copied.
+ */
+int cifs_copy_write_data(struct cifs_io_subrequest *wdata,
+			 struct smb_rqst *rqst)
+{
+	struct netfs_io_request *wreq = wdata->rreq;
+	size_t len = iov_iter_count(&rqst->rq_iter);
+	size_t size = 0;
+	int rc;
+
+	if (wreq->origin != NETFS_UNBUFFERED_WRITE ||
+	    IS_SWAPFILE(wreq->inode) || !len)
+		return 0;
+	rc = netfs_alloc_folioq_buffer(NULL, &rqst->rq_buffer, &size, len,
+				       GFP_NOFS);
+	if (rc < 0)
+		return rc;
+	if (!cifs_copy_iter_to_folioq(&rqst->rq_iter, len, rqst->rq_buffer))
+		return smb_EIO1(smb_eio_trace_tx_copy_iter_to_buf, len);
+	iov_iter_folio_queue(&rqst->rq_iter, ITER_SOURCE, rqst->rq_buffer, 0, 0,
+			     len);
+	return 0;
+}
+
 /*
  * Issue a subrequest to upload to the server.
  */

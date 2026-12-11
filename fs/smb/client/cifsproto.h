@@ -136,6 +136,8 @@ void smb2_add_credits_from_hdr(char *buffer, struct TCP_Server_Info *server);
 bool backup_cred(struct cifs_sb_info *cifs_sb);
 bool is_size_safe_to_change(struct cifsInodeInfo *cifsInode, __u64 end_of_file,
 			    bool from_readdir);
+int cifs_copy_write_data(struct cifs_io_subrequest *wdata,
+			 struct smb_rqst *rqst);
 void cifs_write_subrequest_terminated(struct cifs_io_subrequest *wdata,
 				      ssize_t result);
 bool cifs_io_stopped(struct cifs_io_subrequest *subreq);
