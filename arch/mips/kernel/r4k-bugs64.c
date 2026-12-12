@@ -16,13 +16,13 @@
 #include <asm/setup.h>
 #include <asm/traps.h>
 
-static char bug64hit[] __initdata =
+static const char bug64hit[] __initconst =
 	"reliable operation impossible!\n%s";
-static char nowar[] __initdata =
+static const char nowar[] __initconst =
 	"Please report to <linux-mips@vger.kernel.org>.";
-static char r4kwar[] __initdata =
+static const char r4kwar[] __initconst =
 	"Enable CPU_R4000_WORKAROUNDS to rectify.";
-static char daddiwar[] __initdata =
+static const char daddiwar[] __initconst =
 	"Enable CPU_DADDI_WORKAROUNDS to rectify.";
 
 static __always_inline __init
