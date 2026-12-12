@@ -3197,11 +3197,15 @@ static struct sk_buff *fill_packet(struct net_device *odev,
 
 static void pktgen_clear_counters(struct pktgen_dev *pkt_dev)
 {
+	int i;
+
 	pkt_dev->seq_num = 1;
 	pkt_dev->idle_acc = 0;
 	pkt_dev->sofar = 0;
 	pkt_dev->tx_bytes = 0;
 	pkt_dev->errors = 0;
+	for (i = 0; i < MAX_IMIX_ENTRIES; i++)
+		pkt_dev->imix_entries[i].count_so_far = 0;
 }
 
 /* Set up structure for sending pkts, clear counters */
@@ -3357,8 +3361,8 @@ static void show_results(struct pktgen_dev *pkt_dev, int nr_frags)
 		     (unsigned long long)pkt_dev->sofar,
 		     pkt_dev->cur_pkt_size, nr_frags);
 
-	pps = div64_u64(pkt_dev->sofar * NSEC_PER_SEC,
-			ktime_to_ns(elapsed));
+	pps = mul_u64_u64_div_u64(pkt_dev->sofar, NSEC_PER_SEC,
+				  ktime_to_ns(elapsed));
 
 	if (pkt_dev->n_imix_entries > 0) {
 		int i;
@@ -3369,7 +3373,8 @@ static void show_results(struct pktgen_dev *pkt_dev, int nr_frags)
 			entry = &pkt_dev->imix_entries[i];
 			bps += entry->size * entry->count_so_far;
 		}
-		bps = div64_u64(bps * 8 * NSEC_PER_SEC, ktime_to_ns(elapsed));
+		bps = mul_u64_u64_div_u64(bps * 8, NSEC_PER_SEC,
+					  ktime_to_ns(elapsed));
 	} else {
 		bps = pps * 8 * pkt_dev->cur_pkt_size;
 	}
