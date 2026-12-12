@@ -2218,14 +2218,6 @@ static int s5p_aes_probe(struct platform_device *pdev)
 		dev_warn(dev, "feed control interrupt is not available.\n");
 		goto err_irq;
 	}
-	err = devm_request_threaded_irq(dev, pdata->irq_fc, NULL,
-					s5p_aes_interrupt, IRQF_ONESHOT,
-					pdev->name, pdata);
-	if (err < 0) {
-		dev_warn(dev, "feed control interrupt is not available.\n");
-		goto err_irq;
-	}
-
 	pdata->busy = false;
 	pdata->dev = dev;
 	platform_set_drvdata(pdev, pdata);
@@ -2233,6 +2225,17 @@ static int s5p_aes_probe(struct platform_device *pdev)
 
 	tasklet_init(&pdata->tasklet, s5p_tasklet_cb, (unsigned long)pdata);
 	crypto_init_queue(&pdata->queue, CRYPTO_QUEUE_LEN);
+	tasklet_init(&pdata->hash_tasklet, s5p_hash_tasklet_cb,
+		     (unsigned long)pdata);
+	crypto_init_queue(&pdata->hash_queue, SSS_HASH_QUEUE_LENGTH);
+
+	err = devm_request_threaded_irq(dev, pdata->irq_fc, NULL,
+					s5p_aes_interrupt, IRQF_ONESHOT,
+					pdev->name, pdata);
+	if (err < 0) {
+		dev_warn(dev, "feed control interrupt is not available.\n");
+		goto err_irq;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(algs); i++) {
 		err = crypto_register_skcipher(&algs[i]);
@@ -2244,10 +2247,6 @@ static int s5p_aes_probe(struct platform_device *pdev)
 	}
 
 	if (pdata->use_hash) {
-		tasklet_init(&pdata->hash_tasklet, s5p_hash_tasklet_cb,
-			     (unsigned long)pdata);
-		crypto_init_queue(&pdata->hash_queue, SSS_HASH_QUEUE_LENGTH);
-
 		for (hash_i = 0; hash_i < ARRAY_SIZE(algs_sha1_md5_sha256);
 		     hash_i++) {
 			struct ahash_alg *alg;
@@ -2268,12 +2267,12 @@ static int s5p_aes_probe(struct platform_device *pdev)
 
 err_hash:
 	crypto_unregister_ahashes(algs_sha1_md5_sha256, hash_i);
-	tasklet_kill(&pdata->hash_tasklet);
 	res->end -= 0x300;
 
 err_algs:
 	crypto_unregister_skciphers(algs, i);
 	tasklet_kill(&pdata->tasklet);
+	tasklet_kill(&pdata->hash_tasklet);
 
 err_irq:
 	clk_disable_unprepare(pdata->pclk);
@@ -2297,9 +2296,9 @@ static void s5p_aes_remove(struct platform_device *pdev)
 					  ARRAY_SIZE(algs_sha1_md5_sha256));
 
 		pdata->res->end -= 0x300;
-		tasklet_kill(&pdata->hash_tasklet);
 		pdata->use_hash = false;
 	}
+	tasklet_kill(&pdata->hash_tasklet);
 
 	clk_disable_unprepare(pdata->pclk);
 
