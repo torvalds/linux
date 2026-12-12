@@ -2020,12 +2020,13 @@ static const struct dmi_system_id ec_dmi_table[] __initconst = {
 	},
 	{
 		/*
-		 * Lenovo Yoga S740-14IIL
+		 * Lenovo Intel Ice Lake (*IIL*) laptops with broken ECDT GPE
+		 * https://bugzilla.kernel.org/show_bug.cgi?id=207749
 		 */
 		.callback = ec_honor_dsdt_gpe,
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
-			DMI_MATCH(DMI_PRODUCT_VERSION, "Lenovo Yoga S740-14IIL"),
+			DMI_MATCH(DMI_PRODUCT_VERSION, "IIL"),
 		},
 	},
 	{
