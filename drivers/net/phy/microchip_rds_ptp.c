@@ -435,8 +435,7 @@ static void mchp_rds_ptp_match_rx_skb(struct mchp_rds_ptp_clock *clock,
 
 		shhwtstamps = skb_hwtstamps(skb);
 		shhwtstamps->hwtstamp = ktime_set(rx_ts->seconds, rx_ts->nsec);
-		netif_rx(skb);
-
+		list_del(&rx_ts->list);
 		rx_ts_var = rx_ts;
 
 		break;
@@ -444,7 +443,7 @@ static void mchp_rds_ptp_match_rx_skb(struct mchp_rds_ptp_clock *clock,
 	spin_unlock_irqrestore(&clock->rx_ts_lock, flags);
 
 	if (rx_ts_var) {
-		list_del(&rx_ts_var->list);
+		netif_rx(skb);
 		kfree(rx_ts_var);
 	} else {
 		skb_queue_tail(&clock->rx_queue, skb);
