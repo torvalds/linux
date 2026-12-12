@@ -665,6 +665,11 @@ static int alr_loop_cb_fdb_port_dump(struct lan9303 *chip, u32 dat0,
 		return 0;
 
 	alr_reg_to_mac(dat0, dat1, mac);
+
+	/* Multicast entries come from the MDB or the STP address, not the FDB */
+	if (is_multicast_ether_addr(mac))
+		return 0;
+
 	is_static = !!(dat1 & LAN9303_ALR_DAT1_STATIC);
 	return dump_ctx->cb(mac, 0, is_static, dump_ctx->data);
 }
