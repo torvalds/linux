@@ -10,6 +10,7 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/smp.h>
 #include <linux/stringify.h>
@@ -17,16 +18,14 @@
 
 #include <asm/reg_booke.h>
 #include <asm/time.h>
-#include <asm/div64.h>
 
-/* If the kernel parameter wdt=1, the watchdog will be enabled at boot.
- * Also, the wdt_period sets the watchdog timer period timeout.
- * For E500 cpus the wdt_period sets which bit changing from 0->1 will
- * trigger a watchdog timeout. This watchdog timeout will occur 3 times, the
- * first time nothing will happen, the second time a watchdog exception will
- * occur, and the final time the board will reset.
+/*
+ * booke_wdt.booke_wdt_enabled=1 starts the watchdog at boot, and
+ * booke_wdt.timeout sets the timeout in seconds. The hardware period used
+ * follows the timeout. The older booke_wdt.booke_wdt_period sets the timeout
+ * as the length of a watchdog period, below, and is only used without
+ * booke_wdt.timeout.
  */
-
 
 /*
  * The driver builds for e500 and for 44x/47x only. TCR[WRC] cannot be
@@ -47,72 +46,95 @@
 
 static bool booke_wdt_enabled;
 module_param(booke_wdt_enabled, bool, 0);
-static int  booke_wdt_period = CONFIG_BOOKE_WDT_DEFAULT_TIMEOUT;
+static unsigned int timeout;
+module_param(timeout, uint, 0);
+MODULE_PARM_DESC(timeout, "Watchdog timeout in seconds (default="
+		 __stringify(CONFIG_BOOKE_WDT_DEFAULT_TIMEOUT) ")");
+static int booke_wdt_period = -1;
 module_param(booke_wdt_period, int, 0);
+MODULE_PARM_DESC(booke_wdt_period,
+		 "Watchdog timeout as the length of this watchdog period, if timeout is not set");
 static bool nowayout = WATCHDOG_NOWAYOUT;
 module_param(nowayout, bool, 0);
 MODULE_PARM_DESC(nowayout,
 		"Watchdog cannot be stopped once started (default="
 				__stringify(WATCHDOG_NOWAYOUT) ")");
 
+/*
+ * A watchdog event is a 0 to 1 transition of the time base bit selected by
+ * the period. The first event after a ping comes up to one period later and
+ * only sets TSR[ENW], the second one sets TSR[WIS] and raises the watchdog
+ * exception, and the third one resets the board. The exception thus comes
+ * one to two periods after the last ping, and the reset two to three
+ * periods.
+ *
+ * Use one period as the hardware timeout: a ping within it always comes
+ * before the second event, so neither the watchdog core nor userspace
+ * pinging in time raises the exception, and the board resets two to three
+ * timeouts after the last ping.
+ */
 #ifdef CONFIG_PPC_E500
 
-/* For the specified period, determine the number of seconds
- * corresponding to the reset time.  There will be a watchdog
- * exception at approximately 3/5 of this time.
- *
- * The formula to calculate this is given by:
- * 2.5 * (2^(63-period+1)) / timebase_freq
- *
- * In order to simplify things, we assume that period is
- * at least 1.  This will still result in a very long timeout.
- */
-static unsigned long long period_to_sec(unsigned int period)
-{
-	unsigned long long tmp = 1ULL << (64 - period);
-	unsigned long tmp2 = ppc_tb_freq;
-
-	/* tmp may be a very large number and we don't want to overflow,
-	 * so divide the timebase freq instead of multiplying tmp
-	 */
-	tmp2 = tmp2 / 5 * 2;
-
-	do_div(tmp, tmp2);
-	return tmp;
-}
-
 /*
- * This procedure will find the highest period which will give a timeout
- * greater than the one required. e.g. for a bus speed of 66666666 and
- * a parameter of 2 secs, then this procedure will return a value of 38.
+ * The period is the time base bit counted from the most significant one,
+ * so the event comes every 2^(64 - period) time base clocks. Period 0
+ * practically never expires and is only used to stop the watchdog.
  */
-static unsigned int sec_to_period(unsigned int secs)
-{
-	unsigned int period;
-	for (period = 63; period > 0; period--) {
-		if (period_to_sec(period) >= secs)
-			return period;
-	}
-	return 0;
-}
+#define MIN_WDT_PERIOD		1
+#define MAX_WDT_PERIOD		63
+#define SHORTEST_WDT_PERIOD	MAX_WDT_PERIOD
+#define LONGEST_WDT_PERIOD	MIN_WDT_PERIOD
 
-#define MAX_WDT_TIMEOUT		period_to_sec(1)
+static u64 period_to_ticks(unsigned int period)
+{
+	return 1ULL << (64 - period);
+}
 
 #else /* CONFIG_PPC_E500 */
 
-static unsigned long long period_to_sec(unsigned int period)
+/*
+ * TCR[WP] selects time base bit 2^(21 + 4 * WP), so the event comes every
+ * 2^21, 2^25, 2^29 or 2^33 time base clocks.
+ */
+#define MIN_WDT_PERIOD		0
+#define MAX_WDT_PERIOD		3
+#define SHORTEST_WDT_PERIOD	MIN_WDT_PERIOD
+#define LONGEST_WDT_PERIOD	MAX_WDT_PERIOD
+
+static u64 period_to_ticks(unsigned int period)
 {
+	return 1ULL << (21 + 4 * period);
+}
+
+#endif /* !CONFIG_PPC_E500 */
+
+/* The watchdog core works in unsigned int milliseconds */
+static unsigned int period_to_ms(unsigned int period)
+{
+	u64 ms = mul_u64_u32_div(period_to_ticks(period), 1000, ppc_tb_freq);
+
+	return min_t(u64, ms, UINT_MAX);
+}
+
+static unsigned int period_to_sec(unsigned int period)
+{
+	return period_to_ms(period) / 1000;
+}
+
+/* Shortest period with a hardware timeout of at least secs */
+static unsigned int sec_to_period(unsigned int secs)
+{
+	unsigned int period = SHORTEST_WDT_PERIOD;
+
+	while (period != LONGEST_WDT_PERIOD &&
+	       period_to_ms(period) < secs * 1000ULL)
+		period = IS_ENABLED(CONFIG_PPC_E500) ? period - 1 : period + 1;
+
 	return period;
 }
 
-static unsigned int sec_to_period(unsigned int secs)
-{
-	return secs;
-}
-
-#define MAX_WDT_TIMEOUT		3	/* from Kconfig */
-
-#endif /* !CONFIG_PPC_E500 */
+/* Longer timeouts are handled by the watchdog core */
+#define MAX_HW_HEARTBEAT_MS	period_to_ms(LONGEST_WDT_PERIOD)
 
 static void __booke_wdt_set(void *data)
 {
@@ -210,6 +232,10 @@ static int booke_wdt_stop(struct watchdog_device *wdog)
 static int booke_wdt_set_timeout(struct watchdog_device *wdt_dev,
 				 unsigned int timeout)
 {
+	/* Report the hardware timeout if the core does not handle it */
+	if (timeout * 1000ULL <= wdt_dev->max_hw_heartbeat_ms)
+		timeout = period_to_sec(sec_to_period(timeout));
+
 	wdt_dev->timeout = timeout;
 	booke_wdt_set(wdt_dev);
 
@@ -275,10 +301,17 @@ static int __init booke_wdt_init(void)
 			booke_wdt_dev.bootstatus = WDIOF_CARDRESET;
 	}
 
-	booke_wdt_set_timeout(&booke_wdt_dev,
-			      period_to_sec(booke_wdt_period));
+	booke_wdt_dev.max_hw_heartbeat_ms = MAX_HW_HEARTBEAT_MS;
+	booke_wdt_dev.timeout = CONFIG_BOOKE_WDT_DEFAULT_TIMEOUT;
+	if (booke_wdt_period >= MIN_WDT_PERIOD &&
+	    booke_wdt_period <= MAX_WDT_PERIOD)
+		booke_wdt_dev.timeout = max(period_to_sec(booke_wdt_period), 1U);
+	else if (booke_wdt_period != -1)
+		pr_warn("invalid booke_wdt_period %d, ignored\n",
+			booke_wdt_period);
+	watchdog_init_timeout(&booke_wdt_dev, timeout, NULL);
+	booke_wdt_set_timeout(&booke_wdt_dev, booke_wdt_dev.timeout);
 	watchdog_set_nowayout(&booke_wdt_dev, nowayout);
-	booke_wdt_dev.max_timeout = MAX_WDT_TIMEOUT;
 	if (booke_wdt_enabled)
 		booke_wdt_start(&booke_wdt_dev);
 

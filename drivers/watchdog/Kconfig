@@ -2109,19 +2109,14 @@ config BOOKE_WDT
 config BOOKE_WDT_DEFAULT_TIMEOUT
 	int "PowerPC Book-E Watchdog Timer Default Timeout"
 	depends on BOOKE_WDT
-	default 38 if PPC_E500
-	range 0 63 if PPC_E500
-	default 3 if !PPC_E500
-	range 0 3 if !PPC_E500
+	default 30
+	range 1 4294967
 	help
-	  Select the default watchdog timer period to be used by the PowerPC
-	  Book-E watchdog driver.  A watchdog "event" occurs when the bit
-	  position represented by this number transitions from zero to one.
+	  Select the default timeout of the PowerPC Book-E watchdog driver,
+	  in seconds. The hardware period used follows the timeout, and the
+	  watchdog core handles timeouts longer than the longest period.
 
-	  For Freescale Book-E processors, this is a number between 0 and 63.
-	  For other Book-E processors, this is a number between 0 and 3.
-
-	  The value can be overridden by the wdt_period command-line parameter.
+	  The value can be overridden by the booke_wdt.timeout parameter.
 
 config MEN_A21_WDT
 	tristate "MEN A21 VME CPU Carrier Board Watchdog Timer"
