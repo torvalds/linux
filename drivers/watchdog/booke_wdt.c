@@ -128,7 +128,7 @@ static void __booke_wdt_set(void *data)
 
 static void booke_wdt_set(void *data)
 {
-	on_each_cpu(__booke_wdt_set, data, 0);
+	on_each_cpu(__booke_wdt_set, data, 1);
 }
 
 static void __booke_wdt_ping(void *data)
@@ -138,7 +138,7 @@ static void __booke_wdt_ping(void *data)
 
 static int booke_wdt_ping(struct watchdog_device *wdog)
 {
-	on_each_cpu(__booke_wdt_ping, NULL, 0);
+	on_each_cpu(__booke_wdt_ping, NULL, 1);
 
 	return 0;
 }
@@ -181,7 +181,7 @@ static void __booke_wdt_disable(void *data)
 
 static int booke_wdt_start(struct watchdog_device *wdog)
 {
-	on_each_cpu(__booke_wdt_enable, wdog, 0);
+	on_each_cpu(__booke_wdt_enable, wdog, 1);
 	pr_debug("watchdog enabled (timeout = %u sec)\n", wdog->timeout);
 
 	return 0;
@@ -201,7 +201,7 @@ static int booke_wdt_stop(struct watchdog_device *wdog)
 		return 0;
 	}
 
-	on_each_cpu(__booke_wdt_disable, NULL, 0);
+	on_each_cpu(__booke_wdt_disable, NULL, 1);
 	pr_debug("watchdog disabled\n");
 
 	return 0;
