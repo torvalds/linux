@@ -335,9 +335,3 @@ int __init arch_init_kprobes(void)
 {
 	return 0;
 }
-
-int arch_trampoline_kprobe(struct kprobe *p)
-{
-	return 0;
-}
-NOKPROBE_SYMBOL(arch_trampoline_kprobe);

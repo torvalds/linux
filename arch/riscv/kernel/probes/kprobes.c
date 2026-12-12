@@ -363,11 +363,6 @@ int __init arch_populate_kprobe_blacklist(void)
 	return ret;
 }
 
-int __kprobes arch_trampoline_kprobe(struct kprobe *p)
-{
-	return 0;
-}
-
 int __init arch_init_kprobes(void)
 {
 	return 0;
