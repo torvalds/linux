@@ -1382,8 +1382,8 @@ int rdma_read_gid_l2_fields(const struct ib_gid_attr *attr,
 			 * device is vlan device, consider vlan id of
 			 * the lower vlan device for this gid entry.
 			 */
-			netdev_walk_all_lower_dev_rcu(attr->ndev,
-					get_lower_dev_vlan, &priv);
+			netdev_walk_all_lower_dev_rcu(ndev, get_lower_dev_vlan,
+						      &priv);
 		}
 	}
 	rcu_read_unlock();
