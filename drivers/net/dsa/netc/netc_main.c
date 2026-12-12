@@ -1846,9 +1846,14 @@ static int netc_port_fdb_dump(struct dsa_switch *ds, int port,
 		if (vid >= NETC_VLAN_UNAWARE_PVID(ds->max_num_bridges))
 			vid = 0;
 
-		err = cb(keye->mac_addr, vid, is_static, data);
-		if (err)
-			break;
+		/* The FDB table is shared by FDB and MDB entries, but
+		 * "bridge fdb show" only wants to see unicast addresses.
+		 */
+		if (!is_multicast_ether_addr(keye->mac_addr)) {
+			err = cb(keye->mac_addr, vid, is_static, data);
+			if (err)
+				break;
+		}
 
 		/* To prevent hardware malfunctions from causing an
 		 * infinite loop.
