@@ -1235,13 +1235,6 @@ static int stm32_i2s_parse_dt(struct platform_device *pdev,
 			return ret;
 	}
 
-	/* Register mclk provider if requested */
-	if (of_property_present(np, "#clock-cells")) {
-		ret = stm32_i2s_add_mclk_provider(i2s);
-		if (ret < 0)
-			return ret;
-	}
-
 	/* Reset */
 	rst = devm_reset_control_get_optional_exclusive(&pdev->dev, NULL);
 	if (IS_ERR(rst))
@@ -1284,6 +1277,13 @@ static int stm32_i2s_probe(struct platform_device *pdev)
 	if (IS_ERR(i2s->regmap))
 		return dev_err_probe(&pdev->dev, PTR_ERR(i2s->regmap),
 				     "Regmap init error\n");
+
+	/* Register mclk provider if requested */
+	if (of_property_present(pdev->dev.of_node, "#clock-cells")) {
+		ret = stm32_i2s_add_mclk_provider(i2s);
+		if (ret < 0)
+			return ret;
+	}
 
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
