@@ -87,8 +87,10 @@ int sun8i_ss_hmac_setkey(struct crypto_ahash *ahash, const u8 *key,
 
 	memzero_explicit(tfmctx->key, keylen);
 	kfree_sensitive(tfmctx->opad);
+	tfmctx->opad = NULL;
 err_opad:
 	kfree_sensitive(tfmctx->ipad);
+	tfmctx->ipad = NULL;
 	return ret;
 }
 
