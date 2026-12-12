@@ -4,7 +4,6 @@
  * Copyright (C) Sunplus Tech / Tibbo Tech.
  */
 
-#include <linux/cleanup.h>
 #include <linux/bitfield.h>
 #include <linux/device.h>
 #include <linux/err.h>
@@ -516,12 +515,9 @@ static int sppctl_gpio_set_config(struct gpio_chip *chip, unsigned int offset,
 static void sppctl_gpio_dbg_show(struct seq_file *s, struct gpio_chip *chip)
 {
 	int i;
+	const char *label;
 
-	for (i = 0; i < chip->ngpio; i++) {
-		char *label __free(kfree) = gpiochip_dup_line_label(chip, i);
-		if (IS_ERR(label))
-			continue;
-
+	for_each_hwgpio(chip, i, label) {
 		seq_printf(s, " gpio-%03d (%-16.16s | %-16.16s)", i + chip->base,
 			   chip->names[i], label ?: "");
 		seq_printf(s, " %c", sppctl_gpio_get_direction(chip, i) ? 'I' : 'O');
