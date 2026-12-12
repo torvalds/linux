@@ -151,6 +151,7 @@ struct aq_nic_s {
 	unsigned long active_vlans[BITS_TO_LONGS(VLAN_N_VID)];
 
 	struct pci_dev *pdev;
+	struct device *hwmon_dev;
 	unsigned int msix_entry_mask;
 	u32 irqvecs;
 	/* mutex to serialize FW interface access operations */
