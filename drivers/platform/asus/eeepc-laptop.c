@@ -873,7 +873,7 @@ static int eeepc_rfkill_init(struct eeepc_laptop *eeepc)
 	eeepc_register_rfkill_notifier(eeepc, EEEPC_RFKILL_NODE_3);
 
 exit:
-	if (result && result != -ENODEV)
+	if (result)
 		eeepc_rfkill_exit(eeepc);
 	return result;
 }
