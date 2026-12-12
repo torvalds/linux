@@ -336,6 +336,13 @@ int nvmet_enable_port(struct nvmet_port *port)
 		}
 	}
 
+	if (port->disc_addr.trtype == NVMF_TRTYPE_TCP &&
+	    nvmet_port_secure_channel_required(port) &&
+	    port->disc_addr.tsas.tcp.sectype != NVMF_TCP_SECTYPE_TLS13) {
+		pr_err("TCP port with treq 'required' needs TLS 1.3\n");
+		return -EINVAL;
+	}
+
 	if (!try_module_get(ops->owner))
 		return -EINVAL;
 
