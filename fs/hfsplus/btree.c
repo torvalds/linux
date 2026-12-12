@@ -412,6 +412,7 @@ struct hfs_btree *hfs_btree_open(struct super_block *sb, u32 id)
 				sb->s_id, hfs_btree_name(id), id);
 		pr_warn("Run fsck.hfsplus to repair.\n");
 		sb->s_flags |= SB_RDONLY;
+		set_bit(HFSPLUS_SB_CORRUPTED, &HFSPLUS_SB(sb)->flags);
 	}
 
 	hfs_bnode_put(node);

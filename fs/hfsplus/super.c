@@ -566,6 +566,10 @@ static int hfsplus_reconfigure(struct fs_context *fc)
 		pr_warn("filesystem was not cleanly unmounted, running fsck.hfsplus is recommended.  leaving read-only.\n");
 		sb->s_flags |= SB_RDONLY;
 		fc->sb_flags |= SB_RDONLY;
+	} else if (test_bit(HFSPLUS_SB_CORRUPTED, &sbi->flags)) {
+		pr_warn("filesystem is corrupted, running fsck.hfsplus is recommended.  leaving read-only.\n");
+		sb->s_flags |= SB_RDONLY;
+		fc->sb_flags |= SB_RDONLY;
 	} else if (test_bit(HFSPLUS_SB_FORCE, &sbi->flags)) {
 		/* nothing */
 	} else if (vhdr->attributes &
