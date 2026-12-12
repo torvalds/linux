@@ -5672,6 +5672,10 @@ static void ___free_pages(struct page *page, unsigned int order,
 	/* get alloc tag in case the page is released by others */
 	struct alloc_tag *tag = pgalloc_tag_get(page);
 
+	/* uncharge before we drop reference, put_page() assumes order 0 */
+	if (order && !head && memcg_kmem_online() && PageMemcgKmem(page))
+		__memcg_kmem_uncharge_page(page, order);
+
 	if (put_page_testzero(page))
 		__free_frozen_pages(page, order, fpi_flags);
 	else if (!head) {
@@ -6442,19 +6446,33 @@ static void zone_set_pageset_high_and_batch(struct zone *zone, int cpu_online)
 					  new_batch);
 }
 
-void __meminit setup_zone_pageset(struct zone *zone)
+int __meminit setup_zone_pageset(struct zone *zone)
 {
+	struct per_cpu_zonestat __percpu *zonestats = NULL;
+	struct per_cpu_pages __percpu *pageset;
 	int cpu;
 
 	/* The zone has been populated before, see zone_pcp_reset(). */
 	if (zone->per_cpu_pageset != &boot_pageset)
-		return;
+		return 0;
 
 	/* Size may be 0 on !SMP && !NUMA */
-	if (sizeof(struct per_cpu_zonestat) > 0)
-		zone->per_cpu_zonestats = alloc_percpu(struct per_cpu_zonestat);
+	if (sizeof(struct per_cpu_zonestat) > 0) {
+		zonestats = alloc_percpu(struct per_cpu_zonestat);
+		if (!zonestats)
+			return -ENOMEM;
+	}
 
-	zone->per_cpu_pageset = alloc_percpu(struct per_cpu_pages);
+	pageset = alloc_percpu(struct per_cpu_pages);
+	if (!pageset) {
+		free_percpu(zonestats);
+		return -ENOMEM;
+	}
+
+	if (zonestats)
+		zone->per_cpu_zonestats = zonestats;
+	zone->per_cpu_pageset = pageset;
+
 	for_each_possible_cpu(cpu) {
 		struct per_cpu_pages *pcp;
 		struct per_cpu_zonestat *pzstats;
@@ -6465,6 +6483,7 @@ void __meminit setup_zone_pageset(struct zone *zone)
 	}
 
 	zone_set_pageset_high_and_batch(zone, 0);
+	return 0;
 }
 
 /*
@@ -6518,8 +6537,11 @@ void __init setup_per_cpu_pageset(void)
 	struct zone *zone;
 	int __maybe_unused cpu;
 
-	for_each_populated_zone(zone)
-		setup_zone_pageset(zone);
+	for_each_populated_zone(zone) {
+		if (setup_zone_pageset(zone))
+			panic("Failed to allocate pagesets for zone %s on node %d\n",
+			      zone->name, zone_to_nid(zone));
+	}
 
 #ifdef CONFIG_NUMA
 	/*
