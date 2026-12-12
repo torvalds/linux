@@ -2703,13 +2703,19 @@ void phylink_stop(struct phylink *pl)
 		sfp_upstream_stop(pl->sfp_bus);
 	if (pl->phydev)
 		phy_stop(pl->phydev);
-	timer_delete_sync(&pl->link_poll);
 	if (pl->link_irq) {
 		free_irq(pl->link_irq, pl);
 		pl->link_irq = 0;
 	}
 
+	/* Synchronize with any major config already in progress */
+	mutex_lock(&pl->state_mutex);
+	pl->force_major_config = false;
+	mutex_unlock(&pl->state_mutex);
+
 	phylink_run_resolve_and_disable(pl, PHYLINK_DISABLE_STOPPED);
+	timer_delete_sync(&pl->link_poll);
+	flush_work(&pl->resolve);
 
 	pl->pcs_state = PCS_STATE_DOWN;
 
