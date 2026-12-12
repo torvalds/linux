@@ -355,7 +355,9 @@ map_err_out:
 	for (i = 0; i < base_ni->nr_extents; i++) {
 		if (mft_no == extent_nis[i]->mft_no) {
 			mutex_unlock(&base_ni->extent_lock);
+			unmap_mft_record(ni);
 			ntfs_clear_extent_inode(ni);
+			ni = NULL;
 			goto retry;
 		}
 	}
