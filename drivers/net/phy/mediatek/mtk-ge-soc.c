@@ -1329,6 +1329,36 @@ static int mt7988_phy_fix_leds_polarities(struct phy_device *phydev)
 	return 0;
 }
 
+/* On MT7988, MTK_PHY_LED_ON_POLARITY set means the LED is active-high,
+ * matching the bootstrap logic above. This is the opposite of the sense
+ * used by an7581_phy_led_polarity_set().
+ */
+static int mt7988_phy_led_polarity_set(struct phy_device *phydev, int index,
+				       unsigned long modes)
+{
+	u16 val = 0;
+	u32 mode;
+
+	if (index >= MTK_PHY_MAX_LEDS)
+		return -EINVAL;
+
+	for_each_set_bit(mode, &modes, __PHY_LED_MODES_NUM) {
+		switch (mode) {
+		case PHY_LED_ACTIVE_HIGH:
+			val = MTK_PHY_LED_ON_POLARITY;
+			break;
+		case PHY_LED_ACTIVE_LOW:
+			break;
+		default:
+			return -EINVAL;
+		}
+	}
+
+	return phy_modify_mmd(phydev, MDIO_MMD_VEND2, index ?
+			      MTK_PHY_LED1_ON_CTRL : MTK_PHY_LED0_ON_CTRL,
+			      MTK_PHY_LED_ON_POLARITY, val);
+}
+
 static int mt7988_phy_probe_shared(struct phy_device *phydev)
 {
 	struct device_node *np = dev_of_node(&phydev->mdio.bus->dev);
@@ -1525,6 +1555,7 @@ static struct phy_driver mtk_socphy_driver[] = {
 		.led_hw_is_supported = mt798x_phy_led_hw_is_supported,
 		.led_hw_control_set = mt798x_phy_led_hw_control_set,
 		.led_hw_control_get = mt798x_phy_led_hw_control_get,
+		.led_polarity_set = mt7988_phy_led_polarity_set,
 	},
 	{
 		PHY_ID_MATCH_EXACT(MTK_GPHY_ID_EN7528),
