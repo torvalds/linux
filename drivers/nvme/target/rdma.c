@@ -878,6 +878,8 @@ static u16 nvmet_rdma_map_sgl_inline(struct nvmet_rdma_rsp *rsp)
 	/* no data command? */
 	if (!len)
 		return 0;
+	if (!rsp->queue->host_qid)
+		return NVME_SC_SGL_INVALID_OFFSET | NVME_STATUS_DNR;
 
 	nvmet_rdma_use_inline_sg(rsp, len, off);
 	rsp->flags |= NVMET_RDMA_REQ_INLINE_DATA;
