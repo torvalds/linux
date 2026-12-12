@@ -526,8 +526,8 @@ static int asoc_mmp_sspa_probe(struct platform_device *pdev)
 
 		sspa->sysclk = clk_get(NULL, "mmp-sysclk");
 		if (IS_ERR(sspa->sysclk)) {
-			clk_put(sspa->audio_clk);
-			return PTR_ERR(sspa->sysclk);
+			ret = PTR_ERR(sspa->sysclk);
+			goto err_sysclk;
 		}
 	}
 	platform_set_drvdata(pdev, sspa);
@@ -548,12 +548,20 @@ static int asoc_mmp_sspa_probe(struct platform_device *pdev)
 	ret = devm_snd_soc_register_component(&pdev->dev, &mmp_sspa_component,
 					      &mmp_sspa_dai, 1);
 	if (ret)
-		return ret;
+		goto err_reg;
 
 	pm_runtime_enable(&pdev->dev);
 	clk_prepare_enable(sspa->audio_clk);
 
 	return 0;
+
+err_reg:
+	if (pdev->dev.of_node)
+		return ret;
+	clk_put(sspa->sysclk);
+err_sysclk:
+	clk_put(sspa->audio_clk);
+	return ret;
 }
 
 static void asoc_mmp_sspa_remove(struct platform_device *pdev)
