@@ -269,6 +269,7 @@ struct hfs_btree *hfs_btree_open(struct super_block *sb, u32 id, btree_keycmp ke
 			sb->s_id, id == HFS_EXT_CNID ? "extents" : "catalog", id);
 		pr_warn("Run fsck.hfs to repair.\n");
 		sb->s_flags |= SB_RDONLY;
+		set_bit(HFS_FLG_CORRUPTED, &HFS_SB(sb)->flags);
 	}
 
 	hfs_bnode_put(node);

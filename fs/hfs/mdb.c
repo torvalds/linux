@@ -238,6 +238,7 @@ int hfs_mdb_get(struct super_block *sb)
 	if (!is_hfs_cnid_counts_valid(sb)) {
 		pr_warn("filesystem possibly corrupted, running fsck.hfs is recommended. Mounting read-only.\n");
 		sb->s_flags |= SB_RDONLY;
+		set_bit(HFS_FLG_CORRUPTED, &HFS_SB(sb)->flags);
 	}
 
 	/* TRY to get the alternate (backup) MDB. */
