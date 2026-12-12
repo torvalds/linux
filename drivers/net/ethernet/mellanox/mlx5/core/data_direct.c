@@ -278,9 +278,7 @@ int mlx5_data_direct_register(struct mlx5_core_dev *mdev,
 
 	reg = container_of(mdev->data_direct,
 			   struct mlx5_data_direct_registration, dd);
-	blocking_notifier_chain_register(&reg->users, nb);
-
-	return 0;
+	return blocking_notifier_chain_register(&reg->users, nb);
 }
 EXPORT_SYMBOL_GPL(mlx5_data_direct_register);
 
