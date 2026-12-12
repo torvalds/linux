@@ -3638,10 +3638,6 @@ bnad_pci_probe(struct pci_dev *pdev,
 	/* Set link to down state */
 	netif_carrier_off(netdev);
 
-	/* Setup the debugfs node for this bfad */
-	if (bna_debugfs_enable)
-		bnad_debugfs_init(bnad);
-
 	/* Get resource requirement form bna */
 	spin_lock_irqsave(&bnad->bna_lock, flags);
 	bna_res_req(&bnad->res_info[0]);
@@ -3686,7 +3682,7 @@ bnad_pci_probe(struct pci_dev *pdev,
 	err = bnad_ioceth_enable(bnad);
 	if (err) {
 		dev_err(&pdev->dev, "initialization failed err=%d\n", err);
-		goto probe_success;
+		goto probe_success_unlock;
 	}
 
 	spin_lock_irqsave(&bnad->bna_lock, flags);
@@ -3731,11 +3727,13 @@ bnad_pci_probe(struct pci_dev *pdev,
 		goto probe_uninit;
 	}
 	set_bit(BNAD_RF_NETDEV_REGISTERED, &bnad->run_flags);
+	goto probe_success;
 
-	return 0;
-
-probe_success:
+probe_success_unlock:
 	mutex_unlock(&bnad->conf_mutex);
+probe_success:
+	if (bna_debugfs_enable)
+		bnad_debugfs_init(bnad);
 	return 0;
 
 probe_uninit:
@@ -3752,9 +3750,6 @@ disable_ioceth:
 res_free:
 	bnad_res_free(bnad, &bnad->res_info[0], BNA_RES_T_MAX);
 drv_uninit:
-	/* Remove the debugfs node for this bnad */
-	kfree(bnad->regdata);
-	bnad_debugfs_uninit(bnad);
 	bnad_uninit(bnad);
 pci_uninit:
 	bnad_pci_uninit(pdev);
@@ -3779,6 +3774,8 @@ bnad_pci_remove(struct pci_dev *pdev)
 	bnad = netdev_priv(netdev);
 	bna = &bnad->bna;
 
+	bnad_debugfs_uninit(bnad);
+
 	if (test_and_clear_bit(BNAD_RF_NETDEV_REGISTERED, &bnad->run_flags))
 		unregister_netdev(netdev);
 
@@ -3796,9 +3793,7 @@ bnad_pci_remove(struct pci_dev *pdev)
 	bnad_pci_uninit(pdev);
 	mutex_unlock(&bnad->conf_mutex);
 	bnad_lock_uninit(bnad);
-	/* Remove the debugfs node for this bnad */
 	kfree(bnad->regdata);
-	bnad_debugfs_uninit(bnad);
 	bnad_uninit(bnad);
 	free_netdev(netdev);
 }
