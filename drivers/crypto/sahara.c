@@ -1297,6 +1297,8 @@ static int sahara_probe(struct platform_device *pdev)
 	if (IS_ERR(dev->regs_base))
 		return PTR_ERR(dev->regs_base);
 
+	init_completion(&dev->dma_completion);
+
 	/* Get the IRQ */
 	irq = platform_get_irq(pdev,  0);
 	if (irq < 0)
@@ -1367,8 +1369,6 @@ static int sahara_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, err,
 				     "Could not start crypto engine\n");
 	}
-
-	init_completion(&dev->dma_completion);
 
 	version = sahara_read(dev, SAHARA_REG_VERSION);
 	if (of_device_is_compatible(pdev->dev.of_node, "fsl,imx27-sahara")) {
