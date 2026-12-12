@@ -675,6 +675,15 @@ static const struct dmi_system_id acer_quirks[] __initconst = {
 	},
 	{
 		.callback = dmi_matched,
+		.ident = "Acer Aspire A315-510P",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "Aspire A315-510P"),
+		},
+		.driver_data = &quirk_acer_aspire_a315_58g,
+	},
+	{
+		.callback = dmi_matched,
 		.ident = "Acer Aspire A315-58G",
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
