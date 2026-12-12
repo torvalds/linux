@@ -60,6 +60,9 @@ MODULE_PARM_DESC(nowayout,
 		"Watchdog cannot be stopped once started (default="
 				__stringify(WATCHDOG_NOWAYOUT) ")");
 
+/* Reset type for CPUs that have none set yet */
+static u32 booke_wdt_wrc = TCR_WRC(WRC_CHIP);
+
 /*
  * A watchdog event is a 0 to 1 transition of the time base bit selected by
  * the period. The first event after a ping comes up to one period later and
@@ -174,7 +177,13 @@ static void __booke_wdt_enable(void *data)
 	__booke_wdt_ping(NULL);
 	val = mfspr(SPRN_TCR);
 	val &= ~WDTP_MASK;
-	val |= (TCR_WIE|TCR_WRC(WRC_CHIP)|WDTP(sec_to_period(wdog->timeout)));
+	val |= TCR_WIE | WDTP(sec_to_period(wdog->timeout));
+	/*
+	 * Keep the reset type set by the bootloader or a previous kernel,
+	 * and use it on the CPUs where none is set yet.
+	 */
+	if (!(val & TCR_WRC_MASK))
+		val |= booke_wdt_wrc;
 
 	mtspr(SPRN_TCR, val);
 }
@@ -237,7 +246,12 @@ static int booke_wdt_set_timeout(struct watchdog_device *wdt_dev,
 		timeout = period_to_sec(sec_to_period(timeout));
 
 	wdt_dev->timeout = timeout;
-	booke_wdt_set(wdt_dev);
+	/*
+	 * On e500 a stopped watchdog keeps TCR[WRC] set, so writing the
+	 * period would start it again. booke_wdt_start() sets the period.
+	 */
+	if (watchdog_active(wdt_dev) || watchdog_hw_running(wdt_dev))
+		booke_wdt_set(wdt_dev);
 
 	return 0;
 }
@@ -276,6 +290,33 @@ static void __booke_wdt_clear_reset(void *data)
 	}
 }
 
+/*
+ * TCR[WRC] cannot be cleared once set, so a set TCR[WRC] means the watchdog
+ * was started, by the bootloader, a previous kernel or this driver before it
+ * was reloaded. Where WDT_CAN_STOP, a stopped watchdog has period 0, which
+ * practically never expires.
+ *
+ * Early boot on e500 clears TCR[WPEXT] (32-bit) or all of TCR (64-bit), so
+ * a watchdog started before the kernel is left with a period of 3 or less,
+ * at least 2^61 time base clocks, and no longer resets the board. Periods 1
+ * to 3 practically never expire either, and the driver never sets them, so
+ * on e500 the watchdog only counts as running with a nonzero TCR[WPEXT].
+ *
+ * Also note the reset type, so that CPUs without one get the same.
+ */
+static void __booke_wdt_check_running(void *data)
+{
+	bool *running = data;
+	u32 val = mfspr(SPRN_TCR);
+
+	if (!(val & TCR_WRC_MASK))
+		return;
+
+	WRITE_ONCE(booke_wdt_wrc, val & TCR_WRC_MASK);
+	if (!WDT_CAN_STOP || (val & WDTP(0x3c)))
+		WRITE_ONCE(*running, true);
+}
+
 static void __exit booke_wdt_exit(void)
 {
 	watchdog_unregister_device(&booke_wdt_dev);
@@ -283,6 +324,7 @@ static void __exit booke_wdt_exit(void)
 
 static int __init booke_wdt_init(void)
 {
+	bool running = false;
 	int ret = 0;
 
 	pr_info("powerpc book-e watchdog driver loaded\n");
@@ -301,6 +343,9 @@ static int __init booke_wdt_init(void)
 			booke_wdt_dev.bootstatus = WDIOF_CARDRESET;
 	}
 
+	/* TCR is per CPU, and a bootloader may only start it on one of them */
+	on_each_cpu(__booke_wdt_check_running, &running, 1);
+
 	booke_wdt_dev.max_hw_heartbeat_ms = MAX_HW_HEARTBEAT_MS;
 	booke_wdt_dev.timeout = CONFIG_BOOKE_WDT_DEFAULT_TIMEOUT;
 	if (booke_wdt_period >= MIN_WDT_PERIOD &&
@@ -312,10 +357,20 @@ static int __init booke_wdt_init(void)
 	watchdog_init_timeout(&booke_wdt_dev, timeout, NULL);
 	booke_wdt_set_timeout(&booke_wdt_dev, booke_wdt_dev.timeout);
 	watchdog_set_nowayout(&booke_wdt_dev, nowayout);
-	if (booke_wdt_enabled)
+
+	/*
+	 * Start a running watchdog again, to set it up the same way on all
+	 * CPUs, and let the watchdog core ping it until it is opened.
+	 */
+	if (booke_wdt_enabled || running) {
 		booke_wdt_start(&booke_wdt_dev);
+		set_bit(WDOG_HW_RUNNING, &booke_wdt_dev.status);
+	}
 
 	ret = watchdog_register_device(&booke_wdt_dev);
+	if (ret && test_bit(WDOG_HW_RUNNING, &booke_wdt_dev.status) &&
+	    WDT_CAN_STOP)
+		booke_wdt_stop(&booke_wdt_dev);
 
 	return ret;
 }
