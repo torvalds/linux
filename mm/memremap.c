@@ -520,10 +520,10 @@ void zone_device_page_init(struct page *page, struct dev_pagemap *pgmap,
 	 * memunmap_pages().
 	 */
 	WARN_ON_ONCE(!percpu_ref_tryget_many(&page_pgmap(page)->ref, 1 << order));
-	set_page_count(page, 1);
-	lock_page(page);
 
 	if (order)
 		prep_compound_page(page, order);
+	set_page_refcounted(page);
+	lock_page(page);
 }
 EXPORT_SYMBOL_GPL(zone_device_page_init);

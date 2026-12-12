@@ -691,13 +691,16 @@ static inline bool folio_evictable(struct folio *folio)
 
 /*
  * Turn a non-refcounted page (->_refcount == 0) into refcounted with
- * a count of one.
+ * a count of one. Fully initialize the page before this call.
  */
 static inline void set_page_refcounted(struct page *page)
 {
 	VM_BUG_ON_PAGE(PageTail(page), page);
-	VM_BUG_ON_PAGE(page_ref_count(page), page);
-	set_page_count(page, 1);
+	/*
+	 * Speculative references (e.g., GUP-fast) must observe a fully
+	 * initialized page once they observe the refcount.
+	 */
+	page_ref_unfreeze(page, 1);
 }
 
 static inline void set_pages_refcounted(struct page *page, unsigned long nr_pages)

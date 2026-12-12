@@ -3152,10 +3152,9 @@ void split_page(struct page *page, unsigned int order)
 
 	VM_WARN_ON_PAGE(!page_count(page), page);
 
+	__split_page(page, order);
 	for (i = 1; i < (1 << order); i++)
 		set_page_refcounted(page + i);
-
-	__split_page(page, order);
 }
 EXPORT_SYMBOL_GPL(split_page);
 
