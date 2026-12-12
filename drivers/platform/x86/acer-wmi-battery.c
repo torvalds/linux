@@ -45,7 +45,7 @@
 
 static bool force;
 module_param_unsafe(force, bool, 0);
-MODULE_PARM_DESC(force, "Enable health mode control without checking for supported devices\n");
+MODULE_PARM_DESC(force, "Enable health mode control without checking for supported devices");
 
 struct get_battery_health_control_status_input {
 	u8 battery_no;
