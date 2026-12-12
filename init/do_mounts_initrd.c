@@ -28,6 +28,9 @@ static int __init early_initrdmem(char *p)
 	unsigned long size;
 	char *endp;
 
+	if (!p)
+		return -EINVAL;
+
 	start = memparse(p, &endp);
 	if (*endp == ',') {
 		size = memparse(endp + 1, NULL);
