@@ -144,3 +144,6 @@ unx_lookup_cred
 
 # security/keys
 call_sbin_request_key
+
+# tools/testing/selftests/bpf/test_kmods
+bpf_testmod_retval_deny_list

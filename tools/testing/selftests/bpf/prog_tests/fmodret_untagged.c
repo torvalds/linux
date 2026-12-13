@@ -15,6 +15,7 @@ static const char * const funcs[] = {
 	"vmstat_start",
 	/* By name */
 	"copy_from_kernel_nofault",
+	"pidfd_pid",
 	/* By prefix */
 	"bpf_sk_storage_clone",
 	/* Of kernel/bpf */

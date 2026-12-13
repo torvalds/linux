@@ -18,6 +18,17 @@ static __used noinline long bpf_testmod_retval_long(int value)
 	return value ? -EFAULT : -ENOSPC;
 }
 
+/* An ssize_t has errors, a size_t has none */
+static __used noinline ssize_t bpf_testmod_retval_ssize_t(int value)
+{
+	return value ? -EFAULT : -EFBIG;
+}
+
+static __used noinline size_t bpf_testmod_retval_size_t(int value)
+{
+	return value ? -EFAULT : -ERANGE;
+}
+
 /* 0xffffffea is not an error in 64 bits */
 static __used noinline u64 bpf_testmod_retval_zero_extended(int value)
 {
@@ -49,6 +60,14 @@ static __used noinline int bpf_testmod_retval_denied(int a, int b, int c, int d)
 	if (c)
 		return -EINPROGRESS;
 	return d ? -ERESTARTSYS : -EIOCBQUEUED;
+}
+
+/* Nor are those which tell it that there is a signal, or an object */
+static __used noinline int bpf_testmod_retval_eintr_eexist(int a, int b)
+{
+	if (a)
+		return -EINTR;
+	return b ? -EEXIST : -ENOSPC;
 }
 
 /* As crypto_enqueue_request(): next to -EINPROGRESS, -EBUSY is "queued on the backlog" */
@@ -94,8 +113,8 @@ static __used noinline int bpf_testmod_retval_effect_two_regs(sockptr_t ptr, str
 }
 
 /* The callee can fail, the pointer is loaded, a path goes around the unlock */
-static __used noinline int bpf_testmod_retval_no_effect(struct mutex *lock, struct mutex **other,
-							int value)
+static __used noinline __no_sanitize_thread
+int bpf_testmod_retval_no_effect(struct mutex *lock, struct mutex **other, int value)
 {
 	if (!mutex_trylock(lock))
 		return -EBUSY;
@@ -105,6 +124,104 @@ static __used noinline int bpf_testmod_retval_no_effect(struct mutex *lock, stru
 	if (value & 1)
 		mutex_unlock(lock);
 	return mutex_is_locked(lock) ? -ENOSPC : 0;
+}
+
+/* A caller which gets -EBUSY may rely on the store */
+static __used noinline int bpf_testmod_retval_store(int *len, int value)
+{
+	if (value < 0)
+		return -EINVAL;
+	*len = 0;
+	return value > 8 ? -EBUSY : value;
+}
+
+struct retval_obj {
+	const struct retval_ops *ops;
+	volatile int value;	/* READ_ONCE() is not a plain load on arm64 with LTO */
+};
+
+struct retval_ops {
+	int (*open)(struct retval_obj *obj);
+	int (*reset)(struct retval_obj *obj);
+	int (*release)(struct retval_obj *obj);
+};
+
+/* Their callers decide which errors are left. __LINE__ keeps GCC from merging them */
+#define RETVAL_CALLEE(name)							\
+static __used noinline __no_sanitize_thread					\
+int bpf_testmod_retval_##name(struct retval_obj *obj)				\
+{										\
+	int value = obj->value;							\
+										\
+	if (value < 0)								\
+		return -EINVAL;							\
+	return value > __LINE__ ? -ENOENT : value;				\
+}
+
+RETVAL_CALLEE(checked)
+RETVAL_CALLEE(ignored)
+RETVAL_CALLEE(wrapper_ignored)
+RETVAL_CALLEE(spilled)
+RETVAL_CALLEE(no_caller)	/* Any indirect call with its prototype may go to it */
+RETVAL_CALLEE(retried)
+RETVAL_CALLEE(warn)
+RETVAL_CALLEE(warn_on)
+RETVAL_CALLEE(compared)
+RETVAL_CALLEE(deny_callee)
+RETVAL_CALLEE(open)
+RETVAL_CALLEE(embedded)
+RETVAL_CALLEE(release)
+
+static __used const struct retval_ops bpf_testmod_retval_ops = {
+	.open = bpf_testmod_retval_open,
+	.reset = bpf_testmod_retval_embedded,
+	.release = bpf_testmod_retval_release,
+};
+
+/* Its result is ignored. That does not count for a callee which is in a table */
+static __used noinline __no_sanitize_undefined
+int bpf_testmod_retval_wrapper(struct retval_obj *obj)
+{
+	int err = bpf_testmod_retval_wrapper_ignored(obj) ?: bpf_testmod_retval_open(obj);
+
+	if (err)
+		return err;
+	obj->value = bpf_testmod_retval_spilled(obj);
+	return obj->value;
+}
+
+/* GCC may spill obj->ops around a check of KASAN or KCSAN, and the scan does not follow that */
+static __used noinline __no_sanitize_address __no_sanitize_thread
+int bpf_testmod_retval_caller(struct retval_obj *obj)
+{
+	int err = bpf_testmod_retval_checked(obj) ? -EIO : obj->ops->open(obj);
+
+	if (err)
+		return err;
+	obj->ops->release(obj);
+	bpf_testmod_retval_ignored(obj);
+	bpf_testmod_retval_wrapper(obj);
+	WARN_ON(bpf_testmod_retval_warn_on(obj));
+	WARN(bpf_testmod_retval_warn(obj), "failed\n");
+	while (bpf_testmod_retval_retried(obj))
+		cpu_relax();
+	err = bpf_testmod_retval_compared(obj);
+	/* This is not a status errno, so it stays in the tag */
+	if (err == -EINVAL)
+		obj->value = 0;
+	return err == -ENOENT ? 0 : err;
+}
+
+/* It has a copy of the table, so the offset of a call is not that in the table */
+struct retval_dev {
+	long regs[8];
+	struct retval_ops ops;
+};
+
+static __used noinline __no_sanitize_address __no_sanitize_thread
+void bpf_testmod_retval_dev_caller(struct retval_dev *dev, struct retval_obj *obj)
+{
+	dev->ops.reset(obj);
 }
 
 /* PTR_ERR() of the ERR_PTR() of an inlined helper */
@@ -158,6 +275,14 @@ static __used noinline int bpf_testmod_retval_variadic(int value, ...)
 static __used noinline __init int bpf_testmod_retval_init(int value)
 {
 	return value ? -EINVAL : -ENOMEM;
+}
+
+/* It is in the fmodret_deny.list of resolve_btfids */
+static __used noinline int bpf_testmod_retval_deny_list(struct retval_obj *obj, int value)
+{
+	if (value)
+		return -EINVAL;
+	return bpf_testmod_retval_deny_callee(obj) ?: bpf_testmod_retval_open(obj);
 }
 
 /* vmlinux has a do_epoll_create() of this type, which returns errors */
