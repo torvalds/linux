@@ -1048,7 +1048,10 @@ static void netkit_release_all(struct net_device *dev)
 	if (!entry)
 		return;
 	netkit_entry_update(dev, NULL);
-	netkit_entry_sync();
+	/* No wait: netkit_xmit() runs the programs only if it finds the
+	 * peer, which netkit_del_link() cleared before
+	 * unregister_netdevice_many() waited for readers.
+	 */
 	bpf_mprog_foreach_tuple(entry, fp, cp, tuple) {
 		if (tuple.link)
 			netkit_link(tuple.link)->dev = NULL;
