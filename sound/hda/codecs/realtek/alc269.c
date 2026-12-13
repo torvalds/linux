@@ -2823,6 +2823,9 @@ static void alc282_fixup_asus_tx300(struct hda_codec *codec,
 static void alc285_lenovo_dac_rename(struct hda_codec *codec,
 				     const struct hda_fixup *fix, int action)
 {
+	if (action == HDA_FIXUP_ACT_INIT)
+		alc_update_coef_idx(codec, 0x36, 3 << 13, 1 << 14);
+
 	if (action == HDA_FIXUP_ACT_BUILD)
 		rename_ctl(codec, "Line Out Playback Volume",
 			   "Headphone Playback Volume");
