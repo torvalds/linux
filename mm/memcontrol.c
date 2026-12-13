@@ -297,18 +297,9 @@ static void memcg_reparent_objcgs(struct mem_cgroup *memcg)
 	int nid;
 
 	for_each_node(nid) {
-retry:
-		if (lru_gen_enabled())
-			max_lru_gen_memcg(parent, nid);
-
 		reparent_locks(memcg, parent, nid);
 
 		if (lru_gen_enabled()) {
-			if (!recheck_lru_gen_max_memcg(parent, nid)) {
-				reparent_unlocks(memcg, parent, nid);
-				cond_resched();
-				goto retry;
-			}
 			lru_gen_reparent_memcg(memcg, parent, nid);
 		} else {
 			lru_reparent_memcg(memcg, parent, nid);
