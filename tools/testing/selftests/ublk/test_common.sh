@@ -126,6 +126,10 @@ _get_ublk_dev_state() {
 	${UBLK_PROG} list -n "$1" | grep "state" | awk '{print $11}'
 }
 
+_get_ublk_dev_flags() {
+	${UBLK_PROG} list -n "$1" | grep "flags" | awk '{print $9}'
+}
+
 _get_ublk_daemon_pid() {
 	${UBLK_PROG} list -n "$1" | grep "pid" | awk '{print $7}'
 }
