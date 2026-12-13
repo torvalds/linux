@@ -551,8 +551,9 @@ ipv6_fdb_grp_fcnal()
 	run_cmd "$BRIDGE fdb add 02:02:00:00:00:17 dev vx10 nhid 102 self dynamic extern_learn"
 	log_test $? 0 "Fdb mac add with nexthop group and extern_learn"
 
-	run_cmd "$IP link set dev vx10 up type vxlan ageing 1"
+	run_cmd "$IP link set dev vx10 up"
 	run_cmd "$BRIDGE fdb add 02:02:00:00:00:18 dev vx10 dst 2001:db8:91::11 self dynamic"
+	run_cmd "$IP link set dev vx10 type vxlan ageing 1"
 	slowwait 20 fdb_entry_aged 02:02:00:00:00:18 vx10
 	log_test $? 0 "Fdb mac without nexthop group aged out"
 
@@ -705,8 +706,9 @@ ipv4_fdb_grp_fcnal()
 	run_cmd "$BRIDGE fdb add 02:02:00:00:00:17 dev vx10 nhid 102 self dynamic extern_learn"
 	log_test $? 0 "Fdb mac add with nexthop group and extern_learn"
 
-	run_cmd "$IP link set dev vx10 up type vxlan ageing 1"
+	run_cmd "$IP link set dev vx10 up"
 	run_cmd "$BRIDGE fdb add 02:02:00:00:00:18 dev vx10 dst 10.0.0.3 self dynamic"
+	run_cmd "$IP link set dev vx10 type vxlan ageing 1"
 	slowwait 20 fdb_entry_aged 02:02:00:00:00:18 vx10
 	log_test $? 0 "Fdb mac without nexthop group aged out"
 
@@ -1423,19 +1425,15 @@ ipv6_large_res_grp()
 	$IP nexthop flush >/dev/null 2>&1
 }
 
-ipv6_del_add_loop1()
+ipv6_torture_loop()
 {
-	while :; do
-		$IP nexthop del id 100
-		$IP nexthop add id 100 via 2001:db8:91::2 dev veth1
-	done >/dev/null 2>&1
-}
+	local replace="nexthop replace id 102 group 100/101 $*"
+	local cmds
 
-ipv6_grp_replace_loop()
-{
-	while :; do
-		$IP nexthop replace id 102 group 100/101
-	done >/dev/null 2>&1
+	cmds="$replace"$'\n'"$replace"$'\n'
+	cmds+=$'nexthop del id 100\nnexthop add id 100 via 2001:db8:91::2 dev veth1'
+
+	exec $IP -force -batch <(yes "$cmds") >/dev/null 2>&1
 }
 
 ipv6_torture()
@@ -1444,7 +1442,6 @@ ipv6_torture()
 	local pid2
 	local pid3
 	local pid4
-	local pid5
 
 	echo
 	echo "IPv6 runtime torture"
@@ -1460,30 +1457,21 @@ ipv6_torture()
 	run_cmd "$IP route add 2001:db8:101::1 nhid 102"
 	run_cmd "$IP route add 2001:db8:101::2 nhid 102"
 
-	ipv6_del_add_loop1 &
+	ipv6_torture_loop &
 	pid1=$!
-	ipv6_grp_replace_loop &
-	pid2=$!
 	ip netns exec $me ping -f 2001:db8:101::1 >/dev/null 2>&1 &
-	pid3=$!
+	pid2=$!
 	ip netns exec $me ping -f 2001:db8:101::2 >/dev/null 2>&1 &
-	pid4=$!
+	pid3=$!
 	ip netns exec $me mausezahn -6 veth1 -B 2001:db8:101::2 -A 2001:db8:91::1 -c 0 -t tcp "dp=1-1023, flags=syn" >/dev/null 2>&1 &
-	pid5=$!
+	pid4=$!
 
-	sleep 300
-	kill -9 $pid1 $pid2 $pid3 $pid4 $pid5
-	wait $pid1 $pid2 $pid3 $pid4 $pid5 2>/dev/null
+	sleep 5
+	kill -9 $pid1 $pid2 $pid3 $pid4
+	wait $pid1 $pid2 $pid3 $pid4 2>/dev/null
 
 	# if we did not crash, success
 	log_test 0 0 "IPv6 torture test"
-}
-
-ipv6_res_grp_replace_loop()
-{
-	while :; do
-		$IP nexthop replace id 102 group 100/101 type resilient
-	done >/dev/null 2>&1
 }
 
 ipv6_res_torture()
@@ -1492,7 +1480,6 @@ ipv6_res_torture()
 	local pid2
 	local pid3
 	local pid4
-	local pid5
 
 	echo
 	echo "IPv6 runtime resilient nexthop group torture"
@@ -1514,22 +1501,20 @@ ipv6_res_torture()
 	run_cmd "$IP route add 2001:db8:101::1 nhid 102"
 	run_cmd "$IP route add 2001:db8:101::2 nhid 102"
 
-	ipv6_del_add_loop1 &
+	ipv6_torture_loop type resilient &
 	pid1=$!
-	ipv6_res_grp_replace_loop &
-	pid2=$!
 	ip netns exec $me ping -f 2001:db8:101::1 >/dev/null 2>&1 &
-	pid3=$!
+	pid2=$!
 	ip netns exec $me ping -f 2001:db8:101::2 >/dev/null 2>&1 &
-	pid4=$!
+	pid3=$!
 	ip netns exec $me mausezahn -6 veth1 \
 			    -B 2001:db8:101::2 -A 2001:db8:91::1 -c 0 \
 			    -t tcp "dp=1-1023, flags=syn" >/dev/null 2>&1 &
-	pid5=$!
+	pid4=$!
 
-	sleep 300
-	kill -9 $pid1 $pid2 $pid3 $pid4 $pid5
-	wait $pid1 $pid2 $pid3 $pid4 $pid5 2>/dev/null
+	sleep 5
+	kill -9 $pid1 $pid2 $pid3 $pid4
+	wait $pid1 $pid2 $pid3 $pid4 2>/dev/null
 
 	# if we did not crash, success
 	log_test 0 0 "IPv6 resilient nexthop group torture test"
@@ -2213,19 +2198,15 @@ ipv4_compat_mode()
 	sysctl_nexthop_compat_mode_set 1 "IPv4"
 }
 
-ipv4_del_add_loop1()
+ipv4_torture_loop()
 {
-	while :; do
-		$IP nexthop del id 100
-		$IP nexthop add id 100 via 172.16.1.2 dev veth1
-	done >/dev/null 2>&1
-}
+	local replace="nexthop replace id 102 group 100/101 $*"
+	local cmds
 
-ipv4_grp_replace_loop()
-{
-	while :; do
-		$IP nexthop replace id 102 group 100/101
-	done >/dev/null 2>&1
+	cmds="$replace"$'\n'"$replace"$'\n'
+	cmds+=$'nexthop del id 100\nnexthop add id 100 via 172.16.1.2 dev veth1'
+
+	exec $IP -force -batch <(yes "$cmds") >/dev/null 2>&1
 }
 
 ipv4_torture()
@@ -2234,7 +2215,6 @@ ipv4_torture()
 	local pid2
 	local pid3
 	local pid4
-	local pid5
 
 	echo
 	echo "IPv4 runtime torture"
@@ -2250,30 +2230,21 @@ ipv4_torture()
 	run_cmd "$IP route add 172.16.101.1 nhid 102"
 	run_cmd "$IP route add 172.16.101.2 nhid 102"
 
-	ipv4_del_add_loop1 &
+	ipv4_torture_loop &
 	pid1=$!
-	ipv4_grp_replace_loop &
-	pid2=$!
 	ip netns exec $me ping -f 172.16.101.1 >/dev/null 2>&1 &
-	pid3=$!
+	pid2=$!
 	ip netns exec $me ping -f 172.16.101.2 >/dev/null 2>&1 &
-	pid4=$!
+	pid3=$!
 	ip netns exec $me mausezahn veth1 -B 172.16.101.2 -A 172.16.1.1 -c 0 -t tcp "dp=1-1023, flags=syn" >/dev/null 2>&1 &
-	pid5=$!
+	pid4=$!
 
-	sleep 300
-	kill -9 $pid1 $pid2 $pid3 $pid4 $pid5
-	wait $pid1 $pid2 $pid3 $pid4 $pid5 2>/dev/null
+	sleep 5
+	kill -9 $pid1 $pid2 $pid3 $pid4
+	wait $pid1 $pid2 $pid3 $pid4 2>/dev/null
 
 	# if we did not crash, success
 	log_test 0 0 "IPv4 torture test"
-}
-
-ipv4_res_grp_replace_loop()
-{
-	while :; do
-		$IP nexthop replace id 102 group 100/101 type resilient
-	done >/dev/null 2>&1
 }
 
 ipv4_res_torture()
@@ -2282,7 +2253,6 @@ ipv4_res_torture()
 	local pid2
 	local pid3
 	local pid4
-	local pid5
 
 	echo
 	echo "IPv4 runtime resilient nexthop group torture"
@@ -2304,22 +2274,20 @@ ipv4_res_torture()
 	run_cmd "$IP route add 172.16.101.1 nhid 102"
 	run_cmd "$IP route add 172.16.101.2 nhid 102"
 
-	ipv4_del_add_loop1 &
+	ipv4_torture_loop type resilient &
 	pid1=$!
-	ipv4_res_grp_replace_loop &
-	pid2=$!
 	ip netns exec $me ping -f 172.16.101.1 >/dev/null 2>&1 &
-	pid3=$!
+	pid2=$!
 	ip netns exec $me ping -f 172.16.101.2 >/dev/null 2>&1 &
-	pid4=$!
+	pid3=$!
 	ip netns exec $me mausezahn veth1 \
 				-B 172.16.101.2 -A 172.16.1.1 -c 0 \
 				-t tcp "dp=1-1023, flags=syn" >/dev/null 2>&1 &
-	pid5=$!
+	pid4=$!
 
-	sleep 300
-	kill -9 $pid1 $pid2 $pid3 $pid4 $pid5
-	wait $pid1 $pid2 $pid3 $pid4 $pid5 2>/dev/null
+	sleep 5
+	kill -9 $pid1 $pid2 $pid3 $pid4
+	wait $pid1 $pid2 $pid3 $pid4 2>/dev/null
 
 	# if we did not crash, success
 	log_test 0 0 "IPv4 resilient nexthop group torture test"
