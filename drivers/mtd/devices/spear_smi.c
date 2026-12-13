@@ -998,6 +998,10 @@ static int spear_smi_probe(struct platform_device *pdev)
 		goto err;
 	}
 
+	mutex_init(&dev->lock);
+	init_waitqueue_head(&dev->cmd_complete);
+	spear_smi_hw_init(dev);
+
 	ret = devm_request_irq(&pdev->dev, irq, spear_smi_int_handler, 0,
 			       pdev->name, dev);
 	if (ret) {
@@ -1005,9 +1009,6 @@ static int spear_smi_probe(struct platform_device *pdev)
 		goto err;
 	}
 
-	mutex_init(&dev->lock);
-	init_waitqueue_head(&dev->cmd_complete);
-	spear_smi_hw_init(dev);
 	platform_set_drvdata(pdev, dev);
 
 	/* loop for each serial nor-flash which is connected to smi */
