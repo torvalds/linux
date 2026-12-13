@@ -18,11 +18,14 @@
  *
  * This is a heuristic. It prunes a call which is a best effort as well. It does not
  * see a caller in another image, or one which tests the result and then goes on.
+ * apply_heuristics() covers some of those.
  */
 
 #include <errno.h>
+#include <fnmatch.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <linux/hashtable.h>
 #include <linux/kernel.h>
@@ -43,6 +46,7 @@ struct prune_ctx {
 	const struct call_site *call;
 	const char *reason;
 	int error;	/* positive, or ALL_ERRNOS */
+	bool skip_user_visible;
 	bool verbose;
 };
 
@@ -58,6 +62,25 @@ static const int status_errnos[] = {
 	116,	/* ESTALE */
 	117,	/* EUCLEAN */
 };
+
+/* A request of user space comes in one of these */
+static const char *const request_types[] = {
+	"file", "kiocb", "io_kiocb", "fs_context", "drm_file", "uverbs_attr_bundle",
+	"socket", "msghdr", "sockptr_t", "key_preparsed_payload",
+	"nlmsghdr", "nlattr", "genl_info", "netlink_callback", "netlink_ext_ack", "nft_ctx",
+	"ctl_table", "seq_file", "kernfs_open_file", "device_attribute", "kobj_attribute", NULL
+};
+
+/* Name tokens of teardown and completion functions, which are not retried on error */
+static const char *const teardown_tokens[] = {
+	"cleanup", "close", "dealloc", "deinit", "del", "delete", "dereg", "deregister", "destroy",
+	"detach", "disconnect", "erase", "exit", "fini", "free", "release", "rem", "remove",
+	"teardown", "unbind", "uninit", "unload", "unmap", "unreg", "unregister", "unwatch",
+	"complete", "completion", "done", "end", "finish", NULL
+};
+
+/* A callback that runs on close() takes one of these. Its error does not go to user space */
+static const char *const release_types[] = { "inode", "socket", "rdma_remove_reason", NULL };
 
 /* Possible targets of indirect calls, keyed by proto_hash */
 static DEFINE_HASHTABLE(callbacks, 12);
@@ -248,6 +271,8 @@ static void prune_callee(const struct prune_ctx *ctx, const struct call_site *ca
 	 */
 	if (f->fptr_mask && (call != ctx->call || ctx->error != ALL_ERRNOS))
 		return;
+	if (ctx->skip_user_visible && f->user_visible)
+		return;
 	if (test_bit(ALL_ERRNOS, f->pruned) || __test_and_set_bit(ctx->error, f->pruned))
 		return;
 	remove_errnos(ctx, f);
@@ -275,7 +300,8 @@ static void prune_call_targets(const struct prune_ctx *ctx, const struct call_si
 		if (f->proto_hash == call->proto_hash)
 			mask |= f->fptr_mask;
 	hash_for_each_possible(callbacks, f, node, call->proto_hash) {
-		if (f->proto_hash != call->proto_hash)
+		if (f->proto_hash != call->proto_hash ||
+		    (ctx->skip_user_visible && f->user_visible))
 			continue;
 		if (f->fptr_mask & call->fptr_mask)
 			prune_callee(ctx, call, f);
@@ -342,9 +368,92 @@ static void check_call_site(const struct func *caller, const struct call_site *c
 	}
 }
 
+static bool str_in_list(const char *s, size_t len, const char *const *list)
+{
+	for (; *list; list++)
+		if (!strncmp(*list, s, len) && !(*list)[len])
+			return true;
+	return false;
+}
+
+/* Is a token of LIST in the name of F, as "free" is in "__ida_free.part.0"? */
+static bool name_has_token(const struct func *f, const char *const *list)
+{
+	const char *s = f->sym->name;
+
+	do {
+		size_t len = strcspn(s, "_.");
+
+		if (str_in_list(s, len, list))
+			return true;
+		s += len;
+	} while (*s++ == '_');
+	return false;
+}
+
+/* Is a parameter of F one of TYPES, or a pointer to one? */
+static bool has_param_type(const struct btf *btf, const struct func *f, const char *const *types)
+{
+	unsigned int i;
+
+	for (i = 0; f->proto && i < btf_vlen(f->proto); i++) {
+		const struct btf_type *t = btf__type_by_id(btf, btf_params(f->proto)[i].type);
+		const char *name;
+
+		while (btf_is_ptr(t) || btf_is_mod(t))
+			t = btf__type_by_id(btf, t->type);
+		name = btf__name_by_offset(btf, t->name_off);
+		if (str_in_list(name, strlen(name), types))
+			return true;
+	}
+	return false;
+}
+
+/* F runs a request of user space. Follow the direct calls whose error it returns */
+static void mark_user_visible(struct func *f)
+{
+	u32 i;
+
+	if (!f || f->user_visible)
+		return;
+	f->user_visible = true;
+	for (i = 0; i < f->nr_calls; i++)
+		if (f->calls[i].retval.returned)
+			mark_user_visible(f->calls[i].callee);
+}
+
+/* Heuristics for the cases which check_call_site() cannot detect */
+static void apply_heuristics(const struct btf *btf, struct func *f, bool verbose)
+{
+	const struct call_site self_call = { .callee = f };
+	struct prune_ctx ctx = {
+		.caller = f, .call = &self_call, .skip_user_visible = true, .verbose = verbose
+	};
+	bool teardown = name_has_token(f, teardown_tokens);
+	u32 i;
+
+	if (teardown &&
+	    (!f->user_visible || (f->fptr_mask && has_param_type(btf, f, release_types))))
+		ctx.reason = "teardown";
+	if (ctx.reason) {
+		/* prune_callee() skips a ->release(), which is user_visible */
+		remove_errnos(&ctx, f);
+		prune_call_targets(&ctx, &self_call);
+	}
+
+	for (i = 0; i < f->nr_calls; i++) {
+		ctx.call = &f->calls[i];
+		ctx.reason = NULL;
+		if (!ctx.call->retval.returned && teardown)
+			ctx.reason = "teardown";
+		if (ctx.reason)
+			prune_call_targets(&ctx, ctx.call);
+	}
+}
+
 void prune_errnos(const struct scan *s, bool verbose)
 {
-	const struct func *f;
+	struct func *f;
 	u32 i;
 
 	find_callbacks(s);
@@ -352,4 +461,12 @@ void prune_errnos(const struct scan *s, bool verbose)
 		for (i = 0; i < f->nr_calls; i++)
 			check_call_site(f, &f->calls[i], verbose);
 	apply_deny_list(s, verbose);
+	for_each_func(s, f)
+		if (!fnmatch("__*_sys_*", f->sym->name, 0) ||
+		    has_param_type(s->btf, f, request_types))
+			mark_user_visible(f);
+	/* Must be last: it stops at user_visible, and prune_callee() visits a function once */
+	for_each_func(s, f)
+		if (f->nr_values || f->nr_calls)
+			apply_heuristics(s->btf, f, verbose);
 }

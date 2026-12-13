@@ -30,6 +30,7 @@ struct func {
 	u32 nr_calls;
 	DECLARE_BITMAP(pruned, TEXT_NR_ERRNOS);
 	bool has_direct_caller;
+	bool user_visible;	/* Its error goes to user space, see mark_user_visible() */
 	u64 proto_hash;
 	struct hlist_node node;
 };
