@@ -73,6 +73,8 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 static void mlx5e_handle_rx_cqe(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
 static void mlx5e_handle_rx_cqe_mpwrq(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
 static void mlx5e_handle_rx_cqe_mpwrq_shampo(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
+static void
+mlx5e_shampo_flush_skb(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe, bool match);
 
 const struct mlx5e_rx_handlers mlx5e_rx_handlers_nic = {
 	.handle_rx_cqe       = mlx5e_handle_rx_cqe,
@@ -1527,10 +1529,8 @@ static bool mlx5e_shampo_complete_rx_cqe(struct mlx5e_rq *rq,
 		return true;
 
 	skb_reset_network_header(skb);
-	if (!skb_flow_dissect_flow_keys(skb, &rq->hw_gro_data->fk, 0)) {
-		napi_gro_receive(rq->cq.napi, skb);
-		rq->hw_gro_data->skb = NULL;
-	}
+	if (!skb_flow_dissect_flow_keys(skb, &rq->hw_gro_data->fk, 0))
+		mlx5e_shampo_flush_skb(rq, cqe, false);
 	return false;
 }
 
