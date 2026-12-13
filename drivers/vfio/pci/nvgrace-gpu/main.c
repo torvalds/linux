@@ -790,7 +790,7 @@ nvgrace_gpu_map_and_read(struct nvgrace_gpu_pci_core_device *nvdev,
 					     0, 0, false, VFIO_PCI_IO_WIDTH_8);
 	}
 
-	return ret;
+	return ret < 0 ? ret : 0;
 }
 
 /*
@@ -928,7 +928,7 @@ nvgrace_gpu_map_and_write(struct nvgrace_gpu_pci_core_device *nvdev,
 					     0, 0, true, VFIO_PCI_IO_WIDTH_8);
 	}
 
-	return ret;
+	return ret < 0 ? ret : 0;
 }
 
 /*
