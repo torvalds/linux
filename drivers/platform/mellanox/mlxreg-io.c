@@ -255,6 +255,15 @@ static int mlxreg_io_probe(struct platform_device *pdev)
 		return err;
 	}
 
+	/*
+	 * Publish the attributes only after io_lock is initialized.
+	 * Registration makes the sysfs files visible, and a show or
+	 * store locks io_lock.
+	 */
+	err = devm_mutex_init(&pdev->dev, &priv->io_lock);
+	if (err)
+		return err;
+
 	priv->hwmon = devm_hwmon_device_register_with_groups(&pdev->dev,
 							     "mlxreg_io",
 							      priv,
@@ -265,17 +274,7 @@ static int mlxreg_io_probe(struct platform_device *pdev)
 		return PTR_ERR(priv->hwmon);
 	}
 
-	mutex_init(&priv->io_lock);
-	dev_set_drvdata(&pdev->dev, priv);
-
 	return 0;
-}
-
-static void mlxreg_io_remove(struct platform_device *pdev)
-{
-	struct mlxreg_io_priv_data *priv = dev_get_drvdata(&pdev->dev);
-
-	mutex_destroy(&priv->io_lock);
 }
 
 static struct platform_driver mlxreg_io_driver = {
@@ -283,7 +282,6 @@ static struct platform_driver mlxreg_io_driver = {
 	    .name = "mlxreg-io",
 	},
 	.probe = mlxreg_io_probe,
-	.remove = mlxreg_io_remove,
 };
 
 module_platform_driver(mlxreg_io_driver);
