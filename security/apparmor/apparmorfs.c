@@ -2086,19 +2086,20 @@ static struct dentry *ns_mkdir_op(const struct mnt_idmap *idmap, struct inode *d
 				  struct dentry *dentry, umode_t mode)
 {
 	struct aa_ns *ns, *parent;
-	/* TODO: improve permission check */
 	struct aa_label *label;
 	int error;
 	bool needput;
 
+	parent = get_ns_common_ref(dir->i_private);
 	label = begin_current_label_crit_section(&needput);
-	error = aa_may_manage_policy(current_cred(), label, NULL, NULL,
+	error = aa_may_manage_policy(current_cred(), label, parent, NULL,
 				     AA_MAY_LOAD_POLICY);
 	end_current_label_crit_section(label, needput);
-	if (error)
+	if (error) {
+		aa_put_ns(parent);
 		return ERR_PTR(error);
+	}
 
-	parent = get_ns_common_ref(dir->i_private);
 	AA_BUG(d_inode(ns_subns_dir(parent)) != dir);
 
 	/* we have to unlock and then relock to get locking order right
@@ -2143,19 +2144,20 @@ out:
 static int ns_rmdir_op(struct inode *dir, struct dentry *dentry)
 {
 	struct aa_ns *ns, *parent;
-	/* TODO: improve permission check */
 	struct aa_label *label;
 	bool needput;
 	int error;
 
+	parent = get_ns_common_ref(dir->i_private);
 	label = begin_current_label_crit_section(&needput);
-	error = aa_may_manage_policy(current_cred(), label, NULL, NULL,
+	error = aa_may_manage_policy(current_cred(), label, parent, NULL,
 				     AA_MAY_LOAD_POLICY);
 	end_current_label_crit_section(label, needput);
-	if (error)
+	if (error) {
+		aa_put_ns(parent);
 		return error;
+	}
 
-	parent = get_ns_common_ref(dir->i_private);
 	/* rmdir calls the generic securityfs functions to remove files
 	 * from the apparmor dir. It is up to the apparmor ns locking
 	 * to avoid races.
