@@ -4450,6 +4450,7 @@
 			maximum-speed = "high-speed";
 			usb-role-switch;
 			dma-coherent;
+			wakeup-source;
 
 			port {
 				usb2_role_switch: endpoint {
