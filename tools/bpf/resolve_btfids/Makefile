@@ -113,6 +113,7 @@ $(BINARY): $(BPFOBJ) $(SUBCMDOBJ) $(BINARY_IN)
 clean_objects := $(wildcard $(OUTPUT)/*.o                \
                             $(OUTPUT)/.*.o.cmd           \
                             $(OUTPUT)/.*.o.d             \
+                            $(OUTPUT)/fmodret_deny.h     \
                             $(LIBBPF_OUT)                \
                             $(LIBBPF_DESTDIR)            \
                             $(SUBCMD_OUT)                \

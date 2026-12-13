@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Functions which get no fmod_ret tag: a skip does harm, and the scan may not
+# see that. One name on each line. It holds for vmlinux and for each module,
+# and is ignored where there is no such function. If the scan sees that a listed
+# function returns the error of a callee, and the callee is in no table, it gets
+# no tag either.
+
+# arch/arm64/kernel
+aarch64_insn_patch_text_nosync
+aarch64_insn_read
+aarch64_insn_write
+
+# crypto
+crypto_skcipher_setkey
+
+# drivers/infiniband/core
+cma_netdev_callback
+ib_del_sub_device_and_put
+ib_device_set_netns_put
+
+# drivers/md
+dm_io
+
+# drivers/net
+__veth_napi_enable_range
+geneve_fill_info
+
+# drivers/net/ipvlan
+ipvlan_nl_fillinfo
+
+# drivers/net/netdevsim
+nsim_vlan_rx_kill_vid
+
+# fs
+__d_obtain_alias
+block_page_mkwrite
+get_anon_bdev
+insert_inode_locked4
+lock_two_directories
+path_umount
+pidfd_pid
+vfs_mkdir
+
+# fs/btrfs
+add_inode_ref
+alloc_workspace
+btrfs_check_leaf
+btrfs_check_node
+btrfs_compress_filemap_get_folio
+btrfs_create_io_em
+btrfs_dio_iomap_next
+btrfs_lookup_csum
+btrfs_lookup_data_extent
+btrfs_verify_level_key
+lzo_alloc_workspace
+read_extent_buffer_to_user_nofault
+replay_one_extent
+setup_cluster_no_bitmap
+zlib_alloc_workspace
+zstd_alloc_workspace
+
+# fs/ext4
+ext4_sync_fs
+
+# fs/f2fs
+f2fs_move_inline_dirents
+
+# fs/iomap
+__iomap_dio_read_simple
+
+# fs/jbd2
+jbd2__journal_start
+jbd2_journal_invalidate_folio
+
+# fs/netfs
+netfs_wait_for_in_progress
+
+# fs/xfs
+xfs_iflush_cluster
+
+# io_uring
+io_recvmsg_prep
+io_send_zc_prep
+io_sendmsg_prep
+
+# ipc
+ipc_obtain_object_check
+ipc_obtain_object_idr
+
+# kernel
+idle_thread_get
+tracepoint_probe_unregister
+
+# lib/crypto
+__aes_preparekey
+aes_xts_preparekey
+
+# lib/lzo
+lzo1x_decompress_safe
+
+# lib/zlib_deflate
+zlib_deflate
+
+# mm
+__filemap_get_folio_mpol
+copy_from_kernel_nofault
+copy_to_kernel_nofault
+filemap_read_folio
+ksm_get_folio
+sysfs_slab_add
+
+# net/core
+dev_xdp_install
+page_pool_create_percpu
+rtnetlink_put_metrics
+sk_msg_clone
+
+# net/devlink
+devlink_compat_phys_port_name_get
+
+# net/ipv4
+__inet_inherit_port
+fib4_rule_fill
+
+# net/ipv6
+__ip6_del_rt
+fib6_ifdown
+fib6_rule_fill
+
+# net/mpls
+mpls_ifdown
+
+# net/netfilter
+nfnetlink_unicast
+
+# net/sched
+clsact_init
+ingress_init
+
+# net/sunrpc
+rpc_malloc
+unx_lookup_cred
+
+# security/keys
+call_sbin_request_key

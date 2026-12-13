@@ -22,6 +22,11 @@ HOSTCFLAGS_fmodret_scan.o += -O2
 HOSTCFLAGS_text_flow.o += -O2
 HOSTCFLAGS_text_retval.o += -O2
 
+HOSTCFLAGS_fmodret_calls.o += -I$(OUTPUT)
+$(OUTPUT)fmodret_calls.o: $(OUTPUT)fmodret_deny.h
+$(OUTPUT)fmodret_deny.h: fmodret_deny.list
+	$(Q)$(call echo-cmd,gen)sed 's/#.*//; s/[[:alnum:]_]\{1,\}/"&",/' $< > $@
+
 # LLVM's C++ API may have moved on, see Makefile
 $(OUTPUT)text_mc.o: cmd_cxx_o_c += $(or_llvm_mc_help)
 

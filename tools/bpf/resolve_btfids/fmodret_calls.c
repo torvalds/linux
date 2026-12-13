@@ -302,6 +302,27 @@ static void find_callbacks(const struct scan *s)
 	}
 }
 
+/* Prune the errors of the functions in fmodret_deny.list, and those which they pass on */
+static void apply_deny_list(const struct scan *s, bool verbose)
+{
+	static const char *const names[] = {
+#include <fmodret_deny.h>
+	};
+	struct call_site self_call = {};
+	struct prune_ctx ctx = { .call = &self_call, .reason = "deny_list", .verbose = verbose };
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		const struct image_func *sym = image_func(s->img, names[i]);
+
+		if (!sym)
+			continue;
+		self_call.callee = scan_func_at(s, sym->addr);
+		ctx.caller = self_call.callee;
+		prune_call_targets(&ctx, &self_call);
+	}
+}
+
 static void check_call_site(const struct func *caller, const struct call_site *call, bool verbose)
 {
 	struct prune_ctx ctx = { .caller = caller, .call = call, .verbose = verbose };
@@ -330,4 +351,5 @@ void prune_errnos(const struct scan *s, bool verbose)
 	for_each_func(s, f)
 		for (i = 0; i < f->nr_calls; i++)
 			check_call_site(f, &f->calls[i], verbose);
+	apply_deny_list(s, verbose);
 }

@@ -122,33 +122,6 @@ static bool is_seq_op(const struct btf *btf, const struct btf_type *func)
 	return false;
 }
 
-static bool excluded_by_name(const char *name)
-{
-	static const char *const names[] = {
-		"copy_from_kernel_nofault",
-		"copy_to_kernel_nofault",
-		"aarch64_insn_read",
-		"aarch64_insn_write",
-		"aarch64_insn_patch_text_nosync",
-		"tracepoint_probe_unregister",
-		/* The error is right, but a skip breaks the caller */
-		"vfs_mkdir",
-		"lock_two_directories",
-		"btrfs_lookup_csum",
-		"ipc_obtain_object_idr",
-		"idle_thread_get",
-		"pidfd_pid",
-		"ksm_get_folio",
-		"__d_obtain_alias",
-	};
-	unsigned int i;
-
-	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
-		if (!strcmp(name, names[i]))
-			return true;
-	return false;
-}
-
 /* bpf_*() and __bpf_*() */
 static bool excluded_by_prefix(const char *name, bool vmlinux)
 {
@@ -406,8 +379,6 @@ int fmodret_tag(Elf *elf, struct btf *btf, const char *deny_path, int verbose)
 		name = btf__name_by_offset(btf, t->name_off);
 		func = image_func(&img, name);
 		if (!func || !strcmp(func->section, ".init.text"))
-			continue;
-		if (excluded_by_name(name))
 			continue;
 		if (excluded_by_prefix(name, !base))
 			continue;
