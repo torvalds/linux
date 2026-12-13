@@ -9,6 +9,7 @@
  * Copyright 2022  Aleksa Savic <savicaleksa83@gmail.com>
  */
 
+#include <linux/cleanup.h>
 #include <linux/debugfs.h>
 #include <linux/hid.h>
 #include <linux/hwmon.h>
@@ -810,9 +811,8 @@ static int kraken3_raw_event(struct hid_device *hdev, struct hid_report *report,
 	return 0;
 }
 
-static int kraken3_init_device(struct hid_device *hdev)
+static int kraken3_init_device(struct kraken3_data *priv)
 {
-	struct kraken3_data *priv = hid_get_drvdata(hdev);
 	int ret;
 
 	/* Set the polling interval */
@@ -847,11 +847,25 @@ static int kraken3_get_fw_ver(struct hid_device *hdev)
 	return 0;
 }
 
+/*
+ * Serializes hid_get/set_drvdata() and kraken3_reset_resume() against
+ * kraken3_probe() and kraken3_remove(), since hid_driver_reset_resume()
+ * does not hold hdev's device or input locks.
+ */
+static DEFINE_MUTEX(kraken3_pm_lock);
+
 static int kraken3_reset_resume(struct hid_device *hdev)
 {
+	struct kraken3_data *priv;
 	int ret;
 
-	ret = kraken3_init_device(hdev);
+	guard(mutex)(&kraken3_pm_lock);
+
+	priv = hid_get_drvdata(hdev);
+	if (!priv)
+		return 0;
+
+	ret = kraken3_init_device(priv);
 	if (ret)
 		hid_err(hdev, "req init (reset_resume) failed with %d\n", ret);
 
@@ -894,7 +908,6 @@ static int kraken3_probe(struct hid_device *hdev, const struct hid_device_id *id
 		return -ENOMEM;
 
 	priv->hdev = hdev;
-	hid_set_drvdata(hdev, priv);
 
 	/*
 	 * Initialize ->updated to STATUS_VALIDITY in the past, making
@@ -961,8 +974,11 @@ static int kraken3_probe(struct hid_device *hdev, const struct hid_device_id *id
 	init_completion(&priv->status_report_processed);
 	spin_lock_init(&priv->status_completion_lock);
 
+	scoped_guard(mutex, &kraken3_pm_lock)
+		hid_set_drvdata(hdev, priv);
+
 	hid_device_io_start(hdev);
-	ret = kraken3_init_device(hdev);
+	ret = kraken3_init_device(priv);
 	if (ret < 0) {
 		hid_err(hdev, "device init failed with %d\n", ret);
 		goto fail_and_stop_io;
@@ -986,6 +1002,8 @@ static int kraken3_probe(struct hid_device *hdev, const struct hid_device_id *id
 
 fail_and_stop_io:
 	hid_device_io_stop(hdev);
+	scoped_guard(mutex, &kraken3_pm_lock)
+		hid_set_drvdata(hdev, NULL);
 fail_and_close:
 	hid_hw_close(hdev);
 fail_and_stop:
@@ -995,7 +1013,12 @@ fail_and_stop:
 
 static void kraken3_remove(struct hid_device *hdev)
 {
-	struct kraken3_data *priv = hid_get_drvdata(hdev);
+	struct kraken3_data *priv;
+
+	scoped_guard(mutex, &kraken3_pm_lock) {
+		priv = hid_get_drvdata(hdev);
+		hid_set_drvdata(hdev, NULL);
+	}
 
 	debugfs_remove_recursive(priv->debugfs);
 	hwmon_device_unregister(priv->hwmon_dev);
