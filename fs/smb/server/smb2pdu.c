@@ -12020,22 +12020,22 @@ static int fsctl_validate_negotiate_info(struct ksmbd_conn *conn,
 	dialect = ksmbd_lookup_dialect_by_id(neg_req->Dialects,
 					     neg_req->DialectCount);
 	if (dialect == BAD_PROT_ID || dialect != conn->dialect) {
-		ret = -EINVAL;
+		ret = -ECONNABORTED;
 		goto err_out;
 	}
 
 	if (memcmp(neg_req->Guid, conn->ClientGUID, SMB2_CLIENT_GUID_SIZE)) {
-		ret = -EINVAL;
+		ret = -ECONNABORTED;
 		goto err_out;
 	}
 
 	if (le16_to_cpu(neg_req->SecurityMode) != conn->cli_sec_mode) {
-		ret = -EINVAL;
+		ret = -ECONNABORTED;
 		goto err_out;
 	}
 
 	if (le32_to_cpu(neg_req->Capabilities) != conn->cli_cap) {
-		ret = -EINVAL;
+		ret = -ECONNABORTED;
 		goto err_out;
 	}
 
@@ -12525,6 +12525,12 @@ int smb2_ioctl(struct ksmbd_work *work)
 			goto out;
 		}
 
+		/* MS-SMB2 3.3.5.15.12 ends the connection in these cases. */
+		if (conn->dialect == SMB311_PROT_ID ||
+		    le32_to_cpu(req->MaxOutputResponse) <
+		    sizeof(struct validate_negotiate_info_rsp))
+			goto abort_conn;
+
 		if (in_buf_len < offsetof(struct validate_negotiate_info_req,
 					  Dialects)) {
 			ret = -EINVAL;
@@ -12540,6 +12546,8 @@ int smb2_ioctl(struct ksmbd_work *work)
 			(struct validate_negotiate_info_req *)buffer,
 			(struct validate_negotiate_info_rsp *)&rsp->Buffer[0],
 			in_buf_len);
+		if (ret == -ECONNABORTED)
+			goto abort_conn;
 		if (ret < 0)
 			goto out;
 
@@ -12911,6 +12919,12 @@ out:
 out2:
 	smb2_set_err_rsp(work);
 	return ret;
+
+abort_conn:
+	pr_err_ratelimited("Invalid negotiate info from client, disconnecting\n");
+	work->send_no_response = 1;
+	ksmbd_conn_abort(conn);
+	return -ECONNABORTED;
 }
 
 /**
