@@ -648,6 +648,7 @@ static int alloc_rsp_fq_cpu(struct device *qidev, unsigned int cpu)
 	ret = qman_init_fq(fq, QMAN_INITFQ_FLAG_SCHED, &opts);
 	if (ret) {
 		dev_err(qidev, "Rsp FQ init failed\n");
+		qman_destroy_fq(fq);
 		kfree(fq);
 		return -ENODEV;
 	}
