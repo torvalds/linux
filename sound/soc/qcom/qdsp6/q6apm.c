@@ -903,7 +903,12 @@ static int apm_probe(gpr_device_t *gdev)
 
 	idr_init(&apm->modules_idr);
 
-	dev_set_drvdata(dev, apm);
+	/*
+	 * Publish the driver data before the state query below can be
+	 * answered; the callback pairs with this through
+	 * smp_load_acquire().
+	 */
+	smp_store_release(&dev->driver_data, apm);
 	g_apm = apm;
 
 	q6apm_get_apm_state(apm);
@@ -941,7 +946,8 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 {
 	gpr_device_t *gdev = priv;
 	struct audioreach_graph_info *info;
-	struct q6apm *apm = dev_get_drvdata(&gdev->dev);
+	/* Pairs with the release store in apm_probe(). */
+	struct q6apm *apm = smp_load_acquire(&gdev->dev.driver_data);
 	struct apm_cmd_rsp_shared_mem_map_regions *rsp;
 	struct device *dev = &gdev->dev;
 	struct gpr_ibasic_rsp_result_t *result;
