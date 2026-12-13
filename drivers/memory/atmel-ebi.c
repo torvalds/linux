@@ -333,8 +333,7 @@ static int atmel_ebi_dev_setup(struct atmel_ebi *ebi, struct device_node *np,
 		return -EINVAL;
 	}
 
-	ebid = devm_kzalloc(ebi->dev, struct_size(ebid, configs, numcs),
-			    GFP_KERNEL);
+	ebid = devm_kzalloc_flex(ebi->dev, *ebid, configs, numcs);
 	if (!ebid)
 		return -ENOMEM;
 
@@ -542,7 +541,7 @@ static int atmel_ebi_probe(struct platform_device *pdev)
 	struct clk *clk;
 	u32 val;
 
-	ebi = devm_kzalloc(dev, sizeof(*ebi), GFP_KERNEL);
+	ebi = devm_kzalloc_obj(dev, *ebi);
 	if (!ebi)
 		return -ENOMEM;
 
