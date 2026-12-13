@@ -158,7 +158,7 @@ def main():
             if table_fmt:
                 print(stats.table_row_str())
             else:
-                print(stats.dict(now))
+                print(json.dumps(stats.dict(now)))
 
         if interval == 0:
             break
