@@ -11,8 +11,34 @@ aarch64_insn_patch_text_nosync
 aarch64_insn_read
 aarch64_insn_write
 
+# arch/x86/pci
+pci_conf1_read
+pci_conf1_write
+pci_conf2_read
+pci_conf2_write
+pci_mmcfg_read
+pci_mmcfg_read_numachip
+pci_mmcfg_write
+pci_mmcfg_write_numachip
+
+# block
+bfq_init_queue
+bio_split
+blk_mq_init_sched
+blkcg_activate_policy
+dd_init_sched
+elevator_switch
+kyber_init_hctx
+
 # crypto
 crypto_skcipher_setkey
+
+# drivers/gpu/drm
+__drm_crtc_init_with_planes
+__drm_encoder_init
+__drm_universal_plane_init
+drm_connector_init
+drm_connector_init_with_ddc
 
 # drivers/infiniband/core
 cma_netdev_callback
@@ -21,63 +47,150 @@ ib_device_set_netns_put
 
 # drivers/md
 dm_io
+dm_prepare_ioctl
 
 # drivers/net
 __veth_napi_enable_range
 geneve_fill_info
+tun_xdp
+veth_xdp
+virtnet_xdp
+
+# drivers/net/bonding
+bond_xdp
 
 # drivers/net/ipvlan
 ipvlan_nl_fillinfo
 
 # drivers/net/netdevsim
+nsim_bpf
 nsim_vlan_rx_kill_vid
+
+# drivers/scsi
+scsi_dh_attached_handler_name
+
+# drivers/tty
+tty_ldisc_failto
+
+# drivers/virtio
+virtio_device_reset_prepare
 
 # fs
 __d_obtain_alias
+__d_path
+__vfs_removexattr
 block_page_mkwrite
+bmap
+d_absolute_path
+do_dup2
+find_inode
+find_inode_fast
+generic_setlease
 get_anon_bdev
+insert_inode_locked
 insert_inode_locked4
+kernel_setlease
+lease_modify
 lock_two_directories
+lookup_noperm_positive_unlocked
+lookup_one_positive_unlocked
+page_cache_pipe_buf_confirm
 path_umount
 pidfd_pid
 vfs_mkdir
 
 # fs/btrfs
 add_inode_ref
+add_tree_block
 alloc_workspace
+btrfs_add_swapfile_pin
+btrfs_alloc_device
 btrfs_check_leaf
 btrfs_check_node
 btrfs_compress_filemap_get_folio
 btrfs_create_io_em
 btrfs_dio_iomap_next
+btrfs_fill_inode
+btrfs_inode_delayed_dir_index_count
 btrfs_lookup_csum
 btrfs_lookup_data_extent
 btrfs_verify_level_key
+btrfs_xattr_handler_get_security
 lzo_alloc_workspace
+qgroup_rescan_init
 read_extent_buffer_to_user_nofault
 replay_one_extent
 setup_cluster_no_bitmap
 zlib_alloc_workspace
 zstd_alloc_workspace
 
+# fs/crypto
+fscrypt_get_policy
+
+# fs/ecryptfs
+ecryptfs_decode_and_decrypt_filename
+
+# fs/exportfs
+exportfs_decode_fh
+exportfs_decode_fh_raw
+
 # fs/ext4
 ext4_sync_fs
 
 # fs/f2fs
+do_convert_inline_dir
+f2fs_get_new_data_folio
 f2fs_move_inline_dirents
+f2fs_move_rehashed_dirents
+
+# fs/fuse
+fuse_chan_send_bg
+fuse_copy_fill
+fuse_dev_do_write
+fuse_dev_write
+fuse_simple_background
+fuse_xattr_get
 
 # fs/iomap
 __iomap_dio_read_simple
 
 # fs/jbd2
+do_one_pass
 jbd2__journal_start
+jbd2_journal_init_inode
 jbd2_journal_invalidate_folio
+jbd2_journal_load
+journal_init_common
+
+# fs/kernfs
+kernfs_vfs_xattr_get
 
 # fs/netfs
 netfs_wait_for_in_progress
+rolling_buffer_init
+
+# fs/nls
+utf32_to_utf8
+
+# fs/overlayfs
+ovl_fileattr_get
+ovl_real_fileattr_get
+ovl_verify_fh
 
 # fs/xfs
 xfs_iflush_cluster
+xfs_vn_setattr_size
+xlog_recover_process
+xlog_valid_rec_header
+
+# fs/xfs/libxfs
+xfs_initialize_perag
+xfs_initialize_rtgroups
+xfs_update_last_ag_size
+xfs_update_last_rtgroup_size
+
+# fs/xfs/scrub
+xchk_inode_is_allocated
 
 # io_uring
 io_recvmsg_prep
@@ -85,15 +198,28 @@ io_send_zc_prep
 io_sendmsg_prep
 
 # ipc
+compat_do_msg_fill
+do_msg_fill
 ipc_obtain_object_check
 ipc_obtain_object_idr
+msg_insert
 
 # kernel
 idle_thread_get
 tracepoint_probe_unregister
 
+# kernel/irq
+generic_handle_domain_irq
+
+# kernel/time
+posix_cpu_timer_set
+
 # lib/crypto
 __aes_preparekey
+aes_cmac_preparekey
+aes_expandkey
+aes_prepareenckey
+aes_preparekey
 aes_xts_preparekey
 
 # lib/lzo
@@ -104,17 +230,22 @@ zlib_deflate
 
 # mm
 __filemap_get_folio_mpol
+__memcg_list_lru_alloc
 copy_from_kernel_nofault
 copy_to_kernel_nofault
 filemap_read_folio
 ksm_get_folio
 sysfs_slab_add
 
+# net/8021q
+vlan_vid_add
+
 # net/core
 dev_xdp_install
 page_pool_create_percpu
 rtnetlink_put_metrics
 sk_msg_clone
+skb_copy_datagram_from_iter
 
 # net/devlink
 devlink_compat_phys_port_name_get
@@ -122,28 +253,55 @@ devlink_compat_phys_port_name_get
 # net/ipv4
 __inet_inherit_port
 fib4_rule_fill
+inet_shutdown
 
 # net/ipv6
 __ip6_del_rt
+__ip6_del_rt_siblings
 fib6_ifdown
 fib6_rule_fill
 
 # net/mpls
 mpls_ifdown
 
+# net/mptcp
+mptcp_sched_get_send
+
 # net/netfilter
+nf_flow_offload_xdp_setup
 nfnetlink_unicast
 
 # net/sched
 clsact_init
 ingress_init
 
+# net/sctp
+sctp_sendmsg_to_asoc
+
 # net/sunrpc
 rpc_malloc
 unx_lookup_cred
 
+# net/sunrpc/auth_gss
+gss_validate
+
+# net/unix
+unix_shutdown
+
+# net/xfrm
+xfrm_policy_inexact_insert
+
+# security/apparmor
+aa_path_name
+
 # security/keys
 call_sbin_request_key
+key_unlink
+keyring_preparse
+keyring_restrict
+
+# sound/core/seq
+snd_seq_kernel_client_ctl
 
 # tools/testing/selftests/bpf/test_kmods
 bpf_testmod_retval_deny_list
