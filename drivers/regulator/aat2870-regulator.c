@@ -114,26 +114,33 @@ static const unsigned int aat2870_ldo_voltages[] = {
 		},					\
 	}
 
-static struct aat2870_regulator aat2870_regulators[] = {
+static const struct aat2870_regulator aat2870_regulators[] = {
 	AAT2870_LDO(LDOA),
 	AAT2870_LDO(LDOB),
 	AAT2870_LDO(LDOC),
 	AAT2870_LDO(LDOD),
 };
 
-static struct aat2870_regulator *aat2870_get_regulator(int id)
+static struct aat2870_regulator *aat2870_get_regulator(struct device *dev,
+						       int id)
 {
-	struct aat2870_regulator *ri = NULL;
+	const struct aat2870_regulator *template = NULL;
+	struct aat2870_regulator *ri;
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(aat2870_regulators); i++) {
-		ri = &aat2870_regulators[i];
-		if (ri->desc.id == id)
+		if (aat2870_regulators[i].desc.id == id) {
+			template = &aat2870_regulators[i];
 			break;
+		}
 	}
 
-	if (i == ARRAY_SIZE(aat2870_regulators))
-		return NULL;
+	if (!template)
+		return ERR_PTR(-EINVAL);
+
+	ri = devm_kmemdup(dev, template, sizeof(*ri), GFP_KERNEL);
+	if (!ri)
+		return ERR_PTR(-ENOMEM);
 
 	ri->enable_addr = AAT2870_LDO_EN;
 	ri->enable_shift = id - AAT2870_ID_LDOA;
@@ -153,10 +160,11 @@ static int aat2870_regulator_probe(struct platform_device *pdev)
 	struct regulator_config config = { };
 	struct regulator_dev *rdev;
 
-	ri = aat2870_get_regulator(pdev->id);
-	if (!ri) {
-		dev_err(&pdev->dev, "Invalid device ID, %d\n", pdev->id);
-		return -EINVAL;
+	ri = aat2870_get_regulator(&pdev->dev, pdev->id);
+	if (IS_ERR(ri)) {
+		if (PTR_ERR(ri) == -EINVAL)
+			dev_err(&pdev->dev, "Invalid device ID, %d\n", pdev->id);
+		return PTR_ERR(ri);
 	}
 	ri->aat2870 = dev_get_drvdata(pdev->dev.parent);
 
