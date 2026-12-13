@@ -413,6 +413,9 @@ int vfio_pci_ioeventfd(struct vfio_pci_core_device *vdev, loff_t offset,
 	if (bar > VFIO_PCI_BAR5_REGION_INDEX)
 		return -EINVAL;
 
+	if (!IS_ALIGNED(pos, count))
+		return -EINVAL;
+
 	if (pos + count > vfio_pci_bar_len(vdev, bar))
 		return -EINVAL;
 
