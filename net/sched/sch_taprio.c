@@ -2755,6 +2755,11 @@ static void __exit taprio_module_exit(void)
 {
 	unregister_qdisc(&taprio_qdisc_ops);
 	unregister_netdevice_notifier(&taprio_device_notifier);
+
+	/* Wait for outstanding taprio call_rcu() callbacks before the module
+	 * text can be freed.
+	 */
+	rcu_barrier();
 }
 
 module_init(taprio_module_init);
