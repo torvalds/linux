@@ -80,7 +80,7 @@ struct text_insn {
 	/* For the user of the decoder */
 	u64 addr;
 	u32 target;	/* the index of the instruction at imm */
-	/* Of a TEXT_CALL: the registers with pointers to objects which the callee changes */
+	/* The registers with pointers to objects which it, or its callee, changes */
 	u32 pointers;
 	bool no_args, noreturn, preserve_all;	/* Of a TEXT_CALL: what is known about the callee */
 };

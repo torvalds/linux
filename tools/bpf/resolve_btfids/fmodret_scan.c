@@ -224,6 +224,13 @@ static int analyze_func(struct scan *s, struct func *f)
 		return err;
 	if (!has_entry_nop(flow, f->addr))
 		return 0;
+	/*
+	 * A store to an object of the caller is an effect as well: the caller may rely on
+	 * "*len = 0" after an error. Leave the entry points alone, which are in tables.
+	 */
+	for (i = 0; i < flow->nr_insns && !f->fptr_mask; i++)
+		if (flow->insns[i].store)
+			flow->insns[i].pointers = flow->insns[i].base;
 	s->flow.entry = f->addr;
 	s->flow.args = f->pointers;
 	text_flow_fold(&s->flow);

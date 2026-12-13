@@ -30,8 +30,8 @@ struct text_facts {
 
 /*
  * What has the function done to the objects of its caller when it returns a
- * value? An effect is a call which hands a pointer that is based on a pointer
- * argument to a callee which changes the object, see text_insn.pointers. The
+ * value? An effect is a call or a store which changes an object through a
+ * pointer that is based on a pointer argument, see text_insn.pointers. The
  * sets above stop at an effect: they are about the paths without one. A forward
  * may data flow analysis finds the effects, and the paths from the entry.
  */

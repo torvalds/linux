@@ -38,6 +38,8 @@ static const struct mc_pattern arm64_patterns[] = {
 	{ "LDRWui", ADDRESS(1, 2, 4) }, { "LDRXui", ADDRESS(1, 2, 8) },
 	{ "STRWui", ADDRESS(1, 2, 4) }, { "STRXui", ADDRESS(1, 2, 8) },
 	WX("LDUR", "i", ADDRESS(1, 2, 1)), WX("STUR", "i", ADDRESS(1, 2, 1)),
+	{ "STRBBui", ADDRESS(1, 2, 1) }, { "STRHHui", ADDRESS(1, 2, 2) },
+	{ "STPWi", ADDRESS(2, 3, 4) }, { "STPXi", ADDRESS(2, 3, 8) },
 	/* HINT: nop, bti, yield, wfe ... */
 	{ "HINT", TEXT_OTHER }, { "AUTIASP", TEXT_OTHER }, { "PRFMui", TEXT_OTHER },
 	{ "HINT", TEXT_OTHER, .nop = true, .predicates = { IMM(0, 0) } },	/* nop */

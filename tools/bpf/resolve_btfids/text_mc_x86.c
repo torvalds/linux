@@ -50,6 +50,7 @@ static const struct mc_pattern x86_patterns[] = {
 	{ "MOV32rm", MEM(1) }, { "MOV64rm", MEM(1) }, { "MOVSX64rm32", MEM(1) },
 	{ "MOV32mr", MEM(0) }, { "MOV64mr", MEM(0) },
 	{ "MOV32mi", MEM(0) }, { "MOV64mi32", MEM(0) },
+	{ "MOV8mr", MEM(0) }, { "MOV16mr", MEM(0) }, { "MOV8mi", MEM(0) }, { "MOV16mi", MEM(0) },
 	{ "LOCK_PREFIX",	TEXT_OTHER },
 	{ "NOOPL",		TEXT_OTHER, .nop = true },
 	{ "NOOPW",		TEXT_OTHER, .nop = true },
