@@ -5738,6 +5738,7 @@
 				power-domains = <&rpmhpd SC7280_CX>;
 
 				#sound-dai-cells = <0>;
+				sound-name-prefix = "DisplayPort0";
 
 				status = "disabled";
 
