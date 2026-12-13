@@ -136,7 +136,7 @@ static int xway_stp_set(struct gpio_chip *gc, unsigned int gpio, int val)
  *
  * Same as xway_stp_set, always returns 0.
  */
-static int xway_stp_dir_out(struct gpio_chip *gc, unsigned gpio, int val)
+static int xway_stp_dir_out(struct gpio_chip *gc, unsigned int gpio, int val)
 {
 	return xway_stp_set(gc, gpio, val);
 }
@@ -148,7 +148,7 @@ static int xway_stp_dir_out(struct gpio_chip *gc, unsigned gpio, int val)
  *
  * We mask out the HW driven pins
  */
-static int xway_stp_request(struct gpio_chip *gc, unsigned gpio)
+static int xway_stp_request(struct gpio_chip *gc, unsigned int gpio)
 {
 	struct xway_stp *chip = gpiochip_get_data(gc);
 
