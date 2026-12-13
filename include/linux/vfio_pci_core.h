@@ -163,6 +163,15 @@ struct vfio_pci_core_device {
 	struct list_head	dmabufs;
 };
 
+#define VFIO_PCI_EXCLUDE_READ	BIT(0)
+#define VFIO_PCI_EXCLUDE_WRITE	BIT(1)
+
+struct vfio_pci_excluded_range {
+	struct list_head	entry;
+	struct range		range;
+	u32			flags;
+};
+
 enum vfio_pci_io_width {
 	VFIO_PCI_IO_WIDTH_1 = 1,
 	VFIO_PCI_IO_WIDTH_2 = 2,
@@ -207,7 +216,7 @@ void vfio_pci_core_finish_enable(struct vfio_pci_core_device *vdev);
 ssize_t vfio_pci_core_do_io_rw(struct vfio_pci_core_device *vdev, bool test_mem,
 			       void __iomem *io, char __user *buf,
 			       loff_t off, size_t count,
-			       const struct range *excluded, bool iswrite,
+			       struct list_head *excluded, bool iswrite,
 			       enum vfio_pci_io_width max_width);
 bool __vfio_pci_memory_enabled(struct vfio_pci_core_device *vdev);
 bool vfio_pci_core_range_intersect_range(loff_t buf_start, size_t buf_cnt,

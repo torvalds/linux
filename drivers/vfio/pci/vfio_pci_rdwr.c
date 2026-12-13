@@ -172,42 +172,61 @@ static ssize_t __vfio_pci_do_io_rw(struct vfio_pci_core_device *vdev,
 	return done;
 }
 
+static int vfio_pci_fill_reads(char __user *buf, size_t len)
+{
+	u8 val = 0xFF;
+
+	for (size_t i = 0; i < len; i++)
+		if (copy_to_user(buf + i, &val, 1))
+			return -EFAULT;
+
+	return 0;
+}
+
 /*
  * Read or write from an __iomem region (MMIO or I/O port) with an optional
- * excluded range which is inaccessible.  The excluded range drops writes and
- * fills reads with -1.  This is intended for handling MSI-X vector tables and
- * leftover space for ROM BARs.
+ * list of excluded ranges, sorted by start and not overlapping.  A range
+ * excluded from the access drops writes and fills reads with -1.  This is
+ * intended for handling MSI-X vector tables and leftover space for ROM BARs.
  */
 ssize_t vfio_pci_core_do_io_rw(struct vfio_pci_core_device *vdev, bool test_mem,
 			       void __iomem *io, char __user *buf,
 			       loff_t off, size_t count,
-			       const struct range *excluded, bool iswrite,
+			       struct list_head *excluded, bool iswrite,
 			       enum vfio_pci_io_width max_width)
 {
+	u32 flag = iswrite ? VFIO_PCI_EXCLUDE_WRITE : VFIO_PCI_EXCLUDE_READ;
+	struct vfio_pci_excluded_range *x;
 	u64 pos = off, end = off + count;
 	ssize_t ret;
 	size_t len;
 
-	if (excluded && excluded->start < end && excluded->end >= pos) {
-		if (pos < excluded->start) {
-			len = excluded->start - pos;
-			ret = __vfio_pci_do_io_rw(vdev, test_mem, io, buf, pos,
-						  len, iswrite, max_width);
-			if (ret < 0)
-				return ret;
+	if (excluded) {
+		list_for_each_entry(x, excluded, entry) {
+			if (!(x->flags & flag) || x->range.end < pos)
+				continue;
+			if (x->range.start >= end)
+				break;
+
+			if (pos < x->range.start) {
+				len = x->range.start - pos;
+				ret = __vfio_pci_do_io_rw(vdev, test_mem, io,
+							  buf + pos - off,
+							  pos, len, iswrite,
+							  max_width);
+				if (ret < 0)
+					return ret;
+				pos += len;
+			}
+
+			len = min(end, x->range.end + 1) - pos;
+			if (!iswrite) {
+				ret = vfio_pci_fill_reads(buf + pos - off, len);
+				if (ret)
+					return ret;
+			}
 			pos += len;
 		}
-
-		len = min(end, excluded->end + 1) - pos;
-		if (!iswrite) {
-			u8 val = 0xFF;
-			size_t i;
-
-			for (i = 0; i < len; i++)
-				if (copy_to_user(buf + pos - off + i, &val, 1))
-					return -EFAULT;
-		}
-		pos += len;
 	}
 
 	if (pos < end) {
@@ -227,7 +246,10 @@ ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 	struct pci_dev *pdev = vdev->pdev;
 	loff_t pos = *ppos & VFIO_PCI_OFFSET_MASK;
 	int bar = VFIO_PCI_OFFSET_TO_INDEX(*ppos);
-	struct range x, *excluded = NULL;
+	struct vfio_pci_excluded_range x = {
+		.flags = VFIO_PCI_EXCLUDE_READ | VFIO_PCI_EXCLUDE_WRITE,
+	};
+	LIST_HEAD(excluded);
 	resource_size_t end;
 	void __iomem *io;
 	struct resource *res = &vdev->pdev->resource[bar];
@@ -263,8 +285,8 @@ ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 		if (!io)
 			return -ENOMEM;
 		if (rom_start < end) {
-			x = DEFINE_RANGE(rom_start, end - 1);
-			excluded = &x;
+			x.range = DEFINE_RANGE(rom_start, end - 1);
+			list_add(&x.entry, &excluded);
 		}
 
 		/*
@@ -282,16 +304,17 @@ ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 			done = PTR_ERR(io);
 			goto out;
 		}
-	}
 
-	if (bar == vdev->msix_bar) {
-		x = DEFINE_RANGE(vdev->msix_offset,
-				 vdev->msix_offset + vdev->msix_size - 1);
-		excluded = &x;
+		if (bar == vdev->msix_bar) {
+			x.range = DEFINE_RANGE(vdev->msix_offset,
+					       vdev->msix_offset +
+					       vdev->msix_size - 1);
+			list_add(&x.entry, &excluded);
+		}
 	}
 
 	done = vfio_pci_core_do_io_rw(vdev, res->flags & IORESOURCE_MEM, io, buf, pos,
-				      count, excluded, iswrite, max_width);
+				      count, &excluded, iswrite, max_width);
 
 	if (done >= 0)
 		*ppos += done;
