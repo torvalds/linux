@@ -42,6 +42,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -144,23 +145,46 @@ static inline void riic_clear_set_bit(struct riic_dev *riic, u8 clear, u8 set, u
 	riic_writeb(riic, (riic_readb(riic, reg) & ~clear) | set, reg);
 }
 
-static int riic_bus_barrier(struct riic_dev *riic)
+static int riic_wait_bus_free(struct riic_dev *riic)
 {
 	int ret;
 	u8 val;
 
+	ret = readb_poll_timeout(riic->base + riic->info->regs[RIIC_ICCR2],
+				 val, !(val & ICCR2_BBSY),
+				 100, jiffies_to_usecs(riic->adapter.timeout));
+
+	return ret ? -EBUSY : 0;
+}
+
+static int riic_recover_bus(struct riic_dev *riic)
+{
+	int ret;
+
+	ret = i2c_recover_bus(&riic->adapter);
+	if (ret)
+		return ret;
+
+	/*
+	 * Recovery ends with a STOP condition, but BBSY is only cleared after
+	 * the bus free time. Setting ST while BBSY is still set makes the
+	 * controller lose arbitration and leaves BBSY set, so wait for it.
+	 */
+	return riic_wait_bus_free(riic);
+}
+
+static int riic_bus_barrier(struct riic_dev *riic)
+{
 	/*
 	 * The SDA line can still be low even when BBSY = 0. Therefore, after checking
 	 * the BBSY flag, also verify that the SDA and SCL lines are not being held low.
 	 */
-	ret = readb_poll_timeout(riic->base + riic->info->regs[RIIC_ICCR2], val,
-				 !(val & ICCR2_BBSY), 10, riic->adapter.timeout);
-	if (ret)
-		return i2c_recover_bus(&riic->adapter);
+	if (riic_wait_bus_free(riic))
+		return riic_recover_bus(riic);
 
 	if ((riic_readb(riic, RIIC_ICCR1) & (ICCR1_SDAI | ICCR1_SCLI)) !=
 	     (ICCR1_SDAI | ICCR1_SCLI))
-		return i2c_recover_bus(&riic->adapter);
+		return riic_recover_bus(riic);
 
 	return 0;
 }
