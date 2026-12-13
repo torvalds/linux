@@ -2035,7 +2035,7 @@ static int param_set_aalockpolicy(const char *val, const struct kernel_param *kp
 {
 	if (!apparmor_enabled)
 		return -EINVAL;
-	if (apparmor_initialized && !aa_current_policy_admin_capable(NULL))
+	if (apparmor_initialized && !aa_current_policy_admin_capable(root_ns))
 		return -EPERM;
 	return param_set_bool(val, kp);
 }
@@ -2053,7 +2053,7 @@ static int param_set_aabool(const char *val, const struct kernel_param *kp)
 {
 	if (!apparmor_enabled)
 		return -EINVAL;
-	if (apparmor_initialized && !aa_current_policy_admin_capable(NULL))
+	if (apparmor_initialized && !aa_current_policy_admin_capable(root_ns))
 		return -EPERM;
 	return param_set_bool(val, kp);
 }
@@ -2180,7 +2180,7 @@ static int param_set_debug(const char *val, const struct kernel_param *kp)
 		return -EINVAL;
 	if (!val)
 		return -EINVAL;
-	if (apparmor_initialized && !aa_current_policy_admin_capable(NULL))
+	if (apparmor_initialized && !aa_current_policy_admin_capable(root_ns))
 		return -EPERM;
 
 	i = aa_parse_debug_params(val);
@@ -2208,7 +2208,7 @@ static int param_set_audit(const char *val, const struct kernel_param *kp)
 		return -EINVAL;
 	if (!val)
 		return -EINVAL;
-	if (apparmor_initialized && !aa_current_policy_admin_capable(NULL))
+	if (apparmor_initialized && !aa_current_policy_admin_capable(root_ns))
 		return -EPERM;
 
 	i = match_string(audit_mode_names, AUDIT_MODE_NAMES_COUNT, val);
@@ -2236,7 +2236,7 @@ static int param_set_mode(const char *val, const struct kernel_param *kp)
 		return -EINVAL;
 	if (!val)
 		return -EINVAL;
-	if (apparmor_initialized && !aa_current_policy_admin_capable(NULL))
+	if (apparmor_initialized && !aa_current_policy_admin_capable(root_ns))
 		return -EPERM;
 
 	i = match_string(aa_profile_mode_names, PROFILE_MODE_NAMES_COUNT,
@@ -2442,7 +2442,7 @@ static int __init alloc_buffers(void)
 static int apparmor_dointvec(const struct ctl_table *table, int write,
 			     void *buffer, size_t *lenp, loff_t *ppos)
 {
-	if (!aa_current_policy_admin_capable(NULL))
+	if (!aa_current_policy_admin_capable(write ? root_ns : NULL))
 		return -EPERM;
 	if (!apparmor_enabled)
 		return -EINVAL;
