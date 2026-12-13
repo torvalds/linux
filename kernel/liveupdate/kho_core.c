@@ -623,6 +623,7 @@ static int __init kho_preserved_memory_reserve(unsigned long key, void *data)
 	unsigned int order;
 	phys_addr_t phys;
 	u64 sz;
+	int err;
 
 	phys = kho_decode_radix_key(key, &order);
 
@@ -630,8 +631,14 @@ static int __init kho_preserved_memory_reserve(unsigned long key, void *data)
 	page = kho_get_preserved_page(phys, order);
 
 	/* Reserve the memory preserved in KHO in memblock */
-	memblock_reserve(phys, sz);
-	memblock_reserved_mark_noinit(phys, sz);
+	err = memblock_reserve(phys, sz);
+	if (err)
+		return err;
+
+	err = memblock_reserved_mark_noinit(phys, sz);
+	if (err)
+		return err;
+
 	info.magic = KHO_PAGE_MAGIC;
 	info.order = order;
 	page->private = info.page_private;
@@ -1731,13 +1738,18 @@ static void __init kho_mem_retrieve(void)
 	const struct kho_radix_walk_cb cb = {
 		.leaf = kho_preserved_memory_reserve,
 	};
+	int err;
 
-	if (kho_radix_walk_tree(&kho_in.radix_tree, &cb, NULL))
+	err = kho_radix_walk_tree(&kho_in.radix_tree, &cb, NULL);
+	if (err)
 		goto err;
 
 	return;
 
 err:
+	pr_warn("failed to reserve preserved memory: %pe, disabling KHO revival\n",
+		ERR_PTR(err));
+
 	/*
 	 * Failed to initialize preserved memory. Clear FDT and radix so KHO
 	 * users don't treat it as a KHO boot.
@@ -1901,7 +1913,7 @@ static __init int kho_init(void)
 	const void *fdt = kho_get_fdt();
 	int err = 0;
 
-	if (is_kho_boot())
+	if (kho_in.bootmem_phys)
 		kho_account_incoming_bootmem();
 
 	if (!kho_enable)
@@ -1928,10 +1940,15 @@ static __init int kho_init(void)
 	if (err)
 		goto err_free_fdt;
 
-	if (fdt) {
+	if (fdt)
 		kho_in_debugfs_init(&kho_in.dbg, fdt);
+
+	/*
+	 * If we booted from the inherited bootmem, this kernel is already
+	 * using it, so leave it alone even if the handover failed.
+	 */
+	if (kho_in.bootmem_phys)
 		return 0;
-	}
 
 	for (int i = 0; i < kho_bootmem_cnt; i++) {
 		unsigned long base_pfn = PHYS_PFN(kho_bootmem[i].addr);
@@ -1965,7 +1982,7 @@ err_free_kho_radix_tree:
 	kho_radix_destroy_tree(tree);
 err_free_bootmem:
 	kho_out.fdt = NULL;
-	if (!is_kho_boot()) {
+	if (!kho_in.bootmem_phys) {
 		for (int i = 0; i < kho_bootmem_cnt; i++) {
 			void *start = __va(kho_bootmem[i].addr);
 			void *end = start + kho_bootmem[i].size;
@@ -1986,20 +2003,11 @@ void __init kho_memory_init_early(void)
 	if (!is_kho_boot())
 		return;
 
-	/*
-	 * kho_get_mem_map() should always succeed. If it fails, kho_populate()
-	 * catches that and never sets kho_in.bootmem_phys, which stops memory
-	 * retrieval.
-	 */
+	kho_bootmem = phys_to_virt(kho_in.bootmem_phys);
+
 	mem_map = kho_get_mem_map(fdt);
 	if (WARN_ON(!mem_map))
 		goto err;
-
-	/*
-	 * kho_bootmem_overlap() needs kho_bootmem to be initialized. It is used
-	 * by free_area_init() on KHO boots, so initialize it early.
-	 */
-	kho_bootmem = phys_to_virt(kho_in.bootmem_phys);
 
 	if (kho_radix_init_tree(&kho_in.radix_tree, mem_map))
 		goto err;
@@ -2010,11 +2018,11 @@ void __init kho_memory_init_early(void)
 
 err:
 	/*
-	 * Failed to initialize preserved memory radix tree. Clear FDT
-	 * and bootmem so KHO users don't treat it as a KHO boot.
+	 * Failed to set up preserved memory. Clear FDT so KHO users don't treat
+	 * it as a KHO boot. kho_in.bootmem_phys stays set, as this kernel is
+	 * still running out of the inherited bootmem.
 	 */
 	kho_in.fdt_phys = 0;
-	kho_in.bootmem_phys = 0;
 }
 
 void __init kho_memory_init(void)
@@ -2025,9 +2033,16 @@ void __init kho_memory_init(void)
 		return;
 	}
 
-	if (kho_in.bootmem_phys)
+	if (is_kho_boot()) {
 		kho_mem_retrieve();
-	else
+		return;
+	}
+
+	/*
+	 * If the handover failed, this kernel is still running out of the
+	 * inherited bootmem. Only reserve new areas if there is none.
+	 */
+	if (!kho_in.bootmem_phys)
 		kho_reserve_bootmem();
 }
 
