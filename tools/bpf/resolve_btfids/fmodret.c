@@ -181,7 +181,8 @@ static bool *find_bpf_funcs(const struct btf *btf)
 /*
  * The codes of include/linux/errno.h, 512 and up, never reach user space. They,
  * -EAGAIN, -EMSGSIZE and -EINPROGRESS tell the caller to retry, to go on or to
- * wait, not that the function failed. Their numbers are those of the kernel, in
+ * wait, not that the function failed. -EINTR and -EEXIST tell it that there is a
+ * signal, or an object. Their numbers are those of the kernel, in
  * asm-generic/errno.h. The errno.h of the build host can have other numbers.
  *
  * ASYNC: the function may return -EINPROGRESS too. Then its -EBUSY is no failure
@@ -193,7 +194,8 @@ static bool means_failure(int error, bool async)
 {
 	if (async && error == -16)
 		return false;
-	return error > -512 && error != -11 && error != -90 && error != -115;
+	return error > -512 && error != -11 && error != -90 && error != -115 &&
+	       error != -4 && error != -17;
 }
 
 static int cmp_error(const void *va, const void *vb)
