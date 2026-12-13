@@ -1596,7 +1596,7 @@ static DEVICE_ATTR_RW(mcu_powersave);
 /* Battery ********************************************************************/
 
 /* The battery maximum charging percentage */
-static int charge_end_threshold;
+static int charge_end_threshold = -1;
 
 static ssize_t charge_control_end_threshold_store(struct device *dev,
 						  struct device_attribute *attr,
@@ -5482,6 +5482,11 @@ static int asus_wmi_restore(struct device *device)
 
 	if (asus_wmi_has_fnlock_key(asus))
 		asus_wmi_fnlock_update(asus);
+
+	if (asus->battery_rsoc_available &&
+	    charge_end_threshold >= 0 && charge_end_threshold <= 100)
+		asus_wmi_set_devstate(ASUS_WMI_DEVID_RSOC,
+				      charge_end_threshold, NULL);
 
 	asus_wmi_tablet_mode_get_state(asus);
 	return 0;
