@@ -718,6 +718,8 @@ static inline struct regulator *__must_check devm_of_regulator_get_optional(stru
 static inline int of_regulator_bulk_get_all(struct device *dev, struct device_node *np,
 					    struct regulator_bulk_data **consumers)
 {
+	*consumers = NULL;
+
 	return 0;
 }
 
