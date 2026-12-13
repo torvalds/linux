@@ -17,13 +17,21 @@ DEFINE_STATIC_CALL(sha256_blocks_x86, sha256_blocks_generic);
 	static void c_fn(struct sha256_block_state *state, const u8 *data, \
 			 size_t nblocks)                                   \
 	{                                                                  \
-		if (likely(irq_fpu_usable())) {                            \
-			kernel_fpu_begin_mask(0);                          \
-			asm_fn(state, data, nblocks);                      \
-			kernel_fpu_end();                                  \
-		} else {                                                   \
+		if (unlikely(!irq_fpu_usable())) {                         \
 			sha256_blocks_generic(state, data, nblocks);       \
+			return;                                            \
 		}                                                          \
+		do {                                                       \
+			/* Allow rescheduling every 4 KiB. */              \
+			size_t n = min_t(size_t, nblocks,                  \
+					 4096 / SHA256_BLOCK_SIZE);        \
+									   \
+			kernel_fpu_begin_mask(0);                          \
+			asm_fn(state, data, n);                            \
+			kernel_fpu_end();                                  \
+			data += n * SHA256_BLOCK_SIZE;                     \
+			nblocks -= n;                                      \
+		} while (nblocks);                                         \
 	}
 
 DEFINE_X86_SHA256_FN(sha256_blocks_ssse3, sha256_transform_ssse3);
