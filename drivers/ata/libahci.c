@@ -1194,7 +1194,7 @@ static ssize_t ahci_led_show(struct ata_port *ap, char *buf)
 
 	ata_for_each_link(link, ap, EDGE) {
 		emp = &pp->em_priv[link->pmp];
-		rc += sprintf(buf, "%lx\n", emp->led_state);
+		rc += sysfs_emit_at(buf, rc, "%lx\n", emp->led_state);
 	}
 	return rc;
 }
