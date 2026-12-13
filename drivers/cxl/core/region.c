@@ -1154,14 +1154,6 @@ static int cxl_rr_ep_add(struct cxl_region_ref *cxl_rr,
 
 	if (!cxld->region) {
 		cxld->region = cxlr;
-
-		/*
-		 * Now that cxld->region is set the intermediate staging state
-		 * can be cleared.
-		 */
-		if (cxld == &cxled->cxld &&
-		    cxled->state == CXL_DECODER_STATE_AUTO_STAGED)
-			cxled->state = CXL_DECODER_STATE_AUTO;
 		get_device(&cxlr->dev);
 	}
 
@@ -2089,7 +2081,6 @@ static int cxl_region_attach_auto(struct cxl_region *cxlr,
 
 	p->targets[pos] = cxled;
 	cxled->pos = pos;
-	cxled->state = CXL_DECODER_STATE_AUTO_STAGED;
 	p->nr_targets++;
 
 	return 0;
@@ -2546,7 +2537,6 @@ static int cxl_region_remove_target(struct device *dev, void *data)
 	for (i = 0; i < p->interleave_ways; i++) {
 		if (p->targets[i] == cxled) {
 			p->nr_targets--;
-			cxled->state = CXL_DECODER_STATE_AUTO;
 			cxled->pos = -1;
 			p->targets[i] = NULL;
 
@@ -2563,7 +2553,7 @@ static int cxl_region_remove_target(struct device *dev, void *data)
  */
 static void cxl_cancel_auto_attach(struct cxl_endpoint_decoder *cxled)
 {
-	if (cxled->state != CXL_DECODER_STATE_AUTO_STAGED)
+	if (cxled->state != CXL_DECODER_STATE_AUTO)
 		return;
 
 	bus_for_each_dev(&cxl_bus_type, NULL, cxled, cxl_region_remove_target);
