@@ -9,6 +9,9 @@
 #include "image.h"
 #include "text_flow.h"
 
+/* The bit for the pointer at offset OFF of a struct */
+#define FPTR_BIT(off)	BIT_ULL((off) / 8 % 64)
+
 /* The function at an address, whatever its names are. Its instructions are not kept */
 struct func {
 	uint64_t addr;
@@ -16,6 +19,7 @@ struct func {
 	/* See scan_set_proto(). PROTO can be NULL, and is valid until BTF changes */
 	const struct btf_type *proto;
 	u32 pointers;	/* the registers */
+	u64 fptr_mask;	/* FPTR_BIT() of each table entry for it, see scan_func_ptrs() */
 	/* See scan_func() */
 	int64_t *values;
 	u32 nr_values;

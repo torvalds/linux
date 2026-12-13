@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* The code of an ELF file, by address. See image.h */
 
+#include <endian.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +87,30 @@ const struct image_reloc *image_reloc(const struct image *img, uint64_t addr, si
 	return lo < img->nr_relocs && img->relocs[lo].addr - addr < len ? &img->relocs[lo] : NULL;
 }
 
+uint64_t image_data_symbol(const struct image *img, size_t idx, uint64_t *addr)
+{
+	GElf_Sym sym;
+
+	if (!gelf_getsym(img->symbols, idx, &sym) || GELF_ST_TYPE(sym.st_info) != STT_OBJECT ||
+	    sym.st_shndx >= img->nr_sections || !img->sections[sym.st_shndx].size)
+		return 0;
+	*addr = symbol_address(img, idx, &sym);
+	return sym.st_size;
+}
+
+uint64_t image_read_ptr(const struct image *img, uint64_t addr)
+{
+	const struct image_reloc *reloc = image_reloc(img, addr, 1);
+	const unsigned char *bytes;
+	uint64_t ptr = 0;
+	size_t avail;
+
+	bytes = img->relocatable ? NULL : image_bytes(img, addr, &avail);
+	if (bytes && avail >= sizeof(ptr))
+		memcpy(&ptr, bytes, sizeof(ptr));
+	return reloc ? reloc->target : le64toh(ptr);
+}
+
 static int cmp_reloc(const void *va, const void *vb)
 {
 	const struct image_reloc *a = va, *b = vb;
@@ -114,7 +139,7 @@ static int read_relocs(struct image *img, Elf_Scn *scn, const GElf_Shdr *shdr)
 		    !gelf_getsym(img->symbols, GELF_R_SYM(rela.r_info), &sym))
 			return -EINVAL;
 		s = symbol_address(img, GELF_R_SYM(rela.r_info), &sym);
-		if (!s)
+		if (!s && img->relocatable)
 			continue;
 		relocs[img->nr_relocs].addr = image_address(img, shdr->sh_info, rela.r_offset);
 		relocs[img->nr_relocs++].target = s + rela.r_addend;
@@ -186,7 +211,7 @@ int image_open(struct image *img, Elf *elf)
 			img->nr_symbols = shdr.sh_size / shdr.sh_entsize;
 			img->strndx = shdr.sh_link;
 		}
-		if (!(shdr.sh_flags & SHF_EXECINSTR) || shdr.sh_type != SHT_PROGBITS)
+		if (!(shdr.sh_flags & SHF_ALLOC) || shdr.sh_type != SHT_PROGBITS)
 			continue;
 		data = elf_getdata(scn, NULL);
 		if (!data || data->d_size != shdr.sh_size)
@@ -201,11 +226,15 @@ int image_open(struct image *img, Elf *elf)
 	if (err)
 		return err;
 
-	for (i = 1; img->relocatable && i < img->nr_sections; i++) {
+	for (i = 1; i < img->nr_sections; i++) {
 		scn = elf_getscn(elf, i);
 		if (!gelf_getshdr(scn, &shdr))
 			return -EINVAL;
-		if (shdr.sh_type != SHT_RELA || !img->sections[shdr.sh_info].size)
+		if (shdr.sh_type != SHT_RELA || !shdr.sh_size)
+			continue;
+		/* The vmlinux of arm64 may have its pointers only in .rela.dyn */
+		if (!(shdr.sh_flags & SHF_ALLOC) &&
+		    !(img->relocatable && img->sections[shdr.sh_info].size))
 			continue;
 		err = read_relocs(img, scn, &shdr);
 		if (err)

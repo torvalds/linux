@@ -10,7 +10,7 @@
 /*
  * The code of an ELF file, by address.
  *
- * In a linked image (vmlinux) an address is the virtual address and all fields
+ * In a linked image (vmlinux) an address is the virtual address and code fields
  * hold their final values. A relocatable file (a module) has neither: there the
  * address of a byte is the index of its section in the upper 32 bits and its
  * offset in the lower ones, and what a field refers to is taken from its
@@ -18,7 +18,7 @@
  */
 struct image_section {
 	const char *name;
-	/* Of a section with code */
+	/* Of a section with code or data */
 	uint64_t addr, size;
 	const unsigned char *data;
 };
@@ -58,5 +58,9 @@ const struct image_func *image_func(const struct image *img, const char *name);
 const unsigned char *image_bytes(const struct image *img, uint64_t addr, size_t *avail);
 /* Return the relocation of a field in the LEN bytes at ADDR, or NULL */
 const struct image_reloc *image_reloc(const struct image *img, uint64_t addr, size_t len);
+/* If symbol IDX is an initialized variable, set ADDR and return its size. Else return 0 */
+uint64_t image_data_symbol(const struct image *img, size_t idx, uint64_t *addr);
+/* Return what the pointer at ADDR points to, or 0 */
+uint64_t image_read_ptr(const struct image *img, uint64_t addr);
 
 #endif

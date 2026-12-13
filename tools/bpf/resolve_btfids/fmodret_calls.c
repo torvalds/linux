@@ -6,7 +6,8 @@
  *	unregister(obj);	The result is ignored: prune all errors.
  *	kfree(obj);
  *
- * What holds for a function holds for each callee whose error it returns.
+ * What holds for a function holds for each callee whose error it returns, unless the
+ * callee is in a table.
  *
  * This is a heuristic. It prunes a call which is a best effort as well. It does not
  * see a caller in another image, or one which tests the result and then goes on.
@@ -82,6 +83,12 @@ static void prune_callee(const struct prune_ctx *ctx, const struct call_site *ca
 {
 	u32 i;
 
+	/*
+	 * The entry points are in tables: syscalls, and the handlers of ioctls, socket
+	 * options and netlink. Do not give one up for a distant user in the kernel.
+	 */
+	if (f->fptr_mask && call != ctx->call)
+		return;
 	if (f->pruned)
 		return;
 	f->pruned = true;

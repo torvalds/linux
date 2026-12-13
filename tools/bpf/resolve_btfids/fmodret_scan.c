@@ -273,6 +273,24 @@ static void *scan_thread(void *arg)
 	return NULL;
 }
 
+/* A table is a variable which is initialized with pointers to functions */
+static void scan_func_ptrs(struct scan *s)
+{
+	uint64_t addr, size, off, ptr;
+	struct func *f;
+	size_t i;
+
+	for (i = 1; i < s->img->nr_symbols; i++) {
+		size = image_data_symbol(s->img, i, &addr);
+		for (off = 0; off + sizeof(ptr) <= size; off += sizeof(ptr)) {
+			ptr = image_read_ptr(s->img, addr + off);
+			f = ptr ? scan_func_at(s, ptr) : NULL;
+			if (f)
+				f->fptr_mask |= FPTR_BIT(off);
+		}
+	}
+}
+
 int scan_run(struct scan *s)
 {
 	pthread_t threads[MAX_THREADS];
@@ -282,6 +300,7 @@ int scan_run(struct scan *s)
 	cpu_set_t cpus;
 	struct func *f;
 
+	scan_func_ptrs(s);
 	/* The build waits for vmlinux, while make does the modules in parallel */
 	if (!s->img->relocatable && !sched_getaffinity(0, sizeof(cpus), &cpus))
 		nr_threads = CPU_COUNT(&cpus);
