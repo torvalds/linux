@@ -111,8 +111,6 @@ struct v3d_perfmon {
 };
 
 enum v3d_gen {
-	V3D_GEN_33 = 33,
-	V3D_GEN_41 = 41,
 	V3D_GEN_42 = 42,
 	V3D_GEN_71 = 71,
 };
@@ -140,8 +138,6 @@ struct v3d_dev {
 
 	void __iomem *hub_regs;
 	void __iomem *core_regs[3];
-	void __iomem *bridge_regs;
-	void __iomem *gca_regs;
 	void __iomem *sms_regs;
 	struct clk *clk;
 	struct reset_control *reset;
@@ -248,12 +244,6 @@ to_v3d_dev(struct drm_device *dev)
 	return container_of(dev, struct v3d_dev, drm);
 }
 
-static inline bool
-v3d_has_csd(struct v3d_dev *v3d)
-{
-	return v3d->ver >= V3D_GEN_41;
-}
-
 #define v3d_to_pdev(v3d) to_platform_device((v3d)->drm.dev)
 
 /* The per-fd struct, which tracks the MMU mappings. */
@@ -303,12 +293,6 @@ to_v3d_fence(struct dma_fence *fence)
 
 #define V3D_READ(offset) readl(v3d->hub_regs + offset)
 #define V3D_WRITE(offset, val) writel(val, v3d->hub_regs + offset)
-
-#define V3D_BRIDGE_READ(offset) readl(v3d->bridge_regs + offset)
-#define V3D_BRIDGE_WRITE(offset, val) writel(val, v3d->bridge_regs + offset)
-
-#define V3D_GCA_READ(offset) readl(v3d->gca_regs + offset)
-#define V3D_GCA_WRITE(offset, val) writel(val, v3d->gca_regs + offset)
 
 #define V3D_SMS_IDLE				0x0
 #define V3D_SMS_ISOLATING_FOR_RESET		0xa
@@ -624,7 +608,6 @@ void v3d_init_hw_state(struct v3d_dev *v3d);
 int v3d_gem_init(struct drm_device *dev);
 void v3d_gem_destroy(struct drm_device *dev);
 void v3d_idle_axi(struct v3d_dev *v3d, int core);
-void v3d_idle_gca(struct v3d_dev *v3d);
 void v3d_reset_sms(struct v3d_dev *v3d);
 void v3d_reset(struct v3d_dev *v3d);
 void v3d_invalidate_caches(struct v3d_dev *v3d);

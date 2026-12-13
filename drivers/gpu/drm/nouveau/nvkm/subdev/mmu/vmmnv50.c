@@ -108,6 +108,8 @@ nv50_vmm_pde(struct nvkm_vmm *vmm, struct nvkm_vmm_pt *pgt, u64 *pdata)
 	struct nvkm_mmu_pt *pt;
 	u64 data = 0xdeadcafe00000000ULL;
 	if (pgt && (pt = pgt->pt[0])) {
+		int aper;
+
 		switch (pgt->page) {
 		case 16: data = 0x00000001; break;
 		case 12: data = 0x00000003;
@@ -126,16 +128,11 @@ nv50_vmm_pde(struct nvkm_vmm *vmm, struct nvkm_vmm_pt *pgt, u64 *pdata)
 			return false;
 		}
 
-		switch (nvkm_memory_target(pt->memory)) {
-		case NVKM_MEM_TARGET_VRAM: data |= 0x00000000; break;
-		case NVKM_MEM_TARGET_HOST: data |= 0x00000008; break;
-		case NVKM_MEM_TARGET_NCOH: data |= 0x0000000c; break;
-		default:
-			WARN_ON(1);
+		aper = nvkm_memory_target_aperture(nvkm_memory_target(pt->memory));
+		if (WARN_ON(aper < 0))
 			return false;
-		}
 
-		data |= pt->addr;
+		data |= pt->addr | (aper << 2);
 	}
 	*pdata = data;
 	return true;
@@ -234,9 +231,11 @@ nv50_vmm_valid(struct nvkm_vmm *vmm, void *argv, u32 argc,
 	struct nvkm_device *device = vmm->mmu->subdev.device;
 	struct nvkm_ram *ram = device->fb->ram;
 	struct nvkm_memory *memory = map->memory;
-	u8  aper, kind, kind_inv, comp, priv, ro;
+	enum nvkm_memory_target target;
+	u8  kind, kind_inv, comp, priv, ro;
 	int kindn, ret = -ENOSYS;
 	const u8 *kindm;
+	int aper;
 
 	map->type = map->ctag = 0;
 	map->next = 1 << page->shift;
@@ -257,25 +256,14 @@ nv50_vmm_valid(struct nvkm_vmm *vmm, void *argv, u32 argc,
 		return ret;
 	}
 
-	switch (nvkm_memory_target(memory)) {
-	case NVKM_MEM_TARGET_VRAM:
-		if (ram->stolen) {
-			map->type |= ram->stolen;
-			aper = 3;
-		} else {
-			aper = 0;
-		}
-		break;
-	case NVKM_MEM_TARGET_HOST:
-		aper = 2;
-		break;
-	case NVKM_MEM_TARGET_NCOH:
-		aper = 3;
-		break;
-	default:
-		WARN_ON(1);
-		return -EINVAL;
+	target = nvkm_memory_target(memory);
+	if (target == NVKM_MEM_TARGET_VRAM && ram->stolen) {
+		map->type |= ram->stolen;
+		target = NVKM_MEM_TARGET_NCOH;
 	}
+	aper = nvkm_memory_target_aperture(target);
+	if (WARN_ON(aper < 0))
+		return aper;
 
 	kindm = vmm->mmu->func->kind(vmm->mmu, &kindn, &kind_inv);
 	if (kind >= kindn || kindm[kind] == kind_inv) {

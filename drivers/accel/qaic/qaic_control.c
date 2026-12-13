@@ -1250,6 +1250,8 @@ static int qaic_manage_msg_xfer(struct qaic_device *qdev, struct qaic_user *usr,
 
 lock_failed:
 	free_dma_xfers(qdev, resources);
+	if (ret)
+		free_dbc_buf(qdev, resources);
 encode_failed:
 	spin_lock(&wrappers->lock);
 	list_for_each_entry_safe(wrapper, w, &wrappers->list, list)

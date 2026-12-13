@@ -527,9 +527,9 @@ static void vc4_bo_cache_free_old(struct drm_device *dev)
 		struct vc4_bo *bo = list_last_entry(&vc4->bo_cache.time_list,
 						    struct vc4_bo, unref_head);
 		if (time_before(expire_time, bo->free_time)) {
-			mod_timer(&vc4->bo_cache.time_timer,
-				  round_jiffies_up(jiffies +
-						   msecs_to_jiffies(1000)));
+			mod_delayed_work(system_percpu_wq,
+					 &vc4->bo_cache.time_work,
+					 round_jiffies_up_relative(HZ));
 			return;
 		}
 
@@ -609,8 +609,8 @@ out:
 
 static void vc4_bo_cache_time_work(struct work_struct *work)
 {
-	struct vc4_dev *vc4 =
-		container_of(work, struct vc4_dev, bo_cache.time_work);
+	struct vc4_dev *vc4 = container_of(to_delayed_work(work),
+					   struct vc4_dev, bo_cache.time_work);
 	struct drm_device *dev = &vc4->base;
 
 	mutex_lock(&vc4->bo_lock);
@@ -676,13 +676,6 @@ void vc4_bo_dec_usecnt(struct vc4_bo *bo)
 	    bo->madv == VC4_MADV_DONTNEED)
 		vc4_bo_add_to_purgeable_pool(bo);
 	mutex_unlock(&bo->madv_lock);
-}
-
-static void vc4_bo_cache_time_timer(struct timer_list *t)
-{
-	struct vc4_dev *vc4 = timer_container_of(vc4, t, bo_cache.time_timer);
-
-	schedule_work(&vc4->bo_cache.time_work);
 }
 
 static struct dma_buf *vc4_prime_export(struct drm_gem_object *obj, int flags)
@@ -1060,9 +1053,7 @@ int vc4_bo_cache_init(struct drm_device *dev)
 	}
 
 	INIT_LIST_HEAD(&vc4->bo_cache.time_list);
-
-	INIT_WORK(&vc4->bo_cache.time_work, vc4_bo_cache_time_work);
-	timer_setup(&vc4->bo_cache.time_timer, vc4_bo_cache_time_timer, 0);
+	INIT_DELAYED_WORK(&vc4->bo_cache.time_work, vc4_bo_cache_time_work);
 
 	return drmm_add_action_or_reset(dev, vc4_bo_cache_destroy, NULL);
 }
@@ -1072,8 +1063,7 @@ static void vc4_bo_cache_destroy(struct drm_device *dev, void *unused)
 	struct vc4_dev *vc4 = to_vc4_dev(dev);
 	int i;
 
-	timer_shutdown_sync(&vc4->bo_cache.time_timer);
-	cancel_work_sync(&vc4->bo_cache.time_work);
+	disable_delayed_work_sync(&vc4->bo_cache.time_work);
 
 	vc4_bo_cache_purge(dev);
 	kvfree(vc4->bo_cache.size_list);

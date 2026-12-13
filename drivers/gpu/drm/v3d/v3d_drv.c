@@ -6,9 +6,6 @@
  *
  * This driver supports the Broadcom V3D 4.2 and 7.1 GPUs.
  *
- * Support for V3D 3.3 and 4.1 GPUs is deprecated and it will be removed
- * in the next kernel release.
- *
  * For V3D 2.x support, see the VC4 driver.
  *
  * The V3D GPU includes a tiled render (composed of a bin and render
@@ -22,15 +19,12 @@
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
-#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/sched/clock.h>
 #include <linux/reset.h>
 
 #include <drm/drm_drv.h>
-#include <drm/drm_managed.h>
 #include <drm/drm_print.h>
-#include <uapi/drm/v3d_drm.h>
 
 #include "v3d_drv.h"
 #include "v3d_regs.h"
@@ -98,20 +92,10 @@ static int v3d_get_param_ioctl(struct drm_device *dev, void *data,
 
 	switch (args->param) {
 	case DRM_V3D_PARAM_SUPPORTS_TFU:
-		args->value = 1;
-		return 0;
 	case DRM_V3D_PARAM_SUPPORTS_CSD:
-		args->value = v3d_has_csd(v3d);
-		return 0;
 	case DRM_V3D_PARAM_SUPPORTS_CACHE_FLUSH:
-		args->value = 1;
-		return 0;
 	case DRM_V3D_PARAM_SUPPORTS_PERFMON:
-		args->value = (v3d->ver >= V3D_GEN_41);
-		return 0;
 	case DRM_V3D_PARAM_SUPPORTS_MULTISYNC_EXT:
-		args->value = 1;
-		return 0;
 	case DRM_V3D_PARAM_SUPPORTS_CPU_QUEUE:
 		args->value = 1;
 		return 0;
@@ -299,8 +283,6 @@ static const struct drm_driver v3d_drm_driver = {
 static const struct of_device_id v3d_of_match[] = {
 	{ .compatible = "brcm,2711-v3d", .data = (void *)V3D_GEN_42 },
 	{ .compatible = "brcm,2712-v3d", .data = (void *)V3D_GEN_71 },
-	{ .compatible = "brcm,7268-v3d", .data = (void *)V3D_GEN_33 },
-	{ .compatible = "brcm,7278-v3d", .data = (void *)V3D_GEN_41 },
 	{},
 };
 MODULE_DEVICE_TABLE(of, v3d_of_match);
@@ -348,24 +330,10 @@ static int v3d_platform_drm_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	if (v3d->ver < V3D_GEN_41) {
-		ret = map_regs(v3d, &v3d->gca_regs, "gca");
-		if (ret)
-			return ret;
-	}
-
-	v3d->reset = devm_reset_control_get_optional_exclusive(dev, NULL);
+	v3d->reset = devm_reset_control_get_exclusive(dev, NULL);
 	if (IS_ERR(v3d->reset))
 		return dev_err_probe(dev, PTR_ERR(v3d->reset),
 				     "Failed to get reset control\n");
-
-	if (!v3d->reset) {
-		ret = map_regs(v3d, &v3d->bridge_regs, "bridge");
-		if (ret) {
-			dev_err(dev, "Failed to get bridge registers\n");
-			return ret;
-		}
-	}
 
 	v3d->clk = devm_clk_get_optional(dev, NULL);
 	if (IS_ERR(v3d->clk))
@@ -420,18 +388,6 @@ static int v3d_platform_drm_probe(struct platform_device *pdev)
 	 * to the one advertised by the device tree.
 	 */
 	WARN_ON(v3d->ver != gen);
-
-	/* V3D 3.3 and V3D 4.1 has had no in-tree userspace since Mesa
-	 * dropped support in 2024 (MR#25851) and they have no known users.
-	 * Due to that, support is scheduled for removal in the next release.
-	 */
-	if (v3d->ver <= V3D_GEN_41) {
-		dev_warn(dev,
-			 "V3D %u.%u support is deprecated and will be removed "
-			 "in the next kernel release. If you rely on this hardware, "
-			 "please report it to dri-devel@lists.freedesktop.org.\n",
-			 v3d->ver / 10, v3d->ver % 10);
-	}
 
 	v3d->cores = V3D_GET_FIELD(ident1, V3D_HUB_IDENT1_NCORES);
 	WARN_ON(v3d->cores > 1); /* multicore not yet implemented */

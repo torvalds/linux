@@ -26,6 +26,7 @@
 #include "priv.h"
 
 #include <core/gpuobj.h>
+#include <subdev/bar.h>
 #include <subdev/mmu.h>
 
 static void
@@ -100,6 +101,9 @@ nvkm_cgrp_vctx_put(struct nvkm_cgrp *cgrp, struct nvkm_vctx **pvctx)
 		if (refcount_dec_and_test(&vctx->refs)) {
 			CGRP_TRACE(cgrp, "dtor vctx %d[%s]", engn->id, engn->engine->subdev.name);
 			nvkm_vmm_put(vctx->vmm, &vctx->vma);
+			if (vctx->bar2_vma)
+				nvkm_vmm_put(nvkm_bar_bar2_vmm(engn->engine->subdev.device),
+					     &vctx->bar2_vma);
 			nvkm_gpuobj_del(&vctx->inst);
 
 			nvkm_cgrp_ectx_put(cgrp, &vctx->ectx);

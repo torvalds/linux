@@ -46,6 +46,12 @@ struct nvkm_memory_ptrs {
 	void (*wr32)(struct nvkm_memory *, u64 offset, u32 data);
 };
 
+/*
+ * For hardware fields that encode VRAM as 0, coherent system memory as 2,
+ * and noncoherent system memory as 3.
+ */
+int nvkm_memory_target_aperture(enum nvkm_memory_target target);
+u32 nvkm_memory_aperture(struct nvkm_memory *memory);
 void nvkm_memory_ctor(const struct nvkm_memory_func *, struct nvkm_memory *);
 int nvkm_memory_new(struct nvkm_device *, enum nvkm_memory_target,
 		    u64 size, u32 align, bool zero, struct nvkm_memory **);

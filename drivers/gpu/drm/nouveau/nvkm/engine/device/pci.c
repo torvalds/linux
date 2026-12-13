@@ -1645,7 +1645,6 @@ nvkm_device_pci_func = {
 	.irq = nvkm_device_pci_irq,
 	.resource_addr = nvkm_device_pci_resource_addr,
 	.resource_size = nvkm_device_pci_resource_size,
-	.cpu_coherent = !IS_ENABLED(CONFIG_ARM),
 };
 
 int
@@ -1694,6 +1693,7 @@ nvkm_device_pci_new(struct pci_dev *pci_dev, const char *cfg, const char *dbg,
 	}
 	pdev->pdev = pci_dev;
 	pdev->bind_gsp = bind_gsp;
+	pdev->device.cpu_coherent = !IS_ENABLED(CONFIG_ARM);
 
 	ret = nvkm_device_ctor(&nvkm_device_pci_func, quirk, &pci_dev->dev,
 			       pci_is_pcie(pci_dev) ? NVKM_DEVICE_PCIE :

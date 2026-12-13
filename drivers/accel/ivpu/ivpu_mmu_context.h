@@ -6,6 +6,8 @@
 #ifndef __IVPU_MMU_CONTEXT_H__
 #define __IVPU_MMU_CONTEXT_H__
 
+#include <linux/spinlock.h>
+
 #include <drm/drm_mm.h>
 
 struct ivpu_device;
@@ -23,7 +25,8 @@ struct ivpu_mmu_pgtable {
 };
 
 struct ivpu_mmu_context {
-	struct mutex lock; /* Protects: mm, pgtable, is_cd_valid */
+	struct mutex lock; /* Protects: pgtable allocation and mapping, is_cd_valid */
+	spinlock_t mm_lock; /* Protects: mm */
 	struct drm_mm mm;
 	struct ivpu_mmu_pgtable pgtable;
 	bool is_cd_valid;

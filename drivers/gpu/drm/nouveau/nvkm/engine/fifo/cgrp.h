@@ -12,6 +12,7 @@ struct nvkm_vctx {
 
 	struct nvkm_gpuobj *inst;
 	struct nvkm_vma *vma;
+	struct nvkm_vma *bar2_vma;
 
 	struct list_head head;
 };

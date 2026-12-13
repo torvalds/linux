@@ -2336,6 +2336,30 @@ nv140_chipset = {
 };
 
 static const struct nvkm_device_chip
+nv15b_chipset = {
+	.name = "GV11B",
+	.acr      = { 0x00000001, gv11b_acr_new },
+	.bar      = { 0x00000001, gv11b_bar_new },
+	.bus      = { 0x00000001, gf100_bus_new },
+	.fault    = { 0x00000001, gv100_fault_new },
+	.fb       = { 0x00000001, gp10b_fb_new },
+	.fuse     = { 0x00000001, gm107_fuse_new },
+	.imem     = { 0x00000001, gk20a_instmem_new },
+	.ltc      = { 0x00000001, gp102_ltc_new },
+	.mc       = { 0x00000001, gp10b_mc_new },
+	.mmu      = { 0x00000001, gv11b_mmu_new },
+	.pmu      = { 0x00000001, gv11b_pmu_new },
+	.privring = { 0x00000001, gp10b_privring_new },
+	.timer    = { 0x00000001, gk20a_timer_new },
+	.top      = { 0x00000001, gk104_top_new },
+	.vfn      = { 0x00000001, gv100_vfn_new },
+	.ce       = { 0x00000007, gv100_ce_new },
+	.dma      = { 0x00000001, gv100_dma_new },
+	.fifo     = { 0x00000001, gv100_fifo_new },
+	.gr       = { 0x00000001, gv11b_gr_new },
+};
+
+static const struct nvkm_device_chip
 nv162_chipset = {
 	.name = "TU102",
 	.acr      = { 0x00000001, tu102_acr_new },
@@ -3261,7 +3285,8 @@ nvkm_device_ctor(const struct nvkm_device_func *func,
 		case 0x110:
 		case 0x120: device->card_type = GM100; break;
 		case 0x130: device->card_type = GP100; break;
-		case 0x140: device->card_type = GV100; break;
+		case 0x140:
+		case 0x150: device->card_type = GV100; break;
 		case 0x160: device->card_type = TU100; break;
 		case 0x170: device->card_type = GA100; break;
 		case 0x180: device->card_type = GH100; break;
@@ -3360,6 +3385,7 @@ nvkm_device_ctor(const struct nvkm_device_func *func,
 	case 0x138: device->chip = &nv138_chipset; break;
 	case 0x13b: device->chip = &nv13b_chipset; break;
 	case 0x140: device->chip = &nv140_chipset; break;
+	case 0x15b: device->chip = &nv15b_chipset; break;
 	case 0x162: device->chip = &nv162_chipset; break;
 	case 0x164: device->chip = &nv164_chipset; break;
 	case 0x166: device->chip = &nv166_chipset; break;

@@ -189,7 +189,6 @@ gf100_vmm_invalidate(struct nvkm_vmm *vmm, u32 type)
 {
 	struct nvkm_device *device = vmm->mmu->subdev.device;
 	struct nvkm_mmu_pt *pd = vmm->pd->pt[0];
-	u64 addr = 0;
 
 	mutex_lock(&vmm->mmu->mutex);
 	/* Looks like maybe a "free flush slots" counter, the
@@ -201,15 +200,7 @@ gf100_vmm_invalidate(struct nvkm_vmm *vmm, u32 type)
 	);
 
 	if (!(type & 0x00000002) /* ALL_PDB. */) {
-		switch (nvkm_memory_target(pd->memory)) {
-		case NVKM_MEM_TARGET_VRAM: addr |= 0x00000000; break;
-		case NVKM_MEM_TARGET_HOST: addr |= 0x00000002; break;
-		case NVKM_MEM_TARGET_NCOH: addr |= 0x00000003; break;
-		default:
-			WARN_ON(1);
-			break;
-		}
-		addr |= (vmm->pd->pt[0]->addr >> 12) << 4;
+		u64 addr = ((pd->addr >> 12) << 4) | nvkm_memory_aperture(pd->memory);
 
 		vmm->func->invalidate_pdb(vmm, addr);
 	}
@@ -323,13 +314,7 @@ gf100_vmm_valid(struct nvkm_vmm *vmm, void *argv, u32 argc,
 int
 gf100_vmm_aper(enum nvkm_memory_target target)
 {
-	switch (target) {
-	case NVKM_MEM_TARGET_VRAM: return 0;
-	case NVKM_MEM_TARGET_HOST: return 2;
-	case NVKM_MEM_TARGET_NCOH: return 3;
-	default:
-		return -EINVAL;
-	}
+	return nvkm_memory_target_aperture(target);
 }
 
 void
@@ -342,18 +327,14 @@ int
 gf100_vmm_join_(struct nvkm_vmm *vmm, struct nvkm_memory *inst, u64 base)
 {
 	struct nvkm_mmu_pt *pd = vmm->pd->pt[0];
+	enum nvkm_memory_target target = nvkm_memory_target(pd->memory);
+	int aper = nvkm_memory_target_aperture(target);
 
-	switch (nvkm_memory_target(pd->memory)) {
-	case NVKM_MEM_TARGET_VRAM: base |= 0ULL << 0; break;
-	case NVKM_MEM_TARGET_HOST: base |= 2ULL << 0;
+	if (WARN_ON(aper < 0))
+		return aper;
+	if (target == NVKM_MEM_TARGET_HOST)
 		base |= BIT_ULL(2) /* VOL. */;
-		break;
-	case NVKM_MEM_TARGET_NCOH: base |= 3ULL << 0; break;
-	default:
-		WARN_ON(1);
-		return -EINVAL;
-	}
-	base |= pd->addr;
+	base |= pd->addr | aper;
 
 	nvkm_kmap(inst);
 	nvkm_wo64(inst, 0x0200, base);

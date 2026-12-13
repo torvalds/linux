@@ -1741,29 +1741,50 @@ static const struct of_device_id platform_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, platform_of_match);
 
-static const struct panel_delay delay_200_500_p2e80 = {
-	.hpd_absent = 200,
+static const struct panel_delay delay_50_500_e200_d200_po2e335 = {
+	.hpd_absent = 50,
 	.unprepare = 500,
-	.prepare_to_enable = 80,
+	.enable = 200,
+	.disable = 200,
+	.powered_on_to_enable = 335,
 };
 
-static const struct panel_delay delay_200_500_e50_p2e80 = {
-	.hpd_absent = 200,
+static const struct panel_delay delay_80_500_e50 = {
+	.hpd_absent = 80,
 	.unprepare = 500,
 	.enable = 50,
-	.prepare_to_enable = 80,
 };
 
-static const struct panel_delay delay_200_500_p2e100 = {
-	.hpd_absent = 200,
+static const struct panel_delay delay_80_500_e50_d50 = {
+	.hpd_absent = 80,
 	.unprepare = 500,
-	.prepare_to_enable = 100,
+	.enable = 50,
+	.disable = 50,
 };
 
-static const struct panel_delay delay_200_500_p2e200 = {
-	.hpd_absent = 200,
+static const struct panel_delay delay_80_500_e80_p2e200 = {
+	.hpd_absent = 80,
 	.unprepare = 500,
+	.enable = 80,
 	.prepare_to_enable = 200,
+};
+
+static const struct panel_delay delay_100_500_e200 = {
+	.hpd_absent = 100,
+	.unprepare = 500,
+	.enable = 200,
+};
+
+static const struct panel_delay delay_200_150_e50 = {
+	.hpd_absent = 200,
+	.unprepare = 150,
+	.enable = 50,
+};
+
+static const struct panel_delay delay_200_150_e200 = {
+	.hpd_absent = 200,
+	.unprepare = 150,
+	.enable = 200,
 };
 
 static const struct panel_delay delay_200_500_e50 = {
@@ -1780,83 +1801,18 @@ static const struct panel_delay delay_200_500_e50_d50_p2e200 = {
 	.prepare_to_enable = 200,
 };
 
-static const struct panel_delay delay_200_500_e80 = {
+static const struct panel_delay delay_200_500_e50_d100 = {
 	.hpd_absent = 200,
-	.unprepare = 500,
-	.enable = 80,
-};
-
-static const struct panel_delay delay_200_500_e80_d50 = {
-	.hpd_absent = 200,
-	.unprepare = 500,
-	.enable = 80,
-	.disable = 50,
-};
-
-static const struct panel_delay delay_80_500_e50 = {
-	.hpd_absent = 80,
 	.unprepare = 500,
 	.enable = 50,
-};
-
-static const struct panel_delay delay_80_500_e80_p2e200 = {
-	.hpd_absent = 80,
-	.unprepare = 500,
-	.enable = 80,
-	.prepare_to_enable = 200,
-};
-
-static const struct panel_delay delay_200_500_e80_pu100 = {
-	.hpd_absent = 200,
-	.unprepare = 500,
-	.enable = 80,
-	.pre_unprepare = 100,
-};
-
-static const struct panel_delay delay_100_500_e200 = {
-	.hpd_absent = 100,
-	.unprepare = 500,
-	.enable = 200,
-};
-
-static const struct panel_delay delay_200_500_e200 = {
-	.hpd_absent = 200,
-	.unprepare = 500,
-	.enable = 200,
-};
-
-static const struct panel_delay delay_200_500_e200_d100 = {
-	.hpd_absent = 200,
-	.unprepare = 500,
-	.enable = 200,
 	.disable = 100,
 };
 
-static const struct panel_delay delay_200_500_e200_d200 = {
+static const struct panel_delay delay_200_500_e50_p2e80 = {
 	.hpd_absent = 200,
 	.unprepare = 500,
-	.enable = 200,
-	.disable = 200,
-};
-
-static const struct panel_delay delay_200_500_e200_d10 = {
-	.hpd_absent = 200,
-	.unprepare = 500,
-	.enable = 200,
-	.disable = 10,
-};
-
-static const struct panel_delay delay_200_500_e200_d50 = {
-	.hpd_absent = 200,
-	.unprepare = 500,
-	.enable = 200,
-	.disable = 50,
-};
-
-static const struct panel_delay delay_200_150_e200 = {
-	.hpd_absent = 200,
-	.unprepare = 150,
-	.enable = 200,
+	.enable = 50,
+	.prepare_to_enable = 80,
 };
 
 static const struct panel_delay delay_200_500_e50_po2e200 = {
@@ -1874,10 +1830,64 @@ static const struct panel_delay delay_200_500_e50_po2e200_d100 = {
 	.disable = 100,
 };
 
-static const struct panel_delay delay_200_150_e50 = {
+static const struct panel_delay delay_200_500_e80 = {
 	.hpd_absent = 200,
-	.unprepare = 150,
-	.enable = 50,
+	.unprepare = 500,
+	.enable = 80,
+};
+
+static const struct panel_delay delay_200_500_e80_d50 = {
+	.hpd_absent = 200,
+	.unprepare = 500,
+	.enable = 80,
+	.disable = 50,
+};
+
+static const struct panel_delay delay_200_500_e80_pu100 = {
+	.hpd_absent = 200,
+	.unprepare = 500,
+	.enable = 80,
+	.pre_unprepare = 100,
+};
+
+static const struct panel_delay delay_200_500_e97 = {
+	.hpd_absent = 200,
+	.unprepare = 500,
+	.enable = 97,
+};
+
+static const struct panel_delay delay_200_500_e200 = {
+	.hpd_absent = 200,
+	.unprepare = 500,
+	.enable = 200,
+};
+
+static const struct panel_delay delay_200_500_e200_d10 = {
+	.hpd_absent = 200,
+	.unprepare = 500,
+	.enable = 200,
+	.disable = 10,
+};
+
+static const struct panel_delay delay_200_500_e200_d50 = {
+	.hpd_absent = 200,
+	.unprepare = 500,
+	.enable = 200,
+	.disable = 50,
+};
+
+static const struct panel_delay delay_200_500_e200_d100 = {
+	.hpd_absent = 200,
+	.unprepare = 500,
+	.enable = 200,
+	.disable = 100,
+};
+
+static const struct panel_delay delay_200_500_e200_d200 = {
+	.hpd_absent = 200,
+	.unprepare = 500,
+	.enable = 200,
+	.disable = 200,
 };
 
 static const struct panel_delay delay_200_500_e250 = {
@@ -1886,26 +1896,22 @@ static const struct panel_delay delay_200_500_e250 = {
 	.enable = 250,
 };
 
-static const struct panel_delay delay_50_500_e200_d200_po2e335 = {
-	.hpd_absent = 50,
-	.unprepare = 500,
-	.enable = 200,
-	.disable = 200,
-	.powered_on_to_enable = 335,
-};
-
-static const struct panel_delay delay_200_500_e50_d100 = {
+static const struct panel_delay delay_200_500_p2e80 = {
 	.hpd_absent = 200,
 	.unprepare = 500,
-	.enable = 50,
-	.disable = 100,
+	.prepare_to_enable = 80,
 };
 
-static const struct panel_delay delay_80_500_e50_d50 = {
-	.hpd_absent = 80,
+static const struct panel_delay delay_200_500_p2e100 = {
+	.hpd_absent = 200,
 	.unprepare = 500,
-	.enable = 50,
-	.disable = 50,
+	.prepare_to_enable = 100,
+};
+
+static const struct panel_delay delay_200_500_p2e200 = {
+	.hpd_absent = 200,
+	.unprepare = 500,
+	.prepare_to_enable = 200,
 };
 
 #define EDP_PANEL_ENTRY(vend_chr_0, vend_chr_1, vend_chr_2, product_id, _delay, _name) \
@@ -2184,6 +2190,8 @@ static const struct edp_panel_entry edp_panels[] = {
 	EDP_PANEL_ENTRY('L', 'G', 'D', 0x0778, &delay_200_500_e200_d200, "134WT1"),
 	EDP_PANEL_ENTRY('L', 'G', 'D', 0x0779, &delay_200_500_e200_d200, "LP129WT332166"),
 	EDP_PANEL_ENTRY('L', 'G', 'D', 0x07fe, &delay_200_500_e200_d200, "LP116WHA-SPB1"),
+
+	EDP_PANEL_ENTRY('S', 'E', 'C', 0x9c0f, &delay_200_500_e97, "LTL101DL02-002"),
 
 	EDP_PANEL_ENTRY('S', 'H', 'P', 0x1511, &delay_200_500_e50, "LQ140M1JW48"),
 	EDP_PANEL_ENTRY('S', 'H', 'P', 0x1523, &delay_80_500_e50, "LQ140M1JW46"),

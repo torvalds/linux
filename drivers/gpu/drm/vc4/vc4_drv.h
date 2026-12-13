@@ -120,8 +120,7 @@ struct vc4_dev {
 		 * buffers.
 		 */
 		struct list_head time_list;
-		struct work_struct time_work;
-		struct timer_list time_timer;
+		struct delayed_work time_work;
 	} bo_cache;
 
 	u32 num_labels;

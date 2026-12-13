@@ -26,6 +26,31 @@
 #include <subdev/fb.h>
 #include <subdev/instmem.h>
 
+int
+nvkm_memory_target_aperture(enum nvkm_memory_target target)
+{
+	switch (target) {
+	case NVKM_MEM_TARGET_VRAM:
+		return 0;
+	case NVKM_MEM_TARGET_HOST:
+		return 2;
+	case NVKM_MEM_TARGET_NCOH:
+		return 3;
+	default:
+		return -EINVAL;
+	}
+}
+
+u32
+nvkm_memory_aperture(struct nvkm_memory *memory)
+{
+	int aper = nvkm_memory_target_aperture(nvkm_memory_target(memory));
+
+	if (WARN_ON_ONCE(aper < 0))
+		return 0;
+	return aper;
+}
+
 void
 nvkm_memory_tags_put(struct nvkm_memory *memory, struct nvkm_device *device,
 		     struct nvkm_tags **ptags)

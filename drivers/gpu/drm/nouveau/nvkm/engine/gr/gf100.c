@@ -969,7 +969,7 @@ gf100_gr_fecs_discover_image_size(struct gf100_gr *gr, u32 *psize)
 	return -ETIMEDOUT;
 }
 
-static void
+static int
 gf100_gr_fecs_set_watchdog_timeout(struct gf100_gr *gr, u32 timeout)
 {
 	struct nvkm_device *device = gr->base.engine.subdev.device;
@@ -977,6 +977,15 @@ gf100_gr_fecs_set_watchdog_timeout(struct gf100_gr *gr, u32 timeout)
 	nvkm_wr32(device, 0x409800, 0x00000000);
 	nvkm_wr32(device, 0x409500, timeout);
 	nvkm_wr32(device, 0x409504, 0x00000021);
+	if (!gr->func->fecs.watchdog_timeout_ack)
+		return 0;
+
+	nvkm_msec(device, 2000,
+		if (nvkm_rd32(device, 0x409800) == 0x00000001)
+			return 0;
+	);
+
+	return -ETIMEDOUT;
 }
 
 static bool
@@ -1796,7 +1805,9 @@ gf100_gr_init_ctxctl_ext(struct gf100_gr *gr)
 	) < 0)
 		return -EBUSY;
 
-	gf100_gr_fecs_set_watchdog_timeout(gr, 0x7fffffff);
+	ret = gf100_gr_fecs_set_watchdog_timeout(gr, 0x7fffffff);
+	if (ret)
+		return ret;
 
 	/* Determine how much memory is required to store main context image. */
 	ret = gf100_gr_fecs_discover_image_size(gr, &gr->size);

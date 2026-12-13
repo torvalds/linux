@@ -58,7 +58,6 @@ int v3d_power_suspend(struct device *dev)
 
 	/* Wait until V3D has no active or pending AXI transactions. */
 	v3d_idle_axi(v3d, 0);
-	v3d_idle_gca(v3d);
 
 	ret = v3d_suspend_sms(v3d);
 	if (ret) {

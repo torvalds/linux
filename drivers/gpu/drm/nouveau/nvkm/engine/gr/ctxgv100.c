@@ -156,7 +156,7 @@ gv100_grctx_generate_r400088(struct gf100_gr *gr, bool on)
 	nvkm_mask(device, 0x400088, 0x00060000, on ? 0x00060000 : 0x00000000);
 }
 
-static void
+void
 gv100_grctx_generate_sm_id(struct gf100_gr *gr, int gpc, int tpc, int sm)
 {
 	struct nvkm_device *device = gr->base.engine.subdev.device;

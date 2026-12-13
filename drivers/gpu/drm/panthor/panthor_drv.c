@@ -8,6 +8,7 @@
 #endif
 
 #include <linux/list.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of_platform.h>
 #include <linux/pagemap.h>
@@ -1710,8 +1711,8 @@ static void panthor_gpu_show_fdinfo(struct panthor_device *ptdev,
 	if (ptdev->profile_mask & PANTHOR_DEVICE_PROFILING_TIMESTAMP) {
 #ifdef CONFIG_ARM_ARCH_TIMER
 		drm_printf(p, "drm-engine-panthor:\t%llu ns\n",
-			   DIV_ROUND_UP_ULL((pfile->stats.time * NSEC_PER_SEC),
-					    arch_timer_get_cntfrq()));
+			   mul_u64_u64_div_u64_roundup(pfile->stats.time, NSEC_PER_SEC,
+						       arch_timer_get_cntfrq()));
 #endif
 	}
 	if (ptdev->profile_mask & PANTHOR_DEVICE_PROFILING_CYCLES)

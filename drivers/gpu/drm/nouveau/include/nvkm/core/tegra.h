@@ -36,6 +36,7 @@ struct nvkm_device_tegra {
 };
 
 struct nvkm_device_tegra_func {
+	u8 dma_bits;
 	/*
 	 * If an IOMMU is used, indicates which address bit will trigger a
 	 * IOMMU translation when set (when this bit is not set, IOMMU is

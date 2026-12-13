@@ -146,12 +146,8 @@ static int vkms_modeset_init(struct vkms_device *vkmsdev)
 	dev->mode_config.max_height = YRES_MAX;
 	dev->mode_config.cursor_width = 512;
 	dev->mode_config.cursor_height = 512;
-	/*
-	 * FIXME: There's a confusion between bpp and depth between this and
-	 * fbdev helpers. We have to go with 0, meaning "pick the default",
-	 * which is XRGB8888 in all cases.
-	 */
-	dev->mode_config.preferred_depth = 0;
+	/* XRGB8888 has 24 bits of color data stored in 32 bits per pixel. */
+	dev->mode_config.preferred_depth = 24;
 	dev->mode_config.helper_private = &vkms_mode_config_helpers;
 
 	return vkms_output_init(vkmsdev);
@@ -192,16 +188,16 @@ int vkms_create(struct vkms_config *config)
 		goto out_devres;
 	}
 
+	ret = vkms_modeset_init(vkms_device);
+	if (ret)
+		goto out_devres;
+
 	ret = drm_vblank_init(&vkms_device->drm,
 			      vkms_config_get_num_crtcs(config));
 	if (ret) {
 		DRM_ERROR("Failed to vblank\n");
 		goto out_devres;
 	}
-
-	ret = vkms_modeset_init(vkms_device);
-	if (ret)
-		goto out_devres;
 
 	vkms_config_register_debugfs(vkms_device);
 
@@ -215,6 +211,7 @@ int vkms_create(struct vkms_config *config)
 
 out_devres:
 	devres_release_group(&fdev->dev, NULL);
+	config->dev = NULL;
 out_unregister:
 	faux_device_destroy(fdev);
 	return ret;

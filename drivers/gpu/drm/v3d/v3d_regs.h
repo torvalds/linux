@@ -73,29 +73,6 @@
 # define V3D_HUB_INT_TFUC                              BIT(1)
 # define V3D_HUB_INT_TFUF                              BIT(0)
 
-/* GCA registers only exist in V3D < 41 */
-#define V3D_GCA_CACHE_CTRL                             0x0000c
-# define V3D_GCA_CACHE_CTRL_FLUSH                      BIT(0)
-
-#define V3D_GCA_SAFE_SHUTDOWN                          0x000b0
-# define V3D_GCA_SAFE_SHUTDOWN_EN                      BIT(0)
-
-#define V3D_GCA_SAFE_SHUTDOWN_ACK                      0x000b4
-# define V3D_GCA_SAFE_SHUTDOWN_ACK_ACKED               3
-
-# define V3D_TOP_GR_BRIDGE_REVISION                    0x00000
-# define V3D_TOP_GR_BRIDGE_MAJOR_MASK                  V3D_MASK(15, 8)
-# define V3D_TOP_GR_BRIDGE_MAJOR_SHIFT                 8
-# define V3D_TOP_GR_BRIDGE_MINOR_MASK                  V3D_MASK(7, 0)
-# define V3D_TOP_GR_BRIDGE_MINOR_SHIFT                 0
-
-/* 7268 reset reg */
-# define V3D_TOP_GR_BRIDGE_SW_INIT_0                   0x00008
-# define V3D_TOP_GR_BRIDGE_SW_INIT_0_V3D_CLK_108_SW_INIT BIT(0)
-/* 7278 reset reg */
-# define V3D_TOP_GR_BRIDGE_SW_INIT_1                   0x0000c
-# define V3D_TOP_GR_BRIDGE_SW_INIT_1_V3D_CLK_108_SW_INIT BIT(0)
-
 #define V3D_TFU_CS(ver) ((ver >= 71) ? 0x00700 : 0x00400)
 
 /* Stops current job, empties input fifo. */
@@ -258,6 +235,7 @@
 #define V3D_CTL_MISCCFG                                0x00018
 # define V3D_CTL_MISCCFG_QRMAXCNT_MASK                 V3D_MASK(3, 1)
 # define V3D_CTL_MISCCFG_QRMAXCNT_SHIFT                1
+/* Only V3D 4.x */
 # define V3D_MISCCFG_OVRTMUOUT                         BIT(0)
 
 #define V3D_CTL_L2CACTL                                0x00020
@@ -362,22 +340,15 @@
 # define V3D_PTB_BXCF_RWORDERDISA                      BIT(1)
 # define V3D_PTB_BXCF_CLIPDISA                         BIT(0)
 
-#define V3D_V3_PCTR_0_EN                               0x00674
-#define V3D_V3_PCTR_0_EN_ENABLE                        BIT(31)
-#define V3D_V4_PCTR_0_EN                               0x00650
+#define V3D_PCTR_0_EN                                  0x00650
 /* When a bit is set, resets the counter to 0. */
-#define V3D_V3_PCTR_0_CLR                              0x00670
-#define V3D_V4_PCTR_0_CLR                              0x00654
+#define V3D_PCTR_0_CLR                                 0x00654
 #define V3D_PCTR_0_OVERFLOW                            0x00658
 
-#define V3D_V3_PCTR_0_PCTRS0                           0x00684
-#define V3D_V3_PCTR_0_PCTRS15                          0x00660
-#define V3D_V3_PCTR_0_PCTRSX(x)                        (V3D_V3_PCTR_0_PCTRS0 + \
-							4 * (x))
 /* Each src reg muxes four counters each. */
-#define V3D_V4_PCTR_0_SRC_0_3                          0x00660
-#define V3D_V4_PCTR_0_SRC_28_31                        0x0067c
-#define V3D_V4_PCTR_0_SRC_X(x)                         (V3D_V4_PCTR_0_SRC_0_3 + \
+#define V3D_PCTR_0_SRC_0_3                             0x00660
+#define V3D_PCTR_0_SRC_28_31                           0x0067c
+#define V3D_PCTR_0_SRC_X(x)                            (V3D_PCTR_0_SRC_0_3 + \
 							4 * (x))
 # define V3D_PCTR_S0_MASK(ver) (((ver) >= 71) ? V3D_MASK(7, 0) : V3D_MASK(6, 0))
 # define V3D_PCTR_S0_SHIFT(ver)                        0
@@ -387,8 +358,6 @@
 # define V3D_PCTR_S2_SHIFT(ver)                        16
 # define V3D_PCTR_S3_MASK(ver) (((ver) >= 71) ? V3D_MASK(31, 24) : V3D_MASK(30, 24))
 # define V3D_PCTR_S3_SHIFT(ver)                        24
-
-#define V3D_PCTR_CYCLE_COUNT(ver) ((ver >= 71) ? 0 : 32)
 
 /* Output values of the counters. */
 #define V3D_PCTR_0_PCTR0                               0x00680

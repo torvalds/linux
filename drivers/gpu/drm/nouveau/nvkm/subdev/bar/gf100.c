@@ -54,7 +54,9 @@ gf100_bar_bar1_init(struct nvkm_bar *base)
 	struct nvkm_device *device = base->subdev.device;
 	struct gf100_bar *bar = gf100_bar(base);
 	const u32 addr = nvkm_memory_addr(bar->bar[1].inst) >> 12;
-	nvkm_wr32(device, 0x001704, 0x80000000 | addr);
+	const u32 aperture = nvkm_memory_aperture(bar->bar[1].inst);
+
+	nvkm_wr32(device, 0x001704, 0x80000000 | (aperture << 28) | addr);
 }
 
 struct nvkm_vmm *
@@ -75,9 +77,11 @@ gf100_bar_bar2_init(struct nvkm_bar *base)
 	struct nvkm_device *device = base->subdev.device;
 	struct gf100_bar *bar = gf100_bar(base);
 	u32 addr = nvkm_memory_addr(bar->bar[0].inst) >> 12;
+	const u32 aperture = nvkm_memory_aperture(bar->bar[0].inst);
+
 	if (bar->bar2_halve)
 		addr |= 0x40000000;
-	nvkm_wr32(device, 0x001714, 0x80000000 | addr);
+	nvkm_wr32(device, 0x001714, 0x80000000 | (aperture << 28) | addr);
 }
 
 static int
@@ -93,7 +97,10 @@ gf100_bar_oneinit_bar(struct gf100_bar *bar, struct gf100_barN *bar_vm,
 	if (ret)
 		return ret;
 
-	bar_len = device->func->resource_size(device, bar_id);
+	if (bar_id == NVKM_BAR2_INST && bar->virtual_bar2_size)
+		bar_len = bar->virtual_bar2_size;
+	else
+		bar_len = device->func->resource_size(device, bar_id);
 	if (!bar_len)
 		return -ENOMEM;
 	if (bar_id == NVKM_BAR2_INST && bar->bar2_halve)
@@ -110,7 +117,7 @@ gf100_bar_oneinit_bar(struct gf100_bar *bar, struct gf100_barN *bar_vm,
 	/*
 	 * Bootstrap page table lookup.
 	 */
-	if (bar_id == NVKM_BAR2_INST) {
+	if (bar_id == NVKM_BAR2_INST && !bar->virtual_bar2_size) {
 		ret = nvkm_vmm_boot(bar_vm->vmm);
 		if (ret)
 			return ret;

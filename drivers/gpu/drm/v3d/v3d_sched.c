@@ -19,7 +19,6 @@
  */
 
 #include <linux/sched/clock.h>
-#include <linux/kthread.h>
 
 #include <drm/drm_print.h>
 #include <drm/drm_syncobj.h>
@@ -895,17 +894,14 @@ v3d_sched_init(struct v3d_dev *v3d)
 	if (ret)
 		goto fail;
 
-	if (v3d_has_csd(v3d)) {
-		ret = v3d_queue_sched_init(v3d, &v3d_csd_sched_ops, V3D_CSD,
-					   "v3d_csd");
-		if (ret)
-			goto fail;
+	ret = v3d_queue_sched_init(v3d, &v3d_csd_sched_ops, V3D_CSD, "v3d_csd");
+	if (ret)
+		goto fail;
 
-		ret = v3d_queue_sched_init(v3d, &v3d_cache_clean_sched_ops,
-					   V3D_CACHE_CLEAN, "v3d_cache_clean");
-		if (ret)
-			goto fail;
-	}
+	ret = v3d_queue_sched_init(v3d, &v3d_cache_clean_sched_ops,
+				   V3D_CACHE_CLEAN, "v3d_cache_clean");
+	if (ret)
+		goto fail;
 
 	ret = v3d_queue_sched_init(v3d, &v3d_cpu_sched_ops, V3D_CPU, "v3d_cpu");
 	if (ret)
