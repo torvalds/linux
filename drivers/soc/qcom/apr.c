@@ -385,6 +385,7 @@ static void apr_device_remove(struct device *dev)
 	spin_lock(&apr->svcs_lock);
 	idr_remove(&apr->svcs_idr, adev->svc.id);
 	spin_unlock(&apr->svcs_lock);
+	flush_workqueue(apr->rxwq);
 }
 
 static int apr_uevent(const struct device *dev, struct kobj_uevent_env *env)
