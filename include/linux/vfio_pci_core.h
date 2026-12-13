@@ -127,8 +127,6 @@ struct vfio_pci_core_device {
 	struct vfio_pci_region	*region;
 	u8			msi_qmax;
 	u8			msix_bar;
-	u16			msix_size;
-	u32			msix_offset;
 	u32			rbar[7];
 	/* Flags only modified on setup/release - bitfield ok */
 	bool			has_dyn_msix:1;

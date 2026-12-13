@@ -2264,8 +2264,6 @@ static int vfio_pci_exclude_msix_table(struct vfio_pci_core_device *vdev)
 	offset = table & PCI_MSIX_TABLE_OFFSET;
 	size = ((flags & PCI_MSIX_FLAGS_QSIZE) + 1) * 16;
 	vdev->msix_bar = bir;
-	vdev->msix_offset = offset;
-	vdev->msix_size = size;
 
 	if (bir >= PCI_STD_NUM_BARS ||
 	    offset >= pci_resource_len(pdev, bir)) {
