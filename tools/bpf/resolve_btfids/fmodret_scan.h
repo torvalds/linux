@@ -21,6 +21,10 @@ struct func {
 	u32 nr_values;
 	bool async;
 	int err;
+	/* For fmodret_calls.c */
+	struct call_site *calls;
+	u32 nr_calls;
+	bool pruned;
 };
 
 /* Each thread works on a copy */
@@ -67,5 +71,10 @@ int scan_run(struct scan *scan);
  */
 int scan_func(struct scan *scan, const struct image_func *func, const int64_t **values,
 	      bool *async);
+
+/* Record the call sites of F, whose code is in scan->flow. Return 0 or -ENOMEM */
+int collect_call_sites(const struct scan *scan, struct func *f);
+/* After scan_run(): remove the errnos which are unsafe to inject. VERBOSE logs them */
+void prune_errnos(const struct scan *scan, bool verbose);
 
 #endif

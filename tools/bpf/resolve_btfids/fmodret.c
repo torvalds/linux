@@ -8,6 +8,7 @@
  * A program skips the function. That is not a failure of the function if it
  * works on an object of its caller before it returns the error: it unlocks,
  * frees or initializes it. Such an error does not count, see set_protos().
+ * Nor does one which is unsafe to inject at a call site, see fmodret_calls.c.
  *
  * A function which no program can attach to gets no tag: ftrace has to find a nop
  * at its entry, see scan_func(), and a BPF trampoline has to take its parameters.
@@ -358,6 +359,7 @@ int fmodret_tag(Elf *elf, struct btf *btf, const char *deny_path, int verbose)
 		fprintf(stderr, "FAILED: --fmodret_scan: %s\n", strerror(-err));
 		goto out;
 	}
+	prune_errnos(scan, verbose > 1);
 	err = -ENOMEM;
 	bpf_funcs = find_bpf_funcs(btf);
 	if (!bpf_funcs)

@@ -2,6 +2,8 @@
 #ifndef __TEXT_FLOW_H
 #define __TEXT_FLOW_H
 
+#include <linux/bits.h>
+
 #include "text_insn.h"
 
 /*
@@ -66,6 +68,24 @@ struct text_flow {
 	struct text_reach *reach;
 };
 
+/*
+ * How a function uses the return value of a failed call. The value is an errno which
+ * the code does not compare with, and is tracked through copies along direct branches.
+ * A field is set if it holds on some path.
+ */
+struct text_retval_use {
+	bool used;		/* tested, used as an operand, stored or passed to a call */
+	bool returned;
+};
+
+/* Set the targets of the branches. That comes first */
+void text_flow_resolve_branches(struct text_flow *flow);
+/* Return the instruction which can run after I without a branch, or TEXT_NO_INSN */
+u32 text_flow_fallthrough(const struct text_flow *flow, u32 i);
+/* Return the registers which INSN, or its callee, is known to write */
+u32 text_flow_defs(const struct text_flow *flow, const struct text_insn *insn);
+/* Fill in USE for the call or tail call at CALL_IDX. Return 0 or -ENOMEM */
+int text_flow_track_retval(const struct text_flow *flow, u32 call_idx, struct text_retval_use *use);
 /*
  * Fold constants: "dst = imm or imm2" and a later "dst = src op imm" in the same
  * straight line of code give "dst = imm' or imm2'". Compilers select one of two

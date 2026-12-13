@@ -19,6 +19,7 @@ enum text_insn_kind {
 	TEXT_OTHER,
 	TEXT_MOV_IMM,		/* dst = imm or imm2 */
 	TEXT_ALU_IMM,		/* dst = src op imm */
+	TEXT_AND_REG,		/* dst &= src */
 	TEXT_MOV,		/* dst = src */
 	TEXT_SEXT32,		/* dst = (s32)src */
 	TEXT_SELECT,		/* dst = src or src2 */
@@ -76,6 +77,7 @@ struct text_insn {
 	u32 target;	/* the index of the instruction at imm */
 	/* Of a TEXT_CALL: the registers with pointers to objects which the callee changes */
 	u32 pointers;
+	bool no_args, noreturn, preserve_all;	/* Of a TEXT_CALL: what is known about the callee */
 };
 
 struct text_arch {

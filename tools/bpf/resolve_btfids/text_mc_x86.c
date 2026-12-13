@@ -32,6 +32,7 @@ static const struct mc_pattern x86_patterns[] = {
 	{ "SUB32ri8",		TEXT_ALU_IMM, .src = 1, .imm = 2, .op = TEXT_SUB },
 	{ "SUB64ri8",		TEXT_ALU_IMM, .src = 1, .imm = 2, .op = TEXT_SUB },
 	{ "NOT32r",		TEXT_ALU_IMM, .src = 1, .op = TEXT_XOR, VALUE(-1) },
+	{ "AND32rr",		TEXT_AND_REG, .src = 2, VALUE(0) },
 	/* The compares of IS_ERR() */
 	{ "CMP64ri32",		TEXT_CMP_IMM, .imm = 1 },
 	{ "CMP64i32",		TEXT_CMP_IMM, .dst = I, .src = I },
@@ -46,6 +47,7 @@ static const struct mc_pattern x86_patterns[] = {
 	{ "CMOV32rr", COND(3) }, { "CMOV64rr", COND(3) },
 	{ "LOCK_PREFIX",	TEXT_OTHER },
 	{ "NOOPL",		TEXT_OTHER, .nop = true },
+	{ "NOOPW",		TEXT_OTHER, .nop = true },
 	/* A rep prefix is not a part of the MCInst */
 	{ "STOSQ",		TEXT_OTHER, .defs = BIT(RCX) },
 	{ "RET64",		TEXT_RETURN },
@@ -91,6 +93,7 @@ static const struct mc_test x86_tests[] = {
 	T("48 0f 42 c3",	  TEXT_SELECT, .cond = TEXT_BELOW, .src = RBX),	/* cmovb %rbx, %rax */
 	T("f0",			  TEXT_OTHER),					/* lock */
 	T("0f 1f 44 00 00",	  TEXT_OTHER, .nop = true),			/* nopl 0x0(%rax,%rax,1) */
+	T("66 0f 1f 44 00 00",	  TEXT_OTHER, .nop = true),			/* nopw 0x0(%rax,%rax,1) */
 	T("f3 48 ab",		  TEXT_OTHER, .defs = BIT(RCX) | BIT(RDI)),	/* rep stosq */
 	/* hasUnmodeledSideEffects() */
 	T("f3 48 a5",		  TEXT_OTHER, .defs = TEXT_ALL_REGS),		/* rep movsq */
@@ -108,7 +111,7 @@ static const struct mc_test x86_tests[] = {
 	T("81 c3 00 01 00 00",	  TEXT_OTHER, .defs = BIT(RBX)),		/* add $256, %ebx */
 	T("48 81 c3 00 01 00 00", TEXT_OTHER, .defs = BIT(RBX)),		/* add $256, %rbx */
 	T("29 d8",		  TEXT_OTHER, .defs = BIT(RAX)),		/* sub %ebx, %eax */
-	T("21 d8",		  TEXT_OTHER, .defs = BIT(RAX)),		/* and %ebx, %eax */
+	T("21 d8",		  TEXT_AND_REG, .is32 = true, SRC(RBX)),	/* and %ebx, %eax */
 	T("25 00 01 00 00",	  TEXT_OTHER, .defs = BIT(RAX)),		/* and $256, %eax */
 	T("81 e3 00 01 00 00",	  TEXT_OTHER, .defs = BIT(RBX)),		/* and $256, %ebx */
 	T("48 81 e3 00 01 00 00", TEXT_OTHER, .defs = BIT(RBX)),		/* and $256, %rbx */

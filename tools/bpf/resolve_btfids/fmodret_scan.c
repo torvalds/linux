@@ -10,6 +10,7 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fnmatch.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
@@ -17,6 +18,7 @@
 #include <string.h>
 
 #include <linux/bits.h>
+#include <linux/sizes.h>
 
 #include "fmodret_scan.h"
 #include "text_flow.h"
@@ -112,6 +114,12 @@ static int decode(struct scan *s, uint64_t addr, uint64_t size)
 		callee = scan_func_at(s, insn->imm);
 		if (callee && returns_void(callee))
 			insn->pointers = callee->pointers;
+		insn->no_args = callee && callee->proto && !btf_vlen(callee->proto);
+		/* There are more, but they are rarely on an error path */
+		insn->noreturn = callee && (!strcmp(callee->sym->name, "__stack_chk_fail") ||
+					    !strcmp(callee->sym->name, "panic"));
+		/* put_user() calls it from an asm, and values stay in caller-saved registers */
+		insn->preserve_all = callee && !fnmatch("__put_user_[1248]", callee->sym->name, 0);
 	}
 	return 0;
 }
@@ -121,6 +129,26 @@ static int cmp_addr(const void *va, const void *vb)
 	const struct image_func * const *a = va, * const *b = vb;
 
 	return (*a)->addr > (*b)->addr ? 1 : (*a)->addr < (*b)->addr ? -1 : 0;
+}
+
+static bool is_subfunc(const char *name)
+{
+	return strstr(name, ".cold") || strstr(name, ".__part.");
+}
+
+/* Static functions can share a name. Then subfunction G is that of the F which branches to it */
+static bool is_parent_func(struct scan *s, const struct image_func *f, const struct image_func *g)
+{
+	u32 i;
+
+	s->flow.nr_insns = 0;
+	if (image_func(s->img, f->name) || decode(s, f->addr, f->size))
+		return true;
+	for (i = 0; i < s->flow.nr_insns; i++)
+		if (s->flow.insns[i].kind >= TEXT_BRANCH &&
+		    s->flow.insns[i].imm - g->addr < g->size)
+			return true;
+	return false;
 }
 
 /*
@@ -135,9 +163,10 @@ static int decode_func(struct scan *s, const struct image_func *f)
 	unsigned int nr = 1, i;
 	int err = 0;
 
-	for (g = f + 1; g < end && !strncmp(g->name, f->name, len) && g->name[len] == '.'; g++)
+	for (g = f + 1; g < end && !strncmp(g->name, f->name, len) && g->name[len] <= '.'; g++)
 		if (nr <= MAX_SUBFUNCS &&
-		    (!strncmp(g->name + len, ".cold", 5) || !strncmp(g->name + len, ".__part.", 8)))
+		    (!strncmp(g->name + len, ".cold", 5) ||
+		     !strncmp(g->name + len, ".__part.", 8)) && is_parent_func(s, f, g))
 			funcs[nr++] = g;
 	qsort(funcs, nr, sizeof(*funcs), cmp_addr);
 	s->flow.nr_insns = 0;
@@ -188,6 +217,10 @@ static int analyze_func(struct scan *s, struct func *f)
 
 	if (err)
 		return err;
+	text_flow_resolve_branches(&s->flow);
+	err = collect_call_sites(s, f);
+	if (err || !f->proto || returns_void(f))
+		return err;
 	if (!has_entry_nop(flow, f->addr))
 		return 0;
 	s->flow.entry = f->addr;
@@ -229,7 +262,9 @@ static void *scan_thread(void *arg)
 	while ((i = __atomic_fetch_add(s.next_func, 1, __ATOMIC_RELAXED)) < s.img->nr_funcs) {
 		struct func *f = &s.funcs[i];
 
-		if (f->proto && !returns_void(f))
+		/* Init code is gone before a program can attach, also as a caller */
+		if (f == scan_func_at(&s, f->addr) && !is_subfunc(f->sym->name) &&
+		    strcmp(f->sym->section, ".init.text"))
 			f->err = analyze_func(&s, f);
 	}
 	free(s.flow.insns);
@@ -242,6 +277,7 @@ int scan_run(struct scan *s)
 {
 	pthread_t threads[MAX_THREADS];
 	int nr_threads = 1, n;
+	pthread_attr_t attr;
 	size_t next_func = 0;
 	cpu_set_t cpus;
 	struct func *f;
@@ -249,15 +285,19 @@ int scan_run(struct scan *s)
 	/* The build waits for vmlinux, while make does the modules in parallel */
 	if (!s->img->relocatable && !sched_getaffinity(0, sizeof(cpus), &cpus))
 		nr_threads = CPU_COUNT(&cpus);
+	/* text_flow_track_retval() recurses at branches, and the default stack of musl is small */
+	pthread_attr_init(&attr);
+	pthread_attr_setstacksize(&attr, SZ_8M);
 	s->next_func = &next_func;
 	/* This one is thread 0. If another one does not start it only takes longer */
 	for (n = 1; n < nr_threads && n < MAX_THREADS; n++)
-		if (pthread_create(&threads[n], NULL, scan_thread, s))
+		if (pthread_create(&threads[n], &attr, scan_thread, s))
 			break;
 	scan_thread(s);
 	while (--n)
 		pthread_join(threads[n], NULL);
 	s->next_func = NULL;
+	pthread_attr_destroy(&attr);
 
 	for_each_func(s, f)
 		if (f->err == -ENOMEM)
@@ -310,8 +350,10 @@ void scan_close(struct scan *s)
 
 	if (!s)
 		return;
-	for_each_func(s, f)
+	for_each_func(s, f) {
 		free(f->values);
+		free(f->calls);
+	}
 	free(s->funcs);
 	free(s);
 }

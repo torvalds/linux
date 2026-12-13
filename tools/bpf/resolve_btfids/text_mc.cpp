@@ -313,6 +313,9 @@ bool match(const MCInst &inst, const Opcode &o, const mc_pattern &pattern, text_
 	ti->op = pattern.op;
 	ti->imm = imm;
 	ti->imm2 = pattern.or_zero ? 0 : imm;
+	/* "xor %eax, %eax" does not depend on the register, "sar $31, %eax" does */
+	if (kind == TEXT_MOV_IMM && (!pattern.or_zero || pattern.predicates[0].kind == MC_SAME_REG))
+		ti->uses = 0;
 	return true;
 }
 
