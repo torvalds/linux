@@ -26,7 +26,8 @@ uint64_t image_symbol(const struct image *img, const char *name)
 {
 	size_t i;
 
-	for (i = 1; i < img->nr_symbols; i++) {
+	/* The global ones are at the end */
+	for (i = img->nr_symbols; i--; ) {
 		const char *s;
 		GElf_Sym sym;
 

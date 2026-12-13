@@ -29,12 +29,17 @@ struct func {
 	struct call_site *calls;
 	u32 nr_calls;
 	DECLARE_BITMAP(pruned, TEXT_NR_ERRNOS);
+	bool has_direct_caller;
+	u64 proto_hash;
+	struct hlist_node node;
 };
 
 /* Each thread works on a copy */
 struct scan {
 	const struct image *img;
+	const struct btf *btf;
 	uint64_t return_thunk;
+	uint64_t indirect_thunks[TEXT_MAX_REGS];
 	uint64_t warn_thunk;
 	uint64_t entry_hook;
 	struct func *funcs;	/* one for each of img->funcs, sorted by address */
@@ -52,7 +57,7 @@ static inline bool returns_void(const struct func *f)
 }
 
 /* Return NULL, after a message, if the code of IMG cannot be read */
-struct scan *scan_open(const struct image *img);
+struct scan *scan_open(const struct image *img, const struct btf *btf);
 void scan_close(struct scan *scan);
 /* Return the function which begins at ADDR, or NULL */
 struct func *scan_func_at(const struct scan *scan, uint64_t addr);

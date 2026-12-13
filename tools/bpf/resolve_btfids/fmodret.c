@@ -350,7 +350,7 @@ int fmodret_tag(Elf *elf, struct btf *btf, const char *deny_path, int verbose)
 	if (err)
 		goto out;
 	err = -EINVAL;
-	scan = scan_open(&img);
+	scan = scan_open(&img, btf);
 	if (!scan)
 		goto out;
 	set_protos(scan, &img, btf);

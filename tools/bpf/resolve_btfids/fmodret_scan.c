@@ -64,6 +64,7 @@ static int decode(struct scan *s, uint64_t addr, uint64_t size)
 	const unsigned char *code;
 	uint64_t off;
 	size_t avail;
+	u32 r;
 
 	code = image_bytes(s->img, addr, &avail);
 	if (!code || avail < size)
@@ -108,6 +109,12 @@ static int decode(struct scan *s, uint64_t addr, uint64_t size)
 		if (insn->kind == TEXT_CALL && insn->imm == s->entry_hook) {
 			insn->kind = TEXT_OTHER;
 			insn->nop = true;
+		}
+		for (r = 0; r < TEXT_MAX_REGS && insn->imm; r++) {
+			if (insn->imm == s->indirect_thunks[r]) {
+				insn->imm = 0;
+				insn->uses = BIT(r);
+			}
 		}
 		insn->trap = insn->imm && insn->imm == s->warn_thunk;
 		if (insn->kind != TEXT_CALL)
@@ -341,7 +348,7 @@ int scan_func(struct scan *s, const struct image_func *sym, const int64_t **valu
 	return f->err ?: (int)f->nr_values;
 }
 
-struct scan *scan_open(const struct image *img)
+struct scan *scan_open(const struct image *img, const struct btf *btf)
 {
 	struct scan *s = calloc(1, sizeof(*s));
 	GElf_Ehdr ehdr;
@@ -355,8 +362,12 @@ struct scan *scan_open(const struct image *img)
 		goto err;
 	}
 	s->img = img;
+	s->btf = btf;
 	if (s->flow.arch->return_thunk)
 		s->return_thunk = image_symbol(img, s->flow.arch->return_thunk);
+	for (i = 0; i < TEXT_MAX_REGS; i++)
+		if (s->flow.arch->indirect_thunks[i])
+			s->indirect_thunks[i] = image_symbol(img, s->flow.arch->indirect_thunks[i]);
 	if (s->flow.arch->warn_thunk)
 		s->warn_thunk = image_symbol(img, s->flow.arch->warn_thunk);
 	if (s->flow.arch->entry_hook)

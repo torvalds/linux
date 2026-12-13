@@ -72,7 +72,7 @@ struct text_insn {
 	 * A branch which reads a register, like cbz, compares that one with 0.
 	 */
 	u8 cond;
-	/* The address of a common load or store: the mask of a register, and an offset */
+	/* The address of a common load, store or add: the mask of a register, and an offset */
 	u32 base;
 	s32 off;
 	bool store;	/* It writes there */
@@ -94,6 +94,8 @@ struct text_arch {
 	u32 stack_pointer;	/* a mask, 0 if it is not one of the registers */
 	/* A branch to this symbol is a return */
 	const char *return_thunk;
+	/* A call of symbol N, or a branch to it, goes to what register N holds */
+	const char *indirect_thunks[TEXT_MAX_REGS];
 	/* A call of this symbol is a WARN() */
 	const char *warn_thunk;
 	/*

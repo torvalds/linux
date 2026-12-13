@@ -51,6 +51,8 @@ static const struct mc_pattern x86_patterns[] = {
 	{ "MOV32mr", MEM(0) }, { "MOV64mr", MEM(0) },
 	{ "MOV32mi", MEM(0) }, { "MOV64mi32", MEM(0) },
 	{ "MOV8mr", MEM(0) }, { "MOV16mr", MEM(0) }, { "MOV8mi", MEM(0) }, { "MOV16mi", MEM(0) },
+	{ "CALL64m", MEM(0) }, { "JMP64m", MEM(0) }, { "LEA64r", MEM(1) },
+	{ "ADD64ri8", ADDRESS(1, 2, 1) }, { "ADD64ri32", ADDRESS(1, 2, 1) },
 	{ "LOCK_PREFIX",	TEXT_OTHER },
 	{ "NOOPL",		TEXT_OTHER, .nop = true },
 	{ "NOOPW",		TEXT_OTHER, .nop = true },
@@ -150,6 +152,8 @@ static const struct mc_test x86_tests[] = {
 	{}
 };
 
+#define THUNK(reg)	"__x86_indirect_thunk_" #reg
+
 const struct mc_arch mc_arch = {
 	.arch = {
 		.retval = RAX,
@@ -160,6 +164,11 @@ const struct mc_arch mc_arch = {
 				BIT(R8) | BIT(R9) | BIT(R10) | BIT(R11),
 		.stack_pointer = BIT(RSP),
 		.return_thunk = "__x86_return_thunk",
+		.indirect_thunks = {
+			THUNK(rax), THUNK(rcx), THUNK(rdx), THUNK(rbx), NULL, THUNK(rbp),
+			THUNK(rsi), THUNK(rdi), THUNK(r8), THUNK(r9), THUNK(r10), THUNK(r11),
+			THUNK(r12), THUNK(r13), THUNK(r14), THUNK(r15),
+		},
 		.warn_thunk = "__SCT__WARN_trap",
 		.entry_hook = "__fentry__",
 	},
