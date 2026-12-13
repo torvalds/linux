@@ -5406,7 +5406,7 @@ static void asus_wmi_remove(struct platform_device *device)
 
 /* Platform driver - hibernate/resume callbacks *******************************/
 
-static int asus_hotk_thaw(struct device *device)
+static int asus_wmi_thaw(struct device *device)
 {
 	struct asus_wmi *asus = dev_get_drvdata(device);
 
@@ -5425,7 +5425,7 @@ static int asus_hotk_thaw(struct device *device)
 	return 0;
 }
 
-static int asus_hotk_resume(struct device *device)
+static int asus_wmi_resume(struct device *device)
 {
 	struct asus_wmi *asus = dev_get_drvdata(device);
 
@@ -5440,7 +5440,7 @@ static int asus_hotk_resume(struct device *device)
 	return 0;
 }
 
-static int asus_hotk_restore(struct device *device)
+static int asus_wmi_restore(struct device *device)
 {
 	struct asus_wmi *asus = dev_get_drvdata(device);
 	int bl;
@@ -5487,7 +5487,7 @@ static int asus_hotk_restore(struct device *device)
 	return 0;
 }
 
-static int asus_hotk_prepare(struct device *device)
+static int asus_wmi_prepare(struct device *device)
 {
 	if (use_ally_mcu_hack == ASUS_WMI_ALLY_MCU_HACK_ENABLED) {
 		acpi_execute_simple_method(NULL, ASUS_USB0_PWR_EC0_CSEE,
@@ -5531,10 +5531,10 @@ static void asus_s2idle_check_unregister(void) {}
 #endif /* CONFIG_SUSPEND */
 
 static const struct dev_pm_ops asus_pm_ops = {
-	.thaw = asus_hotk_thaw,
-	.restore = asus_hotk_restore,
-	.resume = asus_hotk_resume,
-	.prepare = asus_hotk_prepare,
+	.thaw = asus_wmi_thaw,
+	.restore = asus_wmi_restore,
+	.resume = asus_wmi_resume,
+	.prepare = asus_wmi_prepare,
 };
 
 /* Registration ***************************************************************/
