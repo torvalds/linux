@@ -14,7 +14,7 @@
  *	return err;
  *
  * What holds for a function holds for each callee whose error it returns, unless the
- * callee is in a table.
+ * callee is in a table. Only check_fs_commit() follows tables.
  *
  * This is a heuristic. It prunes a call which is a best effort as well. It does not
  * see a caller in another image, or one which tests the result and then goes on.
@@ -47,6 +47,7 @@ struct prune_ctx {
 	const char *reason;
 	int error;	/* positive, or ALL_ERRNOS */
 	bool skip_user_visible;
+	bool follow_tables;	/* of the functions in tables, skip only the request handlers */
 	bool verbose;
 };
 
@@ -81,6 +82,12 @@ static const char *const teardown_tokens[] = {
 
 /* A callback that runs on close() takes one of these. Its error does not go to user space */
 static const char *const release_types[] = { "inode", "socket", "rdma_remove_reason", NULL };
+
+/* An error in a transaction may abort the filesystem, one in writeback may lose data */
+static const char *const fs_commit_types[] = {
+	"btrfs_trans_handle", "handle_t", "xfs_trans", "xfs_trans_t",
+	"writeback_control", "iomap_writepage_ctx", NULL
+};
 
 /* Possible targets of indirect calls, keyed by proto_hash */
 static DEFINE_HASHTABLE(callbacks, 12);
@@ -269,7 +276,8 @@ static void prune_callee(const struct prune_ctx *ctx, const struct call_site *ca
 	 * options and netlink. Do not give one up for a distant user in the kernel,
 	 * or an error of one because a caller compares with it.
 	 */
-	if (f->fptr_mask && (call != ctx->call || ctx->error != ALL_ERRNOS))
+	if (f->fptr_mask && (call != ctx->call || ctx->error != ALL_ERRNOS) &&
+	    (!ctx->follow_tables || f->request_handler))
 		return;
 	if (ctx->skip_user_visible && f->user_visible)
 		return;
@@ -418,6 +426,19 @@ static bool returns_unsigned(const struct btf *btf, const struct func *f)
 	return t && btf_is_int(t) && !(btf_int_encoding(t) & BTF_INT_SIGNED);
 }
 
+/* This holds for a user_visible function too: returning the error does not undo an abort */
+static void check_fs_commit(const struct btf *btf, struct func *f, bool verbose)
+{
+	const struct call_site self_call = { .callee = f };
+	const struct prune_ctx ctx = {
+		.caller = f, .call = &self_call, .reason = "fs_commit", .follow_tables = true,
+		.verbose = verbose
+	};
+
+	if (has_param_type(btf, f, fs_commit_types))
+		prune_call_targets(&ctx, &self_call);
+}
+
 /* F runs a request of user space. Follow the direct calls whose error it returns */
 static void mark_user_visible(struct func *f)
 {
@@ -471,12 +492,17 @@ void prune_errnos(const struct scan *s, bool verbose)
 
 	find_callbacks(s);
 	for_each_func(s, f)
+		f->request_handler = !fnmatch("__*_sys_*", f->sym->name, 0) ||
+				     has_param_type(s->btf, f, request_types);
+	/* Must be first: only it follows tables, and prune_callee() visits a function once */
+	for_each_func(s, f)
+		check_fs_commit(s->btf, f, verbose);
+	for_each_func(s, f)
 		for (i = 0; i < f->nr_calls; i++)
 			check_call_site(f, &f->calls[i], verbose);
 	apply_deny_list(s, verbose);
 	for_each_func(s, f)
-		if (!fnmatch("__*_sys_*", f->sym->name, 0) ||
-		    has_param_type(s->btf, f, request_types))
+		if (f->request_handler)
 			mark_user_visible(f);
 	/* Must be last: it stops at user_visible, and prune_callee() visits a function once */
 	for_each_func(s, f)
