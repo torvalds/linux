@@ -8,18 +8,15 @@
 static const char * const funcs[] = {
 	/* They work on BPF objects */
 	"tracing_iter_filter",
-	"sock_map_delete_elem",
-	/* A helper */
-	"sk_skb_adjust_room",
+	"sock_map_get_next_key",
 	/* Takes a seq_file and returns void * */
 	"vmstat_start",
 	/* By name */
-	"copy_from_kernel_nofault",
 	"pidfd_pid",
 	/* By prefix */
 	"bpf_sk_storage_clone",
 	/* Of kernel/bpf */
-	"range_tree_set",
+	"range_tree_find",
 };
 
 /* Has the build tagged the function FUNC_ID, or any function if FUNC_ID is 0? */

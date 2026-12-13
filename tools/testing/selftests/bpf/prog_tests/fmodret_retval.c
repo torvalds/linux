@@ -11,22 +11,22 @@
 static const struct {
 	const char *func, *errors;
 } fixtures[] = {
-	{ "bpf_testmod_retval_called",		"-27,-22" },
-	{ "bpf_testmod_retval_long",		"-28,-14" },
-	{ "bpf_testmod_retval_ssize_t",		"-27,-14" },
+	{ "bpf_testmod_retval_called",		"-22,-14" },
+	{ "bpf_testmod_retval_long",		"-22,-14" },
+	{ "bpf_testmod_retval_ssize_t",		"-14,-12" },
 	{ "bpf_testmod_retval_size_t",		"" },
 	{ "bpf_testmod_retval_zero_extended",	"" },
 	{ "bpf_testmod_retval_minus_one",	"" },
 	{ "bpf_testmod_retval_eperm",		"-2,-1" },
-	{ "bpf_testmod_retval_denied",		"-13" },
+	{ "bpf_testmod_retval_denied",		"-28" },
 	{ "bpf_testmod_retval_eintr_eexist",	"-28" },
 	{ "bpf_testmod_retval_backlog",		"-28" },
-	{ "bpf_testmod_retval_effect",		"-22" },
-	{ "bpf_testmod_retval_effect_late",	"-22" },
-	{ "bpf_testmod_retval_effect_two_regs",	"-22" },
-	{ "bpf_testmod_retval_no_effect",	"-28,-22,-16" },
-	{ "bpf_testmod_retval_store",		"-22" },
-	{ "bpf_testmod_retval_checked",		"-22,-2" },
+	{ "bpf_testmod_retval_effect",		"-34" },
+	{ "bpf_testmod_retval_effect_late",	"-34" },
+	{ "bpf_testmod_retval_effect_two_regs",	"-34" },
+	{ "bpf_testmod_retval_no_effect",	"-34,-28,-16" },
+	{ "bpf_testmod_retval_store",		"-34" },
+	{ "bpf_testmod_retval_checked",		"-34,-2" },
 	{ "bpf_testmod_retval_ignored",		"" },
 	{ "bpf_testmod_retval_wrapper_ignored",	"" },
 	{ "bpf_testmod_retval_spilled",		"" },
@@ -34,11 +34,11 @@ static const struct {
 	{ "bpf_testmod_retval_retried",		"" },
 	{ "bpf_testmod_retval_warn",		"" },
 	{ "bpf_testmod_retval_warn_on",		"" },
-	{ "bpf_testmod_retval_compared",	"-22" },
-	{ "bpf_testmod_retval_open",		"-22,-2" },
+	{ "bpf_testmod_retval_compared",	"-34" },
+	{ "bpf_testmod_retval_open",		"-34,-2" },
 	{ "bpf_testmod_retval_embedded",	"" },
-	{ "bpf_testmod_retval_release",		"" },
-	{ "bpf_testmod_retval_err_ptr",		"-34,-14" },
+	{ "bpf_testmod_retval_stop",		"" },
+	{ "bpf_testmod_retval_err_ptr",		"-22,-14" },
 	{ "bpf_testmod_retval_no_branch",	"-14" },
 	{ "bpf_testmod_retval_pointer",		"-22" },
 	{ "bpf_testmod_retval_argument",	"" },
@@ -47,6 +47,9 @@ static const struct {
 	{ "bpf_testmod_retval_init",		"" },
 	{ "bpf_testmod_retval_deny_list",	"" },
 	{ "bpf_testmod_retval_deny_callee",	"" },
+	{ "bpf_testmod_retval_helper",		"" },
+	/* A kfunc of bpf_testmod.c */
+	{ "bpf_kfunc_call_kernel_connect",	"" },
 };
 
 /* Return the errors in the tag of FUNC, or NULL */
@@ -93,14 +96,14 @@ static void test_run(void)
 		goto out;
 	skel->bss->pid = getpid();
 
-	ASSERT_EQ(write_errno(7), -EFBIG, "before");
+	ASSERT_EQ(write_errno(7), -EFAULT, "before");
 	if (!ASSERT_OK(fmodret_retval__attach(skel), "attach"))
 		goto out;
-	ASSERT_EQ(write_errno(7), -EFBIG, "called");
+	ASSERT_EQ(write_errno(7), -EFAULT, "called");
 	skel->bss->deny = true;
 	ASSERT_EQ(write_errno(7), -EINVAL, "skipped");
 	fmodret_retval__detach(skel);
-	ASSERT_EQ(write_errno(7), -EFBIG, "after");
+	ASSERT_EQ(write_errno(7), -EFAULT, "after");
 out:
 	fmodret_retval__destroy(skel);
 }

@@ -9,28 +9,32 @@
 static noinline int bpf_testmod_retval_called(size_t len)
 {
 	if (len == 7)
-		return -EFBIG;
+		return -EFAULT;
 	return len ? 0 : -EINVAL;
 }
 
 static __used noinline long bpf_testmod_retval_long(int value)
 {
-	return value ? -EFAULT : -ENOSPC;
+	if (value < 0)
+		return -EINVAL;
+	return value > 8 ? -EFAULT : value;
 }
 
 /* An ssize_t has errors, a size_t has none */
 static __used noinline ssize_t bpf_testmod_retval_ssize_t(int value)
 {
-	return value ? -EFAULT : -EFBIG;
+	if (value < 0)
+		return -ENOMEM;
+	return value > 8 ? -EFAULT : value;
 }
 
-static __used noinline size_t bpf_testmod_retval_size_t(int value)
+static __used noinline size_t bpf_testmod_retval_size_t(struct file *file, int value)
 {
 	return value ? -EFAULT : -ERANGE;
 }
 
 /* 0xffffffea is not an error in 64 bits */
-static __used noinline u64 bpf_testmod_retval_zero_extended(int value)
+static __used noinline s64 bpf_testmod_retval_zero_extended(int value)
 {
 	return value ? (u32)-EINVAL : 0;
 }
@@ -54,7 +58,7 @@ static __used noinline int bpf_testmod_retval_denied(int a, int b, int c, int d)
 	if (a > 1)
 		return -EMSGSIZE;
 	if (a)
-		return -EACCES;
+		return -ENOSPC;
 	if (b)
 		return -EAGAIN;
 	if (c)
@@ -82,7 +86,7 @@ static __used noinline int bpf_testmod_retval_backlog(int free, int may_backlog)
 static __used noinline int bpf_testmod_retval_effect(struct mutex *lock, int value)
 {
 	if (value < 0)
-		return -EINVAL;
+		return -ERANGE;
 	mutex_unlock(lock);
 	return value > 8 ? -EBUSY : value;
 }
@@ -93,7 +97,7 @@ static __used noinline int bpf_testmod_retval_effect_late(int value, struct mute
 	int err = 0;
 
 	if (value < 0)
-		return -EINVAL;
+		return -ERANGE;
 	if (value == 1)
 		err = -EBUSY;
 	else if (value == 2)
@@ -107,7 +111,7 @@ static __used noinline int bpf_testmod_retval_effect_two_regs(sockptr_t ptr, str
 							      int value)
 {
 	if (value < 0)
-		return -EINVAL;
+		return -ERANGE;
 	mutex_unlock(lock);
 	return value > 8 ? -EBUSY : value;
 }
@@ -120,7 +124,7 @@ int bpf_testmod_retval_no_effect(struct mutex *lock, struct mutex **other, int v
 		return -EBUSY;
 	mutex_unlock(*other);
 	if (value < 0)
-		return -EINVAL;
+		return -ERANGE;
 	if (value & 1)
 		mutex_unlock(lock);
 	return mutex_is_locked(lock) ? -ENOSPC : 0;
@@ -130,7 +134,7 @@ int bpf_testmod_retval_no_effect(struct mutex *lock, struct mutex **other, int v
 static __used noinline int bpf_testmod_retval_store(int *len, int value)
 {
 	if (value < 0)
-		return -EINVAL;
+		return -ERANGE;
 	*len = 0;
 	return value > 8 ? -EBUSY : value;
 }
@@ -143,7 +147,7 @@ struct retval_obj {
 struct retval_ops {
 	int (*open)(struct retval_obj *obj);
 	int (*reset)(struct retval_obj *obj);
-	int (*release)(struct retval_obj *obj);
+	int (*stop)(struct retval_obj *obj);
 };
 
 /* Their callers decide which errors are left. __LINE__ keeps GCC from merging them */
@@ -154,7 +158,7 @@ int bpf_testmod_retval_##name(struct retval_obj *obj)				\
 	int value = obj->value;							\
 										\
 	if (value < 0)								\
-		return -EINVAL;							\
+		return -ERANGE;							\
 	return value > __LINE__ ? -ENOENT : value;				\
 }
 
@@ -170,12 +174,12 @@ RETVAL_CALLEE(compared)
 RETVAL_CALLEE(deny_callee)
 RETVAL_CALLEE(open)
 RETVAL_CALLEE(embedded)
-RETVAL_CALLEE(release)
+RETVAL_CALLEE(stop)
 
 static __used const struct retval_ops bpf_testmod_retval_ops = {
 	.open = bpf_testmod_retval_open,
 	.reset = bpf_testmod_retval_embedded,
-	.release = bpf_testmod_retval_release,
+	.stop = bpf_testmod_retval_stop,
 };
 
 /* Its result is ignored. That does not count for a callee which is in a table */
@@ -198,7 +202,7 @@ int bpf_testmod_retval_caller(struct retval_obj *obj)
 
 	if (err)
 		return err;
-	obj->ops->release(obj);
+	obj->ops->stop(obj);
 	bpf_testmod_retval_ignored(obj);
 	bpf_testmod_retval_wrapper(obj);
 	WARN_ON(bpf_testmod_retval_warn_on(obj));
@@ -207,7 +211,7 @@ int bpf_testmod_retval_caller(struct retval_obj *obj)
 		cpu_relax();
 	err = bpf_testmod_retval_compared(obj);
 	/* This is not a status errno, so it stays in the tag */
-	if (err == -EINVAL)
+	if (err == -ERANGE)
 		obj->value = 0;
 	return err == -ENOENT ? 0 : err;
 }
@@ -224,11 +228,17 @@ void bpf_testmod_retval_dev_caller(struct retval_dev *dev, struct retval_obj *ob
 	dev->ops.reset(obj);
 }
 
+/* It takes a request of user space */
+static __used noinline int bpf_testmod_retval_handler(struct file *file, struct retval_obj *obj)
+{
+	return bpf_testmod_retval_warn_on(obj);
+}
+
 /* PTR_ERR() of the ERR_PTR() of an inlined helper */
 static __always_inline int *bpf_testmod_retval_slot(int *buf, int idx)
 {
 	if (idx < 0)
-		return ERR_PTR(-ERANGE);
+		return ERR_PTR(-EINVAL);
 	return idx > 8 ? ERR_PTR(-EFAULT) : &buf[idx];
 }
 
@@ -283,6 +293,15 @@ static __used noinline int bpf_testmod_retval_deny_list(struct retval_obj *obj, 
 	if (value)
 		return -EINVAL;
 	return bpf_testmod_retval_deny_callee(obj) ?: bpf_testmod_retval_open(obj);
+}
+
+/* A helper is known by the typedef which BPF_CALL_x() gives it */
+typedef int (*btf_bpf_testmod_retval_helper)(int value);
+
+static __used noinline int bpf_testmod_retval_helper(int value)
+{
+	BTF_TYPE_EMIT(btf_bpf_testmod_retval_helper);
+	return value ? -EINVAL : -ENOSPC;
 }
 
 /* vmlinux has a do_epoll_create() of this type, which returns errors */
