@@ -28,6 +28,7 @@ static inline struct aa_task_ctx *task_ctx(struct task_struct *task)
  * @token: magic value the task must know for returning to @previous_profile
  * @label_replacement_tw: for aa_schedule_stale_label_replacement()
  * @label_replacement_pending: is @label_replacement_tw pending?
+ * @onexec_stack: whether @onexec is to be stacked at exec
  *
  * When changing this, check if aa_dup_task_ctx() needs to be updated.
  */
@@ -38,6 +39,7 @@ struct aa_task_ctx {
 	u64 token;
 	struct callback_head label_replacement_tw;
 	bool label_replacement_pending;
+	bool onexec_stack;
 };
 
 int aa_replace_current_label(struct aa_label *label);
@@ -72,6 +74,7 @@ static inline void aa_dup_task_ctx(struct aa_task_ctx *new,
 	new->onexec = aa_get_label(old->onexec);
 	new->previous = aa_get_label(old->previous);
 	new->token = old->token;
+	new->onexec_stack = old->onexec_stack;
 }
 
 /**
@@ -87,6 +90,7 @@ static inline void aa_clear_task_ctx_trans(struct aa_task_ctx *ctx)
 	ctx->previous = NULL;
 	ctx->onexec = NULL;
 	ctx->token = 0;
+	ctx->onexec_stack = false;
 }
 
 #define AA_PTRACE_TRACE		MAY_WRITE

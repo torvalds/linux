@@ -1026,8 +1026,9 @@ int apparmor_bprm_creds_for_exec(struct linux_binprm *bprm)
 
 	/* Test for onexec first as onexec override other x transitions. */
 	if (ctx->onexec)
-		new = handle_onexec(subj_cred, label, ctx->onexec, ctx->token,
-				    bprm, buffer, &cond, &unsafe);
+		new = handle_onexec(subj_cred, label, ctx->onexec,
+				    ctx->onexec_stack, bprm, buffer, &cond,
+				    &unsafe);
 	else
 		new = fn_label_build(label, profile, GFP_KERNEL,
 				profile_transition(subj_cred, profile, bprm,
