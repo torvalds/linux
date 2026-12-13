@@ -38,6 +38,7 @@ enum ep93xx_pinctrl_model {
 struct ep93xx_pmx {
 	struct device *dev;
 	struct pinctrl_dev *pctl;
+	struct pinctrl_desc pctl_desc;
 	struct ep93xx_regmap_adev *aux_dev;
 	struct regmap *map;
 	enum ep93xx_pinctrl_model model;
@@ -1358,7 +1359,7 @@ static const struct pinmux_ops ep93xx_pmx_ops = {
 	.set_mux = ep93xx_pmx_set_mux,
 };
 
-static struct pinctrl_desc ep93xx_pmx_desc = {
+static const struct pinctrl_desc ep93xx_pmx_desc = {
 	.name = DRIVER_NAME,
 	.pctlops = &ep93xx_pctrl_ops,
 	.pmxops = &ep93xx_pmx_ops,
@@ -1381,29 +1382,30 @@ static int ep93xx_pmx_probe(struct auxiliary_device *adev,
 	pmx->map = rdev->map;
 	pmx->aux_dev = rdev;
 	pmx->model = (enum ep93xx_pinctrl_model)(uintptr_t)id->driver_data;
+	pmx->pctl_desc = ep93xx_pmx_desc;
 	switch (pmx->model) {
 	case EP93XX_9301_PINCTRL:
-		ep93xx_pmx_desc.pins = ep9301_pins;
-		ep93xx_pmx_desc.npins = ARRAY_SIZE(ep9301_pins);
+		pmx->pctl_desc.pins = ep9301_pins;
+		pmx->pctl_desc.npins = ARRAY_SIZE(ep9301_pins);
 		dev_info(dev, "detected 9301/9302 chip variant\n");
 		break;
 	case EP93XX_9307_PINCTRL:
-		ep93xx_pmx_desc.pins = ep9307_pins;
-		ep93xx_pmx_desc.npins = ARRAY_SIZE(ep9307_pins);
+		pmx->pctl_desc.pins = ep9307_pins;
+		pmx->pctl_desc.npins = ARRAY_SIZE(ep9307_pins);
 		dev_info(dev, "detected 9307 chip variant\n");
 		break;
 	case EP93XX_9312_PINCTRL:
-		ep93xx_pmx_desc.pins = ep9312_pins;
-		ep93xx_pmx_desc.npins = ARRAY_SIZE(ep9312_pins);
+		pmx->pctl_desc.pins = ep9312_pins;
+		pmx->pctl_desc.npins = ARRAY_SIZE(ep9312_pins);
 		dev_info(dev, "detected 9312/9315 chip variant\n");
 		break;
 	default:
 		return dev_err_probe(dev, -EINVAL, "unknown pin control model: %u\n", pmx->model);
 	}
 
-	/* using parent of_node to match in get_pinctrl_dev_from_of_node() */
-	device_set_node(dev, dev_fwnode(adev->dev.parent));
-	pmx->pctl = devm_pinctrl_register(dev, &ep93xx_pmx_desc, pmx);
+	/* Use parent fwnode to match in get_pinctrl_dev_from_fwnode() */
+	pmx->pctl_desc.fwnode = dev_fwnode(dev->parent);
+	pmx->pctl = devm_pinctrl_register(dev, &pmx->pctl_desc, pmx);
 	if (IS_ERR(pmx->pctl))
 		return dev_err_probe(dev, PTR_ERR(pmx->pctl), "could not register pinmux driver\n");
 
