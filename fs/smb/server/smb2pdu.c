@@ -12520,11 +12520,6 @@ int smb2_ioctl(struct ksmbd_work *work)
 			goto out;
 		return 0;
 	case FSCTL_VALIDATE_NEGOTIATE_INFO:
-		if (conn->dialect < SMB30_PROT_ID) {
-			ret = -EOPNOTSUPP;
-			goto out;
-		}
-
 		/* MS-SMB2 3.3.5.15.12 ends the connection in these cases. */
 		if (conn->dialect == SMB311_PROT_ID ||
 		    le32_to_cpu(req->MaxOutputResponse) <
