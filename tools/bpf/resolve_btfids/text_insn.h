@@ -36,6 +36,17 @@ enum text_alu_op {
 	TEXT_SUB,
 };
 
+/* The result of a compare. LT and GT are the signed order, BELOW and ABOVE the unsigned one */
+enum text_cmp_result {
+	TEXT_EQ		= 1 << 0,
+	TEXT_LT_BELOW	= 1 << 1,
+	TEXT_LT_ABOVE	= 1 << 2,
+	TEXT_GT_BELOW	= 1 << 3,
+	TEXT_GT_ABOVE	= 1 << 4,
+	TEXT_LT		= TEXT_LT_BELOW | TEXT_LT_ABOVE,
+	TEXT_BELOW	= TEXT_LT_BELOW | TEXT_GT_BELOW,
+};
+
 /* The arch numbers its registers */
 #define TEXT_MAX_REGS	32
 #define TEXT_ALL_REGS	(~0U)
@@ -53,6 +64,12 @@ struct text_insn {
 	/* The registers which it reads. TEXT_ALL_REGS if the decoder does not know it */
 	u32 uses;
 	bool load;	/* It reads memory */
+	bool sets_flags;
+	/*
+	 * The compare results for which it branches, or selects src. 0 if that is not known.
+	 * A branch which reads a register, like cbz, compares that one with 0.
+	 */
+	u8 cond;
 	u64 imm, imm2;
 	/* For the user of the decoder */
 	u64 addr;

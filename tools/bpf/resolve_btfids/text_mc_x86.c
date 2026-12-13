@@ -35,6 +35,15 @@ static const struct mc_pattern x86_patterns[] = {
 	/* The compares of IS_ERR() */
 	{ "CMP64ri32",		TEXT_CMP_IMM, .imm = 1 },
 	{ "CMP64i32",		TEXT_CMP_IMM, .dst = I, .src = I },
+	/* The compares with 0 and with an error, and what depends on them */
+	{ "CMP64ri8",		TEXT_CMP_IMM, .imm = 1 },
+	{ "CMP32ri8",		TEXT_CMP_IMM, .imm = 1 },
+	{ "CMP32ri",		TEXT_CMP_IMM, .imm = 1 },
+	{ "CMP32i32",		TEXT_CMP_IMM, .dst = I, .src = I },
+	{ "TEST32rr",		TEXT_CMP_IMM, VALUE(0), .predicates = { SAME_REG(0, 1) } },
+	{ "TEST64rr",		TEXT_CMP_IMM, VALUE(0), .predicates = { SAME_REG(0, 1) } },
+	{ "JCC_1", COND(1) }, { "JCC_4", COND(1) },
+	{ "CMOV32rr", COND(3) }, { "CMOV64rr", COND(3) },
 	{ "LOCK_PREFIX",	TEXT_OTHER },
 	{ "NOOPL",		TEXT_OTHER, .nop = true },
 	/* A rep prefix is not a part of the MCInst */
@@ -47,7 +56,7 @@ static const struct mc_pattern x86_patterns[] = {
 #define IMMS(a, b)		.imm = a, .imm2 = b
 #define SRC(reg)		.src = reg, .src2 = reg
 
-/* Each pattern, and what must not match it */
+/* Each kind of pattern, and what must not match it */
 static const struct mc_test x86_tests[] = {
 	T("b8 ea ff ff ff",	  TEXT_MOV_IMM, .is32 = true, IMMS(0xffffffea, 0xffffffea)), /* mov $-22, %eax */
 	T("48 c7 c3 ea ff ff ff", TEXT_MOV_IMM, .dst = RBX, IMMS(-22, -22)),	/* mov $-22, %rbx */
@@ -75,7 +84,11 @@ static const struct mc_test x86_tests[] = {
 	T("f7 d0",		  TEXT_ALU_IMM, .is32 = true, .op = TEXT_XOR, IMMS(0xffffffff, 0xffffffff)), /* not %eax */
 	T("48 81 fd 01 f0 ff ff", TEXT_CMP_IMM, SRC(RBP), IMMS(-4095, -4095)),	/* cmp $-4095, %rbp */
 	T("48 3d 00 f0 ff ff",	  TEXT_CMP_IMM, IMMS(-4096, -4096)),		/* cmp $-4096, %rax */
-	T("3d 01 f0 ff ff",	  TEXT_OTHER),					/* cmp $-4095, %eax */
+	T("48 83 f8 fe",	  TEXT_CMP_IMM, IMMS(-2, -2)),			/* cmp $-2, %rax */
+	T("85 db",		  TEXT_CMP_IMM, .is32 = true, SRC(RBX)),	/* test %ebx, %ebx */
+	T("85 d8",		  TEXT_OTHER),					/* test %ebx, %eax */
+	T("79 fe",		  TEXT_COND_BRANCH, .cond = ~TEXT_LT, .imm = MC_TEST_ADDR), /* jns */
+	T("48 0f 42 c3",	  TEXT_SELECT, .cond = TEXT_BELOW, .src = RBX),	/* cmovb %rbx, %rax */
 	T("f0",			  TEXT_OTHER),					/* lock */
 	T("0f 1f 44 00 00",	  TEXT_OTHER, .nop = true),			/* nopl 0x0(%rax,%rax,1) */
 	T("f3 48 ab",		  TEXT_OTHER, .defs = BIT(RCX) | BIT(RDI)),	/* rep stosq */
@@ -143,6 +156,10 @@ const struct mc_arch mc_arch = {
 	.features = "",
 	.regs = "RAX RCX RDX RBX RSP RBP RSI RDI R8 R9 R10 R11 R12 R13 R14 R15",
 	.regs32 = "EAX ECX EDX EBX ESP EBP ESI EDI R8D R9D R10D R11D R12D R13D R14D R15D",
+	.flags_reg = "EFLAGS",
+	/* o, b, e, be, s, p, l, le. The sign is tested after a compare with 0 */
+	.conds = { 0, TEXT_BELOW, TEXT_EQ, TEXT_BELOW | TEXT_EQ, TEXT_LT, 0, TEXT_LT,
+		   TEXT_LT | TEXT_EQ },
 	.patterns = x86_patterns,
 	.tests = x86_tests,
 };

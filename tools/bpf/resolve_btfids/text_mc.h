@@ -35,6 +35,7 @@ struct mc_predicate {
 #define SAME_REG(a, b)	{ MC_SAME_REG, a, b }
 #define IMM(a, b)	{ MC_IMM, a, b }
 #define VALUE(v)	.fixed = true, .value = v
+#define COND(operand)	.cond = true, .imm = operand
 
 /* Instead of the number of an operand: the first implicit def or use */
 #define MC_IMPLICIT	0xff
@@ -63,6 +64,9 @@ struct mc_predicate {
  * register to a caller. Without such a pattern it is an opcode like any other,
  * and LLVM says hasUnmodeledSideEffects() of it.
  *
+ * A pattern with COND has no kind, and comes on top of the others: the immediate is
+ * the condition code of a branch or a select, if the first predicate holds.
+ *
  * Without a pattern errors are lost, none is made up. So an opcode has one only
  * if that brings more than a few errors in some kernel.
  */
@@ -80,6 +84,7 @@ struct mc_pattern {
 	s64 value;
 	u32 defs;		/* of TEXT_OTHER */
 	bool nop;		/* of TEXT_OTHER */
+	bool cond;
 	bool optional;		/* the opcode is missing in some LLVM releases */
 	struct mc_predicate predicates[2];
 };
@@ -87,7 +92,7 @@ struct mc_pattern {
 /* An instruction, in hex, and what text_arch.decode() has to say about it at MC_TEST_ADDR */
 struct mc_test {
 	const char *code;
-	/* uses and load are compared only if uses is set */
+	/* uses and load are compared only if uses is set, cond only if it is set */
 	struct text_insn insn;
 };
 
@@ -103,7 +108,9 @@ struct mc_arch {
 	 * alias is not a copy.
 	 */
 	const char *regs, *regs32;
-	const char *zero_regs;
+	const char *zero_regs, *flags_reg;
+	/* The text_insn.cond of condition code 2 * N. Code 2 * N + 1 is its opposite */
+	u8 conds[8];
 	const struct mc_pattern *patterns;
 	/*
 	 * LLVM's tables and names change from release to release, and the ones
