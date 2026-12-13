@@ -574,6 +574,129 @@ static void soc_ops_test_fields(struct kunit *test)
 	}
 }
 
+KUNIT_DEFINE_ACTION_WRAPPER(soc_ops_test_card_free, snd_card_free,
+			    struct snd_card *);
+
+/*
+ * Add the control to a card that is never registered, so userspace
+ * cannot reach it, and clear its register
+ */
+static struct snd_soc_card *soc_ops_test_limit_card(struct kunit *test,
+						    const struct snd_kcontrol_new *template)
+{
+	struct soc_ops_test_priv *priv = test->priv;
+	struct snd_soc_card *card;
+	struct device *dev;
+	int ret;
+
+	dev = kunit_device_register(test, "soc_ops_test_card");
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev);
+	card = kunit_kzalloc(test, sizeof(*card), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, card);
+	card->dev = dev;
+
+	ret = snd_card_new(dev, -1, NULL, THIS_MODULE, 0, &card->snd_card);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	ret = kunit_add_action_or_reset(test, soc_ops_test_card_free, card->snd_card);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	ret = snd_ctl_add(card->snd_card,
+			  snd_soc_cnew(template, &priv->component, NULL, NULL));
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	ret = regmap_write(priv->component.regmap, 0x0, 0x0);
+	KUNIT_ASSERT_FALSE(test, ret);
+
+	return card;
+}
+
+/*
+ * Limit a control whose range starts below zero to a value above its
+ * max, while it is set higher than the limit
+ */
+static void soc_ops_test_limit_volume(struct kunit *test)
+{
+	struct soc_ops_test_priv *priv = test->priv;
+	struct snd_kcontrol_new template = {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Test Volume",
+		.info = snd_soc_info_volsw,
+		.get = snd_soc_get_volsw,
+		.put = snd_soc_put_volsw,
+	};
+	struct snd_ctl_elem_value *uctl;
+	struct soc_mixer_control *mc;
+	struct snd_kcontrol *kctl;
+	struct snd_soc_card *card;
+	unsigned int val;
+	int ret;
+
+	mc = kunit_kzalloc(test, sizeof(*mc), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, mc);
+	mc->min = -10;
+	mc->max = 10;
+	mc->sign_bit = 4;
+	template.private_value = (unsigned long)mc;
+
+	card = soc_ops_test_limit_card(test, &template);
+	kctl = snd_soc_card_get_kcontrol(card, "Test Volume");
+	KUNIT_ASSERT_NOT_NULL(test, kctl);
+
+	uctl = kunit_kzalloc(test, sizeof(*uctl), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, uctl);
+	uctl->value.integer.value[0] = 18;
+	ret = snd_soc_put_volsw(kctl, uctl);
+	KUNIT_ASSERT_EQ(test, ret, 1);
+
+	ret = snd_soc_limit_volume(card, "Test Volume", 15);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, mc->platform_max, 15);
+
+	/* 15 is 0x05 in the register, as the control starts at -10 */
+	ret = regmap_read(priv->component.regmap, 0x0, &val);
+	KUNIT_ASSERT_FALSE(test, ret);
+	KUNIT_EXPECT_EQ(test, val, 0x05);
+}
+
+/*
+ * Limit an SX control, whose max is a number of steps above min, while
+ * it is at its top step. The range and the limit are those of the
+ * cs42l43 headphone volume on the ASUS UX5406AA
+ */
+static void soc_ops_test_limit_volume_sx(struct kunit *test)
+{
+	struct soc_ops_test_priv *priv = test->priv;
+	struct snd_kcontrol_new template = {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Test Volume",
+		.info = snd_soc_info_volsw_sx,
+		.get = snd_soc_get_volsw_sx,
+		.put = snd_soc_put_volsw_sx,
+	};
+	struct soc_mixer_control *mc;
+	struct snd_soc_card *card;
+	unsigned int val;
+	int ret;
+
+	mc = kunit_kzalloc(test, sizeof(*mc), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, mc);
+	mc->min = 0x11B;
+	mc->max = 229;
+	template.private_value = (unsigned long)mc;
+
+	/* 0x11B + 229 wraps to 0x000 in 9 bits, so 0x000 is the top step */
+	card = soc_ops_test_limit_card(test, &template);
+
+	ret = snd_soc_limit_volume(card, "Test Volume", 224);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, mc->platform_max, 224);
+
+	/* Step 224 is 0x11B + 224 */
+	ret = regmap_read(priv->component.regmap, 0x0, &val);
+	KUNIT_ASSERT_FALSE(test, ret);
+	KUNIT_EXPECT_EQ(test, val, 0x1FB);
+}
+
 KUNIT_ARRAY_PARAM(all_info_tests, all_info_test_params, info_test_desc);
 KUNIT_ARRAY_PARAM(all_access_tests, all_access_test_params, access_test_desc);
 
@@ -581,6 +704,8 @@ static struct kunit_case soc_ops_test_cases[] = {
 	KUNIT_CASE_PARAM(soc_ops_test_info, all_info_tests_gen_params),
 	KUNIT_CASE_PARAM(soc_ops_test_access, all_access_tests_gen_params),
 	KUNIT_CASE(soc_ops_test_fields),
+	KUNIT_CASE(soc_ops_test_limit_volume),
+	KUNIT_CASE(soc_ops_test_limit_volume_sx),
 	{}
 };
 
