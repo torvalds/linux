@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <linux/err.h>
 
@@ -11,6 +12,8 @@
 #define FLAGS_UNKNOWN	0xff
 /* Pseudo register: the memory location where the error was last stored */
 #define MEM_SLOT	BIT_ULL(TEXT_MAX_REGS)
+/* Pseudo register, never clobbered: track a return value of 0 to the end of each path */
+#define RETVAL_ZERO	(MEM_SLOT << 1)
 
 struct path_state {
 	u64 retval_regs;	/* the registers which hold the return value */
@@ -25,6 +28,7 @@ struct walk_ctx {
 	struct path_state *visited;	/* the union of the paths to each instruction */
 	u32 arg_regs;
 	u32 call_idx;
+	u32 trap_idx;		/* first trap reached with the error live, or 0 */
 };
 
 /* Merge S into VISITED. Return true if that changed it and S still depends on the error */
@@ -44,6 +48,8 @@ static u8 eval_cmp(struct walk_ctx *w, const struct path_state *s, u32 reg, s32 
 {
 	if (!(s->retval_regs & reg))
 		return FLAGS_UNKNOWN;
+	if (s->retval_regs & RETVAL_ZERO)
+		return imm > 0 ? TEXT_LT_BELOW : imm ? TEXT_GT_BELOW : TEXT_EQ;
 	if (imm >= 0 || imm <= -MAX_ERRNO) {
 		w->use->used = true;
 		return imm >= 0 ? TEXT_LT_ABOVE : TEXT_GT_ABOVE;
@@ -103,6 +109,15 @@ static void simulate_insn(struct walk_ctx *w, struct path_state *s, const struct
 						     s->retval_regs & ~dst_regs;
 }
 
+/* The trap of a CFI check comes right before the indirect call */
+static bool is_cfi_trap(const struct text_flow *flow, u32 i)
+{
+	const struct text_insn *next = &flow->insns[i + 1];
+
+	return i + 1 < flow->nr_insns && !next->imm &&
+	       (next->kind == TEXT_CALL || next->kind == TEXT_BRANCH);
+}
+
 static void walk_path(struct walk_ctx *w, u32 i, struct path_state s)
 {
 	for (; i != TEXT_NO_INSN && merge_state(&w->visited[i], &s);
@@ -118,6 +133,8 @@ static void walk_path(struct walk_ctx *w, u32 i, struct path_state s)
 			w->use->used = true;
 		if (s.err_branch && (insn->trap || i == w->call_idx))
 			w->use->trap_or_retry = true;
+		if (s.retval_regs && insn->trap && !w->trap_idx && !is_cfi_trap(w->flow, i))
+			w->trap_idx = i;
 		if (cond_branch)
 			s.err_branch = may_be_true != may_be_false;
 		simulate_insn(w, &s, insn, may_be_true, may_be_false);
@@ -143,6 +160,15 @@ int text_flow_track_retval(const struct text_flow *flow, u32 call_idx, struct te
 	for (i = 0; i < flow->arch->nr_args; i++)
 		w.arg_regs |= BIT(flow->arch->args[i]);
 	walk_path(&w, text_flow_fallthrough(flow, call_idx), s);
+	if (w.trap_idx) {
+		struct text_retval_use unused = {};
+
+		w.use = &unused;
+		s.retval_regs |= RETVAL_ZERO;
+		memset(w.visited, 0, flow->nr_insns * sizeof(*w.visited));
+		walk_path(&w, text_flow_fallthrough(flow, call_idx), s);
+		use->trap_on_error = !w.visited[w.trap_idx].retval_regs;
+	}
 	free(w.visited);
 	return 0;
 }

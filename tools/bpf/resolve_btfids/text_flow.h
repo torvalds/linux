@@ -80,6 +80,7 @@ struct text_retval_use {
 	bool used;		/* tested, used as an operand, stored or passed to a call */
 	bool returned;
 	bool trap_or_retry;	/* its test leads straight to a trap, or back to the call */
+	bool trap_on_error;	/* the first trap with the error live is not reachable with 0 */
 	DECLARE_BITMAP(cmp_errnos, TEXT_NR_ERRNOS);	/* bit N: compared with -N */
 };
 

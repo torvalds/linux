@@ -409,6 +409,15 @@ static bool has_param_type(const struct btf *btf, const struct func *f, const ch
 	return false;
 }
 
+static bool returns_unsigned(const struct btf *btf, const struct func *f)
+{
+	const struct btf_type *t = f->proto ? resolve_type(btf, f->proto->type) : NULL;
+
+	if (t && btf_is_any_enum(t))
+		return !btf_kflag(t);
+	return t && btf_is_int(t) && !(btf_int_encoding(t) & BTF_INT_SIGNED);
+}
+
 /* F runs a request of user space. Follow the direct calls whose error it returns */
 static void mark_user_visible(struct func *f)
 {
@@ -435,6 +444,8 @@ static void apply_heuristics(const struct btf *btf, struct func *f, bool verbose
 	if (teardown &&
 	    (!f->user_visible || (f->fptr_mask && has_param_type(btf, f, release_types))))
 		ctx.reason = "teardown";
+	else if (returns_unsigned(btf, f) && !f->user_visible)
+		ctx.reason = "unsigned_return";
 	if (ctx.reason) {
 		/* prune_callee() skips a ->release(), which is user_visible */
 		remove_errnos(&ctx, f);
@@ -446,6 +457,8 @@ static void apply_heuristics(const struct btf *btf, struct func *f, bool verbose
 		ctx.reason = NULL;
 		if (!ctx.call->retval.returned && teardown)
 			ctx.reason = "teardown";
+		else if (!ctx.call->retval.returned && ctx.call->retval.trap_on_error)
+			ctx.reason = "trap_on_error";
 		if (ctx.reason)
 			prune_call_targets(&ctx, ctx.call);
 	}
