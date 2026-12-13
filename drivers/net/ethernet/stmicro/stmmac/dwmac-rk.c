@@ -1347,6 +1347,11 @@ static struct phylink_pcs *rk_select_pcs(struct stmmac_priv *priv,
 	return xpcs_to_phylink_pcs(priv->hw->xpcs);
 }
 
+static void rk_gmac_put_phy_reset(void *data)
+{
+	reset_control_put(data);
+}
+
 static struct rk_priv_data *rk_gmac_setup(struct platform_device *pdev,
 					  struct plat_stmmacenet_data *plat,
 					  const struct rk_gmac_ops *ops)
@@ -1463,6 +1468,11 @@ static struct rk_priv_data *rk_gmac_setup(struct platform_device *pdev,
 			if (IS_ERR(bsp_priv->phy_reset)) {
 				dev_err(&pdev->dev, "No PHY reset control found.\n");
 				bsp_priv->phy_reset = NULL;
+			} else {
+				ret = devm_add_action_or_reset(dev, rk_gmac_put_phy_reset,
+							       bsp_priv->phy_reset);
+				if (ret)
+					return ERR_PTR(ret);
 			}
 		}
 	}
@@ -1487,7 +1497,6 @@ static struct rk_priv_data *rk_gmac_setup(struct platform_device *pdev,
 	if (ops->init) {
 		ret = ops->init(bsp_priv);
 		if (ret) {
-			reset_control_put(bsp_priv->phy_reset);
 			dev_err_probe(dev, ret, "failed to init BSP\n");
 			return ERR_PTR(ret);
 		}
@@ -1718,13 +1727,9 @@ static int rk_gmac_init(struct device *dev, void *bsp_priv)
 	return rk_gmac_powerup(bsp_priv);
 }
 
-static void rk_gmac_exit(struct device *dev, void *bsp_priv_)
+static void rk_gmac_exit(struct device *dev, void *bsp_priv)
 {
-	struct rk_priv_data *bsp_priv = bsp_priv_;
-
 	rk_gmac_powerdown(bsp_priv);
-
-	reset_control_put(bsp_priv->phy_reset);
 }
 
 static int rk_gmac_probe(struct platform_device *pdev)
