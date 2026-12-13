@@ -2,7 +2,7 @@
 #ifndef __TEXT_FLOW_H
 #define __TEXT_FLOW_H
 
-#include <linux/bits.h>
+#include <linux/bitmap.h>
 
 #include "text_insn.h"
 
@@ -68,6 +68,9 @@ struct text_flow {
 	struct text_reach *reach;
 };
 
+/* More than asm-generic/errno.h has */
+#define TEXT_NR_ERRNOS	192
+
 /*
  * How a function uses the return value of a failed call. The value is an errno which
  * the code does not compare with, and is tracked through copies along direct branches.
@@ -77,6 +80,7 @@ struct text_retval_use {
 	bool used;		/* tested, used as an operand, stored or passed to a call */
 	bool returned;
 	bool trap_or_retry;	/* its test leads straight to a trap, or back to the call */
+	DECLARE_BITMAP(cmp_errnos, TEXT_NR_ERRNOS);	/* bit N: compared with -N */
 };
 
 /* Set the targets of the branches. That comes first */

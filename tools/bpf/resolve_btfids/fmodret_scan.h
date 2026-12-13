@@ -28,7 +28,7 @@ struct func {
 	/* For fmodret_calls.c */
 	struct call_site *calls;
 	u32 nr_calls;
-	bool pruned;
+	DECLARE_BITMAP(pruned, TEXT_NR_ERRNOS);
 };
 
 /* Each thread works on a copy */

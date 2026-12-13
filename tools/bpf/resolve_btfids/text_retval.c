@@ -45,6 +45,8 @@ static u8 eval_cmp(struct walk_ctx *w, const struct path_state *s, u32 reg, s32 
 		w->use->used = true;
 		return imm >= 0 ? TEXT_LT_ABOVE : TEXT_GT_ABOVE;
 	}
+	if (-imm < TEXT_NR_ERRNOS)
+		__set_bit(-imm, w->use->cmp_errnos);
 	/* IMM is another error */
 	return TEXT_LT_BELOW | TEXT_GT_ABOVE;
 }
