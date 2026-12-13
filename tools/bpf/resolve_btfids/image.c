@@ -141,6 +141,9 @@ static int read_funcs(struct image *img)
 		f->name = elf_strptr(img->elf, img->strndx, sym.st_name);
 		if (!f->name)
 			return -EINVAL;
+		/* The padding before a function */
+		if (!strncmp(f->name, "__pfx_", 6) || !strncmp(f->name, "__cfi_", 6))
+			continue;
 		f->section = img->sections[sym.st_shndx].name ?: "";
 		f->addr = symbol_address(img, i, &sym);
 		f->size = sym.st_size;
