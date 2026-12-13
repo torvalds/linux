@@ -44,6 +44,14 @@ static __u32 return_size(const struct btf *btf, const struct btf_type *func)
 	return btf_is_int(t) || btf_is_any_enum(t) ? t->size : 0;
 }
 
+/* An errno comes in an ssize_t. A size_t has a size, or a code of its own as in zstd */
+static bool returns_size_t(const struct btf *btf, const struct btf_type *func)
+{
+	const struct btf_type *t = btf__type_by_id(btf, btf__type_by_id(btf, func->type)->type);
+
+	return !strcmp(btf__name_by_offset(btf, t->name_off), "size_t");
+}
+
 /* As btf_distill_func_proto(): at most 12 parameters of at most 16 bytes, and no "..." */
 static bool fits_trampoline(const struct btf *btf, const struct btf_type *func)
 {
@@ -387,7 +395,7 @@ int fmodret_tag(Elf *elf, struct btf *btf, const char *deny_path, int verbose)
 		/* Skip functions which take or return BPF objects */
 		if (has_bpf_types(btf, t))
 			continue;
-		if (is_seq_op(btf, t))
+		if (is_seq_op(btf, t) || returns_size_t(btf, t))
 			continue;
 		/* Skip kfuncs and helpers which escaped the previous check */
 		if (bpf_funcs[id])
