@@ -192,11 +192,6 @@ static long ptp_vclock_refresh(struct ptp_clock_info *ptp)
 	return PTP_VCLOCK_REFRESH_INTERVAL;
 }
 
-static void ptp_vclock_set_subclass(struct ptp_clock *ptp)
-{
-	lockdep_set_subclass(&ptp->clock.rwsem, PTP_LOCK_VIRTUAL);
-}
-
 static const struct ptp_clock_info ptp_vclock_info = {
 	.owner		= THIS_MODULE,
 	.name		= "ptp virtual clock",
@@ -258,8 +253,6 @@ struct ptp_vclock *ptp_vclock_register(struct ptp_clock *pclock)
 		err = PTR_ERR(vclock->clock);
 		goto free_vclock;
 	}
-
-	ptp_vclock_set_subclass(vclock->clock);
 
 	/* The initial sample predates registration; refresh without more delay. */
 	ptp_schedule_worker(vclock->clock, 0);

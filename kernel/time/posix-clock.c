@@ -7,6 +7,7 @@
 #include <linux/device.h>
 #include <linux/export.h>
 #include <linux/file.h>
+#include <linux/lockdep.h>
 #include <linux/posix-clock.h>
 #include <linux/slab.h>
 #include <linux/syscalls.h>
@@ -157,11 +158,14 @@ static const struct file_operations posix_clock_file_operations = {
 	.release	= posix_clock_release,
 };
 
-int posix_clock_register(struct posix_clock *clk, struct device *dev)
+int posix_clock_register_subclass(struct posix_clock *clk, struct device *dev,
+				  unsigned int subclass)
 {
 	int err;
 
 	init_rwsem(&clk->rwsem);
+	if (subclass)
+		lockdep_set_subclass(&clk->rwsem, subclass);
 
 	cdev_init(&clk->cdev, &posix_clock_file_operations);
 	/* cdev_device_add() can expose the cdev before it returns. */
@@ -179,7 +183,7 @@ int posix_clock_register(struct posix_clock *clk, struct device *dev)
 
 	return 0;
 }
-EXPORT_SYMBOL_GPL(posix_clock_register);
+EXPORT_SYMBOL_GPL(posix_clock_register_subclass);
 
 void posix_clock_unregister(struct posix_clock *clk)
 {
