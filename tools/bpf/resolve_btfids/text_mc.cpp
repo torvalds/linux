@@ -68,20 +68,39 @@ struct Opcode {
 	std::vector<const mc_pattern *> patterns;
 };
 
+/* Only text_arch_init() writes it */
 struct Decoder {
+	const Target *target;
+	MCTargetOptions options;
 	std::unique_ptr<MCRegisterInfo> MRI;
 	std::unique_ptr<MCAsmInfo> MAI;
 	std::unique_ptr<MCInstrInfo> MII;
 	std::unique_ptr<MCSubtargetInfo> STI;
-	std::unique_ptr<MCContext> Ctx;
-	std::unique_ptr<MCDisassembler> Dis;
-	std::unique_ptr<MCInstrAnalysis> MIA;
 	std::vector<Reg> regs;
 	std::vector<Opcode> opcodes;
-	MCInst inst;
 };
 
 Decoder d;
+
+/* These have state, even behind const methods: getInstruction() sets CommentStream */
+struct ThreadState {
+#if LLVM_VERSION_MAJOR >= 23
+	MCContext Ctx{Triple(mc_arch.triple), *d.MAI, *d.MRI, *d.STI};
+#else
+	MCContext Ctx{Triple(mc_arch.triple), d.MAI.get(), d.MRI.get(), d.STI.get()};
+#endif
+	std::unique_ptr<MCDisassembler> Dis{d.target->createMCDisassembler(*d.STI, Ctx)};
+	std::unique_ptr<MCInstrAnalysis> MIA{d.target->createMCInstrAnalysis(d.MII.get())};
+	raw_null_ostream comments;
+	MCInst inst;
+};
+
+ThreadState &thread_state()
+{
+	thread_local ThreadState t;
+
+	return t;
+}
 
 /* MC_TARGET is LLVM's name of the arch, see llvm-mc.sh */
 #define INITIALIZE_(target, what)	LLVMInitialize##target##what()
@@ -94,7 +113,6 @@ raw_ostream &error()
 
 bool create()
 {
-	MCTargetOptions options;
 	std::string message;
 #if LLVM_VERSION_MAJOR >= 22
 	Triple triple(mc_arch.triple);
@@ -112,17 +130,11 @@ bool create()
 		return false;
 	}
 	d.MRI.reset(target->createMCRegInfo(triple));
-	d.MAI.reset(target->createMCAsmInfo(*d.MRI, triple, options));
+	d.MAI.reset(target->createMCAsmInfo(*d.MRI, triple, d.options));
 	d.MII.reset(target->createMCInstrInfo());
 	d.STI.reset(target->createMCSubtargetInfo(triple, "", mc_arch.features));
-#if LLVM_VERSION_MAJOR >= 23
-	d.Ctx.reset(new MCContext(triple, *d.MAI, *d.MRI, *d.STI));
-#else
-	d.Ctx.reset(new MCContext(Triple(mc_arch.triple), d.MAI.get(), d.MRI.get(), d.STI.get()));
-#endif
-	d.Dis.reset(target->createMCDisassembler(*d.STI, *d.Ctx));
-	d.MIA.reset(target->createMCInstrAnalysis(d.MII.get()));
-	return d.Dis && d.MIA;
+	d.target = target;
+	return thread_state().Dis && thread_state().MIA;
 }
 
 /* Call FN(LLVM register, index) for each of the NAMES */
@@ -302,7 +314,7 @@ bool match(const MCInst &inst, const Opcode &o, const mc_pattern &pattern, text_
 void control_flow(const MCInst &inst, const Opcode &o, u64 addr, text_insn *ti)
 {
 	const MCInstrDesc &desc = d.MII->get(inst.getOpcode());
-	const MCInstrAnalysis &MIA = *d.MIA;
+	const MCInstrAnalysis &MIA = *thread_state().MIA;
 	u64 target;
 
 	if (o.is_return)
@@ -353,14 +365,15 @@ u32 uses_of(const MCInst &inst, const Opcode &o)
 
 int decode(const void *code, unsigned int len, u64 addr, text_insn *ti)
 {
-	MCInst &inst = d.inst;
+	ThreadState &t = thread_state();
+	MCInst &inst = t.inst;
 	uint64_t size = 0;
 
 	inst = MCInst();
 	*ti = text_insn{};
 	/* After SoftFail the MCInst is valid: LLVM has it for "ldtr w8, [x8]" */
-	if (d.Dis->getInstruction(inst, size, ArrayRef<uint8_t>((const uint8_t *)code, len), addr,
-				  nulls()) == MCDisassembler::Fail)
+	if (t.Dis->getInstruction(inst, size, ArrayRef<uint8_t>((const uint8_t *)code, len), addr,
+				  t.comments) == MCDisassembler::Fail)
 		return -1;
 	ti->len = size;
 
@@ -413,7 +426,8 @@ bool run_tests()
 		    (!want.uses || (ti.uses == want.uses && ti.load == want.load)) &&
 		    ti.defs == want.defs && ti.imm == want.imm && ti.imm2 == want.imm2)
 			continue;
-		print(error() << test->code << " is " << d.MII->getName(d.inst.getOpcode()) << ", length "
+		print(error() << test->code << " is "
+			      << d.MII->getName(thread_state().inst.getOpcode()) << ", length "
 			      << (int)ti.len << ", ", ti);
 		print(errs() << "\n\texpected: ", want);
 		errs() << "\n";

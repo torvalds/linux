@@ -8,7 +8,10 @@
  * takes, and collects the results.
  */
 
+#define _GNU_SOURCE
 #include <errno.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,52 +23,32 @@
 
 #define MAX_ERRNO	4095
 #define MAX_SUBFUNCS	3
+/* More gain little, and each takes the address space of a stack and of a malloc arena */
+#define MAX_THREADS	8
 
-/* The function at an address, whatever its names are. See scan_set_proto() */
-struct callee {
-	uint64_t addr;
-	u32 pointers;	/* the registers */
-	bool effect;
-};
-
-struct scan {
-	const struct image *img;
-	uint64_t return_thunk;
-	uint64_t entry_hook;
-	struct callee *callees;		/* one for each of img->funcs, sorted by address */
-	/* The function which is being looked at */
-	struct text_flow flow;
-	size_t max_insns;
-	int64_t *values;
-	size_t nr_values, max_values;
-};
-
-static int cmp_callee(const void *va, const void *vb)
+static int cmp_func(const void *va, const void *vb)
 {
-	const struct callee *a = va, *b = vb;
+	const struct func *a = va, *b = vb;
 
 	return a->addr > b->addr ? 1 : a->addr < b->addr ? -1 : 0;
 }
 
 /* Of two names for ADDR always the same one is found */
-static struct callee *callee_at(const struct scan *s, uint64_t addr)
+struct func *scan_func_at(const struct scan *s, uint64_t addr)
 {
-	const struct callee key = { .addr = addr };
+	const struct func key = { .addr = addr };
 
-	return bsearch(&key, s->callees, s->img->nr_funcs, sizeof(key), cmp_callee);
+	return bsearch(&key, s->funcs, s->img->nr_funcs, sizeof(key), cmp_func);
 }
 
-const struct text_arch *scan_arch(const struct scan *s)
+void scan_set_proto(struct scan *s, const struct image_func *f, unsigned int pointers,
+		    const struct btf_type *proto)
 {
-	return s->flow.arch;
-}
-
-void scan_set_proto(struct scan *s, const struct image_func *f, unsigned int pointers, bool effect)
-{
-	struct callee *callee = callee_at(s, f->addr);
+	struct func *callee = scan_func_at(s, f->addr);
 	unsigned int i;
 
-	callee->effect = effect;
+	callee->sym = f;
+	callee->proto = proto;
 	callee->pointers = 0;
 	for (i = 0; i < s->flow.arch->nr_args; i++)
 		if (pointers & BIT(i))
@@ -85,7 +68,7 @@ static int decode(struct scan *s, uint64_t addr, uint64_t size)
 		return -EINVAL;
 	for (off = 0; off < size; off += flow->insns[flow->nr_insns++].len) {
 		const struct image_reloc *reloc;
-		const struct callee *callee;
+		const struct func *callee;
 		struct text_insn *insn;
 
 		if (flow->nr_insns == s->max_insns) {
@@ -126,8 +109,8 @@ static int decode(struct scan *s, uint64_t addr, uint64_t size)
 		}
 		if (insn->kind != TEXT_CALL)
 			continue;
-		callee = callee_at(s, insn->imm);
-		if (callee && callee->effect)
+		callee = scan_func_at(s, insn->imm);
+		if (callee && returns_void(callee))
 			insn->pointers = callee->pointers;
 	}
 	return 0;
@@ -179,32 +162,28 @@ static bool has_entry_nop(const struct text_flow *flow, uint64_t entry)
 }
 
 /* The return value register may hold V */
-static int add_value(struct scan *s, int64_t v)
+static int add_value(struct func *f, int64_t v)
 {
+	int64_t *values;
 	size_t i;
 
 	if ((int32_t)v < -MAX_ERRNO || (int32_t)v >= 0)
 		return 0;
-	for (i = 0; i < s->nr_values; i++)
-		if (s->values[i] == v)
+	for (i = 0; i < f->nr_values; i++)
+		if (f->values[i] == v)
 			return 0;
-	if (s->nr_values == s->max_values) {
-		size_t max = s->max_values ? 2 * s->max_values : 16;
-		int64_t *values = realloc(s->values, max * sizeof(*values));
-
-		if (!values)
-			return -ENOMEM;
-		s->values = values;
-		s->max_values = max;
-	}
-	s->values[s->nr_values++] = v;
+	values = realloc(f->values, (f->nr_values + 1) * sizeof(*values));
+	if (!values)
+		return -ENOMEM;
+	f->values = values;
+	f->values[f->nr_values++] = v;
 	return 0;
 }
 
-int scan_func(struct scan *s, const struct image_func *f, const int64_t **values, bool *async)
+static int analyze_func(struct scan *s, struct func *f)
 {
 	const struct text_flow *flow = &s->flow;
-	int err = decode_func(s, f);
+	int err = decode_func(s, f->sym);
 	u32 i;
 
 	if (err)
@@ -212,12 +191,10 @@ int scan_func(struct scan *s, const struct image_func *f, const int64_t **values
 	if (!has_entry_nop(flow, f->addr))
 		return 0;
 	s->flow.entry = f->addr;
-	s->flow.args = callee_at(s, f->addr)->pointers;
+	s->flow.args = f->pointers;
 	text_flow_fold(&s->flow);
 	text_flow_solve(&s->flow);
 
-	s->nr_values = 0;
-	*async = false;
 	for (i = 0; i < flow->nr_insns && !err; i++) {
 		const struct text_insn *insn = &flow->insns[i];
 		uint64_t imm[2] = { insn->imm, insn->imm2 };
@@ -227,21 +204,74 @@ int scan_func(struct scan *s, const struct image_func *f, const int64_t **values
 		if (insn->kind != TEXT_MOV_IMM && insn->kind != TEXT_SELECT_IMM)
 			continue;
 		/* -EINPROGRESS of the kernel, not of the build host */
-		*async |= (int32_t)imm[0] == -115 || (int32_t)imm[1] == -115;
+		f->async |= (int32_t)imm[0] == -115 || (int32_t)imm[1] == -115;
 		if (flow->reach[i].path == TEXT_EFFECT_PATH)
 			continue;
 		out = text_flow_out(flow, i);
 		for (n = 0; n < 2 && !err; n++) {
 			if (out.same & BIT(insn->dst))
-				err = add_value(s, imm[n]);
+				err = add_value(f, imm[n]);
 			if (!err && out.zext & BIT(insn->dst))
-				err = add_value(s, (uint32_t)imm[n]);
+				err = add_value(f, (uint32_t)imm[n]);
 			if (!err && out.sext & BIT(insn->dst))
-				err = add_value(s, (int32_t)imm[n]);
+				err = add_value(f, (int32_t)imm[n]);
 		}
 	}
-	*values = s->values;
-	return err ?: s->nr_values;
+	return err;
+}
+
+/* A thread writes only to the functions which it takes, so their order does not matter */
+static void *scan_thread(void *arg)
+{
+	struct scan s = *(struct scan *)arg;
+	size_t i;
+
+	while ((i = __atomic_fetch_add(s.next_func, 1, __ATOMIC_RELAXED)) < s.img->nr_funcs) {
+		struct func *f = &s.funcs[i];
+
+		if (f->proto && !returns_void(f))
+			f->err = analyze_func(&s, f);
+	}
+	free(s.flow.insns);
+	free(s.flow.facts);
+	free(s.flow.reach);
+	return NULL;
+}
+
+int scan_run(struct scan *s)
+{
+	pthread_t threads[MAX_THREADS];
+	int nr_threads = 1, n;
+	size_t next_func = 0;
+	cpu_set_t cpus;
+	struct func *f;
+
+	/* The build waits for vmlinux, while make does the modules in parallel */
+	if (!s->img->relocatable && !sched_getaffinity(0, sizeof(cpus), &cpus))
+		nr_threads = CPU_COUNT(&cpus);
+	s->next_func = &next_func;
+	/* This one is thread 0. If another one does not start it only takes longer */
+	for (n = 1; n < nr_threads && n < MAX_THREADS; n++)
+		if (pthread_create(&threads[n], NULL, scan_thread, s))
+			break;
+	scan_thread(s);
+	while (--n)
+		pthread_join(threads[n], NULL);
+	s->next_func = NULL;
+
+	for_each_func(s, f)
+		if (f->err == -ENOMEM)
+			return f->err;
+	return 0;
+}
+
+int scan_func(struct scan *s, const struct image_func *sym, const int64_t **values, bool *async)
+{
+	const struct func *f = scan_func_at(s, sym->addr);
+
+	*values = f->values;
+	*async = f->async;
+	return f->err ?: (int)f->nr_values;
 }
 
 struct scan *scan_open(const struct image *img)
@@ -262,12 +292,12 @@ struct scan *scan_open(const struct image *img)
 		s->return_thunk = image_symbol(img, s->flow.arch->return_thunk);
 	if (s->flow.arch->entry_hook)
 		s->entry_hook = image_symbol(img, s->flow.arch->entry_hook);
-	s->callees = calloc(img->nr_funcs, sizeof(*s->callees));
-	if (!s->callees)
+	s->funcs = calloc(img->nr_funcs, sizeof(*s->funcs));
+	if (!s->funcs)
 		goto err;
 	for (i = 0; i < img->nr_funcs; i++)
-		s->callees[i].addr = img->funcs[i].addr;
-	qsort(s->callees, img->nr_funcs, sizeof(*s->callees), cmp_callee);
+		s->funcs[i] = (struct func){ .addr = img->funcs[i].addr, .sym = &img->funcs[i] };
+	qsort(s->funcs, img->nr_funcs, sizeof(*s->funcs), cmp_func);
 	return s;
 err:
 	free(s);
@@ -276,12 +306,12 @@ err:
 
 void scan_close(struct scan *s)
 {
+	struct func *f;
+
 	if (!s)
 		return;
-	free(s->flow.insns);
-	free(s->flow.facts);
-	free(s->flow.reach);
-	free(s->callees);
-	free(s->values);
+	for_each_func(s, f)
+		free(f->values);
+	free(s->funcs);
 	free(s);
 }

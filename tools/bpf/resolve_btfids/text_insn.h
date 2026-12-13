@@ -78,6 +78,7 @@ struct text_arch {
 	/*
 	 * Describe the instruction at ADDR, whose bytes are at CODE. At most LEN
 	 * bytes can be read. Return a negative value if it is not an instruction.
+	 * Any thread can call it.
 	 */
 	int (*decode)(const void *code, unsigned int len, u64 addr, struct text_insn *insn);
 };

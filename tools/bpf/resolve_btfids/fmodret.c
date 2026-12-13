@@ -290,14 +290,14 @@ static void set_protos(struct scan *scan, const struct image *img, const struct 
 		if (!func)
 			continue;
 		t = btf__type_by_id(btf, t->type);
-		nr = place_params(btf, t, scan_arch(scan), regs);
+		nr = place_params(btf, t, scan->flow.arch, regs);
 		for (i = 0; i < nr; i++) {
 			int type = btf__resolve_type(btf, btf_params(t)[i].type);
 
 			if (type > 0 && btf_is_ptr(btf__type_by_id(btf, type)))
 				pointers |= regs[i];
 		}
-		scan_set_proto(scan, func, pointers, !t->type);
+		scan_set_proto(scan, func, pointers, t);
 	}
 }
 
@@ -353,6 +353,11 @@ int fmodret_tag(Elf *elf, struct btf *btf, const char *deny_path, int verbose)
 	if (!scan)
 		goto out;
 	set_protos(scan, &img, btf);
+	err = scan_run(scan);
+	if (err) {
+		fprintf(stderr, "FAILED: --fmodret_scan: %s\n", strerror(-err));
+		goto out;
+	}
 	err = -ENOMEM;
 	bpf_funcs = find_bpf_funcs(btf);
 	if (!bpf_funcs)
