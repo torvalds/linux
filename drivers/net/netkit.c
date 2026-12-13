@@ -705,7 +705,7 @@ static void netkit_entry_update(struct net_device *dev,
 
 static void netkit_entry_sync(void)
 {
-	synchronize_rcu();
+	synchronize_net();
 }
 
 static struct net_device *netkit_dev_fetch(struct net *net, u32 ifindex, u32 which)
