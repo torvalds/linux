@@ -33,6 +33,24 @@ static __used noinline size_t bpf_testmod_retval_size_t(struct file *file, int v
 	return value ? -EFAULT : -ERANGE;
 }
 
+/* Nor has another unsigned type, unless it goes to user space as that of mmap() does */
+static __used noinline u32 bpf_testmod_retval_unsigned(int value)
+{
+	if (value < 0)
+		return -EACCES;
+	return value > 8 ? -EFAULT : value;
+}
+
+static __used noinline unsigned long bpf_testmod_retval_syscall_ulong(int value)
+{
+	return value ? -EINVAL : -ENOMEM;
+}
+
+static __used noinline long __bpf_testmod_sys_retval(int value)
+{
+	return bpf_testmod_retval_syscall_ulong(value);
+}
+
 /* 0xffffffea is not an error in 64 bits */
 static __used noinline s64 bpf_testmod_retval_zero_extended(int value)
 {
@@ -175,6 +193,14 @@ RETVAL_CALLEE(deny_callee)
 RETVAL_CALLEE(open)
 RETVAL_CALLEE(embedded)
 RETVAL_CALLEE(stop)
+RETVAL_CALLEE(free)
+RETVAL_CALLEE(freeze)
+RETVAL_CALLEE(delete)
+RETVAL_CALLEE(caller_name)
+RETVAL_CALLEE(wrapper_name)
+RETVAL_CALLEE(wrapper_u32)
+RETVAL_CALLEE(user_visible)
+RETVAL_CALLEE(cond_warn)
 
 static __used const struct retval_ops bpf_testmod_retval_ops = {
 	.open = bpf_testmod_retval_open,
@@ -231,7 +257,55 @@ void bpf_testmod_retval_dev_caller(struct retval_dev *dev, struct retval_obj *ob
 /* It takes a request of user space */
 static __used noinline int bpf_testmod_retval_handler(struct file *file, struct retval_obj *obj)
 {
-	return bpf_testmod_retval_warn_on(obj);
+	WRITE_ONCE(obj->value, bpf_testmod_retval_free(obj));
+	return bpf_testmod_retval_warn_on(obj) ?: bpf_testmod_retval_delete(obj) ?:
+	       bpf_testmod_retval_user_visible(obj);
+}
+
+/* It goes on after an error. That does not count for one which the handler returns */
+static __used noinline void bpf_testmod_retval_cleanup(struct retval_obj *obj)
+{
+	WRITE_ONCE(obj->value, bpf_testmod_retval_caller_name(obj));
+	WRITE_ONCE(obj->value, bpf_testmod_retval_user_visible(obj));
+}
+
+/* The name or the type of a wrapper counts for its callees, with the same exception */
+static __used noinline int bpf_testmod_retval_unregister(struct retval_obj *obj)
+{
+	return bpf_testmod_retval_wrapper_name(obj) ?: bpf_testmod_retval_user_visible(obj);
+}
+
+static __used noinline u32 bpf_testmod_retval_get_u32(struct retval_obj *obj)
+{
+	return bpf_testmod_retval_wrapper_u32(obj);
+}
+
+/* Its caller, __fput(), is not in the module */
+static noinline int bpf_testmod_retval_release(struct inode *inode, struct file *file)
+{
+	return file->private_data ? 0 : -ENODEV;
+}
+
+static __used const struct file_operations bpf_testmod_retval_fops = {
+	.release = bpf_testmod_retval_release,
+};
+
+/* Only an error gets to the WARN() */
+static __used noinline void bpf_testmod_retval_warn_on_error(struct retval_obj *obj)
+{
+	int err = bpf_testmod_retval_cond_warn(obj);
+
+	WARN_ON(err && READ_ONCE(obj->value));
+	WRITE_ONCE(obj->value, err);
+}
+
+/* A success gets to it too */
+static __used noinline void bpf_testmod_retval_warn_unrelated(struct retval_obj *obj)
+{
+	int err = bpf_testmod_retval_freeze(obj);
+
+	WARN_ON(READ_ONCE(obj->value));
+	WRITE_ONCE(obj->value, err);
 }
 
 /* PTR_ERR() of the ERR_PTR() of an inlined helper */
