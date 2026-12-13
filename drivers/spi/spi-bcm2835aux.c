@@ -155,18 +155,23 @@ static inline void bcm2835aux_rd_fifo(struct bcm2835aux_spi *bs)
 {
 	u32 data;
 	int count = min(bs->rx_len, 3);
+	bool msb_first = bs->cntl[1] & BCM2835_AUX_SPI_CNTL1_MSBF_IN;
 
 	data = bcm2835aux_rd(bs, BCM2835_AUX_SPI_IO);
 	if (bs->rx_buf) {
+		// In LSB-first mode, bits are shifted into the register from
+		// the left (MSB side), so the most recent byte is 24:31.
+		// In MSB-first mode, bits are shifted into the register from
+		// the right (LSB side), so the most recent byte is 0:7.
 		switch (count) {
 		case 3:
-			*bs->rx_buf++ = (data >> 16) & 0xff;
+			*bs->rx_buf++ = (data >> (msb_first ? 16 : 8)) & 0xff;
 			fallthrough;
 		case 2:
-			*bs->rx_buf++ = (data >> 8) & 0xff;
+			*bs->rx_buf++ = (data >> (msb_first ? 8 : 16)) & 0xff;
 			fallthrough;
 		case 1:
-			*bs->rx_buf++ = (data >> 0) & 0xff;
+			*bs->rx_buf++ = (data >> (msb_first ? 0 : 24)) & 0xff;
 			/* fallthrough - no default */
 		}
 	}
@@ -180,13 +185,14 @@ static inline void bcm2835aux_wr_fifo(struct bcm2835aux_spi *bs)
 	u8 byte;
 	int count;
 	int i;
+	bool msb_first = bs->cntl[0] & BCM2835_AUX_SPI_CNTL0_MSBF_OUT;
 
 	/* gather up to 3 bytes to write to the FIFO */
 	count = min(bs->tx_len, 3);
 	data = 0;
 	for (i = 0; i < count; i++) {
 		byte = bs->tx_buf ? *bs->tx_buf++ : 0;
-		data |= byte << (8 * (2 - i));
+		data |= byte << (msb_first ? (8 * (2 - i)) : (8 * i));
 	}
 
 	/* and set the variable bit-length */
@@ -405,9 +411,8 @@ static int bcm2835aux_spi_prepare_message(struct spi_controller *host,
 	struct bcm2835aux_spi *bs = spi_controller_get_devdata(host);
 
 	bs->cntl[0] = BCM2835_AUX_SPI_CNTL0_ENABLE |
-		      BCM2835_AUX_SPI_CNTL0_VAR_WIDTH |
-		      BCM2835_AUX_SPI_CNTL0_MSBF_OUT;
-	bs->cntl[1] = BCM2835_AUX_SPI_CNTL1_MSBF_IN;
+		      BCM2835_AUX_SPI_CNTL0_VAR_WIDTH;
+	bs->cntl[1] = 0;
 
 	/* handle all the modes */
 	if (spi->mode & SPI_CPOL) {
@@ -415,6 +420,10 @@ static int bcm2835aux_spi_prepare_message(struct spi_controller *host,
 		bs->cntl[0] |= BCM2835_AUX_SPI_CNTL0_OUT_RISING;
 	} else {
 		bs->cntl[0] |= BCM2835_AUX_SPI_CNTL0_IN_RISING;
+	}
+	if (!(spi->mode & SPI_LSB_FIRST)) {
+		bs->cntl[0] |= BCM2835_AUX_SPI_CNTL0_MSBF_OUT;
+		bs->cntl[1] |= BCM2835_AUX_SPI_CNTL1_MSBF_IN;
 	}
 	bcm2835aux_wr(bs, BCM2835_AUX_SPI_CNTL1, bs->cntl[1]);
 	bcm2835aux_wr(bs, BCM2835_AUX_SPI_CNTL0, bs->cntl[0]);
@@ -483,7 +492,7 @@ static int bcm2835aux_spi_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	platform_set_drvdata(pdev, host);
-	host->mode_bits = (SPI_CPOL | SPI_CS_HIGH | SPI_NO_CS);
+	host->mode_bits = (SPI_CPOL | SPI_CS_HIGH | SPI_NO_CS | SPI_LSB_FIRST);
 	host->bits_per_word_mask = SPI_BPW_MASK(8);
 	/* even though the driver never officially supported native CS
 	 * allow a single native CS for legacy DT support purposes when
