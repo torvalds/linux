@@ -9,11 +9,14 @@
 #include "text_flow.h"
 
 #define FLAGS_UNKNOWN	0xff
+/* Pseudo register: the memory location where the error was last stored */
+#define MEM_SLOT	BIT_ULL(TEXT_MAX_REGS)
 
 struct path_state {
 	u64 retval_regs;	/* the registers which hold the return value */
 	u8 flags;		/* possible results of the last compare */
 	bool err_branch;	/* the error determined the last conditional branch */
+	const struct text_insn *last_store;	/* to MEM_SLOT */
 };
 
 struct walk_ctx {
@@ -89,6 +92,13 @@ static void simulate_insn(struct walk_ctx *w, struct path_state *s, const struct
 	}
 	if (s->retval_regs & uses)
 		w->use->used = true;
+	if (insn->store && insn->base && s->retval_regs & uses & ~insn->base)
+		s->last_store = insn;
+	if (s->last_store && insn->base == s->last_store->base &&
+	    insn->off == s->last_store->off) {
+		src_regs = insn->load ? MEM_SLOT : uses & ~insn->base;
+		dst_regs = insn->store ? MEM_SLOT : dst_regs;
+	}
 	s->retval_regs = s->retval_regs & src_regs ? s->retval_regs | dst_regs :
 						     s->retval_regs & ~dst_regs;
 }

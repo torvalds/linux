@@ -36,6 +36,7 @@ struct mc_predicate {
 #define IMM(a, b)	{ MC_IMM, a, b }
 #define VALUE(v)	.fixed = true, .value = v
 #define COND(operand)	.cond = true, .imm = operand
+#define ADDRESS(base, off, n)	.src = base, .imm = off, .scale = n
 
 /* Instead of the number of an operand: the first implicit def or use */
 #define MC_IMPLICIT	0xff
@@ -66,9 +67,10 @@ struct mc_predicate {
  *
  * A pattern with COND has no kind, and comes on top of the others: the immediate is
  * the condition code of a branch or a select, if the first predicate holds.
+ * So does one with SCALE: the address is SRC + the immediate * SCALE.
  *
- * Without a pattern errors are lost, none is made up. So an opcode has one only
- * if that brings more than a few errors in some kernel.
+ * Without a pattern errors are lost or not pruned, none is made up. So an opcode
+ * has one only if that changes more than a few tags in some kernel.
  */
 struct mc_pattern {
 	const char *opcode;
@@ -85,6 +87,7 @@ struct mc_pattern {
 	u32 defs;		/* of TEXT_OTHER */
 	bool nop;		/* of TEXT_OTHER */
 	bool cond;
+	u8 scale;
 	bool optional;		/* the opcode is missing in some LLVM releases */
 	struct mc_predicate predicates[2];
 };
@@ -92,7 +95,7 @@ struct mc_pattern {
 /* An instruction, in hex, and what text_arch.decode() has to say about it at MC_TEST_ADDR */
 struct mc_test {
 	const char *code;
-	/* uses and load are compared only if uses is set, cond only if it is set */
+	/* uses with load, cond, and base with off and store are compared only if they are set */
 	struct text_insn insn;
 };
 

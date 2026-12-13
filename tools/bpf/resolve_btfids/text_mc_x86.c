@@ -9,6 +9,8 @@
 enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11 };
 
 #define I	MC_IMPLICIT
+/* From operand N on: base, scale, index, displacement. The index and the segment are ignored */
+#define MEM(n)	ADDRESS(n, n + 3, 1)
 
 static const struct mc_pattern x86_patterns[] = {
 	/* A 64-bit immediate, MOV64ri, may be a runtime constant, which the kernel patches */
@@ -45,6 +47,9 @@ static const struct mc_pattern x86_patterns[] = {
 	{ "TEST64rr",		TEXT_CMP_IMM, VALUE(0), .predicates = { SAME_REG(0, 1) } },
 	{ "JCC_1", COND(1) }, { "JCC_4", COND(1) },
 	{ "CMOV32rr", COND(3) }, { "CMOV64rr", COND(3) },
+	{ "MOV32rm", MEM(1) }, { "MOV64rm", MEM(1) }, { "MOVSX64rm32", MEM(1) },
+	{ "MOV32mr", MEM(0) }, { "MOV64mr", MEM(0) },
+	{ "MOV32mi", MEM(0) }, { "MOV64mi32", MEM(0) },
 	{ "LOCK_PREFIX",	TEXT_OTHER },
 	{ "NOOPL",		TEXT_OTHER, .nop = true },
 	{ "NOOPW",		TEXT_OTHER, .nop = true },
@@ -91,6 +96,8 @@ static const struct mc_test x86_tests[] = {
 	T("85 d8",		  TEXT_OTHER),					/* test %ebx, %eax */
 	T("79 fe",		  TEXT_COND_BRANCH, .cond = ~TEXT_LT, .imm = MC_TEST_ADDR), /* jns */
 	T("48 0f 42 c3",	  TEXT_SELECT, .cond = TEXT_BELOW, .src = RBX),	/* cmovb %rbx, %rax */
+	T("89 44 24 0c",	  TEXT_OTHER, .base = BIT(RSP), .off = 12, .store = true), /* mov %eax, 12(%rsp) */
+	T("8b 45 f4",		  TEXT_OTHER, .base = BIT(RBP), .off = -12, .defs = BIT(RAX)), /* mov -12(%rbp), %eax */
 	T("f0",			  TEXT_OTHER),					/* lock */
 	T("0f 1f 44 00 00",	  TEXT_OTHER, .nop = true),			/* nopl 0x0(%rax,%rax,1) */
 	T("66 0f 1f 44 00 00",	  TEXT_OTHER, .nop = true),			/* nopw 0x0(%rax,%rax,1) */

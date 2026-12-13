@@ -64,7 +64,7 @@ struct Opcode {
 	u32 implicit_uses = 0;
 	unsigned int implicit_def = 0, implicit_use = 0;	/* the first ones, LLVM registers */
 	bool unmodeled = false, is_return = false, sets_flags = false;
-	const mc_pattern *nop = nullptr, *cond = nullptr;
+	const mc_pattern *nop = nullptr, *cond = nullptr, *address = nullptr;
 	std::vector<const mc_pattern *> patterns;
 };
 
@@ -218,6 +218,8 @@ bool read_opcodes()
 			it->second->is_return = true;
 		} else if (pattern->cond) {
 			it->second->cond = pattern;
+		} else if (pattern->scale) {
+			it->second->address = pattern;
 		} else if (pattern->kind != TEXT_OTHER) {
 			it->second->patterns.push_back(pattern);
 		} else {
@@ -408,6 +410,11 @@ int decode(const void *code, unsigned int len, u64 addr, text_insn *ti)
 	ti->trap = d.MII->get(inst.getOpcode()).isTrap();
 	ti->sets_flags = o.sets_flags;
 	ti->cond = cond_of(inst, o);
+	if (o.address && holds(inst, o.address->predicates[0])) {
+		ti->base = reg_of(inst, o, o.address->src, false).mask;
+		ti->off = inst.getOperand(o.address->imm).getImm() * o.address->scale;
+		ti->store = d.MII->get(inst.getOpcode()).mayStore();
+	}
 	for (const mc_pattern *pattern : o.patterns) {
 		if (match(inst, o, *pattern, ti)) {
 			if (ti->kind != TEXT_CMP_IMM)
@@ -429,6 +436,7 @@ void print(raw_ostream &os, const text_insn &ti)
 	   << " imm2 " << format_hex(ti.imm2, 1);
 	os << " uses " << format_hex(ti.uses, 1) << " load " << ti.load;
 	os << " cond " << format_hex(ti.cond, 1) << " trap " << ti.trap;
+	os << " base " << format_hex(ti.base, 1) << " off " << ti.off << " store " << ti.store;
 }
 
 bool run_tests()
@@ -451,6 +459,8 @@ bool run_tests()
 		    ti.op == want.op &&
 		    (!want.uses || (ti.uses == want.uses && ti.load == want.load)) &&
 		    (!want.cond || ti.cond == want.cond) &&
+		    (!want.base ||
+		     (ti.base == want.base && ti.off == want.off && ti.store == want.store)) &&
 		    ti.defs == want.defs && ti.imm == want.imm && ti.imm2 == want.imm2)
 			continue;
 		print(error() << test->code << " is "

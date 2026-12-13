@@ -35,6 +35,9 @@ static const struct mc_pattern arm64_patterns[] = {
 	{ "TBZX",	 .cond = true, VALUE(PL), .predicates = { IMM(1, 63) } },
 	{ "TBNZW",	 .cond = true, VALUE(MI), .predicates = { IMM(1, 31) } },
 	{ "TBNZX",	 .cond = true, VALUE(MI), .predicates = { IMM(1, 63) } },
+	{ "LDRWui", ADDRESS(1, 2, 4) }, { "LDRXui", ADDRESS(1, 2, 8) },
+	{ "STRWui", ADDRESS(1, 2, 4) }, { "STRXui", ADDRESS(1, 2, 8) },
+	WX("LDUR", "i", ADDRESS(1, 2, 1)), WX("STUR", "i", ADDRESS(1, 2, 1)),
 	/* HINT: nop, bti, yield, wfe ... */
 	{ "HINT", TEXT_OTHER }, { "AUTIASP", TEXT_OTHER }, { "PRFMui", TEXT_OTHER },
 	{ "HINT", TEXT_OTHER, .nop = true, .predicates = { IMM(0, 0) } },	/* nop */
@@ -79,6 +82,8 @@ static const struct mc_test arm64_tests[] = {
 	T("03 00 00 54", TEXT_COND_BRANCH, .cond = TEXT_BELOW, .imm = MC_TEST_ADDR),	/* b.lo */
 	T("00 00 f8 b7", TEXT_COND_BRANCH, .cond = TEXT_LT, .imm = MC_TEST_ADDR),	/* tbnz x0, #63 */
 	T("e0 03 88 9a", TEXT_SELECT, .cond = ~TEXT_EQ, SRC(8)),	/* csel x0, xzr, x8, eq */
+	T("e0 0f 00 b9", TEXT_OTHER, .base = BIT(31), .off = 12, .store = true), /* str w0, [sp, #12] */
+	T("a0 43 5f b8", TEXT_OTHER, .base = BIT(29), .off = -12, .defs = BIT(0)), /* ldur w0, [x29, #-12] */
 	T("1f 20 03 d5", TEXT_OTHER, .nop = true),			/* nop */
 	T("5f 24 03 d5", TEXT_OTHER),					/* bti c */
 	T("bf 23 03 d5", TEXT_OTHER, .defs = BIT(30)),			/* autiasp */
@@ -135,12 +140,13 @@ const struct mc_arch mc_arch = {
 		.even_reg_align = true,
 		/* AAPCS64: x0 to x18 and x30 */
 		.caller_saved = 0x4007ffff,
+		.stack_pointer = BIT(31),
 	},
 	.machine = EM_AARCH64,
 	.triple = "aarch64-unknown-linux-gnu",
 	.features = "+all",
 	.regs = "X0 X1 X2 X3 X4 X5 X6 X7 X8 X9 X10 X11 X12 X13 X14 X15 X16 X17 X18 X19 X20 "
-		"X21 X22 X23 X24 X25 X26 X27 X28 FP LR",
+		"X21 X22 X23 X24 X25 X26 X27 X28 FP LR SP",
 	.regs32 = "W0 W1 W2 W3 W4 W5 W6 W7 W8 W9 W10 W11 W12 W13 W14 W15 W16 W17 W18 W19 W20 "
 		  "W21 W22 W23 W24 W25 W26 W27 W28 W29 W30",
 	.zero_regs = "WZR XZR",

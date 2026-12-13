@@ -72,6 +72,10 @@ struct text_insn {
 	 * A branch which reads a register, like cbz, compares that one with 0.
 	 */
 	u8 cond;
+	/* The address of a common load or store: the mask of a register, and an offset */
+	u32 base;
+	s32 off;
+	bool store;	/* It writes there */
 	u64 imm, imm2;
 	/* For the user of the decoder */
 	u64 addr;
