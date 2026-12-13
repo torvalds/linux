@@ -450,7 +450,12 @@ int x25_process_rx_frame(struct sock *sk, struct sk_buff *skb)
 
 int x25_backlog_rcv(struct sock *sk, struct sk_buff *skb)
 {
-	int queued = x25_process_rx_frame(sk, skb);
+	int queued;
+
+	/* Serialize against x25_kill_sock() like the softirq receive path */
+	spin_lock_bh(&sk->sk_lock.slock);
+	queued = x25_process_rx_frame(sk, skb);
+	spin_unlock_bh(&sk->sk_lock.slock);
 
 	if (!queued)
 		kfree_skb(skb);
