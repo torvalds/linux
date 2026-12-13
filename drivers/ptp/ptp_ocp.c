@@ -2003,10 +2003,8 @@ ptp_ocp_init_clock(struct ptp_ocp *bp, struct ptp_ocp_servo_conf *servo_conf)
 	}
 
 	/* If there is a clock supervisor, then enable the watchdog */
-	if (bp->pps_to_clk) {
-		timer_setup(&bp->watchdog, ptp_ocp_watchdog, 0);
+	if (bp->pps_to_clk)
 		mod_timer(&bp->watchdog, jiffies + HZ);
-	}
 
 	return 0;
 }
@@ -6166,6 +6164,7 @@ ptp_ocp_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	bp->cpld_i2c_adap_nr = -1;
 
 	INIT_DELAYED_WORK(&bp->sync_work, ptp_ocp_sync_work);
+	timer_setup(&bp->watchdog, ptp_ocp_watchdog, 0);
 
 	/* compat mode.
 	 * Older FPGA firmware only returns 2 irq's.
