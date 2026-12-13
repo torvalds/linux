@@ -5,6 +5,8 @@
  * which it expects. A part of bpf_testmod.c.
  */
 
+#include <linux/jbd2.h>
+
 /* bpf_testmod_test_write() calls it and returns what it gets */
 static noinline int bpf_testmod_retval_called(size_t len)
 {
@@ -166,6 +168,7 @@ struct retval_ops {
 	int (*open)(struct retval_obj *obj);
 	int (*reset)(struct retval_obj *obj);
 	int (*stop)(struct retval_obj *obj);
+	int (*update)(struct retval_obj *obj);
 };
 
 /* Their callers decide which errors are left. __LINE__ keeps GCC from merging them */
@@ -201,11 +204,15 @@ RETVAL_CALLEE(wrapper_name)
 RETVAL_CALLEE(wrapper_u32)
 RETVAL_CALLEE(user_visible)
 RETVAL_CALLEE(cond_warn)
+RETVAL_CALLEE(trans_returned)
+RETVAL_CALLEE(trans_handled)
+RETVAL_CALLEE(trans_callback)
 
 static __used const struct retval_ops bpf_testmod_retval_ops = {
 	.open = bpf_testmod_retval_open,
 	.reset = bpf_testmod_retval_embedded,
 	.stop = bpf_testmod_retval_stop,
+	.update = bpf_testmod_retval_trans_callback,
 };
 
 /* Its result is ignored. That does not count for a callee which is in a table */
@@ -286,7 +293,13 @@ static noinline int bpf_testmod_retval_release(struct inode *inode, struct file 
 	return file->private_data ? 0 : -ENODEV;
 }
 
+static __used noinline int bpf_testmod_retval_trans_request(struct file *file, fl_owner_t id)
+{
+	return file == id ? 0 : -ENODEV;
+}
+
 static __used const struct file_operations bpf_testmod_retval_fops = {
+	.flush = bpf_testmod_retval_trans_request,
 	.release = bpf_testmod_retval_release,
 };
 
@@ -306,6 +319,40 @@ static __used noinline void bpf_testmod_retval_warn_unrelated(struct retval_obj 
 
 	WARN_ON(READ_ONCE(obj->value));
 	WRITE_ONCE(obj->value, err);
+}
+
+/* It runs in a transaction. The file makes it a request too, which does not keep the tags */
+static __used noinline int bpf_testmod_retval_trans(handle_t *handle, struct file *file,
+						    struct retval_obj *obj)
+{
+	if (!handle)
+		return -EINVAL;
+	WRITE_ONCE(obj->value, bpf_testmod_retval_trans_handled(obj));
+	return bpf_testmod_retval_trans_returned(obj);
+}
+
+/* Nor does an entry in a table */
+static noinline int bpf_testmod_retval_writepages(struct address_space *mapping,
+						  struct writeback_control *wbc)
+{
+	return mapping->host ? 0 : -ENOSPC;
+}
+
+static __used const struct address_space_operations bpf_testmod_retval_aops = {
+	.writepages = bpf_testmod_retval_writepages,
+};
+
+/* In a transaction, a callee which is in a table keeps its tag only if it takes a request */
+static __used noinline __no_sanitize_address __no_sanitize_thread
+int bpf_testmod_retval_trans_ops(handle_t *handle, struct file *file, struct retval_obj *obj)
+{
+	return obj->ops->update(obj) ?: bpf_testmod_retval_trans_request(file, handle);
+}
+
+/* The pruning for an ignored result stops at a table. It must not hide the callback above */
+static __used noinline void bpf_testmod_retval_trans_caller(struct file *file)
+{
+	bpf_testmod_retval_trans_ops(journal_current_handle(), file, file->private_data);
 }
 
 /* PTR_ERR() of the ERR_PTR() of an inlined helper */
