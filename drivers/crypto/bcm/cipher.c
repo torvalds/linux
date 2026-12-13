@@ -4125,6 +4125,11 @@ static int generic_cra_init(struct crypto_tfm *tfm,
 	return 0;
 }
 
+static void generic_cra_exit(struct crypto_tfm *tfm)
+{
+	atomic_dec(&iproc_priv.session_count);
+}
+
 static int skcipher_init_tfm(struct crypto_skcipher *skcipher)
 {
 	struct crypto_tfm *tfm = crypto_skcipher_tfm(skcipher);
@@ -4197,6 +4202,7 @@ static int aead_cra_init(struct crypto_aead *aead)
 	if (IS_ERR(ctx->fallback_cipher)) {
 		pr_err("%s() Error: failed to allocate fallback for %s\n",
 		       __func__, alg->cra_name);
+		generic_cra_exit(tfm);
 		return PTR_ERR(ctx->fallback_cipher);
 	}
 
@@ -4207,11 +4213,6 @@ reqsize:
 
 out:
 	return err;
-}
-
-static void generic_cra_exit(struct crypto_tfm *tfm)
-{
-	atomic_dec(&iproc_priv.session_count);
 }
 
 static void skcipher_exit_tfm(struct crypto_skcipher *tfm)
