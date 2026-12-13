@@ -85,7 +85,7 @@ static const struct mc_test arm64_tests[] = {
 	T("20 00 80 f9", TEXT_OTHER),					/* prfm pldl1keep, [x1] */
 	T("bf 3b 03 d5", TEXT_OTHER),					/* dmb ish */
 	/* The brk of BUG() has no next instruction. No return value passes a brk, like ud2 */
-	T("00 00 21 d4", TEXT_OTHER, .defs = TEXT_ALL_REGS),		/* brk #0x800 */
+	T("00 00 21 d4", TEXT_OTHER, .defs = TEXT_ALL_REGS, .trap = true),	/* brk #0x800 */
 	T("80 d0 38 d5", TEXT_OTHER, .defs = BIT(0)),			/* mrs x0, tpidr_el1 */
 	T("80 d0 18 d5", TEXT_OTHER),					/* msr tpidr_el1, x0 */
 	T("20 fc 9f 08", TEXT_OTHER),					/* stlrb w0, [x1] */

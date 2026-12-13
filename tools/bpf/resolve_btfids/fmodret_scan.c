@@ -109,6 +109,7 @@ static int decode(struct scan *s, uint64_t addr, uint64_t size)
 			insn->kind = TEXT_OTHER;
 			insn->nop = true;
 		}
+		insn->trap = insn->imm && insn->imm == s->warn_thunk;
 		if (insn->kind != TEXT_CALL)
 			continue;
 		callee = scan_func_at(s, insn->imm);
@@ -349,6 +350,8 @@ struct scan *scan_open(const struct image *img)
 	s->img = img;
 	if (s->flow.arch->return_thunk)
 		s->return_thunk = image_symbol(img, s->flow.arch->return_thunk);
+	if (s->flow.arch->warn_thunk)
+		s->warn_thunk = image_symbol(img, s->flow.arch->warn_thunk);
 	if (s->flow.arch->entry_hook)
 		s->entry_hook = image_symbol(img, s->flow.arch->entry_hook);
 	s->funcs = calloc(img->nr_funcs, sizeof(*s->funcs));

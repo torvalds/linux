@@ -98,7 +98,7 @@ static const struct mc_test x86_tests[] = {
 	/* hasUnmodeledSideEffects() */
 	T("f3 48 a5",		  TEXT_OTHER, .defs = TEXT_ALL_REGS),		/* rep movsq */
 	T("0f 05",		  TEXT_OTHER, .defs = TEXT_ALL_REGS),		/* syscall */
-	T("0f 0b",		  TEXT_OTHER, .defs = TEXT_ALL_REGS),		/* ud2 */
+	T("0f 0b",		  TEXT_OTHER, .defs = TEXT_ALL_REGS, .trap = true),	/* ud2 */
 	/* A write of these which is missed would change the errors of a function in some kernel */
 	T("31 d8",		  TEXT_OTHER, .defs = BIT(RAX)),		/* xor %ebx, %eax */
 	T("8b 03",		  TEXT_OTHER, .defs = BIT(RAX)),		/* mov (%rbx), %eax */
@@ -152,6 +152,7 @@ const struct mc_arch mc_arch = {
 				BIT(R8) | BIT(R9) | BIT(R10) | BIT(R11),
 		.stack_pointer = BIT(RSP),
 		.return_thunk = "__x86_return_thunk",
+		.warn_thunk = "__SCT__WARN_trap",
 		.entry_hook = "__fentry__",
 	},
 	.machine = EM_X86_64,

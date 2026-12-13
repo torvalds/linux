@@ -13,6 +13,7 @@
 struct path_state {
 	u64 retval_regs;	/* the registers which hold the return value */
 	u8 flags;		/* possible results of the last compare */
+	bool err_branch;	/* the error determined the last conditional branch */
 };
 
 struct walk_ctx {
@@ -20,16 +21,19 @@ struct walk_ctx {
 	struct text_retval_use *use;
 	struct path_state *visited;	/* the union of the paths to each instruction */
 	u32 arg_regs;
+	u32 call_idx;
 };
 
 /* Merge S into VISITED. Return true if that changed it and S still depends on the error */
 static bool merge_state(struct path_state *visited, const struct path_state *s)
 {
-	bool changed = s->retval_regs & ~visited->retval_regs || s->flags & ~visited->flags;
+	bool changed = s->retval_regs & ~visited->retval_regs || s->flags & ~visited->flags ||
+		       s->err_branch > visited->err_branch;
 
 	visited->retval_regs |= s->retval_regs;
 	visited->flags |= s->flags;
-	return changed && (s->retval_regs || s->flags != FLAGS_UNKNOWN);
+	visited->err_branch |= s->err_branch;
+	return changed && (s->retval_regs || s->flags != FLAGS_UNKNOWN || s->err_branch);
 }
 
 /* Return the possible results of comparing the register with the mask REG to IMM */
@@ -100,6 +104,10 @@ static void walk_path(struct walk_ctx *w, u32 i, struct path_state s)
 		/* "err == -N" does not tell the error from a success, "err < -N" may */
 		if (insn->cond && flags != FLAGS_UNKNOWN && may_be_true && may_be_false)
 			w->use->used = true;
+		if (s.err_branch && (insn->trap || i == w->call_idx))
+			w->use->trap_or_retry = true;
+		if (cond_branch)
+			s.err_branch = may_be_true != may_be_false;
 		simulate_insn(w, &s, insn, may_be_true, may_be_false);
 		if (may_be_true)
 			walk_path(w, insn->target, s);
@@ -111,7 +119,7 @@ static void walk_path(struct walk_ctx *w, u32 i, struct path_state s)
 int text_flow_track_retval(const struct text_flow *flow, u32 call_idx, struct text_retval_use *use)
 {
 	struct path_state s = { .retval_regs = BIT(flow->arch->retval), .flags = FLAGS_UNKNOWN };
-	struct walk_ctx w = { .flow = flow, .use = use };
+	struct walk_ctx w = { .flow = flow, .use = use, .call_idx = call_idx };
 	unsigned int i;
 
 	*use = (struct text_retval_use){ .returned = flow->insns[call_idx].kind != TEXT_CALL };

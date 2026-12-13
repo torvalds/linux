@@ -6,6 +6,8 @@
  *	unregister(obj);	The result is ignored: prune all errors.
  *	kfree(obj);
  *
+ *	WARN_ON(restore());	It must not fail: prune all errors.
+ *
  * What holds for a function holds for each callee whose error it returns, unless the
  * callee is in a table.
  *
@@ -104,6 +106,8 @@ static void check_call_site(const struct func *caller, const struct call_site *c
 
 	if (!call->retval.used && !call->retval.returned)
 		ctx.reason = "ignored";
+	else if (call->retval.trap_or_retry)
+		ctx.reason = "trap_or_retry";
 	if (ctx.reason)
 		prune_callee(&ctx, call, call->callee);
 }

@@ -76,6 +76,7 @@ struct text_flow {
 struct text_retval_use {
 	bool used;		/* tested, used as an operand, stored or passed to a call */
 	bool returned;
+	bool trap_or_retry;	/* its test leads straight to a trap, or back to the call */
 };
 
 /* Set the targets of the branches. That comes first */

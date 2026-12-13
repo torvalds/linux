@@ -65,6 +65,7 @@ struct text_insn {
 	/* The registers which it reads. TEXT_ALL_REGS if the decoder does not know it */
 	u32 uses;
 	bool load;	/* It reads memory */
+	bool trap;	/* BUG() or WARN() */
 	bool sets_flags;
 	/*
 	 * The compare results for which it branches, or selects src. 0 if that is not known.
@@ -89,6 +90,8 @@ struct text_arch {
 	u32 stack_pointer;	/* a mask, 0 if it is not one of the registers */
 	/* A branch to this symbol is a return */
 	const char *return_thunk;
+	/* A call of this symbol is a WARN() */
+	const char *warn_thunk;
 	/*
 	 * The build may leave a call of this symbol where ftrace patches a nop, at
 	 * the entry of a function. It writes no register.

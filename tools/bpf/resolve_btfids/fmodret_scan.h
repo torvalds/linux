@@ -35,6 +35,7 @@ struct func {
 struct scan {
 	const struct image *img;
 	uint64_t return_thunk;
+	uint64_t warn_thunk;
 	uint64_t entry_hook;
 	struct func *funcs;	/* one for each of img->funcs, sorted by address */
 	size_t *next_func;	/* the first one which no thread has taken */

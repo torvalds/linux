@@ -405,6 +405,7 @@ int decode(const void *code, unsigned int len, u64 addr, text_insn *ti)
 	ti->defs = defs_of(inst, o);
 	ti->uses = uses_of(inst, o);
 	ti->load = d.MII->get(inst.getOpcode()).mayLoad();
+	ti->trap = d.MII->get(inst.getOpcode()).isTrap();
 	ti->sets_flags = o.sets_flags;
 	ti->cond = cond_of(inst, o);
 	for (const mc_pattern *pattern : o.patterns) {
@@ -427,7 +428,7 @@ void print(raw_ostream &os, const text_insn &ti)
 	   << " defs " << format_hex(ti.defs, 1) << " imm " << format_hex(ti.imm, 1)
 	   << " imm2 " << format_hex(ti.imm2, 1);
 	os << " uses " << format_hex(ti.uses, 1) << " load " << ti.load;
-	os << " cond " << format_hex(ti.cond, 1);
+	os << " cond " << format_hex(ti.cond, 1) << " trap " << ti.trap;
 }
 
 bool run_tests()
@@ -444,7 +445,7 @@ bool run_tests()
 		while (in >> std::hex >> byte)
 			code.push_back(byte);
 		if (!decode(code.data(), code.size(), MC_TEST_ADDR, &ti) && ti.len == code.size() &&
-		    ti.nop == want.nop &&
+		    ti.nop == want.nop && ti.trap == want.trap &&
 		    ti.kind == want.kind && ti.is32 == want.is32 && ti.dst == want.dst &&
 		    ti.src == want.src && ti.src2 == want.src2 &&
 		    ti.op == want.op &&
