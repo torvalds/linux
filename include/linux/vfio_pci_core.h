@@ -161,6 +161,8 @@ struct vfio_pci_core_device {
 	struct notifier_block	nb;
 	struct rw_semaphore	memory_lock;
 	struct list_head	dmabufs;
+	/* Set before registration and freed at release: readers take no lock */
+	struct list_head	excluded_ranges[PCI_STD_NUM_BARS];
 };
 
 #define VFIO_PCI_EXCLUDE_READ	BIT(0)

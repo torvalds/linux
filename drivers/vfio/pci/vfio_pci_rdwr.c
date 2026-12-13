@@ -249,7 +249,8 @@ ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 	struct vfio_pci_excluded_range x = {
 		.flags = VFIO_PCI_EXCLUDE_READ | VFIO_PCI_EXCLUDE_WRITE,
 	};
-	LIST_HEAD(excluded);
+	LIST_HEAD(rom_excluded);
+	struct list_head *excluded;
 	resource_size_t end;
 	void __iomem *io;
 	struct resource *res = &vdev->pdev->resource[bar];
@@ -286,7 +287,7 @@ ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 			return -ENOMEM;
 		if (rom_start < end) {
 			x.range = DEFINE_RANGE(rom_start, end - 1);
-			list_add(&x.entry, &excluded);
+			list_add(&x.entry, &rom_excluded);
 		}
 
 		/*
@@ -298,23 +299,18 @@ ssize_t vfio_pci_bar_rw(struct vfio_pci_core_device *vdev, char __user *buf,
 		 * worked reliably for years before qword access is enabled.
 		 */
 		max_width = VFIO_PCI_IO_WIDTH_4;
+		excluded = &rom_excluded;
 	} else {
 		io = vfio_pci_core_get_iomap(vdev, bar);
 		if (IS_ERR(io)) {
 			done = PTR_ERR(io);
 			goto out;
 		}
-
-		if (bar == vdev->msix_bar) {
-			x.range = DEFINE_RANGE(vdev->msix_offset,
-					       vdev->msix_offset +
-					       vdev->msix_size - 1);
-			list_add(&x.entry, &excluded);
-		}
+		excluded = &vdev->excluded_ranges[bar];
 	}
 
 	done = vfio_pci_core_do_io_rw(vdev, res->flags & IORESOURCE_MEM, io, buf, pos,
-				      count, &excluded, iswrite, max_width);
+				      count, excluded, iswrite, max_width);
 
 	if (done >= 0)
 		*ppos += done;
