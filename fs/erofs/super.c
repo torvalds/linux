@@ -1215,6 +1215,6 @@ const struct super_operations erofs_sops = {
 module_init(erofs_module_init);
 module_exit(erofs_module_exit);
 
-MODULE_DESCRIPTION("Enhanced ROM File System");
-MODULE_AUTHOR("Gao Xiang, Chao Yu, Miao Xie, CONSUMER BG, HUAWEI Inc.");
+MODULE_DESCRIPTION("Enhanced Read-Only File System");
+MODULE_AUTHOR("EROFS Development Team");
 MODULE_LICENSE("GPL");
