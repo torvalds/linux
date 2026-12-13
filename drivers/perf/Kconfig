@@ -7,7 +7,7 @@ menu "Performance monitor support"
 	depends on PERF_EVENTS
 
 config BCM5301X_AXI_PMU
-	tristate "Broadcom BCM5301X AXI Trace Module PMU"
+	bool "Broadcom BCM5301X AXI Trace Module PMU"
 	depends on ARCH_BCM_5301X || COMPILE_TEST
 	depends on OF
 	help
