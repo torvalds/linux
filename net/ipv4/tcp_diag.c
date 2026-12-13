@@ -311,6 +311,12 @@ static void twsk_build_assert(void)
 #endif
 }
 
+/* Process a maximum of SKARR_SZ sockets at a time when walking hash buckets
+ * with bh disabled. The batch arrays are reused: slots at and past accum
+ * are stale.
+ */
+#define SKARR_SZ 16
+
 static void tcp_diag_dump(struct sk_buff *skb, struct netlink_callback *cb,
 			  const struct inet_diag_req_v2 *r)
 {
@@ -319,6 +325,8 @@ static void tcp_diag_dump(struct sk_buff *skb, struct netlink_callback *cb,
 	struct net *net = sock_net(skb->sk);
 	u32 idiag_states = r->idiag_states;
 	struct inet_hashinfo *hashinfo;
+	struct sock *sk_arr[SKARR_SZ];
+	int num_arr[SKARR_SZ];
 	int i, num, s_i, s_num;
 	struct sock *sk;
 
@@ -385,11 +393,6 @@ skip_listen_ht:
 		s_i = num = s_num = 0;
 	}
 
-/* Process a maximum of SKARR_SZ sockets at a time when walking hash buckets
- * with bh disabled.
- */
-#define SKARR_SZ 16
-
 	/* Dump bound but inactive (not listening, connecting, etc.) sockets */
 	if (cb->args[0] == 1) {
 		if (!(idiag_states & TCPF_BOUND_INACTIVE))
@@ -398,8 +401,6 @@ skip_listen_ht:
 		for (i = s_i; i < hashinfo->bhash_size; i++) {
 			struct inet_bind_hashbucket *ibb;
 			struct inet_bind2_bucket *tb2;
-			struct sock *sk_arr[SKARR_SZ];
-			int num_arr[SKARR_SZ];
 			int idx, accum, res;
 
 resume_bind_walk:
@@ -481,8 +482,6 @@ skip_bind_ht:
 		struct inet_ehash_bucket *head = &hashinfo->ehash[i];
 		spinlock_t *lock = inet_ehash_lockp(hashinfo, i);
 		struct hlist_nulls_node *node;
-		struct sock *sk_arr[SKARR_SZ];
-		int num_arr[SKARR_SZ];
 		int idx, accum, res;
 
 		if (hlist_nulls_empty(&head->chain))
