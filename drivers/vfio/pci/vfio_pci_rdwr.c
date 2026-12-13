@@ -126,6 +126,52 @@ VFIO_IORDWR(16)
 VFIO_IORDWR(32)
 VFIO_IORDWR(64)
 
+/* Read or write a contiguous part of an __iomem region (MMIO or I/O port) */
+static ssize_t __vfio_pci_do_io_rw(struct vfio_pci_core_device *vdev,
+				   bool test_mem, void __iomem *io,
+				   char __user *buf, loff_t off, size_t count,
+				   bool iswrite, enum vfio_pci_io_width max_width)
+{
+	ssize_t done = 0;
+	int ret;
+
+	while (count) {
+		size_t filled;
+
+		if (count >= 8 && !(off % 8) && max_width >= 8) {
+			ret = vfio_pci_iordwr64(vdev, iswrite, test_mem,
+						io, buf, off, &filled);
+			if (ret)
+				return ret;
+
+		} else if (count >= 4 && !(off % 4) && max_width >= 4) {
+			ret = vfio_pci_iordwr32(vdev, iswrite, test_mem,
+						io, buf, off, &filled);
+			if (ret)
+				return ret;
+
+		} else if (count >= 2 && !(off % 2) && max_width >= 2) {
+			ret = vfio_pci_iordwr16(vdev, iswrite, test_mem,
+						io, buf, off, &filled);
+			if (ret)
+				return ret;
+
+		} else {
+			ret = vfio_pci_iordwr8(vdev, iswrite, test_mem,
+					       io, buf, off, &filled);
+			if (ret)
+				return ret;
+		}
+
+		count -= filled;
+		done += filled;
+		off += filled;
+		buf += filled;
+	}
+
+	return done;
+}
+
 /*
  * Read or write from an __iomem region (MMIO or I/O port) with an optional
  * excluded range which is inaccessible.  The excluded range drops writes and
@@ -138,65 +184,40 @@ ssize_t vfio_pci_core_do_io_rw(struct vfio_pci_core_device *vdev, bool test_mem,
 			       const struct range *excluded, bool iswrite,
 			       enum vfio_pci_io_width max_width)
 {
-	u64 x_start = excluded ? excluded->start : 0;
-	u64 x_end = excluded ? excluded->end + 1 : 0;
-	ssize_t done = 0;
-	int ret;
+	u64 pos = off, end = off + count;
+	ssize_t ret;
+	size_t len;
 
-	while (count) {
-		size_t fillable, filled;
-
-		if (off < x_start)
-			fillable = min(count, (size_t)(x_start - off));
-		else if (off >= x_end)
-			fillable = count;
-		else
-			fillable = 0;
-
-		if (fillable >= 8 && !(off % 8) && max_width >= 8) {
-			ret = vfio_pci_iordwr64(vdev, iswrite, test_mem,
-						io, buf, off, &filled);
-			if (ret)
+	if (excluded && excluded->start < end && excluded->end >= pos) {
+		if (pos < excluded->start) {
+			len = excluded->start - pos;
+			ret = __vfio_pci_do_io_rw(vdev, test_mem, io, buf, pos,
+						  len, iswrite, max_width);
+			if (ret < 0)
 				return ret;
-
-		} else if (fillable >= 4 && !(off % 4) && max_width >= 4) {
-			ret = vfio_pci_iordwr32(vdev, iswrite, test_mem,
-						io, buf, off, &filled);
-			if (ret)
-				return ret;
-
-		} else if (fillable >= 2 && !(off % 2) && max_width >= 2) {
-			ret = vfio_pci_iordwr16(vdev, iswrite, test_mem,
-						io, buf, off, &filled);
-			if (ret)
-				return ret;
-
-		} else if (fillable) {
-			ret = vfio_pci_iordwr8(vdev, iswrite, test_mem,
-					       io, buf, off, &filled);
-			if (ret)
-				return ret;
-
-		} else {
-			/* Fill reads with -1, drop writes */
-			filled = min(count, (size_t)(x_end - off));
-			if (!iswrite) {
-				u8 val = 0xFF;
-				size_t i;
-
-				for (i = 0; i < filled; i++)
-					if (copy_to_user(buf + i, &val, 1))
-						return -EFAULT;
-			}
+			pos += len;
 		}
 
-		count -= filled;
-		done += filled;
-		off += filled;
-		buf += filled;
+		len = min(end, excluded->end + 1) - pos;
+		if (!iswrite) {
+			u8 val = 0xFF;
+			size_t i;
+
+			for (i = 0; i < len; i++)
+				if (copy_to_user(buf + pos - off + i, &val, 1))
+					return -EFAULT;
+		}
+		pos += len;
 	}
 
-	return done;
+	if (pos < end) {
+		ret = __vfio_pci_do_io_rw(vdev, test_mem, io, buf + pos - off,
+					  pos, end - pos, iswrite, max_width);
+		if (ret < 0)
+			return ret;
+	}
+
+	return count;
 }
 EXPORT_SYMBOL_GPL(vfio_pci_core_do_io_rw);
 
