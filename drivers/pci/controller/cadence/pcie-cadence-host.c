@@ -155,6 +155,14 @@ static int cdns_pcie_host_init_root_port(struct cdns_pcie_rc *rc)
 		value &= ~PCI_EXP_LNKCAP_ASPM_L1;
 	cdns_pcie_rp_writel(pcie, CDNS_PCIE_RP_CAP_OFFSET + PCI_EXP_LNKCAP, value);
 
+	if (rc->quirk_disable_cpl_timeout) {
+		value = cdns_pcie_rp_readl(pcie, CDNS_PCIE_RP_CAP_OFFSET +
+					   PCI_EXP_DEVCTL2);
+		value |= PCI_EXP_DEVCTL2_COMP_TMOUT_DIS;
+		cdns_pcie_rp_writel(pcie, CDNS_PCIE_RP_CAP_OFFSET +
+				    PCI_EXP_DEVCTL2, value);
+	}
+
 	return 0;
 }
 
