@@ -2898,6 +2898,8 @@ static int __init hp_wmi_bios_setup(struct platform_device *device)
 			hp_wmi_rfkill2_setup(device);
 	}
 
+	thermal_profile_setup(device);
+
 	err = hp_wmi_hwmon_init();
 
 	if (err < 0)
@@ -2906,8 +2908,6 @@ static int __init hp_wmi_bios_setup(struct platform_device *device)
 	err = hp_wmi_charge_control_setup(&device->dev);
 	if (err)
 		return err;
-
-	thermal_profile_setup(device);
 
 	return 0;
 }
