@@ -192,6 +192,7 @@ static void vsock_io_uring_server(const struct test_opts *opts,
 	control_expectln("DONE");
 	io_uring_queue_exit(&ring);
 	free(data);
+	close(fd);
 }
 
 void test_stream_uring_server(const struct test_opts *opts)
