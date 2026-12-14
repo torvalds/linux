@@ -7488,7 +7488,11 @@ tcp_rcv_state_process(struct sock *sk, struct sk_buff *skb)
 	case TCP_CLOSE_WAIT:
 	case TCP_CLOSING:
 	case TCP_LAST_ACK:
-		if (!before(TCP_SKB_CB(skb)->seq, tp->rcv_nxt)) {
+		/* A FIN has already been received; ignore segments at or
+		 * extending past tp->rcv_nxt.
+		 */
+		if (!before(TCP_SKB_CB(skb)->seq, tp->rcv_nxt) ||
+		    after(TCP_SKB_CB(skb)->end_seq, tp->rcv_nxt)) {
 			/* If a subflow has been reset, the packet should not
 			 * continue to be processed, drop the packet.
 			 */
