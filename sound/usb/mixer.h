@@ -2,9 +2,22 @@
 #ifndef __USBMIXER_H
 #define __USBMIXER_H
 
+#include <linux/bits.h>
 #include <sound/info.h>
 
 struct media_mixer_ctl;
+
+enum {
+	USB_MIXER_RANGE_MIN = BIT(0),
+	USB_MIXER_RANGE_MAX = BIT(1),
+	USB_MIXER_RANGE_RES = BIT(2),
+};
+
+struct usb_mixer_range {
+	const char *name;	/* ALSA control name pattern */
+	unsigned int flags;
+	int min, max, res;
+};
 
 struct usbmix_connector_map {
 	u8 id;

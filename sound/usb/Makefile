@@ -21,6 +21,7 @@ snd-usb-audio-y := 	card.o \
 			pcm.o \
 			power.o \
 			proc.o \
+			quirk/mixers/range.o \
 			quirks.o \
 			stream.o \
 			validate.o
