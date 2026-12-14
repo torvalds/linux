@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0
+//
+// Verify that TCP_CLOSE_WAIT, TCP_CLOSING, and TCP_LAST_ACK ignore
+// overlapping segments extending past tp->rcv_nxt (RFC 9293 section 3.10.7.4),
+// while pure retransmissions up to tp->rcv_nxt still trigger D-SACK and an
+// immediate ACK, and TCP_FIN_WAIT2 with RCV_SHUTDOWN still accepts an
+// overlapping retransmission carrying the peer's initial FIN.
+
+`./defaults.sh`
+
+// ------------------------------------------------------------------
+// Test 1: TCP_CLOSE_WAIT and TCP_LAST_ACK
+// ------------------------------------------------------------------
+   0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
+  +0 setsockopt(3, SOL_SOCKET, SO_REUSEADDR, [1], 4) = 0
+  +0 bind(3, ..., ...) = 0
+  +0 listen(3, 1) = 0
+
+  +0 < S 0:0(0) win 32792 <mss 1000,sackOK,nop,nop>
+  +0 > S. 0:0(0) ack 1 <...>
++.01 < . 1:1(0) ack 1 win 32792
+  +0 accept(3, ..., ...) = 4
+
+// Peer sends 5 bytes + FIN; server enters TCP_CLOSE_WAIT with rcv_nxt = 7.
+  +0 < F. 1:6(5) ack 1 win 32792
+   * > . 1:1(0) ack 7
+  +0 %{ assert tcpi_state == TCP_CLOSE_WAIT, tcpi_state }%
+  +0 ioctl(4, SIOCINQ, [5]) = 0
+
+// Overlapping 1-byte payload + FIN (seq = rcv_nxt - 1, end_seq = rcv_nxt + 1)
+// must be ignored: rcv_nxt and SIOCINQ must not advance. Follow up with a
+// second segment at seq == 7 to exercise repeated post-FIN injection on an
+// unfixed kernel (where the first segment advances rcv_nxt to 8) and the
+// seq >= rcv_nxt check on a fixed kernel.
++.01 < F. 6:7(1) ack 1 win 32792
++.01 < F. 7:8(1) ack 1 win 32792
+  +0 %{ assert tcpi_state == TCP_CLOSE_WAIT, tcpi_state }%
+  +0 ioctl(4, SIOCINQ, [5]) = 0
+
+// Overlapping multi-byte payload + FIN ending at rcv_nxt + 1 must be ignored.
++.01 < F. 2:7(5) ack 1 win 32792
+  +0 %{ assert tcpi_state == TCP_CLOSE_WAIT, tcpi_state }%
+  +0 ioctl(4, SIOCINQ, [5]) = 0
+
+// Overlapping post-FIN payload without FIN must also be ignored (no RST).
++.01 < P. 6:8(2) ack 1 win 32792
+  +0 %{ assert tcpi_state == TCP_CLOSE_WAIT, tcpi_state }%
+  +0 ioctl(4, SIOCINQ, [5]) = 0
+
+// Pure retransmitted FIN (seq < rcv_nxt, end_seq == rcv_nxt) must still
+// trigger D-SACK and an immediate ACK.
++.01 < F. 6:6(0) ack 1 win 32792
+  +0 > . 1:1(0) ack 7 <nop,nop,sack 6:7>
+  +0 ioctl(4, SIOCINQ, [5]) = 0
+
+// Drain the 5 bytes and verify clean EOF with SIOCINQ == 0.
+  +0 read(4, ..., 100) = 5
+  +0 ioctl(4, SIOCINQ, [0]) = 0
+  +0 read(4, ..., 100) = 0
+  +0 ioctl(4, SIOCINQ, [0]) = 0
+
+// Transition to TCP_LAST_ACK and repeat post-FIN checks. After EOF
+// (copied_seq == rcv_nxt == 7) with SOCK_DONE set, tcp_inq() subtracts 1
+// when answ > 0, so a single 1-byte advance is masked; send two segments so
+// an unfixed kernel advances rcv_nxt to 9 and SIOCINQ becomes non-zero.
+  +0 shutdown(4, SHUT_WR) = 0
+  +0 > F. 1:1(0) ack 7
+  +0 %{ assert tcpi_state == TCP_LAST_ACK, tcpi_state }%
+
++.01 < F. 6:7(1) ack 1 win 32792
++.01 < F. 7:8(1) ack 1 win 32792
+  +0 %{ assert tcpi_state == TCP_LAST_ACK, tcpi_state }%
+  +0 ioctl(4, SIOCINQ, [0]) = 0
+
++.01 < P. 6:8(2) ack 1 win 32792
+  +0 %{ assert tcpi_state == TCP_LAST_ACK, tcpi_state }%
+
+// Pure retransmitted FIN in TCP_LAST_ACK still gets D-SACK and ACK.
++.01 < F. 6:6(0) ack 1 win 32792
+  +0 > . 2:2(0) ack 7 <nop,nop,sack 6:7>
+
+// Final ACK completes TCP_LAST_ACK -> TCP_CLOSE.
++.01 < . 7:7(0) ack 2 win 32792
+  +0 %{ assert tcpi_state == TCP_CLOSE, tcpi_state }%
+  +0 close(4) = 0
+  +0 close(3) = 0
+
+// ------------------------------------------------------------------
+// Test 2: TCP_CLOSING (simultaneous close)
+// ------------------------------------------------------------------
+  +0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
+  +0 setsockopt(3, SOL_SOCKET, SO_REUSEADDR, [1], 4) = 0
+  +0 bind(3, ..., ...) = 0
+  +0 listen(3, 1) = 0
+
+  +0 < S 0:0(0) win 32792 <mss 1000,sackOK,nop,nop>
+  +0 > S. 0:0(0) ack 1 <...>
++.01 < . 1:1(0) ack 1 win 32792
+  +0 accept(3, ..., ...) = 4
+
+  +0 shutdown(4, SHUT_WR) = 0
+  +0 > F. 1:1(0) ack 1
+  +0 %{ assert tcpi_state == TCP_FIN_WAIT1, tcpi_state }%
+
+// Simultaneous FIN from peer transitions server to TCP_CLOSING (rcv_nxt = 2).
++.01 < F. 1:1(0) ack 1 win 32792
+  +0 > . 2:2(0) ack 2
+  +0 %{ assert tcpi_state == TCP_CLOSING, tcpi_state }%
+
+// Overlapping post-FIN segments in TCP_CLOSING must be ignored.
++.01 < F. 1:2(1) ack 1 win 32792
+  +0 %{ assert tcpi_state == TCP_CLOSING, tcpi_state }%
+  +0 ioctl(4, SIOCINQ, [0]) = 0
+
++.01 < P. 1:3(2) ack 1 win 32792
+  +0 %{ assert tcpi_state == TCP_CLOSING, tcpi_state }%
+
+// Pure retransmitted FIN in TCP_CLOSING still gets D-SACK and ACK.
++.01 < F. 1:1(0) ack 1 win 32792
+  +0 > . 2:2(0) ack 2 <nop,nop,sack 1:2>
+
+// Final ACK transitions TCP_CLOSING -> TCP_TIME_WAIT (socket closes).
++.01 < . 2:2(0) ack 2 win 32792
+  +0 %{ assert tcpi_state == TCP_CLOSE, tcpi_state }%
+  +0 close(4) = 0
+  +0 close(3) = 0
+
+// ------------------------------------------------------------------
+// Test 3: TCP_FIN_WAIT2 with RCV_SHUTDOWN still accepts overlapping
+// retransmission carrying the peer's initial FIN.
+// ------------------------------------------------------------------
+  +0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
+  +0 setsockopt(3, SOL_SOCKET, SO_REUSEADDR, [1], 4) = 0
+  +0 bind(3, ..., ...) = 0
+  +0 listen(3, 1) = 0
+
+  +0 < S 0:0(0) win 32792 <mss 1000,sackOK,nop,nop>
+  +0 > S. 0:0(0) ack 1 <...>
++.01 < . 1:1(0) ack 1 win 32792
+  +0 accept(3, ..., ...) = 4
+
+  +0 < P. 1:11(10) ack 1 win 32792
+   * > . 1:1(0) ack 11
+  +0 read(4, ..., 100) = 10
+
+  +0 shutdown(4, SHUT_RDWR) = 0
+  +0 > F. 1:1(0) ack 11
+  +0 %{ assert tcpi_state == TCP_FIN_WAIT1, tcpi_state }%
+
++.01 < . 11:11(0) ack 2 win 32792
+  +0 %{ assert tcpi_state == TCP_FIN_WAIT2, tcpi_state }%
+
+// Retransmitted last byte + initial FIN (end_seq - fin == rcv_nxt) must be
+// accepted without RST and move to TIME_WAIT.
++.01 < F. 10:11(1) ack 2 win 32792
+  +0 > . 2:2(0) ack 12 <nop,nop,sack 10:11>
+  +0 %{ assert tcpi_state == TCP_CLOSE, tcpi_state }%
+  +0 close(4) = 0
+  +0 close(3) = 0
