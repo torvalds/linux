@@ -66,7 +66,8 @@ bool madvise_free_try_prepare_folio(struct folio *folio, int nr_mappings);
 /* mm/vmscan.c */
 unsigned long zone_reclaimable_pages(struct zone *zone);
 unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
-				gfp_t gfp_mask, const nodemask_t *mask);
+				gfp_t gfp_mask, const nodemask_t *mask,
+				unsigned int alloc_flags);
 unsigned long lruvec_lru_size(struct lruvec *lruvec, enum lru_list lru,
 			      int zone_idx);
 
@@ -691,13 +692,16 @@ static inline bool folio_evictable(struct folio *folio)
 
 /*
  * Turn a non-refcounted page (->_refcount == 0) into refcounted with
- * a count of one.
+ * a count of one. Fully initialize the page before this call.
  */
 static inline void set_page_refcounted(struct page *page)
 {
 	VM_BUG_ON_PAGE(PageTail(page), page);
-	VM_BUG_ON_PAGE(page_ref_count(page), page);
-	set_page_count(page, 1);
+	/*
+	 * Speculative references (e.g., GUP-fast) must observe a fully
+	 * initialized page once they observe the refcount.
+	 */
+	page_ref_unfreeze(page, 1);
 }
 
 static inline void set_pages_refcounted(struct page *page, unsigned long nr_pages)
@@ -903,6 +907,7 @@ struct capture_control {
 	 * original allocation order so prep_new_page() is consistent.
 	 */
 	int order;
+	unsigned int alloc_flags;
 	struct page *page;
 };
 
@@ -1263,7 +1268,7 @@ extern const struct trace_print_flags pageflag_names[];
 extern const struct trace_print_flags vmaflag_names[];
 extern const struct trace_print_flags gfpflag_names[];
 
-void setup_zone_pageset(struct zone *zone);
+int setup_zone_pageset(struct zone *zone);
 
 struct migration_target_control {
 	int nid;		/* preferred node id */
