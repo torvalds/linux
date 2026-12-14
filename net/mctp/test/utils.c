@@ -198,7 +198,7 @@ void mctp_test_dst_setup(struct kunit *test, struct mctp_dst *dst,
 	memset(dst, 0, sizeof(*dst));
 
 	dst->dev = dev->mdev;
-	__mctp_dev_get(dst->dev->dev);
+	mctp_dev_hold(dst->dev);
 	dst->mtu = mtu;
 	dst->output = mctp_test_dst_output;
 	dst->saddr = MCTP_ADDR_NULL;

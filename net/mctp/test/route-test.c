@@ -1372,7 +1372,7 @@ static void mctp_test_route_gw_output(struct kunit *test)
 	dev->ndev->header_ops = &ops;
 
 	dst.dev = dev->mdev;
-	__mctp_dev_get(dst.dev->dev);
+	mctp_dev_hold(dst.dev);
 	dst.mtu = 68;
 	dst.nexthop = 9;
 
