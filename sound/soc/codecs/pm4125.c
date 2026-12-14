@@ -1334,25 +1334,37 @@ static int pm4125_soc_codec_probe(struct snd_soc_component *component)
 	pm4125->hphl_pdm_wd_int = regmap_irq_get_virq(pm4125->irq_chip, PM4125_IRQ_HPHL_PDM_WD_INT);
 
 	/* Request for watchdog interrupts */
-	ret = devm_request_threaded_irq(dev, pm4125->hphr_pdm_wd_int, NULL, pm4125_wd_handle_irq,
-					IRQF_ONESHOT | IRQF_TRIGGER_RISING,
-					"HPHR PDM WDOG INT", pm4125);
-	if (ret)
+	ret = request_threaded_irq(pm4125->hphr_pdm_wd_int, NULL, pm4125_wd_handle_irq,
+				   IRQF_ONESHOT | IRQF_TRIGGER_RISING,
+				   "HPHR PDM WDOG INT", pm4125);
+	if (ret) {
 		dev_err(dev, "Failed to request HPHR wdt interrupt: %d\n", ret);
+		return ret;
+	}
 
-	ret = devm_request_threaded_irq(dev, pm4125->hphl_pdm_wd_int, NULL, pm4125_wd_handle_irq,
-					IRQF_ONESHOT | IRQF_TRIGGER_RISING,
-					"HPHL PDM WDOG INT", pm4125);
-	if (ret)
+	ret = request_threaded_irq(pm4125->hphl_pdm_wd_int, NULL, pm4125_wd_handle_irq,
+				   IRQF_ONESHOT | IRQF_TRIGGER_RISING,
+				   "HPHL PDM WDOG INT", pm4125);
+	if (ret) {
 		dev_err(dev, "Failed to request HPHL wdt interrupt: %d\n", ret);
+		goto err_free_hphr_irq;
+	}
 
 	disable_irq_nosync(pm4125->hphr_pdm_wd_int);
 	disable_irq_nosync(pm4125->hphl_pdm_wd_int);
 
 	ret = pm4125_mbhc_init(component);
-	if (ret)
+	if (ret) {
 		dev_err(component->dev, "mbhc initialization failed\n");
+		goto err_free_hphl_irq;
+	}
 
+	return 0;
+
+err_free_hphl_irq:
+	free_irq(pm4125->hphl_pdm_wd_int, pm4125);
+err_free_hphr_irq:
+	free_irq(pm4125->hphr_pdm_wd_int, pm4125);
 	return ret;
 }
 
