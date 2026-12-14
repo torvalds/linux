@@ -724,7 +724,6 @@ static void free_ioctx_users(struct percpu_ref *ref)
 
 	spin_unlock_irq(&ctx->ctx_lock);
 
-	percpu_ref_kill(&ctx->reqs);
 	percpu_ref_put(&ctx->reqs);
 }
 
@@ -940,6 +939,12 @@ static int kill_ioctx(struct mm_struct *mm, struct kioctx *ctx,
 		vm_munmap(ctx->mmap_base, ctx->mmap_size);
 
 	ctx->rq_wait = wait;
+	/*
+	 * Kill both refs now so that their grace periods overlap.
+	 * free_ioctx_users() drops the initial ctx->reqs reference, so
+	 * ctx->reqs cannot be released before ctx->users.
+	 */
+	percpu_ref_kill(&ctx->reqs);
 	percpu_ref_kill(&ctx->users);
 	return 0;
 }
