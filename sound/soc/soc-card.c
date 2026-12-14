@@ -1410,3 +1410,33 @@ int snd_soc_card_of_parse_simple_widgets(struct snd_soc_card *card, const char *
 	return 0;
 }
 EXPORT_SYMBOL_GPL(snd_soc_card_of_parse_simple_widgets);
+
+/* Retrieve a card's name from device tree */
+int snd_soc_card_of_parse_name(struct snd_soc_card *card, const char *propname)
+{
+	struct device_node *np;
+	int ret;
+
+	if (!card->dev) {
+		pr_err("card->dev is not set before calling %s\n", __func__);
+		return -EINVAL;
+	}
+
+	np = card->dev->of_node;
+
+	ret = of_property_read_string_index(np, propname, 0, &card->name);
+	/*
+	 * EINVAL means the property does not exist. This is fine providing
+	 * card->name was previously set, which is checked later in
+	 * snd_soc_register_card().
+	 */
+	if (ret < 0 && ret != -EINVAL) {
+		dev_err(card->dev,
+			"ASoC: Property '%s' could not be read: %d\n",
+			propname, ret);
+		return ret;
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(snd_soc_card_of_parse_name);
