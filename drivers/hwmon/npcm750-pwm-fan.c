@@ -12,6 +12,7 @@
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
+#include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/sysfs.h>
 #include <linux/thermal.h>
@@ -844,30 +845,118 @@ static const struct thermal_cooling_device_ops npcm7xx_pwm_cool_ops = {
 	.set_cur_state = npcm7xx_pwm_cz_set_cur_state,
 };
 
+static int npcm7xx_read_cooling_levels_u32(struct device *dev,
+					   struct device_node *child,
+					   unsigned int cnt,
+					   u8 **cooling_levels,
+					   unsigned int *num_levels)
+{
+	u32 *levels __free(kfree) = kcalloc(cnt, sizeof(*levels), GFP_KERNEL);
+	unsigned int i;
+	u8 *buf;
+	int ret;
+
+	if (!levels)
+		return -ENOMEM;
+
+	ret = of_property_read_u32_array(child, "cooling-levels", levels, cnt);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < cnt; i++) {
+		if (levels[i] > NPCM7XX_PWM_CMR_MAX)
+			return -ERANGE;
+	}
+
+	buf = devm_kcalloc(dev, cnt, sizeof(*buf), GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	for (i = 0; i < cnt; i++)
+		buf[i] = levels[i];
+
+	*cooling_levels = buf;
+	*num_levels = cnt;
+	return 0;
+}
+
+static int npcm7xx_read_cooling_levels(struct device *dev,
+				       struct device_node *child,
+				       u8 **cooling_levels,
+				       unsigned int *num_levels)
+{
+	unsigned int bytes;
+	int len, ret;
+
+	*cooling_levels = NULL;
+	*num_levels = 0;
+
+	len = of_property_count_u8_elems(child, "cooling-levels");
+	if (len <= 0)
+		return len == -EINVAL || len == -ENODATA ? 0 : len;
+
+	bytes = len;
+
+	/*
+	 * Per the DT binding, cooling-levels is a u32 array, so parse
+	 * 4-byte-aligned properties as 32-bit cells. Fall back to u8 reads
+	 * when the byte length is not a multiple of 4 or a decoded u32 cell
+	 * exceeds NPCM7XX_PWM_CMR_MAX (legacy /bits/ 8 DTBs).
+	 */
+	if (bytes % sizeof(u32) == 0) {
+		unsigned int cnt = bytes / sizeof(u32);
+
+		if (cnt > U8_MAX + 1)
+			return -EINVAL;
+
+		ret = npcm7xx_read_cooling_levels_u32(dev, child, cnt,
+						      cooling_levels,
+						      num_levels);
+		if (ret != -ERANGE)
+			return ret;
+	}
+
+	if (bytes > U8_MAX + 1)
+		return -EINVAL;
+
+	*cooling_levels = devm_kzalloc(dev, bytes, GFP_KERNEL);
+	if (!*cooling_levels)
+		return -ENOMEM;
+
+	ret = of_property_read_u8_array(child, "cooling-levels",
+					*cooling_levels, bytes);
+	if (ret)
+		return ret;
+
+	*num_levels = bytes;
+	return 0;
+}
+
 static int npcm7xx_create_pwm_cooling(struct device *dev,
 				      struct device_node *child,
 				      struct npcm7xx_pwm_fan_data *data,
-				      u32 pwm_port, u8 num_levels)
+				      u32 pwm_port)
 {
-	int ret;
+	unsigned int num_levels;
+	u8 *cooling_levels;
 	struct npcm7xx_cooling_device *cdev;
+	int ret;
+
+	ret = npcm7xx_read_cooling_levels(dev, child, &cooling_levels,
+					  &num_levels);
+	if (ret) {
+		dev_err(dev, "Property 'cooling-levels' cannot be read.\n");
+		return ret;
+	}
+	if (!num_levels)
+		return 0;
 
 	cdev = devm_kzalloc_obj(dev, *cdev);
 	if (!cdev)
 		return -ENOMEM;
 
-	cdev->cooling_levels = devm_kzalloc(dev, num_levels, GFP_KERNEL);
-	if (!cdev->cooling_levels)
-		return -ENOMEM;
-
+	cdev->cooling_levels = cooling_levels;
 	cdev->max_state = num_levels - 1;
-	ret = of_property_read_u8_array(child, "cooling-levels",
-					cdev->cooling_levels,
-					num_levels);
-	if (ret) {
-		dev_err(dev, "Property 'cooling-levels' cannot be read.\n");
-		return ret;
-	}
 	snprintf(cdev->name, THERMAL_NAME_LENGTH, "%pOFn%d", child,
 		 pwm_port);
 
@@ -905,13 +994,9 @@ static int npcm7xx_en_pwm_fan(struct device *dev,
 	if (ret)
 		return ret;
 
-	ret = of_property_count_u8_elems(child, "cooling-levels");
-	if (ret > 0) {
-		ret = npcm7xx_create_pwm_cooling(dev, child, data, pwm_port,
-						 ret);
-		if (ret)
-			return ret;
-	}
+	ret = npcm7xx_create_pwm_cooling(dev, child, data, pwm_port);
+	if (ret)
+		return ret;
 
 	fan_cnt = of_property_count_u8_elems(child, "fan-tach-ch");
 	if (fan_cnt < 1)
