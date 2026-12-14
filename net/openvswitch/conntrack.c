@@ -1634,7 +1634,8 @@ static int ovs_ct_limit_init(struct net *net, struct ovs_net *ovs_net)
 
 static void *ovs_ct_limit_exit_start(struct ovs_net *ovs_net)
 {
-	return rcu_replace_pointer(ovs_net->ct_limit_info, NULL,
+	return rcu_replace_pointer(ovs_net->ct_limit_info,
+				   (struct ovs_ct_limit_info *)NULL,
 				   lockdep_ovsl_is_held());
 }
 
