@@ -1021,9 +1021,12 @@ static int npcm7xx_en_pwm_fan(struct device *dev,
 	}
 
 	for (ch = 0; ch < fan_cnt; ch++) {
+		u32 module;
 		index = fan_ch[ch];
+		module = index / NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE;
 		data->fan_present[index] = true;
-		data->fan_dev[index].fan_st_flg = FAN_INIT;
+		scoped_guard(spinlock_irqsave, &data->fan_lock[module])
+			data->fan_dev[index].fan_st_flg = FAN_INIT;
 	}
 
 	return 0;
