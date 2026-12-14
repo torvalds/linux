@@ -330,16 +330,16 @@ static int mpc52xx_psc_spi_of_probe(struct platform_device *pdev)
 	if (mps->irq < 0)
 		return mps->irq;
 
-	ret = devm_request_irq(dev, mps->irq, mpc52xx_psc_spi_isr, 0,
-			       "mpc52xx-psc-spi", mps);
-	if (ret)
-		return ret;
+	init_completion(&mps->done);
 
 	ret = mpc52xx_psc_spi_port_config(host->bus_num, mps);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "can't configure PSC! Is it capable of SPI?\n");
 
-	init_completion(&mps->done);
+	ret = devm_request_irq(dev, mps->irq, mpc52xx_psc_spi_isr, 0,
+			       "mpc52xx-psc-spi", mps);
+	if (ret)
+		return ret;
 
 	return devm_spi_register_controller(dev, host);
 }
