@@ -284,7 +284,7 @@ static void arm_bmu_pmu_irq(struct arm_bmu *bmu, int imu)
 		if (!(reg & (1U << i)))
 			continue;
 		if (!pmu->evcnt[i]) {
-			dev_dbg(bmu->dev, "Spurious oveflow on IMU %d counter %d?\n", imu, i);
+			dev_dbg(bmu->dev, "Spurious overflow on IMU %d counter %d?\n", imu, i);
 			continue;
 		}
 		arm_bmu_event_read(pmu->evcnt[i]);
