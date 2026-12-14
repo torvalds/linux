@@ -670,7 +670,7 @@ static int cs35l56_sdw_dai_hw_params(struct snd_pcm_substream *substream,
 	struct sdw_port_config pconfig = { };
 	int ret;
 
-	dev_dbg(cs35l56->base.dev, "%s: rate %d\n", __func__, params_rate(params));
+	dev_dbg(cs35l56->base.dev, "%s: rate %d\n", dai->name, params_rate(params));
 
 	if (!cs35l56->base.init_done)
 		return -ENODEV;
@@ -679,16 +679,12 @@ static int cs35l56_sdw_dai_hw_params(struct snd_pcm_substream *substream,
 		return -EINVAL;
 
 	snd_sdw_params_to_config(substream, params, &sconfig, &pconfig);
-
-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
-		pconfig.num = CS35L56_SDW1_PLAYBACK_PORT;
-	else
-		pconfig.num = CS35L56_SDW1_CAPTURE_PORT;
+	pconfig.num = dai->driver->base;
 
 	ret = sdw_stream_add_slave(cs35l56->sdw_peripheral, &sconfig, &pconfig,
 				   1, sdw_stream);
 	if (ret) {
-		dev_err(dai->dev, "Failed to add sdw stream: %d\n", ret);
+		dev_err(dai->dev, "%s: Failed to add stream: %d\n", dai->name, ret);
 		return ret;
 	}
 
@@ -717,47 +713,9 @@ static int cs35l56_sdw_dai_set_stream(struct snd_soc_dai *dai,
 	return 0;
 }
 
-static int cs35l56_ot25_dai_hw_params(struct snd_pcm_substream *substream,
-				      struct snd_pcm_hw_params *params,
-				      struct snd_soc_dai *dai)
-{
-	struct cs35l56_private *cs35l56 = snd_soc_component_get_drvdata(dai->component);
-	struct sdw_stream_runtime *sdw_stream = snd_soc_dai_get_dma_data(dai, substream);
-	struct sdw_stream_config sconfig = { };
-	struct sdw_port_config pconfig = { };
-	int ret;
-
-	dev_dbg(cs35l56->base.dev, "%s: rate %d\n", __func__, params_rate(params));
-
-	if (!cs35l56->base.init_done)
-		return -ENODEV;
-
-	if (!sdw_stream)
-		return -EINVAL;
-
-	snd_sdw_params_to_config(substream, params, &sconfig, &pconfig);
-	pconfig.num = CS35L56_OT25_CAPTURE_PORT;
-
-	ret = sdw_stream_add_slave(cs35l56->sdw_peripheral, &sconfig, &pconfig,
-				   1, sdw_stream);
-	if (ret) {
-		dev_err(dai->dev, "Failed to add OT25 stream: %d\n", ret);
-		return ret;
-	}
-
-	return 0;
-}
-
 static const struct snd_soc_dai_ops cs35l56_sdw_dai_ops = {
 	.shutdown = cs35l56_sdw_dai_shutdown,
 	.hw_params = cs35l56_sdw_dai_hw_params,
-	.hw_free = cs35l56_sdw_dai_hw_free,
-	.set_stream = cs35l56_sdw_dai_set_stream,
-};
-
-static const struct snd_soc_dai_ops cs35l56_ot25_dai_ops = {
-	.shutdown = cs35l56_sdw_dai_shutdown,
-	.hw_params = cs35l56_ot25_dai_hw_params,
 	.hw_free = cs35l56_sdw_dai_hw_free,
 	.set_stream = cs35l56_sdw_dai_set_stream,
 };
@@ -787,6 +745,7 @@ static struct snd_soc_dai_driver cs35l56_dai[] = {
 	{
 		.name = "cs35l56-sdw1",
 		.id = 1,
+		.base = CS35L56_SDW1_PLAYBACK_PORT,
 		.playback = {
 			.stream_name = "SDW1 Playback",
 			.channels_min = 1,
@@ -800,6 +759,7 @@ static struct snd_soc_dai_driver cs35l56_dai[] = {
 	{
 		.name = "cs35l56-ot127",
 		.id = 2,
+		.base = CS35L56_SDW1_CAPTURE_PORT,
 		.capture = {
 			.stream_name = "OT127",
 			.channels_min = 1,
@@ -813,6 +773,7 @@ static struct snd_soc_dai_driver cs35l56_dai[] = {
 	{
 		.name = "cs35l56-ot25",
 		.id = 3,
+		.base = CS35L56_OT25_CAPTURE_PORT,
 		.capture = {
 			.stream_name = "OT25",
 			.channels_min = 1,
@@ -820,7 +781,7 @@ static struct snd_soc_dai_driver cs35l56_dai[] = {
 			.rates = CS35L56_RATES,
 			.formats = CS35L56_TX_FORMATS,
 		},
-		.ops = &cs35l56_ot25_dai_ops,
+		.ops = &cs35l56_sdw_dai_ops,
 	},
 };
 
