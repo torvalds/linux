@@ -60,10 +60,14 @@ static unsigned long get_target_state(struct thermal_instance *instance,
 		 * the given thermal instance to pull the temperature further
 		 * down.
 		 */
-		if (trend == THERMAL_TREND_DROPPING)
-			return clamp(cur_state - 1,
+		if (trend == THERMAL_TREND_DROPPING) {
+			if (cur_state)
+				cur_state--;
+
+			return clamp(cur_state,
 				     min(instance->lower + 1, instance->upper),
 				     instance->upper);
+		}
 	} else if (trend == THERMAL_TREND_DROPPING) {
 		/*
 		 * If 'throttle' is false, no mitigation is necessary and
