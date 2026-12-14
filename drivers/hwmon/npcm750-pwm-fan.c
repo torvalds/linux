@@ -164,9 +164,6 @@
 #define NPCM7XX_FAN_CMPA				0
 #define NPCM7XX_FAN_CMPB				1
 
-/* Obtain the fan number */
-#define NPCM7XX_FAN_INPUT(fan, cmp)		(((fan) << 1) + (cmp))
-
 /* fan sample status */
 #define FAN_DISABLE				0xFF
 #define FAN_INIT				0x00
@@ -182,6 +179,12 @@ struct npcm7xx_fan_dev {
 	u8 fan_pls_per_rev;
 	u16 fan_cnt;
 	u32 fan_cnt_tmp;
+};
+
+struct npcm7xx_fan_module {
+	/* serializes @dev and fan tach register updates */
+	spinlock_t lock;
+	struct npcm7xx_fan_dev dev[NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE];
 };
 
 struct npcm7xx_cooling_device {
@@ -202,13 +205,12 @@ struct npcm7xx_pwm_fan_data {
 	struct clk *fan_clk;
 	/* serializes CMR/CR updates from hwmon and the cooling devices */
 	struct mutex pwm_lock[NPCM7XX_PWM_MAX_MODULES];
-	spinlock_t fan_lock[NPCM7XX_FAN_MAX_MODULE];
+	struct npcm7xx_fan_module fan_module[NPCM7XX_FAN_MAX_MODULE];
 	int fan_irq[NPCM7XX_FAN_MAX_MODULE];
 	bool pwm_present[NPCM7XX_PWM_MAX_CHN_NUM];
 	bool fan_present[NPCM7XX_FAN_MAX_CHN_NUM];
 	u32 input_clk_freq;
 	struct timer_list fan_timer;
-	struct npcm7xx_fan_dev fan_dev[NPCM7XX_FAN_MAX_CHN_NUM];
 	struct npcm7xx_cooling_device *cdev[NPCM7XX_PWM_MAX_CHN_NUM];
 	const struct npcm_hwmon_info *info;
 	u8 fan_select;
@@ -268,18 +270,17 @@ static int npcm7xx_pwm_config_set(struct npcm7xx_pwm_fan_data *data,
 
 static inline void npcm7xx_fan_start_capture(struct npcm7xx_pwm_fan_data *data,
 					     u8 fan, u8 cmp)
-	__must_hold(&data->fan_lock[fan])
+	__must_hold(&data->fan_module[fan].lock)
 {
-	u8 fan_id = NPCM7XX_FAN_INPUT(fan, cmp);
 	u8 reg_mode;
 	u8 reg_int;
 
 	/* to check whether any fan tach is enable */
-	if (data->fan_dev[fan_id].fan_st_flg == FAN_DISABLE)
+	if (data->fan_module[fan].dev[cmp].fan_st_flg == FAN_DISABLE)
 		return;
 
 	/* reset status */
-	data->fan_dev[fan_id].fan_st_flg = FAN_INIT;
+	data->fan_module[fan].dev[cmp].fan_st_flg = FAN_INIT;
 	reg_int = ioread8(NPCM7XX_FAN_REG_TIEN(data->fan_base, fan));
 
 	/*
@@ -335,7 +336,7 @@ static void npcm7xx_fan_polling(struct timer_list *t)
 	 */
 	for (i = data->fan_select; i < NPCM7XX_FAN_MAX_MODULE;
 	      i = i + 4) {
-		scoped_guard(spinlock_irqsave, &data->fan_lock[i]) {
+		scoped_guard(spinlock_irqsave, &data->fan_module[i].lock) {
 			/* clear the flag and reset the counter (TCNT) */
 			iowrite8(NPCM7XX_FAN_TICLR_CLEAR_ALL,
 				 NPCM7XX_FAN_REG_TICLR(data->fan_base, i));
@@ -372,7 +373,7 @@ static void npcm7xx_fan_cleanup(void *timer)
 }
 
 static inline void npcm7xx_fan_compute(struct npcm7xx_pwm_fan_data *data,
-				       u8 fan, u8 cmp, u8 fan_id, u8 flag_int,
+				       u8 fan, u8 cmp, u8 flag_int,
 				       u8 flag_mode, u8 flag_clear)
 {
 	u8  reg_int;
@@ -387,34 +388,36 @@ static inline void npcm7xx_fan_compute(struct npcm7xx_pwm_fan_data *data,
 	/* clear capature flag, H/W will auto reset the NPCM7XX_FAN_TCNTx */
 	iowrite8(flag_clear, NPCM7XX_FAN_REG_TICLR(data->fan_base, fan));
 
-	if (data->fan_dev[fan_id].fan_st_flg == FAN_INIT) {
+	if (data->fan_module[fan].dev[cmp].fan_st_flg == FAN_INIT) {
 		/* First capture, drop it */
-		data->fan_dev[fan_id].fan_st_flg =
+		data->fan_module[fan].dev[cmp].fan_st_flg =
 			FAN_PREPARE_TO_GET_FIRST_CAPTURE;
 
 		/* reset counter */
-		data->fan_dev[fan_id].fan_cnt_tmp = 0;
-	} else if (data->fan_dev[fan_id].fan_st_flg < FAN_ENOUGH_SAMPLE) {
+		data->fan_module[fan].dev[cmp].fan_cnt_tmp = 0;
+	} else if (data->fan_module[fan].dev[cmp].fan_st_flg <
+		   FAN_ENOUGH_SAMPLE) {
 		/*
 		 * collect the enough sample,
 		 * (ex: 2 pulse fan need to get 2 sample)
 		 */
-		data->fan_dev[fan_id].fan_cnt_tmp +=
+		data->fan_module[fan].dev[cmp].fan_cnt_tmp +=
 			(NPCM7XX_FAN_TCNT - fan_cap);
 
-		data->fan_dev[fan_id].fan_st_flg++;
+		data->fan_module[fan].dev[cmp].fan_st_flg++;
 	} else {
 		/* get enough sample or fan disable */
-		if (data->fan_dev[fan_id].fan_st_flg == FAN_ENOUGH_SAMPLE) {
-			data->fan_dev[fan_id].fan_cnt_tmp +=
+		if (data->fan_module[fan].dev[cmp].fan_st_flg ==
+		    FAN_ENOUGH_SAMPLE) {
+			data->fan_module[fan].dev[cmp].fan_cnt_tmp +=
 				(NPCM7XX_FAN_TCNT - fan_cap);
 
 			/* compute finial average cnt per pulse */
-			data->fan_dev[fan_id].fan_cnt =
-				data->fan_dev[fan_id].fan_cnt_tmp /
+			data->fan_module[fan].dev[cmp].fan_cnt =
+				data->fan_module[fan].dev[cmp].fan_cnt_tmp /
 				FAN_ENOUGH_SAMPLE;
 
-			data->fan_dev[fan_id].fan_st_flg = FAN_INIT;
+			data->fan_module[fan].dev[cmp].fan_st_flg = FAN_INIT;
 		}
 
 		reg_int =  ioread8(NPCM7XX_FAN_REG_TIEN(data->fan_base, fan));
@@ -440,9 +443,6 @@ static inline void npcm7xx_check_cmp(struct npcm7xx_pwm_fan_data *data,
 	u8 flag_clear;
 	u8 flag_int;
 	u8 flag_mode;
-	u8 fan_id;
-
-	fan_id = NPCM7XX_FAN_INPUT(fan, cmp);
 
 	if (cmp == NPCM7XX_FAN_CMPA) {
 		flag_cap = NPCM7XX_FAN_TICTRL_TAPND;
@@ -480,11 +480,11 @@ static inline void npcm7xx_check_cmp(struct npcm7xx_pwm_fan_data *data,
 		 *  connect or speed is lower than 10.6Hz (320RPM/pulse2).
 		 *  In these situation, the RPM output should be zero.
 		 */
-		data->fan_dev[fan_id].fan_cnt = 0;
+		data->fan_module[fan].dev[cmp].fan_cnt = 0;
 	} else {
 	    /* input capture is occurred */
 		if (flag & flag_cap)
-			npcm7xx_fan_compute(data, fan, cmp, fan_id, flag_int,
+			npcm7xx_fan_compute(data, fan, cmp, flag_int,
 					    flag_mode, flag_clear);
 	}
 }
@@ -496,7 +496,7 @@ static irqreturn_t npcm7xx_fan_isr(int irq, void *dev_id)
 	u8 flag;
 
 	module = irq - data->fan_irq[0];
-	guard(spinlock_irqsave)(&data->fan_lock[module]);
+	guard(spinlock_irqsave)(&data->fan_module[module].lock);
 
 	flag = ioread8(NPCM7XX_FAN_REG_TICTRL(data->fan_base, module));
 	if (flag > 0) {
@@ -565,14 +565,15 @@ static int npcm7xx_read_fan(struct device *dev, u32 attr, int channel,
 {
 	struct npcm7xx_pwm_fan_data *data = dev_get_drvdata(dev);
 	u32 module = channel / NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE;
+	u32 cmp = channel % NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE;
 	u8 pls_per_rev;
 	u16 fan_cnt;
 
 	switch (attr) {
 	case hwmon_fan_input:
-		scoped_guard(spinlock_irqsave, &data->fan_lock[module]) {
-			fan_cnt = data->fan_dev[channel].fan_cnt;
-			pls_per_rev = data->fan_dev[channel].fan_pls_per_rev;
+		scoped_guard(spinlock_irqsave, &data->fan_module[module].lock) {
+			fan_cnt = data->fan_module[module].dev[cmp].fan_cnt;
+			pls_per_rev = data->fan_module[module].dev[cmp].fan_pls_per_rev;
 		}
 
 		/* Convert the raw reading to RPM */
@@ -734,7 +735,6 @@ static u32 npcm7xx_pwm_init(struct npcm7xx_pwm_fan_data *data)
 static void npcm7xx_fan_init(struct npcm7xx_pwm_fan_data *data)
 {
 	int md;
-	int ch;
 	int i;
 	u32 apb_clk_freq;
 
@@ -782,11 +782,10 @@ static void npcm7xx_fan_init(struct npcm7xx_pwm_fan_data *data)
 			 NPCM7XX_FAN_REG_TINBSEL(data->fan_base, md));
 
 		for (i = 0; i < NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE; i++) {
-			ch = md * NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE + i;
-			data->fan_dev[ch].fan_st_flg = FAN_DISABLE;
-			data->fan_dev[ch].fan_pls_per_rev =
+			data->fan_module[md].dev[i].fan_st_flg = FAN_DISABLE;
+			data->fan_module[md].dev[i].fan_pls_per_rev =
 				NPCM7XX_FAN_DEFAULT_PULSE_PER_REVOLUTION;
-			data->fan_dev[ch].fan_cnt = 0;
+			data->fan_module[md].dev[i].fan_cnt = 0;
 		}
 	}
 
@@ -1017,12 +1016,14 @@ static int npcm7xx_en_pwm_fan(struct device *dev,
 	}
 
 	for (ch = 0; ch < fan_cnt; ch++) {
-		u32 module;
+		u32 module, cmp;
+
 		index = fan_ch[ch];
 		module = index / NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE;
+		cmp = index % NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE;
 		data->fan_present[index] = true;
-		scoped_guard(spinlock_irqsave, &data->fan_lock[module])
-			data->fan_dev[index].fan_st_flg = FAN_INIT;
+		scoped_guard(spinlock_irqsave, &data->fan_module[module].lock)
+			data->fan_module[module].dev[cmp].fan_st_flg = FAN_INIT;
 	}
 
 	return 0;
@@ -1097,7 +1098,7 @@ static int npcm7xx_pwm_fan_probe(struct platform_device *pdev)
 	for (i = 0; i < NPCM7XX_FAN_MAX_MODULE; i++) {
 		const char *name;
 
-		spin_lock_init(&data->fan_lock[i]);
+		spin_lock_init(&data->fan_module[i].lock);
 
 		data->fan_irq[i] = platform_get_irq(pdev, i);
 		if (data->fan_irq[i] < 0)
