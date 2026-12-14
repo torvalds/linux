@@ -82,6 +82,12 @@ static inline void force_read_pages(char *addr, unsigned int nr_pages,
 bool detect_huge_zeropage(void);
 
 /*
+ * Whether a write through /proc/self/mem into a mapping that is not writable
+ * is currently permitted.
+ */
+bool proc_mem_force_write_allowed(void);
+
+/*
  * Plan 9 FS has bugs (at least on QEMU) where certain operations fail with
  * ENOENT on unlinked files. See
  * https://gitlab.com/qemu-project/qemu/-/issues/103 for some info about such
@@ -192,9 +198,13 @@ void *sys_mremap(void *old_address, unsigned long old_size,
 long ksm_get_self_zero_pages(void);
 long ksm_get_self_merging_pages(void);
 long ksm_get_full_scans(void);
+int ksm_wait_full_scans(long nr);
+int ksm_get_smart_scan(void);
+int ksm_set_smart_scan(bool enable);
 int ksm_use_zero_pages(void);
 int ksm_start(void);
 int ksm_stop(void);
+int ksm_pause(void);
 int get_hardware_corrupted_size(unsigned long *val);
 int unpoison_memory(unsigned long pfn);
 
