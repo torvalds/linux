@@ -1331,6 +1331,13 @@ static int nvme_tcp_try_send_cmd_pdu(struct nvme_tcp_request *req)
 	else
 		msg.msg_flags |= MSG_EOR;
 
+	/*
+	 * If the data can't be sent, another command reuses this memory while
+	 * TCP may still hold the header, so let TCP copy it.
+	 */
+	if (inline_data)
+		msg.msg_flags &= ~MSG_SPLICE_PAGES;
+
 	if (queue->hdr_digest && !req->offset)
 		nvme_tcp_set_hdgst(pdu, sizeof(*pdu));
 
@@ -1368,9 +1375,6 @@ static int nvme_tcp_try_send_data_pdu(struct nvme_tcp_request *req)
 
 	if (queue->hdr_digest && !req->offset)
 		nvme_tcp_set_hdgst(pdu, sizeof(*pdu));
-
-	if (!req->h2cdata_left)
-		msg.msg_flags |= MSG_SPLICE_PAGES;
 
 	bvec_set_virt(&bvec, (void *)pdu + req->offset, len);
 	iov_iter_bvec(&msg.msg_iter, ITER_SOURCE, &bvec, 1, len);
