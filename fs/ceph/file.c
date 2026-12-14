@@ -963,9 +963,16 @@ retry:
 	new_inode = NULL;
 	err = ceph_mdsc_do_request(mdsc, (flags & O_CREAT) ? dir : NULL, req);
 	if (err == -ENOENT) {
-		dentry = ceph_handle_snapdir(req, dentry);
-		if (IS_ERR(dentry)) {
-			err = PTR_ERR(dentry);
+		struct dentry *res = ceph_handle_snapdir(req, dentry);
+
+		if (IS_ERR(res)) {
+			err = PTR_ERR(res);
+			goto out_req;
+		}
+		if (res != dentry) {
+			/* existing snapdir alias: make the vfs use it */
+			doutc(cl, "finish_no_open on snapdir alias %p\n", res);
+			err = finish_no_open(file, res);
 			goto out_req;
 		}
 		err = 0;

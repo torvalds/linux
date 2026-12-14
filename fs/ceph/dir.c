@@ -891,8 +891,16 @@ static struct dentry *ceph_lookup(struct inode *dir, struct dentry *dentry,
 		res = ceph_handle_snapdir(req, dentry);
 		if (IS_ERR(res)) {
 			err = PTR_ERR(res);
+		} else if (res != dentry) {
+			/*
+			 * The snapdir inode already had an alias, which
+			 * d_splice_alias() returned with a reference: hand
+			 * that one to the VFS, not req->r_dentry.
+			 */
+			ceph_mdsc_put_request(req);
+			doutc(cl, "result=%p (snapdir alias)\n", res);
+			return res;
 		} else {
-			dentry = res;
 			err = 0;
 		}
 	}
