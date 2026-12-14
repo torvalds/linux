@@ -1,7 +1,7 @@
 What:		/dev/fw[0-9]+
 Date:		May 2007
 KernelVersion:	2.6.22
-Contact:	linux1394-devel@lists.sourceforge.net
+Contact:	linux1394@lists.linux.dev
 Description:
 		The character device files /dev/fw* are the interface between
 		firewire-core and IEEE 1394 device drivers implemented in
