@@ -85,6 +85,7 @@ struct link_dead_args {
 #define NBD_RT_BOUND			5
 #define NBD_RT_DISCONNECT_ON_CLOSE	6
 #define NBD_RT_HAS_BACKEND_FILE		7
+#define NBD_RT_STARTING			8
 
 #define NBD_DESTROY_ON_DISCONNECT	0
 #define NBD_DISCONNECT_REQUESTED	1
@@ -1287,7 +1288,7 @@ static int nbd_add_socket(struct nbd_device *nbd, unsigned long arg,
 	if (arg > INT_MAX)
 		return -EINVAL;
 
-	if (nbd->pid) {
+	if (nbd->pid || test_bit(NBD_RT_STARTING, &config->runtime_flags)) {
 		dev_err(disk_to_dev(nbd->disk),
 			"Cannot add socket to a running device\n");
 		return -EBUSY;
@@ -1513,9 +1514,10 @@ static int nbd_start_device(struct nbd_device *nbd)
 {
 	struct nbd_config *config = nbd->config;
 	int num_connections = config->num_connections;
+	bool bound = test_bit(NBD_RT_BOUND, &config->runtime_flags);
 	int error = 0, i;
 
-	if (nbd->pid)
+	if (nbd->pid || test_bit(NBD_RT_STARTING, &config->runtime_flags))
 		return -EBUSY;
 	if (!config->socks)
 		return -EINVAL;
@@ -1525,16 +1527,15 @@ static int nbd_start_device(struct nbd_device *nbd)
 		return -EINVAL;
 	}
 
-retry:
+	set_bit(NBD_RT_STARTING, &config->runtime_flags);
 	mutex_unlock(&nbd->config_lock);
 	blk_mq_update_nr_hw_queues(&nbd->tag_set, num_connections);
 	mutex_lock(&nbd->config_lock);
+	clear_bit(NBD_RT_STARTING, &config->runtime_flags);
 
-	/* if another code path updated nr_hw_queues, retry until succeed */
-	if (num_connections != config->num_connections) {
-		num_connections = config->num_connections;
-		goto retry;
-	}
+	if (bound && (!test_bit(NBD_RT_BOUND, &config->runtime_flags) ||
+		      nbd_disconnected(config)))
+		return -ESHUTDOWN;
 
 	nbd->pid = task_pid_nr(current);
 
@@ -1543,6 +1544,7 @@ retry:
 	error = device_create_file(disk_to_dev(nbd->disk), &pid_attr);
 	if (error) {
 		dev_err(disk_to_dev(nbd->disk), "device_create_file failed for pid!\n");
+		nbd->pid = 0;
 		return error;
 	}
 	set_bit(NBD_RT_HAS_PID_FILE, &config->runtime_flags);
