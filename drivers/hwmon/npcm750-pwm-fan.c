@@ -1127,8 +1127,9 @@ static int npcm7xx_pwm_fan_probe(struct platform_device *pdev)
 		}
 	}
 
-	pr_info("NPCM7XX PWM-FAN Driver probed, output Freq %dHz[PWM], input Freq %dHz[FAN]\n",
-		output_freq, data->input_clk_freq);
+	dev_info(dev,
+		 "NPCM7XX PWM-FAN Driver probed, output Freq %uHz[PWM], input Freq %uHz[FAN]\n",
+		 output_freq, data->input_clk_freq);
 
 	return 0;
 }
