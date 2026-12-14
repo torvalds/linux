@@ -545,9 +545,9 @@ static int npcm7xx_write_pwm(struct device *dev, u32 attr, int channel,
 	return err;
 }
 
-static umode_t npcm7xx_pwm_is_visible(const void *_data, u32 attr, int channel)
+static umode_t npcm7xx_pwm_is_visible(const void *drvdata, u32 attr, int channel)
 {
-	const struct npcm7xx_pwm_fan_data *data = _data;
+	const struct npcm7xx_pwm_fan_data *data = drvdata;
 
 	if (!data->pwm_present[channel] || channel >= data->info->pwm_max_channel)
 		return 0;
@@ -586,9 +586,9 @@ static int npcm7xx_read_fan(struct device *dev, u32 attr, int channel,
 	}
 }
 
-static umode_t npcm7xx_fan_is_visible(const void *_data, u32 attr, int channel)
+static umode_t npcm7xx_fan_is_visible(const void *drvdata, u32 attr, int channel)
 {
-	const struct npcm7xx_pwm_fan_data *data = _data;
+	const struct npcm7xx_pwm_fan_data *data = drvdata;
 
 	if (!data->fan_present[channel])
 		return 0;
