@@ -17,6 +17,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/stddef.h>
 #include <linux/io_uring.h>
 #include <stdint.h>
 #include <stdio.h>
