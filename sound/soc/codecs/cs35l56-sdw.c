@@ -273,21 +273,21 @@ static int cs35l56_sdw_read_prop(struct sdw_slave *peripheral)
 	if (!ports)
 		return -ENOMEM;
 
-	prop->source_ports = BIT(CS35L56_SDW1_CAPTURE_PORT) | BIT(CS35L56_OT25_CAPTURE_PORT);
-	prop->sink_ports = BIT(CS35L56_SDW1_PLAYBACK_PORT);
+	prop->source_ports = BIT(CS35L56_OT127_CAPTURE_PORT) | BIT(CS35L56_OT25_CAPTURE_PORT);
+	prop->sink_ports = BIT(CS35L56_IT21_PLAYBACK_PORT);
 	prop->paging_support = true;
 	prop->use_domain_irq = true;
 	prop->quirks = SDW_SLAVE_QUIRKS_INVALID_INITIAL_PARITY;
 	prop->scp_int1_mask = SDW_SCP_INT1_BUS_CLASH | SDW_SCP_INT1_PARITY | SDW_SCP_INT1_IMPL_DEF;
 
 	/* DP1 - playback */
-	ports[0].num = CS35L56_SDW1_PLAYBACK_PORT;
+	ports[0].num = CS35L56_IT21_PLAYBACK_PORT;
 	ports[0].type = SDW_DPN_FULL;
 	ports[0].ch_prep_timeout = 10;
 	prop->sink_dpn_prop = &ports[0];
 
 	/* DP3 - capture */
-	ports[1].num = CS35L56_SDW1_CAPTURE_PORT;
+	ports[1].num = CS35L56_OT127_CAPTURE_PORT;
 	ports[1].type = SDW_DPN_FULL;
 	ports[1].ch_prep_timeout = 10;
 
