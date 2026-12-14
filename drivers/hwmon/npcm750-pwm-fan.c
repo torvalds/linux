@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 // Copyright (c) 2014-2018 Nuvoton Technology corporation.
 
+#include <linux/cleanup.h>
 #include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/hwmon.h>
@@ -565,19 +566,21 @@ static int npcm7xx_read_fan(struct device *dev, u32 attr, int channel,
 			    long *val)
 {
 	struct npcm7xx_pwm_fan_data *data = dev_get_drvdata(dev);
+	u32 module = channel / NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE;
+	u8 pls_per_rev;
+	u16 fan_cnt;
 
 	switch (attr) {
 	case hwmon_fan_input:
-		*val = 0;
-		if (data->fan_dev[channel].fan_cnt <= 0)
-			return data->fan_dev[channel].fan_cnt;
+		scoped_guard(spinlock_irqsave, &data->fan_lock[module]) {
+			fan_cnt = data->fan_dev[channel].fan_cnt;
+			pls_per_rev = data->fan_dev[channel].fan_pls_per_rev;
+		}
 
 		/* Convert the raw reading to RPM */
-		if (data->fan_dev[channel].fan_cnt > 0 &&
-		    data->fan_dev[channel].fan_pls_per_rev > 0)
-			*val = ((data->input_clk_freq * 60) /
-				(data->fan_dev[channel].fan_cnt *
-				 data->fan_dev[channel].fan_pls_per_rev));
+		*val = fan_cnt && pls_per_rev ?
+			(data->input_clk_freq * 60) / (fan_cnt * pls_per_rev) :
+			0;
 		return 0;
 	default:
 		return -EOPNOTSUPP;
