@@ -830,7 +830,7 @@ panel_init_error:
 reset_oled_error:
 	fb_deferred_io_cleanup(info);
 fb_defio_error:
-	__free_pages(vmem, get_order(vmem_size));
+	free_pages((unsigned long)vmem, get_order(vmem_size));
 fb_alloc_error:
 	framebuffer_release(info);
 	return ret;
@@ -851,7 +851,8 @@ static void ssd1307fb_remove(struct i2c_client *client)
 	if (par->vbat_reg)
 		regulator_disable(par->vbat_reg);
 	fb_deferred_io_cleanup(info);
-	__free_pages(__va(info->fix.smem_start), get_order(info->fix.smem_len));
+	free_pages((unsigned long)info->screen_buffer,
+		   get_order(info->fix.smem_len));
 	framebuffer_release(info);
 }
 
