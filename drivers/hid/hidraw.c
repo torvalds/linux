@@ -56,6 +56,8 @@ static ssize_t hidraw_read_report(struct kiocb *iocb, struct iov_iter *to)
 
 	if (hidraw_is_revoked(list))
 		return -ENODEV;
+	if (!count)
+		return 0;
 
 	mutex_lock(&list->read_mutex);
 
