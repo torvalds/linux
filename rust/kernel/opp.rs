@@ -292,8 +292,18 @@ pub enum SearchType {
 #[vtable]
 pub trait ConfigOps {
     /// This is typically used to scale clocks when transitioning between OPPs.
+    ///
+    /// At least one of `opp` and `freq` is provided. `opp` is `None` if [`Table::set_rate`] is
+    /// called for a table without available OPPs, `freq` is `None` if called from
+    /// [`Table::set_opp`].
     #[inline]
-    fn config_clks(_dev: &Device, _table: &Table, _opp: &OPP, _scaling_down: bool) -> Result {
+    fn config_clks(
+        _dev: &Device,
+        _table: &Table,
+        _opp: Option<&OPP>,
+        _freq: Option<Hertz>,
+        _scaling_down: bool,
+    ) -> Result {
         build_error!(VTABLE_DEFAULT_ERROR)
     }
 
@@ -516,18 +526,27 @@ impl<T: ConfigOps + Default> Config<T> {
         dev: *mut bindings::device,
         opp_table: *mut bindings::opp_table,
         opp: *mut bindings::dev_pm_opp,
-        _data: *mut c_void,
+        data: *mut c_void,
         scaling_down: bool,
     ) -> c_int {
         from_result(|| {
             // SAFETY: 'dev' is guaranteed by the C code to be valid.
             let dev = unsafe { Device::get_device(dev) };
+            let opp = if opp.is_null() {
+                None
+            } else {
+                // SAFETY: 'opp' is non-null and guaranteed by the C code to be valid.
+                Some(unsafe { OPP::from_raw_opp(opp)? })
+            };
+            // SAFETY: The OPP core passes either NULL (`dev_pm_opp_set_opp()`) or a pointer to
+            // the `unsigned long` target frequency (`dev_pm_opp_set_rate()`), valid for this call.
+            let freq = unsafe { data.cast::<c_ulong>().as_ref() }.map(|freq| Hertz(*freq));
             T::config_clks(
                 &dev,
                 // SAFETY: 'opp_table' is guaranteed by the C code to be valid.
                 &unsafe { Table::from_raw_table(opp_table, &dev) },
-                // SAFETY: 'opp' is guaranteed by the C code to be valid.
-                unsafe { OPP::from_raw_opp(opp)? },
+                opp,
+                freq,
                 scaling_down,
             )
             .map(|()| 0)
@@ -687,6 +706,8 @@ impl Table {
     /// entries.
     #[cfg(CONFIG_OF)]
     pub fn from_of_cpumask(dev: &Device, cpumask: &mut Cpumask) -> Result<Self> {
+        let cpus = CpumaskVar::try_clone(cpumask)?;
+
         // SAFETY: The cpumask is valid and the returned pointer will be owned by the [`Table`]
         // instance.
         //
@@ -696,7 +717,7 @@ impl Table {
 
         // Fetch the newly created table.
         let mut table = Self::from_dev(dev)?;
-        table.cpus = Some(CpumaskVar::try_clone(cpumask)?);
+        table.cpus = Some(cpus);
 
         Ok(table)
     }

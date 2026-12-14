@@ -123,6 +123,9 @@ static void _opp_table_free_required_tables(struct opp_table *opp_table)
 	if (!required_opp_tables)
 		return;
 
+	scoped_guard(mutex, &opp_table_lock)
+		list_del(&opp_table->lazy);
+
 	for (i = 0; i < opp_table->required_opp_count; i++) {
 		if (IS_ERR_OR_NULL(required_opp_tables[i]))
 			continue;
@@ -134,9 +137,6 @@ static void _opp_table_free_required_tables(struct opp_table *opp_table)
 
 	opp_table->required_opp_count = 0;
 	opp_table->required_opp_tables = NULL;
-
-	guard(mutex)(&opp_table_lock);
-	list_del(&opp_table->lazy);
 }
 
 /*
