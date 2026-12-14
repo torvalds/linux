@@ -23,7 +23,6 @@ char *snd_soc_fmt_multiple_name(struct device *dev, struct snd_soc_dai_driver *d
 int snd_soc_add_controls(struct snd_card *card, struct device *dev,
 			 const struct snd_kcontrol_new *controls, int num_controls,
 			 const char *prefix, void *data);
-void snd_soc_flush_all_delayed_work(struct snd_soc_card *card);
 struct snd_soc_component *snd_soc_find_component(const struct snd_soc_dai_link_component *dlc);
 #ifdef CONFIG_PM_SLEEP
 void snd_soc_playback_digital_mute(struct snd_soc_card *card, int mute);
@@ -43,6 +42,7 @@ void snd_soc_card_mutex_unlock(struct snd_soc_card *card);
 void snd_soc_card_dpcm_mutex_lock(struct snd_soc_card *card);
 void snd_soc_card_dpcm_mutex_unlock(struct snd_soc_card *card);
 void snd_soc_card_dpcm_mutex_assert_held(struct snd_soc_card *card);
+void snd_soc_card_flush_all_delayed_work(struct snd_soc_card *card);
 
 /*
  * In soc-ops
