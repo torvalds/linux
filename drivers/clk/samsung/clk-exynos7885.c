@@ -729,6 +729,7 @@ static const unsigned long fsys_clk_regs[] __initconst = {
 
 static const struct samsung_pll_rate_table pll_usb_rate_table[] __initconst = {
 	PLL_35XX_RATE(26 * MHZ, 50000000U, 400, 13, 4),
+	{ /* sentinel */ }
 };
 
 static const struct samsung_pll_clock fsys_pll_clks[] __initconst = {

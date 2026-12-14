@@ -155,18 +155,22 @@ static const unsigned long cmu_clk_regs[] __initconst = {
 
 static const struct samsung_pll_rate_table pll_shared0_rate_table[] __initconst = {
 	PLL_35XX_RATE(24 * MHZ, 2000000000U, 250, 3, 0),
+	{ /* sentinel */ }
 };
 
 static const struct samsung_pll_rate_table pll_shared1_rate_table[] __initconst = {
 	PLL_35XX_RATE(24 * MHZ, 2400000000U, 200, 2, 0),
+	{ /* sentinel */ }
 };
 
 static const struct samsung_pll_rate_table pll_shared2_rate_table[] __initconst = {
 	PLL_35XX_RATE(24 * MHZ, 2400000000U, 200, 2, 0),
+	{ /* sentinel */ }
 };
 
 static const struct samsung_pll_rate_table pll_shared3_rate_table[] __initconst = {
 	PLL_35XX_RATE(24 * MHZ, 1800000000U, 150, 2, 0),
+	{ /* sentinel */ }
 };
 
 static const struct samsung_pll_clock cmu_pll_clks[] __initconst = {
@@ -1482,6 +1486,7 @@ static const unsigned long mfc_clk_regs[] __initconst = {
 
 static const struct samsung_pll_rate_table pll_mfc_rate_table[] __initconst = {
 	PLL_35XX_RATE(24 * MHZ, 666000000U, 111, 4, 0),
+	{ /* sentinel */ }
 };
 
 static const struct samsung_pll_clock mfc_pll_clks[] __initconst = {
@@ -1642,6 +1647,7 @@ static const unsigned long cam_csi_clk_regs[] __initconst = {
 
 static const struct samsung_pll_rate_table pll_cam_csi_rate_table[] __initconst = {
 	PLL_35XX_RATE(24 * MHZ, 1066000000U, 533, 12, 0),
+	{ /* sentinel */ }
 };
 
 static const struct samsung_pll_clock cam_csi_pll_clks[] __initconst = {

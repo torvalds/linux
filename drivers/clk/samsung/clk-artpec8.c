@@ -173,6 +173,7 @@ static const struct samsung_pll_rate_table artpec8_pll_audio_rates[] __initconst
 	PLL_36XX_RATE(25 * MHZ, 100000000U, 32, 2, 2, 0),
 	PLL_36XX_RATE(25 * MHZ,  98303985U, 47, 3, 2, 12184),
 	PLL_36XX_RATE(25 * MHZ,  49151992U, 47, 3, 3, 12184),
+	{ /* sentinel */ }
 };
 
 static const struct samsung_pll_clock cmu_cmu_pll_clks[] __initconst = {
