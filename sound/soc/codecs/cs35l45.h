@@ -76,6 +76,8 @@
 #define CS35L45_DSP1RX6_INPUT			0x00004C54
 #define CS35L45_DSP1RX7_INPUT			0x00004C58
 #define CS35L45_DSP1RX8_INPUT			0x00004C5C
+#define CS35L45_NGATE1_INPUT			0x00004C60
+#define CS35L45_NGATE2_INPUT			0x00004C64
 #define CS35L45_BPE_INST_THLD			0x00006064
 #define CS35L45_BPE_INST_ATTN			0x00006068
 #define CS35L45_BPE_INST_ATK_RATE		0x00006074
@@ -127,6 +129,8 @@
 #define CS35L45_GPIO1_CTRL1			0x0000F008
 #define CS35L45_GPIO2_CTRL1			0x0000F00C
 #define CS35L45_GPIO3_CTRL1			0x0000F010
+#define CS35L45_MIXER_NGATE_CH1_CFG		0x00010004
+#define CS35L45_MIXER_NGATE_CH2_CFG		0x00010008
 #define CS35L45_DSP_MBOX_1			0x00011000
 #define CS35L45_DSP_MBOX_2			0x00011004
 #define CS35L45_DSP_VIRT1_MBOX_1		0x00011020
@@ -525,6 +529,16 @@
 #define CS35L45_GPIO_POL_SHIFT			12
 #define CS35L45_GPIO_POL_MASK			BIT(12)
 
+/* MIXER_NGATE_CHX_CFG */
+#define CS35L45_AUX_NGATE_EN_MASK		BIT(16)
+#define CS35L45_AUX_NGATE_EN_SHIFT		16
+#define CS35L45_AUX_NGATE_HOLD_MASK		GENMASK(11, 8)
+#define CS35L45_AUX_NGATE_HOLD_SHIFT		8
+#define CS35L45_AUX_NGATE_HOLD_DFLT		0x3
+#define CS35L45_AUX_NGATE_THR_MASK		GENMASK(2, 0)
+#define CS35L45_AUX_NGATE_THR_SHIFT		0
+#define CS35L45_AUX_NGATE_THR_DFLT		0x3
+
 /* SYNC_GPIO1, INTB_GPIO2_MCLK_REF, GPIO3 */
 #define CS35L45_GPIO_CTRL_SHIFT		20
 #define CS35L45_GPIO_CTRL_MASK			GENMASK(22, 20)
@@ -651,6 +665,12 @@ enum bpe_modes {
 	NUM_BPE_MODE,
 };
 
+enum aux_ngate_channels {
+	AUX_NGATE_CH1 = 1,
+	AUX_NGATE_CH2 = 2,
+	NUM_AUX_NGATE_CH,
+};
+
 #define CS35L45_FORMATS (SNDRV_PCM_FMTBIT_S16_LE | \
 			 SNDRV_PCM_FMTBIT_S24_3LE| \
 			 SNDRV_PCM_FMTBIT_S24_LE)
@@ -754,6 +774,8 @@ int cs35l45_get_ldpm_delay(u32 delay_ms);
 int cs35l45_bpe_pack_hold_times(u32 *hold_times, u32 *packed_code);
 int cs35l45_bst_bpe_pack_hold_times(const u32 *hold_times, u32 *packed_code);
 const char *cs35l45_bpe_get_attn_prop(const enum bpe_modes mode);
+int cs35l45_get_aux_ngate_thr(s32 thr_db);
+int cs35l45_get_aux_ngate_hold(u32 hold_ms);
 int cs35l45_probe(struct cs35l45_private *cs35l45);
 void cs35l45_remove(struct cs35l45_private *cs35l45);
 

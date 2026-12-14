@@ -89,6 +89,8 @@ static const struct reg_default cs35l45_defaults[] = {
 	{ CS35L45_DSP1RX6_INPUT,		0x00000028 },
 	{ CS35L45_DSP1RX7_INPUT,		0x0000003A },
 	{ CS35L45_DSP1RX8_INPUT,		0x00000028 },
+	{ CS35L45_NGATE1_INPUT,			0x00000008 },
+	{ CS35L45_NGATE2_INPUT,			0x00000008 },
 	{ CS35L45_BPE_INST_THLD,		0x5A46321E },
 	{ CS35L45_BPE_INST_ATTN,		0x060C1218 },
 	{ CS35L45_BPE_INST_ATK_RATE,		0x06060606 },
@@ -120,6 +122,8 @@ static const struct reg_default cs35l45_defaults[] = {
 	{ CS35L45_GPIO1_CTRL1,			0x81000001 },
 	{ CS35L45_GPIO2_CTRL1,			0x81000001 },
 	{ CS35L45_GPIO3_CTRL1,			0x81000001 },
+	{ CS35L45_MIXER_NGATE_CH1_CFG,		0x00000303 },
+	{ CS35L45_MIXER_NGATE_CH2_CFG,		0x00000303 },
 	{ CS35L45_DSP1_RX1_RATE,		0x00000001 },
 	{ CS35L45_DSP1_RX2_RATE,		0x00000001 },
 	{ CS35L45_DSP1_RX3_RATE,		0x00000001 },
@@ -194,6 +198,8 @@ static bool cs35l45_readable_reg(struct device *dev, unsigned int reg)
 	case CS35L45_DSP1RX6_INPUT:
 	case CS35L45_DSP1RX7_INPUT:
 	case CS35L45_DSP1RX8_INPUT:
+	case CS35L45_NGATE1_INPUT:
+	case CS35L45_NGATE2_INPUT:
 	case CS35L45_BPE_INST_THLD:
 	case CS35L45_BPE_INST_ATTN:
 	case CS35L45_BPE_INST_ATK_RATE:
@@ -214,6 +220,8 @@ static bool cs35l45_readable_reg(struct device *dev, unsigned int reg)
 	case CS35L45_GPIO1_CTRL1:
 	case CS35L45_GPIO2_CTRL1:
 	case CS35L45_GPIO3_CTRL1:
+	case CS35L45_MIXER_NGATE_CH1_CFG:
+	case CS35L45_MIXER_NGATE_CH2_CFG:
 	case CS35L45_DSP_MBOX_1:
 	case CS35L45_DSP_MBOX_2:
 	case CS35L45_DSP_VIRT1_MBOX_1 ... CS35L45_DSP_VIRT1_MBOX_4:
@@ -487,3 +495,65 @@ int cs35l45_bst_bpe_pack_hold_times(const u32 *hold_times, u32 *packed_code)
 	return 0;
 }
 EXPORT_SYMBOL_NS_GPL(cs35l45_bst_bpe_pack_hold_times, "SND_SOC_CS35L45");
+
+static const struct {
+	u8 cfg_id;
+	u32 hold_ms;
+} cs35l45_aux_ngate_hold[] = {
+	{ 0x0,      5 },
+	{ 0x1,     10 },
+	{ 0x2,     25 },
+	{ 0x3,     50 },
+	{ 0x4,    100 },
+	{ 0x5,    250 },
+	{ 0x6,    500 },
+	{ 0x7,   1000 },
+	{ 0x8,   5000 },
+	{ 0x9,  10000 },
+	{ 0xA,  20000 },
+	{ 0xB,  30000 },
+	{ 0xC,  40000 },
+	{ 0xD,  50000 },
+	{ 0xE,  60000 },
+	{ 0xF, 120000 },
+};
+
+int cs35l45_get_aux_ngate_hold(u32 hold_ms)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(cs35l45_aux_ngate_hold); i++) {
+		if (cs35l45_aux_ngate_hold[i].hold_ms == hold_ms)
+			return cs35l45_aux_ngate_hold[i].cfg_id;
+	}
+
+	return -EINVAL;
+}
+EXPORT_SYMBOL_NS_GPL(cs35l45_get_aux_ngate_hold, "SND_SOC_CS35L45");
+
+static const struct {
+	u8 cfg_id;
+	s32 thr_db;
+} cs35l45_aux_ngate_thr[] = {
+	{ 0x0,  -66 },
+	{ 0x1,  -72 },
+	{ 0x2,  -78 },
+	{ 0x3,  -84 },
+	{ 0x4,  -90 },
+	{ 0x5,  -96 },
+	{ 0x6, -102 },
+	{ 0x7, -108 },
+};
+
+int cs35l45_get_aux_ngate_thr(s32 thr_db)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(cs35l45_aux_ngate_thr); i++) {
+		if (cs35l45_aux_ngate_thr[i].thr_db == thr_db)
+			return cs35l45_aux_ngate_thr[i].cfg_id;
+	}
+
+	return -EINVAL;
+}
+EXPORT_SYMBOL_NS_GPL(cs35l45_get_aux_ngate_thr, "SND_SOC_CS35L45");
