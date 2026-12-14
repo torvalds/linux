@@ -267,19 +267,17 @@ static int npcm7xx_pwm_config_set(struct npcm7xx_pwm_fan_data *data,
 
 static inline void npcm7xx_fan_start_capture(struct npcm7xx_pwm_fan_data *data,
 					     u8 fan, u8 cmp)
+	__must_hold(&data->fan_lock[fan])
 {
 	u8 fan_id = NPCM7XX_FAN_INPUT(fan, cmp);
 	u8 reg_mode;
 	u8 reg_int;
-	unsigned long flags;
 
 	/* to check whether any fan tach is enable */
 	if (data->fan_dev[fan_id].fan_st_flg == FAN_DISABLE)
 		return;
 
 	/* reset status */
-	spin_lock_irqsave(&data->fan_lock[fan], flags);
-
 	data->fan_dev[fan_id].fan_st_flg = FAN_INIT;
 	reg_int = ioread8(NPCM7XX_FAN_REG_TIEN(data->fan_base, fan));
 
@@ -317,8 +315,6 @@ static inline void npcm7xx_fan_start_capture(struct npcm7xx_pwm_fan_data *data,
 		iowrite8(reg_mode,
 			 NPCM7XX_FAN_REG_TCKC(data->fan_base, fan));
 	}
-
-	spin_unlock_irqrestore(&data->fan_lock[fan], flags);
 }
 
 /*
@@ -338,19 +334,25 @@ static void npcm7xx_fan_polling(struct timer_list *t)
 	 */
 	for (i = data->fan_select; i < NPCM7XX_FAN_MAX_MODULE;
 	      i = i + 4) {
-		/* clear the flag and reset the counter (TCNT) */
-		iowrite8(NPCM7XX_FAN_TICLR_CLEAR_ALL,
-			 NPCM7XX_FAN_REG_TICLR(data->fan_base, i));
+		scoped_guard(spinlock_irqsave, &data->fan_lock[i]) {
+			/* clear the flag and reset the counter (TCNT) */
+			iowrite8(NPCM7XX_FAN_TICLR_CLEAR_ALL,
+				 NPCM7XX_FAN_REG_TICLR(data->fan_base, i));
 
-		if (data->fan_present[i * 2]) {
-			iowrite16(NPCM7XX_FAN_TCNT,
-				  NPCM7XX_FAN_REG_TCNT1(data->fan_base, i));
-			npcm7xx_fan_start_capture(data, i, NPCM7XX_FAN_CMPA);
-		}
-		if (data->fan_present[(i * 2) + 1]) {
-			iowrite16(NPCM7XX_FAN_TCNT,
-				  NPCM7XX_FAN_REG_TCNT2(data->fan_base, i));
-			npcm7xx_fan_start_capture(data, i, NPCM7XX_FAN_CMPB);
+			if (data->fan_present[i * 2]) {
+				iowrite16(NPCM7XX_FAN_TCNT,
+					  NPCM7XX_FAN_REG_TCNT1(data->fan_base,
+								i));
+				npcm7xx_fan_start_capture(data, i,
+							  NPCM7XX_FAN_CMPA);
+			}
+			if (data->fan_present[(i * 2) + 1]) {
+				iowrite16(NPCM7XX_FAN_TCNT,
+					  NPCM7XX_FAN_REG_TCNT2(data->fan_base,
+								i));
+				npcm7xx_fan_start_capture(data, i,
+							  NPCM7XX_FAN_CMPB);
+			}
 		}
 	}
 
