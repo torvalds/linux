@@ -130,6 +130,7 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
 /* alternative assembly primitive: */
 #define ALTERNATIVE(oldinstr, altinstr, feature) \
 	".pushsection .altinstr_replacement, \"ax\"\n"			\
+	".balign 2\n"							\
 	ALTINSTR_REPLACEMENT(altinstr, 1)				\
 	".popsection\n"							\
 	OLDINSTR(oldinstr)						\
@@ -139,6 +140,7 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
 
 #define ALTERNATIVE_2(oldinstr, altinstr1, feature1, altinstr2, feature2)\
 	".pushsection .altinstr_replacement, \"ax\"\n"			\
+	".balign 2\n"							\
 	ALTINSTR_REPLACEMENT(altinstr1, 1)				\
 	ALTINSTR_REPLACEMENT(altinstr2, 2)				\
 	".popsection\n"							\
@@ -208,6 +210,7 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
  */
 .macro ALTERNATIVE oldinstr, newinstr, feature
 	.pushsection .altinstr_replacement,"ax"
+	.balign 2
 770:	\newinstr
 771:	.popsection
 772:	\oldinstr
@@ -223,6 +226,7 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
  */
 .macro ALTERNATIVE_2 oldinstr, newinstr1, feature1, newinstr2, feature2
 	.pushsection .altinstr_replacement,"ax"
+	.balign 2
 770:	\newinstr1
 771:	\newinstr2
 772:	.popsection
