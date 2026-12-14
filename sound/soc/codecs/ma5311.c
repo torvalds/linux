@@ -835,7 +835,6 @@ static int ma5311_reset_control_put(struct snd_kcontrol *kcontrol,
 	if (!slot_control)
 		return -ENOENT;
 
-	snd_soc_dpcm_mutex_lock(component->card);
 	snd_soc_dapm_mutex_lock(dapm);
 
 	if (ma5311->amp_power_status || ma5311->adc_power_status) {
@@ -869,7 +868,6 @@ static int ma5311_reset_control_put(struct snd_kcontrol *kcontrol,
 
 unlock:
 	snd_soc_dapm_mutex_unlock(dapm);
-	snd_soc_dpcm_mutex_unlock(component->card);
 
 	return ret;
 }
