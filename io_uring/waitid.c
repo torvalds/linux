@@ -7,6 +7,7 @@
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/compat.h>
+#include <linux/hash.h>
 #include <linux/io_uring.h>
 
 #include <uapi/linux/io_uring.h>
@@ -31,14 +32,194 @@ struct io_waitid {
 	struct wait_queue_head *head;
 	struct siginfo __user *infop;
 	struct waitid_info info;
+	bool hashed;
 };
+
+/*
+ * Requests that wait for a specific pid share a single entry on the
+ * ->wait_chldexit waitqueue and are hashed on that pid, so that a child
+ * changing state only looks at the requests waiting for it, rather than
+ * run a callback for every pending request. A hashed request is linked into
+ * its bucket with its own waitqueue entry, which is otherwise unused. There's
+ * one of these per waitqueue that the requests of a ring wait on.
+ *
+ * ->list and ->nr are protected by ->uring_lock, the hash table by the
+ * waitqueue lock.
+ */
+struct io_waitid_pids {
+	struct list_head	list;
+	struct wait_queue_entry	wqe;
+	struct wait_queue_head	*head;
+	struct list_head	*hash;
+	unsigned int		hash_bits;
+	unsigned int		nr;
+};
+
+#define IO_WAITID_HASH_MIN_BITS	6
+#define IO_WAITID_HASH_MAX_BITS	16
+
+static void io_waitid_wake(struct io_kiocb *req);
+
+static struct list_head *io_waitid_pids_bucket(struct io_waitid_pids *wp,
+						struct pid *pid)
+{
+	return &wp->hash[hash_ptr(pid, wp->hash_bits)];
+}
+
+/* all tasks that may issue or complete a request share this */
+static struct wait_queue_head *io_waitid_head(struct io_kiocb *req)
+{
+	return &req->tctx->task->signal->wait_chldexit;
+}
+
+static int io_waitid_pids_wake(struct wait_queue_entry *wait,
+			       unsigned int mode, int sync, void *key)
+{
+	struct io_waitid_pids *wp = container_of(wait, struct io_waitid_pids, wqe);
+	struct task_struct *p = key;
+	struct pid *pid = task_pid(p);
+	struct wait_queue_entry *wqe, *tmp;
+
+	list_for_each_entry_safe(wqe, tmp, io_waitid_pids_bucket(wp, pid), entry) {
+		struct wait_opts *wo = container_of(wqe, struct wait_opts, child_wait);
+		struct io_waitid_async *iwa = container_of(wo, struct io_waitid_async, wo);
+
+		if (wo->wo_pid != pid)
+			continue;
+		if (!pid_child_should_wake(wo, p))
+			continue;
+		list_del_init(&wqe->entry);
+		io_waitid_wake(iwa->req);
+	}
+	return 0;
+}
+
+static struct list_head *io_waitid_pids_alloc_hash(unsigned int bits)
+{
+	struct list_head *hash;
+	unsigned int i;
+
+	hash = kvmalloc_array(1U << bits, sizeof(*hash), GFP_KERNEL_ACCOUNT);
+	if (hash) {
+		for (i = 0; i < (1U << bits); i++)
+			INIT_LIST_HEAD(&hash[i]);
+	}
+	return hash;
+}
+
+/* double the table if there are more requests than buckets, best effort */
+static void io_waitid_pids_grow(struct io_waitid_pids *wp)
+{
+	unsigned int i, bits = wp->hash_bits + 1;
+	struct list_head *hash, *old;
+
+	if (wp->nr <= (1U << wp->hash_bits) || bits > IO_WAITID_HASH_MAX_BITS)
+		return;
+	hash = io_waitid_pids_alloc_hash(bits);
+	if (!hash)
+		return;
+
+	spin_lock_irq(&wp->head->lock);
+	for (i = 0; i < (1U << wp->hash_bits); i++) {
+		struct wait_queue_entry *wqe, *tmp;
+
+		list_for_each_entry_safe(wqe, tmp, &wp->hash[i], entry) {
+			struct wait_opts *wo;
+
+			wo = container_of(wqe, struct wait_opts, child_wait);
+			list_move(&wqe->entry,
+				  &hash[hash_ptr(wo->wo_pid, bits)]);
+		}
+	}
+	old = wp->hash;
+	wp->hash = hash;
+	wp->hash_bits = bits;
+	spin_unlock_irq(&wp->head->lock);
+	kvfree(old);
+}
+
+static struct io_waitid_pids *io_waitid_pids_find(struct io_kiocb *req)
+{
+	struct wait_queue_head *head = io_waitid_head(req);
+	struct io_waitid_pids *wp;
+
+	lockdep_assert_held(&req->ctx->uring_lock);
+
+	list_for_each_entry(wp, &req->ctx->waitid_pids, list) {
+		if (wp->head == head)
+			return wp;
+	}
+	return NULL;
+}
+
+/* returns false on failure, the request then uses an entry of its own */
+static bool io_waitid_pids_get(struct io_kiocb *req)
+{
+	struct io_waitid_pids *wp;
+
+	wp = io_waitid_pids_find(req);
+	if (wp)
+		goto found;
+
+	wp = kzalloc_obj(*wp, GFP_KERNEL_ACCOUNT);
+	if (!wp)
+		return false;
+	wp->hash_bits = IO_WAITID_HASH_MIN_BITS;
+	wp->hash = io_waitid_pids_alloc_hash(wp->hash_bits);
+	if (!wp->hash) {
+		kfree(wp);
+		return false;
+	}
+	wp->head = io_waitid_head(req);
+	init_waitqueue_func_entry(&wp->wqe, io_waitid_pids_wake);
+	list_add(&wp->list, &req->ctx->waitid_pids);
+	add_wait_queue(wp->head, &wp->wqe);
+found:
+	wp->nr++;
+	io_waitid_pids_grow(wp);
+	return true;
+}
+
+static void io_waitid_pids_put(struct io_kiocb *req)
+{
+	struct io_waitid_pids *wp = io_waitid_pids_find(req);
+
+	if (WARN_ON_ONCE(!wp) || --wp->nr)
+		return;
+	remove_wait_queue(wp->head, &wp->wqe);
+	list_del(&wp->list);
+	kvfree(wp->hash);
+	kfree(wp);
+}
 
 static void io_waitid_free(struct io_kiocb *req)
 {
+	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
 	struct io_waitid_async *iwa = req->async_data;
 
+	if (iw->hashed)
+		io_waitid_pids_put(req);
 	put_pid(iwa->wo.wo_pid);
 	io_req_async_data_free(req);
+}
+
+static void io_waitid_arm(struct io_kiocb *req)
+{
+	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
+	struct io_waitid_async *iwa = req->async_data;
+	struct io_waitid_pids *wp;
+
+	iw->head = io_waitid_head(req);
+	if (!iw->hashed) {
+		add_wait_queue(iw->head, &iwa->wo.child_wait);
+		return;
+	}
+
+	wp = io_waitid_pids_find(req);
+	spin_lock_irq(&iw->head->lock);
+	list_add(&iwa->wo.child_wait.entry,
+		 io_waitid_pids_bucket(wp, iwa->wo.wo_pid));
+	spin_unlock_irq(&iw->head->lock);
 }
 
 static bool io_waitid_compat_copy_si(struct io_waitid *iw, int signo)
@@ -230,8 +411,7 @@ static void io_waitid_cb(struct io_tw_req tw_req, io_tw_token_t tw)
 		/* Don't retry if cancel found it meanwhile */
 		ret = -ECANCELED;
 		if (!(atomic_read(&iw->refs) & IO_WAITID_CANCEL_FLAG)) {
-			iw->head = &current->signal->wait_chldexit;
-			add_wait_queue(iw->head, &iwa->wo.child_wait);
+			io_waitid_arm(req);
 			ret = __do_wait(&iwa->wo);
 			if (ret == -ERESTARTSYS) {
 				/* retry armed, drop our ref */
@@ -246,19 +426,10 @@ static void io_waitid_cb(struct io_tw_req tw_req, io_tw_token_t tw)
 	io_req_task_complete(tw_req, tw);
 }
 
-static int io_waitid_wait(struct wait_queue_entry *wait, unsigned mode,
-			  int sync, void *key)
+/* called with the waitqueue lock held and the request off the waitqueue */
+static void io_waitid_wake(struct io_kiocb *req)
 {
-	struct wait_opts *wo = container_of(wait, struct wait_opts, child_wait);
-	struct io_waitid_async *iwa = container_of(wo, struct io_waitid_async, wo);
-	struct io_kiocb *req = iwa->req;
 	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
-	struct task_struct *p = key;
-
-	if (!pid_child_should_wake(wo, p))
-		return 0;
-
-	list_del_init(&wait->entry);
 
 	/*
 	 * Cancel or issue is in progress. Leave ->head alone, so that whoever
@@ -266,13 +437,27 @@ static int io_waitid_wait(struct wait_queue_entry *wait, unsigned mode,
 	 * before it can complete and free it.
 	 */
 	if (atomic_fetch_inc(&iw->refs) & IO_WAITID_REF_MASK)
-		return 1;
+		return;
 
 	/* pairs with the smp_load_acquire() in io_waitid_remove_wq() */
 	smp_store_release(&iw->head, NULL);
 
 	req->io_task_work.func = io_waitid_cb;
 	__io_req_task_work_add(req, IOU_F_TWQ_IN_WAKE);
+}
+
+static int io_waitid_wait(struct wait_queue_entry *wait, unsigned mode,
+			  int sync, void *key)
+{
+	struct wait_opts *wo = container_of(wait, struct wait_opts, child_wait);
+	struct io_waitid_async *iwa = container_of(wo, struct io_waitid_async, wo);
+	struct task_struct *p = key;
+
+	if (!pid_child_should_wake(wo, p))
+		return 0;
+
+	list_del_init(&wait->entry);
+	io_waitid_wake(iwa->req);
 	return 1;
 }
 
@@ -288,6 +473,7 @@ int io_waitid_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 	if (unlikely(!iwa))
 		return -ENOMEM;
 	iwa->req = req;
+	iw->hashed = false;
 
 	iw->which = READ_ONCE(sqe->len);
 	iw->upid = READ_ONCE(sqe->fd);
@@ -329,12 +515,13 @@ int io_waitid(struct io_kiocb *req, unsigned int issue_flags)
 	 * iw->head is valid under the ring lock, and as long as the request
 	 * is on the waitid_list where cancelations may find it.
 	 */
-	iw->head = &current->signal->wait_chldexit;
 	hlist_add_head(&req->hash_node, &ctx->waitid_list);
 
 	init_waitqueue_func_entry(&iwa->wo.child_wait, io_waitid_wait);
 	iwa->wo.child_wait.private = req->tctx->task;
-	add_wait_queue(iw->head, &iwa->wo.child_wait);
+	if (iwa->wo.wo_type == PIDTYPE_PID && iwa->wo.wo_pid)
+		iw->hashed = io_waitid_pids_get(req);
+	io_waitid_arm(req);
 
 	ret = __do_wait(&iwa->wo);
 	if (ret == -ERESTARTSYS) {
