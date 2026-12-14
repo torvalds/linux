@@ -202,7 +202,7 @@ static int usx2y_usbpcm_usbframe_complete(struct snd_usx2y_substream *capsubs,
 		err = usx2y_hwdep_urb_play_prepare(playbacksubs, urb);
 		if (err)
 			return err;
-		err = usx2y_hwdep_urb_play_prepare(playbacksubs, urb);
+		err = usx2y_urb_submit(playbacksubs, urb, frame);
 		if (err)
 			return err;
 	}
