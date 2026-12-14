@@ -2628,6 +2628,30 @@ static void alc_fixup_tpt470_dock(struct hda_codec *codec,
 	}
 }
 
+/* On the ASUS ROG Flow Z13 GZ302EA/GZ302EAC the internal mic noise is
+ * already high at 0 dB. With the pin boost and the ADC gain at maximum
+ * (+60 dB in total) the noise alone drives the signal to full scale, and
+ * each boost step adds more noise than the same ADC gain. Remove the pin
+ * boost from the internal mic pins; the ADC still provides up to +30 dB.
+ */
+static void alc294_fixup_asus_gz302_mic(struct hda_codec *codec,
+					const struct hda_fixup *fix,
+					int action)
+{
+	static const hda_nid_t pins[] = { 0x12, 0x13 };
+	int i;
+
+	if (action != HDA_FIXUP_ACT_PRE_PROBE)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(pins); i++)
+		snd_hda_override_amp_caps(codec, pins[i], HDA_INPUT,
+					  (0x00 << AC_AMPCAP_OFFSET_SHIFT) |
+					  (0x00 << AC_AMPCAP_NUM_STEPS_SHIFT) |
+					  (0x27 << AC_AMPCAP_STEP_SIZE_SHIFT) |
+					  (0 << AC_AMPCAP_MUTE_SHIFT));
+}
+
 static void alc_fixup_tpt470_dacs(struct hda_codec *codec,
 				  const struct hda_fixup *fix, int action)
 {
@@ -4759,6 +4783,7 @@ enum {
 	ALC245_FIXUP_MINISFORUM_V3_MIC_NO_PRESENCE,
 	ALC287_FIXUP_TAS2781_I2C_DAC,
 	ALC245_FIXUP_ONEXPLAYER_AMP,
+	ALC294_FIXUP_ASUS_GZ302_MIC,
 };
 
 /* A special fixup for Lenovo C940 and Yoga Duet 7;
@@ -7731,6 +7756,12 @@ static const struct hda_fixup alc269_fixups[] = {
 		.type = HDA_FIXUP_FUNC,
 		.v.func = alc245_fixup_onexplayer_amp,
 	},
+	[ALC294_FIXUP_ASUS_GZ302_MIC] = {
+		.type = HDA_FIXUP_FUNC,
+		.v.func = alc294_fixup_asus_gz302_mic,
+		.chained = true,
+		.chain_id = ALC287_FIXUP_CS35L41_I2C_2,
+	},
 };
 
 static const struct hda_quirk alc269_fixup_tbl[] = {
@@ -8467,7 +8498,7 @@ static const struct hda_quirk alc269_fixup_tbl[] = {
 	SND_PCI_QUIRK(0x1043, 0x14e3, "ASUS G513PI/PU/PV", ALC287_FIXUP_CS35L41_I2C_2),
 	SND_PCI_QUIRK(0x1043, 0x14f2, "ASUS VivoBook X515JA", ALC256_FIXUP_ASUS_MIC_NO_PRESENCE),
 	SND_PCI_QUIRK(0x1043, 0x1503, "ASUS G733PY/PZ/PZV/PYV", ALC287_FIXUP_CS35L41_I2C_2),
-	SND_PCI_QUIRK(0x1043, 0x1514, "ASUS ROG Flow Z13 GZ302EAC", ALC287_FIXUP_CS35L41_I2C_2),
+	SND_PCI_QUIRK(0x1043, 0x1514, "ASUS ROG Flow Z13 GZ302EAC", ALC294_FIXUP_ASUS_GZ302_MIC),
 	SND_PCI_QUIRK(0x1043, 0x1517, "Asus Zenbook UX31A", ALC269VB_FIXUP_ASUS_ZENBOOK_UX31A),
 	SND_PCI_QUIRK(0x1043, 0x1533, "ASUS GV302XA/XJ/XQ/XU/XV/XI", ALC287_FIXUP_CS35L41_I2C_2),
 	SND_PCI_QUIRK(0x1043, 0x1573, "ASUS GZ301VV/VQ/VU/VJ/VA/VC/VE/VVC/VQC/VUC/VJC/VEC/VCC", ALC285_FIXUP_ASUS_HEADSET_MIC),
@@ -8553,7 +8584,7 @@ static const struct hda_quirk alc269_fixup_tbl[] = {
 	SND_PCI_QUIRK(0x1043, 0x1f62, "ASUS UX7602ZM", ALC245_FIXUP_CS35L41_SPI_2),
 	SND_PCI_QUIRK(0x1043, 0x1f63, "ASUS P5405CSA", ALC245_FIXUP_CS35L41_SPI_2),
 	SND_PCI_QUIRK(0x1043, 0x1f92, "ASUS ROG Flow X16", ALC289_FIXUP_ASUS_GA401),
-	SND_PCI_QUIRK(0x1043, 0x1fb3, "ASUS ROG Flow Z13 GZ302EA", ALC287_FIXUP_CS35L41_I2C_2),
+	SND_PCI_QUIRK(0x1043, 0x1fb3, "ASUS ROG Flow Z13 GZ302EA", ALC294_FIXUP_ASUS_GZ302_MIC),
 	SND_PCI_QUIRK(0x1043, 0x3011, "ASUS B5605CVA", ALC245_FIXUP_CS35L41_SPI_2),
 	SND_PCI_QUIRK(0x1043, 0x3030, "ASUS ZN270IE", ALC256_FIXUP_ASUS_AIO_GPIO2),
 	SND_PCI_QUIRK(0x1043, 0x3061, "ASUS B3405CCA", ALC294_FIXUP_ASUS_CS35L41_SPI_2),
