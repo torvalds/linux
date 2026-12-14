@@ -267,6 +267,7 @@ free_bufs:
 	kfree(engine_conf->calc_buf);
 	kfree(engine_conf->code_buf);
 free_engine_conf:
+	nand->ecc.ctx.priv = NULL;
 	kfree(engine_conf);
 
 	return ret;
@@ -282,6 +283,7 @@ void nand_ecc_sw_bch_cleanup_ctx(struct nand_device *nand)
 		nand_ecc_cleanup_req_tweaking(&engine_conf->req_ctx);
 		kfree(engine_conf->calc_buf);
 		kfree(engine_conf->code_buf);
+		nand->ecc.ctx.priv = NULL;
 		kfree(engine_conf);
 	}
 }
