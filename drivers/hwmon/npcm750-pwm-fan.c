@@ -168,7 +168,8 @@ struct npcm7xx_fan_module {
 	/* serializes @dev and fan tach register updates */
 	spinlock_t lock;
 	u8 module;
-	struct npcm7xx_fan_dev dev[NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE];
+	struct npcm7xx_fan_dev dev[NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE]
+		__guarded_by(&lock);
 };
 
 struct npcm7xx_cooling_device {
@@ -357,6 +358,7 @@ static void npcm7xx_fan_cleanup(void *timer)
 static inline void npcm7xx_fan_compute(struct npcm7xx_pwm_fan_data *data,
 				       u8 fan, u8 cmp, u8 flag_int,
 				       u8 flag_mode, u8 flag_clear)
+	__must_hold(&data->fan_module[fan].lock)
 {
 	u8  reg_int;
 	u8  reg_mode;
@@ -417,6 +419,7 @@ static inline void npcm7xx_fan_compute(struct npcm7xx_pwm_fan_data *data,
 
 static inline void npcm7xx_check_cmp(struct npcm7xx_pwm_fan_data *data,
 				     u8 fan, u8 cmp, u8 flag)
+	__must_hold(&data->fan_module[fan].lock)
 {
 	u8 reg_int;
 	u8 reg_mode;
@@ -763,11 +766,13 @@ static void npcm7xx_fan_init(struct npcm7xx_pwm_fan_data *data)
 		iowrite8(NPCM7XX_FAN_TINASEL_FANIN_DEFAULT,
 			 NPCM7XX_FAN_REG_TINBSEL(data->fan_base, md));
 
-		for (i = 0; i < NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE; i++) {
-			data->fan_module[md].dev[i].fan_st_flg = FAN_DISABLE;
-			data->fan_module[md].dev[i].fan_pls_per_rev =
-				NPCM7XX_FAN_DEFAULT_PULSE_PER_REVOLUTION;
-			data->fan_module[md].dev[i].fan_cnt = 0;
+		scoped_guard(spinlock_init, &data->fan_module[md].lock) {
+			for (i = 0; i < NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE; i++) {
+				data->fan_module[md].dev[i].fan_st_flg = FAN_DISABLE;
+				data->fan_module[md].dev[i].fan_pls_per_rev =
+					NPCM7XX_FAN_DEFAULT_PULSE_PER_REVOLUTION;
+				data->fan_module[md].dev[i].fan_cnt = 0;
+			}
 		}
 	}
 
@@ -1075,8 +1080,6 @@ static int npcm7xx_pwm_fan_probe(struct platform_device *pdev)
 	for (i = 0; i < NPCM7XX_FAN_MAX_MODULE; i++) {
 		const char *name;
 		int irq;
-
-		spin_lock_init(&data->fan_module[i].lock);
 
 		irq = platform_get_irq(pdev, i);
 		if (irq < 0)
