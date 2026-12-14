@@ -127,6 +127,17 @@ __naked int void_retval_test2(void *ctx)
 	::: __clobber_all);
 }
 
+SEC("fmod_ret/security_file_free")
+__failure __msg("security_file_free() returns void and is not modifiable")
+__description("fmod_ret bpf prog on a hook which returns void")
+__naked int fmod_ret_void_hook(void *ctx)
+{
+	asm volatile (
+	"r0 = 0;"
+	"exit;"
+	::: __clobber_all);
+}
+
 SEC("lsm/getprocattr")
 __description("lsm disabled hook: getprocattr")
 __failure __msg("points to disabled hook")
