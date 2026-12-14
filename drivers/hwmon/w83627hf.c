@@ -382,11 +382,9 @@ struct w83627hf_data {
 	u8 vrm;
 	u8 vrm_ovt;		/* Register value, 627THF/637HF/687THF only */
 
-#ifdef CONFIG_PM
 	/* Remember extra register values over suspend/resume */
 	u8 scfg1;
 	u8 scfg2;
-#endif
 };
 
 /* Registers 0x50-0x5f are banked */
@@ -568,7 +566,6 @@ static struct w83627hf_data *w83627hf_update_device(struct device *dev)
 	return data;
 }
 
-#ifdef CONFIG_PM
 static int w83627hf_suspend(struct device *dev)
 {
 	struct w83627hf_data *data = w83627hf_update_device(dev);
@@ -624,15 +621,7 @@ static int w83627hf_resume(struct device *dev)
 	return 0;
 }
 
-static const struct dev_pm_ops w83627hf_dev_pm_ops = {
-	.suspend = w83627hf_suspend,
-	.resume = w83627hf_resume,
-};
-
-#define W83627HF_DEV_PM_OPS	(&w83627hf_dev_pm_ops)
-#else
-#define W83627HF_DEV_PM_OPS	NULL
-#endif /* CONFIG_PM */
+static DEFINE_SIMPLE_DEV_PM_OPS(w83627hf_dev_pm_ops, w83627hf_suspend, w83627hf_resume);
 
 static int w83627thf_read_gpio5(struct platform_device *pdev)
 {
@@ -1845,7 +1834,7 @@ static void w83627hf_remove(struct platform_device *pdev)
 static struct platform_driver w83627hf_driver = {
 	.driver = {
 		.name	= DRVNAME,
-		.pm	= W83627HF_DEV_PM_OPS,
+		.pm	= pm_sleep_ptr(&w83627hf_dev_pm_ops),
 	},
 	.probe		= w83627hf_probe,
 	.remove		= w83627hf_remove,
