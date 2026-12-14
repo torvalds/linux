@@ -1167,7 +1167,6 @@ static int lm75_detect(struct i2c_client *new_client,
 	return 0;
 }
 
-#ifdef CONFIG_PM
 static int lm75_suspend(struct device *dev)
 {
 	struct lm75_data *data = dev_get_drvdata(dev);
@@ -1182,21 +1181,14 @@ static int lm75_resume(struct device *dev)
 	return regmap_update_bits(data->regmap, LM75_REG_CONF, LM75_SHUTDOWN, 0);
 }
 
-static const struct dev_pm_ops lm75_dev_pm_ops = {
-	.suspend	= lm75_suspend,
-	.resume		= lm75_resume,
-};
-#define LM75_DEV_PM_OPS (&lm75_dev_pm_ops)
-#else
-#define LM75_DEV_PM_OPS NULL
-#endif /* CONFIG_PM */
+static DEFINE_SIMPLE_DEV_PM_OPS(lm75_dev_pm_ops, lm75_suspend, lm75_resume);
 
 static struct i2c_driver lm75_i2c_driver = {
 	.class		= I2C_CLASS_HWMON,
 	.driver = {
 		.name	= "lm75",
 		.of_match_table = lm75_of_match,
-		.pm	= LM75_DEV_PM_OPS,
+		.pm	= pm_sleep_ptr(&lm75_dev_pm_ops),
 	},
 	.probe		= lm75_i2c_probe,
 	.id_table	= lm75_i2c_ids,
