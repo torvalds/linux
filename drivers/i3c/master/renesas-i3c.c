@@ -589,8 +589,8 @@ static int renesas_i3c_bus_init(struct i3c_master_controller *m)
 	 */
 	i2c_total_ticks = DIV_ROUND_UP(i3c->rate,
 				       bus->scl_rate.i2c ?:
-				       min_t(unsigned long, bus->scl_rate.i3c,
-					     I3C_BUS_I2C_FM_PLUS_SCL_MAX_RATE));
+				       min(bus->scl_rate.i3c,
+					   I3C_BUS_I2C_FM_PLUS_SCL_MAX_RATE));
 	i3c_total_ticks = DIV_ROUND_UP(i3c->rate, bus->scl_rate.i3c);
 
 	i2c_parse_fw_timings(&m->dev, &t, true);
