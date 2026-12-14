@@ -182,8 +182,10 @@ struct npcm7xx_fan_dev {
 };
 
 struct npcm7xx_fan_module {
+	struct npcm7xx_pwm_fan_data *data;
 	/* serializes @dev and fan tach register updates */
 	spinlock_t lock;
+	u8 module;
 	struct npcm7xx_fan_dev dev[NPCM7XX_FAN_MAX_CHN_NUM_IN_A_MODULE];
 };
 
@@ -206,7 +208,6 @@ struct npcm7xx_pwm_fan_data {
 	/* serializes CMR/CR updates from hwmon and the cooling devices */
 	struct mutex pwm_lock[NPCM7XX_PWM_MAX_MODULES];
 	struct npcm7xx_fan_module fan_module[NPCM7XX_FAN_MAX_MODULE];
-	int fan_irq[NPCM7XX_FAN_MAX_MODULE];
 	bool pwm_present[NPCM7XX_PWM_MAX_CHN_NUM];
 	bool fan_present[NPCM7XX_FAN_MAX_CHN_NUM];
 	u32 input_clk_freq;
@@ -491,11 +492,11 @@ static inline void npcm7xx_check_cmp(struct npcm7xx_pwm_fan_data *data,
 
 static irqreturn_t npcm7xx_fan_isr(int irq, void *dev_id)
 {
-	struct npcm7xx_pwm_fan_data *data = dev_id;
-	int module;
+	struct npcm7xx_fan_module *fan_mod = dev_id;
+	struct npcm7xx_pwm_fan_data *data = fan_mod->data;
+	u8 module = fan_mod->module;
 	u8 flag;
 
-	module = irq - data->fan_irq[0];
 	guard(spinlock_irqsave)(&data->fan_module[module].lock);
 
 	flag = ioread8(NPCM7XX_FAN_REG_TICTRL(data->fan_base, module));
@@ -1097,19 +1098,22 @@ static int npcm7xx_pwm_fan_probe(struct platform_device *pdev)
 
 	for (i = 0; i < NPCM7XX_FAN_MAX_MODULE; i++) {
 		const char *name;
+		int irq;
 
 		spin_lock_init(&data->fan_module[i].lock);
 
-		data->fan_irq[i] = platform_get_irq(pdev, i);
-		if (data->fan_irq[i] < 0)
-			return data->fan_irq[i];
+		irq = platform_get_irq(pdev, i);
+		if (irq < 0)
+			return irq;
 
 		name = devm_kasprintf(dev, GFP_KERNEL, "NPCM7XX-FAN-MD%d", i);
 		if (!name)
 			return -ENOMEM;
 
-		ret = devm_request_irq(dev, data->fan_irq[i], npcm7xx_fan_isr,
-				       0, name, (void *)data);
+		data->fan_module[i].data = data;
+		data->fan_module[i].module = i;
+		ret = devm_request_irq(dev, irq, npcm7xx_fan_isr, 0, name,
+				       &data->fan_module[i]);
 		if (ret)
 			return ret;
 	}
