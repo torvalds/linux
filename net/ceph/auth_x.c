@@ -886,6 +886,16 @@ static int decrypt_authorizer_challenge(struct ceph_crypto_key *secret,
 
 	ceph_decode_skip_8(&dp, dend, e_inval);  /* struct_v */
 	ceph_decode_64_safe(&dp, dend, *server_challenge, e_inval);
+	/*
+	 * Current service challenges are exactly struct_v and the 64-bit
+	 * challenge. Keep this check exact: accepting trailing bytes, or
+	 * relaxing it to struct_v == 1 only, reopens a padding oracle on
+	 * the session key, because the first block of any other ciphertext
+	 * can be substituted. A new challenge format needs a decoder change
+	 * here, not a looser check.
+	 */
+	if (dp != dend)
+		goto e_inval;
 	dout("%s server_challenge %llu\n", __func__, *server_challenge);
 	return 0;
 
