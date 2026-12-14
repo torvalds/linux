@@ -194,12 +194,19 @@ static bool acpi_battery_is_degraded(struct acpi_battery *battery)
 		battery->full_charge_capacity < battery->design_capacity;
 }
 
+static bool acpi_battery_has_nonzero_rate(struct acpi_battery *battery)
+{
+	return battery->rate_now != ACPI_BATTERY_VALUE_UNKNOWN &&
+	       battery->rate_now > 0;
+}
+
 static int acpi_battery_get_property(struct power_supply *psy,
 				     enum power_supply_property psp,
 				     union power_supply_propval *val)
 {
 	int full_capacity = ACPI_BATTERY_VALUE_UNKNOWN, ret = 0;
 	struct acpi_battery *battery = to_acpi_battery(psy);
+	bool check_on_battery = false;
 
 	/* run battery update only if it is present */
 	if (!acpi_battery_present(battery)) {
@@ -239,19 +246,21 @@ static int acpi_battery_get_property(struct power_supply *psy,
 		else if (battery->state & ACPI_BATTERY_STATE_CHARGING)
 			/* Check the rate and capacity to validate the status. */
 			if (!acpi_battery_is_full(battery) ||
-			    (battery->rate_now != ACPI_BATTERY_VALUE_UNKNOWN &&
-			     battery->rate_now > 0)) {
+			    acpi_battery_has_nonzero_rate(battery)) {
 				val->intval = POWER_SUPPLY_STATUS_CHARGING;
 			} else {
 				/* Full and zero rate. */
 				val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 			}
-		else if (battery->state & ACPI_BATTERY_STATE_CHARGE_LIMITING)
+		else if (battery->state & ACPI_BATTERY_STATE_CHARGE_LIMITING) {
 			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
-		else if (acpi_battery_is_charged(battery))
-			val->intval = POWER_SUPPLY_STATUS_FULL;
-		else
-			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		} else {
+			val->intval = acpi_battery_is_charged(battery)
+				? POWER_SUPPLY_STATUS_FULL
+				: POWER_SUPPLY_STATUS_NOT_CHARGING;
+			check_on_battery = !battery_ac_is_broken &&
+					   acpi_battery_has_nonzero_rate(battery);
+		}
 		break;
 	case POWER_SUPPLY_PROP_PRESENT:
 		val->intval = acpi_battery_present(battery);
@@ -321,10 +330,13 @@ static int acpi_battery_get_property(struct power_supply *psy,
 		else if (test_bit(ACPI_BATTERY_ALARM_PRESENT, &battery->flags) &&
 			(battery->capacity_now <= battery->alarm))
 			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_LOW;
-		else if (acpi_battery_is_charged(battery))
+		else if (acpi_battery_is_charged(battery)) {
 			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_FULL;
-		else
+			check_on_battery = !battery_ac_is_broken &&
+					   acpi_battery_has_nonzero_rate(battery);
+		} else {
 			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_NORMAL;
+		}
 		break;
 	case POWER_SUPPLY_PROP_MODEL_NAME:
 		val->strval = battery->model_number;
@@ -340,6 +352,14 @@ static int acpi_battery_get_property(struct power_supply *psy,
 	}
 
 	mutex_unlock(&battery->property_lock);
+
+	if (check_on_battery && !power_supply_is_system_supplied()) {
+		if (psp == POWER_SUPPLY_PROP_STATUS)
+			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+		else
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_NORMAL;
+	}
+
 	return ret;
 }
 
