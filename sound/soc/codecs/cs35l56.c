@@ -660,18 +660,6 @@ static void cs35l56_sdw_dai_shutdown(struct snd_pcm_substream *substream,
 	snd_soc_dai_set_dma_data(dai, substream, NULL);
 }
 
-static int cs35l56_sdw_dai_set_tdm_slot(struct snd_soc_dai *dai, unsigned int tx_mask,
-					unsigned int rx_mask, int slots, int slot_width)
-{
-	struct cs35l56_private *cs35l56 = snd_soc_component_get_drvdata(dai->component);
-
-	/* rx/tx are from point of view of the CPU end so opposite to our rx/tx */
-	cs35l56->rx_mask = tx_mask;
-	cs35l56->tx_mask = rx_mask;
-
-	return 0;
-}
-
 static int cs35l56_sdw_dai_hw_params(struct snd_pcm_substream *substream,
 				     struct snd_pcm_hw_params *params,
 				     struct snd_soc_dai *dai)
@@ -699,19 +687,13 @@ static int cs35l56_sdw_dai_hw_params(struct snd_pcm_substream *substream,
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
 		sconfig.direction = SDW_DATA_DIR_RX;
 		pconfig.num = CS35L56_SDW1_PLAYBACK_PORT;
-		pconfig.ch_mask = cs35l56->rx_mask;
 	} else {
 		sconfig.direction = SDW_DATA_DIR_TX;
 		pconfig.num = CS35L56_SDW1_CAPTURE_PORT;
-		pconfig.ch_mask = cs35l56->tx_mask;
 	}
 
-	if (pconfig.ch_mask == 0) {
-		sconfig.ch_count = params_channels(params);
-		pconfig.ch_mask = GENMASK(sconfig.ch_count - 1, 0);
-	} else {
-		sconfig.ch_count = hweight32(pconfig.ch_mask);
-	}
+	sconfig.ch_count = params_channels(params);
+	pconfig.ch_mask = GENMASK(sconfig.ch_count - 1, 0);
 
 	ret = sdw_stream_add_slave(cs35l56->sdw_peripheral, &sconfig, &pconfig,
 				   1, sdw_stream);
@@ -777,7 +759,6 @@ static int cs35l56_ot25_dai_hw_params(struct snd_pcm_substream *substream,
 }
 
 static const struct snd_soc_dai_ops cs35l56_sdw_dai_ops = {
-	.set_tdm_slot = cs35l56_sdw_dai_set_tdm_slot,
 	.shutdown = cs35l56_sdw_dai_shutdown,
 	.hw_params = cs35l56_sdw_dai_hw_params,
 	.hw_free = cs35l56_sdw_dai_hw_free,
