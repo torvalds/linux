@@ -5497,12 +5497,12 @@ static bool try_to_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
 	bool need_rotate = false, should_age = false, retried = false;
 	int swappiness = get_swappiness(lruvec, sc);
 	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
-	/*
-	 * Avoid aging the lagging, unpreferred type at extreme swappiness;
-	 * rely on imbalanced aging once priority reaches AGING_PRIORITY
-	 */
+	bool extreme_swappiness = swappiness <= MIN_SWAPPINESS + 1 ||
+				  swappiness >= MAX_SWAPPINESS;
+
+	/* Defer drained aging at extreme swappiness until pressure increases */
 	bool allow_drained_age = sc->priority < DEF_PRIORITY &&
-		swappiness > MIN_SWAPPINESS + 1 && swappiness < MAX_SWAPPINESS;
+		(!extreme_swappiness || sc->priority <= AGING_PRIORITY);
 
 	/*
 	 * Proactive reclaim initiated by userspace for anonymous memory only.
