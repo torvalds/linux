@@ -704,7 +704,7 @@ static int nzxt_smart2_hid_raw_event(struct hid_device *hdev,
 	return 0;
 }
 
-static int __maybe_unused nzxt_smart2_hid_reset_resume(struct hid_device *hdev)
+static int nzxt_smart2_hid_reset_resume(struct hid_device *hdev)
 {
 	struct drvdata *drvdata = hid_get_drvdata(hdev);
 
@@ -807,9 +807,7 @@ static struct hid_driver nzxt_smart2_hid_driver = {
 	.probe = nzxt_smart2_hid_probe,
 	.remove = nzxt_smart2_hid_remove,
 	.raw_event = nzxt_smart2_hid_raw_event,
-#ifdef CONFIG_PM
-	.reset_resume = nzxt_smart2_hid_reset_resume,
-#endif
+	.reset_resume = pm_ptr(nzxt_smart2_hid_reset_resume),
 };
 
 static int __init nzxt_smart2_init(void)
