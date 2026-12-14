@@ -44,14 +44,6 @@
 
 #define MNSEC_PER_SEC			(NSEC_PER_SEC >> 20)
 
-/* KVM_IRQ_LINE irq field index values */
-#define KVM_LOONGSON_IRQ_TYPE_SHIFT	24
-#define KVM_LOONGSON_IRQ_TYPE_MASK	0xff
-#define KVM_LOONGSON_IRQ_VCPU_SHIFT	16
-#define KVM_LOONGSON_IRQ_VCPU_MASK	0xff
-#define KVM_LOONGSON_IRQ_NUM_SHIFT	0
-#define KVM_LOONGSON_IRQ_NUM_MASK	0xffff
-
 typedef union loongarch_instruction  larch_inst;
 typedef int (*exit_handle_fn)(struct kvm_vcpu *, int);
 
@@ -70,7 +62,6 @@ void kvm_own_fpu(struct kvm_vcpu *vcpu);
 void kvm_lose_fpu(struct kvm_vcpu *vcpu);
 void kvm_save_fpu(struct loongarch_fpu *fpu);
 void kvm_restore_fpu(struct loongarch_fpu *fpu);
-void kvm_restore_fcsr(struct loongarch_fpu *fpu);
 
 #ifdef CONFIG_CPU_HAS_LSX
 int kvm_own_lsx(struct kvm_vcpu *vcpu);
