@@ -3213,39 +3213,16 @@ static inline bool folio_maybe_mapped_shared(struct folio *folio)
 }
 
 /**
- * folio_expected_ref_count - calculate the expected folio refcount
+ * folio_expected_unmapped_ref_count - expected refcount ignoring page table
+ *				       mappings
  * @folio: the folio
  *
- * Calculate the expected folio refcount, taking references from the pagecache,
- * swapcache, private data (folio->private != NULL) and page table mappings into
- * account. Useful in combination with folio_ref_count() to detect unexpected
- * references (e.g., GUP or other temporary references).
+ * Like folio_expected_ref_count(), but without references from page table
+ * mappings: any page table mapping will be detected as an unexpected reference.
  *
- * Does currently not consider references from the LRU cache. If the folio
- * was isolated from the LRU (which is the case during migration or split),
- * the LRU cache does not apply.
- *
- * Calling this function on an unmapped folio -- !folio_mapped() -- that is
- * locked will return a stable result.
- *
- * Calling this function on a mapped folio will not result in a stable result,
- * because nothing stops additional page table mappings from coming (e.g.,
- * fork()) or going (e.g., munmap()).
- *
- * Calling this function without the folio lock will also not result in a
- * stable result: for example, the folio might get dropped from the swapcache
- * concurrently.
- *
- * However, even when called without the folio lock or on a mapped folio,
- * this function can be used to detect unexpected references early (for example,
- * if it makes sense to even lock the folio and unmap it).
- *
- * The caller must add any reference (e.g., from folio_try_get()) it might be
- * holding itself to the result.
- *
- * Returns: the expected folio refcount.
+ * Returns: the expected folio refcount, excluding page table mappings.
  */
-static inline int folio_expected_ref_count(const struct folio *folio)
+static inline int folio_expected_unmapped_ref_count(const struct folio *folio)
 {
 	const int order = folio_order(folio);
 	int ref_count = 0;
@@ -3268,8 +3245,47 @@ static inline int folio_expected_ref_count(const struct folio *folio)
 		ref_count += folio_has_attached_private(folio);
 	}
 
+	return ref_count;
+}
+
+/**
+ * folio_expected_ref_count - calculate the expected folio refcount
+ * @folio: the folio
+ *
+ * Calculate the expected folio refcount, taking references from the pagecache,
+ * swapcache, private data (folio->private != NULL) and page table mappings into
+ * account. Useful in combination with folio_ref_count() to detect unexpected
+ * references (e.g., GUP or other temporary references).
+ *
+ * Does currently not consider references from the LRU cache. If the folio
+ * was isolated from the LRU (which is the case during migration or split),
+ * the LRU cache does not apply.
+ *
+ * Calling this function on an unmapped folio -- !folio_mapped() -- that is
+ * locked will return a stable result, unless it is a KSM folio: KSM can map
+ * these without the folio lock.
+ *
+ * Calling this function on a mapped folio will not result in a stable result,
+ * because nothing stops additional page table mappings from coming (e.g.,
+ * fork()) or going (e.g., munmap()).
+ *
+ * Calling this function without the folio lock will also not result in a
+ * stable result: for example, the folio might get dropped from the swapcache
+ * concurrently.
+ *
+ * However, even when called without the folio lock or on a mapped folio,
+ * this function can be used to detect unexpected references early (for example,
+ * if it makes sense to even lock the folio and unmap it).
+ *
+ * The caller must add any reference (e.g., from folio_try_get()) it might be
+ * holding itself to the result.
+ *
+ * Returns: the expected folio refcount.
+ */
+static inline int folio_expected_ref_count(const struct folio *folio)
+{
 	/* One reference per page table mapping. */
-	return ref_count + folio_mapcount(folio);
+	return folio_expected_unmapped_ref_count(folio) + folio_mapcount(folio);
 }
 
 #ifndef HAVE_ARCH_MAKE_FOLIO_ACCESSIBLE
