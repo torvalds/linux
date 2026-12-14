@@ -987,6 +987,9 @@ static int npcm7xx_en_pwm_fan(struct device *dev,
 	ret = of_property_read_u32(child, "reg", &pwm_port);
 	if (ret)
 		return ret;
+	if (pwm_port >= data->info->pwm_max_channel ||
+	    pwm_port >= NPCM7XX_PWM_MAX_CHN_NUM)
+		return -EINVAL;
 
 	data->pwm_present[pwm_port] = true;
 	ret = npcm7xx_pwm_config_set(data, pwm_port,
