@@ -48,12 +48,14 @@ enum ipa_rsrc_group_id {
 /* QSB configuration data for an SoC having IPA v4.1 */
 static const struct ipa_qsb_data ipa_qsb_data[] = {
 	[IPA_QSB_MASTER_DDR] = {
-		.max_writes	= 8,
-		.max_reads	= 12,
+		.max_writes		= 8,
+		.max_reads		= 12,
+		.max_reads_beats	= 120,
 	},
 	[IPA_QSB_MASTER_PCIE] = {
-		.max_writes	= 4,
-		.max_reads	= 12,
+		.max_writes		= 4,
+		.max_reads		= 12,
+		/* no outstanding read byte (beat) limit */
 	},
 };
 
