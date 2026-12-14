@@ -2379,10 +2379,11 @@ config SENSORS_SURFACE_FAN
 	  have a fan, like the Surface Pro 9.
 
 	  This makes the fan's current speed accessible through the hwmon
-	  system. It does not provide control over the fan, the firmware is
-	  responsible for that, this driver merely provides monitoring.
+	  system.  On devices that support it, fan1_min can request a minimum
+	  fan speed; the firmware still owns the fan curve.
 
-	  Select M or Y here, if you want to be able to read the fan's speed.
+	  Select M or Y here, if you want to be able to read the fan's speed
+	  and, on supported devices, set its minimum speed.
 
 config SENSORS_SURFACE_TEMP
 	tristate "Microsoft Surface Thermal Sensor Driver"
