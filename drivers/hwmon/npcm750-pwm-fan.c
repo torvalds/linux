@@ -997,9 +997,11 @@ static int npcm7xx_en_pwm_fan(struct device *dev,
 	if (ret)
 		return ret;
 
-	ret = npcm7xx_create_pwm_cooling(dev, child, data, pwm_port);
-	if (ret)
-		return ret;
+	if (IS_ENABLED(CONFIG_THERMAL_OF)) {
+		ret = npcm7xx_create_pwm_cooling(dev, child, data, pwm_port);
+		if (ret)
+			return ret;
+	}
 
 	fan_cnt = of_property_count_u8_elems(child, "fan-tach-ch");
 	if (fan_cnt < 1)
