@@ -461,6 +461,7 @@ const struct io_issue_def io_issue_defs[] = {
 		.issue			= io_read_mshot,
 	},
 	[IORING_OP_WAITID] = {
+		.buffer_select		= 1,
 		.async_size		= sizeof(struct io_waitid_async),
 		.prep			= io_waitid_prep,
 		.issue			= io_waitid,
@@ -800,6 +801,7 @@ const struct io_cold_def io_cold_defs[] = {
 	},
 	[IORING_OP_WAITID] = {
 		.name			= "WAITID",
+		.cleanup		= io_waitid_cleanup,
 	},
 	[IORING_OP_FUTEX_WAIT] = {
 		.name			= "FUTEX_WAIT",

@@ -343,6 +343,35 @@ enum io_uring_op {
 #define IORING_FSYNC_DATASYNC	(1U << 0)
 
 /*
+ * sqe->waitid_flags
+ *
+ * IORING_WAITID_MULTISHOT	Stay armed and post a CQE for every child that
+ *				changes state, with IORING_CQE_F_MORE set while
+ *				armed. cqe->res is the size of the child state
+ *				passed back, which goes either in the CQE with
+ *				IORING_WAITID_CQE32, or as a siginfo_t in a
+ *				provided buffer with IOSQE_BUFFER_SELECT.
+ *				sqe->addr2 must not be set. Terminates on
+ *				error, including -ECHILD when there are no
+ *				children left and -ENOBUFS when out of buffers.
+ *				WNOWAIT is not supported.
+ * IORING_WAITID_CQE32		Pass back the child state in cqe->big_cqe as a
+ *				struct io_uring_waitid_info. Needs a ring with
+ *				IORING_SETUP_CQE32 or IORING_SETUP_CQE_MIXED,
+ *				and sqe->addr2 must not be set. For single
+ *				shot, ->pid is 0 if WNOHANG found no child.
+ */
+#define IORING_WAITID_MULTISHOT		(1U << 0)
+#define IORING_WAITID_CQE32		(1U << 1)
+
+struct io_uring_waitid_info {
+	__u32	pid;
+	__u32	uid;
+	__s32	status;
+	__s32	code;
+};
+
+/*
  * sqe->timeout_flags
  *
  * IORING_TIMEOUT_IMMEDIATE_ARG:	If set, sqe->addr stores the timeout
