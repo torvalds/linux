@@ -666,8 +666,8 @@ static int cs35l56_sdw_dai_hw_params(struct snd_pcm_substream *substream,
 {
 	struct cs35l56_private *cs35l56 = snd_soc_component_get_drvdata(dai->component);
 	struct sdw_stream_runtime *sdw_stream = snd_soc_dai_get_dma_data(dai, substream);
-	struct sdw_stream_config sconfig;
-	struct sdw_port_config pconfig;
+	struct sdw_stream_config sconfig = { };
+	struct sdw_port_config pconfig = { };
 	int ret;
 
 	dev_dbg(cs35l56->base.dev, "%s: rate %d\n", __func__, params_rate(params));
@@ -678,22 +678,12 @@ static int cs35l56_sdw_dai_hw_params(struct snd_pcm_substream *substream,
 	if (!sdw_stream)
 		return -EINVAL;
 
-	memset(&sconfig, 0, sizeof(sconfig));
-	memset(&pconfig, 0, sizeof(pconfig));
+	snd_sdw_params_to_config(substream, params, &sconfig, &pconfig);
 
-	sconfig.frame_rate = params_rate(params);
-	sconfig.bps = snd_pcm_format_width(params_format(params));
-
-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
-		sconfig.direction = SDW_DATA_DIR_RX;
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
 		pconfig.num = CS35L56_SDW1_PLAYBACK_PORT;
-	} else {
-		sconfig.direction = SDW_DATA_DIR_TX;
+	else
 		pconfig.num = CS35L56_SDW1_CAPTURE_PORT;
-	}
-
-	sconfig.ch_count = params_channels(params);
-	pconfig.ch_mask = GENMASK(sconfig.ch_count - 1, 0);
 
 	ret = sdw_stream_add_slave(cs35l56->sdw_peripheral, &sconfig, &pconfig,
 				   1, sdw_stream);
