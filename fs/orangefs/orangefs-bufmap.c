@@ -194,6 +194,7 @@ orangefs_bufmap_free(struct orangefs_bufmap *bufmap)
 		bufmap->desc_array[i].folio_array = NULL;
 		bufmap->desc_array[i].folio_offsets = NULL;
 	}
+	kfree(bufmap->folio_array);
 	kfree(bufmap->page_array);
 	kfree(bufmap->desc_array);
 	bitmap_free(bufmap->buffer_index_array);
