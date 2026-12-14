@@ -467,6 +467,8 @@ static void finish_netfs_read(struct ceph_osd_request *req)
 	struct ceph_osd_req_op *op = &req->r_ops[0];
 	int err = req->r_result;
 	bool sparse = (op->op == CEPH_OSD_OP_SPARSE_READ);
+	/* A retried subrequest has already got the data up to ->transferred */
+	size_t remain = subreq->len - subreq->transferred;
 
 	ceph_update_read_metrics(&fsc->mdsc->metric, req->r_start_latency,
 				 req->r_end_latency, op->extent.length, err);
@@ -486,17 +488,18 @@ static void finish_netfs_read(struct ceph_osd_request *req)
 	if (err >= 0) {
 		if (sparse && err > 0)
 			err = ceph_sparse_ext_map_end(op);
-		if (err < subreq->len &&
+		if (err < remain &&
 		    subreq->rreq->origin != NETFS_UNBUFFERED_READ &&
 		    subreq->rreq->origin != NETFS_DIO_READ)
 			__set_bit(NETFS_SREQ_CLEAR_TAIL, &subreq->flags);
 		if (IS_ENCRYPTED(inode) && err > 0) {
 			err = ceph_fscrypt_decrypt_extents(inode,
-					osd_data->pages, subreq->start,
+					osd_data->pages,
+					subreq->start + subreq->transferred,
 					op->extent.sparse_ext,
 					op->extent.sparse_ext_cnt);
-			if (err > subreq->len)
-				err = subreq->len;
+			if (err > remain)
+				err = remain;
 		}
 		if (err > 0)
 			__set_bit(NETFS_SREQ_CLEAR_TAIL, &subreq->flags);
@@ -515,7 +518,7 @@ static void finish_netfs_read(struct ceph_osd_request *req)
 						 false, err,
 						 req->r_start_latency,
 						 req->r_end_latency);
-		subreq->transferred = err;
+		subreq->transferred += err;
 		err = 0;
 	}
 	subreq->error = err;
@@ -536,6 +539,7 @@ static bool ceph_netfs_issue_op_inline(struct netfs_io_subrequest *subreq)
 	struct ceph_mds_client *mdsc = ceph_sb_to_mdsc(inode->i_sb);
 	ssize_t err = 0;
 	size_t len;
+	u64 pos;
 	int mode;
 
 	if (rreq->origin != NETFS_UNBUFFERED_READ &&
@@ -543,7 +547,7 @@ static bool ceph_netfs_issue_op_inline(struct netfs_io_subrequest *subreq)
 		__set_bit(NETFS_SREQ_CLEAR_TAIL, &subreq->flags);
 	__clear_bit(NETFS_SREQ_COPY_TO_CACHE, &subreq->flags);
 
-	if (subreq->start >= inode->i_size)
+	if (subreq->start + subreq->transferred >= inode->i_size)
 		goto out;
 
 	/* We need to fetch the inline data. */
@@ -572,14 +576,16 @@ static bool ceph_netfs_issue_op_inline(struct netfs_io_subrequest *subreq)
 		return false;
 	}
 
-	if (subreq->start >= iinfo->inline_len) {
+	pos = subreq->start + subreq->transferred;
+	if (pos >= iinfo->inline_len) {
 		ceph_mdsc_put_request(req);
 		err = -ENODATA;
 		goto out;
 	}
 
-	len = min_t(size_t, iinfo->inline_len - subreq->start, subreq->len);
-	err = copy_to_iter(iinfo->inline_data + subreq->start, len, &subreq->io_iter);
+	len = min_t(size_t, iinfo->inline_len - pos,
+		    subreq->len - subreq->transferred);
+	err = copy_to_iter(iinfo->inline_data + pos, len, &subreq->io_iter);
 	if (err == 0) {
 		err = -EFAULT;
 	} else {
@@ -610,8 +616,13 @@ static int ceph_netfs_prepare_read(struct netfs_io_subrequest *subreq)
 	u64 objno, objoff;
 	u32 xlen;
 
-	/* Truncate the extent at the end of the current block */
-	ceph_calc_file_object_mapping(&ci->i_layout, subreq->start, subreq->len,
+	/*
+	 * Truncate the extent at the end of the current block.  A retry keeps
+	 * ->start and ->len and continues from ->start + ->transferred.
+	 */
+	ceph_calc_file_object_mapping(&ci->i_layout,
+				      subreq->start + subreq->transferred,
+				      subreq->len - subreq->transferred,
 				      &objno, &objoff, &xlen);
 	rreq->io_streams[0].sreq_max_len = umin(xlen, fsc->mount_options->rsize);
 	return 0;
@@ -629,7 +640,8 @@ static void ceph_netfs_issue_read(struct netfs_io_subrequest *subreq)
 	int err = 0;
 	u64 len;
 	bool sparse = IS_ENCRYPTED(inode) || ceph_test_mount_opt(fsc, SPARSEREAD);
-	u64 off = subreq->start;
+	/* A retry continues from where the previous attempt stopped. */
+	u64 off = subreq->start + subreq->transferred;
 	int extent_cnt;
 
 	if (ceph_inode_is_shutdown(inode)) {
@@ -645,7 +657,12 @@ static void ceph_netfs_issue_read(struct netfs_io_subrequest *subreq)
 	// PAGE_SIZE and fscrypt blocks are at most PAGE_SIZE.  What needs to
 	// happen is for the fscrypt driving to be moved into netfslib and the
 	// data in the cache also to be stored encrypted.
-	len = subreq->len;
+	len = subreq->len - subreq->transferred;
+	if (IS_ENCRYPTED(inode) &&
+	    WARN_ON_ONCE(!IS_ALIGNED(subreq->transferred, CEPH_FSCRYPT_BLOCK_SIZE))) {
+		err = -EIO;
+		goto out;
+	}
 	ceph_fscrypt_adjust_off_and_len(inode, &off, &len);
 
 	req = ceph_osdc_new_request(&fsc->client->osdc, &ci->i_layout, vino,
