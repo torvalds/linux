@@ -1745,6 +1745,7 @@ static void udf_load_logicalvolint(struct super_block *sb, struct kernel_extent_
 	uint16_t ident;
 	struct udf_sb_info *sbi = UDF_SB(sb);
 	struct logicalVolIntegrityDesc *lvid;
+	struct extent_ad next;
 	int indirections = 0;
 
 	while (++indirections <= UDF_MAX_LVID_NESTING) {
@@ -1768,6 +1769,11 @@ static void udf_load_logicalvolint(struct super_block *sb, struct kernel_extent_
 			return;
 
 		lvid = (struct logicalVolIntegrityDesc *)final_bh->b_data;
+		/*
+		 * lvid points into final_bh's data and the buffer can be
+		 * released below, so copy nextIntegrityExt first.
+		 */
+		next = lvid->nextIntegrityExt;
 		if (udf_lvid_valid(sb, lvid)) {
 			brelse(sbi->s_lvid_bh);
 			sbi->s_lvid_bh = final_bh;
@@ -1776,12 +1782,13 @@ static void udf_load_logicalvolint(struct super_block *sb, struct kernel_extent_
 				 "ignoring.\n",
 				 le32_to_cpu(lvid->numOfPartitions),
 				 le32_to_cpu(lvid->lengthOfImpUse));
+			brelse(final_bh);
 		}
 
-		if (lvid->nextIntegrityExt.extLength == 0)
+		if (next.extLength == 0)
 			return;
 
-		loc = leea_to_cpu(lvid->nextIntegrityExt);
+		loc = leea_to_cpu(next);
 	}
 
 	udf_warn(sb, "Too many LVID indirections (max %u), ignoring.\n",
