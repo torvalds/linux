@@ -753,7 +753,6 @@ static struct snd_soc_dai_driver cs35l56_dai[] = {
 			.rates = CS35L56_RATES,
 			.formats = CS35L56_RX_FORMATS,
 		},
-		.symmetric_rate = 1,
 		.ops = &cs35l56_sdw_dai_ops,
 	},
 	{
@@ -767,7 +766,6 @@ static struct snd_soc_dai_driver cs35l56_dai[] = {
 			.rates = CS35L56_RATES,
 			.formats = CS35L56_TX_FORMATS,
 		},
-		.symmetric_rate = 1,
 		.ops = &cs35l56_sdw_dai_ops,
 	},
 	{
