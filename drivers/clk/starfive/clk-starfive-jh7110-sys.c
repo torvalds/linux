@@ -367,7 +367,7 @@ static int __init jh7110_syscrg_probe(struct platform_device *pdev)
 		return PTR_ERR(priv->base);
 
 	/* Use fixed factor clocks if can not get the PLL clocks from DTS */
-	pllclk = clk_get(priv->dev, "pll0_out");
+	pllclk = devm_clk_get(priv->dev, "pll0_out");
 	if (IS_ERR(pllclk)) {
 		/* 24MHz -> 1000.0MHz */
 		priv->pll[0] = devm_clk_hw_register_fixed_factor(priv->dev, "pll0_out",
@@ -376,7 +376,8 @@ static int __init jh7110_syscrg_probe(struct platform_device *pdev)
 			return PTR_ERR(priv->pll[0]);
 	} else {
 		priv->pll_clk_nb.notifier_call = jh7110_pll0_clk_notifier_cb;
-		ret = clk_notifier_register(pllclk, &priv->pll_clk_nb);
+		ret = devm_clk_notifier_register(priv->dev, pllclk,
+						 &priv->pll_clk_nb);
 		if (ret)
 			return ret;
 		priv->pll[0] = NULL;

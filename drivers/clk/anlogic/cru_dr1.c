@@ -187,6 +187,8 @@ int dr1_cru_clk_register(struct device *dev, void __iomem *base,
 	if (!priv)
 		return -ENOMEM;
 
+	priv->num = nr_clks;
+
 	for (i = 0; i < nr_clks; i++) {
 		const struct cru_clk *clk = &clks[i];
 
@@ -199,8 +201,6 @@ int dr1_cru_clk_register(struct device *dev, void __iomem *base,
 
 		priv->hws[i] = clk->hw;
 	}
-
-	priv->num = nr_clks;
 
 	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, priv);
 	if (ret)

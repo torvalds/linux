@@ -2361,6 +2361,7 @@ static struct platform_driver bcm2835_clk_driver = {
 	.driver = {
 		.name = "bcm2835-clk",
 		.of_match_table = bcm2835_clk_of_match,
+		.suppress_bind_attrs = true,
 	},
 	.probe          = bcm2835_clk_probe,
 };

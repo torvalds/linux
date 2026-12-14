@@ -407,14 +407,18 @@ struct clk *icst_clk_register(struct device *dev,
 		.reg_stride = 4,
 	};
 	struct regmap *map;
+	struct clk *clk;
 
 	map = regmap_init_mmio(dev, base, &icst_regmap_conf);
 	if (IS_ERR(map)) {
 		pr_err("could not initialize ICST regmap\n");
 		return ERR_CAST(map);
 	}
-	return icst_clk_setup(dev, desc, name, parent_name, map,
-			      ICST_VERSATILE);
+	clk = icst_clk_setup(dev, desc, name, parent_name, map, ICST_VERSATILE);
+	if (IS_ERR(clk))
+		regmap_exit(map);
+
+	return clk;
 }
 EXPORT_SYMBOL_GPL(icst_clk_register);
 
@@ -562,11 +566,16 @@ static void __init of_syscon_icst_setup(struct device_node *np)
 	/* Parent clock name is not the same as node parent */
 	parent_name = of_clk_get_parent_name(np, 0);
 	name = kasprintf(GFP_KERNEL, "%pOFP", np);
+	if (!name) {
+		of_node_put(parent);
+		return;
+	}
 
 	regclk = icst_clk_setup(NULL, &icst_desc, name, parent_name, map, ctype);
 	if (IS_ERR(regclk)) {
 		pr_err("error setting up syscon ICST clock %s\n", name);
 		kfree(name);
+		of_node_put(parent);
 		return;
 	}
 	of_clk_add_provider(np, of_clk_src_simple_get, regclk);
