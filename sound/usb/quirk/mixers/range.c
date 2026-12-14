@@ -5,7 +5,6 @@
  * Copyright (c) 2002 by Takashi Iwai <tiwai@suse.de>
  */
 
-#include <linux/glob.h>
 #include <linux/string.h>
 #include <linux/usb.h>
 
@@ -115,8 +114,11 @@ static const struct usb_mixer_range_map mixer_range_quirks[] = {
 	    .min = -10880 } }, /* Mute below this value */
 	/* TTGK Technology ECHO-A */
 	{ USB_ID(0x3302, 0x12c5),
-	  { .name = "PCM Playback Volume", .flags = USB_MIXER_RANGE_MIN,
+	  { .iface = 0, .unit = 16, .flags = USB_MIXER_RANGE_MIN,
 	    .min = -14464 } }, /* Mute below -56.5 dB */
+	{ USB_ID(0x3302, 0x12c5),
+	  { .name = "PCM Playback Volume", .flags = USB_MIXER_RANGE_MIN,
+	    .min = -14464 } }, /* Preserve the legacy name match */
 };
 
 /* Apply special range quirks before the table-driven ones. */
@@ -179,7 +181,7 @@ snd_usb_mixer_lookup_range_quirk(struct usb_mixer_elem_info *cval,
 		if (mixer_range_quirks[i].usb_id != chip->usb_id)
 			continue;
 		range = &mixer_range_quirks[i].range;
-		if (glob_match(range->name, kctl->id.name))
+		if (snd_usb_mixer_range_matches(cval, kctl, range))
 			return range;
 	}
 	return NULL;

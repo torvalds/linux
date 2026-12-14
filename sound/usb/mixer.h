@@ -14,9 +14,11 @@ enum {
 };
 
 struct usb_mixer_range {
-	const char *name;	/* ALSA control name pattern */
+	const char *name;	/* ALSA control name pattern, otherwise iface/unit */
 	unsigned int flags;
 	int min, max, res;
+	u8 iface;
+	u8 unit;
 };
 
 struct usbmix_connector_map {
@@ -39,6 +41,10 @@ struct usb_mixer_interface {
 
 	/* the usb audio specification version this interface complies to */
 	int protocol;
+
+	/* parsed mixer range overrides for this interface */
+	struct usb_mixer_range *range_overrides;
+	unsigned int num_range_overrides;
 
 	/* optional connector delegation map */
 	const struct usbmix_connector_map *connector_map;
@@ -113,8 +119,13 @@ struct usb_mixer_elem_info {
 	u8 get_cur_broken;
 	u8 num_outputs;
 	bool v2_mixer;
+	bool is_feature_unit;
 	void *private_data;
 };
+
+bool snd_usb_mixer_range_matches(struct usb_mixer_elem_info *cval,
+				 struct snd_kcontrol *kctl,
+				 const struct usb_mixer_range *range);
 
 int snd_usb_create_mixer(struct snd_usb_audio *chip, int ctrlif);
 void snd_usb_mixer_disconnect(struct usb_mixer_interface *mixer);
