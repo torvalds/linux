@@ -3134,12 +3134,12 @@ static void ublk_stop_dev(struct ublk_device *ub)
 	}
 	mutex_unlock(&ub->mutex);
 
+	/* wake a START_DEV waiting for the device to get ready */
+	wake_up_var(&ub->nr_queue_ready);
+
 	/* no server: nothing to cancel */
 	if (!file)
 		return;
-
-	/* wake a START_DEV waiting for the device to get ready */
-	wake_up_var(&ub->nr_queue_ready);
 	ublk_cancel_dev(ub);
 	__fput_sync(file);
 }
@@ -4595,12 +4595,14 @@ static bool ublk_validate_user_pid(struct ublk_device *ub, pid_t ublksrv_pid)
 
 static bool ublk_dev_ready_or_stopping(const struct ublk_device *ub)
 {
-	return ublk_dev_ready(ub) || test_bit(UB_STATE_STOPPING, &ub->state);
+	return ublk_dev_ready(ub) || test_bit(UB_STATE_STOPPING, &ub->state) ||
+		test_bit(UB_STATE_DELETED, &ub->state);
 }
 
 /*
  * Wait until all queues have fetched their I/O commands, or STOP_DEV set
- * UB_STATE_STOPPING, and return with ub->mutex held. The queues stay
+ * UB_STATE_STOPPING, and return with ub->mutex held (or -ENODEV without
+ * holding ub->mutex if DEL_DEV set UB_STATE_DELETED). The queues stay
  * canceling if this round saw a cancel, see ublk_queue_reset_io_flags().
  * Ready may regress between wakeup and mutex_lock() (F_BATCH UNPREP,
  * daemon death), so re-check it under the mutex and wait again.
@@ -4613,6 +4615,10 @@ static int ublk_wait_dev_ready_and_lock(struct ublk_device *ub)
 			return -EINTR;
 
 		mutex_lock(&ub->mutex);
+		if (test_bit(UB_STATE_DELETED, &ub->state)) {
+			mutex_unlock(&ub->mutex);
+			return -ENODEV;
+		}
 		if (ublk_dev_ready_or_stopping(ub))
 			return 0;
 		mutex_unlock(&ub->mutex);
@@ -4702,8 +4708,9 @@ static int ublk_ctrl_start_dev(struct ublk_device *ub,
 		};
 	}
 
-	if (ublk_wait_dev_ready_and_lock(ub))
-		return -EINTR;
+	ret = ublk_wait_dev_ready_and_lock(ub);
+	if (ret)
+		return ret;
 
 	if (!ublk_validate_user_pid(ub, ublksrv_pid)) {
 		ret = -EINVAL;
@@ -5328,8 +5335,9 @@ static int ublk_ctrl_end_recovery(struct ublk_device *ub,
 	pr_devel("%s: Waiting for all FETCH_REQs, dev id %d...\n", __func__,
 		 header->dev_id);
 
-	if (ublk_wait_dev_ready_and_lock(ub))
-		return -EINTR;
+	ret = ublk_wait_dev_ready_and_lock(ub);
+	if (ret)
+		return ret;
 
 	pr_devel("%s: All FETCH_REQs received, dev id %d\n", __func__,
 		 header->dev_id);
