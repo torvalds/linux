@@ -2793,6 +2793,13 @@ config SND_SOC_WM8962
 	tristate "Wolfson Microelectronics WM8962 CODEC"
 	depends on I2C && INPUT
 
+config SND_SOC_WM8962_IRQ
+	bool "GPIO interrupt support for WM8962"
+	depends on SND_SOC_WM8962 && GPIOLIB
+	select GPIOLIB_IRQCHIP
+	help
+	  Say yes to enable GPIO interrupt support for the WM8962 codec.
+
 config SND_SOC_WM8971
 	tristate
 	depends on I2C
