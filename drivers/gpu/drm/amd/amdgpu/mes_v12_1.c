@@ -660,6 +660,8 @@ static int mes_v12_1_misc_op(struct amdgpu_mes *mes,
 			MESAPI_MISC__CHANGE_CONFIG_OPTION_LIMIT_SINGLE_PROCESS;
 		misc_pkt.change_config.option.bits.limit_single_process =
 			input->change_config.option.limit_single_process;
+		/* The scheduler pipe is the one that enforces this. */
+		pipe = AMDGPU_MES_SCHED_PIPE;
 		break;
 	case MES_MISC_OP_SETUP_MES_DBGEXT:
 		/* The log buffer attaches to the pipe that receives this packet. */
