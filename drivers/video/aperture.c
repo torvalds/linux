@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 #include <linux/aperture.h>
+#include <linux/console.h>
 #include <linux/device.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
@@ -309,7 +310,8 @@ EXPORT_SYMBOL(aperture_remove_conflicting_devices);
  * framebuffer or a console. This is useful if you have a VGA-compatible
  * PCI graphics device with framebuffers in non-BAR locations. Drivers
  * should acquire ownership of those memory areas and afterwards call
- * this helper to release remaining VGA devices.
+ * this helper to release remaining VGA devices. If @pdev is NULL, the
+ * helper releases the VGA resources unconditionally.
  *
  * If your hardware has its framebuffers accessible via PCI BARS, use
  * aperture_remove_conflicting_pci_devices() instead. The function will
@@ -324,11 +326,19 @@ EXPORT_SYMBOL(aperture_remove_conflicting_devices);
  */
 int __aperture_remove_legacy_vga_devices(struct pci_dev *pdev)
 {
+	/*
+	 * If this is the primary adapter, there could be a VGA device
+	 * that consumes the VGA framebuffer I/O range. Remove this
+	 * device as well.
+	 */
+	if (pdev && pdev != vga_default_device())
+		return 0;
+
 	/* VGA framebuffer */
 	aperture_detach_devices(VGA_FB_PHYS_BASE, VGA_FB_PHYS_SIZE);
 
 	/* VGA textmode console */
-	return vga_remove_vgacon(pdev);
+	return vgacon_remove();
 }
 EXPORT_SYMBOL(__aperture_remove_legacy_vga_devices);
 
@@ -347,7 +357,7 @@ EXPORT_SYMBOL(__aperture_remove_legacy_vga_devices);
 int aperture_remove_conflicting_pci_devices(struct pci_dev *pdev, const char *name)
 {
 	resource_size_t base, size;
-	int bar, ret = 0;
+	int bar;
 
 	sysfb_disable(&pdev->dev);
 
@@ -360,15 +370,6 @@ int aperture_remove_conflicting_pci_devices(struct pci_dev *pdev, const char *na
 		aperture_detach_devices(base, size);
 	}
 
-	/*
-	 * If this is the primary adapter, there could be a VGA device
-	 * that consumes the VGA framebuffer I/O range. Remove this
-	 * device as well.
-	 */
-	if (pdev == vga_default_device())
-		ret = __aperture_remove_legacy_vga_devices(pdev);
-
-	return ret;
-
+	return __aperture_remove_legacy_vga_devices(pdev);
 }
 EXPORT_SYMBOL(aperture_remove_conflicting_pci_devices);

@@ -1208,5 +1208,40 @@ void vgacon_register_screen(struct screen_info *si)
 	vga_si = si;
 }
 
+/**
+ * vgacon_remove - deactivate VGA console
+ *
+ * Unbind and unregister vgacon. Can be called by GPU drivers
+ * on initialization to make sure VGA register access done by
+ * vgacon will not disturb the device.
+ *
+ * Returns:
+ * 0 on success, or a negative errno code otherwise
+ */
+int vgacon_remove(void)
+{
+#if defined(CONFIG_DUMMY_CONSOLE)
+	int ret = 0;
+
+	scoped_guard(console_lock) {
+		if (con_is_bound(&vga_con))
+			ret = do_take_over_console(&dummy_con, 0,
+						   MAX_NR_CONSOLES - 1, 1);
+		if (!ret) {
+			ret = do_unregister_con_driver(&vga_con);
+
+			/* Ignore "already unregistered". */
+			if (ret == -ENODEV)
+				ret = 0;
+		}
+	}
+
+	return ret;
+#else
+	return -ENODEV;
+#endif
+}
+EXPORT_SYMBOL(vgacon_remove);
+
 MODULE_DESCRIPTION("VGA based console driver");
 MODULE_LICENSE("GPL");
