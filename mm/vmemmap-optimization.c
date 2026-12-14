@@ -393,7 +393,12 @@ static int vmemmap_optimize_pte(pte_t *pte, unsigned long addr,
 		dst = vmemmap_dup_page_from_list(src, walk->vmemmap_pages);
 	}
 
-	list_add(&src->lru, walk->vmemmap_pages);
+	/*
+	 * Keep unused replacement pages at the front for later non-optimizable
+	 * PTEs, and displaced backing pages in address order for rollback.
+	 */
+	list_add_tail(&src->lru, walk->vmemmap_pages);
+
 	/*
 	 * Map the shared tail page writable intentionally. A lockless get that
 	 * read a non-zero refcount before the remap can still do its cmpxchg
@@ -412,10 +417,10 @@ static int vmemmap_restore_pte(pte_t *pte, unsigned long addr,
 	const struct folio *folio = page_folio(page);
 	struct page *src = pte_page(ptep_get(pte)), *dst;
 
-	if (unlikely(!vmemmap_optimizable_pfn(page_to_pfn(page), folio_order(folio))))
-		return 0;
-
-	VM_WARN_ON_ONCE(folio_vmemmap_shared_tail_page(folio) != src);
+	if (likely(vmemmap_optimizable_pfn(page_to_pfn(page), folio_order(folio))))
+		VM_WARN_ON_ONCE(folio_vmemmap_shared_tail_page(folio) != src);
+	else
+		list_add_tail(&src->lru, walk->vmemmap_pages);
 	dst = vmemmap_dup_page_from_list(src, walk->vmemmap_pages);
 	set_pte_at(&init_mm, addr, pte, mk_pte(dst, PAGE_KERNEL));
 
@@ -464,8 +469,8 @@ int vmemmap_pteify_folio(const struct folio *folio, unsigned long flags)
 /**
  * vmemmap_optimize_folio - optimize the vmemmap backing of a folio
  * @folio:	folio whose vmemmap pages should be optimized.
- * @vmemmap_pages: list holding replacement pages for the remap and displaced
- *		backing pages for the caller to free.
+ * @vmemmap_pages: list accumulating unused replacement pages and displaced
+ *                 backing pages for the caller to free.
  * @flags:	vmemmap remap control flags passed to vmemmap_remap_walk.
  *
  * Remap @folio's vmemmap so optimizable entries point at the shared tail page
@@ -482,13 +487,15 @@ int vmemmap_pteify_folio(const struct folio *folio, unsigned long flags)
 int vmemmap_optimize_folio(const struct folio *folio,
 		struct list_head *vmemmap_pages, unsigned long flags)
 {
+	/* Stage this folio's vmemmap pages separately for rollback. */
+	LIST_HEAD(folio_vmemmap_pages);
 	unsigned long start = (unsigned long)folio_page(folio, 0);
 	unsigned long end = start + folio_vmemmap_size(folio);
 	gfp_t gfp_mask = GFP_KERNEL | __GFP_NOWARN;
 	int ret, nid = folio_nid(folio);
 	struct vmemmap_remap_walk walk = {
 		.remap_pte	= vmemmap_optimize_pte,
-		.vmemmap_pages	= vmemmap_pages,
+		.vmemmap_pages	= &folio_vmemmap_pages,
 		.flags		= flags,
 	};
 
@@ -504,17 +511,18 @@ int vmemmap_optimize_folio(const struct folio *folio,
 	if (!vmemmap_optimizable_order(folio_order(folio)))
 		return -EOPNOTSUPP;
 
-	ret = vmemmap_alloc_page_list(vmemmap_pages, VMEMMAP_OPTIMIZATION_PAGES,
+	ret = vmemmap_alloc_page_list(&folio_vmemmap_pages, VMEMMAP_OPTIMIZATION_PAGES,
 				      nid, gfp_mask);
 	if (ret)
 		return ret;
 
 	ret = vmemmap_remap_range(start, end, &walk);
-	if (!ret || !walk.nr_walked)
-		return ret;
-
-	end = start + walk.nr_walked * PAGE_SIZE;
-	vmemmap_restore_range(start, end, vmemmap_pages, 0);
+	if (ret && walk.nr_walked) {
+		end = start + walk.nr_walked * PAGE_SIZE;
+		vmemmap_restore_range(start, end, &folio_vmemmap_pages, 0);
+	}
+	/* Return pages left on @folio_vmemmap_pages for the caller to free. */
+	list_splice(&folio_vmemmap_pages, vmemmap_pages);
 
 	return ret;
 }
