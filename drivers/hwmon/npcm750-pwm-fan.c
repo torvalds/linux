@@ -981,8 +981,8 @@ static int npcm7xx_en_pwm_fan(struct device *dev,
 {
 	u8 *fan_ch;
 	u32 pwm_port;
-	int ret, fan_cnt;
-	u8 index, ch;
+	int ret, fan_cnt, ch;
+	u8 index;
 
 	ret = of_property_read_u32(child, "reg", &pwm_port);
 	if (ret)
@@ -1012,6 +1012,11 @@ static int npcm7xx_en_pwm_fan(struct device *dev,
 	ret = of_property_read_u8_array(child, "fan-tach-ch", fan_ch, fan_cnt);
 	if (ret)
 		return ret;
+
+	for (ch = 0; ch < fan_cnt; ch++) {
+		if (fan_ch[ch] >= NPCM7XX_FAN_MAX_CHN_NUM)
+			return -EINVAL;
+	}
 
 	for (ch = 0; ch < fan_cnt; ch++) {
 		index = fan_ch[ch];
