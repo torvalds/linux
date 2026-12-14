@@ -745,7 +745,7 @@ static struct snd_soc_dai_driver cs35l56_dai[] = {
 	{
 		.name = "cs35l56-sdw1",
 		.id = 1,
-		.base = CS35L56_SDW1_PLAYBACK_PORT,
+		.base = CS35L56_IT21_PLAYBACK_PORT,
 		.playback = {
 			.stream_name = "SDW1 Playback",
 			.channels_min = 1,
@@ -759,7 +759,7 @@ static struct snd_soc_dai_driver cs35l56_dai[] = {
 	{
 		.name = "cs35l56-ot127",
 		.id = 2,
-		.base = CS35L56_SDW1_CAPTURE_PORT,
+		.base = CS35L56_OT127_CAPTURE_PORT,
 		.capture = {
 			.stream_name = "OT127",
 			.channels_min = 1,
