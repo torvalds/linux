@@ -999,7 +999,7 @@ static int udf_encode_fh(struct inode *inode, __u32 *fh, int *lenp,
 		location = UDF_I(parent)->i_location;
 		fid->udf.parent_block = location.logicalBlockNum;
 		fid->udf.parent_partref = location.partitionReferenceNum;
-		fid->udf.parent_generation = inode->i_generation;
+		fid->udf.parent_generation = parent->i_generation;
 		*lenp = 5;
 		type = FILEID_UDF_WITH_PARENT;
 	}
