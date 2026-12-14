@@ -1644,6 +1644,10 @@ static vm_fault_t insert_pmd(struct vm_area_struct *vma, unsigned long addr,
 		const unsigned long pfn = fop.is_folio ? folio_pfn(fop.folio) :
 					  fop.pfn;
 
+		/* We may have raced a fault which installed a page table. */
+		if (!pmd_present(*pmd) || !pmd_leaf(*pmd))
+			goto out_unlock;
+
 		if (write) {
 			if (pmd_pfn(*pmd) != pfn) {
 				WARN_ON_ONCE(!is_huge_zero_pmd(*pmd));
@@ -1654,6 +1658,11 @@ static vm_fault_t insert_pmd(struct vm_area_struct *vma, unsigned long addr,
 			if (pmdp_set_access_flags(vma, addr, pmd, entry, 1))
 				update_mmu_cache_pmd(vma, addr, pmd);
 		}
+		goto out_unlock;
+	}
+
+	if (!vma_may_populate_pgtable(vma)) {
+		ret = VM_FAULT_SIGBUS;
 		goto out_unlock;
 	}
 
@@ -1776,6 +1785,10 @@ static vm_fault_t insert_pud(struct vm_area_struct *vma, unsigned long addr,
 		const unsigned long pfn = fop.is_folio ? folio_pfn(fop.folio) :
 					  fop.pfn;
 
+		/* We may have raced a fault which installed a page table. */
+		if (!pud_present(*pud) || !pud_leaf(*pud))
+			goto out_unlock;
+
 		if (write) {
 			if (WARN_ON_ONCE(pud_pfn(*pud) != pfn))
 				goto out_unlock;
@@ -1784,6 +1797,11 @@ static vm_fault_t insert_pud(struct vm_area_struct *vma, unsigned long addr,
 			if (pudp_set_access_flags(vma, addr, pud, entry, 1))
 				update_mmu_cache_pud(vma, addr, pud);
 		}
+		goto out_unlock;
+	}
+
+	if (!vma_may_populate_pgtable(vma)) {
+		ret = VM_FAULT_SIGBUS;
 		goto out_unlock;
 	}
 
@@ -2985,6 +3003,10 @@ int move_pages_huge_pmd(struct mm_struct *mm, pmd_t *dst_pmd, pmd_t *src_pmd, pm
 	if (unlikely(!pmd_same(*src_pmd, src_pmdval) ||
 		     !pmd_same(*dst_pmd, dst_pmdval))) {
 		err = -EAGAIN;
+		goto unlock_ptls;
+	}
+	if (!vma_may_populate_pgtable(dst_vma)) {
+		err = -EFAULT;
 		goto unlock_ptls;
 	}
 	if (src_folio) {
