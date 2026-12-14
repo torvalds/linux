@@ -444,10 +444,45 @@ marvel_specify_io7(char *str)
 }
 __setup("io7=", marvel_specify_io7);
 
+/*
+ * The console leaves a CPU rendezvous flag at offset 0x140 in its shared
+ * area. While it is set, the PALcode parks every secondary CPU at an
+ * arbitrary instruction on its 128th interval-timer tick, until the primary's
+ * own 128th tick. Clear it before the timer starts, when no CPU can be parked
+ * yet.
+ *
+ * The PALcode finds the area through a base address at offset 0x1a8 of its
+ * per-CPU scratch area, which Linux cannot read. The UNIX PALcode never
+ * writes that slot, so the console sets it. Console V7.3 on an ES47 sets it
+ * to 0, so the area starts at physical 0, and the other fields read there
+ * (the primary CPU ID at 0x100, the CPU bitmap offset at 0x130) agree.
+ */
+#define MARVEL_CONSOLE_RENDEZVOUS	0x140UL
+
+static void __init
+marvel_clear_console_rendezvous(void)
+{
+	unsigned long *flag = phys_to_virt(MARVEL_CONSOLE_RENDEZVOUS);
+	unsigned long old;
+
+	if (!IS_ENABLED(CONFIG_SMP))
+		return;
+
+	old = READ_ONCE(*flag);
+	if (!old)
+		return;
+
+	pr_info("marvel: clearing console CPU rendezvous flag (%lx)\n", old);
+	WRITE_ONCE(*flag, 0);
+	mb();	/* the store reaches memory before the timer starts */
+}
+
 void __init
 marvel_init_arch(void)
 {
 	struct io7 *io7;
+
+	marvel_clear_console_rendezvous();
 
 	/* With multiple PCI busses, we play with I/O as physical addrs.  */
 	ioport_resource.end = ~0UL;
