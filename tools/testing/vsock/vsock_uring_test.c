@@ -153,7 +153,7 @@ static void vsock_io_uring_server(const struct test_opts *opts,
 
 		sqe = io_uring_get_sqe(&ring);
 		iovec.iov_base = data + recv_len;
-		iovec.iov_len = data_len;
+		iovec.iov_len = data_len - recv_len;
 
 		io_uring_prep_readv(sqe, fd, &iovec, 1, 0);
 
