@@ -1335,6 +1335,10 @@ static int test_dev_header_create(struct sk_buff *skb, struct net_device *dev,
 	struct kunit *test = current->kunit_test;
 	struct mctp_test_llhdr *hdr;
 
+	/* no daddr if the neighbour lookup fails; AF_PACKET may omit saddr */
+	if (!daddr || !saddr)
+		return -EINVAL;
+
 	hdr = skb_push(skb, sizeof(*hdr));
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, hdr);
 	skb_reset_mac_header(skb);
@@ -1346,6 +1350,11 @@ static int test_dev_header_create(struct sk_buff *skb, struct net_device *dev,
 	return 0;
 }
 
+static void mctp_test_destroy_dev_action(void *data)
+{
+	mctp_test_destroy_dev(data);
+}
+
 /* Test the dst_output path for a gateway-routed skb: we should have it
  * lookup the nexthop EID in the neighbour table, and call into
  * header_ops->create to resolve that to a lladdr. Our mock header_ops->create
@@ -1355,45 +1364,55 @@ static void mctp_test_route_gw_output(struct kunit *test)
 {
 	const unsigned char haddr_self[MCTP_TEST_LLADDR_LEN] = { 0xaa, 0x03 };
 	const unsigned char haddr_peer[MCTP_TEST_LLADDR_LEN] = { 0xaa, 0x02 };
-	const struct header_ops ops = {
+	static const struct header_ops ops = {
 		.create = test_dev_header_create,
 	};
-	struct mctp_neigh neigh = { 0 };
 	struct mctp_test_llhdr *ll_hdr;
 	struct mctp_dst dst = { 0 };
 	struct mctp_hdr hdr = { 0 };
 	struct mctp_test_dev *dev;
+	struct mctp_neigh *neigh;
 	struct sk_buff *skb;
 	unsigned char *buf;
 	int i, rc;
 
 	dev = mctp_test_create_dev_lladdr(sizeof(haddr_self), haddr_self);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev);
+	rc = kunit_add_action_or_reset(test, mctp_test_destroy_dev_action, dev);
+	KUNIT_ASSERT_EQ(test, rc, 0);
 	dev->ndev->header_ops = &ops;
+
+	/* simple mctp_neigh_add for the gateway (not dest!) endpoint. Device
+	 * unregister removes and frees it.
+	 */
+	neigh = kzalloc_obj(*neigh);
+	KUNIT_ASSERT_NOT_NULL(test, neigh);
+	INIT_LIST_HEAD(&neigh->list);
+	neigh->dev = dev->mdev;
+	mctp_dev_hold(neigh->dev);
+	neigh->eid = 9;
+	neigh->source = MCTP_NEIGH_STATIC;
+	memcpy(neigh->ha, haddr_peer, sizeof(haddr_peer));
+	mutex_lock(&init_net.mctp.neigh_lock);
+	list_add_rcu(&neigh->list, &init_net.mctp.neighbours);
+	mutex_unlock(&init_net.mctp.neigh_lock);
+
+	/* construct enough for a future link-layer header, the provided
+	 * mctp header, and 4 bytes of data
+	 */
+	skb = alloc_skb(sizeof(*ll_hdr) + sizeof(hdr) + 4, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, skb);
 
 	dst.dev = dev->mdev;
 	mctp_dev_hold(dst.dev);
 	dst.mtu = 68;
 	dst.nexthop = 9;
 
-	/* simple mctp_neigh_add for the gateway (not dest!) endpoint */
-	INIT_LIST_HEAD(&neigh.list);
-	neigh.dev = dev->mdev;
-	mctp_dev_hold(dev->mdev);
-	neigh.eid = 9;
-	neigh.source = MCTP_NEIGH_STATIC;
-	memcpy(neigh.ha, haddr_peer, sizeof(haddr_peer));
-	list_add_rcu(&neigh.list, &init_net.mctp.neighbours);
-
 	hdr.ver = 1;
 	hdr.src = 8;
 	hdr.dest = 10;
 	hdr.flags_seq_tag = FL_S | FL_E | FL_TO;
 
-	/* construct enough for a future link-layer header, the provided
-	 * mctp header, and 4 bytes of data
-	 */
-	skb = alloc_skb(sizeof(*ll_hdr) + sizeof(hdr) + 4, GFP_KERNEL);
 	skb->dev = dev->ndev;
 	__mctp_cb(skb);
 
@@ -1411,14 +1430,16 @@ static void mctp_test_route_gw_output(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, rc, 0);
 
 	mctp_dst_release(&dst);
-	list_del_rcu(&neigh.list);
-	mctp_dev_put(dev->mdev);
 
 	/* check that we have our header created with the correct neighbour */
-	ll_hdr = (void *)skb_mac_header(skb);
-	KUNIT_EXPECT_EQ(test, ll_hdr->magic, mctp_test_llhdr_magic);
-	KUNIT_EXPECT_MEMEQ(test, ll_hdr->src, haddr_self, sizeof(haddr_self));
-	KUNIT_EXPECT_MEMEQ(test, ll_hdr->dst, haddr_peer, sizeof(haddr_peer));
+	if (!rc) {
+		ll_hdr = (void *)skb_mac_header(skb);
+		KUNIT_EXPECT_EQ(test, ll_hdr->magic, mctp_test_llhdr_magic);
+		KUNIT_EXPECT_MEMEQ(test, ll_hdr->src, haddr_self,
+				   sizeof(haddr_self));
+		KUNIT_EXPECT_MEMEQ(test, ll_hdr->dst, haddr_peer,
+				   sizeof(haddr_peer));
+	}
 	kfree_skb(skb);
 }
 
