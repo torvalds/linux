@@ -295,4 +295,81 @@ mod tests {
 
         Ok(())
     }
+
+    // On 32-bit ARM, `core` formats `u64` with `__aeabi_uldivmod()`, which is
+    // implemented in `rust/core_builtins.rs`.
+    //
+    // TODO: Use `not(CONFIG_64BIT)` once PPC32 is fixed.
+    #[cfg(CONFIG_ARM)]
+    #[test]
+    fn test_u64_formatting() -> core::result::Result<(), crate::error::Error> {
+        let cstr = CString::try_from_fmt(fmt!("{}", u64::MAX))?;
+        assert_eq!(cstr.to_str()?, "18446744073709551615");
+
+        Ok(())
+    }
+
+    // Calls `__rust__aeabi_uldivmod()` directly to check that the assembly uses
+    // the right registers. The assembly has no branches. In the two cases, the
+    // high and the low halves of the dividend, the divisor, the quotient and
+    // the remainder are all non-zero at least once. The test also checks that
+    // r4, which the assembly uses, is restored.
+    //
+    // `rusttest` builds this crate for the host, so the test is skipped there.
+    #[cfg(all(CONFIG_ARM, not(testlib)))]
+    #[test]
+    fn test_aeabi_uldivmod() {
+        extern "C" {
+            // Not the real signature. It is only called from the assembly
+            // below.
+            fn __rust__aeabi_uldivmod();
+        }
+
+        const R4: u32 = 0x1357_9bdf;
+
+        // (dividend, divisor, quotient, remainder)
+        const CASES: [(u64, u64, u64, u64); 2] = [
+            // The divisor is less than 2^32, so the high half of the quotient
+            // is non-zero.
+            (
+                0xfedc_ba98_7654_3210,
+                0x0000_0000_1234_5678,
+                0x0000_000e_0000_0077,
+                0x0000_0000_0000_0048,
+            ),
+            // The divisor is 2^32 or more, so the high half of the remainder
+            // is non-zero.
+            (
+                0xfedc_ba98_7654_3210,
+                0x0000_00ab_cdef_0123,
+                0x0000_0000_017b_c2f9,
+                0x0000_0097_5b2e_9105,
+            ),
+        ];
+
+        for (dividend, divisor, quotient, remainder) in CASES {
+            let (q_lo, q_hi, r_lo, r_hi, r4): (u32, u32, u32, u32, u32);
+
+            // SAFETY: `__rust__aeabi_uldivmod()` takes the dividend in r0:r1
+            // and the divisor in r2:r3, and returns the quotient in r0:r1 and
+            // the remainder in r2:r3. `clobber_abi("C")` covers the other
+            // registers that the call can change.
+            unsafe {
+                core::arch::asm!(
+                    "bl {f}",
+                    f = sym __rust__aeabi_uldivmod,
+                    inout("r0") dividend as u32 => q_lo,
+                    inout("r1") (dividend >> 32) as u32 => q_hi,
+                    inout("r2") divisor as u32 => r_lo,
+                    inout("r3") (divisor >> 32) as u32 => r_hi,
+                    inout("r4") R4 => r4,
+                    clobber_abi("C"),
+                );
+            }
+
+            assert_eq!((u64::from(q_hi) << 32) | u64::from(q_lo), quotient);
+            assert_eq!((u64::from(r_hi) << 32) | u64::from(r_lo), remainder);
+            assert_eq!(r4, R4);
+        }
+    }
 }
