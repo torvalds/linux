@@ -3085,7 +3085,7 @@ int cifs_query_reparse_point(const unsigned int xid,
 		goto error;
 	}
 
-	end = 2 + get_bcc(&io_rsp->hdr) + (__u8 *)&io_rsp->ByteCount;
+	end = (__u8 *)io_rsp + io_rsp_len;
 	start = (__u8 *)&io_rsp->hdr.Protocol + data_offset;
 	if (start >= end || (size_t)(end - start) < sizeof(*buf)) {
 		rc = smb_EIO2(smb_eio_trace_qreparse_data_area,
@@ -3095,6 +3095,8 @@ int cifs_query_reparse_point(const unsigned int xid,
 	}
 
 	data_count = le16_to_cpu(io_rsp->ByteCount);
+	if (data_count > end - start)
+		data_count = end - start;
 	buf = (struct reparse_data_buffer *)start;
 	len = sizeof(*buf);
 	if (data_count < len ||
