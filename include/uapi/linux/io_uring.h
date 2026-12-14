@@ -360,9 +360,15 @@ enum io_uring_op {
  *				IORING_SETUP_CQE32 or IORING_SETUP_CQE_MIXED,
  *				and sqe->addr2 must not be set. For single
  *				shot, ->pid is 0 if WNOHANG found no child.
+ * IORING_WAITID_RUSAGE		Pass back the rusage of the child as well. For
+ *				single shot, sqe->addr points to a struct
+ *				rusage. For multishot, it follows the siginfo_t
+ *				in the provided buffer. Can't be used with
+ *				IORING_WAITID_CQE32.
  */
 #define IORING_WAITID_MULTISHOT		(1U << 0)
 #define IORING_WAITID_CQE32		(1U << 1)
+#define IORING_WAITID_RUSAGE		(1U << 2)
 
 struct io_uring_waitid_info {
 	__u32	pid;

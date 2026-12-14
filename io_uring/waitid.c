@@ -65,7 +65,14 @@ struct io_waitid_mshot {
 	bool scan;
 };
 
-#define IO_WAITID_FLAGS		(IORING_WAITID_MULTISHOT | IORING_WAITID_CQE32)
+/* IORING_WAITID_RUSAGE, ->wo_rusage points to ->ru */
+struct io_waitid_ru {
+	struct rusage ru;
+	struct rusage __user *uru;
+};
+
+#define IO_WAITID_FLAGS		(IORING_WAITID_MULTISHOT | IORING_WAITID_CQE32 | \
+				 IORING_WAITID_RUSAGE)
 
 /*
  * Requests that wait for a specific pid share a single entry on the
@@ -241,7 +248,12 @@ static void io_waitid_pids_put(struct io_kiocb *req)
 void io_waitid_cleanup(struct io_kiocb *req)
 {
 	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
+	struct io_waitid_async *iwa = req->async_data;
 
+	if (iwa->wo.wo_rusage) {
+		kfree(container_of(iwa->wo.wo_rusage, struct io_waitid_ru, ru));
+		iwa->wo.wo_rusage = NULL;
+	}
 	if ((iw->flags & IORING_WAITID_MULTISHOT) && iw->ms) {
 		struct io_waitid_mshot *ms = iw->ms;
 		unsigned int i;
@@ -340,6 +352,16 @@ Efault:
 	goto done;
 }
 
+static bool io_waitid_copy_ru(struct io_kiocb *req, const struct rusage *ru,
+			      void __user *uru)
+{
+#ifdef CONFIG_COMPAT
+	if (io_is_compat(req->ctx))
+		return !put_compat_rusage(ru, uru);
+#endif
+	return !copy_to_user(uru, ru, sizeof(*ru));
+}
+
 /* returns the flags that the CQE must be posted with */
 static u32 io_waitid_fill_cqe32(struct io_kiocb *req,
 				struct io_uring_waitid_info *wi)
@@ -358,11 +380,21 @@ static u32 io_waitid_fill_cqe32(struct io_kiocb *req,
 static int io_waitid_finish(struct io_kiocb *req, int ret, u32 *cflags)
 {
 	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
+	struct io_waitid_async *iwa = req->async_data;
 	int signo = 0;
 
 	if (ret > 0) {
 		signo = SIGCHLD;
 		ret = 0;
+		if (iwa->wo.wo_rusage) {
+			struct io_waitid_ru *wr;
+
+			wr = container_of(iwa->wo.wo_rusage, struct io_waitid_ru, ru);
+			if (!io_waitid_copy_ru(req, &wr->ru, wr->uru)) {
+				ret = -EFAULT;
+				goto out;
+			}
+		}
 	}
 
 	if (!ret && (iw->flags & IORING_WAITID_CQE32)) {
@@ -374,6 +406,7 @@ static int io_waitid_finish(struct io_kiocb *req, int ret, u32 *cflags)
 	} else if (!io_waitid_copy_si(req, iw->infop, signo)) {
 		ret = -EFAULT;
 	}
+out:
 	io_waitid_free(req);
 	return ret;
 }
@@ -478,6 +511,15 @@ static size_t io_waitid_si_len(struct io_kiocb *req)
 	return sizeof(struct siginfo);
 }
 
+static size_t io_waitid_ru_len(struct io_kiocb *req)
+{
+#ifdef CONFIG_COMPAT
+	if (io_is_compat(req->ctx))
+		return sizeof(struct compat_rusage);
+#endif
+	return sizeof(struct rusage);
+}
+
 enum {
 	/* nothing further to reap, request stays armed */
 	IO_WAITID_MSHOT_ARMED,
@@ -528,15 +570,18 @@ static int io_waitid_mshot_one(struct io_kiocb *req, struct wait_opts *wo,
 			       int *res, u32 *cflags)
 {
 	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
-	size_t len = io_waitid_si_len(req);
+	size_t si_len = io_waitid_si_len(req);
 	struct io_br_sel sel = { };
 	struct buf_sel_arg arg = { };
+	size_t len = si_len;
 	struct iovec iov;
 	int ret;
 
 	*cflags = 0;
 	if (iw->flags & IORING_WAITID_CQE32)
 		return io_waitid_mshot_one_cqe32(req, wo, res, cflags);
+	if (iw->flags & IORING_WAITID_RUSAGE)
+		len += io_waitid_ru_len(req);
 
 	arg.iovs = &iov;
 	arg.nr_iovs = 1;
@@ -560,7 +605,9 @@ static int io_waitid_mshot_one(struct io_kiocb *req, struct wait_opts *wo,
 		return IO_WAITID_ONE_NONE;
 	}
 
-	if (!io_waitid_copy_si(req, iov.iov_base, SIGCHLD)) {
+	if (!io_waitid_copy_si(req, iov.iov_base, SIGCHLD) ||
+	    (wo->wo_rusage &&
+	     !io_waitid_copy_ru(req, wo->wo_rusage, iov.iov_base + si_len))) {
 		io_kbuf_recycle(req, sel.buf_list, 0);
 		*res = -EFAULT;
 		return IO_WAITID_ONE_DONE;
@@ -587,6 +634,7 @@ static int io_waitid_mshot_pid(struct io_kiocb *req, struct pid *pid, int *res,
 		.wo_pid		= pid,
 		.wo_flags	= iwa->wo.wo_flags,
 		.wo_info	= iwa->wo.wo_info,
+		.wo_rusage	= iwa->wo.wo_rusage,
 	};
 
 	return io_waitid_mshot_one(req, &wo, res, cflags);
@@ -885,34 +933,42 @@ int io_waitid_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 {
 	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
 	struct siginfo __user *infop;
+	struct rusage __user *uru;
 	struct io_waitid_async *iwa;
 
 	BUILD_BUG_ON(sizeof(struct io_uring_waitid_info) !=
 		     sizeof(struct io_big_cqe));
 
-	if (sqe->addr || sqe->addr3)
+	if (sqe->addr3)
 		return -EINVAL;
 	iw->flags = READ_ONCE(sqe->waitid_flags);
 	if (iw->flags & ~IO_WAITID_FLAGS)
 		return -EINVAL;
 	iw->options = READ_ONCE(sqe->file_index);
 	infop = u64_to_user_ptr(READ_ONCE(sqe->addr2));
+	uru = u64_to_user_ptr(READ_ONCE(sqe->addr));
 
 	if (iw->flags & IORING_WAITID_CQE32) {
+		/* no room for the rusage in the CQE */
 		if (!(req->ctx->flags & (IORING_SETUP_CQE32 | IORING_SETUP_CQE_MIXED)))
 			return -EINVAL;
-		if ((req->flags & REQ_F_BUFFER_SELECT) || infop)
+		if ((req->flags & REQ_F_BUFFER_SELECT) || infop ||
+		    (iw->flags & IORING_WAITID_RUSAGE))
 			return -EINVAL;
 	}
 	if (iw->flags & IORING_WAITID_MULTISHOT) {
 		/* WNOWAIT would report the same child over and over */
-		if (infop || (iw->options & WNOWAIT))
+		if (infop || uru || (iw->options & WNOWAIT))
 			return -EINVAL;
 		if (!(iw->flags & IORING_WAITID_CQE32) &&
 		    !(req->flags & REQ_F_BUFFER_SELECT))
 			return -EINVAL;
-	} else if (req->flags & REQ_F_BUFFER_SELECT) {
-		return -EINVAL;
+	} else {
+		/* single shot stores the rusage at sqe->addr */
+		if (req->flags & REQ_F_BUFFER_SELECT)
+			return -EINVAL;
+		if (!uru != !(iw->flags & IORING_WAITID_RUSAGE))
+			return -EINVAL;
 	}
 	if (req->flags & REQ_F_BUFFER_SELECT)
 		iw->buf_group = req->buf_index;
@@ -923,6 +979,7 @@ int io_waitid_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 	if (unlikely(!iwa))
 		return -ENOMEM;
 	iwa->req = req;
+	iwa->wo.wo_rusage = NULL;
 	iw->hashed = false;
 	iw->infop = infop;
 
@@ -931,7 +988,7 @@ int io_waitid_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 	iw->head = NULL;
 	memset(&iw->info, 0, sizeof(iw->info));
 
-	/* io_waitid_cleanup() frees this if the request is never issued */
+	/* io_waitid_cleanup() frees these if the request is never issued */
 	if (iw->flags & IORING_WAITID_MULTISHOT) {
 		struct io_waitid_mshot *ms;
 
@@ -950,6 +1007,16 @@ int io_waitid_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 		/* first run must look at all children */
 		ms->scan = true;
 	}
+	if (iw->flags & IORING_WAITID_RUSAGE) {
+		struct io_waitid_ru *wr;
+
+		wr = kmalloc_obj(*wr, GFP_KERNEL_ACCOUNT);
+		if (!wr)
+			return -ENOMEM;
+		wr->uru = uru;
+		iwa->wo.wo_rusage = &wr->ru;
+		io_req_set_flags(req, REQ_F_NEED_CLEANUP);
+	}
 	return 0;
 }
 
@@ -958,11 +1025,12 @@ int io_waitid(struct io_kiocb *req, unsigned int issue_flags)
 	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
 	struct io_waitid_async *iwa = req->async_data;
 	struct io_ring_ctx *ctx = req->ctx;
+	struct rusage *ru = iwa->wo.wo_rusage;
 	u32 cflags = 0;
 	int ret;
 
 	ret = kernel_waitid_prepare(&iwa->wo, iw->which, iw->upid, &iw->info,
-					iw->options, NULL);
+					iw->options, ru);
 	if (ret)
 		goto done;
 
