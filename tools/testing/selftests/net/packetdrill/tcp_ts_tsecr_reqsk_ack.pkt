@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0
+//
+// A request socket answers an out-of-window segment, such as a keepalive
+// probe, with an ACK that carries a new TSval. A segment that echoes it
+// must pass the TSecr check of the request socket.
+
+`./defaults.sh`
+
+    0 socket(..., SOCK_STREAM|SOCK_NONBLOCK, IPPROTO_TCP) = 3
+   +0 setsockopt(3, SOL_SOCKET, SO_REUSEADDR, [1], 4) = 0
+   +0 setsockopt(3, SOL_TCP, TCP_DEFER_ACCEPT, [5], 4) = 0
+   +0 bind(3, ..., ...) = 0
+   +0 listen(3, 1) = 0
+
+   +0 < S 0:0(0) win 20000 <mss 1000,sackOK,TS val 100 ecr 0>
+   +0 > S. 0:0(0) ack 1 <mss 1460,sackOK,TS val 100 ecr 100>
+
+// TCP_DEFER_ACCEPT drops the bare ACK: the request stays in SYN_RECV.
+  +.1 < . 1:1(0) ack 1 win 20000 <nop,nop,TS val 200 ecr 100>
+
+// A keepalive probe, one byte below the window, gets an ACK with a newer TSval.
+  +.1 < . 0:0(0) ack 1 win 20000 <nop,nop,TS val 300 ecr 100>
+   +0 > . 1:1(0) ack 1 <nop,nop,TS val 300 ecr 100>
+
+// Data that echoes that TSval completes the connection.
+  +.1 < P. 1:11(10) ack 1 win 20000 <nop,nop,TS val 400 ecr 300>
+   +0 accept(3, ..., ...) = 4
+   +0 read(4, ..., 10) = 10
+   +0 close(4) = 0
+   +0 close(3) = 0
