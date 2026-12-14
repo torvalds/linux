@@ -3065,8 +3065,22 @@ retry:
 		cur = parent;
 
 		/* Are we at the root? */
-		if (IS_ROOT(cur))
+		if (IS_ROOT(cur)) {
+			/*
+			 * A disconnected snapdir dentry (from
+			 * ceph_get_parent() during an NFS or
+			 * open_by_handle_at() reconnect) is the root of its
+			 * tree.  It has the same ino as its directory, so
+			 * the path below it must still start with the empty
+			 * component that names the snapdir, as it does when
+			 * the snapdir is connected.
+			 */
+			inode = d_inode(cur);
+			if (for_wire && cur != dentry && inode &&
+			    ceph_snap(inode) == CEPH_SNAPDIR && --pos >= 0)
+				path[pos] = '/';
 			break;
+		}
 
 		/* Are we out of buffer? */
 		if (--pos < 0)
