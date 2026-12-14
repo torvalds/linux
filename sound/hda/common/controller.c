@@ -1007,8 +1007,17 @@ void snd_hda_codec_load_dsp_cleanup(struct hda_codec *codec,
 
 	snd_hdac_dsp_cleanup(hstr, dmab);
 	guard(spinlock_irq)(&bus->reg_lock);
-	if (hstr->opened)
+	if (hstr->opened) {
 		*azx_dev = chip->saved_azx_dev;
+		/*
+		 * The BDL still describes the DSP buffer, which is freed now.
+		 * Forget the parameters so that the next prepare sets it up
+		 * again for the PCM.
+		 */
+		hstr->bufsize = 0;
+		hstr->period_bytes = 0;
+		hstr->format_val = 0;
+	}
 	hstr->locked = false;
 }
 EXPORT_SYMBOL_GPL(snd_hda_codec_load_dsp_cleanup);
