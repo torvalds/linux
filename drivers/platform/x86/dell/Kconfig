@@ -218,6 +218,8 @@ config DELL_WMI_PRIVACY
 	bool "Dell WMI Hardware Privacy Support"
 	depends on DELL_WMI
 	depends on ACPI_EC
+	depends on LEDS_CLASS = y || DELL_WMI = LEDS_CLASS
+	select LEDS_TRIGGERS
 	help
 	  This option adds integration with the "Dell Hardware Privacy"
 	  feature of Dell laptops to the dell-wmi driver.
