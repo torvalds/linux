@@ -368,6 +368,18 @@ static int dw_spi_jhb100_init(struct platform_device *pdev,
 	return 0;
 }
 
+static int dw_spi_cv75_init(struct platform_device *pdev,
+			    struct dw_spi_mmio *dwsmmio)
+{
+	/*
+	 * Ambarella TXFTLR does not support the generic FIFO-depth
+	 * probe. The FIFO is 32 entries.
+	 */
+	dwsmmio->dws.fifo_len = 32;
+
+	return 0;
+}
+
 static int dw_spi_mmio_probe(struct platform_device *pdev)
 {
 	int (*init_func)(struct platform_device *pdev,
@@ -534,6 +546,7 @@ static const struct of_device_id dw_spi_mmio_of_match[] = {
 	{ .compatible = "canaan,k210-spi", dw_spi_canaan_k210_init},
 	{ .compatible = "amd,pensando-elba-spi", .data = dw_spi_elba_init},
 	{ .compatible = "starfive,jhb100-sfc", .data = dw_spi_jhb100_init},
+	{ .compatible = "ambarella,cv75-spi", .data = dw_spi_cv75_init},
 	{ /* end of table */}
 };
 MODULE_DEVICE_TABLE(of, dw_spi_mmio_of_match);

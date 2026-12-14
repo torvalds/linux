@@ -320,7 +320,7 @@ static inline void dw_spi_jhb100_mask_intr(struct dw_spi *dws, u32 mask)
 static inline void dw_spi_reset_chip(struct dw_spi *dws)
 {
 	dw_spi_enable_chip(dws, 0);
-	dw_spi_mask_intr(dws, 0xff);
+	dw_writel(dws, DW_SPI_IMR, 0);
 	dw_readl(dws, DW_SPI_ICR);
 	dw_writel(dws, DW_SPI_SER, 0);
 	dw_spi_enable_chip(dws, 1);
