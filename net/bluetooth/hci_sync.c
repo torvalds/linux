@@ -2147,7 +2147,7 @@ int hci_enable_advertising_sync(struct hci_dev *hdev)
 	u16 adv_min_interval, adv_max_interval;
 	bool scannable;
 	u32 flags;
-	u8 status;
+	int status;
 
 	if (ext_adv_capable(hdev))
 		return hci_enable_ext_advertising_sync(hdev,
