@@ -269,7 +269,7 @@ static const struct clk_ops atlantis_clk_fixed_factor_ops = {
 	.recalc_rate = atlantis_clk_fixed_factor_recalc_rate,
 };
 
-static int atlantis_clk_pll_is_enabled(struct clk_hw *hw)
+static int atlantis_clk_pll_is_prepared(struct clk_hw *hw)
 {
 	struct atlantis_clk_pll *pll = hw_to_atlantis_pll(hw);
 	u32 val, en_val, cg_val;
@@ -284,7 +284,7 @@ static int atlantis_clk_pll_is_enabled(struct clk_hw *hw)
 	       !(val & PLL_CFG_BYPASS_BIT);
 }
 
-static int atlantis_clk_pll_enable(struct clk_hw *hw)
+static int atlantis_clk_pll_prepare(struct clk_hw *hw)
 {
 	struct atlantis_clk_pll *pll = hw_to_atlantis_pll(hw);
 	u32 val, en_val, cg_val;
@@ -332,7 +332,7 @@ static int atlantis_clk_pll_enable(struct clk_hw *hw)
 				  pll->config.cg_reg_enable);
 }
 
-static void atlantis_clk_pll_disable(struct clk_hw *hw)
+static void atlantis_clk_pll_unprepare(struct clk_hw *hw)
 {
 	struct atlantis_clk_pll *pll = hw_to_atlantis_pll(hw);
 
@@ -378,10 +378,10 @@ static unsigned long atlantis_clk_pll_recalc_rate(struct clk_hw *hw,
 }
 
 static const struct clk_ops atlantis_clk_pll_ops = {
-	.enable = atlantis_clk_pll_enable,
-	.disable = atlantis_clk_pll_disable,
+	.prepare = atlantis_clk_pll_prepare,
+	.unprepare = atlantis_clk_pll_unprepare,
 	.recalc_rate = atlantis_clk_pll_recalc_rate,
-	.is_enabled = atlantis_clk_pll_is_enabled,
+	.is_prepared = atlantis_clk_pll_is_prepared,
 };
 
 static int atlantis_clk_gate_shared_enable(struct clk_hw *hw)
