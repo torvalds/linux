@@ -150,6 +150,7 @@ static void vsock_io_uring_server(const struct test_opts *opts,
 		struct io_uring_sqe *sqe;
 		struct io_uring_cqe *cqe;
 		struct iovec iovec;
+		int res;
 
 		sqe = io_uring_get_sqe(&ring);
 		iovec.iov_base = data + recv_len;
@@ -163,8 +164,15 @@ static void vsock_io_uring_server(const struct test_opts *opts,
 		if (io_uring_wait_cqe(&ring, &cqe))
 			error(1, errno, "io_uring_wait_cqe");
 
-		recv_len += cqe->res;
+		res = cqe->res;
 		io_uring_cqe_seen(&ring, cqe);
+
+		if (res < 0)
+			error(1, -res, "io_uring readv");
+		if (res == 0)
+			break;
+
+		recv_len += res;
 	}
 
 	if (recv_len != data_len) {
