@@ -711,17 +711,15 @@ static int rt1308_sdw_init(struct device *dev, struct regmap *regmap,
 	/* make sure the device does not suspend immediately */
 	pm_runtime_mark_last_busy(dev);
 
-	pm_runtime_enable(dev);
-
 	/* important note: the device is NOT tagged as 'active' and will remain
 	 * 'suspended' until the hardware is enumerated/initialized. This is required
 	 * to make sure the ASoC framework use of pm_runtime_get_sync() does not silently
-	 * fail with -EACCESS because of race conditions between card creation and enumeration
+	 * fail with -EACCES because of race conditions between card creation and enumeration
 	 */
 
 	dev_dbg(dev, "%s\n", __func__);
 
-	return 0;
+	return devm_pm_runtime_enable(dev);
 }
 
 static int rt1308_sdw_probe(struct sdw_slave *slave,
@@ -735,11 +733,6 @@ static int rt1308_sdw_probe(struct sdw_slave *slave,
 		return PTR_ERR(regmap);
 
 	return rt1308_sdw_init(&slave->dev, regmap, slave);
-}
-
-static void rt1308_sdw_remove(struct sdw_slave *slave)
-{
-	pm_runtime_disable(&slave->dev);
 }
 
 static const struct sdw_device_id rt1308_id[] = {
@@ -794,7 +787,6 @@ static struct sdw_driver rt1308_sdw_driver = {
 		.pm = pm_ptr(&rt1308_pm),
 	},
 	.probe = rt1308_sdw_probe,
-	.remove = rt1308_sdw_remove,
 	.ops = &rt1308_slave_ops,
 	.id_table = rt1308_id,
 };
