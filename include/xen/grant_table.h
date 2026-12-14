@@ -294,7 +294,7 @@ struct xen_page_foreign {
 
 static inline struct xen_page_foreign *xen_page_foreign(struct page *page)
 {
-	if (!PageForeign(page))
+	if (PageCompound(page) || !PageForeign(page))
 		return NULL;
 #if BITS_PER_LONG < 64
 	return (struct xen_page_foreign *)page->private;
