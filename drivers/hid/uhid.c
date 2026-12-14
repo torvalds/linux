@@ -691,6 +691,10 @@ static ssize_t uhid_per_segment(struct kiocb *iocb, struct iov_iter *iter,
 {
 	ssize_t ret = 0;
 
+	/* only an iovec has segments set by the caller */
+	if (!iter_is_iovec(iter) && !iov_iter_is_kvec(iter))
+		return fn(iocb, iter);
+
 	do {
 		size_t len = iov_iter_single_seg_count(iter);
 		struct iov_iter seg = *iter;

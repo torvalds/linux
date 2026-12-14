@@ -124,6 +124,10 @@ static ssize_t hidraw_read(struct kiocb *iocb, struct iov_iter *to)
 	int saved_flags = iocb->ki_flags;
 	ssize_t ret = 0;
 
+	/* only an iovec has segments set by the caller */
+	if (!iter_is_iovec(to) && !iov_iter_is_kvec(to))
+		return hidraw_read_report(iocb, to);
+
 	do {
 		size_t len = iov_iter_single_seg_count(to);
 		struct iov_iter seg = *to;
