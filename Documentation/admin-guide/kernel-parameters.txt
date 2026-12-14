@@ -3773,6 +3773,16 @@ Kernel parameters
 			different yeeloong laptops.
 			Example: machtype=lemote-yeeloong-2f-7inch
 
+	marvel_io7_poke=
+			[ALPHA,SMP] On Marvel, do the console's periodic
+			POx_SCRATCH reads of each IO7 from a timer on the
+			console's primary CPU. The PALcode does these reads
+			only while the console's CPU rendezvous flag is set,
+			and Linux clears the flag at boot. Default is 1; 0
+			disables the timer.
+			The parameter can also be changed at run time, but
+			setting it to 1 has no effect if it was 0 at boot.
+
 	maxcpus=	[SMP,EARLY] Maximum number of processors that an SMP kernel
 			will bring up during bootup.  maxcpus=n : n >= 0 limits
 			the kernel to bring up 'n' processors. Surely after
