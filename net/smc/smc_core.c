@@ -51,7 +51,7 @@ static DECLARE_WAIT_QUEUE_HEAD(lgrs_deleted);
 
 static void smc_buf_free(struct smc_link_group *lgr, bool is_rmb,
 			 struct smc_buf_desc *buf_desc);
-static void __smc_lgr_terminate(struct smc_link_group *lgr, bool soft);
+static void __smc_lgr_terminate(struct smc_link_group *lgr);
 
 static void smc_link_down_work(struct work_struct *work);
 
@@ -712,7 +712,7 @@ void smc_lgr_cleanup_early(struct smc_link_group *lgr)
 {
 	if (!smc_lgr_claim(lgr))
 		return;	/* another context owns the termination */
-	__smc_lgr_terminate(lgr, true);
+	__smc_lgr_terminate(lgr);
 }
 
 static void smcr_lgr_link_deactivate_all(struct smc_link_group *lgr)
@@ -772,7 +772,7 @@ static void smc_lgr_terminate_work(struct work_struct *work)
 	struct smc_link_group *lgr = container_of(work, struct smc_link_group,
 						  terminate_work);
 
-	__smc_lgr_terminate(lgr, true);
+	__smc_lgr_terminate(lgr);
 }
 
 /* return next unique link id for the lgr */
@@ -1539,7 +1539,7 @@ static void smc_sk_wake_ups(struct smc_sock *smc)
 }
 
 /* kill a connection */
-static void smc_conn_kill(struct smc_connection *conn, bool soft)
+static void smc_conn_kill(struct smc_connection *conn)
 {
 	struct smc_sock *smc = container_of(conn, struct smc_sock, conn);
 
@@ -1561,10 +1561,7 @@ static void smc_conn_kill(struct smc_connection *conn, bool soft)
 	smc_sk_wake_ups(smc);
 	if (conn->lgr->is_smcd) {
 		smc_ism_unset_conn(conn);
-		if (soft)
-			tasklet_kill(&conn->rx_tsklet);
-		else
-			tasklet_unlock_wait(&conn->rx_tsklet);
+		tasklet_kill(&conn->rx_tsklet);
 		if (smc_ism_support_dmb_nocopy(conn->lgr->smcd)) {
 			smc->sk.sk_prot->unhash(&smc->sk);
 			smcd_buf_detach(conn);
@@ -1590,11 +1587,8 @@ static void smc_lgr_cleanup(struct smc_link_group *lgr)
 	}
 }
 
-/* terminate link group
- * @soft: true if link group shutdown can take its time
- *	  false if immediate link group shutdown is required
- */
-static void __smc_lgr_terminate(struct smc_link_group *lgr, bool soft)
+/* terminate link group */
+static void __smc_lgr_terminate(struct smc_link_group *lgr)
 {
 	struct smc_connection *conn;
 	struct smc_sock *smc;
@@ -1627,7 +1621,7 @@ static void __smc_lgr_terminate(struct smc_link_group *lgr, bool soft)
 		 * link group by a retried handshake in the meantime.
 		 */
 		if (conn->lgr == lgr)
-			smc_conn_kill(conn, soft);
+			smc_conn_kill(conn);
 		release_sock(&smc->sk);
 		sock_put(&smc->sk); /* sock_hold above */
 		read_lock_bh(&lgr->conns_lock);
@@ -1690,7 +1684,7 @@ void smc_smcd_terminate_all(struct smcd_dev *smcd)
 
 	list_for_each_entry_safe(lgr, lg, &lgr_free_list, list) {
 		list_del_init(&lgr->list);
-		__smc_lgr_terminate(lgr, false);
+		__smc_lgr_terminate(lgr);
 	}
 
 	if (atomic_read(&smcd->lgr_cnt))
@@ -1725,7 +1719,7 @@ void smc_smcr_terminate_all(struct smc_ib_device *smcibdev)
 	list_for_each_entry_safe(lgr, lg, &lgr_free_list, list) {
 		list_del_init(&lgr->list);
 		smc_llc_set_termination_rsn(lgr, SMC_LLC_DEL_OP_INIT_TERM);
-		__smc_lgr_terminate(lgr, false);
+		__smc_lgr_terminate(lgr);
 	}
 
 	if (smcibdev) {
@@ -1790,7 +1784,7 @@ static void smc_conn_abort_work(struct work_struct *work)
 	struct smc_sock *smc = container_of(conn, struct smc_sock, conn);
 
 	lock_sock(&smc->sk);
-	smc_conn_kill(conn, true);
+	smc_conn_kill(conn);
 	release_sock(&smc->sk);
 	sock_put(&smc->sk); /* sock_hold done by schedulers of abort_work */
 }
