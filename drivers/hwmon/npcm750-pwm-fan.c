@@ -212,7 +212,6 @@ struct npcm7xx_pwm_fan_data {
 	bool fan_present[NPCM7XX_FAN_MAX_CHN_NUM];
 	u32 input_clk_freq;
 	struct timer_list fan_timer;
-	struct npcm7xx_cooling_device *cdev[NPCM7XX_PWM_MAX_CHN_NUM];
 	const struct npcm_hwmon_info *info;
 	u8 fan_select;
 };
@@ -965,8 +964,6 @@ static int npcm7xx_create_pwm_cooling(struct device *dev,
 								    &npcm7xx_pwm_cool_ops);
 	if (IS_ERR(cdev->tcdev))
 		return PTR_ERR(cdev->tcdev);
-
-	data->cdev[pwm_port] = cdev;
 
 	return 0;
 }
