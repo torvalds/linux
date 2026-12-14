@@ -26260,6 +26260,11 @@ static int check_ext_args(struct bpf_verifier_log *log, const struct bpf_prog *p
 	return 0;
 }
 
+static bool func_model_returns_void(const struct btf_func_model *m)
+{
+	return !m->ret_size;
+}
+
 int bpf_check_attach_target(struct bpf_verifier_log *log,
 			    const struct bpf_prog *prog,
 			    const struct bpf_prog *tgt_prog,
@@ -26622,6 +26627,12 @@ int bpf_check_attach_target(struct bpf_verifier_log *log,
 				"Attach to function %s with a >8 byte return value is not supported for this attach type\n",
 				tname);
 			return -EOPNOTSUPP;
+		}
+
+		if (prog->expected_attach_type == BPF_MODIFY_RETURN &&
+		    func_model_returns_void(&tgt_info->fmodel)) {
+			bpf_log(log, "%s() returns void and is not modifiable\n", tname);
+			return -EINVAL;
 		}
 
 		/*
