@@ -10,6 +10,10 @@
 static int smbdirect_connection_wait_for_rw_credits(struct smbdirect_socket *sc,
 						    int credits)
 {
+	/* A request larger than the entire credit pool can never progress. */
+	if (credits > sc->rw_io.credits.max)
+		return -EINVAL;
+
 	return smbdirect_socket_wait_for_credits(sc,
 						 SMBDIRECT_SOCKET_CONNECTED,
 						 -ENOTCONN,
