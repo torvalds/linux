@@ -208,6 +208,7 @@ TEST_GEN_PROGS := \
 	so_reserve_mem \
 	tap \
 	tcp_port_share \
+	tcp_zerocopy_receive \
 	tls \
 	udp_splice_checksum \
 # end of TEST_GEN_PROGS
