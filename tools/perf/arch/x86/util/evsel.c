@@ -46,10 +46,10 @@ bool evsel__sys_has_perf_metrics(const struct evsel *evsel)
 
 bool arch_evsel__must_be_in_group(const struct evsel *evsel)
 {
-	if (!evsel__sys_has_perf_metrics(evsel))
+	if (!arch_is_topdown_metrics(evsel) && !arch_is_topdown_slots(evsel))
 		return false;
 
-	return arch_is_topdown_metrics(evsel) || arch_is_topdown_slots(evsel);
+	return evsel__sys_has_perf_metrics(evsel);
 }
 
 int arch_evsel__hw_name(struct evsel *evsel, char *bf, size_t size)

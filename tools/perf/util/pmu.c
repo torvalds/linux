@@ -2083,6 +2083,7 @@ bool is_pmu_core(const char *name)
  */
 bool is_pmu_core_len(struct perf_env *env, const char *name, size_t len)
 {
+	struct perf_pmus *pmus;
 	struct perf_pmu *pmu = NULL;
 
 	if (env && env->hybrid_nodes) {
@@ -2095,21 +2096,24 @@ bool is_pmu_core_len(struct perf_env *env, const char *name, size_t len)
 		return false;
 	}
 
+	pmus = perf_env__pmus(env);
 	/*
 	 * No hybrid topology, either the machine isn't hybrid or the perf.data
-	 * file was written by a perf lacking HEADER_HYBRID_TOPOLOGY. Fall back
-	 * to the PMUs of this machine, which is only meaningful when the data
-	 * was recorded on this architecture. Guessing PMU names from a prefix
-	 * isn't portable, for example, big.LITTLE ARM and Apple core PMUs are
-	 * named after their CPU rather than "cpu_core" and "cpu_atom".
+	 * file was written by a perf lacking HEADER_HYBRID_TOPOLOGY. If @env
+	 * has no populated PMUs of its own, falling back to the PMUs of this
+	 * machine is only meaningful when the data was recorded on this
+	 * architecture. Guessing PMU names from a prefix isn't portable, for
+	 * example, big.LITTLE ARM and Apple core PMUs are named after their
+	 * CPU rather than "cpu_core" and "cpu_atom".
 	 */
-	if (env && strcmp(perf_env__arch(env), perf_env__arch(/*env=*/NULL))) {
+	if (env && env != host_env() && pmus == host_pmus() &&
+	    strcmp(perf_env__arch(env), perf_env__arch(/*env=*/NULL))) {
 		pr_debug("Can't identify core PMUs of a %s perf.data file recorded without hybrid topology\n",
 			 perf_env__arch(env));
 		return false;
 	}
 
-	while ((pmu = perf_pmus__scan_core(pmu)) != NULL) {
+	while ((pmu = perf_pmus__scan_core(pmus, pmu)) != NULL) {
 		if (strlen(pmu->name) == len && !strncmp(name, pmu->name, len))
 			return true;
 	}
