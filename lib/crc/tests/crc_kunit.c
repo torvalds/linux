@@ -15,10 +15,12 @@
 #include <linux/crc32c.h>
 #include <linux/crc64.h>
 #include <linux/prandom.h>
+#include <linux/sizes.h>
 #include <linux/vmalloc.h>
 
 #define CRC_KUNIT_SEED			42
-#define CRC_KUNIT_MAX_LEN		16384
+#define CRC_KUNIT_SHORT_MAX_LEN		SZ_16K
+#define CRC_KUNIT_MAX_LEN		SZ_1M
 #define CRC_KUNIT_NUM_TEST_ITERS	1000
 
 static struct rnd_state rng;
@@ -142,6 +144,16 @@ static size_t generate_random_length(size_t max_length)
 	return len % (max_length + 1);
 }
 
+/* Generate a random offset into test_buffer for a message of length @len. */
+static size_t generate_random_offset(size_t len)
+{
+	if (rand32() % 2 == 0)
+		/* Use a random alignment mod 64 */
+		return min(rand32() % 64, test_buflen - len);
+	/* Go up to the guard page, to catch buffer overreads */
+	return test_buflen - len;
+}
+
 #define IRQ_TEST_DATA_LEN 512
 #define IRQ_TEST_NUM_BUFFERS 3 /* matches max concurrency level */
 
@@ -190,6 +202,78 @@ static void crc_interrupt_context_test(struct kunit *test,
 	kunit_run_irq_test(test, crc_irq_test_func, 100000, &state);
 }
 
+/*
+ * Compute the CRC of a long message incrementally in small chunks using
+ * v->func() itself.  Since crc_test() already verifies v->func() against
+ * crc_ref() for short lengths, this provides a fast reference for long lengths
+ * without running the slow bit-at-a-time crc_ref() over megabytes of data.
+ */
+static u64 crc_incremental(const struct crc_variant *v, u64 crc, const u8 *p,
+			   size_t len)
+{
+	while (len != 0) {
+		size_t n = min(len, 1 + rand32() % CRC_KUNIT_SHORT_MAX_LEN);
+
+		crc = v->func(crc, p, n);
+		p += n;
+		len -= n;
+	}
+	return crc;
+}
+
+static void crc_test_long_len(struct kunit *test, const struct crc_variant *v,
+			      size_t len)
+{
+	u64 init_crc, expected_crc, actual_crc;
+	size_t offset;
+
+	KUNIT_ASSERT_LE(test, len, CRC_KUNIT_MAX_LEN);
+	init_crc = generate_random_initial_crc(v);
+	offset = generate_random_offset(len);
+
+	expected_crc = crc_incremental(v, init_crc, &test_buffer[offset], len);
+	actual_crc = v->func(init_crc, &test_buffer[offset], len);
+	KUNIT_EXPECT_EQ_MSG(test, expected_crc, actual_crc,
+			    "Wrong result with len=%zu offset=%zu", len,
+			    offset);
+}
+
+/*
+ * Test longer lengths up to CRC_KUNIT_MAX_LEN (1 MiB) to cover chunking loops
+ * such as kernel-mode FPU yielding.  Verify against incremental short-chunk
+ * calls rather than the bit-at-a-time crc_ref() to keep test runtime low.
+ */
+static void crc_test_long(struct kunit *test, const struct crc_variant *v)
+{
+	/*
+	 * Lengths around the chunk boundaries of powerpc's 32 KiB MAX_SIZE loop
+	 * and x86's 32 KiB kernel-mode FPU sections.  x86 doesn't split off a
+	 * tail of 128 bytes or fewer, or 512 bytes or fewer for crc32c_arch().
+	 */
+	static const size_t boundary_lens[] = {
+		SZ_32K - 1, SZ_32K, SZ_32K + 1,
+		SZ_32K + 128, SZ_32K + 129, SZ_32K + 512, SZ_32K + 513,
+		SZ_64K - 1, SZ_64K, SZ_64K + 1,
+		SZ_64K + 129, SZ_64K + 513,
+		CRC_KUNIT_MAX_LEN,
+	};
+	size_t i, min_len;
+
+	for (i = 0; i < ARRAY_SIZE(boundary_lens); i++)
+		crc_test_long_len(test, v, boundary_lens[i]);
+
+	/*
+	 * Also test one random length in each power-of-two range from 16 KiB to
+	 * 1 MiB, i.e. a length in the range (min_len, 2 * min_len].
+	 */
+	for (min_len = CRC_KUNIT_SHORT_MAX_LEN; min_len < CRC_KUNIT_MAX_LEN;
+	     min_len *= 2) {
+		size_t len = min_len + 1 + rand32() % min_len;
+
+		crc_test_long_len(test, v, len);
+	}
+}
+
 /* Test that v->func gives the same CRCs as a reference implementation. */
 static void crc_test(struct kunit *test, const struct crc_variant *v)
 {
@@ -200,17 +284,8 @@ static void crc_test(struct kunit *test, const struct crc_variant *v)
 		size_t len, offset;
 
 		init_crc = generate_random_initial_crc(v);
-		len = generate_random_length(CRC_KUNIT_MAX_LEN);
-
-		/* Generate a random offset. */
-		if (rand32() % 2 == 0) {
-			/* Use a random alignment mod 64 */
-			offset = rand32() % 64;
-			offset = min(offset, CRC_KUNIT_MAX_LEN - len);
-		} else {
-			/* Go up to the guard page, to catch buffer overreads */
-			offset = test_buflen - len;
-		}
+		len = generate_random_length(CRC_KUNIT_SHORT_MAX_LEN);
+		offset = generate_random_offset(len);
 
 		if (rand32() % 8 == 0)
 			/* Refresh the data occasionally. */
@@ -227,6 +302,8 @@ static void crc_test(struct kunit *test, const struct crc_variant *v)
 				    len, offset);
 	}
 
+	/* This relies on the above crc_ref() checks, so it must come after. */
+	crc_test_long(test, v);
 	crc_interrupt_context_test(test, v);
 }
 
@@ -236,6 +313,7 @@ crc_benchmark(struct kunit *test,
 {
 	static const size_t lens_to_test[] = {
 		1, 16, 64, 127, 128, 200, 256, 511, 512, 1024, 3173, 4096, 16384,
+		65536, 262144, 1048576,
 	};
 	size_t len, i, j, num_iters;
 	/*
@@ -250,8 +328,8 @@ crc_benchmark(struct kunit *test,
 		kunit_skip(test, "not enabled");
 
 	/* warm-up */
-	for (i = 0; i < 10000000; i += CRC_KUNIT_MAX_LEN)
-		crc = crc_func(crc, test_buffer, CRC_KUNIT_MAX_LEN);
+	for (i = 0; i < 10000000; i += CRC_KUNIT_SHORT_MAX_LEN)
+		crc = crc_func(crc, test_buffer, CRC_KUNIT_SHORT_MAX_LEN);
 
 	for (i = 0; i < ARRAY_SIZE(lens_to_test); i++) {
 		len = lens_to_test[i];
