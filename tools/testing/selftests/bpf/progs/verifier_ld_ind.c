@@ -360,4 +360,26 @@ __naked void ld_ind_void_subprog(void)
 	::: __clobber_all);
 }
 
+/*
+ * The program observes whether the load at (int)(src + imm) succeeds, so
+ * a pointer in the source register of ld_ind reveals address bits. It is
+ * only allowed for programs that may leak pointers.
+ */
+SEC("socket")
+__description("ld_ind: frame pointer as offset")
+__success __failure_unpriv
+__msg_unpriv("R10 leaks addr as packet offset")
+__retval(0)
+__naked void ld_ind_frame_pointer_as_offset(void)
+{
+	asm volatile (
+	"r6 = r1;"
+	".8byte %[ld_ind];"
+	"r0 = 0;"
+	"exit;"
+	:
+	: __imm_insn(ld_ind, BPF_LD_IND(BPF_W, BPF_REG_10, 0))
+	: __clobber_all);
+}
+
 char _license[] SEC("license") = "GPL";
