@@ -500,6 +500,9 @@ struct hfs_bnode_desc {
 /* Size of the node descriptor at the start of every node */
 #define HFS_BNODE_DESC_SIZE	sizeof(struct hfs_bnode_desc)
 
+/* Index of the first record in a node */
+#define HFS_BNODE_FIRST_REC	0
+
 /* Offset of record 0, which follows the node descriptor */
 #define HFS_BNODE_FIRST_REC_OFF	HFS_BNODE_DESC_SIZE
 

@@ -65,6 +65,15 @@ struct hfs_btree {
 	int node_hash_cnt;
 };
 
+/* Size of the key_len field; key_len does not count it */
+#define HFSPLUS_KEY_LEN_SIZE	sizeof_field(hfsplus_btree_key, key_len)
+
+/* Size of the largest key in @tree, including its key_len field */
+static inline u32 hfs_btree_key_capacity(const struct hfs_btree *tree)
+{
+	return tree->max_key_len + HFSPLUS_KEY_LEN_SIZE;
+}
+
 struct page;
 
 /* An HFS+ BTree node in memory */
@@ -406,8 +415,8 @@ void hfs_bmap_free(struct hfs_bnode *node);
 void hfs_bnode_read(struct hfs_bnode *node, void *buf, u32 off, u32 len);
 u16 hfs_bnode_read_u16(struct hfs_bnode *node, u32 off);
 u8 hfs_bnode_read_u8(struct hfs_bnode *node, u32 off);
-void hfs_bnode_read_key(struct hfs_bnode *node, void *key, u32 off,
-			u32 key_capacity);
+int hfs_bnode_read_key(struct hfs_bnode *node, void *key, u16 rec,
+		       u32 key_capacity);
 void hfs_bnode_write(struct hfs_bnode *node, void *buf, u32 off, u32 len);
 void hfs_bnode_write_u16(struct hfs_bnode *node, u32 off, u16 data);
 void hfs_bnode_clear(struct hfs_bnode *node, u32 off, u32 len);

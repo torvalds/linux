@@ -18,6 +18,68 @@ static struct hfs_bnode *hfs_bnode_split(struct hfs_find_data *fd);
 static int hfs_brec_update_parent(struct hfs_find_data *fd);
 static int hfs_btree_inc_height(struct hfs_btree *);
 
+/*
+ * Size of an attribute key, including its key_len field, whose name is
+ * name_len characters long
+ */
+static u16 hfsplus_attr_key_size(u16 name_len)
+{
+	return offsetof(struct hfsplus_attr_key, key_name.unicode) +
+	       name_len * sizeof(hfsplus_unichr);
+}
+
+static u16 hfsplus_attr_keylen(struct hfs_bnode *node, u16 rec, u16 off,
+			       u16 rec_len)
+{
+	u16 key_len, name_len;
+
+	if (rec_len < hfsplus_attr_key_size(0)) {
+		pr_err("attribute record length %u too short in node %u record %u\n",
+		       rec_len, node->this, rec);
+		return U16_MAX;
+	}
+
+	key_len = hfs_bnode_read_u16(node, off) + HFSPLUS_KEY_LEN_SIZE;
+	if (key_len > rec_len) {
+		pr_err("attribute key length %u exceeds record length %u in node %u record %u\n",
+		       key_len, rec_len, node->this, rec);
+		return U16_MAX;
+	}
+
+	name_len = hfs_bnode_read_u16(node, off +
+			offsetof(struct hfsplus_attr_key, key_name.length));
+	if (name_len > HFSPLUS_ATTR_MAX_STRLEN ||
+	    key_len != hfsplus_attr_key_size(name_len)) {
+		pr_err("attribute name length %u does not match key length %u in node %u record %u\n",
+		       name_len, key_len, node->this, rec);
+		return U16_MAX;
+	}
+
+	return key_len;
+}
+
+/* Catalog and extents keys, at least min_len bytes long */
+static u16 hfs_brec_default_keylen(struct hfs_bnode *node, u16 rec, u16 off,
+				   u16 min_len)
+{
+	struct hfs_btree *tree = node->tree;
+	u16 key_len;
+
+	if (node->type == HFS_NODE_INDEX &&
+	    !(tree->attributes & HFS_TREE_VARIDXKEYS))
+		return hfs_btree_key_capacity(tree);
+
+	key_len = hfs_bnode_read_u16(node, off) + HFSPLUS_KEY_LEN_SIZE;
+	if (key_len < min_len || key_len > hfs_btree_key_capacity(tree)) {
+		pr_err("key length %u out of range %u..%u in node %u record %u\n",
+		       key_len, min_len, hfs_btree_key_capacity(tree),
+		       node->this, rec);
+		return U16_MAX;
+	}
+
+	return key_len;
+}
+
 /* Get the length and offset of the given record in the given node */
 u16 hfs_brec_lenoff(struct hfs_bnode *node, u16 rec, u16 *off)
 {
@@ -44,30 +106,26 @@ u16 hfs_brec_lenoff(struct hfs_bnode *node, u16 rec, u16 *off)
 /* Get the length of the key from a keyed record */
 u16 hfs_brec_keylen(struct hfs_bnode *node, u16 rec)
 {
-	u16 retval, recoff, len;
+	u16 len, off;
 
 	if (node->type != HFS_NODE_INDEX && node->type != HFS_NODE_LEAF)
 		return 0;
-	if (hfs_brec_record_invalid(node, rec))
+
+	len = hfs_brec_lenoff(node, rec, &off);
+	if (hfs_brec_len_invalid(node, len))
 		return U16_MAX;
 
-	if ((node->type == HFS_NODE_INDEX) &&
-	   !(node->tree->attributes & HFS_TREE_VARIDXKEYS) &&
-	   (node->tree->cnid != HFSPLUS_ATTR_CNID)) {
-		retval = node->tree->max_key_len + 2;
-	} else {
-		len = hfs_brec_lenoff(node, rec, &recoff);
-		if (hfs_brec_len_invalid(node, len))
-			return len;
-
-		retval = hfs_bnode_read_u16(node, recoff) + 2;
-		if (retval > node->tree->max_key_len + 2) {
-			pr_err("keylen %d too large\n",
-				retval);
-			retval = U16_MAX;
-		}
+	switch (node->tree->cnid) {
+	case HFSPLUS_ATTR_CNID:
+		return hfsplus_attr_keylen(node, rec, off, len);
+	case HFSPLUS_EXT_CNID:
+		return hfs_brec_default_keylen(node, rec, off,
+					       HFSPLUS_EXT_KEYLEN);
+	default:
+		/* a catalog key holds at least the parent and name length */
+		return hfs_brec_default_keylen(node, rec, off,
+				offsetof(struct hfsplus_cat_key, name.unicode));
 	}
-	return retval;
 }
 
 int hfs_brec_insert(struct hfs_find_data *fd, void *entry, u32 entry_len)
@@ -146,12 +204,18 @@ skip:
 
 	/*
 	 * update parent key if we inserted a key
-	 * at the start of the node and it is not the new node
+	 * at the start of the node and it is not the new node;
+	 * the parent still holds the old first key, which the
+	 * insert has moved to the next record
 	 */
-	if (!rec && new_node != node) {
-		hfs_bnode_read_key(node, fd->search_key, data_off + size,
-				   fd->key_capacity);
-		hfs_brec_update_parent(fd);
+	if (!rec && new_node != node && node->parent) {
+		res = hfs_bnode_read_key(node, fd->search_key, rec + 1,
+					 fd->key_capacity);
+		if (res)
+			goto out_put_new;
+		res = hfs_brec_update_parent(fd);
+		if (res)
+			goto out_put_new;
 	}
 
 	if (new_node) {
@@ -163,8 +227,8 @@ skip:
 		}
 		parent = hfs_bnode_find(tree, new_node->parent);
 		if (IS_ERR(parent)) {
-			hfs_bnode_put(new_node);
-			return PTR_ERR(parent);
+			res = PTR_ERR(parent);
+			goto out_put_new;
 		}
 		hfs_bnode_put(fd->bnode);
 		fd->bnode = parent;
@@ -175,13 +239,13 @@ skip:
 		entry_len = sizeof(cnid);
 
 		/* get index key */
-		hfs_bnode_read_key(new_node, fd->search_key,
-				   HFS_BNODE_FIRST_REC_OFF, fd->key_capacity);
+		res = hfs_bnode_read_key(new_node, fd->search_key,
+					 HFS_BNODE_FIRST_REC, fd->key_capacity);
+		if (res)
+			goto out_put_new;
 		res = __hfs_brec_find(fd->bnode, fd, hfs_find_rec_by_key);
-		if (res && res != -ENOENT) {
-			hfs_bnode_put(new_node);
-			return res;
-		}
+		if (res && res != -ENOENT)
+			goto out_put_new;
 
 		hfs_bnode_put(new_node);
 		new_node = NULL;
@@ -198,6 +262,10 @@ skip:
 	}
 
 	return 0;
+
+out_put_new:
+	hfs_bnode_put(new_node);
+	return res;
 }
 
 int hfs_brec_remove(struct hfs_find_data *fd)
@@ -409,13 +477,17 @@ static int hfs_brec_update_parent(struct hfs_find_data *fd)
 
 again:
 	parent = hfs_bnode_find(tree, node->parent);
-	if (IS_ERR(parent))
-		return PTR_ERR(parent);
+	if (IS_ERR(parent)) {
+		res = PTR_ERR(parent);
+		goto out_err;
+	}
 	res = __hfs_brec_find(parent, fd, hfs_find_rec_by_key);
 	if (res && res != -ENOENT)
-		return res;
-	if (fd->record < 0)
-		return -ENOENT;
+		goto out_put_parent;
+	if (fd->record < 0) {
+		res = -ENOENT;
+		goto out_put_parent;
+	}
 	hfs_bnode_dump(parent);
 	rec = fd->record;
 
@@ -441,8 +513,10 @@ again:
 			hfs_dbg("splitting index node\n");
 			fd->bnode = parent;
 			new_node = hfs_bnode_split(fd);
-			if (IS_ERR(new_node))
-				return PTR_ERR(new_node);
+			if (IS_ERR(new_node)) {
+				res = PTR_ERR(new_node);
+				goto out_put_parent;
+			}
 			parent = fd->bnode;
 			rec = fd->record;
 			rec_off = tree->node_size - (rec + 2) * 2;
@@ -481,22 +555,21 @@ skip:
 		if (IS_ERR(fd->bnode)) {
 			res = PTR_ERR(fd->bnode);
 			hfs_bnode_put(new_node);
-			fd->bnode = node;
-			return res;
+			goto out_err;
 		}
 		/* create index key and entry */
-		hfs_bnode_read_key(new_node, fd->search_key,
-				   HFS_BNODE_FIRST_REC_OFF, fd->key_capacity);
+		res = hfs_bnode_read_key(new_node, fd->search_key,
+					 HFS_BNODE_FIRST_REC, fd->key_capacity);
+		if (res)
+			goto out_put_new;
 		cnid = cpu_to_be32(new_node->this);
 
 		res = __hfs_brec_find(fd->bnode, fd, hfs_find_rec_by_key);
-		if (res && res != -ENOENT) {
-			hfs_bnode_put(fd->bnode);
-			hfs_bnode_put(new_node);
-			fd->bnode = node;
-			return res;
-		}
-		hfs_brec_insert(fd, &cnid, sizeof(cnid));
+		if (res && res != -ENOENT)
+			goto out_put_new;
+		res = hfs_brec_insert(fd, &cnid, sizeof(cnid));
+		if (res)
+			goto out_put_new;
 		hfs_bnode_put(fd->bnode);
 		hfs_bnode_put(new_node);
 
@@ -504,9 +577,11 @@ skip:
 			if (new_node == node)
 				goto out;
 			/* restore search_key */
-			hfs_bnode_read_key(node, fd->search_key,
-					   HFS_BNODE_FIRST_REC_OFF,
-					   fd->key_capacity);
+			res = hfs_bnode_read_key(node, fd->search_key,
+						 HFS_BNODE_FIRST_REC,
+						 fd->key_capacity);
+			if (res)
+				goto out_err;
 		}
 		new_node = NULL;
 	}
@@ -516,6 +591,16 @@ skip:
 out:
 	fd->bnode = node;
 	return 0;
+
+out_put_new:
+	hfs_bnode_put(fd->bnode);
+	hfs_bnode_put(new_node);
+	goto out_err;
+out_put_parent:
+	hfs_bnode_put(parent);
+out_err:
+	fd->bnode = node;
+	return res;
 }
 
 static int hfs_btree_inc_height(struct hfs_btree *tree)
