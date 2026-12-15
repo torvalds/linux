@@ -423,6 +423,28 @@ static inline void list_splice_tail_init_rcu(struct list_head *list,
  */
 
 /**
+ * list_next_entry_circular_rcu - get the next element in list
+ * @pos:	the type * to cursor.
+ * @head:	the list head to take the element from.
+ * @member:	the name of the list_head within the struct.
+ *
+ * Wraparound if pos is the last element (return the first element).
+ *
+ * This primitive may safely run concurrently with the _rcu list-mutation
+ * primitives such as list_add_rcu() as long as it's guarded by rcu_read_lock(),
+ * @head cannot become empty, and @pos is on @head or removed only via
+ * list_del/replace_rcu() within the same RCU critical section.
+ */
+#define list_next_entry_circular_rcu(pos, head, member)			\
+({									\
+	const struct list_head *__head = (head);			\
+	struct list_head *__next = READ_ONCE((pos)->member.next);	\
+	if (__next == __head)						\
+		__next = READ_ONCE(__head->next);			\
+	list_entry(__next, typeof(*(pos)), member);			\
+})
+
+/**
  * list_first_or_null_rcu - get the first element from a list
  * @ptr:        the list head to take the element from.
  * @type:       the type of the struct this is embedded in.
