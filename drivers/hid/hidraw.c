@@ -360,7 +360,11 @@ static int hidraw_fasync(int fd, struct file *file, int on)
 {
 	struct hidraw_list *list = file->private_data;
 
-	if (hidraw_is_revoked(list))
+	/*
+	 * Removal (on == 0) must always go through: the VFS calls this on
+	 * close and the fasync_struct is otherwise leaked.
+	 */
+	if (on && hidraw_is_revoked(list))
 		return -ENODEV;
 
 	return fasync_helper(fd, file, on, &list->fasync);
