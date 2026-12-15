@@ -10,6 +10,7 @@
 #include "mpnic_csr.h"
 
 struct mpnic_dev;
+struct mpnic_net;
 
 /*  The TCAM state definitions follow an expected ordering.
  *  They start out disabled, then move through the following states:
@@ -35,6 +36,17 @@ enum {
 #define MPNIC_TCAM_MACDA_HOST_ADDR_IDX	(MPNIC_RXB_DMAC_TCAM_CNT - 2)
 #define MPNIC_TCAM_MACDA_PROMISC_IDX	(MPNIC_RXB_DMAC_TCAM_CNT - 1)
 
+enum {
+	MPNIC_ETHER_HASH_OPT,
+	MPNIC_IPV4_HASH_OPT,
+	MPNIC_IPV6_HASH_OPT,
+	MPNIC_TCP4_HASH_OPT,
+	MPNIC_TCP6_HASH_OPT,
+	MPNIC_UDP4_HASH_OPT,
+	MPNIC_UDP6_HASH_OPT,
+	MPNIC_NUM_HASH_OPT,
+};
+
 struct mpnic_mac_addr {
 	u8 mask[ETH_ALEN];
 	u8 value[ETH_ALEN];
@@ -47,5 +59,8 @@ int mpnic_macda_unsync(struct mpnic_dev *mpd, const u8 *addr);
 void mpnic_promisc_sync(struct mpnic_dev *mpd, bool uc_promisc,
 			bool mc_promisc);
 void mpnic_write_macda(struct mpnic_dev *mpd);
+
+void mpnic_rss_init(struct mpnic_net *mpn);
+void mpnic_rss_write(struct mpnic_net *mpn);
 
 #endif /* _MPNIC_RPC_H_ */

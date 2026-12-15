@@ -141,6 +141,8 @@ static int mpnic_open(struct net_device *netdev)
 	mpnic_enable(mpn);
 	mpnic_fill(mpn);
 
+	mpnic_rss_write(mpn);
+
 	netif_addr_lock_bh(netdev);
 	__mpnic_set_rx_mode(mpn->mpd, &netdev->uc, &netdev->mc);
 	netif_addr_unlock_bh(netdev);
@@ -437,6 +439,8 @@ struct net_device *mpnic_netdev_alloc(struct mpnic_dev *mpd)
 	mpn->num_tx_queues = queues;
 	mpn->num_rx_queues = queues;
 	mpn->num_napi = queues;
+
+	mpnic_rss_init(mpn);
 
 	netdev->gso_partial_features =
 		NETIF_F_GSO_GRE |

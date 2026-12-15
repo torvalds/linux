@@ -332,8 +332,90 @@ enum {
 #define MPNIC_RXB_DMAC_TCAM_OP_TCAM_ENTRY	CSR_GENMASK(11, 2)
 
 /* NIC_CORE_RPC */
+/* Rx action pipeline. Every frame is assigned 16B of action metadata. The
+ * baseline set of actions applied to every frame is stored in
+ * MPNIC_ACT_DEFAULT, and can be overwritten by the following action stages:
+ *   - packet type
+ *   - IP destination
+ *   - PSP
+ *   - flow
+ *   - action TCAM
+ * A stage entry overwrites only the fields it enables, either in the entry
+ * or for the whole stage through MPNIC_ACT_STG_EN_*.
+ *
+ * The stages have a configurable priority stored in MPNIC_ACT_STG_PRIO,
+ * higher values taking precedence. The field encodings in the 16B action
+ * space are:
+ */
+/* qword 0 */
+#define MPNIC_ACT_RSS_TBL_OFFSET		CSR_GENMASK(13, 0)
+#define MPNIC_ACT_RSS_HASH_KEY_ID		CSR_GENMASK(19, 14)
+#define MPNIC_ACT_RSS_HASH_ENABLES_ID		CSR_GENMASK(25, 20)
+#define MPNIC_ACT_RSS_MASK_LEN			CSR_GENMASK(29, 26)
+
+#define MPNIC_ACT_STG_PRIO		0x780006		/* 0x1e00018 */
+#define MPNIC_ACT_STG_PRIO_ACTF			CSR_GENMASK(2, 0)
+#define MPNIC_ACT_STG_PRIO_FLOW			CSR_GENMASK(5, 3)
+#define MPNIC_ACT_STG_PRIO_PSP			CSR_GENMASK(8, 6)
+#define MPNIC_ACT_STG_PRIO_IP_DEST		CSR_GENMASK(11, 9)
+#define MPNIC_ACT_STG_PRIO_PKT			CSR_GENMASK(14, 12)
+#define MPNIC_RSS_HASH_ENABLES(i)	(0x780040 + 2 * (i))	/* 0x1e00100 */
+#define MPNIC_RSS_HASH_ENABLES_CNT	64
+#define MPNIC_RSS_ENA_IP_SRC			CSR_BIT(0)
+#define MPNIC_RSS_ENA_IP_DST			CSR_BIT(1)
+#define MPNIC_RSS_ENA_L4_SRC			CSR_BIT(2)
+#define MPNIC_RSS_ENA_L4_DST			CSR_BIT(3)
+#define MPNIC_RSS_ENA_L2_DA			CSR_BIT(4)
+#define MPNIC_ACT_STG_EN_PKT		0x7800c0		/* 0x1e00300 */
+#define MPNIC_ACT_STG_EN_RSS_FIELD_SEL		CSR_BIT(23)
 #define MPNIC_RPC_MEM_INIT_REQ		0x780440		/* 0x1e01100 */
 #define MPNIC_RPC_MEM_INIT_DONE		0x780442		/* 0x1e01108 */
+#define MPNIC_RSS_KEYS(i, j)		(0x7905bc + 16 * (i) + 2 * (j))
+								/* 0x1e416f0 */
+#define MPNIC_RSS_KEYS_CNT		64
+#define MPNIC_RSS_KEY_QWORDS		7
+#define MPNIC_RSS_KEY_BYTES		(MPNIC_RSS_KEY_QWORDS * 8)
+#define MPNIC_RSS_KEY_LAST_MASK		CSR_GENMASK(41, 0)
+#define MPNIC_ACT_STG_PKT(i, j)		(0x79afbc + 4 * (i) + 2 * (j))
+								/* 0x1e6bef0 */
+enum {
+	MPNIC_PKT_IDX_L3_OTH			= 0,
+	MPNIC_PKT_IDX_L3_V4_L4_OTH		= 1,
+	MPNIC_PKT_IDX_L3_V4_L4_OTH_PSP_TRAN	= 2,
+	MPNIC_PKT_IDX_L3_V4_L4_TCP		= 3,
+	MPNIC_PKT_IDX_L3_V4_L4_TCP_PSP_TRAN	= 4,
+	MPNIC_PKT_IDX_L3_V4_L4_UDP		= 5,
+	MPNIC_PKT_IDX_L3_V4_L4_UDP_PSP_TRAN	= 6,
+	MPNIC_PKT_IDX_L3_V6_L4_OTH		= 7,
+	MPNIC_PKT_IDX_L3_V6_L4_OTH_PSP_TRAN	= 8,
+	MPNIC_PKT_IDX_L3_V6_L4_TCP		= 9,
+	MPNIC_PKT_IDX_L3_V6_L4_TCP_PSP_TRAN	= 10,
+	MPNIC_PKT_IDX_L3_V6_L4_UDP		= 11,
+	MPNIC_PKT_IDX_L3_V6_L4_UDP_PSP_TRAN	= 12,
+	MPNIC_PKT_IDX_L3_V6INV6_L4_OTH		= 13,
+	MPNIC_PKT_IDX_L3_V6INV6_L4_OTH_PSP_TRAN	= 14,
+	MPNIC_PKT_IDX_L3_V6INV6_L4_OTH_PSP_TUNL	= 15,
+	MPNIC_PKT_IDX_L3_V6INV6_L4_TCP		= 16,
+	MPNIC_PKT_IDX_L3_V6INV6_L4_TCP_PSP_TRAN	= 17,
+	MPNIC_PKT_IDX_L3_V6INV6_L4_TCP_PSP_TUNL	= 18,
+	MPNIC_PKT_IDX_L3_V6INV6_L4_UDP		= 19,
+	MPNIC_PKT_IDX_L3_V6INV6_L4_UDP_PSP_TRAN	= 20,
+	MPNIC_PKT_IDX_L3_V6INV6_L4_UDP_PSP_TUNL	= 21,
+	MPNIC_PKT_IDX_L3_V4INV6_L4_OTH		= 22,
+	MPNIC_PKT_IDX_L3_V4INV6_L4_OTH_PSP_TRAN	= 23,
+	MPNIC_PKT_IDX_L3_V4INV6_L4_OTH_PSP_TUNL	= 24,
+	MPNIC_PKT_IDX_L3_V4INV6_L4_TCP		= 25,
+	MPNIC_PKT_IDX_L3_V4INV6_L4_TCP_PSP_TRAN	= 26,
+	MPNIC_PKT_IDX_L3_V4INV6_L4_TCP_PSP_TUNL	= 27,
+	MPNIC_PKT_IDX_L3_V4INV6_L4_UDP		= 28,
+	MPNIC_PKT_IDX_L3_V4INV6_L4_UDP_PSP_TRAN	= 29,
+	MPNIC_PKT_IDX_L3_V4INV6_L4_UDP_PSP_TUNL	= 30,
+	MPNIC_PKT_IDX_DEFAULT			= 31,
+};
+
+#define MPNIC_ACT_DEFAULT(i)		(0x79f094 + 2 * (i))	/* 0x1e7c250 */
+#define MPNIC_RSS_IND(i)		(0x7a1298 + 2 * (i))	/* 0x1e84a60 */
+#define MPNIC_RSS_IND_CNT		16384
 
 /* NIC_CORE_ROF */
 #define MPNIC_RSC_GLOBAL_CONF		0x7e2002		/* 0x1f88008 */

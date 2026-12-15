@@ -11,6 +11,9 @@
 #include "mpnic.h"
 #include "mpnic_txrx.h"
 
+#define MPNIC_RSS_TBL_MIN	(MPNIC_RSS_IND_CNT / MPNIC_RSS_KEYS_CNT)
+#define MPNIC_RSS_TBL_MAX	(4 * MPNIC_MAX_RXQS)
+
 struct mpnic_base_stats {
 	struct {
 		u64 packets;
@@ -60,6 +63,10 @@ struct mpnic_net {
 		struct mpnic_base_stats __rcu *base;
 		struct mpnic_base_stats buf[2];
 	} stats;
+
+	u32 rss_indir[MPNIC_RSS_TBL_MAX];
+	u32 rss_flow_hash[MPNIC_NUM_HASH_OPT];
+	u8 rss_key[MPNIC_RSS_KEY_BYTES];
 };
 
 struct net_device *mpnic_netdev_alloc(struct mpnic_dev *mpd);

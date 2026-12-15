@@ -3,8 +3,12 @@
 
 #include <linux/bitfield.h>
 #include <linux/etherdevice.h>
+#include <linux/ethtool.h>
+#include <linux/log2.h>
+#include <linux/unaligned.h>
 
 #include "mpnic.h"
+#include "mpnic_netdev.h"
 #include "mpnic_rpc.h"
 
 static bool mpnic_macda_free(struct mpnic_mac_addr *mac_addr)
@@ -125,5 +129,130 @@ void mpnic_write_macda(struct mpnic_dev *mpd)
 		}
 
 		mpnic_wr64(mpd, MPNIC_RXB_DMAC_TCAM_OP, tcam_op);
+	}
+}
+
+static u32 mpnic_rss_indir_size(unsigned int num_rx_queues)
+{
+	return max(MPNIC_RSS_TBL_MIN, roundup_pow_of_two(4 * num_rx_queues));
+}
+
+void mpnic_rss_init(struct mpnic_net *mpn)
+{
+	u32 l4 = RXH_IP_SRC | RXH_IP_DST | RXH_L4_B_0_1 | RXH_L4_B_2_3;
+	u32 size = mpnic_rss_indir_size(mpn->num_rx_queues);
+	u32 l3 = RXH_IP_SRC | RXH_IP_DST;
+
+	netdev_rss_key_fill(mpn->rss_key, sizeof(mpn->rss_key));
+
+	mpn->rss_flow_hash[MPNIC_ETHER_HASH_OPT] = RXH_L2DA;
+	mpn->rss_flow_hash[MPNIC_IPV4_HASH_OPT] = l3;
+	mpn->rss_flow_hash[MPNIC_IPV6_HASH_OPT] = l3;
+	mpn->rss_flow_hash[MPNIC_TCP4_HASH_OPT] = l4;
+	mpn->rss_flow_hash[MPNIC_TCP6_HASH_OPT] = l4;
+	mpn->rss_flow_hash[MPNIC_UDP4_HASH_OPT] = l4;
+	mpn->rss_flow_hash[MPNIC_UDP6_HASH_OPT] = l4;
+
+	for (int i = 0; i < size; i++)
+		mpn->rss_indir[i] =
+			ethtool_rxfh_indir_default(i, mpn->num_rx_queues);
+}
+
+static u64 mpnic_flow_hash_to_rss_en(u32 flow_hash)
+{
+	u64 en = 0;
+
+	if (flow_hash & RXH_L2DA)
+		en |= MPNIC_RSS_ENA_L2_DA;
+	if (flow_hash & RXH_IP_SRC)
+		en |= MPNIC_RSS_ENA_IP_SRC;
+	if (flow_hash & RXH_IP_DST)
+		en |= MPNIC_RSS_ENA_IP_DST;
+	if (flow_hash & RXH_L4_B_0_1)
+		en |= MPNIC_RSS_ENA_L4_SRC;
+	if (flow_hash & RXH_L4_B_2_3)
+		en |= MPNIC_RSS_ENA_L4_DST;
+
+	return en;
+}
+
+static const u8 mpnic_pkt_hash_opt[MPNIC_PKT_IDX_DEFAULT + 1] = {
+	[MPNIC_PKT_IDX_L3_OTH] = MPNIC_ETHER_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4_L4_OTH] = MPNIC_IPV4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4_L4_OTH_PSP_TRAN] = MPNIC_IPV4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4_L4_TCP] = MPNIC_TCP4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4_L4_TCP_PSP_TRAN] = MPNIC_TCP4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4_L4_UDP] = MPNIC_UDP4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4_L4_UDP_PSP_TRAN] = MPNIC_UDP4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6_L4_OTH] = MPNIC_IPV6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6_L4_OTH_PSP_TRAN] = MPNIC_IPV6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6_L4_TCP] = MPNIC_TCP6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6_L4_TCP_PSP_TRAN] = MPNIC_TCP6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6_L4_UDP] = MPNIC_UDP6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6_L4_UDP_PSP_TRAN] = MPNIC_UDP6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6INV6_L4_OTH] = MPNIC_IPV6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6INV6_L4_OTH_PSP_TRAN] = MPNIC_IPV6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6INV6_L4_OTH_PSP_TUNL] = MPNIC_IPV6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6INV6_L4_TCP] = MPNIC_TCP6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6INV6_L4_TCP_PSP_TRAN] = MPNIC_TCP6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6INV6_L4_TCP_PSP_TUNL] = MPNIC_TCP6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6INV6_L4_UDP] = MPNIC_UDP6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6INV6_L4_UDP_PSP_TRAN] = MPNIC_UDP6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V6INV6_L4_UDP_PSP_TUNL] = MPNIC_UDP6_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4INV6_L4_OTH] = MPNIC_IPV4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4INV6_L4_OTH_PSP_TRAN] = MPNIC_IPV4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4INV6_L4_OTH_PSP_TUNL] = MPNIC_IPV4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4INV6_L4_TCP] = MPNIC_TCP4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4INV6_L4_TCP_PSP_TRAN] = MPNIC_TCP4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4INV6_L4_TCP_PSP_TUNL] = MPNIC_TCP4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4INV6_L4_UDP] = MPNIC_UDP4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4INV6_L4_UDP_PSP_TRAN] = MPNIC_UDP4_HASH_OPT,
+	[MPNIC_PKT_IDX_L3_V4INV6_L4_UDP_PSP_TUNL] = MPNIC_UDP4_HASH_OPT,
+	[MPNIC_PKT_IDX_DEFAULT] = MPNIC_ETHER_HASH_OPT,
+};
+
+void mpnic_rss_write(struct mpnic_net *mpn)
+{
+	u32 size = mpnic_rss_indir_size(mpn->num_rx_queues);
+	struct mpnic_dev *mpd = mpn->mpd;
+	u64 key;
+
+	/* RSS parameters for each packet are set by the device's Rx action
+	 * metadata pipeline. To implement RSS, we set these actions for every
+	 * packet: the hash key id, the indirection table offset and size, and
+	 * the enabled hash fields. The key id and table offset/size are
+	 * selected by the default action set. The set of hash fields is
+	 * selected by the ACT_STG_PKT lookup table.
+	 */
+	for (int i = 0; i < MPNIC_NUM_HASH_OPT; i++) {
+		u32 flow_hash = mpn->rss_flow_hash[i];
+
+		mpnic_wr64(mpd, MPNIC_RSS_HASH_ENABLES(i),
+			   mpnic_flow_hash_to_rss_en(flow_hash));
+	}
+
+	for (int i = 0; i < ARRAY_SIZE(mpnic_pkt_hash_opt); i++) {
+		mpnic_wr64(mpd, MPNIC_ACT_STG_PKT(i, 0),
+			   FIELD_PREP(MPNIC_ACT_RSS_HASH_ENABLES_ID,
+				      mpnic_pkt_hash_opt[i]));
+		mpnic_wr64(mpd, MPNIC_ACT_STG_PKT(i, 1), 0);
+	}
+	mpnic_wr64(mpd, MPNIC_ACT_STG_EN_PKT, MPNIC_ACT_STG_EN_RSS_FIELD_SEL);
+
+	/* Use key id 0 and indir offset 0 for the default RSS context. */
+	mpnic_wr64(mpd, MPNIC_ACT_DEFAULT(0),
+		   FIELD_PREP(MPNIC_ACT_RSS_TBL_OFFSET, 0) |
+		   FIELD_PREP(MPNIC_ACT_RSS_HASH_KEY_ID, 0) |
+		   FIELD_PREP(MPNIC_ACT_RSS_MASK_LEN, ilog2(size)));
+	mpnic_wr64(mpd, MPNIC_ACT_DEFAULT(1), 0);
+
+	for (int i = 0; i < size; i++)
+		mpnic_wr64(mpd, MPNIC_RSS_IND(i), mpn->rss_indir[i]);
+
+	for (int i = 0; i < MPNIC_RSS_KEY_QWORDS; i++) {
+		key = get_unaligned_le64(&mpn->rss_key[i * 8]);
+		if (i == MPNIC_RSS_KEY_QWORDS - 1)
+			key &= MPNIC_RSS_KEY_LAST_MASK;
+		mpnic_wr64(mpd, MPNIC_RSS_KEYS(0, i), key);
 	}
 }
