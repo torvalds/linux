@@ -1185,7 +1185,7 @@ static __always_inline void io_free_batch_req(struct io_ring_ctx *ctx,
 {
 	if (unlikely(req->flags & IO_REQ_CLEAN_SLOW_FLAGS)) {
 		if (req->flags & REQ_F_REISSUE) {
-			io_req_clear_flags(req, REQ_F_REISSUE);
+			io_req_clear_flags(req, REQ_F_REISSUE | REQ_F_FORCE_ASYNC);
 			io_queue_iowq(req);
 			return;
 		}
