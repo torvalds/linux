@@ -9840,6 +9840,14 @@ static int tpacpi_battery_probe(int battery)
 		sizeof(battery_info.batteries[battery]));
 
 	/*
+	 * If the EC does not provide GET_STOP, stop_support stays clear and
+	 * charge_stop is never probed.  Default it to 100 (no upper limit)
+	 * so that the cross check in tpacpi_battery_store() does not reject
+	 * every charge_start value.
+	 */
+	battery_info.batteries[battery].charge_stop = 100;
+
+	/*
 	 * 1) Get the current start threshold
 	 * 2) Check for support
 	 * 3) Get the current stop threshold
