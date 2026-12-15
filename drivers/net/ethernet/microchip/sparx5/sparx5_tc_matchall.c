@@ -58,6 +58,7 @@ static int sparx5_tc_matchall_replace(struct net_device *ndev,
 	struct sparx5_port *port = netdev_priv(ndev);
 	struct sparx5_mall_entry *mall_entry;
 	struct flow_action_entry *action;
+	struct vcap_admin *admin;
 	struct sparx5 *sparx5;
 	int err;
 
@@ -67,6 +68,23 @@ static int sparx5_tc_matchall_replace(struct net_device *ndev,
 		return -EOPNOTSUPP;
 	}
 	action = &tmo->rule->action.entries[0];
+
+	if (action->id == FLOW_ACTION_GOTO) {
+		admin = vcap_find_admin(port->sparx5->vcap_ctrl,
+					tmo->common.chain_index);
+		if (admin && admin->vtype == VCAP_TYPE_LPM) {
+			NL_SET_ERR_MSG_MOD(tmo->common.extack, "Invalid chain");
+			return -EINVAL;
+		}
+
+		admin = vcap_find_admin(port->sparx5->vcap_ctrl,
+					action->chain_index);
+		if (admin && admin->vtype == VCAP_TYPE_LPM) {
+			NL_SET_ERR_MSG_MOD(tmo->common.extack,
+					   "Unsupported goto chain");
+			return -EOPNOTSUPP;
+		}
+	}
 
 	mall_entry = kzalloc_obj(*mall_entry);
 	if (!mall_entry)
