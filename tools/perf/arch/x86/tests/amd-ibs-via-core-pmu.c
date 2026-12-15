@@ -44,7 +44,7 @@ int test__amd_ibs_via_core_pmu(struct test_suite *test __maybe_unused,
 	int ret = TEST_OK;
 	int fd, i;
 
-	ibs_pmu = perf_pmus__find("ibs_op");
+	ibs_pmu = perf_pmus__find(host_pmus(), "ibs_op");
 	if (!ibs_pmu)
 		return TEST_SKIP;
 

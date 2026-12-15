@@ -9,7 +9,7 @@ u64 tool_pmu__cpu_slots_per_cycle(void)
 {
 	char path[PATH_MAX];
 	unsigned long long slots = 0;
-	struct perf_pmu *pmu = perf_pmus__find_core_pmu();
+	struct perf_pmu *pmu = perf_pmus__find_core_pmu(host_pmus());
 
 	if (pmu) {
 		perf_pmu__pathname_scnprintf(path, sizeof(path),
