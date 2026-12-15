@@ -2424,7 +2424,7 @@ static unsigned int mptcp_inq_hint(const struct sock *sk)
 
 	skb = skb_peek(&sk->sk_receive_queue);
 	if (skb) {
-		u64 hint_val = READ_ONCE(msk->ack_seq) - MPTCP_SKB_CB(skb)->map_seq;
+		u64 hint_val = mptcp_data_avail(msk);
 
 		if (hint_val >= INT_MAX)
 			return INT_MAX;
