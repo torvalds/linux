@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include "bench.h"
 #include "../util/debug.h"
+#include "../util/env.h"
 #include "../util/session.h"
 #include "../util/stat.h"
 #include "../util/symbol.h"
@@ -111,7 +112,7 @@ static int do_run_single_threaded(struct perf_session *session,
 	return 0;
 }
 
-static int run_single_threaded(struct perf_env *host_env)
+static int run_single_threaded(void)
 {
 	struct perf_session *session;
 	struct target target = {
@@ -121,8 +122,7 @@ static int run_single_threaded(struct perf_env *host_env)
 	int err;
 
 	perf_set_singlethreaded();
-	session = __perf_session__new(/*data=*/NULL, /*tool=*/NULL,
-				      /*trace_event_repipe=*/false, host_env);
+	session = perf_session__new(/*data=*/NULL, /*tool=*/NULL);
 	if (IS_ERR(session)) {
 		pr_err("Session creation failed.\n");
 		return PTR_ERR(session);
@@ -152,8 +152,7 @@ err_out:
 	return err;
 }
 
-static int do_run_multi_threaded(struct perf_env *host_env,
-				 struct target *target,
+static int do_run_multi_threaded(struct target *target,
 				 unsigned int nr_threads_synthesize)
 {
 	struct timeval start, end, diff;
@@ -167,8 +166,7 @@ static int do_run_multi_threaded(struct perf_env *host_env,
 	init_stats(&time_stats);
 	init_stats(&event_stats);
 	for (i = 0; i < multi_iterations; i++) {
-		session = __perf_session__new(/*data=*/NULL, /*tool=*/NULL,
-					      /*trace_event_repipe=*/false, host_env);
+		session = perf_session__new(/*data=*/NULL, /*tool=*/NULL);
 		if (IS_ERR(session))
 			return PTR_ERR(session);
 		atomic_set(&event_count, 0);
@@ -207,7 +205,7 @@ static int do_run_multi_threaded(struct perf_env *host_env,
 	return 0;
 }
 
-static int run_multi_threaded(struct perf_env *host_env)
+static int run_multi_threaded(void)
 {
 	struct target target = {
 		.cpu_list = "0"
@@ -233,7 +231,7 @@ static int run_multi_threaded(struct perf_env *host_env)
 		printf("  Number of synthesis threads: %u\n",
 			nr_threads_synthesize);
 
-		err = do_run_multi_threaded(host_env, &target, nr_threads_synthesize);
+		err = do_run_multi_threaded(&target, nr_threads_synthesize);
 		if (err)
 			return err;
 	}
@@ -243,7 +241,6 @@ static int run_multi_threaded(struct perf_env *host_env)
 
 int bench_synthesize(int argc, const char **argv)
 {
-	struct perf_env host_env;
 	int err = 0;
 
 	argc = parse_options(argc, argv, options, bench_usage, 0);
@@ -263,12 +260,9 @@ int bench_synthesize(int argc, const char **argv)
 	 * Initialize libelf, otherwise reading build IDs fails and the DSO
 	 * build ID cache is never populated.
 	 */
-	perf_env__init(&host_env);
-	err = symbol__init(&host_env);
-	if (err < 0) {
-		perf_env__exit(&host_env);
+	err = symbol__init(host_env());
+	if (err < 0)
 		return err;
-	}
 
 	printf("Reading mmaps using %s\n",
 	       synthesize_procmap_query && perf_event__procmap_query_supported()
@@ -276,12 +270,11 @@ int bench_synthesize(int argc, const char **argv)
 			: "/proc/pid/maps text");
 
 	if (run_st)
-		err = run_single_threaded(&host_env);
+		err = run_single_threaded();
 
 	if (!err && run_mt)
-		err = run_multi_threaded(&host_env);
+		err = run_multi_threaded();
 
 	symbol__exit();
-	perf_env__exit(&host_env);
 	return err;
 }

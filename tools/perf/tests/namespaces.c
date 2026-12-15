@@ -73,14 +73,14 @@ static int process_boot_id_feature(const struct perf_tool *tool,
 	return perf_event__process_feature(tool, ftool->session, event);
 }
 
-static int test_boot_id_feature_event(struct perf_env *host_env)
+static int test_boot_id_feature_event(void)
 {
 	struct boot_id_feature_tool ftool = {};
 	struct perf_session *session;
 	int ret = -1;
 
 	perf_tool__init(&ftool.tool, false);
-	session = __perf_session__new(NULL, &ftool.tool, false, host_env);
+	session = perf_session__new(/*data=*/NULL, &ftool.tool);
 	if (IS_ERR(session))
 		return -1;
 
@@ -174,7 +174,7 @@ static int test__nsinfo_boot_id(struct test_suite *test __maybe_unused,
 		goto out;
 	}
 
-	if (test_boot_id_feature_event(&live_env) < 0)
+	if (test_boot_id_feature_event() < 0)
 		goto out;
 
 	ret = TEST_OK;

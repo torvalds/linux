@@ -687,7 +687,7 @@ static int write_event_desc(struct feat_fd *ff,
 static int write_cmdline(struct feat_fd *ff,
 			 struct evlist *evlist __maybe_unused)
 {
-	struct perf_env *env = &ff->ph->env;
+	struct perf_env *env = host_env();
 	char pbuf[MAXPATHLEN], *buf;
 	int i, ret, n;
 

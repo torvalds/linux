@@ -6,7 +6,6 @@
 #include <linux/kernel.h>
 #include "debug.h"
 #include "dso.h"
-#include "env.h"
 #include "map.h"
 #include "maps.h"
 #include "tests.h"
@@ -103,12 +102,10 @@ static int test__maps__merge_in(struct test_suite *t __maybe_unused, int subtest
 	};
 	struct map *map_kcore1, *map_kcore2, *map_kcore3;
 	int ret;
-	struct perf_env host_env;
 	struct machine *machine;
 	struct maps *maps;
 
-	perf_env__init(&host_env);
-	machine = machine__new_live(&host_env, /*kernel_maps=*/false, getpid());
+	machine = machine__new_live(/*kernel_maps=*/false, getpid());
 	maps = maps__new(machine);
 
 	TEST_ASSERT_VAL("failed to create machine", machine);
@@ -170,7 +167,6 @@ static int test__maps__merge_in(struct test_suite *t __maybe_unused, int subtest
 	map__zput(map_kcore2);
 	map__zput(map_kcore3);
 	machine__delete(machine);
-	perf_env__exit(&host_env);
 	return TEST_OK;
 }
 
@@ -201,12 +197,10 @@ static int test__maps__fixup_overlap_and_insert(struct test_suite *t __maybe_unu
 	struct map *map_split, *map_eclipse;
 	int ret;
 	unsigned int i;
-	struct perf_env host_env;
 	struct machine *machine;
 	struct maps *maps;
 
-	perf_env__init(&host_env);
-	machine = machine__new_live(&host_env, /*kernel_maps=*/false, getpid());
+	machine = machine__new_live(/*kernel_maps=*/false, getpid());
 	maps = maps__new(machine);
 
 	TEST_ASSERT_VAL("failed to create machine", machine);
@@ -250,7 +244,6 @@ static int test__maps__fixup_overlap_and_insert(struct test_suite *t __maybe_unu
 
 	maps__zput(maps);
 	machine__delete(machine);
-	perf_env__exit(&host_env);
 	return TEST_OK;
 }
 
@@ -264,7 +257,6 @@ static bool remove_not_keep_cb(struct map *map, void *data)
 static int check_remove_after_end_update(bool swap_order, bool use_by_name,
 					 bool use_fixup_end, bool use_remove_maps)
 {
-	struct perf_env host_env;
 	struct machine *machine;
 	struct maps *maps;
 	struct map *map_a = NULL, *map_b = NULL, *map_keep = NULL, *missing = NULL;
@@ -278,8 +270,7 @@ static int check_remove_after_end_update(bool swap_order, bool use_by_name,
 	};
 	int ret = TEST_FAIL;
 
-	perf_env__init(&host_env);
-	machine = machine__new_live(&host_env, /*kernel_maps=*/false, getpid());
+	machine = machine__new_live(/*kernel_maps=*/false, getpid());
 	maps = maps__new(machine);
 	if (!machine || !maps)
 		goto out_env;
@@ -369,7 +360,6 @@ out_maps:
 out_env:
 	maps__zput(maps);
 	machine__delete(machine);
-	perf_env__exit(&host_env);
 	return ret;
 }
 
@@ -401,13 +391,11 @@ static int test__maps__tail_insert(struct test_suite *t __maybe_unused,
 		{ "map_d", 4000, 5000 },
 	};
 	struct map *map, *found;
-	struct perf_env host_env;
 	struct machine *machine;
 	struct maps *maps;
 	int ret;
 
-	perf_env__init(&host_env);
-	machine = machine__new_live(&host_env, /*kernel_maps=*/false, getpid());
+	machine = machine__new_live(/*kernel_maps=*/false, getpid());
 	maps = maps__new(machine);
 
 	TEST_ASSERT_VAL("failed to create machine", machine);
@@ -433,7 +421,6 @@ static int test__maps__tail_insert(struct test_suite *t __maybe_unused,
 
 	maps__zput(maps);
 	machine__delete(machine);
-	perf_env__exit(&host_env);
 	return TEST_OK;
 }
 

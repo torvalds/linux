@@ -16,7 +16,6 @@
 #include "bench.h"
 #include "../util/debug.h"
 #include "../util/dso.h"
-#include "../util/env.h"
 #include "../util/machine.h"
 #include "../util/map.h"
 #include "../util/maps.h"
@@ -45,7 +44,6 @@ static int do_maps_bench(void)
 {
 	struct stats asc_stats, append_stats;
 	unsigned int total_dsos = nr_maps + nr_appends;
-	struct perf_env host_env;
 	struct machine *machine;
 	struct dso **dsos;
 	struct map **all_maps;
@@ -55,12 +53,9 @@ static int do_maps_bench(void)
 	if (total_dsos == 0)
 		return 0;
 
-	perf_env__init(&host_env);
-	machine = machine__new_live(&host_env, /*kernel_maps=*/false, getpid());
-	if (!machine) {
-		perf_env__exit(&host_env);
+	machine = machine__new_live(/*kernel_maps=*/false, getpid());
+	if (!machine)
 		return -ENOMEM;
-	}
 
 	dsos = calloc(total_dsos, sizeof(*dsos));
 	all_maps = calloc(total_dsos, sizeof(*all_maps));
@@ -68,7 +63,6 @@ static int do_maps_bench(void)
 		free(dsos);
 		free(all_maps);
 		machine__delete(machine);
-		perf_env__exit(&host_env);
 		return -ENOMEM;
 	}
 
@@ -186,7 +180,6 @@ out_free:
 	free(all_maps);
 	free(dsos);
 	machine__delete(machine);
-	perf_env__exit(&host_env);
 	return err;
 }
 

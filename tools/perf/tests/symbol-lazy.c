@@ -15,7 +15,6 @@
 
 #include "debug.h"
 #include "dso.h"
-#include "env.h"
 #include "machine.h"
 #include "map.h"
 #include "symbol.h"
@@ -476,7 +475,6 @@ static void free_sym_entries(struct sym_entry *entries, size_t nr)
 }
 
 struct sym_loader {
-	struct perf_env env;
 	struct machine *machine;
 	struct thread *thread;
 	struct map *map;
@@ -487,7 +485,6 @@ static void sym_loader__exit(struct sym_loader *l)
 	map__put(l->map);
 	thread__put(l->thread);
 	machine__delete(l->machine);
-	perf_env__exit(&l->env);
 }
 
 static int sym_loader__init(struct sym_loader *l, const char *filename, bool lazy)
@@ -496,9 +493,8 @@ static int sym_loader__init(struct sym_loader *l, const char *filename, bool laz
 	bool kernel;
 
 	memset(l, 0, sizeof(*l));
-	perf_env__init(&l->env);
 	symbol_conf.lazy_load_symbols = lazy;
-	l->machine = machine__new_host(&l->env);
+	l->machine = machine__new_host();
 	if (l->machine)
 		l->thread = machine__findnew_thread(l->machine, getpid(), getpid());
 	if (l->thread)
