@@ -140,16 +140,19 @@ static inline void set_cpu_core_map(int cpu)
  */
 void calculate_cpu_foreign_map(void)
 {
-	int i, k, core_present;
+	int i, k;
+	bool core_present;
 	cpumask_t temp_foreign_map;
 
 	/* Re-calculate the mask */
 	cpumask_clear(&temp_foreign_map);
 	for_each_online_cpu(i) {
-		core_present = 0;
+		core_present = false;
 		for_each_cpu(k, &temp_foreign_map)
-			if (cpus_are_siblings(i, k))
-				core_present = 1;
+			if (cpus_are_siblings(i, k)) {
+				core_present = true;
+				break;
+			}
 		if (!core_present)
 			cpumask_set_cpu(i, &temp_foreign_map);
 	}
