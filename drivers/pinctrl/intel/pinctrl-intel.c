@@ -1553,7 +1553,7 @@ static int intel_pinctrl_probe_pwm(struct intel_pinctrl *pctrl,
 				   unsigned short capability_offset)
 {
 	static const struct pwm_lpss_boardinfo info = {
-		.clk_rate = 19200000,
+		.clk_rate = 32768,
 		.npwm = 1,
 		.base_unit_bits = 22,
 	};
