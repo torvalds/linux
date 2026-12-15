@@ -113,7 +113,7 @@
 #define SNBEP_PCU_MSR_PMON_CTL0			0xc30
 #define SNBEP_PCU_MSR_PMON_BOX_CTL		0xc24
 #define SNBEP_PCU_MSR_PMON_BOX_FILTER		0xc34
-#define SNBEP_PCU_MSR_PMON_BOX_FILTER_MASK	0xffffffff
+#define SNBEP_PCU_MSR_PMON_BOX_FILTER_MASK(idx)	(0xffULL << ((idx) * 8))
 #define SNBEP_PCU_MSR_CORE_C3_CTR		0x3fc
 #define SNBEP_PCU_MSR_CORE_C6_CTR		0x3fd
 
@@ -1130,7 +1130,8 @@ static int snbep_pcu_hw_config(struct intel_uncore_box *box, struct perf_event *
 	if (ev_sel >= 0xb && ev_sel <= 0xe) {
 		reg1->reg = SNBEP_PCU_MSR_PMON_BOX_FILTER;
 		reg1->idx = ev_sel - 0xb;
-		reg1->config = event->attr.config1 & (0xff << (reg1->idx * 8));
+		reg1->config = event->attr.config1 &
+			       SNBEP_PCU_MSR_PMON_BOX_FILTER_MASK(reg1->idx);
 	}
 	return 0;
 }
@@ -2853,7 +2854,8 @@ static int hswep_pcu_hw_config(struct intel_uncore_box *box, struct perf_event *
 	if (ev_sel >= 0xb && ev_sel <= 0xe) {
 		reg1->reg = HSWEP_PCU_MSR_PMON_BOX_FILTER;
 		reg1->idx = ev_sel - 0xb;
-		reg1->config = event->attr.config1 & (0xff << reg1->idx);
+		reg1->config = event->attr.config1 &
+			       SNBEP_PCU_MSR_PMON_BOX_FILTER_MASK(reg1->idx);
 	}
 	return 0;
 }
@@ -4763,7 +4765,8 @@ static int snr_pcu_hw_config(struct intel_uncore_box *box, struct perf_event *ev
 	if (ev_sel >= 0xb && ev_sel <= 0xe) {
 		reg1->reg = SNR_PCU_MSR_PMON_BOX_FILTER;
 		reg1->idx = ev_sel - 0xb;
-		reg1->config = event->attr.config1 & (0xff << reg1->idx);
+		reg1->config = event->attr.config1 &
+			       SNBEP_PCU_MSR_PMON_BOX_FILTER_MASK(reg1->idx);
 	}
 	return 0;
 }
