@@ -150,7 +150,9 @@ static void __init of_parse_and_init_cpus(void)
 		cpuid++;
 	}
 
-	BUG_ON(!found_boot_cpu);
+	if (!found_boot_cpu)
+		panic("No usable CPU node for boot hart %lu",
+		      cpuid_to_hartid_map(0));
 
 	if (cpuid > nr_cpu_ids)
 		pr_warn("Total number of cpus [%d] is greater than nr_cpus option value [%d]\n",
