@@ -1187,6 +1187,13 @@ static const struct dmi_system_id ideapad_dytc_v4_allow_table[] = {
 			DMI_MATCH(DMI_PRODUCT_VERSION, "V14 G2 ITL")
 		}
 	},
+	{
+		/* Ideapad 3 15ALC6 Ub */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_VERSION, "IdeaPad 3 15ALC6 Ub")
+		}
+	},
 	{}
 };
 
