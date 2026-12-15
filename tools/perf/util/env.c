@@ -307,6 +307,7 @@ void perf_env__exit(struct perf_env *env)
 	zfree(&env->pmu_caps);
 	zfree(&env->memory_ranges);
 	free_cpu_domain_info(env->cpu_domain, env->schedstat_version, env->nr_cpus_avail);
+	perf_pmus__exit(&env->pmus);
 }
 
 void perf_env__init(struct perf_env *env)
@@ -322,12 +323,36 @@ void perf_env__init(struct perf_env *env)
 	init_rwsem(&env->cgroups.lock);
 	atomic_init(&env->kernel_is_64_bit, -1);
 	mutex_init(&env->lock);
+	perf_pmus__init(&env->pmus);
 }
 
 struct perf_env *host_env(void)
 {
 	DO_ONCE(perf_env__init, &__host_env);
 	return &__host_env;
+}
+
+struct perf_pmus *host_pmus(void)
+{
+	return &host_env()->pmus;
+}
+
+struct perf_pmus *perf_env__pmus(struct perf_env *env)
+{
+	struct perf_env *host = host_env();
+
+	if (!env || env == host)
+		return &host->pmus;
+
+	if (atomic_load_explicit(&env->pmus.read_pmu_types, memory_order_acquire) != 0)
+		return &env->pmus;
+
+	/*
+	 * Environments without PMUs populated of their own (such as a live
+	 * session's header.env) share the live host's PMUs rather than
+	 * scanning sysfs again and splitting evsel->pmu identity.
+	 */
+	return &host->pmus;
 }
 
 static const char *uts_machine(void)
@@ -704,12 +729,13 @@ error:
 
 int perf_env__read_core_pmu_caps(struct perf_env *env)
 {
+	struct perf_pmus *pmus = host_pmus();
 	struct pmu_caps *pmu_caps;
 	struct perf_pmu *pmu = NULL;
 	int nr_pmu, i = 0, j;
 	int ret;
 
-	nr_pmu = perf_pmus__num_core_pmus();
+	nr_pmu = perf_pmus__num_core_pmus(pmus);
 
 	if (!nr_pmu)
 		return -ENODEV;
