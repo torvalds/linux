@@ -509,6 +509,16 @@ static irqreturn_t tps6594_regulator_irq_handler(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static irqreturn_t tps6594_ext_regulator_irq_handler(int irq, void *data)
+{
+	struct tps6594_ext_regulator_irq_data *irq_data = data;
+
+	dev_err(irq_data->dev, "Error IRQ trap %s for %s\n",
+		irq_data->type->event_name, irq_data->type->regulator_name);
+
+	return IRQ_HANDLED;
+}
+
 static int tps6594_request_reg_irqs(struct platform_device *pdev,
 				    struct regulator_dev *rdev,
 				    struct tps6594_regulator_irq_data *irq_data,
@@ -532,7 +542,7 @@ static int tps6594_request_reg_irqs(struct platform_device *pdev,
 		irq_data[*irq_idx].type = irq_type;
 		irq_data[*irq_idx].rdev = rdev;
 
-		error = devm_request_threaded_irq(tps->dev, irq, NULL,
+		error = devm_request_threaded_irq(&pdev->dev, irq, NULL,
 						  tps6594_regulator_irq_handler, IRQF_ONESHOT,
 						  irq_type->irq_name, &irq_data[*irq_idx]);
 		if (error) {
@@ -721,7 +731,7 @@ static int tps6594_regulator_probe(struct platform_device *pdev)
 
 	reg_irq_nb = desc->num_irq_types * (desc->num_buck_regs + desc->num_ldo_regs);
 
-	irq_data = devm_kmalloc_objs(tps->dev,
+	irq_data = devm_kmalloc_objs(&pdev->dev,
 				     struct tps6594_regulator_irq_data,
 				     reg_irq_nb);
 	if (!irq_data)
@@ -811,7 +821,7 @@ static int tps6594_regulator_probe(struct platform_device *pdev)
 			return error;
 	}
 
-	irq_ext_reg_data = devm_kmalloc_objs(tps->dev,
+	irq_ext_reg_data = devm_kmalloc_objs(&pdev->dev,
 					     struct tps6594_ext_regulator_irq_data,
 					     desc->num_ext_irqs);
 	if (!irq_ext_reg_data)
@@ -826,8 +836,8 @@ static int tps6594_regulator_probe(struct platform_device *pdev)
 		irq_ext_reg_data[i].dev = tps->dev;
 		irq_ext_reg_data[i].type = irq_type;
 
-		error = devm_request_threaded_irq(tps->dev, irq, NULL,
-						  tps6594_regulator_irq_handler,
+		error = devm_request_threaded_irq(&pdev->dev, irq, NULL,
+						  tps6594_ext_regulator_irq_handler,
 						  IRQF_ONESHOT,
 						  irq_type->irq_name,
 						  &irq_ext_reg_data[i]);
