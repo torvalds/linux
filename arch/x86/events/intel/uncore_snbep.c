@@ -7071,6 +7071,15 @@ int dmr_uncore_pci_init(void)
 	return 0;
 }
 
+static void uncore_types_set_ctl_offs8(struct intel_uncore_type **types)
+{
+	if (!types)
+		return;
+
+	for (; *types; types++)
+		(*types)->ctl_offs8 = 1;
+}
+
 void dmr_uncore_mmio_init(void)
 {
 	uncore_mmio_uncores = uncore_get_uncores(UNCORE_ACCESS_MMIO,
@@ -7078,6 +7087,8 @@ void dmr_uncore_mmio_init(void)
 						dmr_mmio_uncores,
 						UNCORE_DMR_NUM_UNCORE_TYPES,
 						dmr_uncores);
+
+	uncore_types_set_ctl_offs8(uncore_mmio_uncores);
 
 	dmr_uncore_iio_free_running.num_boxes =
 		uncore_type_max_boxes(uncore_mmio_uncores, UNCORE_DMR_ITC);
