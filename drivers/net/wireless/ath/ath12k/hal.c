@@ -153,10 +153,11 @@ ath12k_hal_get_idle_link_rbm(struct ath12k_hal *hal, u8 device_id)
 
 static int ath12k_hal_alloc_cont_rdp(struct ath12k_hal *hal)
 {
+	struct ath12k_base *ab = container_of(hal, struct ath12k_base, hal);
 	size_t size;
 
 	size = sizeof(u32) * HAL_SRNG_RING_ID_MAX;
-	hal->rdp.vaddr = dma_alloc_coherent(hal->dev, size, &hal->rdp.paddr,
+	hal->rdp.vaddr = dma_alloc_coherent(ab->dev, size, &hal->rdp.paddr,
 					    GFP_KERNEL);
 	if (!hal->rdp.vaddr)
 		return -ENOMEM;
@@ -166,23 +167,25 @@ static int ath12k_hal_alloc_cont_rdp(struct ath12k_hal *hal)
 
 static void ath12k_hal_free_cont_rdp(struct ath12k_hal *hal)
 {
+	struct ath12k_base *ab = container_of(hal, struct ath12k_base, hal);
 	size_t size;
 
 	if (!hal->rdp.vaddr)
 		return;
 
 	size = sizeof(u32) * HAL_SRNG_RING_ID_MAX;
-	dma_free_coherent(hal->dev, size,
+	dma_free_coherent(ab->dev, size,
 			  hal->rdp.vaddr, hal->rdp.paddr);
 	hal->rdp.vaddr = NULL;
 }
 
 static int ath12k_hal_alloc_cont_wrp(struct ath12k_hal *hal)
 {
+	struct ath12k_base *ab = container_of(hal, struct ath12k_base, hal);
 	size_t size;
 
 	size = sizeof(u32) * (HAL_SRNG_NUM_PMAC_RINGS + HAL_SRNG_NUM_DMAC_RINGS);
-	hal->wrp.vaddr = dma_alloc_coherent(hal->dev, size, &hal->wrp.paddr,
+	hal->wrp.vaddr = dma_alloc_coherent(ab->dev, size, &hal->wrp.paddr,
 					    GFP_KERNEL);
 	if (!hal->wrp.vaddr)
 		return -ENOMEM;
@@ -192,13 +195,14 @@ static int ath12k_hal_alloc_cont_wrp(struct ath12k_hal *hal)
 
 static void ath12k_hal_free_cont_wrp(struct ath12k_hal *hal)
 {
+	struct ath12k_base *ab = container_of(hal, struct ath12k_base, hal);
 	size_t size;
 
 	if (!hal->wrp.vaddr)
 		return;
 
 	size = sizeof(u32) * (HAL_SRNG_NUM_PMAC_RINGS + HAL_SRNG_NUM_DMAC_RINGS);
-	dma_free_coherent(hal->dev, size,
+	dma_free_coherent(ab->dev, size,
 			  hal->wrp.vaddr, hal->wrp.paddr);
 	hal->wrp.vaddr = NULL;
 }
@@ -739,8 +743,6 @@ int ath12k_hal_srng_init(struct ath12k_base *ab)
 	ret = hal->ops->create_srng_config(hal);
 	if (ret)
 		goto err_hal;
-
-	hal->dev = ab->dev;
 
 	ret = ath12k_hal_alloc_cont_rdp(hal);
 	if (ret)

@@ -102,6 +102,18 @@ struct ath12k_wmi_svc_rdy_ext2_parse {
 	bool twt_caps_done;
 	bool htt_msdu_idx_to_qtype_map_done;
 	bool dbs_or_sbs_cap_ext_done;
+	bool cus_bdf_ver_cap;
+	bool soft_calib_support;
+	bool wmi_coex_fix_channel_cap;
+	bool wmi_aux_dev_cap;
+	bool aoa_caps_exchange;
+	bool aoa_per_band_caps;
+	bool wmi_sar_flag_tlv_param;
+	bool wmi_power_boost_cap;
+	bool wmi_rssi_accuracy_improvement_cap;
+	bool ltf_cap;
+	bool chain_cap;
+	bool mac_phy_caps_ext2_done;
 };
 
 struct ath12k_wmi_rdy_parse {
@@ -155,6 +167,12 @@ static const struct ath12k_wmi_tlv_policy ath12k_wmi_tlv_policies[] = {
 		.min_len = sizeof(struct wmi_vdev_start_resp_event) },
 	[WMI_TAG_PEER_DELETE_RESP_EVENT] = {
 		.min_len = sizeof(struct wmi_peer_delete_resp_event) },
+	[WMI_TAG_PEER_CREATE_RESP_EVENT] = {
+		.min_len = sizeof(struct ath12k_wmi_peer_create_conf_event) },
+	[WMI_TAG_MAC_PHY_CAPABILITIES_EXT2] = {
+		.min_len = sizeof(struct ath12k_wmi_caps_ext2_params) },
+	[WMI_TAG_PDEV_SET_CUMAC_COMPLETE] = {
+		.min_len = sizeof(struct wmi_mlo_send_cumac_complete_event) },
 	[WMI_TAG_OFFLOAD_BCN_TX_STATUS_EVENT] = {
 		.min_len = sizeof(struct wmi_bcn_tx_status_event) },
 	[WMI_TAG_VDEV_STOPPED_EVENT] = {
@@ -1366,6 +1384,14 @@ int ath12k_wmi_send_peer_create_cmd(struct ath12k *ar,
 	cmd->peer_type = cpu_to_le32(arg->peer_type);
 	cmd->vdev_id = cpu_to_le32(arg->vdev_id);
 
+	if (arg->peer_id != ATH12K_MLO_PEER_ID_INVALID)
+		cmd->peer_id = cpu_to_le32(arg->peer_id);
+
+	if (arg->sta_id != ATH12K_STA_ID_INVALID) {
+		cmd->flags = cpu_to_le32(ATH12K_WMI_PEER_CREATE_FLAG_STA_ID_VALID);
+		cmd->sta_id = cpu_to_le32(arg->sta_id);
+	}
+
 	ptr = skb->data + sizeof(*cmd);
 	tlv = ptr;
 	tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_STRUCT,
@@ -1381,8 +1407,9 @@ int ath12k_wmi_send_peer_create_cmd(struct ath12k *ar,
 	ptr += sizeof(*ml_param);
 
 	ath12k_dbg(ar->ab, ATH12K_DBG_WMI,
-		   "WMI peer create vdev_id %d peer_addr %pM ml_flags 0x%x\n",
-		   arg->vdev_id, arg->peer_addr, ml_param->flags);
+		   "WMI peer create vdev_id %d peer_addr %pM ml_flags 0x%x peer_id %d sta_id %d\n",
+		   arg->vdev_id, arg->peer_addr, ml_param->flags,
+		   arg->peer_id, arg->sta_id);
 
 	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_PEER_CREATE_CMDID);
 	if (ret) {
@@ -2292,6 +2319,9 @@ int ath12k_wmi_send_peer_assoc_cmd(struct ath12k *ar,
 	struct ath12k_wmi_eht_rate_set_params *eht_mcs;
 	struct wmi_peer_assoc_mlo_params *ml_params;
 	struct wmi_peer_assoc_mlo_partner_info_params *partner_info;
+	struct wmi_peer_assoc_msduq_params *msduq_params;
+	struct wmi_peer_assoc_mpduq_params *mpduq_params;
+	struct wmi_peer_assoc_holq_params *holq_params;
 	struct sk_buff *skb;
 	struct wmi_tlv *tlv;
 	void *ptr;
@@ -2318,6 +2348,23 @@ int ath12k_wmi_send_peer_assoc_cmd(struct ath12k *ar,
 		       TLV_HDR_SIZE + (arg->ml.num_partner_links * sizeof(*partner_info));
 	else
 		len += (2 * TLV_HDR_SIZE);
+
+	/* TTLM placeholder TLV (zero-length; non-MLO has no TTLM entries) */
+	len += TLV_HDR_SIZE;
+
+	/* Operating mode dummy TLV */
+	len += TLV_HDR_SIZE;
+
+	if (arg->flowq_args.enabled)
+		len += TLV_HDR_SIZE + sizeof(*mpduq_params) + TLV_HDR_SIZE +
+		       (arg->flowq_args.num_links * sizeof(*msduq_params));
+	else
+		len += (2 * TLV_HDR_SIZE);
+
+	if (arg->holq_args.enabled)
+		len += TLV_HDR_SIZE + sizeof(*holq_params);
+	else
+		len += TLV_HDR_SIZE;
 
 	skb = ath12k_wmi_alloc_skb(wmi->wmi_ab, len);
 	if (!skb)
@@ -2521,39 +2568,116 @@ skip_ml_params:
 	tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_STRUCT, len);
 	ptr += TLV_HDR_SIZE;
 
-	if (len == 0)
-		goto send;
+	if (len) {
+		for (i = 0; i < arg->ml.num_partner_links; i++) {
+			u32 cmd = WMI_TAG_MLO_PARTNER_LINK_PARAMS_PEER_ASSOC;
 
-	for (i = 0; i < arg->ml.num_partner_links; i++) {
-		u32 cmd = WMI_TAG_MLO_PARTNER_LINK_PARAMS_PEER_ASSOC;
+			partner_info = ptr;
+			partner_info->tlv_header =
+				ath12k_wmi_tlv_cmd_hdr(cmd, sizeof(*partner_info));
+			partner_info->vdev_id =
+				cpu_to_le32(arg->ml.partner_info[i].vdev_id);
+			partner_info->hw_link_id =
+				cpu_to_le32(arg->ml.partner_info[i].hw_link_id);
+			partner_info->flags = cpu_to_le32(ATH12K_WMI_FLAG_MLO_ENABLED);
 
-		partner_info = ptr;
-		partner_info->tlv_header = ath12k_wmi_tlv_cmd_hdr(cmd,
-								  sizeof(*partner_info));
-		partner_info->vdev_id = cpu_to_le32(arg->ml.partner_info[i].vdev_id);
-		partner_info->hw_link_id =
-			cpu_to_le32(arg->ml.partner_info[i].hw_link_id);
-		partner_info->flags = cpu_to_le32(ATH12K_WMI_FLAG_MLO_ENABLED);
+			if (arg->ml.partner_info[i].assoc_link)
+				partner_info->flags |=
+					cpu_to_le32(ATH12K_WMI_FLAG_MLO_ASSOC_LINK);
 
-		if (arg->ml.partner_info[i].assoc_link)
-			partner_info->flags |=
-				cpu_to_le32(ATH12K_WMI_FLAG_MLO_ASSOC_LINK);
+			if (arg->ml.partner_info[i].primary_umac)
+				partner_info->flags |=
+					cpu_to_le32(ATH12K_WMI_FLAG_MLO_PRIMARY_UMAC);
 
-		if (arg->ml.partner_info[i].primary_umac)
-			partner_info->flags |=
-				cpu_to_le32(ATH12K_WMI_FLAG_MLO_PRIMARY_UMAC);
+			if (arg->ml.partner_info[i].logical_link_idx_valid) {
+				v = cpu_to_le32(ATH12K_WMI_FLAG_MLO_LINK_ID_VALID);
+				partner_info->flags |= v;
+			}
 
-		if (arg->ml.partner_info[i].logical_link_idx_valid) {
-			v = cpu_to_le32(ATH12K_WMI_FLAG_MLO_LINK_ID_VALID);
-			partner_info->flags |= v;
+			partner_info->logical_link_idx =
+				cpu_to_le32(arg->ml.partner_info[i].logical_link_idx);
+			ptr += sizeof(*partner_info);
 		}
-
-		partner_info->logical_link_idx =
-			cpu_to_le32(arg->ml.partner_info[i].logical_link_idx);
-		ptr += sizeof(*partner_info);
 	}
 
-send:
+	/* TTLM placeholder (zero-length ARRAY_STRUCT; non-MLO has no TTLM entries) */
+	tlv = ptr;
+	tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_STRUCT, 0);
+	ptr += TLV_HDR_SIZE;
+
+	/* Operating mode dummy TLV */
+	tlv = ptr;
+	tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_STRUCT, 0);
+	ptr += TLV_HDR_SIZE;
+
+	len = arg->flowq_args.enabled ? sizeof(*mpduq_params) : 0;
+	tlv = ptr;
+	tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_STRUCT, len);
+	ptr += TLV_HDR_SIZE;
+	if (arg->flowq_args.enabled) {
+		mpduq_params = ptr;
+		mpduq_params->tlv_header =
+			ath12k_wmi_tlv_cmd_hdr(WMI_TAG_MGMT_MPDU_FLOWQ_PARAMS, len);
+		mpduq_params->mgmt_mpduq_address =
+			cpu_to_le32(arg->flowq_args.mpduq_args.mgmt_mpduq_address);
+		mpduq_params->pn_addr_39_32 =
+			cpu_to_le32(arg->flowq_args.mpduq_args.pn_addr_39_32);
+		mpduq_params->pn_addr_31_0 =
+			cpu_to_le32(arg->flowq_args.mpduq_args.pn_addr_31_0);
+		ptr += sizeof(*mpduq_params);
+	}
+
+	len = arg->flowq_args.enabled ?
+				(arg->flowq_args.num_links * sizeof(*msduq_params)) : 0;
+	tlv = ptr;
+	tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_STRUCT, len);
+	ptr += TLV_HDR_SIZE;
+	if (arg->flowq_args.enabled) {
+		for (i = 0; i < arg->flowq_args.num_links; i++) {
+			struct ath12k_wmi_peer_assoc_msduq_arg *msduq;
+			u32 cmd_tag = WMI_TAG_MGMT_MSDU_FLOWQ_PARAMS;
+
+			msduq = &arg->flowq_args.msduq_args[i];
+			msduq_params = ptr;
+			msduq_params->tlv_header =
+				ath12k_wmi_tlv_cmd_hdr(cmd_tag, sizeof(*msduq_params));
+			msduq_params->mgmt_msduq_address =
+				cpu_to_le32(msduq->mgmt_msduq_address);
+			msduq_params->msdu_type =
+				le32_encode_bits(msduq->link_id, WMI_MGMTQ_LINK_ID);
+			msduq_params->msdu_type |=
+				le32_encode_bits(msduq->flow_type, WMI_MGMTQ_MSDU_TYPE);
+			ptr += sizeof(*msduq_params);
+		}
+	}
+
+	len = arg->holq_args.enabled ? sizeof(*holq_params) : 0;
+	tlv = ptr;
+	tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_STRUCT, len);
+	ptr += TLV_HDR_SIZE;
+	if (arg->holq_args.enabled) {
+		holq_params = ptr;
+		holq_params->tlv_header =
+			ath12k_wmi_tlv_cmd_hdr(WMI_TAG_HOL_MSDU_FLOWQ_PARAMS, len);
+		holq_params->mpduq_msduq_number =
+			le32_encode_bits(arg->holq_args.peer_id, WMI_HOLQ_PEER_ID);
+		holq_params->mpduq_msduq_number |=
+			le32_encode_bits(arg->holq_args.tid, WMI_HOLQ_TID);
+		holq_params->mpduq_msduq_number |=
+			le32_encode_bits(arg->holq_args.mpdu_type, WMI_HOLQ_MPDU_TYPE);
+		holq_params->mpduq_msduq_number |=
+			le32_encode_bits(arg->holq_args.msdu_type, WMI_HOLQ_MSDU_TYPE);
+		holq_params->mpduq_address =
+			cpu_to_le32(arg->holq_args.mpduq_address);
+		holq_params->msduq_address =
+			cpu_to_le32(arg->holq_args.msduq_address);
+		holq_params->pn_addr_39_32 =
+			cpu_to_le32(arg->holq_args.pn_addr_39_32);
+		holq_params->pn_addr_31_0 =
+			cpu_to_le32(arg->holq_args.pn_addr_31_0);
+		ptr += sizeof(*holq_params);
+	}
+
 	ath12k_dbg(ar->ab, ATH12K_DBG_WMI,
 		   "wmi peer assoc vdev id %d assoc id %d peer mac %pM peer_flags %x rate_caps %x peer_caps %x listen_intval %d ht_caps %x max_mpdu %d nss %d phymode %d peer_mpdu_density %d vht_caps %x he cap_info %x he ops %x he cap_info_ext %x he phy %x %x %x peer_bw_rxnss_override %x peer_flags_ext %x eht mac_cap %x %x eht phy_cap %x %x %x peer_eht_ops %x\n",
 		   cmd->vdev_id, cmd->peer_associd, arg->peer_mac,
@@ -4263,6 +4387,12 @@ ath12k_wmi_copy_resource_config(struct ath12k_base *ab,
 	if (ab->hw_params->reoq_lut_support)
 		wmi_cfg->host_service_flags |=
 			cpu_to_le32(1 << WMI_RSRC_CFG_HOST_SVC_FLAG_REO_QREF_SUPPORT_BIT);
+	if (test_bit(WMI_TLV_SERVICE_PDEV_SET_CUMAC_DEVICE_CMD_SUPPORT,
+		     ab->wmi_ab.svc_map) && !ath12k_ftm_mode) {
+		wmi_cfg->host_service_flags |=
+			cpu_to_le32(1 <<
+				    WMI_RSRC_CFG_HOST_SVC_FLAG_CUMAC_CMD_SUPPORT_BIT);
+	}
 	wmi_cfg->ema_max_vap_cnt = cpu_to_le32(tg_cfg->ema_max_vap_cnt);
 	wmi_cfg->ema_max_profile_period = cpu_to_le32(tg_cfg->ema_max_profile_period);
 	wmi_cfg->flags2 |= cpu_to_le32(WMI_RSRC_CFG_FLAGS2_CALC_NEXT_DTIM_COUNT_SET |
@@ -4988,8 +5118,8 @@ static int ath12k_wmi_dma_ring_caps(struct ath12k_base *ab,
 	struct ath12k_wmi_dma_ring_caps_parse *dma_caps_parse = data;
 	struct ath12k_wmi_dma_ring_caps_params *dma_caps;
 	struct ath12k_dbring_cap *dir_buff_caps;
+	u32 i, n = 0, module_id;
 	int ret;
-	u32 i;
 
 	dma_caps_parse->n_dma_ring_caps = 0;
 	dma_caps = (struct ath12k_wmi_dma_ring_caps_params *)ptr;
@@ -5015,26 +5145,41 @@ static int ath12k_wmi_dma_ring_caps(struct ath12k_base *ab,
 
 	dir_buff_caps = ab->db_caps;
 	for (i = 0; i < dma_caps_parse->n_dma_ring_caps; i++) {
-		if (le32_to_cpu(dma_caps[i].module_id) >= WMI_DIRECT_BUF_MAX) {
-			ath12k_warn(ab, "Invalid module id %d\n",
-				    le32_to_cpu(dma_caps[i].module_id));
-			ret = -EINVAL;
-			goto free_dir_buff;
+		module_id = le32_to_cpu(dma_caps[i].module_id);
+
+		/*
+		 * Firmware may advertise rings for modules this driver
+		 * does not implement. It uses a ring only after the host
+		 * configures it, so skipping the entry is safe. Warn, as
+		 * for an unsupported memory type, so the gap is visible.
+		 */
+		if (module_id >= WMI_DIRECT_BUF_MAX) {
+			ath12k_warn(ab, "dma ring caps for module id %u not supported, skipping\n",
+				    module_id);
+			continue;
 		}
 
-		dir_buff_caps[i].id = le32_to_cpu(dma_caps[i].module_id);
-		dir_buff_caps[i].pdev_id =
+		dir_buff_caps[n].id = module_id;
+		dir_buff_caps[n].pdev_id =
 			DP_HW2SW_MACID(le32_to_cpu(dma_caps[i].pdev_id));
-		dir_buff_caps[i].min_elem = le32_to_cpu(dma_caps[i].min_elem);
-		dir_buff_caps[i].min_buf_sz = le32_to_cpu(dma_caps[i].min_buf_sz);
-		dir_buff_caps[i].min_buf_align = le32_to_cpu(dma_caps[i].min_buf_align);
+		dir_buff_caps[n].min_elem = le32_to_cpu(dma_caps[i].min_elem);
+		dir_buff_caps[n].min_buf_sz = le32_to_cpu(dma_caps[i].min_buf_sz);
+		dir_buff_caps[n].min_buf_align = le32_to_cpu(dma_caps[i].min_buf_align);
+		n++;
 	}
 
-	return 0;
+	if (!n) {
+		ath12k_wmi_free_dbring_caps(ab);
+		return 0;
+	}
 
-free_dir_buff:
-	ath12k_wmi_free_dbring_caps(ab);
-	return ret;
+	/*
+	 * count only the entries stored, so no zeroed entry looks like
+	 * a spectral ring
+	 */
+	ab->num_db_cap = n;
+
+	return 0;
 }
 
 static void
@@ -5387,6 +5532,66 @@ static int ath12k_wmi_tlv_mac_phy_caps_ext(struct ath12k_base *ab, u16 tag,
 		ath12k_warn(ab,
 			    "failed to parse extended MAC PHY capabilities for pdev %d: %d\n",
 			    ret, ab->pdevs[i].pdev_id);
+		return ret;
+	}
+
+	return 0;
+}
+
+static int
+ath12k_wmi_tlv_mac_phy_caps_ext2_parse(struct ath12k_base *ab,
+				       const struct ath12k_wmi_caps_ext2_params *caps,
+				       struct ath12k_pdev *pdev)
+{
+	u32 nss_info;
+
+	nss_info = le32_to_cpu(caps->nss_info);
+	pdev->cap.max_tx_nss =
+		u32_get_bits(nss_info, WMI_MAC_PHY_CAPABILITIES_EXT2_MAX_TX_NSS_MASK);
+	pdev->cap.max_rx_nss =
+		u32_get_bits(nss_info, WMI_MAC_PHY_CAPABILITIES_EXT2_MAX_RX_NSS_MASK);
+
+	ath12k_dbg(ab, ATH12K_DBG_WMI,
+		   "wmi mac_phy_caps_ext2 pdev %d phy %d hw_mode %d wireless_modes_ext 0x%x max_tx_nss %d max_rx_nss %d\n",
+		   ath12k_wmi_caps_ext2_get_pdev_id(caps),
+		   le32_to_cpu(caps->phy_id),
+		   le32_to_cpu(caps->hw_mode_id),
+		   le32_to_cpu(caps->wireless_modes_ext),
+		   pdev->cap.max_tx_nss,
+		   pdev->cap.max_rx_nss);
+
+	return 0;
+}
+
+static int ath12k_wmi_tlv_mac_phy_caps_ext2(struct ath12k_base *ab, u16 tag,
+					    u16 len, const void *ptr,
+					    void *data)
+{
+	const struct ath12k_wmi_caps_ext2_params *caps = ptr;
+	int i = 0, ret;
+
+	if (tag != WMI_TAG_MAC_PHY_CAPABILITIES_EXT2)
+		return -EPROTO;
+
+	if (ab->hw_params->single_pdev_only) {
+		if (ab->wmi_ab.preferred_hw_mode != le32_to_cpu(caps->hw_mode_id))
+			return 0;
+	} else {
+		for (i = 0; i < ab->num_radios; i++) {
+			if (ab->pdevs[i].pdev_id ==
+			    ath12k_wmi_caps_ext2_get_pdev_id(caps))
+				break;
+		}
+
+		if (i == ab->num_radios)
+			return -EINVAL;
+	}
+
+	ret = ath12k_wmi_tlv_mac_phy_caps_ext2_parse(ab, caps, &ab->pdevs[i]);
+	if (ret) {
+		ath12k_warn(ab,
+			    "failed to parse extended 2 MAC PHY capabilities for pdev %d: %d\n",
+			    ab->pdevs[i].pdev_id, ret);
 		return ret;
 	}
 
@@ -5905,6 +6110,40 @@ static int ath12k_wmi_svc_rdy_ext2_parse(struct ath12k_base *ab,
 			}
 
 			parse->dbs_or_sbs_cap_ext_done = true;
+		} else if (!parse->cus_bdf_ver_cap) {
+			parse->cus_bdf_ver_cap = true;
+		} else if (!parse->soft_calib_support) {
+			parse->soft_calib_support = true;
+		} else if (!parse->wmi_coex_fix_channel_cap) {
+			parse->wmi_coex_fix_channel_cap = true;
+		} else if (!parse->wmi_aux_dev_cap) {
+			parse->wmi_aux_dev_cap = true;
+		} else if (!parse->aoa_caps_exchange) {
+			parse->aoa_caps_exchange = true;
+		} else if (!parse->aoa_per_band_caps) {
+			parse->aoa_per_band_caps = true;
+		} else if (!parse->wmi_sar_flag_tlv_param) {
+			parse->wmi_sar_flag_tlv_param = true;
+		} else if (!parse->wmi_power_boost_cap) {
+			parse->wmi_power_boost_cap = true;
+		} else if (!parse->wmi_rssi_accuracy_improvement_cap) {
+			parse->wmi_rssi_accuracy_improvement_cap = true;
+		} else if (!parse->ltf_cap) {
+			parse->ltf_cap = true;
+		} else if (!parse->chain_cap) {
+			parse->chain_cap = true;
+		} else if (!parse->mac_phy_caps_ext2_done) {
+			ret = ath12k_wmi_tlv_iter(ab, ptr, len,
+						  ath12k_wmi_tlv_mac_phy_caps_ext2,
+						  parse);
+			if (ret) {
+				ath12k_warn(ab,
+					    "failed to parse EXT2 MAC PHY cap WMI TLV: %d\n",
+					    ret);
+				return ret;
+			}
+
+			parse->mac_phy_caps_ext2_done = true;
 		}
 
 		break;
@@ -7632,10 +7871,12 @@ static void ath12k_peer_sta_kickout_event(struct ath12k_base *ab, struct sk_buff
 {
 	struct wmi_peer_sta_kickout_arg arg = {};
 	struct ath12k_link_vif *arvif;
-	struct ieee80211_sta *sta;
-	struct ath12k_sta *ahsta;
 	struct ath12k_link_sta *arsta;
+	struct ieee80211_sta *sta;
+	struct ath12k_pdev *pdev;
 	struct ath12k *ar;
+	bool found = false;
+	int i;
 
 	if (ath12k_pull_peer_sta_kickout_ev(ab, skb, &arg) != 0) {
 		ath12k_warn(ab, "failed to extract peer sta kickout event");
@@ -7644,44 +7885,80 @@ static void ath12k_peer_sta_kickout_event(struct ath12k_base *ab, struct sk_buff
 
 	rcu_read_lock();
 
-	spin_lock_bh(&ab->base_lock);
+	/*
+	 * The same address can be present on more than one radio during a
+	 * roam/split-PHY overlap window, and the event carries no radio
+	 * identifier to disambiguate. Since the firmware could mean either
+	 * one, process every radio with a match instead of just the first.
+	 */
+	for (i = 0; i < ab->num_radios; i++) {
+		pdev = rcu_dereference(ab->pdevs_active[i]);
+		if (!pdev || !pdev->ar)
+			continue;
 
-	arsta = ath12k_link_sta_find_by_addr(ab, arg.mac_addr);
+		ar = pdev->ar;
 
-	if (!arsta) {
-		ath12k_warn(ab, "arsta not found %pM\n",
-			    arg.mac_addr);
-		goto exit;
-	}
-
-	arvif = arsta->arvif;
-	if (!arvif) {
-		ath12k_warn(ab, "invalid arvif in peer sta kickout ev for STA %pM",
-			    arg.mac_addr);
-		goto exit;
-	}
-
-	ar = arvif->ar;
-	ahsta = arsta->ahsta;
-	sta = ath12k_ahsta_to_sta(ahsta);
-
-	ath12k_dbg(ab, ATH12K_DBG_WMI,
-		   "peer sta kickout event %pM reason: %d rssi: %d\n",
-		   arg.mac_addr, arg.reason, arg.rssi);
-
-	switch (arg.reason) {
-	case WMI_PEER_STA_KICKOUT_REASON_INACTIVITY:
-		if (arvif->ahvif->vif->type == NL80211_IFTYPE_STATION) {
-			ath12k_mac_handle_beacon_miss(ar, arvif);
-			break;
+		spin_lock_bh(&ar->data_lock);
+		arsta = ath12k_link_sta_find_by_addr(ar, arg.mac_addr);
+		if (!arsta) {
+			spin_unlock_bh(&ar->data_lock);
+			ath12k_dbg(ab, ATH12K_DBG_WMI,
+				   "arsta %pM not found on radio %d in peer sta kickout event\n",
+				   arg.mac_addr, i);
+			continue;
 		}
-		fallthrough;
-	default:
-		ieee80211_report_low_ack(sta, 10);
+
+		arvif = arsta->arvif;
+		if (!arvif) {
+			spin_unlock_bh(&ar->data_lock);
+			ath12k_warn(ab, "invalid arvif in peer sta kickout ev for STA %pM\n",
+				    arg.mac_addr);
+			continue;
+		}
+
+		sta = ath12k_ahsta_to_sta(arsta->ahsta);
+		spin_unlock_bh(&ar->data_lock);
+
+		/*
+		 * arvif and sta remain valid for the duration of this
+		 * rcu_read_lock() section: every teardown path nulls the
+		 * pointer via rcu_assign_pointer() and calls synchronize_rcu()
+		 * before freeing arvif/arsta, so that grace period cannot
+		 * complete while this section is still active.
+		 */
+		found = true;
+
+		/*
+		 * A STA roaming between radios of the same AP can be present
+		 * in more than one radio's arsta table during the handover
+		 * window, and the firmware event carries no radio identifier.
+		 * Only the radio on which the STA is currently authorized
+		 * owns it; skip the stale radio(s) to avoid handling the same
+		 * kickout twice.
+		 */
+		if (arvif->ahvif->vif->type == NL80211_IFTYPE_AP &&
+		    arsta->ahsta->state != IEEE80211_STA_AUTHORIZED)
+			continue;
+
+		ath12k_dbg(ab, ATH12K_DBG_WMI,
+			   "peer sta kickout event %pM reason %d rssi %d\n",
+			   arg.mac_addr, arg.reason, arg.rssi);
+
+		switch (arg.reason) {
+		case WMI_PEER_STA_KICKOUT_REASON_INACTIVITY:
+			if (arvif->ahvif->vif->type == NL80211_IFTYPE_STATION) {
+				ath12k_mac_handle_beacon_miss(ar, arvif);
+				break;
+			}
+			fallthrough;
+		default:
+			ieee80211_report_low_ack(sta, 10);
+		}
 	}
 
-exit:
-	spin_unlock_bh(&ab->base_lock);
+	if (!found)
+		ath12k_warn(ab, "failed to find arsta %pM\n", arg.mac_addr);
+
 	rcu_read_unlock();
 }
 
@@ -7996,6 +8273,72 @@ static int ath12k_service_available_event(struct ath12k_base *ab, struct sk_buff
 				  ath12k_wmi_tlv_services_parser,
 				  NULL);
 	return ret;
+}
+
+static int ath12k_pull_peer_create_conf_ev(struct ath12k_base *ab,
+					   struct sk_buff *skb,
+					   struct ath12k_wmi_peer_create_conf_arg *arg)
+{
+	const struct ath12k_wmi_peer_create_conf_event *ev;
+	const void **tb;
+
+	tb = ath12k_wmi_tlv_parse(ab, skb);
+	if (IS_ERR(tb)) {
+		ath12k_warn(ab, "failed to parse peer create conf tlv\n");
+		return PTR_ERR(tb);
+	}
+
+	ev = tb[WMI_TAG_PEER_CREATE_RESP_EVENT];
+	if (!ev) {
+		ath12k_warn(ab, "failed to fetch peer create conf ev\n");
+		return -EPROTO;
+	}
+
+	arg->vdev_id = le32_to_cpu(ev->vdev_id);
+	ether_addr_copy(arg->mac_addr, ev->peer_macaddr.addr);
+	arg->status = le32_to_cpu(ev->status);
+
+	return 0;
+}
+
+static void ath12k_wmi_peer_create_conf_event(struct ath12k_base *ab,
+					      struct sk_buff *skb)
+{
+	struct ath12k_wmi_peer_create_conf_arg arg = {};
+	struct ath12k *ar;
+
+	/*
+	 * Wi-Fi 7 firmware also sends this event, but devices that rely on
+	 * the HTT peer-map as the authoritative creation signal return here
+	 * and process the peer-map instead.
+	 */
+	if (ab->hw_params->map_event_required)
+		return;
+
+	if (ath12k_pull_peer_create_conf_ev(ab, skb, &arg)) {
+		ath12k_warn(ab, "failed to extract peer create conf event\n");
+		return;
+	}
+
+	if (arg.status != ATH12K_WMI_PEER_CREATE_SUCCESS) {
+		ath12k_warn(ab, "peer %pM create failed status %d\n",
+			    arg.mac_addr, arg.status);
+		return;
+	}
+
+	rcu_read_lock();
+	ar = ath12k_mac_get_ar_by_vdev_id(ab, arg.vdev_id);
+	if (!ar) {
+		ath12k_warn(ab, "invalid vdev id in peer create conf %d\n",
+			    arg.vdev_id);
+		rcu_read_unlock();
+		return;
+	}
+
+	complete(&ar->peer_create_done);
+	rcu_read_unlock();
+
+	ath12k_dbg(ab, ATH12K_DBG_WMI, "peer create conf %pM\n", arg.mac_addr);
 }
 
 static void ath12k_peer_assoc_conf_event(struct ath12k_base *ab, struct sk_buff *skb)
@@ -8493,8 +8836,8 @@ static int ath12k_wmi_tlv_fw_stats_data_parse(struct ath12k_base *ab,
 
 		arvif = ath12k_mac_get_arvif(ar, le32_to_cpu(src->vdev_id));
 		if (arvif) {
-			spin_lock_bh(&ab->base_lock);
-			arsta = ath12k_link_sta_find_by_addr(ab, arvif->bssid);
+			spin_lock_bh(&ar->data_lock);
+			arsta = ath12k_link_sta_find_by_addr(ar, arvif->bssid);
 			if (arsta) {
 				arsta->rssi_beacon = le32_to_cpu(src->beacon_snr);
 				ath12k_dbg(ab, ATH12K_DBG_WMI,
@@ -8505,7 +8848,7 @@ static int ath12k_wmi_tlv_fw_stats_data_parse(struct ath12k_base *ab,
 					    "not found link sta with bssid %pM for vdev stat\n",
 					    arvif->bssid);
 			}
-			spin_unlock_bh(&ab->base_lock);
+			spin_unlock_bh(&ar->data_lock);
 		}
 
 		data += sizeof(*src);
@@ -8611,11 +8954,11 @@ static int ath12k_wmi_tlv_rssi_chain_parse(struct ath12k_base *ab,
 		   "stats bssid %pM vif %p\n",
 		   arvif->bssid, arvif->ahvif->vif);
 
-	guard(spinlock_bh)(&ab->base_lock);
-	arsta = ath12k_link_sta_find_by_addr(ab, arvif->bssid);
+	guard(spinlock_bh)(&ar->data_lock);
+	arsta = ath12k_link_sta_find_by_addr(ar, arvif->bssid);
 	if (!arsta) {
 		ath12k_warn(ab,
-			    "not found link sta with bssid %pM for rssi chain\n",
+			    "failed to find link sta with bssid %pM for rssi chain\n",
 			    arvif->bssid);
 		return -EPROTO;
 	}
@@ -10382,6 +10725,57 @@ out_unlock:
 	rcu_read_unlock();
 }
 
+static void ath12k_wmi_cumac_device_id_confirmation_event(struct ath12k_base *ab,
+							  struct sk_buff *skb)
+{
+	const struct wmi_mlo_send_cumac_complete_event *ev;
+	struct ath12k *ar = NULL;
+	struct ath12k_pdev *pdev;
+	u32 pdev_id, status;
+	const void **tb;
+	int i;
+
+	tb = ath12k_wmi_tlv_parse(ab, skb);
+	if (IS_ERR(tb)) {
+		ath12k_warn(ab, "failed to parse cumac complete event: %ld\n",
+			    PTR_ERR(tb));
+		return;
+	}
+
+	ev = tb[WMI_TAG_PDEV_SET_CUMAC_COMPLETE];
+	if (!ev) {
+		ath12k_warn(ab, "failed to fetch cumac complete event\n");
+		return;
+	}
+
+	pdev_id = le32_to_cpu(ev->pdev_id);
+	status = le32_to_cpu(ev->status);
+
+	for (i = 0; i < ab->num_radios; i++) {
+		pdev = &ab->pdevs[i];
+		if (pdev && pdev->pdev_id == pdev_id) {
+			ar = pdev->ar;
+			break;
+		}
+	}
+
+	if (!ar) {
+		ath12k_warn(ab, "invalid pdev id in cumac completion: %d\n",
+			    pdev_id);
+		return;
+	}
+
+	if (status == WMI_PDEV_SET_CUMAC_DEVICE_ID_SUCCESS) {
+		ath12k_dbg(ab, ATH12K_DBG_WMI,
+			   "cumac device id confirmation success pdev %d\n",
+			   pdev_id);
+		complete(&ar->cumac_setup_done);
+	} else {
+		ath12k_err(ab, "cumac device id confirmation failure pdev %d status %d\n",
+			   pdev_id, status);
+	}
+}
+
 static void ath12k_wmi_op_rx(struct ath12k_base *ab, struct sk_buff *skb)
 {
 	struct wmi_cmd_hdr *cmd_hdr;
@@ -10409,6 +10803,9 @@ static void ath12k_wmi_op_rx(struct ath12k_base *ab, struct sk_buff *skb)
 		break;
 	case WMI_READY_EVENTID:
 		ath12k_ready_event(ab, skb);
+		break;
+	case WMI_PEER_CREATE_CONF_EVENTID:
+		ath12k_wmi_peer_create_conf_event(ab, skb);
 		break;
 	case WMI_PEER_DELETE_RESP_EVENTID:
 		ath12k_peer_delete_resp_event(ab, skb);
@@ -10518,6 +10915,9 @@ static void ath12k_wmi_op_rx(struct ath12k_base *ab, struct sk_buff *skb)
 		break;
 	case WMI_PDEV_RSSI_DBM_CONVERSION_PARAMS_INFO_EVENTID:
 		ath12k_wmi_rssi_dbm_conversion_params_info_event(ab, skb);
+		break;
+	case WMI_PDEV_SET_CUMAC_DEVICE_ID_CONFIRMATION_EVENTID:
+		ath12k_wmi_cumac_device_id_confirmation_event(ab, skb);
 		break;
 	case WMI_OBSS_COLOR_COLLISION_DETECTION_EVENTID:
 		ath12k_wmi_obss_color_collision_event(ab, skb);
@@ -11913,6 +12313,34 @@ int ath12k_wmi_send_mlo_link_set_active_cmd(struct ath12k_base *ab,
 
 free_skb:
 	dev_kfree_skb(skb);
+	return ret;
+}
+
+int ath12k_wmi_send_cumac_config(struct ath12k *ar, u32 cumac_device_id)
+{
+	struct ath12k_wmi_pdev *wmi = ar->wmi;
+	struct ath12k_base *ab = wmi->wmi_ab->ab;
+	struct wmi_send_cumac_cmd *cmd;
+	struct sk_buff *skb;
+	int ret;
+
+	skb = ath12k_wmi_alloc_skb(wmi->wmi_ab, sizeof(*cmd));
+	if (!skb)
+		return -ENOMEM;
+
+	cmd = (struct wmi_send_cumac_cmd *)skb->data;
+	cmd->tlv_header = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_PDEV_SET_CUMAC_DEVICE,
+						 sizeof(*cmd));
+	cmd->pdev_id = cpu_to_le32(ar->pdev->pdev_id);
+	cmd->cumac_device_id = cpu_to_le32(cumac_device_id);
+
+	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_PDEV_SET_CUMAC_DEVICE_CMDID);
+	if (ret) {
+		ath12k_warn(ab,
+			    "failed to send WMI_PDEV_SET_CUMAC_DEVICE_CMDID: %d\n",
+			    ret);
+		dev_kfree_skb(skb);
+	}
 	return ret;
 }
 
