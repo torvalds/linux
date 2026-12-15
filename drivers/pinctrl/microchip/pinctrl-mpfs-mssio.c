@@ -558,6 +558,11 @@ static int mpfs_pinctrl_pin_set_config(struct mpfs_pinctrl *pctrl, unsigned int 
 	int reg = mpfs_pinctrl_pin_to_iocfg_reg(pin);
 	int offset = mpfs_pinctrl_pin_to_iocfg_offset(pin);
 	u32 val, mask;
+	int ret;
+
+	ret = mpfs_pinctrl_check_lockdown(pctrl, pin);
+	if (ret)
+		return ret;
 
 	mask = MPFS_PINCTRL_IOCFG_MASK << offset;
 	val = config << offset;
@@ -573,10 +578,6 @@ static int mpfs_pinctrl_pinconf_set(struct pinctrl_dev *pctrl_dev, unsigned int 
 	struct mpfs_pinctrl *pctrl = pinctrl_dev_get_drvdata(pctrl_dev);
 	u32 val, bank_voltage = 0;
 	int ret;
-
-	ret = mpfs_pinctrl_check_lockdown(pctrl, pin);
-	if (ret)
-		return ret;
 
 	ret = mpfs_pinctrl_pinconf_generate_config(pctrl, pin, configs, num_configs, &val,
 						   &bank_voltage);
@@ -617,8 +618,11 @@ static int mpfs_pinctrl_pinconf_group_set(struct pinctrl_dev *pctrl_dev, unsigne
 	if (ret)
 		return ret;
 
-	for (int i = 0; i < group->grp.npins; i++)
-		mpfs_pinctrl_pin_set_config(pctrl, group->grp.pins[i], val);
+	for (int i = 0; i < group->grp.npins; i++) {
+		ret = mpfs_pinctrl_pin_set_config(pctrl, group->grp.pins[i], val);
+		if (ret)
+			return ret;
+	}
 
 	if (bank_voltage)
 		mpfs_pinctrl_set_bank_voltage(pctrl, group->grp.pins[0], bank_voltage);
