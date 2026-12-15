@@ -259,6 +259,27 @@ mlx5_create_lag_demux_flow_table(struct mlx5_flow_namespace *ns,
 				 struct mlx5_flow_table_attr *ft_attr);
 int mlx5_destroy_flow_table(struct mlx5_flow_table *ft);
 
+#ifdef CONFIG_MLX5_CORE_EN
+struct mlx5_flow_table *
+mlx5_create_dest_alias_ft(struct mlx5_flow_namespace *ns,
+			  struct mlx5_flow_table_attr *ft_attr,
+			  struct mlx5_flow_table *remote_ft, u32 *alias_id);
+void mlx5_destroy_dest_alias_ft(struct mlx5_flow_table *ft, u32 alias_id);
+#else
+static inline struct mlx5_flow_table *
+mlx5_create_dest_alias_ft(struct mlx5_flow_namespace *ns,
+			  struct mlx5_flow_table_attr *ft_attr,
+			  struct mlx5_flow_table *remote_ft, u32 *alias_id)
+{
+	return ERR_PTR(-EOPNOTSUPP);
+}
+
+static inline void mlx5_destroy_dest_alias_ft(struct mlx5_flow_table *ft,
+					      u32 alias_id)
+{
+}
+#endif
+
 /* inbox should be set with the following values:
  * start_flow_index
  * end_flow_index
