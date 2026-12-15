@@ -8,7 +8,6 @@ lwt_len_hist
 map_perf_test
 offwaketime
 per_socket_stats_example
-sampleip
 sock_example
 sockex1
 sockex2
@@ -26,16 +25,13 @@ test_cgrp2_sock2
 test_current_task_under_cgroup
 test_lru_dist
 test_map_in_map
-test_overhead
 test_probe_write_user
-trace_event
 trace_output
 tracex1
 tracex2
 tracex3
 tracex4
 tracex5
-tracex6
 tracex7
 xdp_adjust_tail
 xdp_fwd
