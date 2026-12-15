@@ -16,6 +16,7 @@ such as:
 - adding commands to be run before and/or after the execute phase of the test cases
 - ability to alter the command to be run in any phase:
     pre        (the pre-suite stage)
+    probe      (dependsOn, before setup)
     prepare
     execute
     verify
@@ -75,6 +76,7 @@ execution.
 The stages are represented by the following strings:
 
     'pre'
+    'probe'
     'setup'
     'command'
     'verify'
