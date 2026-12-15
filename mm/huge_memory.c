@@ -4166,6 +4166,12 @@ static int __folio_freeze_split_anon(struct folio *folio,
 		ret = unmap_folio(folio);
 		if (ret)
 			goto out_unlock;
+	} else if (do_lru && !folio_test_swapcache(folio)) {
+		/*
+		 * Splitting an unused folio is pointless, and after isolation
+		 * it might not be back on the LRU.
+		 */
+		return -EBUSY;
 	}
 
 	local_irq_disable();
