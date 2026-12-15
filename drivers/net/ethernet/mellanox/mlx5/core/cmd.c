@@ -2276,6 +2276,7 @@ int mlx5_cmd_allow_other_vhca_access(struct mlx5_core_dev *dev,
 
 	MLX5_SET(allow_other_vhca_access_in,
 		 in, opcode, MLX5_CMD_OP_ALLOW_OTHER_VHCA_ACCESS);
+	MLX5_SET(allow_other_vhca_access_in, in, uid, attr->uid);
 	MLX5_SET(allow_other_vhca_access_in,
 		 in, object_type_to_be_accessed, attr->obj_type);
 	MLX5_SET(allow_other_vhca_access_in,

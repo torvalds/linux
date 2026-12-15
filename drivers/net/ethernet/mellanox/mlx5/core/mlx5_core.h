@@ -102,6 +102,7 @@ do {								\
 #define FT_ID_FT_TYPE_OFFSET 24
 
 struct mlx5_cmd_allow_other_vhca_access_attr {
+	u16 uid;
 	u16 obj_type;
 	u32 obj_id;
 	u8 access_key[ACCESS_KEY_LEN];

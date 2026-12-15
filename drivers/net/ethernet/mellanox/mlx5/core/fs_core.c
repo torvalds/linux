@@ -964,6 +964,7 @@ alloc_flow_table(struct mlx5_flow_table_attr *ft_attr, u16 vport,
 	ft->type = table_type;
 	ft->vport = vport;
 	ft->esw_owner_vhca_id = ft_attr->esw_owner_vhca_id;
+	ft->uid = ft_attr->uid;
 	ft->flags = ft_attr->flags;
 	INIT_LIST_HEAD(&ft->fwd_rules);
 	mutex_init(&ft->lock);
