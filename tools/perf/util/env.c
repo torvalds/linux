@@ -851,6 +851,7 @@ static const struct arch_to_e_machine prefix_to_e_machine[] = {
 	{"microblaze", EM_MICROBLAZE},
 	{"mips", EM_MIPS},
 	{"msp430", EM_MSP430},
+	{"nds32", EM_NDS32},
 	{"parisc", EM_PARISC},
 	{"powerpc", EM_PPC}, /* Check also for EM_PPC64. */
 	{"ppc", EM_PPC}, /* Check also for EM_PPC64. */
