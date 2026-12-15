@@ -49,6 +49,7 @@
 #define ITS_FLAGS_WORKAROUND_CAVIUM_23144	(1ULL << 2)
 #define ITS_FLAGS_FORCE_NON_SHAREABLE		(1ULL << 3)
 #define ITS_FLAGS_WORKAROUND_HISILICON_162100801	(1ULL << 4)
+#define ITS_FLAGS_VMAPP_NEEDS_VSYNC		(1ULL << 5)
 
 #define RD_LOCAL_LPI_ENABLED                    BIT(0)
 #define RD_LOCAL_PENDTABLE_PREALLOCATED         BIT(1)
@@ -903,9 +904,11 @@ static struct its_vpe *its_build_vmapp_cmd(struct its_node *its,
 			its_encode_alloc(cmd, alloc);
 			/*
 			 * Unmapping a VPE is self-synchronizing on GICv4.1,
-			 * no need to issue a VSYNC.
+			 * no need to issue a VSYNC, except on parts that can
+			 * still write to the VPT after the unmap.
 			 */
-			vpe = NULL;
+			if (!(its->flags & ITS_FLAGS_VMAPP_NEEDS_VSYNC))
+				vpe = NULL;
 		}
 
 		goto out;
@@ -4903,6 +4906,14 @@ static bool its_set_non_coherent(void *data)
 	return true;
 }
 
+static bool its_enable_vmapp_vsync(void *data)
+{
+	struct its_node *its = data;
+
+	its->flags |= ITS_FLAGS_VMAPP_NEEDS_VSYNC;
+	return true;
+}
+
 static bool __maybe_unused its_enable_quirk_hip09_162100801(void *data)
 {
 	struct its_node *its = data;
@@ -4999,6 +5010,24 @@ static const struct gic_quirk its_quirks[] = {
 		.init   = its_enable_rk3588001,
 	},
 #endif
+	{
+		.desc	= "ITS: GIC-700 erratum 4850137",
+		.iidr	= 0x0400043b,
+		.mask	= 0xff000fff,
+		.init	= its_enable_vmapp_vsync,
+	},
+	{
+		.desc	= "ITS: GIC-700T erratum 4860755",
+		.iidr	= 0x0800043b,
+		.mask	= 0xff000fff,
+		.init	= its_enable_vmapp_vsync,
+	},
+	{
+		.desc	= "ITS: GIC-720AE erratum 4860751",
+		.iidr	= 0x0700043b,
+		.mask	= 0xff000fff,
+		.init	= its_enable_vmapp_vsync,
+	},
 	{
 		.desc   = "ITS: non-coherent attribute",
 		.property = "dma-noncoherent",
