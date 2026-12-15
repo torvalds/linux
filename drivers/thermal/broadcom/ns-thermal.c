@@ -42,34 +42,34 @@ static const struct thermal_zone_device_ops ns_thermal_ops = {
 	.get_temp = ns_thermal_get_temp,
 };
 
+static void ns_thermal_iounmap(void *data)
+{
+	iounmap((void __force __iomem *)data);
+}
+
 static int ns_thermal_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct thermal_zone_device *tz;
 	void __iomem *pvtmon;
+	int ret;
 
 	pvtmon = of_iomap(dev_of_node(dev), 0);
 	if (WARN_ON(!pvtmon))
 		return -ENOENT;
 
+	ret = devm_add_action_or_reset(dev, ns_thermal_iounmap,
+				       (void __force *)pvtmon);
+	if (ret)
+		return ret;
+
 	tz = devm_thermal_of_zone_register(dev, 0,
 					   pvtmon,
 					   &ns_thermal_ops);
-	if (IS_ERR(tz)) {
-		iounmap(pvtmon);
+	if (IS_ERR(tz))
 		return PTR_ERR(tz);
-	}
-
-	platform_set_drvdata(pdev, pvtmon);
 
 	return 0;
-}
-
-static void ns_thermal_remove(struct platform_device *pdev)
-{
-	void __iomem *pvtmon = platform_get_drvdata(pdev);
-
-	iounmap(pvtmon);
 }
 
 static const struct of_device_id ns_thermal_of_match[] = {
@@ -80,7 +80,6 @@ MODULE_DEVICE_TABLE(of, ns_thermal_of_match);
 
 static struct platform_driver ns_thermal_driver = {
 	.probe		= ns_thermal_probe,
-	.remove		= ns_thermal_remove,
 	.driver = {
 		.name = "ns-thermal",
 		.of_match_table = ns_thermal_of_match,
