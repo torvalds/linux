@@ -1396,7 +1396,10 @@ static int zonefs_init_fs_context(struct fs_context *fc)
 	ctx = kzalloc_obj(struct zonefs_context);
 	if (!ctx)
 		return -ENOMEM;
-	ctx->s_mount_opts = ZONEFS_MNTOPT_ERRORS_RO;
+	if (fc->purpose == FS_CONTEXT_FOR_RECONFIGURE)
+		ctx->s_mount_opts = ZONEFS_SB(fc->root->d_sb)->s_mount_opts;
+	else
+		ctx->s_mount_opts = ZONEFS_MNTOPT_ERRORS_RO;
 	fc->ops = &zonefs_context_ops;
 	fc->fs_private = ctx;
 
