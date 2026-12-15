@@ -580,6 +580,11 @@ void sparx5_rr_legs_reconcile_schedule(struct sparx5 *sparx5);
 void sparx5_rr_bridge_vlan_clear(struct sparx5 *sparx5,
 				 const struct net_device *bridge, u16 vid);
 
+struct sparx5_rr_hw_route {
+	u32 vrule_id;
+	bool vrule_id_valid;
+};
+
 struct sparx5_router {
 	struct sparx5 *sparx5;
 	struct notifier_block fib_nb;
@@ -589,6 +594,8 @@ struct sparx5_router {
 	struct notifier_block inet6addr_nb;
 	struct notifier_block inet6addr_valid_nb;
 	struct rhashtable fib_ht;
+	struct sparx5_rr_hw_route link_local; /* IPv6 link-local trap. */
+	struct net_device *port_dev; /* For VCAP API. */
 
 	struct list_head fib_list; /* All fib entries, for teardown */
 	struct mutex lock; /* Global router lock for all shared data. */
