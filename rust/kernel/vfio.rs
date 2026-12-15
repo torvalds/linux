@@ -3,12 +3,18 @@
 //! Virtual Function I/O (VFIO) devices and callback data.
 //!
 //! A [`Device`] wraps a C `struct vfio_device` together with the data its driver's callbacks
-//! use.
+//! use. Bus-specific devices, such as
+#![cfg_attr(
+    CONFIG_RUST_VFIO_PCI_ABSTRACTIONS,
+    doc = "[`vfio::pci::Device`](kernel::vfio::pci::Device),"
+)]
+#![cfg_attr(not(CONFIG_RUST_VFIO_PCI_ABSTRACTIONS), doc = "`vfio::pci::Device`,")]
+//! wrap their bus's C device structure in the same way.
 //!
 //! C header: [`include/linux/vfio.h`](srctree/include/linux/vfio.h)
 
 // The PCI abstraction is currently the only user of these helpers.
-#![expect(dead_code)]
+#![cfg_attr(not(CONFIG_RUST_VFIO_PCI_ABSTRACTIONS), expect(dead_code))]
 
 use crate::{
     bindings,
@@ -25,6 +31,9 @@ use core::{
     marker::PhantomData,
     ptr::NonNull, //
 };
+
+#[cfg(CONFIG_RUST_VFIO_PCI_ABSTRACTIONS)]
+pub mod pci;
 
 /// Reset the VFIO device.
 pub const DEVICE_RESET: u32 = bindings::VFIO_DEVICE_RESET;
@@ -89,7 +98,7 @@ impl IoContext for GetRegionInfo {}
 
 /// The data the driver of a [`Device`] shares with its callbacks.
 ///
-/// Bus-specific operations traits extend this trait.
+/// Bus-specific operations traits, such as `vfio::pci::Operations`, extend this trait.
 pub trait Operations: Sized + Send + Sync + 'static {
     /// Data owned by the registration and passed to VFIO callbacks.
     ///
@@ -125,7 +134,7 @@ struct CallbackData<T: Operations> {
 /// `raw` is the first field, so the `vfio_device` at the beginning of `Raw` is also at the
 /// beginning of `Self`, as `vfio_alloc_device()` requires.
 ///
-/// Use the alias [`Device`].
+/// Use the aliases [`Device`] and `vfio::pci::Device`.
 ///
 /// # Invariants
 ///

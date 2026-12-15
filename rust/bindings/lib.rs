@@ -84,6 +84,84 @@ pub const compat_ptr_ioctl: Option<
     }
 };
 
+// Without `CONFIG_IOMMUFD`, `include/linux/vfio.h` defines the `vfio_iommufd_physical_*()`
+// callbacks as `NULL` function pointers, which `bindgen` does not translate. Like
+// `compat_ptr_ioctl`, redefine them as nullable function pointers that can be used regardless
+// of the configuration.
+pub const vfio_iommufd_physical_bind: Option<
+    unsafe extern "C" fn(*mut vfio_device, *mut iommufd_ctx, *mut u32) -> ffi::c_int,
+> = {
+    #[cfg(CONFIG_IOMMUFD)]
+    {
+        Some(bindings_raw::vfio_iommufd_physical_bind)
+    }
+    #[cfg(not(CONFIG_IOMMUFD))]
+    {
+        None
+    }
+};
+
+pub const vfio_iommufd_physical_unbind: Option<unsafe extern "C" fn(*mut vfio_device)> = {
+    #[cfg(CONFIG_IOMMUFD)]
+    {
+        Some(bindings_raw::vfio_iommufd_physical_unbind)
+    }
+    #[cfg(not(CONFIG_IOMMUFD))]
+    {
+        None
+    }
+};
+
+pub const vfio_iommufd_physical_attach_ioas: Option<
+    unsafe extern "C" fn(*mut vfio_device, *mut u32) -> ffi::c_int,
+> = {
+    #[cfg(CONFIG_IOMMUFD)]
+    {
+        Some(bindings_raw::vfio_iommufd_physical_attach_ioas)
+    }
+    #[cfg(not(CONFIG_IOMMUFD))]
+    {
+        None
+    }
+};
+
+pub const vfio_iommufd_physical_detach_ioas: Option<unsafe extern "C" fn(*mut vfio_device)> = {
+    #[cfg(CONFIG_IOMMUFD)]
+    {
+        Some(bindings_raw::vfio_iommufd_physical_detach_ioas)
+    }
+    #[cfg(not(CONFIG_IOMMUFD))]
+    {
+        None
+    }
+};
+
+pub const vfio_iommufd_physical_pasid_attach_ioas: Option<
+    unsafe extern "C" fn(*mut vfio_device, u32, *mut u32) -> ffi::c_int,
+> = {
+    #[cfg(CONFIG_IOMMUFD)]
+    {
+        Some(bindings_raw::vfio_iommufd_physical_pasid_attach_ioas)
+    }
+    #[cfg(not(CONFIG_IOMMUFD))]
+    {
+        None
+    }
+};
+
+pub const vfio_iommufd_physical_pasid_detach_ioas: Option<
+    unsafe extern "C" fn(*mut vfio_device, u32),
+> = {
+    #[cfg(CONFIG_IOMMUFD)]
+    {
+        Some(bindings_raw::vfio_iommufd_physical_pasid_detach_ioas)
+    }
+    #[cfg(not(CONFIG_IOMMUFD))]
+    {
+        None
+    }
+};
+
 // `bindgen` keeps the first definition of a macro and ignores a later `#undef`.
 // The generated `HZ` is therefore `__USER_HZ` from
 // `include/uapi/asm-generic/param.h`, not `CONFIG_HZ`.
