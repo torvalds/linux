@@ -2303,6 +2303,9 @@ bool __evsel__match(const struct evsel *evsel, u32 type, u64 config)
 
 int evsel__read_counter(struct evsel *evsel, int cpu_map_idx, int thread)
 {
+	if (evsel->pmu && evsel->pmu->from_env)
+		return -EINVAL;
+
 	if (evsel__is_tool(evsel))
 		return evsel__tool_pmu_read(evsel, cpu_map_idx, thread);
 
@@ -3026,6 +3029,11 @@ static int evsel__open_cpu(struct evsel *evsel, struct perf_cpu_map *cpus,
 	int pid = -1, err, old_errno;
 	enum rlimit_action set_rlimit = NO_CHANGE;
 	struct perf_cpu cpu;
+
+	if (evsel->pmu && evsel->pmu->from_env) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	/*
 	 * A failed attempt being retried after evsel__fallback() would

@@ -95,7 +95,7 @@ int tp_pmu__for_each_tp_sys(void *state, tp_sys_callback cb)
 
 bool perf_pmu__is_tracepoint(const struct perf_pmu *pmu)
 {
-	return pmu->type == PERF_TYPE_TRACEPOINT;
+	return pmu && !pmu->from_env && pmu->type == PERF_TYPE_TRACEPOINT;
 }
 
 struct for_each_event_args {

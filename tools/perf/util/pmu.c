@@ -169,7 +169,7 @@ static void perf_pmu_format__load(const struct perf_pmu *pmu, struct perf_pmu_fo
 	char path[PATH_MAX];
 	FILE *file = NULL;
 
-	if (format->loaded)
+	if (format->loaded || pmu->from_env)
 		return;
 
 	if (!perf_pmu__pathname_scnprintf(path, sizeof(path), pmu->name, "format"))
@@ -748,7 +748,7 @@ static int pmu_aliases_parse(struct perf_pmu *pmu)
 	size_t len;
 	int events_dir_fd, ret;
 
-	if (pmu->sysfs_aliases_loaded)
+	if (pmu->sysfs_aliases_loaded || pmu->from_env)
 		return 0;
 
 	len = perf_pmu__event_source_devices_scnprintf(path, sizeof(path));
@@ -1200,9 +1200,12 @@ static bool aliases__equal(long key1, long key2, void *ctx __maybe_unused)
 	return strcasecmp((const char *)key1, (const char *)key2) == 0;
 }
 
-int perf_pmu__init(struct perf_pmu *pmu, __u32 type, const char *name)
+int perf_pmu__init(struct perf_pmu *pmu, __u32 type, const char *name, bool from_env)
 {
 	pmu->type = type;
+	pmu->from_env = from_env;
+	pmu->sysfs_aliases_loaded = from_env;
+	pmu->caps_initialized = from_env;
 	INIT_LIST_HEAD(&pmu->format);
 	INIT_LIST_HEAD(&pmu->caps);
 
@@ -1252,7 +1255,7 @@ struct perf_pmu *perf_pmu__lookup(struct list_head *pmus, int dirfd, const char 
 	if (!pmu)
 		return NULL;
 
-	if (perf_pmu__init(pmu, PERF_PMU_TYPE_FAKE, name) != 0) {
+	if (perf_pmu__init(pmu, PERF_PMU_TYPE_FAKE, name, /*from_env=*/false) != 0) {
 		perf_pmu__delete(pmu);
 		return NULL;
 	}
@@ -2173,8 +2176,11 @@ size_t perf_pmu__num_events(struct perf_pmu *pmu)
 		assert(pmu->cpu_json_aliases == 0 && pmu->cpu_common_json_aliases == 0);
 	}
 
-	if (perf_pmu__is_tool(pmu))
-		nr -= tool_pmu__num_skip_events();
+	if (perf_pmu__is_tool(pmu)) {
+		size_t skip = tool_pmu__num_skip_events();
+
+		nr = nr > skip ? nr - skip : 0;
+	}
 
 	return pmu->selectable ? nr + 1 : nr;
 }
@@ -2243,7 +2249,7 @@ static bool perf_pmu_alias__check_deprecated(struct perf_pmu *pmu, struct perf_p
 	const char *check_terms;
 	bool has_legacy_config;
 
-	if (alias->legacy_deprecated_checked)
+	if (pmu->from_env || alias->legacy_deprecated_checked)
 		return alias->deprecated;
 
 	alias->legacy_deprecated_checked = true;
@@ -2490,6 +2496,9 @@ FILE *perf_pmu__open_file(const struct perf_pmu *pmu, const char *name)
 {
 	char path[PATH_MAX];
 
+	if (pmu->from_env)
+		return NULL;
+
 	if (!perf_pmu__pathname_scnprintf(path, sizeof(path), pmu->name, name) ||
 	    !file_available(path))
 		return NULL;
@@ -2500,6 +2509,9 @@ FILE *perf_pmu__open_file(const struct perf_pmu *pmu, const char *name)
 FILE *perf_pmu__open_file_at(const struct perf_pmu *pmu, int dirfd, const char *name)
 {
 	int fd;
+
+	if (pmu->from_env)
+		return NULL;
 
 	fd = perf_pmu__pathname_fd(dirfd, pmu->name, name, O_RDONLY);
 	if (fd < 0)
@@ -2545,6 +2557,9 @@ int perf_pmu__scan_file_at(const struct perf_pmu *pmu, int dirfd, const char *na
 bool perf_pmu__file_exists(const struct perf_pmu *pmu, const char *name)
 {
 	char path[PATH_MAX];
+
+	if (pmu->from_env)
+		return false;
 
 	if (!perf_pmu__pathname_scnprintf(path, sizeof(path), pmu->name, name))
 		return false;
@@ -2611,7 +2626,7 @@ int perf_pmu__caps_parse(struct perf_pmu *pmu)
 	struct io_dirent64 *evt_ent;
 	int caps_fd;
 
-	if (pmu->caps_initialized)
+	if (pmu->caps_initialized || pmu->from_env)
 		return pmu->nr_caps;
 
 	pmu->nr_caps = 0;
