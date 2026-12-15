@@ -4178,7 +4178,6 @@ static int skx_upi_uncore_pci_init_box(struct intel_uncore_box *box)
 {
 	struct pci_dev *pdev = box->pci_dev;
 
-	__set_bit(UNCORE_BOX_FLAG_CTL_OFFS8, &box->flags);
 	return pci_write_config_dword(pdev, uncore_pci_box_ctl(box),
 				      IVBEP_PMON_BOX_CTL_INT);
 }
@@ -4328,6 +4327,7 @@ static struct intel_uncore_type skx_uncore_upi = {
 	.event_mask	= SNBEP_PMON_RAW_EVENT_MASK,
 	.event_mask_ext = SKX_UPI_CTL_UMASK_EXT,
 	.box_ctl	= SKX_UPI_PCI_PMON_BOX_CTL,
+	.ctl_offs8	= 1,
 	.ops		= &skx_upi_uncore_pci_ops,
 	.format_group	= &skx_upi_uncore_format_group,
 	.attr_update	= skx_upi_attr_update,
@@ -4340,7 +4340,6 @@ static int skx_m2m_uncore_pci_init_box(struct intel_uncore_box *box)
 {
 	struct pci_dev *pdev = box->pci_dev;
 
-	__set_bit(UNCORE_BOX_FLAG_CTL_OFFS8, &box->flags);
 	return pci_write_config_dword(pdev, SKX_M2M_PCI_PMON_BOX_CTL,
 				      IVBEP_PMON_BOX_CTL_INT);
 }
@@ -4363,6 +4362,7 @@ static struct intel_uncore_type skx_uncore_m2m = {
 	.event_ctl	= SKX_M2M_PCI_PMON_CTL0,
 	.event_mask	= SNBEP_PMON_RAW_EVENT_MASK,
 	.box_ctl	= SKX_M2M_PCI_PMON_BOX_CTL,
+	.ctl_offs8	= 1,
 	.ops		= &skx_m2m_uncore_pci_ops,
 	.format_group	= &skx_uncore_format_group,
 };
@@ -4851,7 +4851,6 @@ static int snr_m2m_uncore_pci_init_box(struct intel_uncore_box *box)
 	struct pci_dev *pdev = box->pci_dev;
 	int box_ctl = uncore_pci_box_ctl(box);
 
-	__set_bit(UNCORE_BOX_FLAG_CTL_OFFS8, &box->flags);
 	return pci_write_config_dword(pdev, box_ctl, IVBEP_PMON_BOX_CTL_INT);
 }
 
@@ -4888,6 +4887,7 @@ static struct intel_uncore_type snr_uncore_m2m = {
 	.event_mask	= SNBEP_PMON_RAW_EVENT_MASK,
 	.event_mask_ext	= SNR_M2M_PCI_PMON_UMASK_EXT,
 	.box_ctl	= SNR_M2M_PCI_PMON_BOX_CTL,
+	.ctl_offs8	= 1,
 	.ops		= &snr_m2m_uncore_pci_ops,
 	.format_group	= &snr_m2m_uncore_format_group,
 };
@@ -4920,6 +4920,7 @@ static struct intel_uncore_type snr_uncore_pcie3 = {
 	.event_mask	= SKX_IIO_PMON_RAW_EVENT_MASK,
 	.event_mask_ext	= SKX_IIO_PMON_RAW_EVENT_MASK_EXT,
 	.box_ctl	= SNR_PCIE3_PCI_PMON_BOX_CTL,
+	.ctl_offs8	= 1,
 	.ops		= &snr_pcie3_uncore_pci_ops,
 	.format_group	= &skx_uncore_iio_format_group,
 };
@@ -5453,6 +5454,7 @@ static struct intel_uncore_type icx_uncore_m2m = {
 	.event_mask	= SNBEP_PMON_RAW_EVENT_MASK,
 	.event_mask_ext	= SNR_M2M_PCI_PMON_UMASK_EXT,
 	.box_ctl	= SNR_M2M_PCI_PMON_BOX_CTL,
+	.ctl_offs8	= 1,
 	.ops		= &snr_m2m_uncore_pci_ops,
 	.format_group	= &snr_m2m_uncore_format_group,
 };
@@ -5552,6 +5554,7 @@ static struct intel_uncore_type icx_uncore_upi = {
 	.event_mask	= SNBEP_PMON_RAW_EVENT_MASK,
 	.event_mask_ext = ICX_UPI_CTL_UMASK_EXT,
 	.box_ctl	= ICX_UPI_PCI_PMON_BOX_CTL,
+	.ctl_offs8	= 1,
 	.ops		= &skx_upi_uncore_pci_ops,
 	.format_group	= &icx_upi_uncore_format_group,
 	.attr_update	= icx_upi_attr_update,
@@ -5984,6 +5987,7 @@ static struct intel_uncore_ops spr_uncore_pci_ops = {
 
 #define SPR_UNCORE_PCI_COMMON_FORMAT()			\
 	SPR_UNCORE_COMMON_FORMAT(),			\
+	.ctl_offs8		= 1,			\
 	.ops			= &spr_uncore_pci_ops
 
 static struct intel_uncore_type spr_uncore_m2m = {
@@ -6023,25 +6027,9 @@ static struct intel_uncore_type spr_uncore_mdf = {
 	.name			= "mdf",
 };
 
-static int spr_uncore_mmio_offs8_init_box(struct intel_uncore_box *box)
-{
-	__set_bit(UNCORE_BOX_FLAG_CTL_OFFS8, &box->flags);
-	return intel_generic_uncore_mmio_init_box(box);
-}
-
-static struct intel_uncore_ops spr_uncore_mmio_offs8_ops = {
-	.init_box		= spr_uncore_mmio_offs8_init_box,
-	.exit_box		= uncore_mmio_exit_box,
-	.disable_box		= intel_generic_uncore_mmio_disable_box,
-	.enable_box		= intel_generic_uncore_mmio_enable_box,
-	.disable_event		= intel_generic_uncore_mmio_disable_event,
-	.enable_event		= spr_uncore_mmio_enable_event,
-	.read_counter		= uncore_mmio_read_counter,
-};
-
 #define SPR_UNCORE_MMIO_OFFS8_COMMON_FORMAT()			\
 	SPR_UNCORE_COMMON_FORMAT(),				\
-	.ops			= &spr_uncore_mmio_offs8_ops
+	.ctl_offs8		= 1
 
 static struct event_constraint spr_uncore_cxlcm_constraints[] = {
 	UNCORE_EVENT_CONSTRAINT(0x02, 0x0f),
@@ -6129,6 +6117,7 @@ static struct intel_uncore_type spr_uncore_upi = {
 	.event_mask		= SNBEP_PMON_RAW_EVENT_MASK,
 	.event_mask_ext		= SPR_RAW_EVENT_MASK_EXT,
 	.format_group		= &spr_uncore_raw_format_group,
+	.ctl_offs8		= 1,
 	.ops			= &spr_uncore_pci_ops,
 	.name			= "upi",
 	.attr_update		= spr_upi_attr_update,
@@ -6279,6 +6268,8 @@ static void uncore_type_customized_copy(struct intel_uncore_type *to_type,
 		to_type->num_shared_regs = from_type->num_shared_regs;
 	if (from_type->constraints)
 		to_type->constraints = from_type->constraints;
+	if (from_type->ctl_offs8)
+		to_type->ctl_offs8 = from_type->ctl_offs8;
 	if (from_type->ops)
 		to_type->ops = from_type->ops;
 	if (from_type->event_descs)

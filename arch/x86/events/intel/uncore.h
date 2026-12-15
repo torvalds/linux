@@ -91,6 +91,7 @@ struct intel_uncore_type {
 	unsigned num_shared_regs:8;
 	unsigned single_fixed:1;
 	unsigned pair_ctr_ctl:1;
+	unsigned ctl_offs8:1;	/* counter control registers are 8 bytes apart */
 	union {
 		u64 *msr_offsets;
 		u64 *pci_offsets;
@@ -197,10 +198,8 @@ struct intel_uncore_box {
 #define CFL_UNC_CBO_7_PER_CTR0			0xf76
 
 #define UNCORE_BOX_FLAG_INITIALIZED		0
-/* event config registers are 8-byte apart */
-#define UNCORE_BOX_FLAG_CTL_OFFS8		1
 /* CFL 8th CBOX has different MSR space */
-#define UNCORE_BOX_FLAG_CFL8_CBOX_MSR_OFFS	2
+#define UNCORE_BOX_FLAG_CFL8_CBOX_MSR_OFFS	1
 
 struct uncore_event_desc {
 	struct device_attribute attr;
@@ -327,7 +326,7 @@ static inline unsigned uncore_pci_fixed_ctr(struct intel_uncore_box *box)
 static inline
 unsigned uncore_pci_event_ctl(struct intel_uncore_box *box, int idx)
 {
-	if (test_bit(UNCORE_BOX_FLAG_CTL_OFFS8, &box->flags))
+	if (box->pmu->type->ctl_offs8)
 		return idx * 8 + box->pmu->type->event_ctl;
 
 	return idx * 4 + box->pmu->type->event_ctl;
