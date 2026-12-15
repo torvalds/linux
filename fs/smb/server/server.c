@@ -856,6 +856,9 @@ static int __init ksmbd_server_init(void)
 	if (ret)
 		goto err_workqueue_destroy;
 
+	if (create_proc_files())
+		pr_warn("Unable to create files procfs entry\n");
+
 	return 0;
 
 err_workqueue_destroy:

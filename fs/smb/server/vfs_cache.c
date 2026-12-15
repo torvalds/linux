@@ -254,14 +254,14 @@ static int proc_show_files(struct seq_file *m, void *v)
 	return 0;
 }
 
-static int create_proc_files(void)
+int create_proc_files(void)
 {
 	if (!ksmbd_proc_create("files", proc_show_files, NULL))
 		return -ENOMEM;
 	return 0;
 }
 #else
-static int create_proc_files(void) { return 0; }
+int create_proc_files(void) { return 0; }
 #endif
 
 static bool durable_scavenger_running;
@@ -2255,8 +2255,6 @@ int ksmbd_init_global_file_table(void)
 
 	INIT_DELAYED_WORK(&oplock_break_timer_work, ksmbd_oplock_break_timer);
 	oplock_break_timer_pending = false;
-	if (create_proc_files())
-		pr_warn("Unable to create files procfs entry\n");
 	ret = ksmbd_init_file_table(&global_ft);
 	if (ret)
 		return ret;
