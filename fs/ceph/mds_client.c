@@ -6044,6 +6044,20 @@ int ceph_mdsc_schedule_reset(struct ceph_mds_client *mdsc,
 
 
 /*
+ * Whether a session that was looked up before mdsc->mutex was dropped is
+ * still registered and has not been torn down meanwhile.
+ *
+ * called under mdsc->mutex.
+ */
+static bool __session_is_live(struct ceph_mds_client *mdsc,
+			      struct ceph_mds_session *s)
+{
+	return s->s_mds < mdsc->max_sessions &&
+	       mdsc->sessions[s->s_mds] == s &&
+	       s->s_state != CEPH_MDS_SESSION_CLOSED;
+}
+
+/*
  * compare old and new mdsmaps, kicking requests
  * and closing out old connections as necessary
  *
@@ -6109,10 +6123,16 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 			mutex_unlock(&mdsc->mutex);
 			mutex_lock(&s->s_mutex);
 			mutex_lock(&mdsc->mutex);
-			ceph_put_mds_session(s);
+			if (!__session_is_live(mdsc, s)) {
+				/* torn down while mdsc->mutex was dropped */
+				mutex_unlock(&s->s_mutex);
+				ceph_put_mds_session(s);
+				continue;
+			}
 			ceph_con_close(&s->s_con);
-			mutex_unlock(&s->s_mutex);
 			s->s_state = CEPH_MDS_SESSION_RESTARTING;
+			mutex_unlock(&s->s_mutex);
+			ceph_put_mds_session(s);
 		} else if (oldstate == newstate) {
 			continue;  /* nothing new with this mds */
 		}
@@ -6133,6 +6153,11 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 					       "mds%d reconnect failed: %d\n",
 					       i, rc);
 			mutex_lock(&mdsc->mutex);
+			if (!__session_is_live(mdsc, s)) {
+				/* torn down while mdsc->mutex was dropped */
+				ceph_put_mds_session(s);
+				continue;
+			}
 			ceph_put_mds_session(s);
 		}
 
@@ -6150,10 +6175,12 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 			mutex_unlock(&mdsc->mutex);
 			mutex_lock(&s->s_mutex);
 			mutex_lock(&mdsc->mutex);
-			ceph_put_mds_session(s);
-			ceph_kick_flushing_caps(mdsc, s);
-			wake_up_session_caps(s, RECONNECT);
+			if (__session_is_live(mdsc, s)) {
+				ceph_kick_flushing_caps(mdsc, s);
+				wake_up_session_caps(s, RECONNECT);
+			}
 			mutex_unlock(&s->s_mutex);
+			ceph_put_mds_session(s);
 		}
 	}
 
