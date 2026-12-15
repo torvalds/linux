@@ -20594,6 +20594,12 @@ static int check_ld_abs(struct bpf_verifier_env *env, struct bpf_insn *insn)
 		err = check_reg_arg(env, insn->src_reg, SRC_OP);
 		if (err)
 			return err;
+
+		if (is_pointer_value(env, insn->src_reg)) {
+			verbose(env, "R%d leaks addr as packet offset\n",
+				insn->src_reg);
+			return -EACCES;
+		}
 	}
 
 	err = check_ptr_off_reg(env, &regs[ctx_reg], ctx_reg);
