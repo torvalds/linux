@@ -908,6 +908,18 @@ void stmmac_pltfr_remove(struct platform_device *pdev)
 }
 EXPORT_SYMBOL_GPL(stmmac_pltfr_remove);
 
+/**
+ * stmmac_pltfr_shutdown - stop the DMA on shutdown
+ * @pdev: pointer to the platform device
+ * Description: Stops the DMA, so that it no longer writes to memory once
+ * kexec hands it to the next kernel.
+ */
+void stmmac_pltfr_shutdown(struct platform_device *pdev)
+{
+	stmmac_shutdown(&pdev->dev);
+}
+EXPORT_SYMBOL_GPL(stmmac_pltfr_shutdown);
+
 static int stmmac_bus_clks_config(struct stmmac_priv *priv, bool enabled)
 {
 	struct plat_stmmacenet_data *plat_dat = priv->plat;

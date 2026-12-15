@@ -8447,6 +8447,32 @@ suspend_bsp:
 }
 EXPORT_SYMBOL_GPL(stmmac_suspend);
 
+/**
+ * stmmac_shutdown - stop the DMA on shutdown
+ * @dev: device pointer
+ * Description: Stops the DMA, so that it no longer writes to memory once
+ * kexec hands it to the next kernel. Leaves the PHY alone.
+ */
+void stmmac_shutdown(struct device *dev)
+{
+	struct net_device *ndev = dev_get_drvdata(dev);
+	struct stmmac_priv *priv = netdev_priv(ndev);
+
+	rtnl_lock();
+	netif_device_detach(ndev);
+
+	if (netif_running(ndev)) {
+		mutex_lock(&priv->lock);
+		stmmac_disable_all_queues(priv);
+		stmmac_stop_all_dma(priv);
+		stmmac_mac_set(priv, priv->ioaddr, false);
+		mutex_unlock(&priv->lock);
+	}
+
+	rtnl_unlock();
+}
+EXPORT_SYMBOL_GPL(stmmac_shutdown);
+
 static void stmmac_reset_rx_queue(struct stmmac_priv *priv, u32 queue)
 {
 	struct stmmac_rx_queue *rx_q = &priv->dma_conf.rx_queue[queue];
