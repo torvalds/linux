@@ -703,6 +703,11 @@ void intel_generic_uncore_mmio_enable_event(struct intel_uncore_box *box,
 	if (!box->io_addr)
 		return;
 
+	if (uncore_pmc_fixed(hwc->idx)) {
+		writel(GENERIC_PMON_CTL_EN, box->io_addr + hwc->config_base);
+		return;
+	}
+
 	writel(hwc->config, box->io_addr + hwc->config_base);
 }
 
