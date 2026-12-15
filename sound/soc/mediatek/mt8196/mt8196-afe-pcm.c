@@ -217,18 +217,9 @@ static int mt8196_fe_hw_params(struct snd_pcm_substream *substream,
 	unsigned int channels = params_channels(params);
 	struct mt8196_afe_private *afe_priv = afe->platform_priv;
 	int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
-	struct mtk_base_afe_memif *memif = &afe->memif[id];
-	const struct mtk_base_memif_data *data = memif->data;
 	int cm;
 
 	afe_priv->cm_channels = channels;
-
-	/* set channels */
-	if (data->ch_num_shift >= 0) {
-		regmap_update_bits(afe->regmap, data->ch_num_reg,
-				   data->ch_num_maskbit << data->ch_num_shift,
-				   channels << data->ch_num_shift);
-	}
 
 	switch (id) {
 	case MT8196_MEMIF_VUL8:
