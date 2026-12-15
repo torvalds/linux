@@ -24,13 +24,18 @@ static void mptcp_parse_option(const struct sk_buff *skb,
 			       const unsigned char *ptr, int opsize,
 			       struct mptcp_options_received *mp_opt)
 {
-	u8 subtype = *ptr >> 4;
 	int expected_opsize;
 	u16 subopt;
+	u8 subtype;
 	u8 version;
 	u8 flags;
 	u8 i;
 
+	/* too short to contain the subtype */
+	if (opsize < 3)
+		return;
+
+	subtype = *ptr >> 4;
 	switch (subtype) {
 	case MPTCPOPT_MP_CAPABLE:
 		/* strict size checking */
@@ -176,6 +181,9 @@ static void mptcp_parse_option(const struct sk_buff *skb,
 					    OPTION_MPTCP_PRIO |
 					    OPTION_MPTCP_FASTCLOSE |
 					    OPTION_MPTCP_FAIL)) != 0)
+			break;
+
+		if (opsize < TCPOLEN_MPTCP_DSS_BASE)
 			break;
 
 		pr_debug("DSS\n");
