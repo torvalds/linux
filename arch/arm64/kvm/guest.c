@@ -770,7 +770,7 @@ int __kvm_arm_vcpu_get_events(struct kvm_vcpu *vcpu,
 	return 0;
 }
 
-static void commit_pending_events(struct kvm_vcpu *vcpu)
+void commit_pending_events(struct kvm_vcpu *vcpu)
 {
 	if (!vcpu_get_flag(vcpu, PENDING_EXCEPTION))
 		return;
@@ -790,7 +790,11 @@ int __kvm_arm_vcpu_set_events(struct kvm_vcpu *vcpu,
 	bool has_esr = events->exception.serror_has_esr;
 	bool ext_dabt_pending = events->exception.ext_dabt_pending;
 	u64 esr = events->exception.serror_esr;
+	bool needs_load;
 	int ret = 0;
+
+	if (!ext_dabt_pending && !serror_pending)
+		return 0;
 
 	/*
 	 * EL2 injects an external abort only to complete a forwarded abort.
@@ -798,6 +802,30 @@ int __kvm_arm_vcpu_set_events(struct kvm_vcpu *vcpu,
 	 */
 	if (vcpu_is_protected(vcpu) && ext_dabt_pending)
 		return -EPERM;
+
+	if (serror_pending) {
+		if (!cpus_have_final_cap(ARM64_HAS_RAS_EXTN) && has_esr)
+			return -EINVAL;
+
+		if (has_esr && (esr & ~ESR_ELx_ISS_MASK))
+			return -EINVAL;
+	}
+
+	/*
+	 * Nested exception injection switches between EL1 and EL2 contexts
+	 * via kvm_arch_vcpu_{put,load}() and evaluates routing against the
+	 * finalised sysreg masks. Similarly, a pending external abort must
+	 * observe the vcpu state. In both cases, this requires early init
+	 * of the vcpu if it has never run before.
+	 */
+	needs_load = vcpu_has_nv(vcpu) || ext_dabt_pending;
+	if (needs_load) {
+		ret = kvm_vcpu_first_run_init(vcpu);
+		if (ret)
+			return ret;
+
+		vcpu_load(vcpu);
+	}
 
 	/*
 	 * Immediately commit the pending SEA to the vCPU's architectural
@@ -809,17 +837,8 @@ int __kvm_arm_vcpu_set_events(struct kvm_vcpu *vcpu,
 		commit_pending_events(vcpu);
 	}
 
-	if (ret < 0)
-		return ret;
-
-	if (!serror_pending)
-		return 0;
-
-	if (!cpus_have_final_cap(ARM64_HAS_RAS_EXTN) && has_esr)
-		return -EINVAL;
-
-	if (has_esr && (esr & ~ESR_ELx_ISS_MASK))
-		return -EINVAL;
+	if (ret < 0 || !serror_pending)
+		goto out;
 
 	if (has_esr)
 		ret = kvm_inject_serror_esr(vcpu, esr);
@@ -832,6 +851,11 @@ int __kvm_arm_vcpu_set_events(struct kvm_vcpu *vcpu,
 	 * to inject more exceptions for some strange reason.
 	 */
 	commit_pending_events(vcpu);
+
+out:
+	if (needs_load)
+		vcpu_put(vcpu);
+
 	return (ret < 0) ? ret : 0;
 }
 
