@@ -840,7 +840,8 @@ int machine__resolve(struct machine *machine, struct addr_location *al,
 		 * (int16_t): without this, e.g. 65536 truncates to 0 and silently
 		 * returns CPU 0's topology.  Can go once perf_cpu.cpu is widened.
 		 */
-		if (env && al->cpu < env->nr_cpus_avail) {
+		if (env && al->cpu < atomic_load_explicit(&env->nr_cpus_avail,
+							  memory_order_acquire)) {
 			struct cpu_topology_map *topo;
 
 			topo = perf_env__get_cpu_topology(env, (struct perf_cpu){ al->cpu });

@@ -261,7 +261,7 @@ void perf_env__exit(struct perf_env *env)
 	zfree(&env->arch);
 	zfree(&env->boot_id);
 	zfree(&env->cpu_desc);
-	zfree(&env->cpuid);
+	free(atomic_exchange_explicit(&env->cpuid, NULL, memory_order_relaxed));
 	zfree(&env->cmdline);
 	zfree(&env->cmdline_argv);
 	zfree(&env->sibling_dies);
@@ -312,41 +312,51 @@ void perf_env__init(struct perf_env *env)
 	env->bpf_progs.btfs = RB_ROOT;
 	init_rwsem(&env->bpf_progs.lock);
 #endif
-	env->kernel_is_64_bit = -1;
+	atomic_init(&env->kernel_is_64_bit, -1);
 	mutex_init(&env->lock);
+}
+
+static const char *uts_machine(void)
+{
+	static struct utsname uts;
+
+	DO_ONCE(uname, &uts);
+	return uts.machine[0] != '\0' ? uts.machine : NULL;
 }
 
 static void perf_env__init_kernel_mode(struct perf_env *env)
 {
-	const char *arch = env->arch;
-
-	if (!arch) {
-		static struct utsname uts = { .machine[0] = '\0', };
-
-		if (uts.machine[0] == '\0')
-			uname(&uts);
-		if (uts.machine[0] != '\0')
-			arch = uts.machine;
-	}
+	const char *arch = env->arch ?: uts_machine();
+	int is_64_bit;
 
 	if (arch) {
 		if (strstr(arch, "64") || strstr(arch, "s390x"))
-			env->kernel_is_64_bit = 1;
+			is_64_bit = 1;
 		else
-			env->kernel_is_64_bit = 0;
-		return;
+			is_64_bit = 0;
+	} else {
+		/* Fallback if completely unresolvable (assume host-bitness) */
+		is_64_bit = (sizeof(void *) == 8) ? 1 : 0;
 	}
-
-	/* Fallback if completely unresolvable (assume host-bitness) */
-	env->kernel_is_64_bit = (sizeof(void *) == 8) ? 1 : 0;
+	atomic_store_explicit(&env->kernel_is_64_bit, is_64_bit, memory_order_release);
 }
 
 int perf_env__kernel_is_64_bit(struct perf_env *env)
 {
-	if (env->kernel_is_64_bit == -1)
-		perf_env__init_kernel_mode(env);
+	int is_64_bit = atomic_load_explicit(&env->kernel_is_64_bit, memory_order_acquire);
 
-	return env->kernel_is_64_bit;
+	if (is_64_bit != -1)
+		return is_64_bit;
+
+	mutex_lock(&env->lock);
+	is_64_bit = atomic_load_explicit(&env->kernel_is_64_bit, memory_order_relaxed);
+	if (is_64_bit == -1) {
+		perf_env__init_kernel_mode(env);
+		is_64_bit = atomic_load_explicit(&env->kernel_is_64_bit, memory_order_relaxed);
+	}
+	mutex_unlock(&env->lock);
+
+	return is_64_bit;
 }
 
 bool perf_arch_is_big_endian(const char *arch)
@@ -531,7 +541,7 @@ int perf_env__read_cpu_topology_map(struct perf_env *env)
 	return 0;
 }
 
-int perf_env__read_pmu_mappings(struct perf_env *env)
+static int perf_env__read_pmu_mappings(struct perf_env *env)
 {
 	struct perf_pmu *pmu = NULL;
 	u32 pmu_num = 0;
@@ -544,7 +554,6 @@ int perf_env__read_pmu_mappings(struct perf_env *env)
 		pr_debug("pmu mappings not available\n");
 		return -ENOENT;
 	}
-	env->nr_pmu_mappings = pmu_num;
 
 	if (strbuf_init(&sb, 128 * pmu_num) < 0)
 		return -ENOMEM;
@@ -558,6 +567,7 @@ int perf_env__read_pmu_mappings(struct perf_env *env)
 	}
 
 	env->pmu_mappings = strbuf_detach(&sb, NULL);
+	env->nr_pmu_mappings = pmu_num;
 
 	return 0;
 
@@ -566,28 +576,52 @@ error:
 	return -1;
 }
 
-int perf_env__read_cpuid(struct perf_env *env)
+static int __perf_env__read_cpuid(struct perf_env *env)
 {
 	char cpuid[128];
+	char *dup;
 	struct perf_cpu cpu = {-1};
-	int err = get_cpuid(cpuid, sizeof(cpuid), cpu);
+	int err;
 
+	if (atomic_load_explicit(&env->cpuid, memory_order_relaxed))
+		return 0;
+
+	err = get_cpuid(cpuid, sizeof(cpuid), cpu);
 	if (err)
 		return err;
 
-	free(env->cpuid);
-	env->cpuid = strdup(cpuid);
-	if (env->cpuid == NULL)
+	dup = strdup(cpuid);
+	if (dup == NULL)
 		return ENOMEM;
+
+	atomic_store_explicit(&env->cpuid, dup, memory_order_release);
 	return 0;
+}
+
+int perf_env__read_cpuid(struct perf_env *env)
+{
+	int err;
+
+	if (atomic_load_explicit(&env->cpuid, memory_order_acquire))
+		return 0;
+
+	mutex_lock(&env->lock);
+	err = __perf_env__read_cpuid(env);
+	mutex_unlock(&env->lock);
+
+	return err;
 }
 
 static int perf_env__read_nr_cpus_avail(struct perf_env *env)
 {
-	if (env->nr_cpus_avail == 0)
-		env->nr_cpus_avail = cpu__max_present_cpu().cpu;
+	int nr_cpus = atomic_load_explicit(&env->nr_cpus_avail, memory_order_relaxed);
 
-	return env->nr_cpus_avail ? 0 : -ENOENT;
+	if (nr_cpus == 0) {
+		nr_cpus = cpu__max_present_cpu().cpu;
+		atomic_store_explicit(&env->nr_cpus_avail, nr_cpus, memory_order_release);
+	}
+
+	return nr_cpus ? 0 : -ENOENT;
 }
 
 static int __perf_env__read_core_pmu_caps(const struct perf_pmu *pmu,
@@ -702,7 +736,21 @@ error:
 
 int perf_env__nr_cpus_avail(struct perf_env *env)
 {
-	return env && !perf_env__read_nr_cpus_avail(env) ? env->nr_cpus_avail : 0;
+	int nr_cpus;
+
+	if (!env)
+		return 0;
+
+	nr_cpus = atomic_load_explicit(&env->nr_cpus_avail, memory_order_acquire);
+	if (nr_cpus)
+		return nr_cpus;
+
+	mutex_lock(&env->lock);
+	if (!perf_env__read_nr_cpus_avail(env))
+		nr_cpus = atomic_load_explicit(&env->nr_cpus_avail, memory_order_relaxed);
+	mutex_unlock(&env->lock);
+
+	return nr_cpus;
 }
 
 void cpu_cache_level__free(struct cpu_cache_level *cache)
@@ -861,17 +909,11 @@ uint16_t perf_env__e_machine_nocache(struct perf_env *env, uint32_t *e_flags)
 
 	if (env) {
 		arch = env->arch;
-		is_64_bit = env->kernel_is_64_bit;
+		is_64_bit = atomic_load_explicit(&env->kernel_is_64_bit, memory_order_acquire);
 	}
 
-	if (!arch) {
-		static struct utsname uts = { .machine[0] = '\0', };
-
-		if (uts.machine[0] == '\0')
-			uname(&uts);
-		if (uts.machine[0] != '\0')
-			arch = uts.machine;
-	}
+	if (!arch)
+		arch = uts_machine();
 
 	e_machine = perf_arch_to_e_machine(arch, is_64_bit);
 
@@ -886,13 +928,16 @@ uint16_t perf_env__e_machine(struct perf_env *env, uint32_t *e_flags)
 	uint16_t e_machine;
 	uint32_t local_e_flags = 0;
 
-	if (env && env->e_machine != EM_NONE) {
-		if (e_flags)
-			*e_flags = env->e_flags;
+	if (!env)
+		return perf_env__e_machine_nocache(NULL, e_flags);
 
-		return env->e_machine;
+	e_machine = atomic_load_explicit(&env->e_machine, memory_order_acquire);
+	if (e_machine != EM_NONE) {
+		if (e_flags)
+			*e_flags = atomic_load_explicit(&env->e_flags, memory_order_relaxed);
+		return e_machine;
 	}
-	e_machine = perf_env__e_machine_nocache(env, &local_e_flags);
+
 	/*
 	 * Only cache the e_machine in perf_env if env->arch is not NULL.
 	 * If env->arch is NULL, the e_machine is just a fallback to EM_HOST.
@@ -900,10 +945,22 @@ uint16_t perf_env__e_machine(struct perf_env *env, uint32_t *e_flags)
 	 * thread-based session e_machine scanning later in
 	 * perf_session__e_machine().
 	 */
-	if (env && env->arch) {
-		env->e_machine = e_machine;
-		env->e_flags = local_e_flags;
+	if (!env->arch)
+		return perf_env__e_machine_nocache(env, e_flags);
+
+	mutex_lock(&env->lock);
+	e_machine = atomic_load_explicit(&env->e_machine, memory_order_relaxed);
+	if (e_machine != EM_NONE) {
+		if (e_flags)
+			*e_flags = atomic_load_explicit(&env->e_flags, memory_order_relaxed);
+		mutex_unlock(&env->lock);
+		return e_machine;
 	}
+	e_machine = perf_env__e_machine_nocache(env, &local_e_flags);
+	atomic_store_explicit(&env->e_flags, local_e_flags, memory_order_relaxed);
+	atomic_store_explicit(&env->e_machine, e_machine, memory_order_release);
+	mutex_unlock(&env->lock);
+
 	if (e_flags)
 		*e_flags = local_e_flags;
 
@@ -916,13 +973,11 @@ const char *perf_env__arch(struct perf_env *env)
 	const char *arch;
 
 	if (!env) {
-		static struct utsname uts = { .machine[0] = '\0', };
-		uint16_t host_e_machine;
+		const char *host_arch = uts_machine();
 
-		if (uts.machine[0] == '\0')
-			uname(&uts);
-		if (uts.machine[0] != '\0') {
-			host_e_machine = perf_arch_to_e_machine(uts.machine, -1);
+		if (host_arch) {
+			uint16_t host_e_machine = perf_arch_to_e_machine(host_arch, -1);
+
 			return e_machine_to_perf_arch(host_e_machine);
 		}
 		return e_machine_to_perf_arch(EM_HOST);
@@ -954,46 +1009,70 @@ const char *perf_env__arch_strerrno(uint16_t e_machine, int err)
 
 const char *perf_env__cpuid(struct perf_env *env)
 {
-	int status;
+	const char *cpuid = atomic_load_explicit(&env->cpuid, memory_order_acquire);
 
-	if (!env->cpuid) { /* Assume local operation */
-		status = perf_env__read_cpuid(env);
-		if (status)
+	if (cpuid)
+		return cpuid;
+
+	mutex_lock(&env->lock);
+	cpuid = atomic_load_explicit(&env->cpuid, memory_order_relaxed);
+	if (!cpuid) { /* Assume local operation */
+		if (__perf_env__read_cpuid(env)) {
+			mutex_unlock(&env->lock);
 			return NULL;
+		}
+		cpuid = atomic_load_explicit(&env->cpuid, memory_order_relaxed);
 	}
+	mutex_unlock(&env->lock);
 
-	return env->cpuid;
+	return cpuid;
 }
 
 int perf_env__nr_pmu_mappings(struct perf_env *env)
 {
-	int status;
+	int nr;
 
+	mutex_lock(&env->lock);
 	if (!env->nr_pmu_mappings) { /* Assume local operation */
-		status = perf_env__read_pmu_mappings(env);
-		if (status)
+		if (perf_env__read_pmu_mappings(env)) {
+			mutex_unlock(&env->lock);
 			return 0;
+		}
 	}
+	nr = env->nr_pmu_mappings;
+	mutex_unlock(&env->lock);
 
-	return env->nr_pmu_mappings;
+	return nr;
 }
 
 const char *perf_env__pmu_mappings(struct perf_env *env)
 {
-	int status;
+	const char *mappings;
 
+	mutex_lock(&env->lock);
 	if (!env->pmu_mappings) { /* Assume local operation */
-		status = perf_env__read_pmu_mappings(env);
-		if (status)
+		if (perf_env__read_pmu_mappings(env)) {
+			mutex_unlock(&env->lock);
 			return NULL;
+		}
 	}
+	mappings = env->pmu_mappings;
+	mutex_unlock(&env->lock);
 
-	return env->pmu_mappings;
+	return mappings;
 }
 
 int perf_env__numa_node(struct perf_env *env, struct perf_cpu cpu)
 {
-	if (!env->nr_numa_map) {
+	int nr_numa_map = atomic_load_explicit(&env->nr_numa_map, memory_order_acquire);
+	int node;
+
+	if (nr_numa_map)
+		return cpu.cpu >= 0 && cpu.cpu < nr_numa_map ? env->numa_map[cpu.cpu] : -1;
+
+	mutex_lock(&env->lock);
+	nr_numa_map = atomic_load_explicit(&env->nr_numa_map, memory_order_relaxed);
+	if (!nr_numa_map) {
 		struct numa_node *nn;
 		int i, nr = 0;
 
@@ -1009,13 +1088,13 @@ int perf_env__numa_node(struct perf_env *env, struct perf_cpu cpu)
 		 * it for missing cpus, which return node -1
 		 */
 		env->numa_map = malloc(nr * sizeof(int));
-		if (!env->numa_map)
+		if (!env->numa_map) {
+			mutex_unlock(&env->lock);
 			return -1;
+		}
 
 		for (i = 0; i < nr; i++)
 			env->numa_map[i] = -1;
-
-		env->nr_numa_map = nr;
 
 		for (i = 0; i < env->nr_numa_nodes; i++) {
 			struct perf_cpu tmp;
@@ -1025,27 +1104,42 @@ int perf_env__numa_node(struct perf_env *env, struct perf_cpu cpu)
 			perf_cpu_map__for_each_cpu(tmp, j, nn->map)
 				env->numa_map[tmp.cpu] = i;
 		}
+
+		atomic_store_explicit(&env->nr_numa_map, nr, memory_order_release);
+		nr_numa_map = nr;
 	}
 
-	return cpu.cpu >= 0 && cpu.cpu < env->nr_numa_map ? env->numa_map[cpu.cpu] : -1;
+	node = cpu.cpu >= 0 && cpu.cpu < nr_numa_map ? env->numa_map[cpu.cpu] : -1;
+	mutex_unlock(&env->lock);
+
+	return node;
 }
 
 bool perf_env__has_pmu_mapping(struct perf_env *env, const char *pmu_name)
 {
-	char *pmu_mapping = env->pmu_mappings, *colon;
+	char *pmu_mapping, *colon;
+	bool ret = false;
+
+	mutex_lock(&env->lock);
+	pmu_mapping = env->pmu_mappings;
+	if (!pmu_mapping)
+		goto out_unlock;
 
 	for (int i = 0; i < env->nr_pmu_mappings; ++i) {
 		if (strtoul(pmu_mapping, &colon, 0) == ULONG_MAX || *colon != ':')
-			goto out_error;
+			goto out_unlock;
 
 		pmu_mapping = colon + 1;
-		if (strcmp(pmu_mapping, pmu_name) == 0)
-			return true;
+		if (strcmp(pmu_mapping, pmu_name) == 0) {
+			ret = true;
+			break;
+		}
 
 		pmu_mapping += strlen(pmu_mapping) + 1;
 	}
-out_error:
-	return false;
+out_unlock:
+	mutex_unlock(&env->lock);
+	return ret;
 }
 
 char *perf_env__find_pmu_cap(struct perf_env *env, const char *pmu_name,
@@ -1113,12 +1207,9 @@ void perf_env__find_br_cntr_info(struct perf_env *env,
 
 bool perf_env__is_x86_amd_cpu(struct perf_env *env)
 {
-	static int is_amd; /* 0: Uninitialized, 1: Yes, -1: No */
+	const char *cpuid = atomic_load_explicit(&env->cpuid, memory_order_acquire);
 
-	if (is_amd == 0)
-		is_amd = env->cpuid && strstarts(env->cpuid, "AuthenticAMD") ? 1 : -1;
-
-	return is_amd >= 1 ? true : false;
+	return cpuid && strstarts(cpuid, "AuthenticAMD");
 }
 
 bool x86__is_amd_cpu(void)
@@ -1136,12 +1227,9 @@ bool x86__is_amd_cpu(void)
 
 bool perf_env__is_x86_intel_cpu(struct perf_env *env)
 {
-	static int is_intel; /* 0: Uninitialized, 1: Yes, -1: No */
+	const char *cpuid = atomic_load_explicit(&env->cpuid, memory_order_acquire);
 
-	if (is_intel == 0)
-		is_intel = env->cpuid && strstarts(env->cpuid, "GenuineIntel") ? 1 : -1;
-
-	return is_intel >= 1 ? true : false;
+	return cpuid && strstarts(cpuid, "GenuineIntel");
 }
 
 bool x86__is_intel_cpu(void)

@@ -2080,8 +2080,10 @@ static void print_arch(struct feat_fd *ff, FILE *fp)
 
 static void print_e_machine(struct feat_fd *ff, FILE *fp)
 {
-	fprintf(fp, "# e_machine : %u\n", ff->ph->env.e_machine);
-	fprintf(fp, "#   e_flags : %u\n", ff->ph->env.e_flags);
+	fprintf(fp, "# e_machine : %u\n",
+		atomic_load_explicit(&ff->ph->env.e_machine, memory_order_acquire));
+	fprintf(fp, "#   e_flags : %u\n",
+		atomic_load_explicit(&ff->ph->env.e_flags, memory_order_relaxed));
 }
 
 static void print_cpudesc(struct feat_fd *ff, FILE *fp)
@@ -2092,7 +2094,8 @@ static void print_cpudesc(struct feat_fd *ff, FILE *fp)
 static void print_nrcpus(struct feat_fd *ff, FILE *fp)
 {
 	fprintf(fp, "# nrcpus online : %u\n", ff->ph->env.nr_cpus_online);
-	fprintf(fp, "# nrcpus avail : %u\n", ff->ph->env.nr_cpus_avail);
+	fprintf(fp, "# nrcpus avail : %u\n",
+		atomic_load_explicit(&ff->ph->env.nr_cpus_avail, memory_order_acquire));
 }
 
 static void print_version(struct feat_fd *ff, FILE *fp)
@@ -2575,7 +2578,8 @@ static void print_numa_topology(struct feat_fd *ff, FILE *fp)
 
 static void print_cpuid(struct feat_fd *ff, FILE *fp)
 {
-	fprintf(fp, "# cpuid : %s\n", ff->ph->env.cpuid);
+	fprintf(fp, "# cpuid : %s\n",
+		atomic_load_explicit(&ff->ph->env.cpuid, memory_order_acquire));
 }
 
 static void print_branch_stack(struct feat_fd *ff __maybe_unused, FILE *fp)
@@ -2644,7 +2648,10 @@ static void print_cpu_pmu_caps(struct feat_fd *ff, FILE *fp)
 static void print_pmu_caps(struct feat_fd *ff, FILE *fp)
 {
 	struct perf_env *env = &ff->ph->env;
-	uint16_t e_machine = perf_env__e_machine(env, /*e_flags=*/NULL);
+	uint16_t e_machine = atomic_load_explicit(&env->e_machine, memory_order_acquire);
+
+	if (e_machine == EM_NONE)
+		e_machine = perf_env__e_machine_nocache(env, /*e_flags=*/NULL);
 
 	for (int i = 0; i < env->nr_pmus_with_caps; i++) {
 		struct pmu_caps *pmu_caps = &env->pmu_caps[i];
@@ -3047,8 +3054,27 @@ FEAT_PROCESS_STR_FUN(hostname, hostname);
 FEAT_PROCESS_STR_FUN(osrelease, os_release);
 FEAT_PROCESS_STR_FUN(version, version);
 FEAT_PROCESS_STR_FUN(cpudesc, cpu_desc);
-FEAT_PROCESS_STR_FUN(cpuid, cpuid);
 FEAT_PROCESS_STR_FUN(boot_id, boot_id);
+
+static int process_cpuid(struct feat_fd *ff, void *data __maybe_unused)
+{
+	struct perf_env *env = &ff->ph->env;
+	char *str = do_read_string(ff);
+
+	if (!str)
+		return -ENOMEM;
+
+	/*
+	 * In pipe mode evlist__init_trace_event_sample_raw() may lazily
+	 * populate env->cpuid from the host before HEADER_CPUID arrives;
+	 * replace it during single-threaded header processing.
+	 */
+	mutex_lock(&env->lock);
+	free(atomic_exchange_explicit(&env->cpuid, str, memory_order_release));
+	mutex_unlock(&env->lock);
+
+	return 0;
+}
 
 static int process_arch(struct feat_fd *ff, void *data __maybe_unused)
 {
@@ -3061,13 +3087,25 @@ static int process_arch(struct feat_fd *ff, void *data __maybe_unused)
 
 static int process_e_machine(struct feat_fd *ff, void *data __maybe_unused)
 {
+	struct perf_env *env = &ff->ph->env;
+	u32 e_machine, e_flags;
 	int ret;
 
-	ret = do_read_u32(ff, &ff->ph->env.e_machine);
+	ret = do_read_u32(ff, &e_machine);
+	if (ret)
+		return ret;
+	if (e_machine > UINT16_MAX)
+		return -EINVAL;
+
+	ret = do_read_u32(ff, &e_flags);
 	if (ret)
 		return ret;
 
-	return do_read_u32(ff, &ff->ph->env.e_flags);
+	mutex_lock(&env->lock);
+	atomic_store_explicit(&env->e_flags, e_flags, memory_order_relaxed);
+	atomic_store_explicit(&env->e_machine, e_machine, memory_order_release);
+	mutex_unlock(&env->lock);
+	return 0;
 }
 
 static int process_tracing_data(struct feat_fd *ff __maybe_unused, void *data __maybe_unused)
@@ -3452,7 +3490,7 @@ static int process_pmu_mappings(struct feat_fd *ff, void *data __maybe_unused)
 {
 	struct perf_env *env = &ff->ph->env;
 	char *name;
-	u32 pmu_num;
+	u32 pmu_num, nr;
 	u32 type;
 	struct strbuf sb;
 
@@ -3476,11 +3514,11 @@ static int process_pmu_mappings(struct feat_fd *ff, void *data __maybe_unused)
 		return -1;
 	}
 
-	env->nr_pmu_mappings = pmu_num;
 	if (strbuf_init(&sb, 128) < 0)
 		return -1;
 
-	while (pmu_num) {
+	nr = pmu_num;
+	while (nr) {
 		if (do_read_u32(ff, &type))
 			goto error;
 
@@ -3488,21 +3526,25 @@ static int process_pmu_mappings(struct feat_fd *ff, void *data __maybe_unused)
 		if (!name)
 			goto error;
 
-		if (strbuf_addf(&sb, "%u:%s", type, name) < 0)
+		if (strbuf_addf(&sb, "%u:%s", type, name) < 0 ||
+		    /* include a NULL character at the end */
+		    strbuf_add(&sb, "", 1) < 0) {
+			free(name);
 			goto error;
-		/* include a NULL character at the end */
-		if (strbuf_add(&sb, "", 1) < 0)
-			goto error;
+		}
 
 		if (!strcmp(name, "msr"))
 			env->msr_pmu_type = type;
 
 		free(name);
-		pmu_num--;
+		nr--;
 	}
 	/* AMD may set it by evlist__has_amd_ibs() from perf_session__new() */
+	mutex_lock(&env->lock);
 	free(env->pmu_mappings);
 	env->pmu_mappings = strbuf_detach(&sb, NULL);
+	env->nr_pmu_mappings = pmu_num;
+	mutex_unlock(&env->lock);
 	return 0;
 
 error:

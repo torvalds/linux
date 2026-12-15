@@ -2,6 +2,7 @@
 #ifndef __PERF_ENV_H
 #define __PERF_ENV_H
 
+#include <stdatomic.h>
 #include <linux/types.h>
 #include <linux/rbtree.h>
 #include "cpumap.h"
@@ -83,12 +84,12 @@ struct perf_env {
 	char			*arch;
 	char			*boot_id;
 	/* e_machine expanded from 16 to 32-bits for alignment. */
-	u32			e_machine;
-	u32			e_flags;
+	_Atomic u32		e_machine;
+	_Atomic u32		e_flags;
 	int			nr_cpus_online;
-	int			nr_cpus_avail;
+	_Atomic int		nr_cpus_avail;
 	char			*cpu_desc;
-	char			*cpuid;
+	_Atomic(char *)		cpuid;
 	unsigned long long	total_mem;
 	unsigned int		msr_pmu_type;
 	unsigned int		max_branches;
@@ -96,7 +97,7 @@ struct perf_env {
 	unsigned int		br_cntr_width;
 	unsigned int		schedstat_version;
 	unsigned int		max_sched_domains;
-	int			kernel_is_64_bit;
+	_Atomic int		kernel_is_64_bit;
 
 	int			nr_cmdline;
 	int			nr_sibling_cores;
@@ -154,7 +155,7 @@ struct perf_env {
 
 	/* For fast cpu to numa node lookup via perf_env__numa_node */
 	int			*numa_map;
-	int			 nr_numa_map;
+	_Atomic int		 nr_numa_map;
 	bool			 offline;
 
 	/* For real clock time reference. */
@@ -195,7 +196,6 @@ bool perf_env__is_same_boot(struct perf_env *env);
 int perf_env__set_cmdline(struct perf_env *env, int argc, const char *argv[]);
 
 int perf_env__read_cpuid(struct perf_env *env);
-int perf_env__read_pmu_mappings(struct perf_env *env);
 int perf_env__nr_pmu_mappings(struct perf_env *env);
 const char *perf_env__pmu_mappings(struct perf_env *env);
 
@@ -210,7 +210,8 @@ int perf_env__read_cpu_topology_map(struct perf_env *env);
 static inline struct cpu_topology_map *
 perf_env__get_cpu_topology(struct perf_env *env, struct perf_cpu cpu)
 {
-	if (env->cpu && cpu.cpu >= 0 && cpu.cpu < env->nr_cpus_avail)
+	if (env->cpu && cpu.cpu >= 0 &&
+	    cpu.cpu < atomic_load_explicit(&env->nr_cpus_avail, memory_order_acquire))
 		return &env->cpu[cpu.cpu];
 	return NULL;
 }
