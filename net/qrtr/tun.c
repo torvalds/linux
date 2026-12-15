@@ -116,7 +116,8 @@ static ssize_t qrtr_tun_write_iter(struct kiocb *iocb, struct iov_iter *from)
 static __poll_t qrtr_tun_poll(struct file *filp, poll_table *wait)
 {
 	struct qrtr_tun *tun = filp->private_data;
-	__poll_t mask = 0;
+	/* a write never waits */
+	__poll_t mask = EPOLLOUT | EPOLLWRNORM;
 
 	poll_wait(filp, &tun->readq, wait);
 
