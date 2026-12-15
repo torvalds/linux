@@ -4,20 +4,25 @@
 $id: http://devicetree.org/schemas/clock/qcom,gcc-sm6350.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Qualcomm Global Clock & Reset Controller on SM6350
+title: Qualcomm Global Clock & Reset Controller on SM6350, SM7250 and SM7225
 
 maintainers:
   - Konrad Dybcio <konradybcio@kernel.org>
+  - Sreeshankar K <sreeshankar0910@gmail.com>
 
 description: |
   Qualcomm global clock control module provides the clocks, resets and power
-  domains on SM6350.
+  domains on SM6350, SM7250, and SM7225.
 
-  See also: include/dt-bindings/clock/qcom,gcc-sm6350.h
+  See also:
+    - include/dt-bindings/clock/qcom,gcc-sm6350.h
+    - include/dt-bindings/clock/qcom,sm7250-gcc.h
 
 properties:
   compatible:
-    const: qcom,gcc-sm6350
+    enum:
+      - qcom,gcc-sm6350
+      - qcom,sm7250-gcc
 
   clocks:
     items:
