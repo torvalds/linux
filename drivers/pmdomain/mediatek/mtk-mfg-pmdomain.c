@@ -636,7 +636,8 @@ static void mtk_mfg_mbox_rx_callback(struct mbox_client *cl, void *mssg)
 	complete(&mb->rx_done);
 }
 
-static int mtk_mfg_attach_dev(struct generic_pm_domain *pd, struct device *dev)
+static int mtk_mfg_attach_dev(struct generic_pm_domain *pd, struct device *dev,
+			      const struct of_phandle_args *genpdspec)
 {
 	struct mtk_mfg *mfg = mtk_mfg_from_genpd(pd);
 	struct dev_pm_opp_data *so = mfg->stack_opps;

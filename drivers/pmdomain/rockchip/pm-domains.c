@@ -781,7 +781,8 @@ static int rockchip_pd_power_off(struct generic_pm_domain *domain)
 }
 
 static int rockchip_pd_attach_dev(struct generic_pm_domain *genpd,
-				  struct device *dev)
+				  struct device *dev,
+				  const struct of_phandle_args *genpdspec)
 {
 	struct clk *clk;
 	int i;

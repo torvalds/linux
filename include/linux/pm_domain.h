@@ -237,7 +237,8 @@ struct generic_pm_domain {
 	bool (*get_hwmode_dev)(struct generic_pm_domain *domain,
 			      struct device *dev);
 	int (*attach_dev)(struct generic_pm_domain *domain,
-			  struct device *dev);
+			  struct device *dev,
+			  const struct of_phandle_args *genpdspec);
 	void (*detach_dev)(struct generic_pm_domain *domain,
 			   struct device *dev);
 	unsigned int flags;		/* Bit field of configs for genpd */

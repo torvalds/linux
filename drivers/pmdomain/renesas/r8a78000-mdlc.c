@@ -242,38 +242,34 @@ static struct clk *scmi_get_clk(struct device *dev, struct device_node *np,
 }
 
 static int r8a78000_mdlc_attach_dev(struct generic_pm_domain *domain,
-				    struct device *dev)
+				    struct device *dev,
+				    const struct of_phandle_args *genpdspec)
 {
-	struct device_node *np = dev->of_node;
 	const struct mod_id_map_entry *entry;
 	struct r8a78000_mdlc_priv *priv;
-	struct of_phandle_args pd_spec;
 	struct clk *clk, *parent;
 	int ret, idx;
 	u32 id;
 
-	ret = of_parse_phandle_with_args(np, "power-domains",
-					 "#power-domain-cells", 0, &pd_spec);
-	if (ret < 0)
-		return ret;
+	if (!genpdspec) {
+		dev_warn(dev, "No genpdspec for domain %s\n", domain->name);
+		return 0;
+	}
 
 	scoped_guard(mutex, &r8a78000_mdlc_lock) {
 		hlist_for_each_entry(priv, &r8a78000_mdlc_list, link) {
-			if (priv->np == pd_spec.np)
+			if (priv->np == genpdspec->np)
 				break;
 		}
 	}
 
 	if (!priv) {
 		dev_warn(dev, "%s: Ignoring non-MDLC %pOF\n", __func__,
-			 pd_spec.np);
-		of_node_put(pd_spec.np);
+			 genpdspec->np);
 		return 0;
 	}
 
-	id = pd_spec.args[1];
-	of_node_put(pd_spec.np);
-
+	id = genpdspec->args[1];
 	idx = mod_id_map_find(priv->mod_map, id);
 	if (idx < 0) {
 		dev_err(dev, "Unknown module 0x%x\n", id);

@@ -2533,7 +2533,9 @@ static bool rzg2l_cpg_is_pm_clk(struct rzg2l_cpg_priv *priv,
 	}
 }
 
-static int rzg2l_cpg_attach_dev(struct generic_pm_domain *domain, struct device *dev)
+static int rzg2l_cpg_attach_dev(struct generic_pm_domain *domain,
+				struct device *dev,
+				const struct of_phandle_args *genpdspec)
 {
 	struct rzg2l_cpg_priv *priv = container_of(domain, struct rzg2l_cpg_priv, genpd);
 	struct device_node *np = dev->of_node;

@@ -2046,7 +2046,8 @@ static int genpd_get_cpu(struct generic_pm_domain *genpd, struct device *dev)
 }
 
 static int genpd_add_device(struct generic_pm_domain *genpd, struct device *dev,
-			    struct device *base_dev)
+			    struct device *base_dev,
+			    const struct of_phandle_args *genpdspec)
 {
 	struct genpd_governor_data *gd = genpd->gd;
 	struct generic_pm_domain_data *gpd_data;
@@ -2062,7 +2063,7 @@ static int genpd_add_device(struct generic_pm_domain *genpd, struct device *dev,
 
 	gpd_data->hw_mode = genpd->get_hwmode_dev ? genpd->get_hwmode_dev(genpd, dev) : false;
 
-	ret = genpd->attach_dev ? genpd->attach_dev(genpd, dev) : 0;
+	ret = genpd->attach_dev ? genpd->attach_dev(genpd, dev, genpdspec) : 0;
 	if (ret)
 		goto out;
 
@@ -2101,7 +2102,7 @@ int pm_genpd_add_device(struct generic_pm_domain *genpd, struct device *dev)
 		return -EINVAL;
 
 	mutex_lock(&gpd_list_lock);
-	ret = genpd_add_device(genpd, dev, dev);
+	ret = genpd_add_device(genpd, dev, dev, NULL);
 	mutex_unlock(&gpd_list_lock);
 
 	return ret;
@@ -3249,7 +3250,7 @@ int of_genpd_add_device(const struct of_phandle_args *genpdspec, struct device *
 		goto out;
 	}
 
-	ret = genpd_add_device(genpd, dev, dev);
+	ret = genpd_add_device(genpd, dev, dev, genpdspec);
 
 out:
 	mutex_unlock(&gpd_list_lock);
@@ -3508,8 +3509,8 @@ static int __genpd_dev_pm_attach(struct device *dev, struct device *base_dev,
 
 	mutex_lock(&gpd_list_lock);
 	pd = of_genpd_get_from_provider(&pd_args);
-	of_node_put(pd_args.np);
 	if (IS_ERR(pd)) {
+		of_node_put(pd_args.np);
 		mutex_unlock(&gpd_list_lock);
 		dev_dbg(dev, "%s() failed to find PM domain: %ld\n",
 			__func__, PTR_ERR(pd));
@@ -3518,7 +3519,8 @@ static int __genpd_dev_pm_attach(struct device *dev, struct device *base_dev,
 
 	dev_dbg(dev, "adding to PM domain %s\n", pd->name);
 
-	ret = genpd_add_device(pd, dev, base_dev);
+	ret = genpd_add_device(pd, dev, base_dev, &pd_args);
+	of_node_put(pd_args.np);
 	mutex_unlock(&gpd_list_lock);
 
 	if (ret < 0)

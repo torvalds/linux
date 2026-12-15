@@ -768,7 +768,8 @@ static int create_add_module_clock(struct of_phandle_args *clkspec,
 }
 
 static int r9a06g032_attach_dev(struct generic_pm_domain *pd,
-				struct device *dev)
+				struct device *dev,
+				const struct of_phandle_args *genpdspec)
 {
 	struct device_node *np = dev->of_node;
 	struct of_phandle_args clkspec;

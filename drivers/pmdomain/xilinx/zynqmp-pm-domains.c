@@ -146,11 +146,13 @@ static int zynqmp_gpd_power_off(struct generic_pm_domain *domain)
  * zynqmp_gpd_attach_dev() - Attach device to the PM domain
  * @domain:	Generic PM domain
  * @dev:	Device to attach
+ * @genpdspec:	Power domain specifier used for looking up the PM domain
  *
  * Return: 0 on success, error code otherwise
  */
 static int zynqmp_gpd_attach_dev(struct generic_pm_domain *domain,
-				 struct device *dev)
+				 struct device *dev,
+				 const struct of_phandle_args *genpdspec)
 {
 	struct zynqmp_pm_domain *pd = to_zynqmp_pm_domain(domain);
 	int ret;

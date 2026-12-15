@@ -1428,7 +1428,8 @@ static int cpr_power_on(struct generic_pm_domain *domain)
 }
 
 static int cpr_pd_attach_dev(struct generic_pm_domain *domain,
-			     struct device *dev)
+			     struct device *dev,
+			     const struct of_phandle_args *genpdspec)
 {
 	struct cpr_drv *drv = container_of(domain, struct cpr_drv, pd);
 	const struct acc_desc *acc_desc = drv->acc_desc;
