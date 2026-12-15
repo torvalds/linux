@@ -78,6 +78,7 @@ int hfs_brec_insert(struct hfs_find_data *fd, void *entry, u32 entry_len)
 	int data_off, end_off;
 	int idx_rec_off, data_rec_off, end_rec_off;
 	__be32 cnid;
+	int res;
 
 	tree = fd->tree;
 	if (!fd->bnode) {
@@ -154,12 +155,19 @@ skip:
 	}
 
 	if (new_node) {
-		hfs_bnode_put(fd->bnode);
+		struct hfs_bnode *parent;
+
 		if (!new_node->parent) {
 			hfs_btree_inc_height(tree);
 			new_node->parent = tree->root;
 		}
-		fd->bnode = hfs_bnode_find(tree, new_node->parent);
+		parent = hfs_bnode_find(tree, new_node->parent);
+		if (IS_ERR(parent)) {
+			hfs_bnode_put(new_node);
+			return PTR_ERR(parent);
+		}
+		hfs_bnode_put(fd->bnode);
+		fd->bnode = parent;
 
 		/* create index data entry */
 		cnid = cpu_to_be32(new_node->this);
@@ -169,7 +177,11 @@ skip:
 		/* get index key */
 		hfs_bnode_read_key(new_node, fd->search_key,
 				   HFS_BNODE_FIRST_REC_OFF, fd->key_capacity);
-		__hfs_brec_find(fd->bnode, fd, hfs_find_rec_by_key);
+		res = __hfs_brec_find(fd->bnode, fd, hfs_find_rec_by_key);
+		if (res && res != -ENOENT) {
+			hfs_bnode_put(new_node);
+			return res;
+		}
 
 		hfs_bnode_put(new_node);
 		new_node = NULL;
@@ -466,12 +478,24 @@ skip:
 			new_node->parent = tree->root;
 		}
 		fd->bnode = hfs_bnode_find(tree, new_node->parent);
+		if (IS_ERR(fd->bnode)) {
+			res = PTR_ERR(fd->bnode);
+			hfs_bnode_put(new_node);
+			fd->bnode = node;
+			return res;
+		}
 		/* create index key and entry */
 		hfs_bnode_read_key(new_node, fd->search_key,
 				   HFS_BNODE_FIRST_REC_OFF, fd->key_capacity);
 		cnid = cpu_to_be32(new_node->this);
 
-		__hfs_brec_find(fd->bnode, fd, hfs_find_rec_by_key);
+		res = __hfs_brec_find(fd->bnode, fd, hfs_find_rec_by_key);
+		if (res && res != -ENOENT) {
+			hfs_bnode_put(fd->bnode);
+			hfs_bnode_put(new_node);
+			fd->bnode = node;
+			return res;
+		}
 		hfs_brec_insert(fd, &cnid, sizeof(cnid));
 		hfs_bnode_put(fd->bnode);
 		hfs_bnode_put(new_node);
