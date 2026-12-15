@@ -3660,7 +3660,7 @@ static int intel_pt_process_aux_output_hw_id(struct intel_pt *pt,
 
 	queue = auxtrace_queues__sample_queue(&pt->queues, sample, pt->session);
 	evsel = evlist__id2evsel_strict(pt->session->evlist, sample->id);
-	if (!queue || !queue->priv || !evsel || hw_id > INTEL_PT_MAX_PEBS) {
+	if (!queue || !queue->priv || !evsel || hw_id >= INTEL_PT_MAX_PEBS) {
 		pr_err("Bad AUX output hardware ID\n");
 		return -EINVAL;
 	}
