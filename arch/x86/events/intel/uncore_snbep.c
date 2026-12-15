@@ -5938,12 +5938,8 @@ static struct intel_uncore_type spr_uncore_imc = {
 	.event_descs		= spr_uncore_imc_events,
 };
 
-#define SPR_UNCORE_PCI_COMMON_FORMAT()			\
-	SPR_UNCORE_COMMON_FORMAT(),			\
-	.ctl_offs8		= 1
-
 static struct intel_uncore_type spr_uncore_m2m = {
-	SPR_UNCORE_PCI_COMMON_FORMAT(),
+	SPR_UNCORE_COMMON_FORMAT(),
 	.name			= "m2m",
 };
 
@@ -6088,7 +6084,8 @@ static struct intel_uncore_type spr_uncore_upi = {
 };
 
 static struct intel_uncore_type spr_uncore_m3upi = {
-	SPR_UNCORE_PCI_COMMON_FORMAT(),
+	SPR_UNCORE_COMMON_FORMAT(),
+	.ctl_offs8		= 1,
 	.ops			= &intel_generic_uncore_pci_ops,
 	.name			= "m3upi",
 	.type_id		= UNCORE_SPR_M3UPI,
@@ -6500,22 +6497,22 @@ static struct intel_uncore_type gnr_uncore_imc = {
 };
 
 static struct intel_uncore_type gnr_uncore_pciex8 = {
-	SPR_UNCORE_PCI_COMMON_FORMAT(),
+	SPR_UNCORE_COMMON_FORMAT(),
 	.name			= "pciex8",
 };
 
 static struct intel_uncore_type gnr_uncore_pciex16 = {
-	SPR_UNCORE_PCI_COMMON_FORMAT(),
+	SPR_UNCORE_COMMON_FORMAT(),
 	.name			= "pciex16",
 };
 
 static struct intel_uncore_type gnr_uncore_upi = {
-	SPR_UNCORE_PCI_COMMON_FORMAT(),
+	SPR_UNCORE_COMMON_FORMAT(),
 	.name			= "upi",
 };
 
 static struct intel_uncore_type gnr_uncore_b2upi = {
-	SPR_UNCORE_PCI_COMMON_FORMAT(),
+	SPR_UNCORE_COMMON_FORMAT(),
 	.name			= "b2upi",
 };
 
@@ -6525,7 +6522,7 @@ static struct intel_uncore_type gnr_uncore_b2hot = {
 };
 
 static struct intel_uncore_type gnr_uncore_b2cmi = {
-	SPR_UNCORE_PCI_COMMON_FORMAT(),
+	SPR_UNCORE_COMMON_FORMAT(),
 	.name			= "b2cmi",
 };
 
