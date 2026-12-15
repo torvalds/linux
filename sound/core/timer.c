@@ -2430,6 +2430,21 @@ static int snd_timer_user_fasync(int fd, struct file * file, int on)
 	return snd_fasync_helper(fd, file, on, &tu->fasync);
 }
 
+static long snd_timer_user_read_unit(struct snd_timer_user *tu)
+{
+	switch (tu->tread) {
+	case TREAD_FORMAT_TIME64:
+		return sizeof(struct snd_timer_tread64);
+	case TREAD_FORMAT_TIME32:
+		return sizeof(struct snd_timer_tread32);
+	case TREAD_FORMAT_NONE:
+		return sizeof(struct snd_timer_read);
+	default:
+		WARN_ONCE(1, "Corrupt snd_timer_user\n");
+		return -ENOTSUPP;
+	}
+}
+
 static ssize_t snd_timer_user_read(struct file *file, char __user *buffer,
 				   size_t count, loff_t *offset)
 {
@@ -2441,25 +2456,19 @@ static ssize_t snd_timer_user_read(struct file *file, char __user *buffer,
 	int err = 0;
 
 	tu = file->private_data;
-	switch (tu->tread) {
-	case TREAD_FORMAT_TIME64:
-		unit = sizeof(struct snd_timer_tread64);
-		break;
-	case TREAD_FORMAT_TIME32:
-		unit = sizeof(struct snd_timer_tread32);
-		break;
-	case TREAD_FORMAT_NONE:
-		unit = sizeof(struct snd_timer_read);
-		break;
-	default:
-		WARN_ONCE(1, "Corrupt snd_timer_user\n");
-		return -ENOTSUPP;
-	}
-
 	mutex_lock(&tu->ioctl_lock);
 	spin_lock_irq(&tu->qlock);
-	while ((long)count - result >= unit) {
-		while (!tu->qused) {
+	for (;;) {
+		/* tu->tread can change whenever ioctl_lock is dropped below */
+		unit = snd_timer_user_read_unit(tu);
+		if (unit < 0) {
+			err = unit;
+			break;
+		}
+		if ((long)count - result < unit)
+			break;
+
+		if (!tu->qused) {
 			wait_queue_entry_t wait;
 
 			if ((file->f_flags & O_NONBLOCK) != 0 || result > 0) {
@@ -2487,6 +2496,7 @@ static ssize_t snd_timer_user_read(struct file *file, char __user *buffer,
 				err = -ERESTARTSYS;
 				goto _error;
 			}
+			continue;
 		}
 
 		qhead = tu->qhead++;
