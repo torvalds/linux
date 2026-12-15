@@ -721,6 +721,7 @@ int lan966x_vcap_init(struct lan966x *lan966x)
 
 	INIT_LIST_HEAD(&ctrl->list);
 	mutex_init(&ctrl->lock);
+	xa_init_flags(&ctrl->rules, XA_FLAGS_ALLOC1);
 	for (int i = 0; i < ARRAY_SIZE(lan966x_vcap_inst_cfg); ++i) {
 		cfg = &lan966x_vcap_inst_cfg[i];
 
@@ -781,5 +782,6 @@ void lan966x_vcap_deinit(struct lan966x *lan966x)
 	}
 
 	mutex_destroy(&ctrl->lock);
+	xa_destroy(&ctrl->rules);
 	kfree(ctrl);
 }

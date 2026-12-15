@@ -234,6 +234,7 @@ static void vcap_test_api_init(struct vcap_admin *admin)
 	/* Initialize the shared objects */
 	INIT_LIST_HEAD(&test_vctrl.list);
 	mutex_init(&test_vctrl.lock);
+	xa_init_flags(&test_vctrl.rules, XA_FLAGS_ALLOC1);
 	INIT_LIST_HEAD(&admin->list);
 	INIT_LIST_HEAD(&admin->rules);
 	INIT_LIST_HEAD(&admin->enabled);
@@ -1690,6 +1691,66 @@ static void vcap_api_rule_insert_reverse_order_test(struct kunit *test)
 	vcap_del_rule(&test_vctrl, &test_netdev, 200);
 }
 
+static void vcap_api_rule_id_test(struct kunit *test)
+{
+	static u32 keydata[32] = {};
+	static u32 mskdata[32] = {};
+	static u32 actdata[32] = {};
+
+	struct vcap_admin admin = {
+		.vtype = VCAP_TYPE_IS0,
+		.first_cid = 10000,
+		.last_cid = 19999,
+		.lookups = 4,
+		.last_valid_addr = 3071,
+		.first_valid_addr = 0,
+		.last_used_addr = 3072,
+		.cache = {
+			.keystream = keydata,
+			.maskstream = mskdata,
+			.actionstream = actdata,
+		},
+	};
+	struct vcap_rule *rule, *copy;
+	long err;
+
+	vcap_test_api_init(&admin);
+
+	rule = vcap_alloc_rule(&test_vctrl, &test_netdev, 10000, VCAP_USER_QOS,
+			       10, 100);
+	KUNIT_ASSERT_FALSE(test, IS_ERR(rule));
+	KUNIT_EXPECT_EQ(test, VCAP_RULE_RESERVED,
+			xa_pointer_tag(xa_load(&test_vctrl.rules, 100)));
+	KUNIT_EXPECT_NULL(test, vcap_rule_load(&test_vctrl, 100));
+	err = PTR_ERR(vcap_get_rule(&test_vctrl, 100));
+	KUNIT_EXPECT_EQ(test, -ENOENT, err);
+	err = PTR_ERR(vcap_alloc_rule(&test_vctrl, &test_netdev, 10000,
+				      VCAP_USER_QOS, 10, 100));
+	KUNIT_EXPECT_EQ(test, -EEXIST, err);
+	vcap_free_rule(rule);
+
+	rule = vcap_alloc_rule(&test_vctrl, &test_netdev, 10000, VCAP_USER_QOS,
+			       10, 100);
+	KUNIT_ASSERT_FALSE(test, IS_ERR(rule));
+	vcap_free_rule(rule);
+	KUNIT_EXPECT_NULL(test, xa_load(&test_vctrl.rules, 100));
+
+	test_vcap_xn_rule_creator(test, 10000, VCAP_USER_QOS, 10, 100, 12,
+				  3060);
+	KUNIT_EXPECT_NOT_NULL(test, vcap_rule_load(&test_vctrl, 100));
+
+	copy = vcap_get_rule(&test_vctrl, 100);
+	KUNIT_ASSERT_FALSE(test, IS_ERR(copy));
+	KUNIT_EXPECT_EQ(test, 100, copy->id);
+	vcap_free_rule(copy);
+	KUNIT_EXPECT_NOT_NULL(test, vcap_rule_load(&test_vctrl, 100));
+
+	KUNIT_EXPECT_EQ(test, 0, vcap_del_rule(&test_vctrl, &test_netdev, 100));
+	KUNIT_EXPECT_NULL(test, xa_load(&test_vctrl.rules, 100));
+	KUNIT_EXPECT_EQ(test, -ENOENT,
+			vcap_del_rule(&test_vctrl, &test_netdev, 100));
+}
+
 static void vcap_api_rule_remove_at_end_test(struct kunit *test)
 {
 	/* Data used by VCAP Library callback */
@@ -2288,6 +2349,7 @@ static struct kunit_suite vcap_api_rule_remove_test_suite = {
 static struct kunit_case vcap_api_rule_insert_test_cases[] = {
 	KUNIT_CASE(vcap_api_rule_insert_in_order_test),
 	KUNIT_CASE(vcap_api_rule_insert_reverse_order_test),
+	KUNIT_CASE(vcap_api_rule_id_test),
 	{}
 };
 

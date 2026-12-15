@@ -244,6 +244,7 @@ static void vcap_test_api_init(struct vcap_admin *admin)
 	/* Initialize the shared objects */
 	INIT_LIST_HEAD(&test_vctrl.list);
 	mutex_init(&test_vctrl.lock);
+	xa_init_flags(&test_vctrl.rules, XA_FLAGS_ALLOC1);
 	INIT_LIST_HEAD(&admin->list);
 	INIT_LIST_HEAD(&admin->rules);
 	INIT_LIST_HEAD(&admin->enabled);

@@ -9,6 +9,7 @@
 #include <linux/types.h>
 #include <linux/list.h>
 #include <linux/netdevice.h>
+#include <linux/xarray.h>
 
 /* Use the generated API model */
 #include "vcap_ag_api.h"
@@ -276,6 +277,7 @@ struct vcap_control {
 	const struct vcap_statistics *stats; /* client supplied vcap stats */
 	struct list_head list; /* list of vcap instances */
 	struct mutex lock; /* serialize access to all vcap instances */
+	struct xarray rules; /* rule id -> struct vcap_rule_internal lookup */
 };
 
 #endif /* __VCAP_API__ */

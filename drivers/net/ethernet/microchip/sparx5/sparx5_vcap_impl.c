@@ -2059,6 +2059,7 @@ int sparx5_vcap_init(struct sparx5 *sparx5)
 
 	INIT_LIST_HEAD(&ctrl->list);
 	mutex_init(&ctrl->lock);
+	xa_init_flags(&ctrl->rules, XA_FLAGS_ALLOC1);
 	for (idx = 0; idx < ARRAY_SIZE(sparx5_vcap_inst_cfg); ++idx) {
 		cfg = &consts->vcaps_cfg[idx];
 		admin = sparx5_vcap_admin_alloc(sparx5, ctrl, cfg);
@@ -2099,5 +2100,6 @@ void sparx5_vcap_deinit(struct sparx5 *sparx5)
 		sparx5_vcap_admin_free(admin);
 	}
 	mutex_destroy(&ctrl->lock);
+	xa_destroy(&ctrl->rules);
 	kfree(ctrl);
 }

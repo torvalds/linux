@@ -922,18 +922,16 @@ int vcap_set_rule_set_actionset(struct vcap_rule *rule,
 }
 EXPORT_SYMBOL_GPL(vcap_set_rule_set_actionset);
 
-/* Check if a rule with this id exists */
-static bool vcap_rule_exists(struct vcap_control *vctrl, u32 id)
-{
-	struct vcap_rule_internal *ri;
-	struct vcap_admin *admin;
+#define VCAP_RULE_RESERVED 1
 
-	/* Look for the rule id in all vcaps */
-	list_for_each_entry(admin, &vctrl->list, list)
-		list_for_each_entry(ri, &admin->rules, list)
-			if (ri->data.id == id)
-				return true;
-	return false;
+static struct vcap_rule_internal *vcap_rule_load(struct vcap_control *vctrl,
+						 u32 id)
+{
+	void *entry = xa_load(&vctrl->rules, id);
+
+	if (xa_pointer_tag(entry) == VCAP_RULE_RESERVED)
+		return NULL;
+	return entry;
 }
 
 void vcap_lock(struct vcap_admin *admin)
@@ -951,17 +949,12 @@ static struct vcap_rule_internal *
 vcap_get_locked_rule(struct vcap_control *vctrl, u32 id)
 {
 	struct vcap_rule_internal *ri;
-	struct vcap_admin *admin;
 
-	/* Look for the rule id in all vcaps */
-	list_for_each_entry(admin, &vctrl->list, list) {
-		vcap_lock(admin);
-		list_for_each_entry(ri, &admin->rules, list)
-			if (ri->data.id == id)
-				return ri;
-		vcap_unlock(admin);
-	}
-	return NULL;
+	mutex_lock(&vctrl->lock);
+	ri = vcap_rule_load(vctrl, id);
+	if (!ri)
+		mutex_unlock(&vctrl->lock);
+	return ri;
 }
 
 /* Find a rule id with a provided cookie */
@@ -2094,21 +2087,6 @@ static u32 vcap_next_rule_addr(u32 addr, struct vcap_rule_internal *ri)
 	return ((addr - ri->size) /  ri->size) * ri->size;
 }
 
-/* Assign a unique rule id and autogenerate one if id == 0 */
-static u32 vcap_set_rule_id(struct vcap_rule_internal *ri)
-{
-	if (ri->data.id != 0)
-		return ri->data.id;
-
-	for (u32 next_id = 1; next_id < ~0; ++next_id) {
-		if (!vcap_rule_exists(ri->vctrl, next_id)) {
-			ri->data.id = next_id;
-			break;
-		}
-	}
-	return ri->data.id;
-}
-
 static void vcap_move_from_block(u32 base_addr,
 				 struct vcap_rule_internal *block_first,
 				 struct vcap_rule_internal *block_last,
@@ -2153,6 +2131,24 @@ static int vcap_find_move_block_lcm(struct vcap_admin *admin,
 	return block_lcm;
 }
 
+/* The rule id was reserved against the caller's rule in vcap_alloc_rule().
+ * Move the id to the installed copy so that id lookups resolve to the rule
+ * that actually lives in the list.
+ */
+static int vcap_install_rule_id(struct vcap_rule_internal *ri,
+				struct vcap_rule_internal *duprule)
+{
+	int err;
+
+	err = xa_err(xa_store(&ri->vctrl->rules, ri->data.id, duprule,
+			      GFP_KERNEL));
+	if (err) {
+		list_del(&duprule->list);
+		vcap_free_rule(&duprule->data);
+	}
+	return err;
+}
+
 static int vcap_insert_rule(struct vcap_rule_internal *ri,
 			    struct vcap_rule_move *move)
 {
@@ -2162,6 +2158,7 @@ static int vcap_insert_rule(struct vcap_rule_internal *ri,
 	struct vcap_admin *admin = ri->admin;
 	int block_lcm;
 	u32 addr;
+	int err;
 
 	ri->sort_key = vcap_sort_key(sw_count, ri->size, ri->data.user,
 				     ri->data.priority);
@@ -2183,7 +2180,6 @@ static int vcap_insert_rule(struct vcap_rule_internal *ri,
 			return -ENOSPC;
 
 		ri->addr = vcap_next_rule_addr(admin->last_used_addr, ri);
-		admin->last_used_addr = ri->addr;
 
 		/* Add a copy of the rule to the VCAP list */
 		duprule = vcap_dup_rule(ri, ri->state == VCAP_RS_DISABLED);
@@ -2191,6 +2187,11 @@ static int vcap_insert_rule(struct vcap_rule_internal *ri,
 			return PTR_ERR(duprule);
 
 		list_add_tail(&duprule->list, &admin->rules);
+
+		err = vcap_install_rule_id(ri, duprule);
+		if (err)
+			return err;
+		admin->last_used_addr = ri->addr;
 		return 0;
 	}
 
@@ -2220,6 +2221,10 @@ static int vcap_insert_rule(struct vcap_rule_internal *ri,
 		vcap_free_rule(&duprule->data);
 		return -ENOSPC;
 	}
+
+	err = vcap_install_rule_id(ri, duprule);
+	if (err)
+		return err;
 
 	/* Apply move to SW */
 	vcap_move_rules_sw(admin, duprule, move);
@@ -2399,12 +2404,6 @@ struct vcap_rule *vcap_alloc_rule(struct vcap_control *vctrl,
 		return ERR_PTR(-EINVAL);
 
 	vcap_lock(admin);
-	/* Check if a rule with this id already exists */
-	if (vcap_rule_exists(vctrl, id)) {
-		err = -EINVAL;
-		goto out_unlock;
-	}
-
 	/* Check if there is room for the rule in the block(s) of the VCAP */
 	maxsize = vctrl->vcaps[admin->vtype].sw_count; /* worst case rule size */
 	if (vcap_rule_space(admin, maxsize)) {
@@ -2432,9 +2431,26 @@ struct vcap_rule *vcap_alloc_rule(struct vcap_control *vctrl,
 	ri->admin = admin; /* refer to the vcap instance */
 	ri->vctrl = vctrl; /* refer to the client */
 
-	if (vcap_set_rule_id(ri) == 0) {
-		err = -EINVAL;
-		goto out_free;
+	/* Reserve the rule id in the control wide index. The slot holds this
+	 * rule as a tagged pointer until vcap_add_rule() stores the installed
+	 * copy in it (see vcap_insert_rule()). Id lookups skip tagged entries,
+	 * so they only ever find installed rules.
+	 */
+	if (id == 0) {
+		err = xa_alloc(&vctrl->rules, &id,
+			       xa_tag_pointer(ri, VCAP_RULE_RESERVED),
+			       XA_LIMIT(1, INT_MAX), GFP_KERNEL);
+		if (err < 0)
+			goto out_free;
+		ri->data.id = id;
+	} else {
+		err = xa_insert(&vctrl->rules, id,
+				xa_tag_pointer(ri, VCAP_RULE_RESERVED),
+				GFP_KERNEL);
+		if (err == -EBUSY)
+			err = -EEXIST;
+		if (err)
+			goto out_free;
 	}
 
 	vcap_unlock(admin);
@@ -2455,6 +2471,19 @@ void vcap_free_rule(struct vcap_rule *rule)
 	struct vcap_rule_internal *ri = to_intrule(rule);
 	struct vcap_client_actionfield *caf, *next_caf;
 	struct vcap_client_keyfield *ckf, *next_ckf;
+
+	/* A rule id is shared by the caller's rule, the copy installed in the
+	 * list and any decoded copy from vcap_get_rule(), but the index slot
+	 * holds only one of them: the caller's rule as a tagged pointer until
+	 * it is added, then the installed copy. Release the id only when
+	 * freeing the rule that the slot holds, so freeing the other copies is
+	 * a no-op.
+	 */
+	if (ri->vctrl) {
+		xa_cmpxchg(&ri->vctrl->rules, ri->data.id,
+			   xa_tag_pointer(ri, VCAP_RULE_RESERVED), NULL, 0);
+		xa_cmpxchg(&ri->vctrl->rules, ri->data.id, ri, NULL, 0);
+	}
 
 	/* Deallocate the list of keys and actions */
 	list_for_each_entry_safe(ckf, next_ckf, &ri->data.keyfields, ctrl.list) {
