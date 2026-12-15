@@ -1,4 +1,5 @@
 /fixdep
+/fmodret_deny.h
 /resolve_btfids
 /libbpf/
 /libsubcmd/

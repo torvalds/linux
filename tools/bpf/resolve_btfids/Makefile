@@ -77,7 +77,7 @@ HOSTCFLAGS_resolve_btfids += -g \
           $(LIBELF_FLAGS) \
           -Wall -Werror
 
-LIBS = $(LIBELF_LIBS) $(ZLIB_LIBS)
+LIBS = $(LIBELF_LIBS) $(ZLIB_LIBS) -lpthread
 
 # text_mc.cpp reads machine code with LLVM's MC layer. Only --fmodret_scan needs
 # it: don't touch LLVM unless kbuild is going to run the tool with that flag.
@@ -113,6 +113,7 @@ $(BINARY): $(BPFOBJ) $(SUBCMDOBJ) $(BINARY_IN)
 clean_objects := $(wildcard $(OUTPUT)/*.o                \
                             $(OUTPUT)/.*.o.cmd           \
                             $(OUTPUT)/.*.o.d             \
+                            $(OUTPUT)/fmodret_deny.h     \
                             $(LIBBPF_OUT)                \
                             $(LIBBPF_DESTDIR)            \
                             $(SUBCMD_OUT)                \

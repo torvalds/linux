@@ -6,6 +6,8 @@
 
 #include "text_mc.h"
 
+enum { EQ, NE, HS, LO, MI, PL };
+
 /* The W and the X form of an opcode */
 #define WX(before, after, ...) \
 	{ before "W" after, __VA_ARGS__ }, { before "X" after, __VA_ARGS__ }
@@ -22,9 +24,23 @@ static const struct mc_pattern arm64_patterns[] = {
 	{ "CSINCWr",	 TEXT_SELECT, .src = 1, .src2 = 1 },
 	/* and rd, rn, rm, asr #31: rn or 0 */
 	{ "ANDWrs",	 TEXT_SELECT, .src = 1, .src2 = 1, .predicates = { IMM(3, 2 << 6 | 31) } },
-	/* cmn of IS_ERR() */
-	{ "ADDSXri",	 TEXT_CMP_IMM, .dst = 1, .src = 1, .imm = 2, .shift = 3, .negate = true,
-			 .predicates = { ZERO_REG(0) } },
+	/* cmn and cmp, and what depends on them */
+	WX("ADDS", "ri", TEXT_CMP_IMM, .dst = 1, .src = 1, .imm = 2, .shift = 3, .negate = true,
+			 .predicates = { ZERO_REG(0) }),
+	WX("SUBS", "ri", TEXT_CMP_IMM, .dst = 1, .src = 1, .imm = 2, .shift = 3,
+			 .predicates = { ZERO_REG(0) }),
+	{ "Bcc", COND(0) }, WX("CSEL", "r", COND(3)),
+	WX("CBZ", "", .cond = true, VALUE(EQ)), WX("CBNZ", "", .cond = true, VALUE(NE)),
+	{ "TBZW",	 .cond = true, VALUE(PL), .predicates = { IMM(1, 31) } },
+	{ "TBZX",	 .cond = true, VALUE(PL), .predicates = { IMM(1, 63) } },
+	{ "TBNZW",	 .cond = true, VALUE(MI), .predicates = { IMM(1, 31) } },
+	{ "TBNZX",	 .cond = true, VALUE(MI), .predicates = { IMM(1, 63) } },
+	{ "LDRWui", ADDRESS(1, 2, 4) }, { "LDRXui", ADDRESS(1, 2, 8) },
+	{ "STRWui", ADDRESS(1, 2, 4) }, { "STRXui", ADDRESS(1, 2, 8) },
+	WX("LDUR", "i", ADDRESS(1, 2, 1)), WX("STUR", "i", ADDRESS(1, 2, 1)),
+	{ "STRBBui", ADDRESS(1, 2, 1) }, { "STRHHui", ADDRESS(1, 2, 2) },
+	{ "STPWi", ADDRESS(2, 3, 4) }, { "STPXi", ADDRESS(2, 3, 8) },
+	{ "ADDXri", ADDRESS(1, 2, 1), .predicates = { IMM(3, 0) } },
 	/* HINT: nop, bti, yield, wfe ... */
 	{ "HINT", TEXT_OTHER }, { "AUTIASP", TEXT_OTHER }, { "PRFMui", TEXT_OTHER },
 	{ "HINT", TEXT_OTHER, .nop = true, .predicates = { IMM(0, 0) } },	/* nop */
@@ -41,7 +57,7 @@ static const struct mc_pattern arm64_patterns[] = {
 #define IMMS(a, b)		.imm = a, .imm2 = b
 #define SRC(reg)		.src = reg, .src2 = reg
 
-/* Each pattern, and what must not match it */
+/* Each kind of pattern, and what must not match it */
 static const struct mc_test arm64_tests[] = {
 	T("a0 02 80 12", TEXT_MOV_IMM, .is32 = true, IMMS(0xffffffea, 0xffffffea)),	/* mov w0, #-22 */
 	T("a0 02 80 92", TEXT_MOV_IMM, IMMS(-22, -22)),			/* mov x0, #-22 */
@@ -65,13 +81,19 @@ static const struct mc_test arm64_tests[] = {
 	T("7f fe 3f b1", TEXT_CMP_IMM, SRC(19), IMMS(-4095, -4095)),	/* cmn x19, #4095 */
 	T("1f 04 40 b1", TEXT_CMP_IMM, IMMS(-4096, -4096)),		/* cmn x0, #1, lsl #12 */
 	T("60 fe 3f b1", TEXT_OTHER, .defs = BIT(0)),			/* adds x0, x19, #4095 */
+	T("1f 04 00 71", TEXT_CMP_IMM, .is32 = true, IMMS(1, 1)),	/* cmp w0, #1 */
+	T("03 00 00 54", TEXT_COND_BRANCH, .cond = TEXT_BELOW, .imm = MC_TEST_ADDR),	/* b.lo */
+	T("00 00 f8 b7", TEXT_COND_BRANCH, .cond = TEXT_LT, .imm = MC_TEST_ADDR),	/* tbnz x0, #63 */
+	T("e0 03 88 9a", TEXT_SELECT, .cond = ~TEXT_EQ, SRC(8)),	/* csel x0, xzr, x8, eq */
+	T("e0 0f 00 b9", TEXT_OTHER, .base = BIT(31), .off = 12, .store = true), /* str w0, [sp, #12] */
+	T("a0 43 5f b8", TEXT_OTHER, .base = BIT(29), .off = -12, .defs = BIT(0)), /* ldur w0, [x29, #-12] */
 	T("1f 20 03 d5", TEXT_OTHER, .nop = true),			/* nop */
 	T("5f 24 03 d5", TEXT_OTHER),					/* bti c */
 	T("bf 23 03 d5", TEXT_OTHER, .defs = BIT(30)),			/* autiasp */
 	T("20 00 80 f9", TEXT_OTHER),					/* prfm pldl1keep, [x1] */
 	T("bf 3b 03 d5", TEXT_OTHER),					/* dmb ish */
 	/* The brk of BUG() has no next instruction. No return value passes a brk, like ud2 */
-	T("00 00 21 d4", TEXT_OTHER, .defs = TEXT_ALL_REGS),		/* brk #0x800 */
+	T("00 00 21 d4", TEXT_OTHER, .defs = TEXT_ALL_REGS, .trap = true),	/* brk #0x800 */
 	T("80 d0 38 d5", TEXT_OTHER, .defs = BIT(0)),			/* mrs x0, tpidr_el1 */
 	T("80 d0 18 d5", TEXT_OTHER),					/* msr tpidr_el1, x0 */
 	T("20 fc 9f 08", TEXT_OTHER),					/* stlrb w0, [x1] */
@@ -121,15 +143,20 @@ const struct mc_arch mc_arch = {
 		.even_reg_align = true,
 		/* AAPCS64: x0 to x18 and x30 */
 		.caller_saved = 0x4007ffff,
+		.stack_pointer = BIT(31),
 	},
 	.machine = EM_AARCH64,
 	.triple = "aarch64-unknown-linux-gnu",
 	.features = "+all",
 	.regs = "X0 X1 X2 X3 X4 X5 X6 X7 X8 X9 X10 X11 X12 X13 X14 X15 X16 X17 X18 X19 X20 "
-		"X21 X22 X23 X24 X25 X26 X27 X28 FP LR",
+		"X21 X22 X23 X24 X25 X26 X27 X28 FP LR SP",
 	.regs32 = "W0 W1 W2 W3 W4 W5 W6 W7 W8 W9 W10 W11 W12 W13 W14 W15 W16 W17 W18 W19 W20 "
 		  "W21 W22 W23 W24 W25 W26 W27 W28 W29 W30",
 	.zero_regs = "WZR XZR",
+	.flags_reg = "NZCV",
+	/* eq, hs, mi, vs, hi, ge, gt. The sign is tested after a compare with 0 */
+	.conds = { TEXT_EQ, ~TEXT_BELOW, TEXT_LT, 0, ~(TEXT_BELOW | TEXT_EQ), ~TEXT_LT,
+		   ~(TEXT_LT | TEXT_EQ) },
 	.patterns = arm64_patterns,
 	.tests = arm64_tests,
 };

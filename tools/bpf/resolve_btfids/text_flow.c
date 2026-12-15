@@ -19,6 +19,27 @@ static u32 next_insn(const struct text_flow *flow, u32 i)
 	       i + 1 : TEXT_NO_INSN;
 }
 
+u32 text_flow_fallthrough(const struct text_flow *flow, u32 i)
+{
+	const struct text_insn *insn = &flow->insns[i];
+
+	if (insn->kind == TEXT_BRANCH || insn->kind == TEXT_RETURN || insn->noreturn)
+		return TEXT_NO_INSN;
+	return next_insn(flow, i);
+}
+
+u32 text_flow_defs(const struct text_flow *flow, const struct text_insn *insn)
+{
+	/* endbr64, the ud2 or brk of WARN(): LLVM does not say what it writes. It may be nothing */
+	if (insn->defs == TEXT_ALL_REGS)
+		return 0;
+	if (insn->kind == TEXT_CALL)
+		return insn->defs | flow->arch->caller_saved;
+	if (insn->kind != TEXT_OTHER && insn->kind != TEXT_CMP_IMM && insn->kind < TEXT_BRANCH)
+		return insn->defs | BIT(insn->dst);
+	return insn->defs;
+}
+
 static u64 alu(const struct text_insn *insn, u64 v)
 {
 	switch (insn->op) {
@@ -81,6 +102,19 @@ static u32 insn_at(const struct text_flow *flow, u64 addr)
 			hi = mid;
 	}
 	return lo < flow->nr_insns && flow->insns[lo].addr == addr ? lo : TEXT_NO_INSN;
+}
+
+void text_flow_resolve_branches(struct text_flow *flow)
+{
+	u32 i;
+
+	for (i = 0; i < flow->nr_insns; i++) {
+		struct text_insn *insn = &flow->insns[i];
+
+		insn->target = TEXT_NO_INSN;
+		if ((insn->kind == TEXT_BRANCH || insn->kind == TEXT_COND_BRANCH) && insn->imm)
+			insn->target = insn_at(flow, insn->imm);
+	}
 }
 
 static void join(struct text_facts *facts, const struct text_flow *flow, u32 i)
@@ -146,6 +180,7 @@ static struct text_facts transfer(const struct text_flow *flow, u32 i)
 		break;
 	case TEXT_MOV_IMM:
 	case TEXT_ALU_IMM:
+	case TEXT_AND_REG:
 		kill(&in, BIT(insn->dst));
 		break;
 	case TEXT_MOV:
@@ -171,16 +206,10 @@ static struct text_facts transfer(const struct text_flow *flow, u32 i)
 /* Return the registers which hold a based pointer behind INSN, if BASED do before it */
 static u32 transfer_based(const struct text_flow *flow, const struct text_insn *insn, u32 based)
 {
-	u32 defs = insn->defs;
+	u32 defs = text_flow_defs(flow, insn);
 
-	/* endbr64, the ud2 or brk of WARN(): LLVM does not say what it writes. It may be nothing */
-	if (defs == TEXT_ALL_REGS)
-		return based;
-	if (insn->kind == TEXT_CALL)
-		return based & ~(defs | flow->arch->caller_saved);
-	if (insn->kind != TEXT_OTHER && insn->kind != TEXT_CMP_IMM && insn->kind < TEXT_BRANCH)
-		defs |= BIT(insn->dst);
-	if (insn->kind == TEXT_MOV_IMM || insn->load || !(insn->uses & based))
+	if (insn->kind == TEXT_CALL || insn->kind == TEXT_MOV_IMM || insn->load ||
+	    !(insn->uses & based))
 		return based & ~defs;
 	/* push %rdi reads a based pointer and writes the stack pointer */
 	return (based | defs) & ~flow->arch->stack_pointer;
@@ -236,14 +265,7 @@ void text_flow_solve(struct text_flow *flow)
 	bool changed;
 	u32 i;
 
-	for (i = 0; i < flow->nr_insns; i++) {
-		struct text_insn *insn = &flow->insns[i];
-
-		flow->facts[i] = (struct text_facts){};
-		insn->target = TEXT_NO_INSN;
-		if ((insn->kind == TEXT_BRANCH || insn->kind == TEXT_COND_BRANCH) && insn->imm)
-			insn->target = insn_at(flow, insn->imm);
-	}
+	memset(flow->facts, 0, flow->nr_insns * sizeof(*flow->facts));
 	/* Where do the pointers go? A call which gets none is not an effect. Then the paths */
 	solve_forward(flow);
 	for (i = 0; i < flow->nr_insns; i++)

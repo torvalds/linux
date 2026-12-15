@@ -2,6 +2,8 @@
 #ifndef __TEXT_FLOW_H
 #define __TEXT_FLOW_H
 
+#include <linux/bitmap.h>
+
 #include "text_insn.h"
 
 /*
@@ -28,8 +30,8 @@ struct text_facts {
 
 /*
  * What has the function done to the objects of its caller when it returns a
- * value? An effect is a call which hands a pointer that is based on a pointer
- * argument to a callee which changes the object, see text_insn.pointers. The
+ * value? An effect is a call or a store which changes an object through a
+ * pointer that is based on a pointer argument, see text_insn.pointers. The
  * sets above stop at an effect: they are about the paths without one. A forward
  * may data flow analysis finds the effects, and the paths from the entry.
  */
@@ -66,6 +68,30 @@ struct text_flow {
 	struct text_reach *reach;
 };
 
+/* More than asm-generic/errno.h has */
+#define TEXT_NR_ERRNOS	192
+
+/*
+ * How a function uses the return value of a failed call. The value is an errno which
+ * the code does not compare with, and is tracked through copies along direct branches.
+ * A field is set if it holds on some path.
+ */
+struct text_retval_use {
+	bool used;		/* tested, used as an operand, stored or passed to a call */
+	bool returned;
+	bool trap_or_retry;	/* its test leads straight to a trap, or back to the call */
+	bool trap_on_error;	/* the first trap with the error live is not reachable with 0 */
+	DECLARE_BITMAP(cmp_errnos, TEXT_NR_ERRNOS);	/* bit N: compared with -N */
+};
+
+/* Set the targets of the branches. That comes first */
+void text_flow_resolve_branches(struct text_flow *flow);
+/* Return the instruction which can run after I without a branch, or TEXT_NO_INSN */
+u32 text_flow_fallthrough(const struct text_flow *flow, u32 i);
+/* Return the registers which INSN, or its callee, is known to write */
+u32 text_flow_defs(const struct text_flow *flow, const struct text_insn *insn);
+/* Fill in USE for the call or tail call at CALL_IDX. Return 0 or -ENOMEM */
+int text_flow_track_retval(const struct text_flow *flow, u32 call_idx, struct text_retval_use *use);
 /*
  * Fold constants: "dst = imm or imm2" and a later "dst = src op imm" in the same
  * straight line of code give "dst = imm' or imm2'". Compilers select one of two

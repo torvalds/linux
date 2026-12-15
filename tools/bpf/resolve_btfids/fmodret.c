@@ -8,6 +8,7 @@
  * A program skips the function. That is not a failure of the function if it
  * works on an object of its caller before it returns the error: it unlocks,
  * frees or initializes it. Such an error does not count, see set_protos().
+ * Nor does one which is unsafe to inject at a call site, see fmodret_calls.c.
  *
  * A function which no program can attach to gets no tag: ftrace has to find a nop
  * at its entry, see scan_func(), and a BPF trampoline has to take its parameters.
@@ -41,6 +42,14 @@ static __u32 return_size(const struct btf *btf, const struct btf_type *func)
 	if (btf_is_ptr(t))
 		return 8;
 	return btf_is_int(t) || btf_is_any_enum(t) ? t->size : 0;
+}
+
+/* An errno comes in an ssize_t. A size_t has a size, or a code of its own as in zstd */
+static bool returns_size_t(const struct btf *btf, const struct btf_type *func)
+{
+	const struct btf_type *t = btf__type_by_id(btf, btf__type_by_id(btf, func->type)->type);
+
+	return !strcmp(btf__name_by_offset(btf, t->name_off), "size_t");
 }
 
 /* As btf_distill_func_proto(): at most 12 parameters of at most 16 bytes, and no "..." */
@@ -113,33 +122,6 @@ static bool is_seq_op(const struct btf *btf, const struct btf_type *func)
 	return false;
 }
 
-static bool excluded_by_name(const char *name)
-{
-	static const char *const names[] = {
-		"copy_from_kernel_nofault",
-		"copy_to_kernel_nofault",
-		"aarch64_insn_read",
-		"aarch64_insn_write",
-		"aarch64_insn_patch_text_nosync",
-		"tracepoint_probe_unregister",
-		/* The error is right, but a skip breaks the caller */
-		"vfs_mkdir",
-		"lock_two_directories",
-		"btrfs_lookup_csum",
-		"ipc_obtain_object_idr",
-		"idle_thread_get",
-		"pidfd_pid",
-		"ksm_get_folio",
-		"__d_obtain_alias",
-	};
-	unsigned int i;
-
-	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
-		if (!strcmp(name, names[i]))
-			return true;
-	return false;
-}
-
 /* bpf_*() and __bpf_*() */
 static bool excluded_by_prefix(const char *name, bool vmlinux)
 {
@@ -172,7 +154,8 @@ static bool *find_bpf_funcs(const struct btf *btf)
 /*
  * The codes of include/linux/errno.h, 512 and up, never reach user space. They,
  * -EAGAIN, -EMSGSIZE and -EINPROGRESS tell the caller to retry, to go on or to
- * wait, not that the function failed. Their numbers are those of the kernel, in
+ * wait, not that the function failed. -EINTR and -EEXIST tell it that there is a
+ * signal, or an object. Their numbers are those of the kernel, in
  * asm-generic/errno.h. The errno.h of the build host can have other numbers.
  *
  * ASYNC: the function may return -EINPROGRESS too. Then its -EBUSY is no failure
@@ -184,7 +167,8 @@ static bool means_failure(int error, bool async)
 {
 	if (async && error == -16)
 		return false;
-	return error > -512 && error != -11 && error != -90 && error != -115;
+	return error > -512 && error != -11 && error != -90 && error != -115 &&
+	       error != -4 && error != -17;
 }
 
 static int cmp_error(const void *va, const void *vb)
@@ -290,14 +274,14 @@ static void set_protos(struct scan *scan, const struct image *img, const struct 
 		if (!func)
 			continue;
 		t = btf__type_by_id(btf, t->type);
-		nr = place_params(btf, t, scan_arch(scan), regs);
+		nr = place_params(btf, t, scan->flow.arch, regs);
 		for (i = 0; i < nr; i++) {
 			int type = btf__resolve_type(btf, btf_params(t)[i].type);
 
 			if (type > 0 && btf_is_ptr(btf__type_by_id(btf, type)))
 				pointers |= regs[i];
 		}
-		scan_set_proto(scan, func, pointers, !t->type);
+		scan_set_proto(scan, func, pointers, t);
 	}
 }
 
@@ -349,10 +333,16 @@ int fmodret_tag(Elf *elf, struct btf *btf, const char *deny_path, int verbose)
 	if (err)
 		goto out;
 	err = -EINVAL;
-	scan = scan_open(&img);
+	scan = scan_open(&img, btf);
 	if (!scan)
 		goto out;
 	set_protos(scan, &img, btf);
+	err = scan_run(scan);
+	if (err) {
+		fprintf(stderr, "FAILED: --fmodret_scan: %s\n", strerror(-err));
+		goto out;
+	}
+	prune_errnos(scan, verbose > 1);
 	err = -ENOMEM;
 	bpf_funcs = find_bpf_funcs(btf);
 	if (!bpf_funcs)
@@ -380,7 +370,7 @@ int fmodret_tag(Elf *elf, struct btf *btf, const char *deny_path, int verbose)
 		/* Skip functions which take or return BPF objects */
 		if (has_bpf_types(btf, t))
 			continue;
-		if (is_seq_op(btf, t))
+		if (is_seq_op(btf, t) || returns_size_t(btf, t))
 			continue;
 		/* Skip kfuncs and helpers which escaped the previous check */
 		if (bpf_funcs[id])
@@ -389,8 +379,6 @@ int fmodret_tag(Elf *elf, struct btf *btf, const char *deny_path, int verbose)
 		name = btf__name_by_offset(btf, t->name_off);
 		func = image_func(&img, name);
 		if (!func || !strcmp(func->section, ".init.text"))
-			continue;
-		if (excluded_by_name(name))
 			continue;
 		if (excluded_by_prefix(name, !base))
 			continue;

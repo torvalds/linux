@@ -36,7 +36,7 @@ int tagged_ctx(unsigned long long *ctx __arg_ctx)
 }
 
 SEC("fmod_ret/bpf_testmod_retval_called")
-__failure __msg("At program exit the register R0 should be 0 or one of -27,-22")
+__failure __msg("At program exit the register R0 should be 0 or one of -22,-14")
 int BPF_PROG(other_error, size_t len, int ret)
 {
 	return -EPERM;
@@ -49,7 +49,7 @@ __naked void two_paths(void)
 {
 	asm volatile (
 	"r2 = *(u64 *)(r1 + 0);"
-	"r0 = -27;"
+	"r0 = -14;"
 	"if r2 == 7 goto 1f;"
 	"r0 = -22;"
 "1:"
@@ -59,13 +59,13 @@ __naked void two_paths(void)
 
 /* Both ends of the range are in the list, the values between them are not */
 SEC("fmod_ret/bpf_testmod_retval_called")
-__failure __msg("R0 should be 0 or one of -27,-22")
+__failure __msg("R0 should be 0 or one of -22,-14")
 __naked void range(void)
 {
 	asm volatile (
 	"r0 = *(u64 *)(r1 + 0);"
-	"if r0 s< -27 goto 1f;"
-	"if r0 s> -22 goto 1f;"
+	"if r0 s< -22 goto 1f;"
+	"if r0 s> -14 goto 1f;"
 	"exit;"
 "1:"
 	"r0 = 0;"
@@ -88,7 +88,7 @@ __naked void negated_bool(void)
 
 /* 0 for the trampoline and for the caller, but not one of the 64-bit values of the list */
 SEC("fmod_ret/bpf_testmod_retval_called")
-__failure __msg("R0 should be 0 or one of -27,-22")
+__failure __msg("R0 should be 0 or one of -22,-14")
 __naked void high_bits(void)
 {
 	asm volatile (
@@ -100,7 +100,7 @@ __naked void high_bits(void)
 
 /* The function returns long, so all 64 bits count: this is 4294967282 */
 SEC("fmod_ret/bpf_testmod_retval_long")
-__failure __msg("R0 should be 0 or one of -28,-14")
+__failure __msg("R0 should be 0 or one of -22,-14")
 __naked void zero_extended(void)
 {
 	asm volatile (
@@ -131,7 +131,7 @@ __naked void pointer(void)
 
 /* The default exception callback returns the cookie */
 SEC("fmod_ret/bpf_testmod_retval_denied")
-__failure __msg("At program exit the register R1 should be 0 or one of -13")
+__failure __msg("At program exit the register R1 should be 0 or one of -28")
 int BPF_PROG(throws, int a, int b, int c, int d, int ret)
 {
 	if (a)
@@ -147,7 +147,7 @@ __noinline int returns_eperm(u64 cookie)
 
 SEC("fmod_ret/bpf_testmod_retval_called")
 __exception_cb(returns_eperm)
-__failure __msg("R0 should be 0 or one of -27,-22")
+__failure __msg("R0 should be 0 or one of -22,-14")
 int BPF_PROG(exception_cb, size_t len, int ret)
 {
 	if (len)
@@ -161,7 +161,7 @@ __noinline int returns_two_errors(u64 cookie)
 	register int err asm("r0");
 
 	asm volatile (
-	"r0 = -27;"
+	"r0 = -14;"
 	"if %[cookie] == 7 goto 1f;"
 	"r0 = -22;"
 "1:"

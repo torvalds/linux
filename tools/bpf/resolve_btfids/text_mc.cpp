@@ -63,25 +63,45 @@ struct Opcode {
 	u32 implicit_defs = 0;
 	u32 implicit_uses = 0;
 	unsigned int implicit_def = 0, implicit_use = 0;	/* the first ones, LLVM registers */
-	bool unmodeled = false, is_return = false;
-	const mc_pattern *nop = nullptr;
+	bool unmodeled = false, is_return = false, sets_flags = false;
+	const mc_pattern *nop = nullptr, *cond = nullptr, *address = nullptr;
 	std::vector<const mc_pattern *> patterns;
 };
 
+/* Only text_arch_init() writes it */
 struct Decoder {
+	const Target *target;
+	MCTargetOptions options;
 	std::unique_ptr<MCRegisterInfo> MRI;
 	std::unique_ptr<MCAsmInfo> MAI;
 	std::unique_ptr<MCInstrInfo> MII;
 	std::unique_ptr<MCSubtargetInfo> STI;
-	std::unique_ptr<MCContext> Ctx;
-	std::unique_ptr<MCDisassembler> Dis;
-	std::unique_ptr<MCInstrAnalysis> MIA;
 	std::vector<Reg> regs;
 	std::vector<Opcode> opcodes;
-	MCInst inst;
+	unsigned int flags;	/* an LLVM register */
 };
 
 Decoder d;
+
+/* These have state, even behind const methods: getInstruction() sets CommentStream */
+struct ThreadState {
+#if LLVM_VERSION_MAJOR >= 23
+	MCContext Ctx{Triple(mc_arch.triple), *d.MAI, *d.MRI, *d.STI};
+#else
+	MCContext Ctx{Triple(mc_arch.triple), d.MAI.get(), d.MRI.get(), d.STI.get()};
+#endif
+	std::unique_ptr<MCDisassembler> Dis{d.target->createMCDisassembler(*d.STI, Ctx)};
+	std::unique_ptr<MCInstrAnalysis> MIA{d.target->createMCInstrAnalysis(d.MII.get())};
+	raw_null_ostream comments;
+	MCInst inst;
+};
+
+ThreadState &thread_state()
+{
+	thread_local ThreadState t;
+
+	return t;
+}
 
 /* MC_TARGET is LLVM's name of the arch, see llvm-mc.sh */
 #define INITIALIZE_(target, what)	LLVMInitialize##target##what()
@@ -94,7 +114,6 @@ raw_ostream &error()
 
 bool create()
 {
-	MCTargetOptions options;
 	std::string message;
 #if LLVM_VERSION_MAJOR >= 22
 	Triple triple(mc_arch.triple);
@@ -112,17 +131,11 @@ bool create()
 		return false;
 	}
 	d.MRI.reset(target->createMCRegInfo(triple));
-	d.MAI.reset(target->createMCAsmInfo(*d.MRI, triple, options));
+	d.MAI.reset(target->createMCAsmInfo(*d.MRI, triple, d.options));
 	d.MII.reset(target->createMCInstrInfo());
 	d.STI.reset(target->createMCSubtargetInfo(triple, "", mc_arch.features));
-#if LLVM_VERSION_MAJOR >= 23
-	d.Ctx.reset(new MCContext(triple, *d.MAI, *d.MRI, *d.STI));
-#else
-	d.Ctx.reset(new MCContext(Triple(mc_arch.triple), d.MAI.get(), d.MRI.get(), d.STI.get()));
-#endif
-	d.Dis.reset(target->createMCDisassembler(*d.STI, *d.Ctx));
-	d.MIA.reset(target->createMCInstrAnalysis(d.MII.get()));
-	return d.Dis && d.MIA;
+	d.target = target;
+	return thread_state().Dis && thread_state().MIA;
 }
 
 /* Call FN(LLVM register, index) for each of the NAMES */
@@ -162,6 +175,7 @@ bool read_regs()
 	});
 	ok &= for_each_reg(mc_arch.regs32, [&](unsigned int r, unsigned int) { d.regs[r].bits = 32; });
 	ok &= for_each_reg(mc_arch.zero_regs, [&](unsigned int r, unsigned int) { d.regs[r].nr = ZERO_REG; });
+	ok &= for_each_reg(mc_arch.flags_reg, [&](unsigned int r, unsigned int) { d.flags = r; });
 	return ok;
 }
 
@@ -187,6 +201,7 @@ bool read_opcodes()
 				o.implicit_use = r;
 		for (MCPhysReg r : desc.implicit_uses())
 			o.implicit_uses |= d.regs[r].mask;
+		o.sets_flags = desc.hasImplicitDefOfPhysReg(d.flags) || desc.isCall();
 		/* defs_of() does not look for the last two */
 		o.unmodeled = desc.hasUnmodeledSideEffects() || desc.hasOptionalDef() ||
 			      desc.variadicOpsAreDefs();
@@ -201,6 +216,10 @@ bool read_opcodes()
 			ok = false;
 		} else if (pattern->kind == TEXT_RETURN) {
 			it->second->is_return = true;
+		} else if (pattern->cond) {
+			it->second->cond = pattern;
+		} else if (pattern->scale) {
+			it->second->address = pattern;
 		} else if (pattern->kind != TEXT_OTHER) {
 			it->second->patterns.push_back(pattern);
 		} else {
@@ -296,13 +315,16 @@ bool match(const MCInst &inst, const Opcode &o, const mc_pattern &pattern, text_
 	ti->op = pattern.op;
 	ti->imm = imm;
 	ti->imm2 = pattern.or_zero ? 0 : imm;
+	/* "xor %eax, %eax" does not depend on the register, "sar $31, %eax" does */
+	if (kind == TEXT_MOV_IMM && (!pattern.or_zero || pattern.predicates[0].kind == MC_SAME_REG))
+		ti->uses = 0;
 	return true;
 }
 
 void control_flow(const MCInst &inst, const Opcode &o, u64 addr, text_insn *ti)
 {
 	const MCInstrDesc &desc = d.MII->get(inst.getOpcode());
-	const MCInstrAnalysis &MIA = *d.MIA;
+	const MCInstrAnalysis &MIA = *thread_state().MIA;
 	u64 target;
 
 	if (o.is_return)
@@ -351,16 +373,31 @@ u32 uses_of(const MCInst &inst, const Opcode &o)
 	return uses;
 }
 
+u8 cond_of(const MCInst &inst, const Opcode &o)
+{
+	unsigned int code;
+	u8 cond;
+
+	if (!o.cond || !holds(inst, o.cond->predicates[0]))
+		return 0;
+	code = o.cond->fixed ? o.cond->value : inst.getOperand(o.cond->imm).getImm();
+	/* Of "csel w0, wzr, w1" match() takes w1 for src */
+	code ^= reg_of(inst, o, 1, false).nr == ZERO_REG;
+	cond = mc_arch.conds[code / 2];
+	return cond && code & 1 ? ~cond : cond;
+}
+
 int decode(const void *code, unsigned int len, u64 addr, text_insn *ti)
 {
-	MCInst &inst = d.inst;
+	ThreadState &t = thread_state();
+	MCInst &inst = t.inst;
 	uint64_t size = 0;
 
 	inst = MCInst();
 	*ti = text_insn{};
 	/* After SoftFail the MCInst is valid: LLVM has it for "ldtr w8, [x8]" */
-	if (d.Dis->getInstruction(inst, size, ArrayRef<uint8_t>((const uint8_t *)code, len), addr,
-				  nulls()) == MCDisassembler::Fail)
+	if (t.Dis->getInstruction(inst, size, ArrayRef<uint8_t>((const uint8_t *)code, len), addr,
+				  t.comments) == MCDisassembler::Fail)
 		return -1;
 	ti->len = size;
 
@@ -370,6 +407,14 @@ int decode(const void *code, unsigned int len, u64 addr, text_insn *ti)
 	ti->defs = defs_of(inst, o);
 	ti->uses = uses_of(inst, o);
 	ti->load = d.MII->get(inst.getOpcode()).mayLoad();
+	ti->trap = d.MII->get(inst.getOpcode()).isTrap();
+	ti->sets_flags = o.sets_flags;
+	ti->cond = cond_of(inst, o);
+	if (o.address && holds(inst, o.address->predicates[0])) {
+		ti->base = reg_of(inst, o, o.address->src, false).mask;
+		ti->off = inst.getOperand(o.address->imm).getImm() * o.address->scale;
+		ti->store = d.MII->get(inst.getOpcode()).mayStore();
+	}
 	for (const mc_pattern *pattern : o.patterns) {
 		if (match(inst, o, *pattern, ti)) {
 			if (ti->kind != TEXT_CMP_IMM)
@@ -390,6 +435,8 @@ void print(raw_ostream &os, const text_insn &ti)
 	   << " defs " << format_hex(ti.defs, 1) << " imm " << format_hex(ti.imm, 1)
 	   << " imm2 " << format_hex(ti.imm2, 1);
 	os << " uses " << format_hex(ti.uses, 1) << " load " << ti.load;
+	os << " cond " << format_hex(ti.cond, 1) << " trap " << ti.trap;
+	os << " base " << format_hex(ti.base, 1) << " off " << ti.off << " store " << ti.store;
 }
 
 bool run_tests()
@@ -406,14 +453,18 @@ bool run_tests()
 		while (in >> std::hex >> byte)
 			code.push_back(byte);
 		if (!decode(code.data(), code.size(), MC_TEST_ADDR, &ti) && ti.len == code.size() &&
-		    ti.nop == want.nop &&
+		    ti.nop == want.nop && ti.trap == want.trap &&
 		    ti.kind == want.kind && ti.is32 == want.is32 && ti.dst == want.dst &&
 		    ti.src == want.src && ti.src2 == want.src2 &&
 		    ti.op == want.op &&
 		    (!want.uses || (ti.uses == want.uses && ti.load == want.load)) &&
+		    (!want.cond || ti.cond == want.cond) &&
+		    (!want.base ||
+		     (ti.base == want.base && ti.off == want.off && ti.store == want.store)) &&
 		    ti.defs == want.defs && ti.imm == want.imm && ti.imm2 == want.imm2)
 			continue;
-		print(error() << test->code << " is " << d.MII->getName(d.inst.getOpcode()) << ", length "
+		print(error() << test->code << " is "
+			      << d.MII->getName(thread_state().inst.getOpcode()) << ", length "
 			      << (int)ti.len << ", ", ti);
 		print(errs() << "\n\texpected: ", want);
 		errs() << "\n";

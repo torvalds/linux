@@ -9,6 +9,8 @@
 enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11 };
 
 #define I	MC_IMPLICIT
+/* From operand N on: base, scale, index, displacement. The index and the segment are ignored */
+#define MEM(n)	ADDRESS(n, n + 3, 1)
 
 static const struct mc_pattern x86_patterns[] = {
 	/* A 64-bit immediate, MOV64ri, may be a runtime constant, which the kernel patches */
@@ -32,11 +34,28 @@ static const struct mc_pattern x86_patterns[] = {
 	{ "SUB32ri8",		TEXT_ALU_IMM, .src = 1, .imm = 2, .op = TEXT_SUB },
 	{ "SUB64ri8",		TEXT_ALU_IMM, .src = 1, .imm = 2, .op = TEXT_SUB },
 	{ "NOT32r",		TEXT_ALU_IMM, .src = 1, .op = TEXT_XOR, VALUE(-1) },
+	{ "AND32rr",		TEXT_AND_REG, .src = 2, VALUE(0) },
 	/* The compares of IS_ERR() */
 	{ "CMP64ri32",		TEXT_CMP_IMM, .imm = 1 },
 	{ "CMP64i32",		TEXT_CMP_IMM, .dst = I, .src = I },
+	/* The compares with 0 and with an error, and what depends on them */
+	{ "CMP64ri8",		TEXT_CMP_IMM, .imm = 1 },
+	{ "CMP32ri8",		TEXT_CMP_IMM, .imm = 1 },
+	{ "CMP32ri",		TEXT_CMP_IMM, .imm = 1 },
+	{ "CMP32i32",		TEXT_CMP_IMM, .dst = I, .src = I },
+	{ "TEST32rr",		TEXT_CMP_IMM, VALUE(0), .predicates = { SAME_REG(0, 1) } },
+	{ "TEST64rr",		TEXT_CMP_IMM, VALUE(0), .predicates = { SAME_REG(0, 1) } },
+	{ "JCC_1", COND(1) }, { "JCC_4", COND(1) },
+	{ "CMOV32rr", COND(3) }, { "CMOV64rr", COND(3) },
+	{ "MOV32rm", MEM(1) }, { "MOV64rm", MEM(1) }, { "MOVSX64rm32", MEM(1) },
+	{ "MOV32mr", MEM(0) }, { "MOV64mr", MEM(0) },
+	{ "MOV32mi", MEM(0) }, { "MOV64mi32", MEM(0) },
+	{ "MOV8mr", MEM(0) }, { "MOV16mr", MEM(0) }, { "MOV8mi", MEM(0) }, { "MOV16mi", MEM(0) },
+	{ "CALL64m", MEM(0) }, { "JMP64m", MEM(0) }, { "LEA64r", MEM(1) },
+	{ "ADD64ri8", ADDRESS(1, 2, 1) }, { "ADD64ri32", ADDRESS(1, 2, 1) },
 	{ "LOCK_PREFIX",	TEXT_OTHER },
 	{ "NOOPL",		TEXT_OTHER, .nop = true },
+	{ "NOOPW",		TEXT_OTHER, .nop = true },
 	/* A rep prefix is not a part of the MCInst */
 	{ "STOSQ",		TEXT_OTHER, .defs = BIT(RCX) },
 	{ "RET64",		TEXT_RETURN },
@@ -47,7 +66,7 @@ static const struct mc_pattern x86_patterns[] = {
 #define IMMS(a, b)		.imm = a, .imm2 = b
 #define SRC(reg)		.src = reg, .src2 = reg
 
-/* Each pattern, and what must not match it */
+/* Each kind of pattern, and what must not match it */
 static const struct mc_test x86_tests[] = {
 	T("b8 ea ff ff ff",	  TEXT_MOV_IMM, .is32 = true, IMMS(0xffffffea, 0xffffffea)), /* mov $-22, %eax */
 	T("48 c7 c3 ea ff ff ff", TEXT_MOV_IMM, .dst = RBX, IMMS(-22, -22)),	/* mov $-22, %rbx */
@@ -75,14 +94,21 @@ static const struct mc_test x86_tests[] = {
 	T("f7 d0",		  TEXT_ALU_IMM, .is32 = true, .op = TEXT_XOR, IMMS(0xffffffff, 0xffffffff)), /* not %eax */
 	T("48 81 fd 01 f0 ff ff", TEXT_CMP_IMM, SRC(RBP), IMMS(-4095, -4095)),	/* cmp $-4095, %rbp */
 	T("48 3d 00 f0 ff ff",	  TEXT_CMP_IMM, IMMS(-4096, -4096)),		/* cmp $-4096, %rax */
-	T("3d 01 f0 ff ff",	  TEXT_OTHER),					/* cmp $-4095, %eax */
+	T("48 83 f8 fe",	  TEXT_CMP_IMM, IMMS(-2, -2)),			/* cmp $-2, %rax */
+	T("85 db",		  TEXT_CMP_IMM, .is32 = true, SRC(RBX)),	/* test %ebx, %ebx */
+	T("85 d8",		  TEXT_OTHER),					/* test %ebx, %eax */
+	T("79 fe",		  TEXT_COND_BRANCH, .cond = ~TEXT_LT, .imm = MC_TEST_ADDR), /* jns */
+	T("48 0f 42 c3",	  TEXT_SELECT, .cond = TEXT_BELOW, .src = RBX),	/* cmovb %rbx, %rax */
+	T("89 44 24 0c",	  TEXT_OTHER, .base = BIT(RSP), .off = 12, .store = true), /* mov %eax, 12(%rsp) */
+	T("8b 45 f4",		  TEXT_OTHER, .base = BIT(RBP), .off = -12, .defs = BIT(RAX)), /* mov -12(%rbp), %eax */
 	T("f0",			  TEXT_OTHER),					/* lock */
 	T("0f 1f 44 00 00",	  TEXT_OTHER, .nop = true),			/* nopl 0x0(%rax,%rax,1) */
+	T("66 0f 1f 44 00 00",	  TEXT_OTHER, .nop = true),			/* nopw 0x0(%rax,%rax,1) */
 	T("f3 48 ab",		  TEXT_OTHER, .defs = BIT(RCX) | BIT(RDI)),	/* rep stosq */
 	/* hasUnmodeledSideEffects() */
 	T("f3 48 a5",		  TEXT_OTHER, .defs = TEXT_ALL_REGS),		/* rep movsq */
 	T("0f 05",		  TEXT_OTHER, .defs = TEXT_ALL_REGS),		/* syscall */
-	T("0f 0b",		  TEXT_OTHER, .defs = TEXT_ALL_REGS),		/* ud2 */
+	T("0f 0b",		  TEXT_OTHER, .defs = TEXT_ALL_REGS, .trap = true),	/* ud2 */
 	/* A write of these which is missed would change the errors of a function in some kernel */
 	T("31 d8",		  TEXT_OTHER, .defs = BIT(RAX)),		/* xor %ebx, %eax */
 	T("8b 03",		  TEXT_OTHER, .defs = BIT(RAX)),		/* mov (%rbx), %eax */
@@ -95,7 +121,7 @@ static const struct mc_test x86_tests[] = {
 	T("81 c3 00 01 00 00",	  TEXT_OTHER, .defs = BIT(RBX)),		/* add $256, %ebx */
 	T("48 81 c3 00 01 00 00", TEXT_OTHER, .defs = BIT(RBX)),		/* add $256, %rbx */
 	T("29 d8",		  TEXT_OTHER, .defs = BIT(RAX)),		/* sub %ebx, %eax */
-	T("21 d8",		  TEXT_OTHER, .defs = BIT(RAX)),		/* and %ebx, %eax */
+	T("21 d8",		  TEXT_AND_REG, .is32 = true, SRC(RBX)),	/* and %ebx, %eax */
 	T("25 00 01 00 00",	  TEXT_OTHER, .defs = BIT(RAX)),		/* and $256, %eax */
 	T("81 e3 00 01 00 00",	  TEXT_OTHER, .defs = BIT(RBX)),		/* and $256, %ebx */
 	T("48 81 e3 00 01 00 00", TEXT_OTHER, .defs = BIT(RBX)),		/* and $256, %rbx */
@@ -126,6 +152,8 @@ static const struct mc_test x86_tests[] = {
 	{}
 };
 
+#define THUNK(reg)	"__x86_indirect_thunk_" #reg
+
 const struct mc_arch mc_arch = {
 	.arch = {
 		.retval = RAX,
@@ -136,6 +164,12 @@ const struct mc_arch mc_arch = {
 				BIT(R8) | BIT(R9) | BIT(R10) | BIT(R11),
 		.stack_pointer = BIT(RSP),
 		.return_thunk = "__x86_return_thunk",
+		.indirect_thunks = {
+			THUNK(rax), THUNK(rcx), THUNK(rdx), THUNK(rbx), NULL, THUNK(rbp),
+			THUNK(rsi), THUNK(rdi), THUNK(r8), THUNK(r9), THUNK(r10), THUNK(r11),
+			THUNK(r12), THUNK(r13), THUNK(r14), THUNK(r15),
+		},
+		.warn_thunk = "__SCT__WARN_trap",
 		.entry_hook = "__fentry__",
 	},
 	.machine = EM_X86_64,
@@ -143,6 +177,10 @@ const struct mc_arch mc_arch = {
 	.features = "",
 	.regs = "RAX RCX RDX RBX RSP RBP RSI RDI R8 R9 R10 R11 R12 R13 R14 R15",
 	.regs32 = "EAX ECX EDX EBX ESP EBP ESI EDI R8D R9D R10D R11D R12D R13D R14D R15D",
+	.flags_reg = "EFLAGS",
+	/* o, b, e, be, s, p, l, le. The sign is tested after a compare with 0 */
+	.conds = { 0, TEXT_BELOW, TEXT_EQ, TEXT_BELOW | TEXT_EQ, TEXT_LT, 0, TEXT_LT,
+		   TEXT_LT | TEXT_EQ },
 	.patterns = x86_patterns,
 	.tests = x86_tests,
 };
