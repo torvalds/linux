@@ -833,6 +833,7 @@ static int bnxt_re_setup_qp_swqs(struct bnxt_qplib_qp *qplqp)
 	return 0;
 free_sq_swq:
 	kfree(sq->swq);
+	sq->swq = NULL;
 	return rc;
 }
 
