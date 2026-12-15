@@ -636,6 +636,25 @@ DECLARE_EVENT_CLASS(ssam_pending_class,
 		TP_ARGS(pending)					\
 	)
 
+DEFINE_SSAM_FRAME_EVENT(rx_frame_received);
+DEFINE_SSAM_COMMAND_EVENT(rx_response_received);
+DEFINE_SSAM_COMMAND_EVENT(rx_event_received);
+
+DEFINE_SSAM_PACKET_EVENT(packet_release);
+DEFINE_SSAM_PACKET_EVENT(packet_submit);
+DEFINE_SSAM_PACKET_EVENT(packet_resubmit);
+DEFINE_SSAM_PACKET_EVENT(packet_timeout);
+DEFINE_SSAM_PACKET_EVENT(packet_cancel);
+DEFINE_SSAM_PACKET_STATUS_EVENT(packet_complete);
+DEFINE_SSAM_PENDING_EVENT(ptl_timeout_reap);
+
+DEFINE_SSAM_REQUEST_EVENT(request_submit);
+DEFINE_SSAM_REQUEST_EVENT(request_timeout);
+DEFINE_SSAM_REQUEST_EVENT(request_cancel);
+DEFINE_SSAM_REQUEST_STATUS_EVENT(request_complete);
+DEFINE_SSAM_PENDING_EVENT(rtl_timeout_reap);
+
+#ifdef CONFIG_SURFACE_AGGREGATOR_ERROR_INJECTION
 DECLARE_EVENT_CLASS(ssam_data_class,
 	TP_PROTO(size_t length),
 
@@ -658,24 +677,6 @@ DECLARE_EVENT_CLASS(ssam_data_class,
 		TP_ARGS(length)						\
 	)
 
-DEFINE_SSAM_FRAME_EVENT(rx_frame_received);
-DEFINE_SSAM_COMMAND_EVENT(rx_response_received);
-DEFINE_SSAM_COMMAND_EVENT(rx_event_received);
-
-DEFINE_SSAM_PACKET_EVENT(packet_release);
-DEFINE_SSAM_PACKET_EVENT(packet_submit);
-DEFINE_SSAM_PACKET_EVENT(packet_resubmit);
-DEFINE_SSAM_PACKET_EVENT(packet_timeout);
-DEFINE_SSAM_PACKET_EVENT(packet_cancel);
-DEFINE_SSAM_PACKET_STATUS_EVENT(packet_complete);
-DEFINE_SSAM_PENDING_EVENT(ptl_timeout_reap);
-
-DEFINE_SSAM_REQUEST_EVENT(request_submit);
-DEFINE_SSAM_REQUEST_EVENT(request_timeout);
-DEFINE_SSAM_REQUEST_EVENT(request_cancel);
-DEFINE_SSAM_REQUEST_STATUS_EVENT(request_complete);
-DEFINE_SSAM_PENDING_EVENT(rtl_timeout_reap);
-
 DEFINE_SSAM_PACKET_EVENT(ei_tx_drop_ack_packet);
 DEFINE_SSAM_PACKET_EVENT(ei_tx_drop_nak_packet);
 DEFINE_SSAM_PACKET_EVENT(ei_tx_drop_dsq_packet);
@@ -683,6 +684,8 @@ DEFINE_SSAM_PACKET_STATUS_EVENT(ei_tx_fail_write);
 DEFINE_SSAM_PACKET_EVENT(ei_tx_corrupt_data);
 DEFINE_SSAM_DATA_EVENT(ei_rx_corrupt_syn);
 DEFINE_SSAM_FRAME_EVENT(ei_rx_corrupt_data);
+#endif /* CONFIG_SURFACE_AGGREGATOR_ERROR_INJECTION */
+
 DEFINE_SSAM_REQUEST_EVENT(ei_rx_drop_response);
 
 DEFINE_SSAM_ALLOC_EVENT(ctrl_packet_alloc);
