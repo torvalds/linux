@@ -138,6 +138,11 @@ const struct pmu_events_table *perf_pmu__default_core_events_table(void);
 const struct pmu_metrics_table *pmu_metrics_table__find(void);
 const struct pmu_metrics_table *pmu_metrics_table__default(void);
 /*
+ * Return the ELF machine of the active CPUID's pmu_events_map (including any
+ * PERF_CPUID override), or EM_HOST if no map matches.
+ */
+uint16_t pmu_metrics_table__find_e_machine(void);
+/*
  * Find the core events or metrics table for a CPUID of the architecture with
  * ELF machine @e_machine. The test and common tables use EM_NONE.
  */
