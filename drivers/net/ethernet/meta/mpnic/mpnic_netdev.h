@@ -66,6 +66,7 @@ struct mpnic_net {
 
 	u32 rss_indir[MPNIC_RSS_TBL_MAX];
 	u32 rss_flow_hash[MPNIC_NUM_HASH_OPT];
+	u32 rss_l4_hash_mask;
 	u8 rss_key[MPNIC_RSS_KEY_BYTES];
 };
 

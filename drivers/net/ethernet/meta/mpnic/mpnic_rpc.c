@@ -211,10 +211,23 @@ static const u8 mpnic_pkt_hash_opt[MPNIC_PKT_IDX_DEFAULT + 1] = {
 	[MPNIC_PKT_IDX_DEFAULT] = MPNIC_ETHER_HASH_OPT,
 };
 
+static const u16 mpnic_l4_pkt_types[MPNIC_NUM_HASH_OPT] = {
+	[MPNIC_TCP4_HASH_OPT] = BIT(MPNIC_RCD_META_PKT_TYPE_IPV4_TCP) |
+				BIT(MPNIC_RCD_META_PKT_TYPE_V6V4_TCP),
+	[MPNIC_TCP6_HASH_OPT] = BIT(MPNIC_RCD_META_PKT_TYPE_IPV6_TCP) |
+				BIT(MPNIC_RCD_META_PKT_TYPE_V6V6_TCP),
+	[MPNIC_UDP4_HASH_OPT] = BIT(MPNIC_RCD_META_PKT_TYPE_IPV4_UDP) |
+				BIT(MPNIC_RCD_META_PKT_TYPE_V6V4_UDP),
+	[MPNIC_UDP6_HASH_OPT] = BIT(MPNIC_RCD_META_PKT_TYPE_IPV6_UDP) |
+				BIT(MPNIC_RCD_META_PKT_TYPE_V6V6_UDP),
+};
+
 void mpnic_rss_write(struct mpnic_net *mpn)
 {
+	u32 l4_fields = RXH_IP_SRC | RXH_IP_DST | RXH_L4_B_0_1 | RXH_L4_B_2_3;
 	u32 size = mpnic_rss_indir_size(mpn->num_rx_queues);
 	struct mpnic_dev *mpd = mpn->mpd;
+	u32 l4_mask = 0;
 	u64 key;
 
 	/* RSS parameters for each packet are set by the device's Rx action
@@ -229,7 +242,10 @@ void mpnic_rss_write(struct mpnic_net *mpn)
 
 		mpnic_wr64(mpd, MPNIC_RSS_HASH_ENABLES(i),
 			   mpnic_flow_hash_to_rss_en(flow_hash));
+		if ((flow_hash & l4_fields) == l4_fields)
+			l4_mask |= mpnic_l4_pkt_types[i];
 	}
+	WRITE_ONCE(mpn->rss_l4_hash_mask, l4_mask);
 
 	for (int i = 0; i < ARRAY_SIZE(mpnic_pkt_hash_opt); i++) {
 		mpnic_wr64(mpd, MPNIC_ACT_STG_PKT(i, 0),
