@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0+
 // Copyright 2017-2021 NXP
 
+#include <linux/device/devres.h>
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/slab.h>
@@ -536,6 +537,16 @@ static int be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	return 0;
 }
 
+static void imx_card_put_cpus(void *data)
+{
+	snd_soc_of_put_dai_link_cpus(data);
+}
+
+static void imx_card_put_codecs(void *data)
+{
+	snd_soc_of_put_dai_link_codecs(data);
+}
+
 static int imx_card_parse_of(struct imx_card_data *data)
 {
 	struct imx_card_plat_data *plat_data = data->plat_data;
@@ -613,6 +624,10 @@ static int imx_card_parse_of(struct imx_card_data *data)
 				      "%s: error getting cpu dai info\n", link->name);
 			goto err;
 		}
+		/* Release the node after card unregistration, before freeing dlc. */
+		ret = devm_add_action_or_reset(dev, imx_card_put_cpus, link);
+		if (ret)
+			goto err;
 
 		if (of_node_name_eq(args.np, "sai")) {
 			/* sai sysclk id */
@@ -649,6 +664,9 @@ static int imx_card_parse_of(struct imx_card_data *data)
 						link->name);
 				goto err;
 			}
+			ret = devm_add_action_or_reset(dev, imx_card_put_codecs, link);
+			if (ret)
+				goto err;
 
 			plat_data->num_codecs = link->num_codecs;
 
