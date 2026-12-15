@@ -523,8 +523,8 @@ static int rk_nfc_write_page_raw(struct nand_chip *chip, const u8 *buf,
 		return -EIO;
 	}
 
-	if (!buf)
-		memset(nfc->page_buf, 0xff, mtd->writesize + mtd->oobsize);
+	/* Bytes not covered by the ECC steps below must not leak stale data. */
+	memset(nfc->page_buf, 0xff, mtd->writesize + mtd->oobsize);
 
 	for (i = 0; i < ecc->steps; i++) {
 		/* Copy data to the NFC buffer. */
@@ -581,7 +581,7 @@ static int rk_nfc_write_page_raw(struct nand_chip *chip, const u8 *buf,
 	}
 
 	nand_prog_page_begin_op(chip, page, 0, NULL, 0);
-	rk_nfc_write_buf(nfc, buf, mtd->writesize + mtd->oobsize);
+	rk_nfc_write_buf(nfc, nfc->page_buf, mtd->writesize + mtd->oobsize);
 	return nand_prog_page_end_op(chip);
 }
 
