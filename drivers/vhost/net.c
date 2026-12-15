@@ -524,8 +524,10 @@ static void vhost_tx_batch(struct vhost_net *net,
 		for (i = 0; i < nvq->batched_xdp; ++i)
 			put_page(virt_to_head_page(nvq->xdp[i].data));
 		nvq->batched_xdp = 0;
-		nvq->done_idx = 0;
-		return;
+		/*
+		 * The packets were not sent, but the descriptors are
+		 * consumed: return them to the guest as used below.
+		 */
 	}
 
 signal_used:
