@@ -71,7 +71,7 @@ static const struct ksmbd_const_name ksmbd_signing_const_names[] = {
 
 static const char *session_state_string(struct ksmbd_session *session)
 {
-	switch (session->state) {
+	switch (READ_ONCE(session->state)) {
 	case SMB2_SESSION_VALID:
 		return "valid";
 	case SMB2_SESSION_IN_PROGRESS:
@@ -248,7 +248,6 @@ static int show_proc_sessions(struct seq_file *m, void *v)
 	hash_for_each(sessions_table, i, session, hlist) {
 		down_read(&session->chann_lock);
 		xa_for_each(&session->ksmbd_chann_list, id, chan) {
-			down_read(&chan->conn->session_lock);
 			ksmbd_user_session_get(session);
 
 #if IS_ENABLED(CONFIG_IPV6)
@@ -263,7 +262,6 @@ static int show_proc_sessions(struct seq_file *m, void *v)
 				   session_state_string(session));
 
 			ksmbd_user_session_put(session);
-			up_read(&chan->conn->session_lock);
 		}
 		up_read(&session->chann_lock);
 	}
