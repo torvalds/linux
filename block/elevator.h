@@ -43,6 +43,8 @@ struct elevator_resources {
 struct elv_change_ctx {
 	const char *name;
 	bool no_uevent;
+	/* set before the disk is added, when freezing the queue is enough */
+	bool no_quiesce;
 
 	/* for unregistering old elevator */
 	struct elevator_queue *old;
