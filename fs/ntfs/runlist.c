@@ -1794,6 +1794,7 @@ struct runlist_element *ntfs_rl_insert_range(struct runlist_element *dst_rl, int
 {
 	struct runlist_element *i_rl, *new_rl, *src_rl_origin = src_rl;
 	struct runlist_element dst_rl_split;
+	s64 merge_left = 0, merge_right = 0;
 	s64 start_vcn;
 	int new_1st_cnt, new_2nd_cnt, new_3rd_cnt, new_cnt;
 
@@ -1829,10 +1830,6 @@ struct runlist_element *ntfs_rl_insert_range(struct runlist_element *dst_rl, int
 		dst_rl_split.vcn = i_rl[0].vcn;
 		dst_rl_split.length = start_vcn - i_rl[0].vcn;
 		dst_rl_split.lcn = i_rl[0].lcn;
-
-		i_rl[0].vcn = start_vcn;
-		i_rl[0].length -= dst_rl_split.length;
-		i_rl[0].lcn += dst_rl_split.length;
 	} else {
 		struct runlist_element *dst_rle, *src_rle;
 merge_src_rle:
@@ -1845,7 +1842,7 @@ merge_src_rle:
 		src_rle = &src_rl[0];
 		if (new_1st_cnt > 0 && ntfs_rle_lcn_contiguous(dst_rle, src_rle)) {
 			WARN_ON(dst_rle->vcn + dst_rle->length != src_rle->vcn);
-			dst_rle->length += src_rle->length;
+			merge_left = src_rle->length;
 			src_rl++;
 			src_cnt--;
 		} else {
@@ -1854,7 +1851,7 @@ merge_src_rle:
 			src_rle = &src_rl[src_cnt - 1];
 
 			if (ntfs_rle_lcn_contiguous(dst_rle, src_rle)) {
-				dst_rle->length += src_rle->length;
+				merge_right = src_rle->length;
 				src_cnt--;
 			}
 		}
@@ -1869,6 +1866,8 @@ merge_src_rle:
 
 	/* Copy the @dst_rl's first half to @new_rl */
 	ntfs_rl_mc(new_rl, 0, dst_rl, 0, new_1st_cnt);
+	if (merge_left)
+		new_rl[new_1st_cnt - 1].length += merge_left;
 	if (dst_rl_split.lcn >= LCN_HOLE) {
 		ntfs_rl_mc(new_rl, new_1st_cnt, &dst_rl_split, 0, 1);
 		new_1st_cnt++;
@@ -1883,16 +1882,20 @@ merge_src_rle:
 
 		ntfs_rl_mc(new_rl, new_1st_cnt + new_2nd_cnt,
 			   dst_rl, dst_1st_cnt, new_3rd_cnt);
+		rl_3rd = &new_rl[new_1st_cnt + new_2nd_cnt];
+		if (dst_rl_split.lcn >= LCN_HOLE) {
+			rl_3rd->length -= dst_rl_split.length;
+			rl_3rd->lcn += dst_rl_split.length;
+		} else if (merge_right) {
+			rl_3rd->length += merge_right;
+		}
 		/* Update vcn of the @dst_rl's second half runs to reflect
 		 * appended @src_rl.
 		 */
-		if (new_1st_cnt + new_2nd_cnt == 0) {
-			rl_3rd = &new_rl[new_1st_cnt + new_2nd_cnt + 1];
-			rl = &new_rl[new_1st_cnt + new_2nd_cnt];
-		} else {
-			rl_3rd = &new_rl[new_1st_cnt + new_2nd_cnt];
-			rl = &new_rl[new_1st_cnt + new_2nd_cnt - 1];
-		}
+		if (new_1st_cnt + new_2nd_cnt == 0)
+			rl = rl_3rd++;
+		else
+			rl = rl_3rd - 1;
 		do {
 			rl_3rd->vcn = rl->vcn + rl->length;
 			if (rl_3rd->length <= 0)
