@@ -130,6 +130,12 @@ enum nvmet_tcp_recv_state {
 	NVMET_TCP_RECV_ERR,
 };
 
+/* control message buffer for the TLS record type */
+union nvmet_tcp_tls_cmsg {
+	struct cmsghdr	cmsg;
+	u8		buf[CMSG_SPACE(sizeof(u8))];
+};
+
 enum {
 	NVMET_TCP_F_INIT_FAILED = (1 << 0),
 	NVMET_TCP_F_R2T_SENT	= (1 << 1),
@@ -150,7 +156,7 @@ struct nvmet_tcp_cmd {
 	u32				pdu_len;
 	u32				pdu_recv;
 	int				sg_idx;
-	char				recv_cbuf[CMSG_LEN(sizeof(char))];
+	union nvmet_tcp_tls_cmsg	recv_cbuf;
 	struct msghdr			recv_msg;
 	struct bio_vec			*iov;
 	u32				flags;
@@ -1204,9 +1210,8 @@ static inline bool nvmet_tcp_pdu_valid(u8 type)
 }
 
 static int nvmet_tcp_tls_record_ok(struct nvmet_tcp_queue *queue,
-		struct msghdr *msg, char *cbuf)
+		struct msghdr *msg, struct cmsghdr *cmsg)
 {
-	struct cmsghdr *cmsg = (struct cmsghdr *)cbuf;
 	u8 ctype, level, description;
 	int ret = 0;
 
@@ -1243,22 +1248,22 @@ static int nvmet_tcp_try_recv_pdu(struct nvmet_tcp_queue *queue)
 	struct nvme_tcp_hdr *hdr = &queue->pdu.cmd.hdr;
 	int len, ret;
 	struct kvec iov;
-	char cbuf[CMSG_LEN(sizeof(char))] = {};
+	union nvmet_tcp_tls_cmsg u = {};
 	struct msghdr msg = { .msg_flags = MSG_DONTWAIT };
 
 recv:
 	iov.iov_base = (void *)&queue->pdu + queue->offset;
 	iov.iov_len = queue->left;
 	if (queue->tls_pskid) {
-		msg.msg_control = cbuf;
-		msg.msg_controllen = sizeof(cbuf);
+		msg.msg_control = &u;
+		msg.msg_controllen = sizeof(u);
 	}
 	len = kernel_recvmsg(queue->sock, &msg, &iov, 1,
 			iov.iov_len, msg.msg_flags);
 	if (unlikely(len < 0))
 		return len;
 	if (queue->tls_pskid) {
-		ret = nvmet_tcp_tls_record_ok(queue, &msg, cbuf);
+		ret = nvmet_tcp_tls_record_ok(queue, &msg, &u.cmsg);
 		if (ret < 0)
 			return ret;
 	}
@@ -1316,7 +1321,7 @@ static int nvmet_tcp_try_recv_data(struct nvmet_tcp_queue *queue)
 	while (msg_data_left(&cmd->recv_msg)) {
 		if (queue->tls_pskid) {
 			/* The last receive has used it up */
-			cmd->recv_msg.msg_control = cmd->recv_cbuf;
+			cmd->recv_msg.msg_control = &cmd->recv_cbuf;
 			cmd->recv_msg.msg_controllen = sizeof(cmd->recv_cbuf);
 		}
 		len = sock_recvmsg(cmd->queue->sock, &cmd->recv_msg,
@@ -1325,7 +1330,7 @@ static int nvmet_tcp_try_recv_data(struct nvmet_tcp_queue *queue)
 			return len;
 		if (queue->tls_pskid) {
 			ret = nvmet_tcp_tls_record_ok(cmd->queue,
-					&cmd->recv_msg, cmd->recv_cbuf);
+					&cmd->recv_msg, &cmd->recv_cbuf.cmsg);
 			if (ret < 0)
 				return ret;
 		}
@@ -1350,7 +1355,7 @@ static int nvmet_tcp_try_recv_ddgst(struct nvmet_tcp_queue *queue)
 {
 	struct nvmet_tcp_cmd *cmd = queue->cmd;
 	int ret, len;
-	char cbuf[CMSG_LEN(sizeof(char))] = {};
+	union nvmet_tcp_tls_cmsg u = {};
 	struct msghdr msg = { .msg_flags = MSG_DONTWAIT };
 	struct kvec iov = {
 		.iov_base = (void *)&cmd->recv_ddgst + queue->offset,
@@ -1358,15 +1363,15 @@ static int nvmet_tcp_try_recv_ddgst(struct nvmet_tcp_queue *queue)
 	};
 
 	if (queue->tls_pskid) {
-		msg.msg_control = cbuf;
-		msg.msg_controllen = sizeof(cbuf);
+		msg.msg_control = &u;
+		msg.msg_controllen = sizeof(u);
 	}
 	len = kernel_recvmsg(queue->sock, &msg, &iov, 1,
 			iov.iov_len, msg.msg_flags);
 	if (unlikely(len < 0))
 		return len;
 	if (queue->tls_pskid) {
-		ret = nvmet_tcp_tls_record_ok(queue, &msg, cbuf);
+		ret = nvmet_tcp_tls_record_ok(queue, &msg, &u.cmsg);
 		if (ret < 0)
 			return ret;
 	}
@@ -1555,7 +1560,7 @@ static int nvmet_tcp_alloc_cmd(struct nvmet_tcp_queue *queue,
 		goto out_free_data;
 
 	if (queue->state == NVMET_TCP_Q_TLS_HANDSHAKE) {
-		c->recv_msg.msg_control = c->recv_cbuf;
+		c->recv_msg.msg_control = &c->recv_cbuf;
 		c->recv_msg.msg_controllen = sizeof(c->recv_cbuf);
 	}
 	c->recv_msg.msg_flags = MSG_DONTWAIT | MSG_NOSIGNAL;
@@ -1820,10 +1825,10 @@ static int nvmet_tcp_try_peek_pdu(struct nvmet_tcp_queue *queue)
 		.iov_base = (u8 *)&queue->pdu + queue->offset,
 		.iov_len = sizeof(struct nvme_tcp_hdr),
 	};
-	char cbuf[CMSG_LEN(sizeof(char))] = {};
+	union nvmet_tcp_tls_cmsg u = {};
 	struct msghdr msg = {
-		.msg_control = cbuf,
-		.msg_controllen = sizeof(cbuf),
+		.msg_control = &u,
+		.msg_controllen = sizeof(u),
 		.msg_flags = MSG_PEEK,
 	};
 
@@ -1838,7 +1843,7 @@ static int nvmet_tcp_try_peek_pdu(struct nvmet_tcp_queue *queue)
 		return len;
 	}
 
-	ret = nvmet_tcp_tls_record_ok(queue, &msg, cbuf);
+	ret = nvmet_tcp_tls_record_ok(queue, &msg, &u.cmsg);
 	if (ret < 0)
 		return ret;
 
