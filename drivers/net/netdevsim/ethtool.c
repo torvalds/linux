@@ -89,6 +89,8 @@ static int nsim_set_ringparam(struct net_device *dev,
 	ns->ethtool.ring.rx_jumbo_pending = ring->rx_jumbo_pending;
 	ns->ethtool.ring.rx_mini_pending = ring->rx_mini_pending;
 	ns->ethtool.ring.tx_pending = ring->tx_pending;
+	WRITE_ONCE(ns->ethtool.hds_config, kernel_ring->tcp_data_split);
+	WRITE_ONCE(ns->ethtool.hds_thresh, kernel_ring->hds_thresh);
 	return 0;
 }
 

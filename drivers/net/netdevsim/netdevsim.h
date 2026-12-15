@@ -111,6 +111,11 @@ struct nsim_ethtool {
 	struct ethtool_coalesce coalesce;
 	struct ethtool_ringparam ring;
 	struct ethtool_fecparam fec;
+	/* Copy of the HDS config for the peer's TX path, see
+	 * nsim_start_xmit()
+	 */
+	u32 hds_thresh;
+	u8 hds_config;
 };
 
 struct nsim_rq {

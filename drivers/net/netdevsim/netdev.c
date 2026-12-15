@@ -128,8 +128,8 @@ static netdev_tx_t nsim_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	struct net_device *peer_dev;
 	unsigned int len = skb->len;
 	struct netdevsim *peer_ns;
-	struct netdev_config *cfg;
 	struct nsim_rq *rq;
+	u8 hds_config;
 	int rxq;
 	int dr;
 
@@ -163,11 +163,13 @@ static netdev_tx_t nsim_start_xmit(struct sk_buff *skb, struct net_device *dev)
 		rxq = rxq % peer_dev->num_rx_queues;
 	rq = peer_ns->rq[rxq];
 
-	cfg = peer_dev->cfg;
+	/* An ethtool SET on the peer can free peer_dev->cfg at any time,
+	 * read the copy kept by nsim_set_ringparam() instead.
+	 */
+	hds_config = READ_ONCE(peer_ns->ethtool.hds_config);
 	if (skb_is_nonlinear(skb) &&
-	    (cfg->hds_config != ETHTOOL_TCP_DATA_SPLIT_ENABLED ||
-	     (cfg->hds_config == ETHTOOL_TCP_DATA_SPLIT_ENABLED &&
-	      cfg->hds_thresh > len)))
+	    (hds_config != ETHTOOL_TCP_DATA_SPLIT_ENABLED ||
+	     READ_ONCE(peer_ns->ethtool.hds_thresh) > len))
 		skb_linearize(skb);
 
 	skb_tx_timestamp(skb);
