@@ -843,13 +843,9 @@ static int __init ksmbd_server_init(void)
 	if (ret)
 		goto err_destroy_work_pools;
 
-	ret = ksmbd_ipc_init();
-	if (ret)
-		goto err_exit_file_cache;
-
 	ret = ksmbd_init_global_file_table();
 	if (ret)
-		goto err_ipc_release;
+		goto err_exit_file_cache;
 
 	ret = ksmbd_inode_hash_init();
 	if (ret)
@@ -867,11 +863,17 @@ static int __init ksmbd_server_init(void)
 	if (ret)
 		goto err_workqueue_destroy;
 
+	ret = ksmbd_ipc_init();
+	if (ret)
+		goto err_conn_wq_destroy;
+
 	if (create_proc_files())
 		pr_warn("Unable to create files procfs entry\n");
 
 	return 0;
 
+err_conn_wq_destroy:
+	ksmbd_conn_wq_destroy();
 err_workqueue_destroy:
 	ksmbd_workqueue_destroy();
 err_crypto_destroy:
@@ -880,8 +882,6 @@ err_release_inode_hash:
 	ksmbd_release_inode_hash();
 err_destroy_file_table:
 	ksmbd_free_global_file_table();
-err_ipc_release:
-	ksmbd_ipc_release();
 err_exit_file_cache:
 	ksmbd_exit_file_cache();
 err_destroy_work_pools:
