@@ -15,6 +15,10 @@ static void alt_debug_all(int type)
 		for (i = 0; i < ARRAY_SIZE(alt_debug.facilities); i++)
 			alt_debug.facilities[i] = -1UL;
 		break;
+	case ALT_TYPE_STATIC_CALL:
+		for (i = 0; i < ARRAY_SIZE(alt_debug.static_calls); i++)
+			alt_debug.static_calls[i] = -1UL;
+		break;
 	case ALT_TYPE_FEATURE:
 		for (i = 0; i < ARRAY_SIZE(alt_debug.mfeatures); i++)
 			alt_debug.mfeatures[i] = -1UL;
@@ -34,6 +38,12 @@ static void alt_debug_modify(int type, unsigned int nr, bool clear)
 		else
 			__set_facility(nr, alt_debug.facilities);
 		break;
+	case ALT_TYPE_STATIC_CALL:
+		if (clear)
+			__clear_facility(nr, alt_debug.static_calls);
+		else
+			__set_facility(nr, alt_debug.static_calls);
+		break;
 	case ALT_TYPE_FEATURE:
 		if (clear)
 			__clear_machine_feature(nr, alt_debug.mfeatures);
@@ -50,7 +60,9 @@ static char *alt_debug_parse(int type, char *str)
 	bool clear;
 	int i;
 
-	limit = type == ALT_TYPE_FACILITY ? MAX_FACILITY_BIT : MAX_MFEATURE_BIT;
+	limit = MAX_MFEATURE_BIT;
+	if (type == ALT_TYPE_FACILITY || type == ALT_TYPE_STATIC_CALL)
+		limit = MAX_FACILITY_BIT;
 	if (*str == ':') {
 		str++;
 	} else {
@@ -114,6 +126,7 @@ void alt_debug_setup(char *str)
 
 	if (!str) {
 		alt_debug_all(ALT_TYPE_FACILITY);
+		alt_debug_all(ALT_TYPE_STATIC_CALL);
 		alt_debug_all(ALT_TYPE_FEATURE);
 		alt_debug_all(ALT_TYPE_SPEC);
 		return;
@@ -125,6 +138,7 @@ void alt_debug_setup(char *str)
 		str = endp;
 		switch (type) {
 		case ALT_TYPE_FACILITY:
+		case ALT_TYPE_STATIC_CALL:
 		case ALT_TYPE_FEATURE:
 			str = alt_debug_parse(type, str);
 			break;
