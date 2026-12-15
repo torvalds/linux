@@ -5885,50 +5885,22 @@ int ntfs_non_resident_attr_insert_range(struct ntfs_inode *ni, s64 start_vcn, s6
 {
 	struct ntfs_inode *base_ni = ntfs_base_inode(ni);
 	struct ntfs_volume *vol = ni->vol;
-	struct runlist_element *hole_rl, *rl;
 	struct ntfs_attr_search_ctx *ctx;
 	int ret;
-	size_t new_rl_count;
 
 	if (ni->type != AT_DATA)
 		return -EOPNOTSUPP;
 	if (start_vcn > ntfs_bytes_to_cluster(vol, ni->allocated_size))
 		return -EINVAL;
 
-	hole_rl = kmalloc(sizeof(*hole_rl) * 2, GFP_NOFS);
-	if (!hole_rl)
-		return -ENOMEM;
-	hole_rl[0].vcn = start_vcn;
-	hole_rl[0].lcn = LCN_HOLE;
-	hole_rl[0].length = len;
-	hole_rl[1].vcn = start_vcn + len;
-	hole_rl[1].lcn = LCN_ENOENT;
-	hole_rl[1].length = 0;
-
 	down_write(&ni->runlist.lock);
 	ret = ntfs_attr_map_whole_runlist(ni);
+	if (!ret)
+		ret = ntfs_rl_insert_hole(&ni->runlist, start_vcn, len);
 	if (ret) {
 		up_write(&ni->runlist.lock);
-		kfree(hole_rl);
 		return ret;
 	}
-
-	rl = ntfs_rl_find_vcn_nolock(ni->runlist.rl, start_vcn);
-	if (!rl) {
-		up_write(&ni->runlist.lock);
-		kfree(hole_rl);
-		return -EIO;
-	}
-
-	rl = ntfs_rl_insert_range(ni->runlist.rl, (int)ni->runlist.count,
-				  hole_rl, 1, &new_rl_count);
-	if (IS_ERR(rl)) {
-		up_write(&ni->runlist.lock);
-		kfree(hole_rl);
-		return PTR_ERR(rl);
-	}
-	ni->runlist.rl =  rl;
-	ni->runlist.count = new_rl_count;
 
 	ni->allocated_size += ntfs_cluster_to_bytes(vol, len);
 	ni->data_size += ntfs_cluster_to_bytes(vol, len);
