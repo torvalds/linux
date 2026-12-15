@@ -1491,6 +1491,8 @@ static void rtw8922a_ctrl_ch(struct rtw89_dev *rtwdev,
 			     const struct rtw89_chan *chan,
 			     enum rtw89_phy_idx phy_idx)
 {
+	struct rtw89_bb_ctx *bb = rtw89_get_bb_ctx(rtwdev, phy_idx);
+	struct rtw89_chan_idx_code *code = &bb->chan_idx_code;
 	static const u32 band_sel[2] = {0x4160, 0x4560};
 	u16 central_freq = chan->freq;
 	u8 central_ch = chan->channel;
@@ -1521,7 +1523,10 @@ static void rtw8922a_ctrl_ch(struct rtw89_dev *rtwdev,
 	if (band == RTW89_BAND_2G)
 		rtw8922a_set_cck_parameters(rtwdev, central_ch, phy_idx);
 
-	chan_idx = rtw89_encode_chan_idx(rtwdev, chan->primary_channel, band);
+	code->center_ch = rtw89_encode_chan_idx(rtwdev, chan->channel, band);
+	code->primary_ch = rtw89_encode_chan_idx(rtwdev, chan->primary_channel, band);
+
+	chan_idx = code->primary_ch;
 	rtw89_phy_write32_idx(rtwdev, R_MAC_PIN_SEL, B_CH_IDX_SEG0, chan_idx, phy_idx);
 }
 
@@ -3020,11 +3025,18 @@ static void rtw8922a_fill_freq_with_ppdu(struct rtw89_dev *rtwdev,
 					 struct rtw89_rx_phy_ppdu *phy_ppdu,
 					 struct ieee80211_rx_status *status)
 {
+	struct rtw89_bb_ctx *bb = rtw89_get_bb_ctx(rtwdev, phy_ppdu->phy_idx);
+	struct rtw89_chan_idx_code *code = &bb->chan_idx_code;
 	u8 chan_idx = phy_ppdu->chan_idx;
 	enum nl80211_band band;
 	u8 ch;
 
 	if (chan_idx == 0)
+		return;
+
+	if (chan_idx == code->center_ch)
+		chan_idx = code->primary_ch;
+	else if (rtw89_get_entity_mode(rtwdev) == RTW89_ENTITY_MODE_MCC)
 		return;
 
 	rtw89_decode_chan_idx(rtwdev, chan_idx, &ch, &band);
