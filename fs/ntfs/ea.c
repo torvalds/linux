@@ -924,6 +924,15 @@ static int ntfs_setxattr(const struct xattr_handler *handler,
 	if (ntfs_is_reserved_lxattr(name) && !capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
+	/*
+	 * VFS leaves authorization of system.* attributes to the filesystem.
+	 * Changing system attributes can alter file flags and POSIX write
+	 * permissions, so require metadata ownership or CAP_FOWNER.
+	 */
+	if (!strncmp(name, XATTR_SYSTEM_PREFIX, XATTR_SYSTEM_PREFIX_LEN) &&
+	    !inode_owner_or_capable(idmap, inode))
+		return -EPERM;
+
 	if (!strcmp(name, SYSTEM_DOS_ATTRIB)) {
 		if (sizeof(u8) != size) {
 			err = -EINVAL;
