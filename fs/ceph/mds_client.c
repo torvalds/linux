@@ -4213,6 +4213,18 @@ static void handle_reply(struct ceph_mds_session *session, struct ceph_msg *msg)
 		goto out;
 	}
 
+	/*
+	 * The session was torn down after this reply was received.  Leave
+	 * the request alone: it is sent again once the session is
+	 * unregistered.
+	 */
+	if (session->s_state == CEPH_MDS_SESSION_CLOSED) {
+		doutc(cl, "dropping reply %llu from closed session mds%d\n",
+		      tid, mds);
+		mutex_unlock(&mdsc->mutex);
+		goto out;
+	}
+
 	/* dup? */
 	if ((test_bit(CEPH_MDS_R_GOT_UNSAFE, &req->r_req_flags) && !head->safe) ||
 	    (test_bit(CEPH_MDS_R_GOT_SAFE, &req->r_req_flags) && head->safe)) {
@@ -4306,6 +4318,28 @@ static void handle_reply(struct ceph_mds_session *session, struct ceph_msg *msg)
 		pr_err_client(cl, "got corrupt reply mds%d(tid:%lld)\n",
 			      mds, tid);
 		ceph_msg_dump(msg);
+		goto out_err;
+	}
+
+	/*
+	 * The session was torn down while we waited for s_mutex.  Its caps
+	 * were removed and must stay removed, so don't fill in the trace,
+	 * which would add caps to it again.
+	 */
+	if (session->s_state == CEPH_MDS_SESSION_CLOSED) {
+		pr_warn_ratelimited_client(cl,
+			"mds%d session closed, dropping reply %llu\n",
+			mds, tid);
+		if (req->r_target_inode) {
+			struct inode *in = req->r_target_inode;
+
+			req->r_target_inode = NULL;
+			if (inode_state_read_once(in) & I_NEW)
+				discard_new_inode(in);
+			else
+				iput(in);
+		}
+		err = -EIO;
 		goto out_err;
 	}
 
@@ -4686,10 +4720,8 @@ skip_cap_auths:
 			     &session->s_features))
 			ceph_metric_bind_session(mdsc, session);
 	}
-	if (op == CEPH_SESSION_CLOSE) {
+	if (op == CEPH_SESSION_CLOSE)
 		ceph_get_mds_session(session);
-		__unregister_session(mdsc, session);
-	}
 	/* FIXME: this ttl calculation is generous */
 	session->s_ttl = jiffies + HZ*mdsc->mdsmap->m_session_autoclose;
 	mutex_unlock(&mdsc->mutex);
@@ -4699,6 +4731,13 @@ skip_cap_auths:
 	doutc(cl, "mds%d %s %p state %s seq %llu\n", mds,
 	      ceph_session_op_name(op), session,
 	      ceph_session_state_name(session->s_state), seq);
+
+	/*
+	 * Torn down by a session reset while this message waited for
+	 * s_mutex: the session must stay closed.
+	 */
+	if (session->s_state == CEPH_MDS_SESSION_CLOSED)
+		goto out_unlock;
 
 	if (session->s_state == CEPH_MDS_SESSION_HUNG) {
 		session->s_state = CEPH_MDS_SESSION_OPEN;
@@ -4749,9 +4788,30 @@ skip_cap_auths:
 		if (session->s_state == CEPH_MDS_SESSION_RECONNECTING)
 			pr_info_client(cl, "mds%d reconnect denied\n",
 				       session->s_mds);
+		/*
+		 * The session stays registered until its caps are gone,
+		 * so __do_request() can still find it: mdsc->mutex keeps
+		 * it from reopening the session under us.
+		 */
+		mutex_lock(&mdsc->mutex);
 		session->s_state = CEPH_MDS_SESSION_CLOSED;
+		mutex_unlock(&mdsc->mutex);
+		/* nothing more is sent to or taken from the MDS on it */
+		ceph_con_close(&session->s_con);
 		cleanup_session_requests(mdsc, session);
 		remove_session_caps(session);
+		/*
+		 * Unregister the session only now that its caps are gone.
+		 * Caps are looked up by MDS rank, so a new session to the
+		 * same MDS must not be opened while this one still has
+		 * caps: a reply on it would take over a cap of this
+		 * session and leave s_nr_caps out of sync.  Until then,
+		 * requests to this MDS wait on s_waiting.
+		 */
+		mutex_lock(&mdsc->mutex);
+		if (mdsc->sessions[mds] == session)
+			__unregister_session(mdsc, session);
+		mutex_unlock(&mdsc->mutex);
 		wake = 2; /* for good measure */
 		wake_up_all(&mdsc->session_close_wq);
 		break;
@@ -4808,6 +4868,7 @@ skip_cap_auths:
 		WARN_ON(1);
 	}
 
+out_unlock:
 	mutex_unlock(&session->s_mutex);
 	if (wake) {
 		mutex_lock(&mdsc->mutex);
@@ -5868,6 +5929,7 @@ static void ceph_mdsc_reset_workfn(struct work_struct *work)
 
 		pr_info_client(cl, "mds%d resetting session\n", mds);
 
+		mutex_lock(&sessions[i]->s_mutex);
 		mutex_lock(&mdsc->mutex);
 		if (mds >= mdsc->max_sessions ||
 		    mdsc->sessions[mds] != sessions[i]) {
@@ -5875,19 +5937,32 @@ static void ceph_mdsc_reset_workfn(struct work_struct *work)
 				       "mds%d session already torn down, skipping\n",
 				       mds);
 			mutex_unlock(&mdsc->mutex);
+			mutex_unlock(&sessions[i]->s_mutex);
 			ceph_put_mds_session(sessions[i]);
 			sessions[i] = NULL;
 			continue;
 		}
 		sessions[i]->s_state = CEPH_MDS_SESSION_CLOSED;
-		__unregister_session(mdsc, sessions[i]);
-		__wake_requests(mdsc, &sessions[i]->s_waiting);
 		mutex_unlock(&mdsc->mutex);
 
-		mutex_lock(&sessions[i]->s_mutex);
+		/*
+		 * Close the connection first, so that no more replies or
+		 * cap messages add caps to this session, and remove the
+		 * caps before unregistering it, so that no new session to
+		 * this MDS is opened while this one still has caps (see
+		 * handle_session()).
+		 */
+		ceph_con_close(&sessions[i]->s_con);
 		cleanup_session_requests(mdsc, sessions[i]);
 		remove_session_caps(sessions[i]);
+		mutex_lock(&mdsc->mutex);
+		if (mdsc->sessions[mds] == sessions[i])
+			__unregister_session(mdsc, sessions[i]);
+		mutex_unlock(&mdsc->mutex);
 		mutex_unlock(&sessions[i]->s_mutex);
+		mutex_lock(&mdsc->mutex);
+		__wake_requests(mdsc, &sessions[i]->s_waiting);
+		mutex_unlock(&mdsc->mutex);
 
 		wake_up_all(&mdsc->session_close_wq);
 

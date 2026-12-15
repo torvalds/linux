@@ -4550,6 +4550,8 @@ static void handle_cap_export(struct inode *inode, struct ceph_mds_caps *ex,
 	u32 t_issue_seq, t_mseq;
 	int target, issued;
 	int mds = session->s_mds;
+	bool tclosed = false, purged = false, invalidate = false;
+	int iputs = 0;
 
 	if (ph) {
 		t_cap_id = le64_to_cpu(ph->cap_id);
@@ -4627,6 +4629,17 @@ retry:
 
 		ceph_remove_cap(mdsc, cap, ci, false);
 		goto out_unlock;
+	} else if (tclosed) {
+		/*
+		 * The target session was torn down and its caps were
+		 * removed.  The placeholder would have been removed with
+		 * them, so purge the cap as the teardown does: dirty and
+		 * flushing state that can no longer be flushed is dropped
+		 * and reported as a writeback error.
+		 */
+		iputs = ceph_purge_inode_cap(inode, cap, &invalidate);
+		purged = true;
+		goto out_unlock;
 	}
 
 	spin_unlock(&ci->i_ceph_lock);
@@ -4645,7 +4658,18 @@ retry:
 			mutex_lock_nested(&session->s_mutex,
 					  SINGLE_DEPTH_NESTING);
 		}
-		new_cap = ceph_get_cap(mdsc, NULL);
+		if (tsession->s_state == CEPH_MDS_SESSION_CLOSED) {
+			/*
+			 * Torn down while we waited for its s_mutex, so
+			 * don't add the placeholder to it.
+			 */
+			mutex_unlock(&tsession->s_mutex);
+			ceph_put_mds_session(tsession);
+			tsession = NULL;
+			tclosed = true;
+		} else {
+			new_cap = ceph_get_cap(mdsc, NULL);
+		}
 	} else {
 		WARN_ON(1);
 		tsession = NULL;
@@ -4664,6 +4688,14 @@ out_unlock:
 	}
 	if (new_cap)
 		ceph_put_cap(mdsc, new_cap);
+	if (purged) {
+		wake_up_all(&ci->i_cap_wq);
+		wake_up_all(&mdsc->cap_flushing_wq);
+	}
+	if (invalidate)
+		ceph_queue_invalidate(inode);
+	while (iputs--)
+		iput(inode);
 }
 
 /*
@@ -4960,6 +4992,16 @@ void ceph_handle_caps(struct ceph_mds_session *session,
 			       seq, issue_seq, mseq);
 
 	mutex_lock(&session->s_mutex);
+
+	/*
+	 * Torn down while this message waited for s_mutex: the session's
+	 * caps were removed and must stay removed, see handle_session().
+	 */
+	if (session->s_state == CEPH_MDS_SESSION_CLOSED) {
+		doutc(cl, " mds%d session closed, dropping %s\n",
+		      session->s_mds, ceph_cap_op_name(op));
+		goto done;
+	}
 
 	if (!inode) {
 		doutc(cl, " i don't have ino %llx\n", vino.ino);
