@@ -359,6 +359,12 @@ static bool pidfs_task_owns_pid(struct task_struct *task, struct pid *pid)
 	return pid_task(pid, PIDTYPE_PID) == task;
 }
 
+static_assert(sizeof(struct pidfd_info) == PIDFD_INFO_SIZE_VER3);
+static_assert(offsetofend(struct pidfd_info, exit_code)		== PIDFD_INFO_SIZE_VER0);
+static_assert(offsetofend(struct pidfd_info, coredump_signal)	== PIDFD_INFO_SIZE_VER1);
+static_assert(offsetofend(struct pidfd_info, coredump_pad)	== PIDFD_INFO_SIZE_VER2);
+static_assert(offsetofend(struct pidfd_info, supported_mask)	== PIDFD_INFO_SIZE_VER3);
+
 static long pidfd_info(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct pidfd_info __user *uinfo = (struct pidfd_info __user *)arg;
@@ -370,8 +376,6 @@ static long pidfd_info(struct file *file, unsigned int cmd, unsigned long arg)
 	struct pidfs_attr *attr;
 	const struct cred *c;
 	__u64 mask;
-
-	BUILD_BUG_ON(sizeof(struct pidfd_info) != PIDFD_INFO_SIZE_VER3);
 
 	if (!uinfo)
 		return -EINVAL;
