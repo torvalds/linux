@@ -290,7 +290,7 @@ struct smb_rqst {
 	struct kvec	*rq_iov;	/* array of kvecs */
 	unsigned int	rq_nvec;	/* number of kvecs in array */
 	struct iov_iter	rq_iter;	/* Data iterator */
-	struct folio_queue *rq_buffer;	/* Buffer for encryption */
+	struct folio_queue *rq_buffer;	/* Buffer for encryption or signing */
 };
 
 struct mid_q_entry;
@@ -1329,6 +1329,8 @@ struct tcon_link {
 
 struct tcon_link *cifs_sb_tlink(struct cifs_sb_info *cifs_sb);
 void smb3_free_compound_rqst(int num_rqst, struct smb_rqst *rqst);
+bool cifs_copy_iter_to_folioq(struct iov_iter *iter, size_t size,
+			      struct folio_queue *buffer);
 
 static inline struct cifs_tcon *
 tlink_tcon(struct tcon_link *tlink)
@@ -1382,6 +1384,7 @@ struct cifsLockInfo {
 	wait_queue_head_t block_q;
 	__u64 offset;
 	__u64 length;
+	fl_owner_t owner;
 	__u32 pid;
 	__u16 type;
 	__u16 flags;

@@ -38,6 +38,12 @@ void netfs_update_i_size(struct netfs_inode *ctx, struct inode *inode,
 			 uoff_t pos, size_t copied);
 
 /*
+ * locking.c
+ */
+int netfs_start_io_direct_append(struct inode *inode);
+void netfs_end_io_direct_append(struct inode *inode);
+
+/*
  * main.c
  */
 extern unsigned int netfs_debug;

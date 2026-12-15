@@ -3211,6 +3211,9 @@ cifs_setattr_unix(struct dentry *direntry, struct iattr *attrs)
 		goto out;
 	}
 
+	if (attrs->ia_valid & ATTR_SIZE)
+		inode_dio_wait(inode);
+
 	/*
 	 * Attempt to flush data before changing attributes. We need to do
 	 * this for ATTR_SIZE and ATTR_MTIME for sure, and if we change the
@@ -3390,6 +3393,9 @@ cifs_setattr_nounix(struct dentry *direntry, struct iattr *attrs)
 		rc = PTR_ERR(full_path);
 		goto cifs_setattr_exit;
 	}
+
+	if (attrs->ia_valid & ATTR_SIZE)
+		inode_dio_wait(inode);
 
 	/*
 	 * Attempt to flush data before changing attributes. We need to do
