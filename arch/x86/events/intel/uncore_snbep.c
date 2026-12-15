@@ -1526,7 +1526,7 @@ static int ivbep_uncore_pci_init_box(struct intel_uncore_box *box)
 {
 	struct pci_dev *pdev = box->pci_dev;
 
-	return pci_write_config_dword(pdev, SNBEP_PCI_PMON_BOX_CTL,
+	return pci_write_config_dword(pdev, uncore_pci_box_ctl(box),
 				      IVBEP_PMON_BOX_CTL_INT);
 }
 
@@ -4179,7 +4179,7 @@ static int skx_upi_uncore_pci_init_box(struct intel_uncore_box *box)
 	struct pci_dev *pdev = box->pci_dev;
 
 	__set_bit(UNCORE_BOX_FLAG_CTL_OFFS8, &box->flags);
-	return pci_write_config_dword(pdev, SKX_UPI_PCI_PMON_BOX_CTL,
+	return pci_write_config_dword(pdev, uncore_pci_box_ctl(box),
 				      IVBEP_PMON_BOX_CTL_INT);
 }
 
