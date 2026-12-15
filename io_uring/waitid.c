@@ -222,12 +222,11 @@ static void io_waitid_arm(struct io_kiocb *req)
 	spin_unlock_irq(&iw->head->lock);
 }
 
-static bool io_waitid_compat_copy_si(struct io_waitid *iw, int signo)
+static bool io_waitid_compat_copy_si(struct io_waitid *iw, void __user *uinfo,
+				     int signo)
 {
-	struct compat_siginfo __user *infop;
+	struct compat_siginfo __user *infop = uinfo;
 	bool ret;
-
-	infop = (struct compat_siginfo __user *) iw->infop;
 
 	if (!user_write_access_begin(infop, sizeof(*infop)))
 		return false;
@@ -247,26 +246,27 @@ Efault:
 	goto done;
 }
 
-static bool io_waitid_copy_si(struct io_kiocb *req, int signo)
+static bool io_waitid_copy_si(struct io_kiocb *req,
+			      struct siginfo __user *infop, int signo)
 {
 	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
 	bool ret;
 
-	if (!iw->infop)
+	if (!infop)
 		return true;
 
 	if (io_is_compat(req->ctx))
-		return io_waitid_compat_copy_si(iw, signo);
+		return io_waitid_compat_copy_si(iw, infop, signo);
 
-	if (!user_write_access_begin(iw->infop, sizeof(*iw->infop)))
+	if (!user_write_access_begin(infop, sizeof(*infop)))
 		return false;
 
-	unsafe_put_user(signo, &iw->infop->si_signo, Efault);
-	unsafe_put_user(0, &iw->infop->si_errno, Efault);
-	unsafe_put_user(iw->info.cause, &iw->infop->si_code, Efault);
-	unsafe_put_user(iw->info.pid, &iw->infop->si_pid, Efault);
-	unsafe_put_user(iw->info.uid, &iw->infop->si_uid, Efault);
-	unsafe_put_user(iw->info.status, &iw->infop->si_status, Efault);
+	unsafe_put_user(signo, &infop->si_signo, Efault);
+	unsafe_put_user(0, &infop->si_errno, Efault);
+	unsafe_put_user(iw->info.cause, &infop->si_code, Efault);
+	unsafe_put_user(iw->info.pid, &infop->si_pid, Efault);
+	unsafe_put_user(iw->info.uid, &infop->si_uid, Efault);
+	unsafe_put_user(iw->info.status, &infop->si_status, Efault);
 	ret = true;
 done:
 	user_write_access_end();
@@ -278,6 +278,7 @@ Efault:
 
 static int io_waitid_finish(struct io_kiocb *req, int ret)
 {
+	struct io_waitid *iw = io_kiocb_to_cmd(req, struct io_waitid);
 	int signo = 0;
 
 	if (ret > 0) {
@@ -285,7 +286,7 @@ static int io_waitid_finish(struct io_kiocb *req, int ret)
 		ret = 0;
 	}
 
-	if (!io_waitid_copy_si(req, signo))
+	if (!io_waitid_copy_si(req, iw->infop, signo))
 		ret = -EFAULT;
 	io_waitid_free(req);
 	return ret;
