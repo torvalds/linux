@@ -927,6 +927,7 @@ static int rtw_pci_write_data_h2c(struct rtw_dev *rtwdev, u8 *buf, u32 size)
 	ret = rtw_pci_tx_write_data(rtwdev, &pkt_info, skb, RTW_TX_QUEUE_H2C);
 	if (ret) {
 		rtw_err(rtwdev, "failed to write h2c data\n");
+		dev_kfree_skb_any(skb);
 		return ret;
 	}
 
@@ -1812,6 +1813,16 @@ static const struct dmi_system_id rtw_pci_quirks[] = {
 	},
 	{
 		.callback = rtw_pci_disable_caps,
+		.ident = "HP Laptop 17-by4xxx",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "HP"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "HP Laptop 17-by4xxx"),
+			DMI_MATCH(DMI_BOARD_NAME, "881B"),
+		},
+		.driver_data = (void *)BIT(QUIRK_DIS_CAP_LPS_DEEP),
+	},
+	{
+		.callback = rtw_pci_disable_caps,
 		.ident = "ASUS TUF Gaming A15 FA506II",
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "ASUSTeK COMPUTER INC."),
@@ -1928,7 +1939,7 @@ int rtw_pci_probe(struct pci_dev *pdev,
 
 	ret = rtw_pci_request_irq(rtwdev, pdev);
 	if (ret) {
-		ieee80211_unregister_hw(hw);
+		rtw_unregister_hw(rtwdev, hw);
 		goto err_destroy_pci;
 	}
 

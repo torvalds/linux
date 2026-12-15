@@ -4015,7 +4015,7 @@ static bool _set_s0_arfc18(struct rtw89_dev *rtwdev, u32 val)
 	return !!ret;
 }
 
-static void _lck_check(struct rtw89_dev *rtwdev)
+void rtw8852b_lck_check(struct rtw89_dev *rtwdev)
 {
 	u32 tmp;
 
@@ -4069,7 +4069,7 @@ static void _set_ch(struct rtw89_dev *rtwdev, u32 val)
 
 	timeout = _set_s0_arfc18(rtwdev, val);
 	if (!timeout)
-		_lck_check(rtwdev);
+		rtw8852b_lck_check(rtwdev);
 }
 
 static void _ch_setting(struct rtw89_dev *rtwdev, enum rtw89_rf_path path,

@@ -9,42 +9,34 @@
 #include "usb.h"
 
 static const struct usb_device_id rtw_8814au_id_table[] = {
-	{ USB_DEVICE_AND_INTERFACE_INFO(RTW_USB_VENDOR_ID_REALTEK, 0x8813, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x056e, 0x400b, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x056e, 0x400d, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x0846, 0x9054, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x0b05, 0x1817, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x0b05, 0x1852, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x0b05, 0x1853, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x0e66, 0x0026, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x2001, 0x331a, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x20f4, 0x809a, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x20f4, 0x809b, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x2357, 0x0106, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x7392, 0xa834, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
-	{ USB_DEVICE_AND_INTERFACE_INFO(0x7392, 0xa833, 0xff, 0xff, 0xff),
-	  .driver_info = (kernel_ulong_t)&(rtw8814a_hw_spec) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(RTW_USB_VENDOR_ID_REALTEK, 0x8813, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x056e, 0x400b, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x056e, 0x400d, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x0846, 0x9054, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x0b05, 0x1817, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x0b05, 0x1852, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x0b05, 0x1853, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x0e66, 0x0026, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x2001, 0x331a, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x20f4, 0x809a, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x20f4, 0x809b, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x2357, 0x0106, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x7392, 0xa834, 0xff, 0xff, 0xff) },
+	{ USB_DEVICE_AND_INTERFACE_INFO(0x7392, 0xa833, 0xff, 0xff, 0xff) },
 	{},
 };
 MODULE_DEVICE_TABLE(usb, rtw_8814au_id_table);
 
+static int rtw_8814au_probe(struct usb_interface *intf,
+			    const struct usb_device_id *id)
+{
+	return rtw_usb_probe(intf, &rtw8814a_hw_spec);
+}
+
 static struct usb_driver rtw_8814au_driver = {
 	.name = KBUILD_MODNAME,
 	.id_table = rtw_8814au_id_table,
-	.probe = rtw_usb_probe,
+	.probe = rtw_8814au_probe,
 	.disconnect = rtw_usb_disconnect,
 };
 module_usb_driver(rtw_8814au_driver);

@@ -5425,6 +5425,9 @@ rtw89_mac_bcn_fltr_rpt(struct rtw89_dev *rtwdev, struct rtw89_vif_link *rtwvif_l
 			if (start_detect)
 				return;
 
+			rtw89_leave_lps(rtwdev);
+			rtw89_chip_lck_check(rtwdev);
+
 			ieee80211_beacon_loss(vif);
 		}
 
