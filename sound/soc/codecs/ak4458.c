@@ -689,6 +689,8 @@ static int ak4458_runtime_resume(struct device *dev)
 	return 0;
 err:
 	regcache_cache_only(ak4458->regmap, true);
+	ak4458_reset(ak4458, true);
+
 	regulator_bulk_disable(ARRAY_SIZE(ak4458->supplies), ak4458->supplies);
 	return ret;
 }
