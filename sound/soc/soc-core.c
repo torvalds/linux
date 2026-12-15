@@ -241,21 +241,6 @@ struct snd_soc_component *snd_soc_rtdcom_lookup(struct snd_soc_pcm_runtime *rtd,
 }
 EXPORT_SYMBOL_GPL(snd_soc_rtdcom_lookup);
 
-struct snd_soc_pcm_runtime
-*snd_soc_get_pcm_runtime(struct snd_soc_card *card,
-			 struct snd_soc_dai_link *dai_link)
-{
-	struct snd_soc_pcm_runtime *rtd;
-
-	for_each_card_rtds(card, rtd) {
-		if (rtd->dai_link == dai_link)
-			return rtd;
-	}
-	dev_dbg(card->dev, "ASoC: failed to find rtd %s\n", dai_link->name);
-	return NULL;
-}
-EXPORT_SYMBOL_GPL(snd_soc_get_pcm_runtime);
-
 /*
  * Power down the audio subsystem pmdown_time msecs after close is called.
  * This is to ensure there are no pops or clicks in between any music tracks
@@ -423,14 +408,6 @@ free_rtd:
 	return NULL;
 }
 
-void snd_soc_flush_all_delayed_work(struct snd_soc_card *card)
-{
-	struct snd_soc_pcm_runtime *rtd;
-
-	for_each_card_rtds(card, rtd)
-		flush_delayed_work(&rtd->delayed_work);
-}
-
 #ifdef CONFIG_PM_SLEEP
 void snd_soc_playback_digital_mute(struct snd_soc_card *card, int mute)
 {
@@ -501,7 +478,7 @@ int snd_soc_suspend(struct device *dev)
 	snd_soc_card_suspend_pre(card);
 
 	/* close any waiting streams */
-	snd_soc_flush_all_delayed_work(card);
+	snd_soc_card_flush_all_delayed_work(card);
 
 	snd_soc_dapm_suspend_resume(card, SND_SOC_DAPM_STREAM_SUSPEND);
 
@@ -1118,7 +1095,7 @@ int snd_soc_poweroff(struct device *dev)
 	 * Flush out pmdown_time work - we actually do want to run it
 	 * now, we're shutting down so no imminent restart.
 	 */
-	snd_soc_flush_all_delayed_work(card);
+	snd_soc_card_flush_all_delayed_work(card);
 
 	snd_soc_dapm_shutdown(card);
 
@@ -1259,59 +1236,6 @@ int snd_soc_add_controls(struct snd_card *card, struct device *dev,
 	return 0;
 }
 
-/**
- * snd_soc_register_card - Register a card with the ASoC core
- *
- * @card: Card to register
- *
- */
-int snd_soc_register_card(struct snd_soc_card *card)
-{
-	if (!card->name || !card->dev)
-		return -EINVAL;
-
-	card->dapm = snd_soc_dapm_alloc(card->dev);
-	if (!card->dapm)
-		return -ENOMEM;
-
-	dev_set_drvdata(card->dev, card);
-
-	INIT_LIST_HEAD(&card->widget_list_head);
-	INIT_LIST_HEAD(&card->path_list_head);
-	INIT_LIST_HEAD(&card->dapm_list_head);
-	INIT_LIST_HEAD(&card->dapm_dirty_list_head);
-	INIT_LIST_HEAD(&card->aux_list_head);
-	INIT_LIST_HEAD(&card->component_list_head);
-	INIT_LIST_HEAD(&card->unbound_list);
-	INIT_LIST_HEAD(&card->rtd_list_head);
-
-	card->instantiated = 0;
-	mutex_init(&card->mutex);
-	mutex_init(&card->dapm_mutex);
-	mutex_init(&card->pcm_mutex);
-
-	guard(mutex)(&client_mutex);
-
-	return snd_soc_card_bind_call(card);
-}
-EXPORT_SYMBOL_GPL(snd_soc_register_card);
-
-/**
- * snd_soc_unregister_card - Unregister a card with the ASoC core
- *
- * @card: Card to unregister
- *
- */
-void snd_soc_unregister_card(struct snd_soc_card *card)
-{
-	guard(mutex)(&client_mutex);
-
-	snd_soc_card_unbind(card, false);
-
-	dev_dbg(card->dev, "ASoC: Unregistered card '%s'\n", card->name);
-}
-EXPORT_SYMBOL_GPL(snd_soc_unregister_card);
-
 /*
  * Simplify DAI link configuration by removing ".-1" from device names
  * and sanitizing names.
@@ -1376,171 +1300,6 @@ char *snd_soc_fmt_multiple_name(struct device *dev, struct snd_soc_dai_driver *d
 
 	return devm_kstrdup(dev, dai_drv->name, GFP_KERNEL);
 }
-
-/* Retrieve a card's name from device tree */
-int snd_soc_of_parse_card_name(struct snd_soc_card *card,
-			       const char *propname)
-{
-	struct device_node *np;
-	int ret;
-
-	if (!card->dev) {
-		pr_err("card->dev is not set before calling %s\n", __func__);
-		return -EINVAL;
-	}
-
-	np = card->dev->of_node;
-
-	ret = of_property_read_string_index(np, propname, 0, &card->name);
-	/*
-	 * EINVAL means the property does not exist. This is fine providing
-	 * card->name was previously set, which is checked later in
-	 * snd_soc_register_card.
-	 */
-	if (ret < 0 && ret != -EINVAL) {
-		dev_err(card->dev,
-			"ASoC: Property '%s' could not be read: %d\n",
-			propname, ret);
-		return ret;
-	}
-
-	return 0;
-}
-EXPORT_SYMBOL_GPL(snd_soc_of_parse_card_name);
-
-static const struct snd_soc_dapm_widget simple_widgets[] = {
-	SND_SOC_DAPM_MIC("Microphone", NULL),
-	SND_SOC_DAPM_LINE("Line", NULL),
-	SND_SOC_DAPM_HP("Headphone", NULL),
-	SND_SOC_DAPM_SPK("Speaker", NULL),
-};
-
-int snd_soc_of_parse_audio_simple_widgets(struct snd_soc_card *card,
-					  const char *propname)
-{
-	struct device_node *np = card->dev->of_node;
-	struct snd_soc_dapm_widget *widgets;
-	const char *template, *wname;
-	int i, j, num_widgets;
-
-	num_widgets = of_property_count_strings(np, propname);
-	if (num_widgets < 0) {
-		dev_err(card->dev,
-			"ASoC: Property '%s' does not exist\n",	propname);
-		return -EINVAL;
-	}
-	if (!num_widgets) {
-		dev_err(card->dev, "ASoC: Property '%s's length is zero\n",
-			propname);
-		return -EINVAL;
-	}
-	if (num_widgets & 1) {
-		dev_err(card->dev,
-			"ASoC: Property '%s' length is not even\n", propname);
-		return -EINVAL;
-	}
-
-	num_widgets /= 2;
-
-	widgets = devm_kzalloc_objs(card->dev, *widgets, num_widgets);
-	if (!widgets) {
-		dev_err(card->dev,
-			"ASoC: Could not allocate memory for widgets\n");
-		return -ENOMEM;
-	}
-
-	for (i = 0; i < num_widgets; i++) {
-		int ret = of_property_read_string_index(np, propname,
-							2 * i, &template);
-		if (ret) {
-			dev_err(card->dev,
-				"ASoC: Property '%s' index %d read error:%d\n",
-				propname, 2 * i, ret);
-			return -EINVAL;
-		}
-
-		for (j = 0; j < ARRAY_SIZE(simple_widgets); j++) {
-			if (!strncmp(template, simple_widgets[j].name,
-				     strlen(simple_widgets[j].name))) {
-				widgets[i] = simple_widgets[j];
-				break;
-			}
-		}
-
-		if (j >= ARRAY_SIZE(simple_widgets)) {
-			dev_err(card->dev,
-				"ASoC: DAPM widget '%s' is not supported\n",
-				template);
-			return -EINVAL;
-		}
-
-		ret = of_property_read_string_index(np, propname,
-						    (2 * i) + 1,
-						    &wname);
-		if (ret) {
-			dev_err(card->dev,
-				"ASoC: Property '%s' index %d read error:%d\n",
-				propname, (2 * i) + 1, ret);
-			return -EINVAL;
-		}
-
-		widgets[i].name = wname;
-	}
-
-	card->of_dapm_widgets = widgets;
-	card->num_of_dapm_widgets = num_widgets;
-
-	return 0;
-}
-EXPORT_SYMBOL_GPL(snd_soc_of_parse_audio_simple_widgets);
-
-int snd_soc_of_parse_pin_switches(struct snd_soc_card *card, const char *prop)
-{
-	const unsigned int nb_controls_max = 16;
-	const char **strings, *control_name;
-	struct snd_kcontrol_new *controls;
-	struct device *dev = card->dev;
-	unsigned int i, nb_controls;
-	int ret;
-
-	if (!of_property_present(dev->of_node, prop))
-		return 0;
-
-	strings = devm_kzalloc_objs(dev, *strings, nb_controls_max);
-	if (!strings)
-		return -ENOMEM;
-
-	ret = of_property_read_string_array(dev->of_node, prop,
-					    strings, nb_controls_max);
-	if (ret < 0)
-		return ret;
-
-	nb_controls = (unsigned int)ret;
-
-	controls = devm_kzalloc_objs(dev, *controls, nb_controls);
-	if (!controls)
-		return -ENOMEM;
-
-	for (i = 0; i < nb_controls; i++) {
-		control_name = devm_kasprintf(dev, GFP_KERNEL,
-					      "%s Switch", strings[i]);
-		if (!control_name)
-			return -ENOMEM;
-
-		controls[i].iface = SNDRV_CTL_ELEM_IFACE_MIXER;
-		controls[i].name = control_name;
-		controls[i].info = snd_soc_dapm_info_pin_switch;
-		controls[i].get = snd_soc_dapm_get_pin_switch;
-		controls[i].put = snd_soc_dapm_put_pin_switch;
-		controls[i].private_value = (unsigned long)strings[i];
-	}
-
-	card->controls = controls;
-	card->num_controls = nb_controls;
-
-	return 0;
-}
-EXPORT_SYMBOL_GPL(snd_soc_of_parse_pin_switches);
 
 int snd_soc_of_get_slot_mask(struct device_node *np,
 			     const char *prop_name,
@@ -1617,126 +1376,6 @@ void snd_soc_of_parse_node_prefix(struct device_node *np,
 	codec_conf->name_prefix	= str;
 }
 EXPORT_SYMBOL_GPL(snd_soc_of_parse_node_prefix);
-
-int snd_soc_of_parse_audio_routing(struct snd_soc_card *card,
-				   const char *propname)
-{
-	struct device_node *np = card->dev->of_node;
-	int num_routes;
-	struct snd_soc_dapm_route *routes;
-	int i;
-
-	num_routes = of_property_count_strings(np, propname);
-	if (num_routes < 0 || num_routes & 1) {
-		dev_err(card->dev,
-			"ASoC: Property '%s' does not exist or its length is not even\n",
-			propname);
-		return -EINVAL;
-	}
-	num_routes /= 2;
-
-	routes = devm_kzalloc_objs(card->dev, *routes, num_routes);
-	if (!routes) {
-		dev_err(card->dev,
-			"ASoC: Could not allocate DAPM route table\n");
-		return -ENOMEM;
-	}
-
-	for (i = 0; i < num_routes; i++) {
-		int ret = of_property_read_string_index(np, propname,
-							2 * i, &routes[i].sink);
-		if (ret) {
-			dev_err(card->dev,
-				"ASoC: Property '%s' index %d could not be read: %d\n",
-				propname, 2 * i, ret);
-			return -EINVAL;
-		}
-		ret = of_property_read_string_index(np, propname,
-			(2 * i) + 1, &routes[i].source);
-		if (ret) {
-			dev_err(card->dev,
-				"ASoC: Property '%s' index %d could not be read: %d\n",
-				propname, (2 * i) + 1, ret);
-			return -EINVAL;
-		}
-	}
-
-	card->num_of_dapm_routes = num_routes;
-	card->of_dapm_routes = routes;
-
-	return 0;
-}
-EXPORT_SYMBOL_GPL(snd_soc_of_parse_audio_routing);
-
-int snd_soc_of_parse_aux_devs(struct snd_soc_card *card, const char *propname)
-{
-	struct device_node *node = card->dev->of_node;
-	struct snd_soc_aux_dev *aux;
-	int num, i;
-
-	num = of_count_phandle_with_args(node, propname, NULL);
-	if (num == -ENOENT) {
-		return 0;
-	} else if (num < 0) {
-		dev_err(card->dev, "ASOC: Property '%s' could not be read: %d\n",
-			propname, num);
-		return num;
-	}
-
-	aux = devm_kzalloc_objs(card->dev, *aux, num);
-	if (!aux)
-		return -ENOMEM;
-	card->aux_dev = aux;
-	card->num_aux_devs = num;
-
-	for_each_card_pre_auxs(card, i, aux) {
-		aux->dlc.of_node = of_parse_phandle(node, propname, i);
-		if (!aux->dlc.of_node)
-			return -EINVAL;
-	}
-
-	return 0;
-}
-EXPORT_SYMBOL_GPL(snd_soc_of_parse_aux_devs);
-
-int snd_soc_of_parse_ignore_suspend_widgets(struct snd_soc_card *card,
-					    const char *propname)
-{
-	struct device_node *np = card->dev->of_node;
-	int num_widgets;
-	const char **widgets;
-	int i;
-
-	num_widgets = of_property_count_strings(np, propname);
-	if (num_widgets < 0) {
-		dev_err(card->dev,
-			"ASoC: Property '%s' does not exist\n", propname);
-		return -EINVAL;
-	}
-
-	widgets = devm_kcalloc(card->dev, num_widgets, sizeof(char *), GFP_KERNEL);
-	if (!widgets)
-		return -ENOMEM;
-
-	for (i = 0; i < num_widgets; i++) {
-		const char *name;
-		int ret = of_property_read_string_index(np, propname, i, &name);
-
-		if (ret) {
-			dev_err(card->dev,
-				"ASoC: Property '%s' could not be read: %d\n",
-				propname, ret);
-			return -EINVAL;
-		}
-		widgets[i] = name;
-	}
-
-	card->num_of_ignore_suspend_widgets = num_widgets;
-	card->of_ignore_suspend_widgets = widgets;
-
-	return 0;
-}
-EXPORT_SYMBOL_GPL(snd_soc_of_parse_ignore_suspend_widgets);
 
 unsigned int snd_soc_daifmt_clock_provider_flipped(unsigned int dai_fmt)
 {
