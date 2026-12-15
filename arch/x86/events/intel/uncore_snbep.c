@@ -5929,12 +5929,9 @@ static struct uncore_event_desc spr_uncore_imc_events[] = {
 	{ /* end: all zeroes */ },
 };
 
-#define SPR_UNCORE_MMIO_COMMON_FORMAT()				\
-	SPR_UNCORE_COMMON_FORMAT()
-
 static struct intel_uncore_type spr_uncore_imc = {
-	SPR_UNCORE_MMIO_COMMON_FORMAT(),
 	.name			= "imc",
+	.attr_update		= uncore_alias_groups,
 	.fixed_ctr_bits		= 48,
 	.fixed_ctr		= SNR_IMC_MMIO_PMON_FIXED_CTR,
 	.fixed_ctl		= SNR_IMC_MMIO_PMON_FIXED_CTL,
@@ -6027,8 +6024,8 @@ static struct intel_uncore_type spr_uncore_cxldp = {
 };
 
 static struct intel_uncore_type spr_uncore_hbm = {
-	SPR_UNCORE_COMMON_FORMAT(),
 	.name			= "hbm",
+	.attr_update		= uncore_alias_groups,
 };
 
 #define UNCORE_SPR_NUM_UNCORE_TYPES		15
@@ -6513,8 +6510,8 @@ static struct uncore_event_desc gnr_uncore_imc_events[] = {
 };
 
 static struct intel_uncore_type gnr_uncore_imc = {
-	SPR_UNCORE_MMIO_COMMON_FORMAT(),
 	.name			= "imc",
+	.attr_update		= uncore_alias_groups,
 	.fixed_ctr_bits		= 48,
 	.fixed_ctr		= SNR_IMC_MMIO_PMON_FIXED_CTR,
 	.fixed_ctl		= SNR_IMC_MMIO_PMON_FIXED_CTL,
