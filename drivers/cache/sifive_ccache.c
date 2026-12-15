@@ -332,13 +332,13 @@ static int __init sifive_ccache_init(void)
 	ccache_cache_ops.get_priv_group = ccache_get_priv_group;
 	riscv_set_cacheinfo_ops(&ccache_cache_ops);
 
-#ifdef CONFIG_DEBUG_FS
-	setup_sifive_debug();
-#endif
-
 	rc = platform_driver_register(&sifive_ccache_driver);
 	if (rc)
 		goto err_unmap;
+
+#ifdef CONFIG_DEBUG_FS
+	setup_sifive_debug();
+#endif
 
 	of_node_put(np);
 
