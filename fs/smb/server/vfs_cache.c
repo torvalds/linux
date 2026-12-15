@@ -2250,11 +2250,23 @@ void ksmbd_close_session_fds(struct ksmbd_work *work)
 
 int ksmbd_init_global_file_table(void)
 {
+	static struct lock_class_key global_ft_lock_key;
+	int ret;
+
 	INIT_DELAYED_WORK(&oplock_break_timer_work, ksmbd_oplock_break_timer);
 	oplock_break_timer_pending = false;
 	if (create_proc_files())
 		pr_warn("Unable to create files procfs entry\n");
-	return ksmbd_init_file_table(&global_ft);
+	ret = ksmbd_init_file_table(&global_ft);
+	if (ret)
+		return ret;
+
+	/*
+	 * global_ft.lock may be taken while a session file table lock is
+	 * held, never the other way around.
+	 */
+	lockdep_set_class(&global_ft.lock, &global_ft_lock_key);
+	return 0;
 }
 
 void ksmbd_free_global_file_table(void)
