@@ -88,6 +88,7 @@ properties:
               - fsl,imx-audio-wm8962
               - fsl,imx-audio-wm8958
               - fsl,imx-audio-spdif
+              - fsl,imx95-navq-wm8962
 
   model:
     $ref: /schemas/types.yaml#/definitions/string
