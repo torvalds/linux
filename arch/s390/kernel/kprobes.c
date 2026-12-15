@@ -21,9 +21,7 @@
 #include <linux/slab.h>
 #include <linux/hardirq.h>
 #include <linux/ftrace.h>
-#include <linux/execmem.h>
 #include <asm/text-patching.h>
-#include <asm/set_memory.h>
 #include <asm/sections.h>
 #include <asm/dis.h>
 #include "entry.h"
@@ -32,20 +30,6 @@ DEFINE_PER_CPU(struct kprobe *, current_kprobe);
 DEFINE_PER_CPU(struct kprobe_ctlblk, kprobe_ctlblk);
 
 struct kretprobe_blackpoint kretprobe_blacklist[] = { };
-
-void *alloc_insn_page(void)
-{
-	void *page;
-
-	page = execmem_alloc(EXECMEM_KPROBES, PAGE_SIZE);
-	if (!page)
-		return NULL;
-	if (set_memory_rox((unsigned long)page, 1)) {
-		execmem_free(page);
-		return NULL;
-	}
-	return page;
-}
 
 static void copy_instruction(struct kprobe *p)
 {
@@ -464,6 +448,9 @@ int kprobe_exceptions_notify(struct notifier_block *self,
 	struct die_args *args = (struct die_args *) data;
 	struct pt_regs *regs = args->regs;
 	int ret = NOTIFY_DONE;
+
+	if (user_mode(regs))
+		return NOTIFY_DONE;
 
 	if (regs->psw.mask & (PSW_MASK_IO | PSW_MASK_EXT))
 		local_irq_disable();

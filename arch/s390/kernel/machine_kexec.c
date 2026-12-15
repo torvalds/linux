@@ -151,16 +151,17 @@ void crash_free_reserved_phys_range(unsigned long begin, unsigned long end)
 
 static void crash_protect_pages(int protect)
 {
-	unsigned long size;
+	unsigned long addr, size;
 	int rc;
 
 	if (!crashk_res.end)
 		return;
+	addr = (unsigned long)__va(crashk_res.start);
 	size = resource_size(&crashk_res);
 	if (protect)
-		rc = set_memory_ro(crashk_res.start, size >> PAGE_SHIFT);
+		rc = set_memory_ro(addr, size >> PAGE_SHIFT);
 	else
-		rc = set_memory_rw(crashk_res.start, size >> PAGE_SHIFT);
+		rc = set_memory_rw(addr, size >> PAGE_SHIFT);
 	if (rc)
 		pr_warn("Failed to %sprotect crashkernel memory: %d\n",	protect ? "" : "un", rc);
 }

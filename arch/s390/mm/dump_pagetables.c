@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
 #include <linux/cpufeature.h>
-#include <linux/set_memory.h>
 #include <linux/ptdump.h>
 #include <linux/seq_file.h>
 #include <linux/debugfs.h>
@@ -31,7 +30,7 @@ struct pg_state {
 	struct ptdump_state ptdump;
 	struct seq_file *seq;
 	int level;
-	unsigned int current_prot;
+	unsigned long current_prot;
 	bool check_wx;
 	unsigned long wx_pages;
 	unsigned long start_address;
@@ -54,7 +53,7 @@ struct pg_state {
 		seq_puts(__m, fmt);		\
 })
 
-static void print_prot(struct seq_file *m, unsigned int pr, int level)
+static void print_prot(struct seq_file *m, unsigned long pr, int level)
 {
 	static const char * const level_name[] =
 		{ "ASCE", "PGD", "PUD", "PMD", "PTE" };
@@ -65,7 +64,10 @@ static void print_prot(struct seq_file *m, unsigned int pr, int level)
 		return;
 	}
 	pt_dump_seq_puts(m, (pr & _PAGE_PROTECT) ? "RO " : "RW ");
-	pt_dump_seq_puts(m, (pr & _PAGE_NOEXEC) ? "NX\n" : "X\n");
+	pt_dump_seq_puts(m, (pr & _PAGE_NOEXEC) ? "NX" : "X");
+	if (pr & mio_wb_bit_mask)
+		pt_dump_seq_puts(m, " WC");
+	pt_dump_seq_puts(m, "\n");
 }
 
 static void note_prot_wx(struct pg_state *st, unsigned long addr)
@@ -92,7 +94,7 @@ static void note_prot_wx(struct pg_state *st, unsigned long addr)
 	st->wx_pages += (addr - st->start_address) / PAGE_SIZE;
 }
 
-static void note_page_update_state(struct pg_state *st, unsigned long addr, unsigned int prot, int level)
+static void note_page_update_state(struct pg_state *st, unsigned long addr, unsigned long prot, int level)
 {
 	struct seq_file *m = st->seq;
 
@@ -114,11 +116,11 @@ static void note_page(struct ptdump_state *pt_st, unsigned long addr, int level,
 	unsigned long delta;
 	struct pg_state *st;
 	struct seq_file *m;
-	unsigned int prot;
+	unsigned long prot;
 
 	st = container_of(pt_st, struct pg_state, ptdump);
 	m = st->seq;
-	prot = val & (_PAGE_PROTECT | _PAGE_NOEXEC);
+	prot = val & (_PAGE_PROTECT | _PAGE_NOEXEC | mio_wb_bit_mask);
 	if (level == 4 && (val & _PAGE_INVALID))
 		prot = _PAGE_INVALID;
 	/* For pmd_none() & friends val gets passed as zero. */
@@ -247,9 +249,7 @@ static int ptdump_show(struct seq_file *m, void *v)
 		.marker = markers,
 	};
 
-	mutex_lock(&cpa_mutex);
 	ptdump_walk_pgd(&st.ptdump, &init_mm, NULL);
-	mutex_unlock(&cpa_mutex);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(ptdump);
