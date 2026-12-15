@@ -994,7 +994,16 @@ ctrl_put:
 }
 EXPORT_SYMBOL_GPL(nvmet_sq_create);
 
-void nvmet_sq_destroy(struct nvmet_sq *sq)
+/**
+ * nvmet_sq_kill - start tearing down a submission queue
+ * @sq: queue to tear down
+ *
+ * Stop new requests on @sq without waiting for the grace period that
+ * confirms it.  Callers tearing down many queues kill them all first, so
+ * that the grace periods overlap, and then call nvmet_sq_destroy_killed()
+ * on each.
+ */
+void nvmet_sq_kill(struct nvmet_sq *sq)
 {
 	struct nvmet_ctrl *ctrl = sq->ctrl;
 
@@ -1005,6 +1014,17 @@ void nvmet_sq_destroy(struct nvmet_sq *sq)
 	if (ctrl && ctrl->sqs && ctrl->sqs[0] == sq)
 		nvmet_async_events_failall(ctrl);
 	percpu_ref_kill_and_confirm(&sq->ref, nvmet_confirm_sq);
+}
+EXPORT_SYMBOL_GPL(nvmet_sq_kill);
+
+/**
+ * nvmet_sq_destroy_killed - finish tearing down a submission queue
+ * @sq: queue already passed to nvmet_sq_kill()
+ */
+void nvmet_sq_destroy_killed(struct nvmet_sq *sq)
+{
+	struct nvmet_ctrl *ctrl;
+
 	wait_for_completion(&sq->confirm_done);
 	wait_for_completion(&sq->free_done);
 	percpu_ref_exit(&sq->ref);
@@ -1032,6 +1052,13 @@ void nvmet_sq_destroy(struct nvmet_sq *sq)
 		nvmet_ctrl_put(ctrl);
 		sq->ctrl = NULL; /* allows reusing the queue later */
 	}
+}
+EXPORT_SYMBOL_GPL(nvmet_sq_destroy_killed);
+
+void nvmet_sq_destroy(struct nvmet_sq *sq)
+{
+	nvmet_sq_kill(sq);
+	nvmet_sq_destroy_killed(sq);
 }
 EXPORT_SYMBOL_GPL(nvmet_sq_destroy);
 

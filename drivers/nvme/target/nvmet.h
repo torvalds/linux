@@ -616,6 +616,8 @@ void nvmet_sq_setup(struct nvmet_ctrl *ctrl, struct nvmet_sq *sq, u16 qid,
 		u16 size);
 u16 nvmet_sq_create(struct nvmet_ctrl *ctrl, struct nvmet_sq *sq,
 	struct nvmet_cq *cq, u16 qid, u16 size);
+void nvmet_sq_kill(struct nvmet_sq *sq);
+void nvmet_sq_destroy_killed(struct nvmet_sq *sq);
 void nvmet_sq_destroy(struct nvmet_sq *sq);
 int nvmet_sq_init(struct nvmet_sq *sq, struct nvmet_cq *cq);
 
