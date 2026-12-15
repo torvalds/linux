@@ -5938,29 +5938,9 @@ static struct intel_uncore_type spr_uncore_imc = {
 	.event_descs		= spr_uncore_imc_events,
 };
 
-static void spr_uncore_pci_enable_event(struct intel_uncore_box *box,
-					struct perf_event *event)
-{
-	struct pci_dev *pdev = box->pci_dev;
-	struct hw_perf_event *hwc = &event->hw;
-
-	pci_write_config_dword(pdev, hwc->config_base + 4, (u32)(hwc->config >> 32));
-	pci_write_config_dword(pdev, hwc->config_base, (u32)hwc->config);
-}
-
-static struct intel_uncore_ops spr_uncore_pci_ops = {
-	.init_box		= intel_generic_uncore_pci_init_box,
-	.disable_box		= intel_generic_uncore_pci_disable_box,
-	.enable_box		= intel_generic_uncore_pci_enable_box,
-	.disable_event		= intel_generic_uncore_pci_disable_event,
-	.enable_event		= spr_uncore_pci_enable_event,
-	.read_counter		= intel_generic_uncore_pci_read_counter,
-};
-
 #define SPR_UNCORE_PCI_COMMON_FORMAT()			\
 	SPR_UNCORE_COMMON_FORMAT(),			\
-	.ctl_offs8		= 1,			\
-	.ops			= &spr_uncore_pci_ops
+	.ctl_offs8		= 1
 
 static struct intel_uncore_type spr_uncore_m2m = {
 	SPR_UNCORE_PCI_COMMON_FORMAT(),
@@ -6090,7 +6070,7 @@ static struct intel_uncore_type spr_uncore_upi = {
 	.event_mask_ext		= SPR_RAW_EVENT_MASK_EXT,
 	.format_group		= &spr_uncore_raw_format_group,
 	.ctl_offs8		= 1,
-	.ops			= &spr_uncore_pci_ops,
+	.ops			= &intel_generic_uncore_pci_ops,
 	.name			= "upi",
 	.attr_update		= spr_upi_attr_update,
 	.get_topology		= spr_upi_get_topology,
@@ -6109,6 +6089,7 @@ static struct intel_uncore_type spr_uncore_upi = {
 
 static struct intel_uncore_type spr_uncore_m3upi = {
 	SPR_UNCORE_PCI_COMMON_FORMAT(),
+	.ops			= &intel_generic_uncore_pci_ops,
 	.name			= "m3upi",
 	.type_id		= UNCORE_SPR_M3UPI,
 	.num_counters		= 4,
