@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
 
+import os
 import socket
 import struct
+import tempfile
 import time
 from lib.py import bkg, ip, ksft_exit, ksft_run, ksft_eq, ksft_ge, ksft_true, KsftSkipEx
 from lib.py import ksft_in, ksft_not_in, ksft_not_none
@@ -17,6 +19,12 @@ ETH_TEST_MULTICAST_STR = '01:00:5e:01:01:01'
 ETH_TEST_MULTICAST = bytes.fromhex(ETH_TEST_MULTICAST_STR.replace(':', ''))
 ETH_PEER_MULTICAST_STR = '01:00:5e:02:02:02'
 ETH_PEER_MULTICAST = bytes.fromhex(ETH_PEER_MULTICAST_STR.replace(':', ''))
+
+NLMSG_ERROR = 2
+NLMSG_DONE = 3
+RTM_GETADDR = 22
+NLM_F_REQUEST = 0x1
+NLM_F_DUMP = 0x300
 
 
 def _users_for(rtnl: RtnlAddrFamily, family: int, grp: bytes, ifindex: int):
@@ -171,6 +179,80 @@ def dump_mcaddr_l2_check() -> None:
             ksft_in(ETH_PEER_MULTICAST,
                     {addr['multicast'] for addr in addresses},
                     "target-netnsid did not dump the peer device")
+
+
+def _dump_addr_ifindexes(family: int, after_round) -> list[int]:
+    """
+    RTM_GETADDR dump on a raw socket, so that after_round() runs between
+    two rounds. Return the ifindex of each address.
+    """
+
+    ifindexes = []
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW,
+                       socket.NETLINK_ROUTE) as sock:
+        sock.send(struct.pack("=LHHLLB3xI", 16 + 8, RTM_GETADDR,
+                              NLM_F_REQUEST | NLM_F_DUMP, 1, 0, family, 0))
+        while True:
+            buf = sock.recv(65536)
+            off = 0
+            while off < len(buf):
+                length, msg_type = struct.unpack_from("=LH", buf, off)
+                if msg_type in (NLMSG_DONE, NLMSG_ERROR):
+                    err = struct.unpack_from("=i", buf, off + 16)[0]
+                    if err < 0:
+                        raise OSError(-err, os.strerror(-err))
+                    return ifindexes
+                # ifa_index of the ifaddrmsg after the 16 byte nlmsghdr
+                ifindexes.append(struct.unpack_from("=I", buf, off + 20)[0])
+                off += (length + 3) & ~3
+            after_round(ifindexes[-1])
+
+
+def _addr_dump_unregister(family: int, addrs: list[str], addr2: str) -> None:
+    with NetNS() as ns, NetNSEnter(str(ns)):
+        ip("link add name dummy1 type dummy")
+        ip("link add name dummy2 type dummy")
+        idx1 = socket.if_nametoindex("dummy1")
+        idx2 = socket.if_nametoindex("dummy2")
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as f:
+            f.writelines(f"addr add {addr} dev dummy1\n" for addr in addrs)
+            f.flush()
+            ip(f"-batch {f.name}")
+        ip(f"addr add {addr2} dev dummy2")
+
+        deleted = False
+
+        def del_dummy1(last_ifindex):
+            nonlocal deleted
+            # The next round is queued before recv() returns, so dummy1
+            # needs more addresses than the first two rounds can hold.
+            if last_ifindex == idx1 and not deleted:
+                ip("link del dummy1")
+                deleted = True
+
+        ifindexes = _dump_addr_ifindexes(family, del_dummy1)
+        ksft_true(deleted, "dump did not stop in dummy1")
+        ksft_eq(ifindexes.count(idx2), 1, "dump skipped the dummy2 address")
+
+
+def dump_addr_unregister_check() -> None:
+    """
+    Delete the device an IPv4 address dump stopped in. The dump must still
+    return the address of the next device.
+    """
+
+    addrs = [f"10.1.{i // 256}.{i % 256}/32" for i in range(1000)]
+    _addr_dump_unregister(socket.AF_INET, addrs, "10.2.0.1/24")
+
+
+def dump_addr6_unregister_check() -> None:
+    """
+    Delete the device an IPv6 address dump stopped in. The dump must still
+    return the address of the next device.
+    """
+
+    addrs = [f"2001:db8:1::{i:x}/128 nodad" for i in range(1000)]
+    _addr_dump_unregister(socket.AF_INET6, addrs, "2001:db8:2::1/64 nodad")
 
 
 def ipv4_devconf_notify() -> None:
@@ -493,6 +575,7 @@ def ipv6_verify_inter_scope_addr_order() -> None:
 
 def main() -> None:
     ksft_run([dump_mcaddr_check, dump_mcaddr6_check, dump_mcaddr_l2_check,
+              dump_addr_unregister_check, dump_addr6_unregister_check,
               ipv4_devconf_notify,
               ipv6_route_del_reason_expired,
               ipv6_route_del_reason_ra_withdrawn,
