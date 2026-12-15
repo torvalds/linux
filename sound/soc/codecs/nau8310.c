@@ -1063,7 +1063,7 @@ static int nau8310_hw_params(struct snd_pcm_substream *substream,
 	}
 	ret = nau8310_clock_config(nau8310, fs, nau8310->mclk);
 	if (ret)
-		return -EINVAL;
+		return ret;
 
 	switch (params_width(params)) {
 	case 16:
