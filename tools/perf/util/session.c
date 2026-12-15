@@ -56,6 +56,7 @@ static int perf_session__deliver_event(struct perf_session *session,
 static int perf_session__open(struct perf_session *session)
 {
 	struct perf_data *data = session->data;
+	struct evsel *evsel;
 
 	if (perf_session__read_header(session) < 0) {
 		pr_err("incompatible file format (rerun with -v to learn more)\n");
@@ -72,6 +73,19 @@ static int perf_session__open(struct perf_session *session)
 
 	if (perf_header__has_feat(&session->header, HEADER_STAT))
 		return 0;
+
+	if (session->evlist) {
+		evlist__for_each_entry(session->evlist, evsel) {
+			if (evsel__is_offcpu_event(evsel)) {
+				/*
+				 * Off-cpu events are synthesized at the end of
+				 * the session and may reference exited threads.
+				 */
+				symbol_conf.keep_exited_threads = true;
+				break;
+			}
+		}
+	}
 
 	if (!evlist__valid_sample_type(session->evlist)) {
 		pr_err("non matching sample_type\n");
