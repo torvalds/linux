@@ -42,19 +42,28 @@ struct server_ctrl_struct {
 };
 
 static DEFINE_MUTEX(ctrl_lock);
+/* Protects the strings in server_conf.conf[] */
+DEFINE_MUTEX(server_conf_lock);
 
 static int ___server_conf_set(int idx, char *val)
 {
+	char *new, *old;
+
 	if (idx >= ARRAY_SIZE(server_conf.conf))
 		return -EINVAL;
 
 	if (!val || val[0] == 0x00)
 		return -EINVAL;
 
-	kfree(server_conf.conf[idx]);
-	server_conf.conf[idx] = kstrdup(val, KSMBD_DEFAULT_GFP);
-	if (!server_conf.conf[idx])
+	new = kstrdup(val, KSMBD_DEFAULT_GFP);
+	if (!new)
 		return -ENOMEM;
+
+	mutex_lock(&server_conf_lock);
+	old = server_conf.conf[idx];
+	server_conf.conf[idx] = new;
+	mutex_unlock(&server_conf_lock);
+	kfree(old);
 	return 0;
 }
 
@@ -572,10 +581,12 @@ static void server_conf_free(void)
 {
 	int i;
 
+	mutex_lock(&server_conf_lock);
 	for (i = 0; i < ARRAY_SIZE(server_conf.conf); i++) {
 		kfree(server_conf.conf[i]);
 		server_conf.conf[i] = NULL;
 	}
+	mutex_unlock(&server_conf_lock);
 }
 
 static int server_conf_init(void)

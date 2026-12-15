@@ -57,6 +57,7 @@ struct ksmbd_server_config {
 };
 
 extern struct ksmbd_server_config server_conf;
+extern struct mutex server_conf_lock;
 
 int ksmbd_set_netbios_name(char *v);
 int ksmbd_set_server_string(char *v);
