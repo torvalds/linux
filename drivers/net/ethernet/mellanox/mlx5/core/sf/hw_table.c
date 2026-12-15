@@ -22,6 +22,7 @@ struct mlx5_sf_hwc_table {
 	int max_fn;
 	u16 start_fn_id;
 	u32 controller;
+	u32 pfnum; /* SPF only */
 };
 
 enum {
@@ -40,10 +41,21 @@ static struct mlx5_sf_hwc_table *
 mlx5_sf_controller_to_hwc(struct mlx5_core_dev *dev, u32 controller, u32 pfnum)
 {
 	struct mlx5_sf_hw_table *table = dev->priv.sf_hw_table;
+	struct mlx5_eswitch *esw = dev->priv.eswitch;
+	struct mlx5_esw_functions *esw_funcs;
 	int i;
 
+	/* If shared fdb is destroyed, phys_port_ctrl_num is reset to 0.
+	 * So use ctrl_num directly which is read from firmware.
+	 */
+	esw_funcs = &esw->esw_funcs;
+	if (controller == esw_funcs->ctrl_num &&
+	    pfnum == mlx5_esw_get_self_pf_pfnum(esw))
+		return &table->hwc[MLX5_SF_HWC_LOCAL];
+
 	for (i = MLX5_SF_HWC_FIRST_SPF; i < table->num_hwc; i++) {
-		if (table->hwc[i].controller == controller)
+		if (table->hwc[i].controller == controller &&
+		    table->hwc[i].pfnum == pfnum)
 			return &table->hwc[i];
 	}
 
@@ -148,7 +160,7 @@ int mlx5_sf_hw_table_sf_alloc(struct mlx5_core_dev *dev, u32 controller,
 	if (err)
 		goto vhca_err;
 
-	if (controller) {
+	if (mlx5_esw_sf_is_external(dev->priv.eswitch, controller, pfnum)) {
 		/* If this SF is for external controller, SF manager
 		 * needs to arm firmware to receive the events.
 		 */
@@ -339,10 +351,14 @@ int mlx5_sf_hw_table_init(struct mlx5_core_dev *dev)
 		goto hwc_init_err;
 
 	for (i = 0; i < num_spfs; i++) {
-		u16 spf_max_sfs, spf_base_id, host_number;
+		u16 spf_max_sfs, spf_base_id, host_number, spf_pfnum;
 		int hwc_idx = MLX5_SF_HWC_FIRST_SPF + i;
 
 		err = mlx5_esw_spf_get_host_number(dev, i, &host_number);
+		if (err)
+			goto hwc_init_err;
+
+		err = mlx5_esw_spf_get_pf_num(dev, i, &spf_pfnum);
 		if (err)
 			goto hwc_init_err;
 
@@ -352,6 +368,7 @@ int mlx5_sf_hw_table_init(struct mlx5_core_dev *dev)
 			goto hwc_init_err;
 
 		table->hwc[hwc_idx].controller = host_number + 1;
+		table->hwc[hwc_idx].pfnum = spf_pfnum;
 		err = mlx5_sf_hw_table_hwc_init(&table->hwc[hwc_idx],
 						spf_max_sfs, spf_base_id);
 		if (err)
