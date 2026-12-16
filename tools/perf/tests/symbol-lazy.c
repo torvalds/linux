@@ -51,7 +51,8 @@ static int test__symbol_lazy_choice(struct test_suite *test __maybe_unused,
 				cases[i].type, "b");
 		if (!b ||
 		    symbol__choice_needs_names(a, b) != cases[i].needs_names ||
-		    symbol__choice_needs_names(b, a) != cases[i].needs_names) {
+		    symbol__choice_needs_names(b, a) != cases[i].needs_names ||
+		    (symbol__attr_rank(a) == symbol__attr_rank(b)) != cases[i].needs_names) {
 			pr_debug("case %zu\n", i);
 			ret = TEST_FAIL;
 		}
