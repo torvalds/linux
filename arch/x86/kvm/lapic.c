@@ -1901,7 +1901,7 @@ static void limit_periodic_timer_frequency(struct kvm_lapic *apic)
 
 static void cancel_hv_timer(struct kvm_lapic *apic);
 
-static bool cancel_apic_timer(struct kvm_lapic *apic)
+static void cancel_apic_timer(struct kvm_lapic *apic)
 {
 	/*
 	 * Cancel the hypervisor timer *before* canceling the hrimter, as KVM
@@ -1914,29 +1914,27 @@ static bool cancel_apic_timer(struct kvm_lapic *apic)
 		cancel_hv_timer(apic);
 	preempt_enable();
 	hrtimer_cancel(&apic->lapic_timer.timer);
-
-	if (!atomic_read(&apic->lapic_timer.pending))
-		return false;
-
-	atomic_set(&apic->lapic_timer.pending, 0);
-	return true;
 }
 
 static void __kvm_lapic_reset_timer(struct kvm_lapic *apic, bool is_full_reload)
 {
 	struct kvm_timer *ktimer = &apic->lapic_timer;
 
+	cancel_apic_timer(apic);
+
 	/*
-	 * Preserve expired_tscdeadline if the timer itself was NOT pending and
+	 * Preserve expired_tscdeadline if the timer itself is NOT pending and
 	 * KVM isn't reloading all APIC state.  If a pending timer IRQ has been
 	 * moved from the timer to the PIR, IRR, or ISR, but hasn't been fully
 	 * delivered to the guest, then the expiration time is still needed by
-	 * kvm_wait_lapic_expire().  If the timer itself was pending, then that
-	 * pending IRQ has been canceled (and apic_timer_fn() already clobbered
+	 * kvm_wait_lapic_expire().  If the timer itself is pending, then that
+	 * pending IRQ is being dropped (and apic_timer_fn() already clobbered
 	 * expired_tscdeadline if there was an in-flight timer IRQ elsewhere).
 	 */
-	if (cancel_apic_timer(apic) || is_full_reload)
+	if (atomic_read(&ktimer->pending) || is_full_reload)
 		ktimer->expired_tscdeadline = 0;
+
+	atomic_set(&ktimer->pending, 0);
 
 	ktimer->period = 0;
 	ktimer->target_expiration = 0;
@@ -2613,7 +2611,7 @@ static int kvm_lapic_reg_write(struct kvm_lapic *apic, u32 reg, u32 val)
 		if (apic_lvtt_tscdeadline(apic))
 			break;
 
-		cancel_apic_timer(apic);
+		kvm_lapic_reset_timer(apic, false);
 		kvm_lapic_set_reg(apic, APIC_TMICT, val);
 		start_apic_timer(apic);
 		break;
@@ -2831,7 +2829,7 @@ void kvm_set_lapic_tscdeadline_msr(struct kvm_vcpu *vcpu, u64 data)
 	if (!kvm_apic_present(vcpu) || !apic_lvtt_tscdeadline(apic))
 		return;
 
-	cancel_apic_timer(apic);
+	kvm_lapic_reset_timer(apic, false);
 	apic->lapic_timer.tscdeadline = data;
 	start_apic_timer(apic);
 }
