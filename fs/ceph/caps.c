@@ -510,7 +510,9 @@ static void __cap_set_timeouts(struct ceph_mds_client *mdsc,
 /*
  * (Re)queue cap at the end of the delayed cap release list.
  *
- * If I_FLUSH is set, leave the inode at the front of the list.
+ * If I_FLUSH is set, leave the inode at the front of the list.  If
+ * I_DELAY_FIXED is set, leave it where it is: its check must not be put
+ * off by later requeues (see leave_idle_check_to_writeback()).
  *
  * Caller holds i_ceph_lock
  *    -> we take mdsc->cap_delay_lock
@@ -526,15 +528,49 @@ static void __cap_delay_requeue(struct ceph_mds_client *mdsc,
 	if (!mdsc->stopping) {
 		spin_lock(&mdsc->cap_delay_lock);
 		if (!list_empty(&ci->i_cap_delay_list)) {
-			if (ci->i_ceph_flags & CEPH_I_FLUSH)
+			if (ci->i_ceph_flags &
+			    (CEPH_I_FLUSH | CEPH_I_DELAY_FIXED))
 				goto no_change;
 			list_del_init(&ci->i_cap_delay_list);
 		}
+		clear_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
 		__cap_set_timeouts(mdsc, ci);
 		list_add_tail(&ci->i_cap_delay_list, &mdsc->cap_delay_list);
 no_change:
 		spin_unlock(&mdsc->cap_delay_lock);
 	}
+}
+
+/*
+ * Leave the early cap check of a closed file to its writeback?
+ *
+ * While dirty data is buffered under BUFFER, the check at
+ * caps_wanted_delay_min gives back the caps the file was opened for
+ * except BUFFER and CACHE, and flushes the dirty caps.  BUFFER then takes
+ * a second cap message and a second inode update in the MDS journal when
+ * the writeback completes.  The check at writeback completion
+ * (ceph_put_wrbuffer_cap_refs()) usually does all of it in one message.
+ *
+ * Only do so while BUFFER is issued.  Dirty pages without it (stored
+ * through a shared mapping while other clients write the file too, the
+ * MDS file lock in LOCK_MIX; BUFFER being revoked; LAZYIO standing in
+ * for it) must not hold up the check: the MDS can leave LOCK_MIX only
+ * once this client gives WR back.  With BUFFER issued the file lock is
+ * not in LOCK_MIX, and a client that wants to write makes the MDS revoke
+ * BUFFER, which starts the writeback.
+ *
+ * Not while a cap or snap flush is waiting to be sent again, which the
+ * check does on its way.
+ *
+ * Caller holds i_ceph_lock.
+ */
+static bool __idle_check_left_to_writeback(struct ceph_mds_client *mdsc,
+					   struct ceph_inode_info *ci)
+{
+	return !mdsc->stopping && ci->i_wrbuffer_ref &&
+	       !(ci->i_ceph_flags & (CEPH_I_KICK_FLUSH | CEPH_I_FLUSH_SNAPS |
+				     CEPH_I_FLUSH_FORCE)) &&
+	       (__ceph_caps_issued(ci, NULL) & CEPH_CAP_FILE_BUFFER);
 }
 
 /*
@@ -558,8 +594,18 @@ static void __cap_delay_requeue_idle(struct ceph_mds_client *mdsc,
 	if (!list_empty(&ci->i_cap_delay_list)) {
 		if (ci->i_ceph_flags & CEPH_I_FLUSH)
 			goto no_change;
+		/*
+		 * The check of an earlier close was left to the writeback,
+		 * and this one would be too: keep the time it got, or
+		 * closing the file again and again would put it off for
+		 * good.
+		 */
+		if ((ci->i_ceph_flags & CEPH_I_DELAY_FIXED) &&
+		    __idle_check_left_to_writeback(mdsc, ci))
+			goto no_change;
 		list_del_init(&ci->i_cap_delay_list);
 	}
+	clear_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
 	/*
 	 * Round up, so that the check does not come before the last
 	 * read or write is caps_wanted_delay_min seconds old.
@@ -586,8 +632,15 @@ static void __cap_delay_requeue_front(struct ceph_mds_client *mdsc,
 	doutc(mdsc->fsc->client, "%p %llx.%llx\n", inode, ceph_vinop(inode));
 	spin_lock(&mdsc->cap_delay_lock);
 	set_bit(CEPH_I_FLUSH_BIT, &ci->i_ceph_flags);
+	clear_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
 	if (!list_empty(&ci->i_cap_delay_list))
 		list_del_init(&ci->i_cap_delay_list);
+	/*
+	 * It is due now.  Left at a later time, it would hold up
+	 * everything behind it on the list until then, once another
+	 * cap check has flushed the dirty caps and cleared I_FLUSH.
+	 */
+	ci->i_hold_caps_max = jiffies;
 	list_add(&ci->i_cap_delay_list, &mdsc->cap_delay_list);
 	spin_unlock(&mdsc->cap_delay_lock);
 }
@@ -5052,6 +5105,45 @@ bad:
 }
 
 /*
+ * Leave the early cap check of a closed file to its writeback, if
+ * __idle_check_left_to_writeback() says so.
+ *
+ * Put the inode back on cap_delay_list, so that its caps still get
+ * checked about caps_wanted_delay_max later if the writeback does not
+ * come (e.g. periodic writeback turned off).  Keep that time
+ * (I_DELAY_FIXED): the MDS still has the old wanted caps, so every cap
+ * it sends for the inode in a reply would requeue the inode and could
+ * put the check off for good.  Another close keeps it as well, see
+ * __cap_delay_requeue_idle().
+ */
+static bool leave_idle_check_to_writeback(struct ceph_mds_client *mdsc,
+					  struct ceph_inode_info *ci)
+{
+	bool ret;
+
+	spin_lock(&ci->i_ceph_lock);
+	ret = __idle_check_left_to_writeback(mdsc, ci);
+	if (ret) {
+		spin_lock(&mdsc->cap_delay_lock);
+		if (list_empty(&ci->i_cap_delay_list)) {
+			__cap_set_timeouts(mdsc, ci);
+			set_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
+			list_add_tail(&ci->i_cap_delay_list,
+				      &mdsc->cap_delay_list);
+		} else if (!(ci->i_ceph_flags & CEPH_I_FLUSH)) {
+			/*
+			 * A new close or a requeue queued it meanwhile:
+			 * keep that time.  A flush comes first anyway.
+			 */
+			set_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
+		}
+		spin_unlock(&mdsc->cap_delay_lock);
+	}
+	spin_unlock(&ci->i_ceph_lock);
+	return ret;
+}
+
+/*
  * Process the expired end of one delayed cap list, whose entries were
  * queued @hold jiffies before they expire.
  *
@@ -5096,9 +5188,15 @@ static unsigned long check_delayed_caps_list(struct ceph_mds_client *mdsc,
 				    CHECK_CAPS_FLUSH : 0;
 
 			spin_unlock(&mdsc->cap_delay_lock);
-			doutc(cl, "on %p %llx.%llx\n", inode,
-			      ceph_vinop(inode));
-			ceph_check_caps(ci, flags);
+			if (!flags && list == &mdsc->cap_idle_delay_list &&
+			    leave_idle_check_to_writeback(mdsc, ci)) {
+				doutc(cl, "skip %p %llx.%llx with dirty data\n",
+				      inode, ceph_vinop(inode));
+			} else {
+				doutc(cl, "on %p %llx.%llx\n", inode,
+				      ceph_vinop(inode));
+				ceph_check_caps(ci, flags);
+			}
 			iput(inode);
 			spin_lock(&mdsc->cap_delay_lock);
 		}
@@ -5313,6 +5411,7 @@ int ceph_drop_caps_for_unlink(struct inode *inode)
 			      ceph_vinop(inode));
 			spin_lock(&mdsc->cap_delay_lock);
 			set_bit(CEPH_I_FLUSH_BIT, &ci->i_ceph_flags);
+			clear_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
 			if (!list_empty(&ci->i_cap_delay_list))
 				list_del_init(&ci->i_cap_delay_list);
 			list_add_tail(&ci->i_cap_delay_list,
