@@ -389,7 +389,13 @@ static void lo_complete_rq(struct request *rq)
 	struct loop_cmd *cmd = blk_mq_rq_to_pdu(rq);
 
 	if (cmd->ret < 0) {
-		blk_mq_end_request(rq, errno_to_blk_status(cmd->ret));
+		blk_status_t sts = BLK_STS_IOERR;
+
+		if (cmd->ret == -EOPNOTSUPP)
+			sts = BLK_STS_NOTSUPP;
+		else if (cmd->ret == -EINVAL)
+			sts = BLK_STS_INVAL;
+		blk_mq_end_request(rq, sts);
 		return;
 	}
 
