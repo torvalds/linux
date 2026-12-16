@@ -571,7 +571,8 @@ that value will be sign extended into 8 bytes.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``struct btf_type`` encoding requirement:
-  * ``name_off``: 0
+  * ``name_off``: 0 or, for ``BTF_LOC_PARAM_ADDR``, offset to a valid ELF
+    section name
   * ``info.kind_flag``: 0
   * ``info.kind``: BTF_KIND_LOC_PARAM
   * ``info.vlen``: number of 32-bit location value words
@@ -590,7 +591,13 @@ The ``flags`` field describes how to interpret ``values``:
   * ``BTF_LOC_PARAM_CONST`` describes a constant; the value is stored in
     low-word, high-word order when it requires 64 bits.
   * ``BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST`` describes an address offset
-    relative to the runtime base address of the kernel or module image.
+    relative to the runtime base address of the kernel image. When the type
+    has a name, the offset is relative to the runtime base address of the ELF
+    section with that name instead. This is used for relocatable objects like
+    kernel modules, whose sections are loaded separately, so there is no base
+    address of the whole object. For example, a ``BTF_KIND_LOC_PARAM`` named
+    ``.data`` with value ``0x40`` is the address ``0x40`` bytes from the start
+    of the loaded ``.data`` section.
   * ``BTF_LOC_PARAM_REG`` with one word describes a register number; with two
     words it describes a multi-register parameter.
   * ``BTF_LOC_PARAM_REG | BTF_LOC_PARAM_OFFSET`` describes an address held in

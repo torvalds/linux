@@ -232,7 +232,11 @@ struct btf_loc_param {
  *   of size, vlen and _SIGNED flag determines it. If the value requires
  *   64 bits it is stored in {lo,hi} order.
  * - a BTF_LOC_PARAM_ADDR|BTF_LOC_PARAM_CONST is an address that should be
- *   normalized with respect to kernel/module base address.
+ *   normalized with respect to kernel base address. If the type has a name,
+ *   it is the name of ELF section and the address should be normalized with
+ *   respect to the runtime base address of that section instead. That's the
+ *   case for relocatable objects like kernel modules, where sections are
+ *   loaded separately and there's no base address for the whole object.
  * - a BTF_LOC_PARAM_REG with vlen 1 is a simple register number;
  *   with vlen 2 it is a multi-register parameter.  Register numbers are
  *   numbers derived from DW_OP_reg values, i.e. 0 is DW_OP_reg0; since

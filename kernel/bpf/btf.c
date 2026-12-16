@@ -4837,7 +4837,13 @@ static s32 btf_loc_param_check_meta(struct btf_verifier_env *env,
 		return -EINVAL;
 	}
 
-	if (t->name_off) {
+	/*
+	 * Only an address can have a name, it's the section the address
+	 * is relative to.
+	 */
+	if (t->name_off &&
+	    (!(p->flags & BTF_LOC_PARAM_ADDR) ||
+	     !btf_name_valid(env, t->name_off))) {
 		btf_verifier_log_type(env, t, "Invalid name");
 		return -EINVAL;
 	}
