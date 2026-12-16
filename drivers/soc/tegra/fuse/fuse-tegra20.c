@@ -66,8 +66,7 @@ static u32 tegra20_fuse_read(struct tegra_fuse *fuse, unsigned int offset)
 	if (!dma_desc)
 		goto out;
 
-	dma_desc->callback = apb_dma_complete;
-	dma_desc->callback_param = fuse;
+	dmaengine_desc_set_callback(dma_desc, apb_dma_complete, NULL, fuse);
 
 	reinit_completion(&fuse->apbdma.wait);
 
@@ -89,7 +88,7 @@ out:
 
 static bool dma_filter(struct dma_chan *chan, void *filter_param)
 {
-	struct device_node *np = chan->device->dev->of_node;
+	struct device_node *np = dmaengine_get_provider_device(chan)->of_node;
 
 	return of_device_is_compatible(np, "nvidia,tegra20-apbdma");
 }
