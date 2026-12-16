@@ -524,9 +524,8 @@ static void yogabook_pdev_remove(struct platform_device *pdev)
 {
 	struct yogabook_data *data = platform_get_drvdata(pdev);
 
-	yogabook_remove(data);
 	free_irq(data->pen_touch_irq, data);
-	cancel_work_sync(&data->work);
+	yogabook_remove(data);
 	put_device(data->dig_dev);
 	put_device(data->kbd_dev);
 }
