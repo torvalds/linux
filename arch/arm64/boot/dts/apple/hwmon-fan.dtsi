@@ -6,7 +6,7 @@
  */
 
 &smc_hwmon {
-	fan-F0Ac {
+	fan-f0ac {
 		apple,key-id = "F0Ac";
 		label = "Fan";
 		apple,fan-minimum = "F0Mn";

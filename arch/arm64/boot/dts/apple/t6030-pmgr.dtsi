@@ -501,8 +501,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "dpa0";
-		apple,always-on;
 		power-domains = <&ps_audio_p>;
+		apple,always-on;
 	};
 
 	ps_dpa1: power-controller@2e8 {
@@ -511,8 +511,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "dpa1";
-		apple,always-on;
 		power-domains = <&ps_audio_p>;
+		apple,always-on;
 	};
 
 	ps_dpa2: power-controller@2f0 {
@@ -521,8 +521,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "dpa2";
-		apple,always-on;
 		power-domains = <&ps_audio_p>;
+		apple,always-on;
 	};
 
 	ps_dpa3: power-controller@2f8 {
@@ -531,8 +531,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "dpa3";
-		apple,always-on;
 		power-domains = <&ps_audio_p>;
+		apple,always-on;
 	};
 
 	ps_dpa4: power-controller@300 {
@@ -541,8 +541,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "dpa4";
-		apple,always-on;
 		power-domains = <&ps_audio_p>;
+		apple,always-on;
 	};
 
 	ps_mca0: power-controller@308 {
@@ -704,8 +704,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "ls1";
-		apple,always-on;
 		power-domains = <&ps_ioa1>;
+		apple,always-on;
 	};
 
 	ps_lw10: power-controller@3b0 {
@@ -714,8 +714,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "lw10";
-		apple,always-on;
 		power-domains = <&ps_ls1>;
+		apple,always-on;
 	};
 
 	ps_dispext0_sys: power-controller@3b8 {
@@ -855,8 +855,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "ls3";
-		apple,always-on;
 		power-domains = <&ps_ioa3>;
+		apple,always-on;
 	};
 
 	ps_lw30: power-controller@4c0 {
@@ -865,8 +865,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "lw30";
-		apple,always-on;
 		power-domains = <&ps_ls3>;
+		apple,always-on;
 	};
 
 	ps_pmp: power-controller@4c8 {
@@ -891,8 +891,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "lw31";
-		apple,always-on;
 		power-domains = <&ps_ls3>;
+		apple,always-on;
 	};
 
 	ps_atc0_common: power-controller@4e0 {
