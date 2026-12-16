@@ -704,7 +704,7 @@ dasd_fba_dump_sense(struct dasd_device *device, struct dasd_ccw_req *req,
 	act = req->cpaddr;
 	for (last = act; last->flags & (CCW_FLAG_CC | CCW_FLAG_DC); last++)
 		;
-	end = min(act + 8, last);
+	end = min(act + 7, last);
 	len = sprintf(page, "Related CP in req: %px\n", req);
 	while (act <= end) {
 		len += sprintf(page + len, "CCW %px: %08X %08X DAT:",
