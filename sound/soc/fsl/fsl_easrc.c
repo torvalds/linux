@@ -2402,7 +2402,9 @@ static int fsl_easrc_runtime_resume(struct device *dev)
 
 	regcache_cache_only(easrc->regmap, false);
 	regcache_mark_dirty(easrc->regmap);
-	regcache_sync(easrc->regmap);
+	ret = regcache_sync(easrc->regmap);
+	if (ret)
+		goto disable_mem_clk;
 
 	scoped_guard(spinlock_irqsave, &easrc->lock) {
 		if (easrc_priv->firmware_loaded)
@@ -2474,6 +2476,7 @@ static int fsl_easrc_runtime_resume(struct device *dev)
 
 	return 0;
 disable_mem_clk:
+	regcache_cache_only(easrc->regmap, true);
 	clk_disable_unprepare(easrc->mem_clk);
 	return ret;
 }
