@@ -81,11 +81,14 @@ static const u32 max98390_hda_unity[MAX98390_HDA_BIQUAD_COEFS] = {
 
 static int max98390_hda_set_global_enable(struct max98390_hda_priv *priv, bool enable)
 {
+	int ret;
+
+	ret = regmap_write(priv->regmap, MAX98390_R23FF_GLOBAL_EN,
+			   enable ? MAX98390_GLOBAL_EN_MASK : 0);
 	if (!enable)
 		priv->global_disable_time = ktime_get();
 
-	return regmap_write(priv->regmap, MAX98390_R23FF_GLOBAL_EN,
-			    enable ? MAX98390_GLOBAL_EN_MASK : 0);
+	return ret;
 }
 
 static int max98390_hda_set_speaker_enable(struct max98390_hda_priv *priv, bool enable)
