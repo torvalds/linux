@@ -1033,7 +1033,7 @@ static void zloop_complete_rq(struct request *rq)
 	}
 
 	if (cmd->ret < 0)
-		sts = errno_to_blk_status(cmd->ret);
+		sts = cmd->ret == -EOPNOTSUPP ? BLK_STS_NOTSUPP : BLK_STS_IOERR;
 	blk_mq_end_request(rq, sts);
 }
 
