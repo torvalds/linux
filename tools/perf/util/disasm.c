@@ -9,6 +9,7 @@
 #include <inttypes.h>
 #include <libgen.h>
 #include <regex.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -639,7 +640,9 @@ const struct ins_ops lock_ops = {
  */
 static bool check_multi_regs(const struct arch *arch, const char *op)
 {
-	int count = 0;
+	char close_char = arch->objdump.memory_ref_char == '(' ? ')' :
+			  arch->objdump.memory_ref_char == '[' ? ']' : '\0';
+	int count = 0, depth = 0;
 
 	if (arch->objdump.register_char == 0)
 		return false;
@@ -650,12 +653,59 @@ static bool check_multi_regs(const struct arch *arch, const char *op)
 			return false;
 	}
 
-	while ((op = strchr(op, arch->objdump.register_char)) != NULL) {
-		count++;
+	/*
+	 * Only the registers of the memory reference itself count: with
+	 * several operands a following register operand is not part of
+	 * its addressing mode, so stop at the closing char.
+	 */
+	while (*op) {
+		if (*op == arch->objdump.register_char)
+			count++;
+		else if (*op == arch->objdump.memory_ref_char)
+			depth++;
+		else if (depth && *op == close_char && --depth == 0)
+			break;
 		op++;
 	}
 
 	return count > 1;
+}
+
+/* The comma that precedes the last operand, not part of a memory reference. */
+static char *last_operand_separator(char *str)
+{
+	char *last = NULL;
+	int depth = 0;
+
+	for (char *p = str; *p != '\0'; p++) {
+		if (*p == '(')
+			depth++;
+		else if (*p == ')') {
+			if (depth > 0)
+				depth--;
+		} else if (*p == ',' && depth == 0)
+			last = p;
+	}
+
+	return last;
+}
+
+/* Replace only the RIP-relative operand of a multi-operand slot with @sym. */
+static char *operand__compose_name(const char *raw, const char *sym)
+{
+	const char *rip = strstr(raw, "(%rip)"), *start, *end;
+	char *name;
+
+	if (rip == NULL)
+		return NULL;
+
+	for (start = rip; start > raw && start[-1] != ','; start--)
+		;
+	end = rip + strlen("(%rip)");
+
+	if (asprintf(&name, "%.*s%s%s", (int)(start - raw), raw, sym, end) < 0)
+		return NULL;
+	return name;
 }
 
 static int mov__parse(const struct arch *arch, struct ins_operands *ops,
@@ -711,15 +761,74 @@ static int mov__parse(const struct arch *arch, struct ins_operands *ops,
 
 	ops->target.multi_regs = check_multi_regs(arch, ops->target.raw);
 
+	/*
+	 * AT&T lists sources before the destination, so with three or more
+	 * operands a read-only memory operand lands in the target slot and
+	 * is taken as the destination: re-split keeping every source in
+	 * the source slot. Gated on arch__is_x86(): x86's AT&T syntax
+	 * gives the source-first order (and destination) this re-split
+	 * expects; alpha/sparc share mov_ops but keep the plain split.
+	 */
+	if (arch__is_x86(arch) &&
+	    last_operand_separator(ops->target.raw) != NULL) {
+		size_t len = strlen(ops->source.raw) + strlen(ops->target.raw) + 2;
+		char *sep, *src, *tgt, *raw;
+
+		raw = malloc(len);
+		if (raw == NULL)
+			goto out_free_target;
+
+		scnprintf(raw, len, "%s,%s", ops->source.raw, ops->target.raw);
+
+		sep = last_operand_separator(raw);
+		if (sep == NULL) {
+			/* Unbalanced parens in the first operand. */
+			free(raw);
+			goto out_free_target;
+		}
+		*sep = '\0';
+
+		src = strdup(raw);
+		tgt = strdup(skip_spaces(sep + 1));
+		free(raw);
+
+		if (src == NULL || tgt == NULL) {
+			zfree(&src);
+			zfree(&tgt);
+			goto out_free_target;
+		}
+
+		zfree(&ops->source.raw);
+		zfree(&ops->target.raw);
+
+		ops->source.raw = src;
+		ops->target.raw = tgt;
+		ops->source.multi_regs = check_multi_regs(arch, ops->source.raw);
+		ops->target.multi_regs = check_multi_regs(arch, ops->target.raw);
+	}
+
 	if (comment == NULL)
 		return 0;
 
 	comment = skip_spaces(comment);
-	comment__symbol(ops->source.raw, comment + 1, &ops->source.addr, &ops->source.name);
+	if (!arch__is_x86(arch) ||
+	    last_operand_separator(ops->source.raw) == NULL) {
+		comment__symbol(ops->source.raw, comment + 1, &ops->source.addr, &ops->source.name);
+	} else {
+		char *sym = NULL;
+
+		comment__symbol(ops->source.raw, comment + 1, &ops->source.addr, &sym);
+		if (sym != NULL) {
+			ops->source.name = operand__compose_name(ops->source.raw, sym);
+			free(sym);
+		}
+	}
 	comment__symbol(ops->target.raw, comment + 1, &ops->target.addr, &ops->target.name);
 
 	return 0;
 
+out_free_target:
+	zfree(&ops->target.raw);
 out_free_source:
 	zfree(&ops->source.raw);
 	return -1;
