@@ -488,6 +488,22 @@ static void rt721_sdca_sdw_remove(struct sdw_slave *slave)
 	mutex_destroy(&rt721->disable_irq_lock);
 }
 
+static void rt721_sdca_sdw_shutdown(struct sdw_slave *slave)
+{
+	struct rt721_sdca_priv *rt721 = dev_get_drvdata(&slave->dev);
+
+	if (!rt721 || !rt721->hw_init || rt721->wf_id != RT721_S)
+		return;
+
+	if (pm_runtime_resume_and_get(&slave->dev) < 0)
+		return;
+
+	rt_sdca_index_update_bits(rt721->mbq_regmap, RT721_CAP_PORT_CTRL,
+				  RT721_HP_AMP_2CH_CAL1, BIT(10), 0);
+
+	pm_runtime_put_autosuspend(&slave->dev);
+}
+
 static const struct sdw_device_id rt721_sdca_id[] = {
 	SDW_SLAVE_ENTRY_EXT(0x025d, 0x721, 0x3, 0x1, 0),
 	SDW_SLAVE_ENTRY_EXT(0x025d, 0x718, 0x3, 0x1, 0),
@@ -601,6 +617,7 @@ static struct sdw_driver rt721_sdca_sdw_driver = {
 	},
 	.probe = rt721_sdca_sdw_probe,
 	.remove = rt721_sdca_sdw_remove,
+	.shutdown = rt721_sdca_sdw_shutdown,
 	.ops = &rt721_sdca_slave_ops,
 	.id_table = rt721_sdca_id,
 };
