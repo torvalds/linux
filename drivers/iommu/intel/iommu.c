@@ -410,6 +410,29 @@ is_downstream_to_pci_bridge(struct device *dev, struct device *bridge)
 	return false;
 }
 
+static bool is_root_bus_func_sibling(struct device *dev, struct device *rmrr_dev)
+{
+	struct pci_dev *pdev, *rmrr_pdev;
+
+	if (!dev_is_pci(dev) || !dev_is_pci(rmrr_dev))
+		return false;
+
+	pdev = to_pci_dev(dev);
+	rmrr_pdev = to_pci_dev(rmrr_dev);
+
+	if (!pci_is_root_bus(pdev->bus) || pdev->bus != rmrr_pdev->bus ||
+	    PCI_SLOT(pdev->devfn) != PCI_SLOT(rmrr_pdev->devfn))
+		return false;
+
+	/*
+	 * Compare groups rather than test ACS, as ACS quirks may sleep under
+	 * rcu_read_lock(). At boot, all group members are probed before the
+	 * default domain is set up.
+	 */
+	return dev->iommu_group &&
+	       dev->iommu_group == READ_ONCE(rmrr_dev->iommu_group);
+}
+
 static bool quirk_ioat_snb_local_iommu(struct pci_dev *pdev)
 {
 	struct dmar_drhd_unit *drhd;
@@ -3534,17 +3557,21 @@ static void intel_iommu_get_resv_regions(struct device *device,
 	for_each_rmrr_units(rmrr) {
 		for_each_active_dev_scope(rmrr->devices, rmrr->devices_cnt,
 					  i, i_dev) {
+			struct device *type_dev = device;
 			struct iommu_resv_region *resv;
 			enum iommu_resv_type type;
 			size_t length;
 
 			if (i_dev != device &&
-			    !is_downstream_to_pci_bridge(device, i_dev))
-				continue;
+			    !is_downstream_to_pci_bridge(device, i_dev)) {
+				if (!is_root_bus_func_sibling(device, i_dev))
+					continue;
+				type_dev = i_dev;
+			}
 
 			length = rmrr->end_address - rmrr->base_address + 1;
 
-			type = device_rmrr_is_relaxable(device) ?
+			type = device_rmrr_is_relaxable(type_dev) ?
 				IOMMU_RESV_DIRECT_RELAXABLE : IOMMU_RESV_DIRECT;
 
 			resv = iommu_alloc_resv_region(rmrr->base_address,
