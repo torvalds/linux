@@ -39,9 +39,7 @@ static int UVERBS_HANDLER(UVERBS_METHOD_COMP_CNTR_CREATE)(struct uverbs_attr_bun
 	struct ib_comp_action *ca;
 	int ret;
 
-	if (!ib_dev->ops.create_comp_cntr ||
-	    !ib_dev->ops.destroy_comp_action ||
-	    !ib_dev->ops.qp_attach_comp_action)
+	if (!ib_dev->ops.create_comp_cntr || !ib_dev->ops.destroy_comp_action)
 		return -EOPNOTSUPP;
 
 	ca = rdma_zalloc_drv_obj(ib_dev, ib_comp_action);
