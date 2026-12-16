@@ -180,6 +180,19 @@ static int cdm_element_count;
 
 static struct client_debug_mask client_debug_mask;
 
+static void orangefs_free_cdm_array(void)
+{
+	int i;
+
+	if (cdm_array) {
+		for (i = 0; i < cdm_element_count; i++)
+			kfree(cdm_array[i].keyword);
+		kfree(cdm_array);
+	}
+	cdm_array = NULL;
+	cdm_element_count = 0;
+}
+
 /*
  * Used to protect data in ORANGEFS_KMOD_DEBUG_FILE and
  * ORANGEFS_KMOD_DEBUG_FILE.
@@ -260,6 +273,7 @@ void orangefs_debugfs_cleanup(void)
 	debugfs_remove_recursive(debug_dir);
 	kfree(debug_help_string);
 	debug_help_string = NULL;
+	orangefs_free_cdm_array();
 }
 
 /* open ORANGEFS_KMOD_DEBUG_HELP_FILE */
@@ -548,6 +562,7 @@ static int orangefs_prepare_cdm_array(char *debug_array_string)
 	int keyword_len = 0;
 
 	gossip_debug(GOSSIP_UTILS_DEBUG, "%s: start\n", __func__);
+	orangefs_free_cdm_array();
 
 	/*
 	 * figure out how many elements the cdm_array needs.
@@ -602,6 +617,8 @@ static int orangefs_prepare_cdm_array(char *debug_array_string)
 	gossip_debug(GOSSIP_UTILS_DEBUG, "%s: rc:%d:\n", __func__, rc);
 
 out:
+	if (rc < 0)
+		orangefs_free_cdm_array();
 
 	return rc;
 
