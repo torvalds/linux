@@ -6,19 +6,20 @@ Kernel driver lenovo-shm-sensors
 Supported systems:
 
   * Lenovo ThinkStation P3 TWR (DMI board name ``106F``)
+  * Lenovo ThinkStation P3 Tower (DMI board name ``1064``)
 
 Author: Jiqi Li <lijq9@lenovo.com>
 
 Description
 -----------
 
-This driver supports the fan and temperature sensors that the Nuvoton
-NCT6801D embedded controller publishes in one of its shared-memory
-windows, as found on some Lenovo systems.
+This driver supports the fan and temperature sensors that Nuvoton
+embedded controllers such as the NCT6801D and NCT6692D publish in one
+of their shared-memory windows, as found on some Lenovo systems.
 
-The controller has no hardware monitor logical device: LDN 0Bh is the
+The controllers have no hardware monitor logical device: LDN 0Bh is the
 ATXPGD/BEEP/DDR4 block, so the eSIO register window used by the nct6683
-driver does not exist on this part. The EC firmware writes the sensor
+driver does not exist on these parts. The EC firmware writes the sensor
 values into a shared-memory window instead, mapped by the platform
 firmware and reachable through logical device 0Fh.
 
@@ -27,7 +28,9 @@ than by the controller, and therefore differs between machines. The
 driver selects a layout by DMI and then checks that the candidate window
 holds plausible sensor data before exposing it, so a machine whose
 firmware lays the window out differently reports no sensors rather than
-incorrect ones.
+incorrect ones. On the 1064 board the offsets are the same; its firmware
+describes the CPU, PCH and system temperatures, so those channels carry
+labels there, while the remaining ones and the fan headers do not.
 
 Sysfs interface
 ---------------
@@ -35,14 +38,14 @@ Sysfs interface
 ``/sys/class/hwmon/hwmon[X]``, where ``[X]`` is an arbitrary number
 assigned by the kernel.
 
-======================= ======= =====================================
+======================= ======= ============================================
 Name                    Perm    Description
-======================= ======= =====================================
+======================= ======= ============================================
 ``fan[1-10]_input``     RO      Fan speed in RPM.
 ``fan[1-10]_label``     RO      Fan label, when the layout names it.
 ``temp[1-5]_input``     RO      Temperature in millidegrees Celsius.
-``temp[1-5]_label``     RO      Temperature label.
-======================= ======= =====================================
+``temp[1-5]_label``     RO      Temperature label, when the layout names it.
+======================= ======= ============================================
 
 A fan channel reading ``0xffff`` and a temperature channel reading
 ``0xff`` are reported as unavailable rather than as a value. A fan
