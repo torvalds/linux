@@ -3861,8 +3861,6 @@ static void mvneta_stop_dev(struct mvneta_port *pp)
 		napi_disable(&pp->napi);
 	}
 
-	netif_carrier_off(pp->dev);
-
 	mvneta_port_down(pp);
 	netif_tx_stop_all_queues(pp->dev);
 
