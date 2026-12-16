@@ -216,6 +216,7 @@ const struct qm_portal_config *qman_destroy_affine_portal(void);
 int qman_query_fq(struct qman_fq *fq, struct qm_fqd *fqd);
 
 int qman_alloc_fq_table(u32 num_fqids);
+void qman_free_fq_table(void);
 
 /*   QMan s/w corenet portal, low-level i/face	 */
 

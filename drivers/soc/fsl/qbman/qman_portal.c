@@ -315,6 +315,7 @@ MODULE_DEVICE_TABLE(of, qman_portal_ids);
 static struct platform_driver qman_portal_driver = {
 	.driver = {
 		.name = KBUILD_MODNAME,
+		.suppress_bind_attrs = true,
 		.of_match_table = qman_portal_ids,
 	},
 	.probe = qman_portal_probe,

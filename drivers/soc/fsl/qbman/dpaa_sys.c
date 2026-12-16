@@ -37,7 +37,7 @@
 int qbman_init_private_mem(struct device *dev, int idx, const char *compat,
 			   dma_addr_t *addr, size_t *size)
 {
-	struct device_node *mem_node;
+	struct device_node *mem_node __free(device_node) = NULL;
 	struct reserved_mem *rmem;
 	int err;
 	__be32 *res_array;
