@@ -75,8 +75,7 @@ static void iomap_read_alloc_bio(const struct iomap_iter *iter,
 	struct bio *bio;
 
 	/* Submit the existing range if there was one. */
-	if (ctx->read_ctx)
-		ctx->ops->submit_read(iter, ctx);
+	iomap_read_submit(iter, ctx);
 
 	/* Same as readahead_gfp_mask: */
 	if (ctx->rac)
