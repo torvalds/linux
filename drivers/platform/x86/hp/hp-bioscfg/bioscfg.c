@@ -38,15 +38,17 @@ struct kobj_attribute common_display_langcode =
 
 int hp_get_integer_from_buffer(u8 **buffer, u32 *buffer_size, u32 *integer)
 {
-	int *ptr = PTR_ALIGN((int *)*buffer, sizeof(int));
+	u8 *aligned = PTR_ALIGN(*buffer, sizeof(*integer));
+	size_t pad = aligned - *buffer;
+	u32 *ptr = (u32 *)aligned;
 
 	/* Ensure there is enough space remaining to read the integer */
-	if (*buffer_size < sizeof(int))
+	if (*buffer_size < pad + sizeof(*integer))
 		return -EINVAL;
 
 	*integer = *(ptr++);
 	*buffer = (u8 *)ptr;
-	*buffer_size -= sizeof(int);
+	*buffer_size -= pad + sizeof(*integer);
 
 	return 0;
 }
