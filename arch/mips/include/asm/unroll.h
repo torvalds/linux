@@ -13,7 +13,7 @@
  * compiling our string functions. -funroll-all-loops leads to massive code
  * bloat, even if only applied to the string functions.
  */
-#define unroll(times, fn, ...) do {				\
+#define mips_unroll(times, fn, ...) do {			\
 	extern void bad_unroll(void)				\
 		__compiletime_error("Unsupported unroll");	\
 								\

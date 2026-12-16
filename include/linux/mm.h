@@ -31,6 +31,7 @@
 #include <linux/pgtable.h>
 #include <linux/kasan.h>
 #include <linux/memremap.h>
+#include <linux/unroll.h>
 #include <linux/slab.h>
 #include <linux/cacheinfo.h>
 #include <linux/rcuwait.h>
@@ -975,8 +976,8 @@ static inline void vma_init(struct vm_area_struct *vma, struct mm_struct *mm)
 }
 
 /* Use when VMA is not part of the VMA tree and needs no locking */
-static inline void vm_flags_init(struct vm_area_struct *vma,
-				 vm_flags_t flags)
+static __always_inline void vm_flags_init(struct vm_area_struct *vma,
+		vm_flags_t flags)
 {
 	VM_WARN_ON_ONCE(!pgtable_supports_soft_dirty() && (flags & VM_SOFTDIRTY));
 	vma_flags_clear_all(&vma->flags);
@@ -1015,8 +1016,8 @@ static inline void vm_flags_clear(struct vm_area_struct *vma,
  * Use only if VMA is not part of the VMA tree or has no other users and
  * therefore needs no locking.
  */
-static inline void __vm_flags_mod(struct vm_area_struct *vma,
-				  vm_flags_t set, vm_flags_t clear)
+static __always_inline void __vm_flags_mod(struct vm_area_struct *vma,
+		vm_flags_t set, vm_flags_t clear)
 {
 	vm_flags_init(vma, (vma->vm_flags | set) & ~clear);
 }
@@ -1038,7 +1039,8 @@ static __always_inline void vma_flags_set_flag(vma_flags_t *flags,
 {
 	unsigned long *bitmap = flags->__vma_flags;
 
-	__set_bit((__force int)bit, bitmap);
+	/* x86 arch___set_bit() is inline asm, preventing constant-folding. */
+	generic___set_bit((__force int)bit, bitmap);
 }
 
 static __always_inline vma_flags_t __mk_vma_flags(vma_flags_t flags,
@@ -1046,6 +1048,8 @@ static __always_inline vma_flags_t __mk_vma_flags(vma_flags_t flags,
 {
 	int i;
 
+	/* Unroll so the compiler can constant-fold. */
+	unrolled_full
 	for (i = 0; i < count; i++)
 		vma_flags_set_flag(&flags, bits[i]);
 	return flags;
@@ -1079,7 +1083,11 @@ static __always_inline int vma_flags_count(const vma_flags_t *flags)
 {
 	const unsigned long *bitmap = flags->__vma_flags;
 
-	return bitmap_weight(bitmap, NUM_VMA_FLAG_BITS);
+	int i, count = 0;
+
+	for_each_vma_flag_word(i)
+		count += hweight_long(bitmap[i]);
+	return count;
 }
 
 /*
@@ -1107,7 +1115,10 @@ static __always_inline vma_flags_t vma_flags_and_mask(const vma_flags_t *flags,
 	const unsigned long *bitmap = flags->__vma_flags;
 	const unsigned long *bitmap_to_and = to_and.__vma_flags;
 
-	bitmap_and(bitmap_dst, bitmap, bitmap_to_and, NUM_VMA_FLAG_BITS);
+	int i;
+
+	for_each_vma_flag_word(i)
+		bitmap_dst[i] = bitmap[i] & bitmap_to_and[i];
 	return dst;
 }
 
@@ -1128,7 +1139,12 @@ static __always_inline bool vma_flags_test_any_mask(const vma_flags_t *flags,
 	const unsigned long *bitmap = flags->__vma_flags;
 	const unsigned long *bitmap_to_test = to_test.__vma_flags;
 
-	return bitmap_intersects(bitmap_to_test, bitmap, NUM_VMA_FLAG_BITS);
+	unsigned long acc = 0;
+	int i;
+
+	for_each_vma_flag_word(i)
+		acc |= bitmap[i] & bitmap_to_test[i];
+	return acc;
 }
 
 /*
@@ -1146,7 +1162,12 @@ static __always_inline bool vma_flags_test_all_mask(const vma_flags_t *flags,
 	const unsigned long *bitmap = flags->__vma_flags;
 	const unsigned long *bitmap_to_test = to_test.__vma_flags;
 
-	return bitmap_subset(bitmap_to_test, bitmap, NUM_VMA_FLAG_BITS);
+	unsigned long acc = 0;
+	int i;
+
+	for_each_vma_flag_word(i)
+		acc |= bitmap_to_test[i] & ~bitmap[i];
+	return !acc;
 }
 
 /*
@@ -1172,7 +1193,17 @@ static __always_inline bool vma_flags_test_all_mask(const vma_flags_t *flags,
 static __always_inline bool vma_flags_test_single_mask(const vma_flags_t *flags,
 		vma_flags_t flagmask)
 {
-	VM_WARN_ON_ONCE(vma_flags_count(&flagmask) > 1);
+	unsigned long seen = 0;
+	bool many = false;
+	int i;
+
+	for_each_vma_flag_word(i) {
+		const unsigned long w = flagmask.__vma_flags[i];
+
+		many |= (w & (w - 1)) || (w && seen);
+		seen |= w;
+	}
+	VM_WARN_ON_ONCE(many);
 
 	return vma_flags_test_any_mask(flags, flagmask);
 }
@@ -1184,7 +1215,10 @@ static __always_inline void vma_flags_set_mask(vma_flags_t *flags,
 	unsigned long *bitmap = flags->__vma_flags;
 	const unsigned long *bitmap_to_set = to_set.__vma_flags;
 
-	bitmap_or(bitmap, bitmap, bitmap_to_set, NUM_VMA_FLAG_BITS);
+	int i;
+
+	for_each_vma_flag_word(i)
+		bitmap[i] |= bitmap_to_set[i];
 }
 
 /*
@@ -1201,6 +1235,7 @@ static __always_inline vma_flags_t __mk_vma_flags_from_masks(size_t count,
 	vma_flags_t flags = EMPTY_VMA_FLAGS;
 	size_t i;
 
+	unrolled_full
 	for (i = 0; i < count; i++)
 		vma_flags_set_mask(&flags, masks[i]);
 	return flags;
@@ -1226,7 +1261,10 @@ static __always_inline void vma_flags_clear_mask(vma_flags_t *flags,
 	unsigned long *bitmap = flags->__vma_flags;
 	const unsigned long *bitmap_to_clear = to_clear.__vma_flags;
 
-	bitmap_andnot(bitmap, bitmap, bitmap_to_clear, NUM_VMA_FLAG_BITS);
+	int i;
+
+	for_each_vma_flag_word(i)
+		bitmap[i] &= ~bitmap_to_clear[i];
 }
 
 /*
@@ -1249,7 +1287,10 @@ static __always_inline vma_flags_t vma_flags_diff_pair(const vma_flags_t *flags,
 	const unsigned long *bitmap = flags->__vma_flags;
 	unsigned long *bitmap_dst = dst.__vma_flags;
 
-	bitmap_xor(bitmap_dst, bitmap, bitmap_other, NUM_VMA_FLAG_BITS);
+	int i;
+
+	for_each_vma_flag_word(i)
+		bitmap_dst[i] = bitmap[i] ^ bitmap_other[i];
 	return dst;
 }
 
@@ -1423,7 +1464,7 @@ static __always_inline bool vma_test_atomic_flag(struct vm_area_struct *vma,
  * Overwrite the VMA's flags with new ones, preserving atomic VMA flags in the
  * process. The write is done once and once only.
  */
-static inline void vma_overwrite_flags(struct vm_area_struct *vma,
+static __always_inline void vma_overwrite_flags(struct vm_area_struct *vma,
 		vma_flags_t new_flags)
 {
 	vma_flags_t atomic;
@@ -1562,7 +1603,7 @@ static inline bool vma_is_initial_stack(const struct vm_area_struct *vma)
 		vma->vm_end >= vma->vm_mm->start_stack;
 }
 
-static inline bool vma_flags_can_grow(const vma_flags_t *flags)
+static __always_inline bool vma_flags_can_grow(const vma_flags_t *flags)
 {
 	if (vma_flags_test_single_mask(flags, VMA_GROWSUP))
 		return true;
@@ -1572,12 +1613,12 @@ static inline bool vma_flags_can_grow(const vma_flags_t *flags)
 	return false;
 }
 
-static inline bool vma_can_grow(const struct vm_area_struct *vma)
+static __always_inline bool vma_can_grow(const struct vm_area_struct *vma)
 {
 	return vma_flags_can_grow(&vma->flags);
 }
 
-static inline bool vma_is_temporary_stack(const struct vm_area_struct *vma)
+static __always_inline bool vma_is_temporary_stack(const struct vm_area_struct *vma)
 {
 	if (!vma_can_grow(vma))
 		return false;
@@ -1605,12 +1646,12 @@ static inline bool vma_is_accessible(const struct vm_area_struct *vma)
 	return vma->vm_flags & VM_ACCESS_FLAGS;
 }
 
-static inline bool is_shared_maywrite(const vma_flags_t *flags)
+static __always_inline bool is_shared_maywrite(const vma_flags_t *flags)
 {
 	return vma_flags_test_all(flags, VMA_SHARED_BIT, VMA_MAYWRITE_BIT);
 }
 
-static inline bool vma_is_shared_maywrite(const struct vm_area_struct *vma)
+static __always_inline bool vma_is_shared_maywrite(const struct vm_area_struct *vma)
 {
 	return is_shared_maywrite(&vma->flags);
 }
@@ -1622,7 +1663,7 @@ static inline bool vma_is_shared_maywrite(const struct vm_area_struct *vma)
  *
  * Returns: true if the flags indicate a hugetlb mapping, false otherwise.
  */
-static inline bool vma_flags_is_hugetlb(const vma_flags_t *flags)
+static __always_inline bool vma_flags_is_hugetlb(const vma_flags_t *flags)
 {
 	return IS_ENABLED(CONFIG_HUGETLB_PAGE) &&
 	       vma_flags_test(flags, VMA_HUGETLB_BIT);
@@ -1634,7 +1675,7 @@ static inline bool vma_flags_is_hugetlb(const vma_flags_t *flags)
  *
  * Returns: true if @vma is a hugetlb mapping, false otherwise.
  */
-static inline bool vma_is_hugetlb(const struct vm_area_struct *vma)
+static __always_inline bool vma_is_hugetlb(const struct vm_area_struct *vma)
 {
 	return vma_flags_is_hugetlb(&vma->flags);
 }
@@ -1655,7 +1696,7 @@ static inline bool vma_is_hugetlb(const struct vm_area_struct *vma)
  *
  * Returns: true if the flags indicate an mm-managed mapping.
  */
-static inline bool vma_flags_is_mm_managed(const vma_flags_t *flags)
+static __always_inline bool vma_flags_is_mm_managed(const vma_flags_t *flags)
 {
 	return !vma_flags_test_any(flags, VMA_PFNMAP_BIT, VMA_MIXEDMAP_BIT);
 }
@@ -1668,7 +1709,7 @@ static inline bool vma_flags_is_mm_managed(const vma_flags_t *flags)
  *
  * Returns: true if the VMA is mm-managed.
  */
-static inline bool vma_is_mm_managed(const struct vm_area_struct *vma)
+static __always_inline bool vma_is_mm_managed(const struct vm_area_struct *vma)
 {
 	return vma_flags_is_mm_managed(&vma->flags);
 }
@@ -1684,7 +1725,7 @@ static inline bool vma_is_mm_managed(const struct vm_area_struct *vma)
  *
  * Returns: true if the flags indicate a fixed mapping.
  */
-static inline bool vma_flags_is_fixed_mapping(const vma_flags_t *flags)
+static __always_inline bool vma_flags_is_fixed_mapping(const vma_flags_t *flags)
 {
 	/*
 	 * VMA_PFNMAP_BIT should imply VMA_DONTEXPAND_BIT, but some callers set
@@ -1702,7 +1743,7 @@ static inline bool vma_flags_is_fixed_mapping(const vma_flags_t *flags)
  *
  * Returns: true if the VMA maps a fixed mapping.
  */
-static inline bool vma_is_fixed_mapping(const struct vm_area_struct *vma)
+static __always_inline bool vma_is_fixed_mapping(const struct vm_area_struct *vma)
 {
 	return vma_flags_is_fixed_mapping(&vma->flags);
 }
@@ -1727,7 +1768,7 @@ static inline bool vma_is_fixed_mapping(const struct vm_area_struct *vma)
  *
  * Returns: true if the flags imply an mm-backed mapping, otherwise false.
  */
-static inline bool vma_flags_is_mm_backed(const vma_flags_t *flags)
+static __always_inline bool vma_flags_is_mm_backed(const vma_flags_t *flags)
 {
 	/* hugetlb is a fixed mapping, but core mm owns it entirely. */
 	if (vma_flags_is_hugetlb(flags))
@@ -1750,7 +1791,7 @@ static inline bool vma_flags_is_mm_backed(const vma_flags_t *flags)
  *
  * Returns: true if the VMA is mm-backed, otherwise false.
  */
-static inline bool vma_is_mm_backed(const struct vm_area_struct *vma)
+static __always_inline bool vma_is_mm_backed(const struct vm_area_struct *vma)
 {
 	return vma_flags_is_mm_backed(&vma->flags);
 }
@@ -1761,7 +1802,7 @@ static inline bool vma_is_mm_backed(const struct vm_area_struct *vma)
  * @flags: The VMA flags to test.
  * Returns: true if the flags permit merging, false otherwise.
  */
-static inline bool vma_flags_can_merge(const vma_flags_t *flags)
+static __always_inline bool vma_flags_can_merge(const vma_flags_t *flags)
 {
 	/*
 	 * VMA merging assumes that a VMA's flags and fields completely describe
@@ -1787,7 +1828,7 @@ static inline bool vma_flags_can_merge(const vma_flags_t *flags)
  * @vma: The VMA to test.
  * Returns: true if the flags permit merging, otherwise false.
  */
-static inline bool vma_can_merge(const struct vm_area_struct *vma)
+static __always_inline bool vma_can_merge(const struct vm_area_struct *vma)
 {
 	return vma_flags_can_merge(&vma->flags);
 }
@@ -2509,7 +2550,7 @@ void unpin_folios(struct folio **folios, unsigned long nfolios);
  *
  * Returns: true if the flags indicate a CoW mapping, otherwise false.
  */
-static inline bool vma_flags_is_cow_mapping(const vma_flags_t *flags)
+static __always_inline bool vma_flags_is_cow_mapping(const vma_flags_t *flags)
 {
 	return vma_flags_test(flags, VMA_MAYWRITE_BIT) &&
 		!vma_flags_test(flags, VMA_SHARED_BIT);
@@ -2523,7 +2564,7 @@ static inline bool vma_flags_is_cow_mapping(const vma_flags_t *flags)
  *
  * Returns: true if the VMA is a CoW mapping, otherwise false.
  */
-static inline bool vma_is_cow_mapping(const struct vm_area_struct *vma)
+static __always_inline bool vma_is_cow_mapping(const struct vm_area_struct *vma)
 {
 	return vma_flags_is_cow_mapping(&vma->flags);
 }
@@ -2537,7 +2578,7 @@ static inline bool vma_is_cow_mapping(const struct vm_area_struct *vma)
  * Returns: true if the VMA descriptor describes a CoW mapping, otherwise
  * false.
  */
-static inline bool vma_desc_is_cow_mapping(struct vm_area_desc *desc)
+static __always_inline bool vma_desc_is_cow_mapping(struct vm_area_desc *desc)
 {
 	return vma_flags_is_cow_mapping(&desc->vma_flags);
 }
@@ -2556,7 +2597,7 @@ static inline bool is_nommu_shared_mapping(vm_flags_t flags)
 	return flags & (VM_MAYSHARE | VM_MAYOVERLAY);
 }
 
-static inline bool is_nommu_shared_vma_flags(const vma_flags_t *flags)
+static __always_inline bool is_nommu_shared_vma_flags(const vma_flags_t *flags)
 {
 	return vma_flags_test_any(flags, VMA_MAYSHARE_BIT, VMA_MAYOVERLAY_BIT);
 }
@@ -3184,8 +3225,8 @@ static inline size_t folio_size(const struct folio *folio)
  *    #. If the folio might get mapped in the (near) future (e.g., swapcache,
  *       pagecache, temporary unmapping for migration).
  *    #. If the folio is mapped differently (VM_PFNMAP).
- *    #. If hugetlb page table sharing applies. Callers might want to check
- *       hugetlb_pmd_shared().
+ *    #. If hugetlb page table sharing applies. Callers might want to use
+ *       hugetlb_folio_maybe_mapped_shared().
  *
  * Return: Whether the folio is estimated to be mapped into more than one MM.
  */

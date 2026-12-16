@@ -937,12 +937,9 @@ static bool zswap_compress(struct folio *folio, long index,
 	 * to the active LRU list in the case.
 	 */
 	if (comp_ret) {
-		rcu_read_lock();
-		if (!mem_cgroup_zswap_writeback_enabled(folio_memcg(folio))) {
-			rcu_read_unlock();
+		if (!folio_memcg_zswap_writeback_enabled(folio))
 			goto unlock;
-		}
-		rcu_read_unlock();
+
 		comp_ret = 0;
 		dlen = PAGE_SIZE;
 		dst = kmap_local_folio(folio, index * PAGE_SIZE);
@@ -1094,8 +1091,14 @@ static int zswap_writeback_entry(struct swap_io_ctx *ctx,
 		return -ENOENT;
 
 	mpol = get_task_policy(current);
-	folio = __swap_cache_alloc_folio(swpentry, GFP_KERNEL, BIT(0), NULL, mpol,
-					 NO_INTERLEAVE_INDEX);
+
+	/*
+	 * Avoid OOM kills, reclaim will fall back to other memcgs or using disk
+	 * swap if possible. Otherwise, an idle cgroup at its limit can be
+	 * randomly OOM killed from writeback.
+	 */
+	folio = __swap_cache_alloc_folio(swpentry, GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN,
+					 BIT(0), NULL, mpol, NO_INTERLEAVE_INDEX);
 	put_swap_device(si);
 
 	/*
@@ -1121,7 +1124,7 @@ static int zswap_writeback_entry(struct swap_io_ctx *ctx,
 	 */
 	tree = swap_zswap_tree(swpentry);
 	if (entry != xa_load(tree, offset)) {
-		ret = -ENOMEM;
+		ret = -ENOENT;
 		goto err;
 	}
 
@@ -1233,9 +1236,9 @@ static enum lru_status shrink_memcg_cb(struct list_head *item, struct list_lru_o
 	 *
 	 *    Temporary failures, where the same entry should be tried
 	 *    again immediately, almost never happen for this shrinker.
-	 *    We don't do any trylocking; -ENOMEM comes closest,
-	 *    but that's extremely rare and doesn't happen spuriously
-	 *    either. Don't bother distinguishing this case.
+	 *    We don't do any trylocking; -ENOMEM comes closest (e.g. when a
+	 *    memcg is at its limit), in which case retrying immediately is
+	 *    unlikely to help and the walk is stopped.
 	 */
 	list_move_tail(item, &l->list);
 
@@ -1262,10 +1265,15 @@ static enum lru_status shrink_memcg_cb(struct list_head *item, struct list_lru_o
 		 * Encountering a page already in swap cache is a sign that we are shrinking
 		 * into the warmer region. We should terminate shrinking (if we're in the dynamic
 		 * shrinker context).
+		 *
+		 * Also stop hammering if the allocation is failing (e.g. hit
+		 * memcg limit).
 		 */
 		if (writeback_result == -EEXIST && ctl->encountered_page_in_swapcache) {
 			ret = LRU_STOP;
 			*ctl->encountered_page_in_swapcache = true;
+		} else if (writeback_result == -ENOMEM) {
+			ret = LRU_STOP;
 		}
 	} else {
 		zswap_written_back_pages++;
@@ -1285,7 +1293,7 @@ static unsigned long zswap_shrinker_scan(struct shrinker *shrinker,
 	struct blk_plug plug;
 
 	if (!zswap_shrinker_enabled ||
-			!mem_cgroup_zswap_writeback_enabled(sc->memcg)) {
+			!memcg_zswap_writeback_enabled(sc->memcg)) {
 		sc->nr_scanned = 0;
 		return SHRINK_STOP;
 	}
@@ -1313,7 +1321,7 @@ static unsigned long zswap_shrinker_count(struct shrinker *shrinker,
 	unsigned long nr_backing, nr_stored, nr_freeable, nr_disk_swapins_cur,
 		nr_remain;
 
-	if (!zswap_shrinker_enabled || !mem_cgroup_zswap_writeback_enabled(memcg))
+	if (!zswap_shrinker_enabled || !memcg_zswap_writeback_enabled(memcg))
 		return 0;
 
 	/*
@@ -1405,7 +1413,7 @@ static int shrink_memcg(struct mem_cgroup *memcg)
 	int nid, shrunk = 0, scanned = 0;
 	struct blk_plug plug;
 
-	if (!mem_cgroup_zswap_writeback_enabled(memcg))
+	if (!memcg_zswap_writeback_enabled(memcg))
 		return -ENOENT;
 
 	/*

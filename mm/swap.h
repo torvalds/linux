@@ -30,10 +30,8 @@ struct swap_io_ctx;
 
 #ifdef CONFIG_THP_SWAP
 #define SWAPFILE_CLUSTER	HPAGE_PMD_NR
-#define swap_entry_order(order)	(order)
 #else
 #define SWAPFILE_CLUSTER	256
-#define swap_entry_order(order)	0
 #endif
 
 extern struct swap_info_struct *swap_info[];

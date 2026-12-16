@@ -20,6 +20,7 @@
 #include <linux/seqlock.h>
 #include <linux/percpu_counter.h>
 #include <linux/types.h>
+#include <linux/unroll.h>
 #include <linux/futex_types.h>
 #include <linux/rseq_types.h>
 #include <linux/bitmap.h>
@@ -892,6 +893,11 @@ struct mmap_action {
  * accessed via vma_flags_xxx() helper functions.
  */
 #define NUM_VMA_FLAG_BITS BITS_PER_LONG
+#define NUM_VMA_FLAG_WORDS BITS_TO_LONGS(NUM_VMA_FLAG_BITS)
+/* Iterate over VMA flag system words, unrolled to permit constant-folding. */
+#define for_each_vma_flag_word(i) \
+	unrolled_full \
+	for (i = 0; i < NUM_VMA_FLAG_WORDS; i++)
 typedef struct {
 	DECLARE_BITMAP(__vma_flags, NUM_VMA_FLAG_BITS);
 } vma_flags_t;
@@ -903,7 +909,12 @@ static __always_inline bool vma_flags_empty(const vma_flags_t *flags)
 {
 	const unsigned long *bitmap = flags->__vma_flags;
 
-	return bitmap_empty(bitmap, NUM_VMA_FLAG_BITS);
+	unsigned long acc = 0;
+	int i;
+
+	for_each_vma_flag_word(i)
+		acc |= bitmap[i];
+	return !acc;
 }
 
 /*
@@ -1212,8 +1223,11 @@ struct mm_struct {
 			 *
 			 * Use mmgrab()/mmdrop() to modify. When this drops to
 			 * 0, the &struct mm_struct is freed.
+			 *
+			 * User space can take more references than fit in an
+			 * int, for example by opening files in /proc/<pid>/.
 			 */
-			atomic_t mm_count;
+			atomic_long_t mm_count;
 		} ____cacheline_aligned_in_smp;
 
 		struct maple_tree mm_mt;
@@ -2017,6 +2031,8 @@ enum {
 
 #define MMF_TOPDOWN		31	/* mm searches top down by default */
 #define MMF_TOPDOWN_MASK	BIT(MMF_TOPDOWN)
+
+#define MMF_OOM_VICTIM		32	/* mm is the oom victim */
 
 #define MMF_INIT_LEGACY_MASK	(MMF_DUMP_FILTER_MASK |\
 				 MMF_DISABLE_THP_MASK | MMF_HAS_MDWE_MASK |\

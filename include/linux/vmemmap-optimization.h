@@ -13,6 +13,7 @@
 #include <linux/log2.h>
 #include <linux/mm.h>
 #include <linux/mmdebug.h>
+#include <linux/rwsem.h>
 
 /* The number of retained vmemmap pages with HVO enabled. */
 #define VMEMMAP_OPTIMIZATION_PAGES		1
@@ -29,6 +30,11 @@ static inline bool vmemmap_optimizable_order(unsigned int order)
 }
 
 #ifdef CONFIG_VMEMMAP_OPTIMIZATION
+/* Defer safely batchable TLB flushes to the caller. */
+#define VMEMMAP_DEFER_TLB_FLUSH			BIT(0)
+
+extern struct rw_semaphore vmemmap_remap_rwsem;
+
 static inline unsigned int section_compound_order(const struct mem_section *section)
 {
 	return section->compound_page_order;
@@ -62,7 +68,22 @@ static inline unsigned int pfn_to_section_compound_order(unsigned long pfn)
 	return section_compound_order(__pfn_to_section(pfn));
 }
 
-struct page *vmemmap_shared_tail_page(unsigned int order, struct zone *zone);
+static inline void vmemmap_remap_write_lock(void)
+{
+	down_write(&vmemmap_remap_rwsem);
+}
+
+static inline void vmemmap_remap_write_unlock(void)
+{
+	up_write(&vmemmap_remap_rwsem);
+}
+
+int vmemmap_pteify_folio(const struct folio *folio, unsigned long flags);
+int vmemmap_optimize_folio(const struct folio *folio,
+			   struct list_head *vmemmap_pages, unsigned long flags);
+int vmemmap_restore_folio(const struct folio *folio, unsigned long flags);
+void vmemmap_free_page_list(struct list_head *list);
+int vmemmap_optimizable_pte_populate(pte_t *pte, unsigned long addr, int node);
 void section_vmemmap_optimization_disable(unsigned long start, unsigned long end);
 #else
 static inline unsigned int section_compound_order(const struct mem_section *section)
@@ -85,17 +106,29 @@ static inline void section_vmemmap_optimization_disable(unsigned long start,
 {
 }
 
+static inline int vmemmap_optimizable_pte_populate(pte_t *pte, unsigned long addr,
+		int node)
+{
+	return -EOPNOTSUPP;
+}
+
 static inline unsigned int pfn_to_section_compound_order(unsigned long pfn)
 {
 	return 0;
 }
 
-static inline struct page *vmemmap_shared_tail_page(unsigned int order,
-						    struct zone *zone)
+static inline void vmemmap_remap_write_lock(void)
 {
-	return NULL;
 }
+
+static inline void vmemmap_remap_write_unlock(void)
+{
+}
+
 #endif /* CONFIG_VMEMMAP_OPTIMIZATION */
+
+DEFINE_LOCK_GUARD_0(vmemmap_remap,
+		    vmemmap_remap_write_lock(), vmemmap_remap_write_unlock())
 
 static inline bool vmemmap_optimizable_pfn(unsigned long pfn, unsigned int order)
 {
