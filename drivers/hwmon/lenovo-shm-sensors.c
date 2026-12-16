@@ -4,11 +4,11 @@
  *
  * Copyright (C) 2026 Jiqi Li <lijq9@lenovo.com>
  *
- * The Nuvoton NCT6801D embedded controller used in Lenovo systems does
- * not expose a hardware-monitor logical device in its Super-I/O
- * configuration space: LDN 0Bh is the ATXPGD/BEEP/DDR4 block, so the
- * eSIO-style register window that nct6683 relies on does not exist on
- * this part.
+ * Nuvoton embedded controllers such as the NCT6801D and NCT6692D, as
+ * used in Lenovo systems, do not expose a hardware-monitor logical
+ * device in their Super-I/O configuration space: LDN 0Bh is the
+ * ATXPGD/BEEP/DDR4 block, so the eSIO-style register window that
+ * nct6683 relies on does not exist on these parts.
  *
  * Fan and temperature values are instead published by the EC firmware in
  * one of the shared-memory windows of the SHM logical device (LDN 0Fh),
@@ -86,6 +86,7 @@ struct lenovo_shm_chip {
 
 static const struct lenovo_shm_chip lenovo_shm_chips[] = {
 	{ "NCT6801D", 0x0113 },
+	{ "NCT6692D", 0x0111 },
 };
 
 struct lenovo_shm_temp_ch {
@@ -106,10 +107,9 @@ struct lenovo_shm_layout {
 
 /*
  * Layout used by the Lenovo P3 TWR G2, taken from the SHWM field
- * definition in that platform's DSDT. This is the only layout known to be
- * correct today; a machine whose firmware lays the window out differently
- * fails the plausibility check below and gets no sensor device, so
- * readings are never taken from the wrong offsets.
+ * definition in that platform's DSDT. A machine whose firmware lays the
+ * window out differently fails the plausibility check below and gets no
+ * sensor device, so readings are never taken from the wrong offsets.
  */
 static const struct lenovo_shm_temp_ch lenovo_shm_temps_p3twr[] = {
 	LENOVO_SHM_TEMP_CH(0x24, "Ambient"),	/* TD0 */
@@ -128,6 +128,7 @@ static const char *const lenovo_shm_fans_p3twr[LENOVO_SHM_MAX_FANS] = {
 
 enum lenovo_shm_system {
 	LENOVO_SHM_P3TWR,
+	LENOVO_SHM_P3TWR_G1,
 };
 
 static const struct lenovo_shm_layout lenovo_shm_layout_p3twr = {
@@ -138,8 +139,31 @@ static const struct lenovo_shm_layout lenovo_shm_layout_p3twr = {
 	.fan_labels = lenovo_shm_fans_p3twr,
 };
 
+/*
+ * The 1064 board lays the window out at the same offsets. Its firmware
+ * describes three of the temperatures, so those are named after the
+ * fields: SYST at 0x26, CPUT at 0x30 and PCHT at 0x32. The remaining
+ * channels and the fan headers are not described anywhere, so they are
+ * exposed by number.
+ */
+static const struct lenovo_shm_temp_ch lenovo_shm_temps_p3twr_g1[] = {
+	LENOVO_SHM_TEMP_CH(0x24, NULL),
+	LENOVO_SHM_TEMP_CH(0x26, "System"),	/* SYST */
+	LENOVO_SHM_TEMP_CH(0x28, NULL),
+	LENOVO_SHM_TEMP_CH(0x30, "CPU"),	/* CPUT */
+	LENOVO_SHM_TEMP_CH(0x32, "PCH"),	/* PCHT */
+};
+
+static const struct lenovo_shm_layout lenovo_shm_layout_p3twr_g1 = {
+	.temps = lenovo_shm_temps_p3twr_g1,
+	.ntemps = ARRAY_SIZE(lenovo_shm_temps_p3twr_g1),
+	.fan_reg = 0x50,
+	.nfans = LENOVO_SHM_MAX_FANS,
+};
+
 static const struct lenovo_shm_layout * const lenovo_shm_layouts[] = {
 	[LENOVO_SHM_P3TWR] = &lenovo_shm_layout_p3twr,
+	[LENOVO_SHM_P3TWR_G1] = &lenovo_shm_layout_p3twr_g1,
 };
 
 /*
@@ -153,6 +177,14 @@ static const struct dmi_system_id lenovo_shm_dmi_table[] = {
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
 			DMI_MATCH(DMI_BOARD_NAME, "106F"),
+		},
+	},
+	{
+		.ident = "LENOVO_P3TWR_G1",
+		.driver_data = (void *)(long)LENOVO_SHM_P3TWR_G1,
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_BOARD_NAME, "1064"),
 		},
 	},
 	{ }
