@@ -361,11 +361,12 @@ int ath12k_wifi7_hal_srng_get_ring_id(struct ath12k_hal *hal,
 				      enum hal_ring_type type,
 				      int ring_num, int mac_id)
 {
+	struct ath12k_base *ab = container_of(hal, struct ath12k_base, hal);
 	struct hal_srng_config *srng_config = &hal->srng_config[type];
 	int ring_id;
 
 	if (ring_num >= srng_config->max_rings) {
-		ath12k_warn(hal, "invalid ring number :%d\n", ring_num);
+		ath12k_warn(ab, "invalid ring number: %d\n", ring_num);
 		return -EINVAL;
 	}
 
@@ -710,6 +711,8 @@ void ath12k_wifi7_hal_cc_config(struct ath12k_base *ab)
 enum hal_rx_buf_return_buf_manager
 ath12k_wifi7_hal_get_idle_link_rbm(struct ath12k_hal *hal, u8 device_id)
 {
+	struct ath12k_base *ab = container_of(hal, struct ath12k_base, hal);
+
 	switch (device_id) {
 	case 0:
 		return HAL_RX_BUF_RBM_WBM_DEV0_IDLE_DESC_LIST;
@@ -718,7 +721,7 @@ ath12k_wifi7_hal_get_idle_link_rbm(struct ath12k_hal *hal, u8 device_id)
 	case 2:
 		return HAL_RX_BUF_RBM_WBM_DEV2_IDLE_DESC_LIST;
 	default:
-		ath12k_warn(hal,
+		ath12k_warn(ab,
 			    "invalid %d device id, so choose default rbm\n",
 			    device_id);
 		WARN_ON(1);

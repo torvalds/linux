@@ -1857,23 +1857,23 @@ static void rtw8922d_path_diff_update(struct rtw89_dev *rtwdev,
 	else
 		ewma_path_diff_add(&bb->path_diff.avg, bb->path_diff.raw);
 
-	rtw89_phy_write32_mask(rtwdev, R_CL_MODE_TRIG_BE4, B_CL_MODE_TRIG_BE4, 1);
-	rtw89_phy_write32_mask(rtwdev, R_CL_MODE_TRIG_BE4, B_CL_MODE_TRIG_BE4, 0);
+	rtw89_phy_write32_idx(rtwdev, R_CL_MODE_TRIG_BE4, B_CL_MODE_TRIG_BE4, 1, phy_idx);
+	rtw89_phy_write32_idx(rtwdev, R_CL_MODE_TRIG_BE4, B_CL_MODE_TRIG_BE4, 0, phy_idx);
 
 	bf_smo_lmt = ewma_path_diff_read(&bb->path_diff.avg) < BF_SMOOTH_TH;
 	bb->path_diff.bf_smo_en = !bf_smo_lmt;
 
-	rtw89_phy_write32_mask(rtwdev, R_BF_SMO_PDP_LMT_EHT_BE4,
-			       B_BF_SMO_PDP_LMT_EHT_BE4, bf_smo_lmt);
-	rtw89_phy_write32_mask(rtwdev, R_BF_SMO_PDP_LMT_HE_BE4,
-			       B_BF_SMO_PDP_LMT_HE_BE4, bf_smo_lmt);
-	rtw89_phy_write32_mask(rtwdev, R_BF_SMO_PDP_LMT_VHT_BE4,
-			       B_BF_SMO_PDP_LMT_VHT_BE4, bf_smo_lmt);
+	rtw89_phy_write32_idx(rtwdev, R_BF_SMO_PDP_LMT_EHT_BE4,
+			      B_BF_SMO_PDP_LMT_EHT_BE4, bf_smo_lmt, phy_idx);
+	rtw89_phy_write32_idx(rtwdev, R_BF_SMO_PDP_LMT_HE_BE4,
+			      B_BF_SMO_PDP_LMT_HE_BE4, bf_smo_lmt, phy_idx);
+	rtw89_phy_write32_idx(rtwdev, R_BF_SMO_PDP_LMT_VHT_BE4,
+			      B_BF_SMO_PDP_LMT_VHT_BE4, bf_smo_lmt, phy_idx);
 
-	rtw89_phy_write32_mask(rtwdev, R_OS_TRIG_BY_SW_BE4,
-			       B_OS_TRIG_BY_SW_BE4, !bf_smo_lmt);
-	rtw89_phy_write32_mask(rtwdev, R_OS_TRIG_SOURCE_BE4,
-			       B_OS_TRIG_SOURCE_BE4, !bf_smo_lmt);
+	rtw89_phy_write32_idx(rtwdev, R_OS_TRIG_BY_SW_BE4,
+			      B_OS_TRIG_BY_SW_BE4, !bf_smo_lmt, phy_idx);
+	rtw89_phy_write32_idx(rtwdev, R_OS_TRIG_SOURCE_BE4,
+			      B_OS_TRIG_SOURCE_BE4, !bf_smo_lmt, phy_idx);
 
 	rtw89_entity_get_conf(rtwdev, &conf);
 	chan = conf.chans[phy_idx];
@@ -1882,8 +1882,8 @@ static void rtw8922d_path_diff_update(struct rtw89_dev *rtwdev,
 			sel_tone = he_eht_sel_tone[chan->band_width];
 		else if (bb->path_diff.link_mode == 1)
 			sel_tone = vht_sel_tone[chan->band_width];
-		rtw89_phy_write32_mask(rtwdev, R_SELECTED_TONE_IDX_BE4,
-				       B_SELECTED_TONE_IDX_BE4, sel_tone);
+		rtw89_phy_write32_idx(rtwdev, R_SELECTED_TONE_IDX_BE4,
+				      B_SELECTED_TONE_IDX_BE4, sel_tone, phy_idx);
 	}
 
 	rtw89_debug(rtwdev, RTW89_DBG_PHY_TRACK,
@@ -1938,6 +1938,8 @@ static void rtw8922d_ctrl_ch(struct rtw89_dev *rtwdev,
 			     const struct rtw89_chan *chan,
 			     enum rtw89_phy_idx phy_idx)
 {
+	struct rtw89_bb_ctx *bb = rtw89_get_bb_ctx(rtwdev, phy_idx);
+	struct rtw89_chan_idx_code *code = &bb->chan_idx_code;
 	u16 central_freq = chan->freq;
 	u8 band = chan->band_type;
 	u8 chan_idx;
@@ -1949,7 +1951,10 @@ static void rtw8922d_ctrl_ch(struct rtw89_dev *rtwdev,
 
 	rtw8922d_ctrl_ch_core(rtwdev, chan, phy_idx);
 
-	chan_idx = rtw89_encode_chan_idx(rtwdev, chan->primary_channel, band);
+	code->center_ch = rtw89_encode_chan_idx(rtwdev, chan->channel, band);
+	code->primary_ch = rtw89_encode_chan_idx(rtwdev, chan->primary_channel, band);
+
+	chan_idx = code->primary_ch;
 	rtw89_phy_write32_idx(rtwdev, R_MAC_PIN_SEL_BE4, B_CH_IDX_SEG0, chan_idx, phy_idx);
 
 	rtw8922d_set_gain(rtwdev, chan, RF_PATH_A, phy_idx);
@@ -3610,11 +3615,18 @@ static void rtw8922d_fill_freq_with_ppdu(struct rtw89_dev *rtwdev,
 					 struct rtw89_rx_phy_ppdu *phy_ppdu,
 					 struct ieee80211_rx_status *status)
 {
+	struct rtw89_bb_ctx *bb = rtw89_get_bb_ctx(rtwdev, phy_ppdu->phy_idx);
+	struct rtw89_chan_idx_code *encoded = &bb->chan_idx_code;
 	u8 chan_idx = phy_ppdu->chan_idx;
 	enum nl80211_band band;
 	u8 ch;
 
 	if (chan_idx == 0)
+		return;
+
+	if (chan_idx == encoded->center_ch)
+		chan_idx = encoded->primary_ch;
+	else if (rtw89_get_entity_mode(rtwdev) == RTW89_ENTITY_MODE_MCC)
 		return;
 
 	rtw89_decode_chan_idx(rtwdev, chan_idx, &ch, &band);
@@ -3726,6 +3738,7 @@ static const struct rtw89_chip_ops rtw8922d_chip_ops = {
 	.rfk_band_changed	= rtw8922d_rfk_band_changed,
 	.rfk_scan		= rtw8922d_rfk_scan,
 	.rfk_track		= rtw8922d_rfk_track,
+	.lck_check		= NULL,
 	.power_trim		= rtw8922d_power_trim,
 	.set_txpwr		= rtw8922d_set_txpwr,
 	.set_txpwr_ctrl		= rtw8922d_set_txpwr_ctrl,
@@ -3849,6 +3862,7 @@ const struct rtw89_chip_info rtw8922d_chip_info = {
 	.rx_freq_from_ie	= false,
 	.hw_sec_hdr		= true,
 	.hw_mgmt_tx_encrypt	= true,
+	.hw_bip_tx_encrypt	= true,
 	.hw_tkip_crypto		= true,
 	.hw_mlo_bmc_crypto	= true,
 	.rf_path_num		= 2,

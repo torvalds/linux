@@ -44,7 +44,7 @@ static const struct
 ath12k_mem_profile_based_param ath12k_mem_profile_based_param[] = {
 [ATH12K_QMI_MEMORY_MODE_DEFAULT] = {
 		.num_vdevs = 17,
-		.max_client_single = 512,
+		.max_client_single = ATH12K_MAX_CLIENTS,
 		.max_client_dbs = 128,
 		.max_client_dbs_sbs = 128,
 		.dp_params = {
@@ -716,8 +716,6 @@ void ath12k_core_to_group_ref_put(struct ath12k_base *ab)
 
 static void ath12k_core_stop(struct ath12k_base *ab)
 {
-	ath12k_link_sta_rhash_tbl_destroy(ab);
-
 	ath12k_core_to_group_ref_put(ab);
 
 	if (!test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags)) {
@@ -1016,12 +1014,6 @@ static int ath12k_core_start(struct ath12k_base *ab)
 	/* Indicate the core start in the appropriate group */
 	ath12k_core_to_group_ref_get(ab);
 
-	ret = ath12k_link_sta_rhash_tbl_init(ab);
-	if (ret) {
-		ath12k_warn(ab, "failed to init peer addr rhash table %d\n", ret);
-		goto err_reo_cleanup;
-	}
-
 	return 0;
 
 err_reo_cleanup:
@@ -1192,6 +1184,67 @@ err_mlo_teardown:
 	return ret;
 }
 
+static int ath12k_core_send_cumac_config(struct ath12k_hw_group *ag)
+{
+	/* Select device 0 as CUMAC; selection logic to be extended later */
+	u8 cumac_device_id = 0;
+	int i;
+
+	if (ath12k_ftm_mode)
+		return 0;
+
+	for (i = 0; i < ag->num_devices; i++) {
+		struct ath12k_base *cab = ag->ab[i];
+		int j, ret;
+
+		if (!cab)
+			continue;
+
+		if (!test_bit(WMI_TLV_SERVICE_PDEV_SET_CUMAC_DEVICE_CMD_SUPPORT,
+			      cab->wmi_ab.svc_map))
+			continue;
+
+		ath12k_dbg(cab, ATH12K_DBG_BOOT,
+			   "cumac: selected device_id=%u as cumac\n",
+			   cumac_device_id);
+
+		for (j = 0; j < cab->num_radios; j++) {
+			struct ath12k *car = cab->pdevs[j].ar;
+
+			if (!car)
+				continue;
+
+			reinit_completion(&car->cumac_setup_done);
+			ret = ath12k_wmi_send_cumac_config(car, cumac_device_id);
+			if (ret) {
+				ath12k_warn(cab, "cumac: failed to send config pdev_id=%u: %d\n",
+					    car->pdev->pdev_id, ret);
+				return ret;
+			}
+
+			if (!wait_for_completion_timeout(&car->cumac_setup_done,
+							 ATH12K_CUMAC_SETUP_TIMEOUT_HZ)) {
+				ath12k_warn(cab, "cumac: timeout pdev_id=%u\n",
+					    car->pdev->pdev_id);
+				return -ETIMEDOUT;
+			}
+
+			ath12k_dbg(cab, ATH12K_DBG_BOOT,
+				   "cumac: config sent successfully pdev_id=%u\n",
+				   car->pdev->pdev_id);
+
+			/*
+			 * CUMAC config is a per-device setting. One WMI command
+			 * per device is sufficient. So break after sending
+			 * to the first active radio on the device.
+			 */
+			break;
+		}
+	}
+
+	return 0;
+}
+
 static int ath12k_core_hw_group_start(struct ath12k_hw_group *ag)
 {
 	struct ath12k_base *ab;
@@ -1200,6 +1253,12 @@ static int ath12k_core_hw_group_start(struct ath12k_hw_group *ag)
 	lockdep_assert_held(&ag->mutex);
 
 	if (test_bit(ATH12K_GROUP_FLAG_REGISTERED, &ag->flags)) {
+		ret = ath12k_core_send_cumac_config(ag);
+		if (WARN_ON(ret)) {
+			ath12k_mac_unregister(ag);
+			goto err_mac_destroy;
+		}
+
 		ret = ath12k_core_mlo_setup(ag);
 		if (WARN_ON(ret)) {
 			ath12k_mac_unregister(ag);
@@ -1211,6 +1270,10 @@ static int ath12k_core_hw_group_start(struct ath12k_hw_group *ag)
 	ret = ath12k_mac_allocate(ag);
 	if (WARN_ON(ret))
 		return ret;
+
+	ret = ath12k_core_send_cumac_config(ag);
+	if (WARN_ON(ret))
+		goto err_mac_destroy;
 
 	ret = ath12k_core_mlo_setup(ag);
 	if (WARN_ON(ret))
@@ -1431,7 +1494,6 @@ static int ath12k_core_reconfigure_on_crash(struct ath12k_base *ab)
 	int ret, total_vdev;
 
 	mutex_lock(&ab->core_lock);
-	ath12k_link_sta_rhash_tbl_destroy(ab);
 	ath12k_thermal_unregister(ab);
 	ath12k_dp_pdev_free(ab);
 	ath12k_ce_cleanup_pipes(ab);
@@ -1567,6 +1629,7 @@ static void ath12k_core_pre_reconfigure_recovery(struct ath12k_base *ab)
 			complete(&ar->scan.started);
 			complete_all(&ar->scan.completed);
 			complete(&ar->scan.on_channel);
+			complete(&ar->peer_create_done);
 			complete(&ar->peer_assoc_done);
 			complete(&ar->peer_ext_event_done);
 			ath12k_peer_delete_wait_flush(ar);

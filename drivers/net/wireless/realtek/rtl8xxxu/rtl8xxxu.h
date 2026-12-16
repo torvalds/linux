@@ -1917,8 +1917,6 @@ struct rtl8xxxu_priv {
 	u8 pi_enabled:1;
 	u8 no_pape:1;
 	u8 int_buf[USB_INTR_CONTENT_LENGTH];
-	DECLARE_BITMAP(tx_aggr_started, IEEE80211_NUM_TIDS);
-	DECLARE_BITMAP(tid_tx_operational, IEEE80211_NUM_TIDS);
 
 	struct ieee80211_vif *vifs[2];
 	struct delayed_work ra_watchdog;
@@ -1946,6 +1944,7 @@ struct rtl8xxxu_sta_info {
 	u8 macid;
 	struct ewma_rssi avg_rssi;
 	u8 rssi_level;
+	DECLARE_BITMAP(tx_aggr_started, IEEE80211_NUM_TIDS);
 };
 
 struct rtl8xxxu_vif {

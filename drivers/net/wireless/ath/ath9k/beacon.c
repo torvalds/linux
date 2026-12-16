@@ -375,6 +375,10 @@ bool ath9k_csa_is_finished(struct ath_softc *sc, struct ieee80211_vif *vif)
 static void ath9k_csa_update_vif(void *data, u8 *mac, struct ieee80211_vif *vif)
 {
 	struct ath_softc *sc = data;
+
+	if (vif->type == NL80211_IFTYPE_STATION)
+		return;
+
 	ath9k_csa_is_finished(sc, vif);
 }
 

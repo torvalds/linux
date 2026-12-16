@@ -5017,6 +5017,7 @@ struct rtw89_chip_ops {
 	void (*rfk_scan)(struct rtw89_dev *rtwdev, struct rtw89_vif_link *rtwvif_link,
 			 bool start);
 	void (*rfk_track)(struct rtw89_dev *rtwdev);
+	void (*lck_check)(struct rtw89_dev *rtwdev);
 	void (*power_trim)(struct rtw89_dev *rtwdev);
 	void (*set_txpwr)(struct rtw89_dev *rtwdev,
 			  const struct rtw89_chan *chan,
@@ -5861,6 +5862,7 @@ struct rtw89_chip_info {
 	bool rx_freq_from_ie;
 	bool hw_sec_hdr;
 	bool hw_mgmt_tx_encrypt;
+	bool hw_bip_tx_encrypt;
 	bool hw_tkip_crypto;
 	bool hw_mlo_bmc_crypto;
 	u8 rf_path_num;
@@ -6493,6 +6495,11 @@ struct rtw89_dtp_info {
 	u8 nhm_fail_cnt;
 	bool bb_wrap_en;
 	bool bb_wrap_valid;
+};
+
+struct rtw89_chan_idx_code {
+	u8 center_ch;
+	u8 primary_ch;
 };
 
 struct rtw89_edcca_bak {
@@ -7829,6 +7836,7 @@ struct rtw89_dev {
 		struct rtw89_diag_bb diag;
 		struct rtw89_phy_path_diff path_diff;
 		struct rtw89_dtp_info dtp;
+		struct rtw89_chan_idx_code chan_idx_code;
 	} bbs[RTW89_PHY_NUM];
 
 	struct wiphy_delayed_work track_work;
@@ -8915,6 +8923,14 @@ static inline void rtw89_chip_rfk_hw_init(struct rtw89_dev *rtwdev)
 
 	if (chip->ops->rfk_hw_init)
 		chip->ops->rfk_hw_init(rtwdev);
+}
+
+static inline void rtw89_chip_lck_check(struct rtw89_dev *rtwdev)
+{
+	const struct rtw89_chip_info *chip = rtwdev->chip;
+
+	if (chip->ops->lck_check)
+		chip->ops->lck_check(rtwdev);
 }
 
 static inline

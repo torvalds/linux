@@ -630,8 +630,6 @@ struct ath10k_hw_params {
 
 	bool dynamic_sar_support;
 
-	bool hw_restart_disconnect;
-
 	bool use_fw_tx_credits;
 
 	bool delay_unmap_buffer;

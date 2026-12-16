@@ -960,6 +960,9 @@ struct nxpwifi_adapter {
 	bool chandef_valid;
 	struct cfg80211_chan_def chandef;
 	atomic_t uap_count;
+	/* RF test mode state, protected by mfg_lock */
+	struct mutex mfg_lock;
+	struct nxpwifi_mfg_state mfg;
 };
 
 void nxpwifi_process_tx_queue(struct nxpwifi_adapter *adapter);

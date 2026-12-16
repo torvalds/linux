@@ -16,6 +16,7 @@
 #define MAX_RXDMA_PER_PDEV     2
 
 struct ath12k_base;
+struct ath12k_hw;
 struct ath12k_dp_link_peer;
 struct ath12k_dp;
 struct ath12k_vif;
@@ -23,6 +24,7 @@ struct ath12k_link_vif;
 struct ath12k_ext_irq_grp;
 struct ath12k_dp_rx_tid;
 struct ath12k_dp_rx_tid_rxq;
+struct ath12k_dp_vif;
 
 struct ath12k_dp_profile_params {
 	u32 tx_comp_ring_size;
@@ -283,6 +285,12 @@ struct ath12k_pdev_dp {
 #define DP_REO_QREF_NUM		GENMASK(31, 16)
 #define DP_MAX_PEER_ID		2047
 
+#define ATH12K_MAX_MLO_PEERS            256
+#define ATH12K_MLO_PEER_ID_INVALID      0xFFFF
+#define ATH12K_MLO_PEER_ID_PENDING      0xFFFE
+
+#define ATH12K_PEER_ML_ID_VALID  BIT(13)
+
 /* Total size of the LUT is based on 2K peers, each having reference
  * for 17tids, note each entry is of type ath12k_reo_queue_ref
  * hence total size is 2048 * 17 * 8 = 278528
@@ -405,6 +413,20 @@ struct ath12k_dp_arch_ops {
 	void (*peer_rx_tid_qref_reset)(struct ath12k_base *ab, u16 peer_id, u16 tid);
 	int (*rx_tid_delete_handler)(struct ath12k_base *ab,
 				     struct ath12k_dp_rx_tid_rxq *rx_tid);
+	int (*peer_create)(struct ath12k_hw *ah,
+			   struct ath12k_dp_peer_create_params *params);
+	void (*peer_delete)(struct ath12k_hw *ah, u8 *addr,
+			    struct ieee80211_sta *sta);
+	int (*peer_assoc)(struct ath12k_dp *dp, struct ath12k_dp_hw *dp_hw,
+			  struct ath12k_dp_vif *dp_vif, u8 *addr);
+	int (*link_peer_assoc)(struct ath12k_dp *dp, struct ath12k_dp_hw *dp_hw,
+			       u8 *addr, u32 hw_link_id);
+	int (*get_peer_mgmt_flowq)(struct ath12k_dp *dp, struct ath12k_dp_hw *dp_hw,
+				   u8 *addr,
+				   struct ath12k_wmi_peer_assoc_flowq_arg *flowq_args);
+	int (*get_peer_holq)(struct ath12k_dp *dp, struct ath12k_dp_hw *dp_hw,
+			     u8 *addr,
+			     struct ath12k_wmi_peer_assoc_holq_arg *holq_args);
 };
 
 struct ath12k_device_dp_tx_err_stats {
@@ -525,6 +547,13 @@ struct ath12k_dp {
 
 	struct ath12k_hw_group *ag;
 	u8 device_id;
+
+	/*
+	 * When enabled, the device uses a single peer id allocator
+	 * common for ML and non ML peer in host instead of separate
+	 * ml peer id at host and firmware allocated link peer id/non ML peer ID
+	 */
+	bool global_peer_id_supported;
 
 	/* Lock for protection of peers and rhead_peer_addr */
 	spinlock_t dp_lock;
@@ -668,6 +697,69 @@ ath12k_dp_to_pdev_dp(struct ath12k_dp *dp, u8 pdev_idx)
 			 "ath12k dp to dp pdev called without rcu lock");
 
 	return rcu_dereference(dp->dp_pdevs[pdev_idx]);
+}
+
+static inline int
+ath12k_dp_arch_peer_create(struct ath12k_dp *dp,
+			   struct ath12k_hw *ah,
+			   struct ath12k_dp_peer_create_params *params)
+{
+	return dp->ops->peer_create(ah, params);
+}
+
+static inline void
+ath12k_dp_arch_peer_delete(struct ath12k_dp *dp,
+			   struct ath12k_hw *ah,
+			   u8 *addr,
+			   struct ieee80211_sta *sta)
+{
+	dp->ops->peer_delete(ah, addr, sta);
+}
+
+static inline int ath12k_dp_arch_peer_assoc(struct ath12k_dp *dp,
+					    struct ath12k_dp_hw *dp_hw,
+					    struct ath12k_dp_vif *dp_vif,
+					    u8 *addr)
+{
+	if (dp->ops && dp->ops->peer_assoc)
+		return dp->ops->peer_assoc(dp, dp_hw, dp_vif, addr);
+
+	return 0;
+}
+
+static inline int
+ath12k_dp_arch_link_peer_assoc(struct ath12k_dp *dp,
+			       struct ath12k_dp_hw *dp_hw,
+			       u8 *addr, u32 hw_link_id)
+{
+	if (dp->ops && dp->ops->link_peer_assoc)
+		return dp->ops->link_peer_assoc(dp, dp_hw, addr, hw_link_id);
+
+	return 0;
+}
+
+static inline int
+ath12k_dp_arch_get_peer_mgmt_flowq(struct ath12k_dp *dp,
+				   struct ath12k_dp_hw *dp_hw,
+				   u8 *addr,
+				   struct ath12k_wmi_peer_assoc_flowq_arg *flowq_args)
+{
+	if (dp->ops && dp->ops->get_peer_mgmt_flowq)
+		return dp->ops->get_peer_mgmt_flowq(dp, dp_hw, addr, flowq_args);
+
+	return -EOPNOTSUPP;
+}
+
+static inline int
+ath12k_dp_arch_get_peer_holq(struct ath12k_dp *dp,
+			     struct ath12k_dp_hw *dp_hw,
+			     u8 *addr,
+			     struct ath12k_wmi_peer_assoc_holq_arg *holq_args)
+{
+	if (dp->ops && dp->ops->get_peer_holq)
+		return dp->ops->get_peer_holq(dp, dp_hw, addr, holq_args);
+
+	return -EOPNOTSUPP;
 }
 
 static inline u32

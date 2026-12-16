@@ -9701,6 +9701,9 @@ static void rtw89_fw_c2h_cmd_handle(struct rtw89_dev *rtwdev,
 	if (!test_bit(RTW89_FLAG_RUNNING, rtwdev->flags))
 		return;
 
+	if (unlikely(len > skb->len))
+		return;
+
 	switch (category) {
 	case RTW89_C2H_CAT_TEST:
 		break;
