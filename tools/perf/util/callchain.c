@@ -1612,7 +1612,7 @@ static u64 decay_callchain_node(struct callchain_node *node)
 	node->hit = (node->hit * 7) / 8;
 	node->children_hit = child_hits;
 
-	return node->hit;
+	return callchain_cumul_hits(node);
 }
 
 void decay_callchain(struct callchain_root *root)
