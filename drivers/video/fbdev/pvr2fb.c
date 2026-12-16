@@ -961,6 +961,7 @@ static int pvr2fb_pci_probe(struct pci_dev *pdev,
 	ret = pci_request_regions(pdev, "pvr2fb");
 	if (ret) {
 		printk(KERN_ERR "pvr2fb: PCI request regions failed\n");
+		pci_disable_device(pdev);
 		return ret;
 	}
 
@@ -975,7 +976,13 @@ static int pvr2fb_pci_probe(struct pci_dev *pdev,
 
 	fb_info->device		= &pdev->dev;
 
-	return pvr2fb_common_init();
+	ret = pvr2fb_common_init();
+	if (ret) {
+		pci_release_regions(pdev);
+		pci_disable_device(pdev);
+	}
+
+	return ret;
 }
 
 static void pvr2fb_pci_remove(struct pci_dev *pdev)
@@ -990,6 +997,7 @@ static void pvr2fb_pci_remove(struct pci_dev *pdev)
 	}
 
 	pci_release_regions(pdev);
+	pci_disable_device(pdev);
 }
 
 static const struct pci_device_id pvr2fb_pci_tbl[] = {
