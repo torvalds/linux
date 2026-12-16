@@ -1872,6 +1872,26 @@ static inline void nct6683_init_device(struct nct6683_data *data)
 }
 
 /*
+ * MSI boards with an NCT6687D (not -R) control fans 1-8 through the same
+ * mode, duty cycle and configuration phase registers as the CPU and pump
+ * fans of the NCT6687D-R.
+ */
+static bool nct6687_msi_fan_ctrl(struct nct6683_data *data)
+{
+	if (data->kind != nct6687)
+		return false;
+
+	switch (data->customer_id) {
+	case NCT6683_CUSTOMER_ID_MSI:
+	case NCT6683_CUSTOMER_ID_MSI2:
+	case NCT6683_CUSTOMER_ID_MSI3:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/*
  * There are a total of 24 fan inputs. Each can be configured as input
  * or as output. A maximum of 16 inputs and 8 outputs is configurable.
  */
@@ -1918,7 +1938,8 @@ nct6683_setup_fans(struct nct6683_data *data)
 	}
 
 	if (data->customer_id == NCT6683_CUSTOMER_ID_ASROCK8 ||
-	    data->customer_id == NCT6683_CUSTOMER_ID_AMD)
+	    data->customer_id == NCT6683_CUSTOMER_ID_AMD ||
+	    nct6687_msi_fan_ctrl(data))
 		data->have_fan_ctrl = data->have_pwm & GENMASK(7, 0);
 }
 
