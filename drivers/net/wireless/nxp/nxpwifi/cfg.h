@@ -1019,4 +1019,152 @@ struct nxpwifi_twt_cfg {
 		struct nxpwifi_btwt_ap_config btwt_ap_config;
 	} param;
 };
+
+/* RF test mode (manufacturing) support, HOST_CMD_MFG_COMMAND */
+enum nxpwifi_mfg_cmd_id {
+	MFG_CMD_UNSET_TEST_MODE		= 0x0000,
+	MFG_CMD_SET_TEST_MODE		= 0x0001,
+	MFG_CMD_TX_ANT			= 0x1004,
+	MFG_CMD_RX_ANT			= 0x1005,
+	MFG_CMD_TX_CONT			= 0x1009,
+	MFG_CMD_RF_CHAN			= 0x100a,
+	MFG_CMD_CLR_RX_ERR		= 0x1010,
+	MFG_CMD_TX_FRAME		= 0x1021,
+	MFG_CMD_RFPWR			= 0x1033,
+	MFG_CMD_RF_BAND_AG		= 0x1034,
+	MFG_CMD_RF_CHANNELBW		= 0x1044,
+	MFG_CMD_CONFIG_MAC_HE_TB_TX	= 0x110a,
+	MFG_CMD_CONFIG_TRIGGER_FRAME	= 0x110c,
+	MFG_CMD_RADIO_MODE_CFG		= 0x1211,
+};
+
+/* TX power in dBm, or -1 for the firmware default TX power */
+#define NXPWIFI_MFG_TX_POWER_DEFAULT	(-1)
+#define NXPWIFI_MFG_TX_POWER_MAX	24
+/* TX power in dBm for HE TB PPDUs */
+#define NXPWIFI_MFG_HE_TB_TX_POWER_MIN	(-11)
+#define NXPWIFI_MFG_HE_TB_TX_POWER_MAX	9
+
+struct nxpwifi_mfg_generic {
+	u32 data1;
+	u32 data2;
+	u32 data3;
+};
+
+struct nxpwifi_mfg_tx_cont {
+	u32 enable_tx;
+	u32 cw_mode;
+	u32 payload_pattern;
+	u32 cs_mode;
+	u32 act_sub_ch;
+	u32 tx_rate;
+};
+
+struct nxpwifi_mfg_tx_frame {
+	u32 enable;
+	u32 data_rate;
+	u32 frame_pattern;
+	u32 frame_length;
+	u16 adjust_burst_sifs;
+	u32 burst_sifs_in_us;
+	s32 short_preamble;
+	u32 act_sub_ch;
+	u32 short_gi;
+	s32 adv_coding;
+	u32 tx_bf;
+	u32 gf_mode;
+	u32 stbc;
+	s32 signal_bw;
+	s32 num_pkt;
+	s32 max_pe;
+	s32 beam_change;
+	s32 dcm;
+	s32 doppler;
+	s32 midp;
+	s32 qnum;
+	u8 bssid[ETH_ALEN];
+};
+
+struct nxpwifi_mfg_he_tb_tx {
+	u16 enable;
+	u16 qnum;
+	u16 aid;
+	u16 axq_mu_timer;
+	s16 tx_power;
+};
+
+struct nxpwifi_mfg_trigger_frame {
+	u32 enable_tx;
+	u32 standalone_hetb;
+	u8 frame_type;
+	u8 frame_subtype;
+	u16 duration;
+	/* common info */
+	u16 trigger_type;
+	u16 ul_len;
+	u16 more_tf;
+	u16 cs_required;
+	u16 ul_bw;
+	u16 ltf_type;
+	u16 ltf_mode;
+	u16 ltf_symbol;
+	u16 ul_stbc;
+	u16 ldpc_ess;
+	u16 ap_tx_pwr;
+	u16 pre_fec_pad_fct;
+	u16 pe_disambig;
+	u16 spatial_reuse;
+	u16 doppler;
+	u16 he_sig2;
+	/* user info */
+	u16 aid12;
+	u16 ru_alloc_reg;
+	u16 ru_alloc;
+	u16 ul_coding_type;
+	u16 ul_mcs;
+	u16 ul_dcm;
+	u16 ss_alloc;
+	u16 ul_target_rssi;
+	/* basic trigger user info */
+	u8 mpdu_mu_sf;
+	u8 tid_al;
+	u8 ac_pl;
+	u8 pref_ac;
+};
+
+/* Request and response of one HOST_CMD_MFG_COMMAND */
+struct nxpwifi_mfg_cmd {
+	u32 mfg_cmd;
+	u16 action;
+	u32 error;
+	union {
+		struct nxpwifi_mfg_generic generic;
+		struct nxpwifi_mfg_tx_cont tx_cont;
+		struct nxpwifi_mfg_tx_frame tx_frame;
+		struct nxpwifi_mfg_he_tb_tx he_tb_tx;
+		struct nxpwifi_mfg_trigger_frame trigger_frame;
+	} param;
+};
+
+/* RF test mode settings last accepted by the firmware */
+struct nxpwifi_mfg_state {
+	bool rf_test_mode;
+	u32 tx_ant;
+	u32 rx_ant;
+	u32 radio_mode[2];
+	u32 channel;
+	u32 band;
+	u32 bw;
+	s32 tx_power;
+	u32 tx_mod;
+	u32 tx_path;
+	u32 rx_tot_pkt_count;
+	u32 rx_mcast_bcast_count;
+	u32 rx_pkt_fcs_error;
+	struct nxpwifi_mfg_tx_cont tx_cont;
+	struct nxpwifi_mfg_tx_frame tx_frame;
+	struct nxpwifi_mfg_he_tb_tx he_tb_tx;
+	struct nxpwifi_mfg_trigger_frame trigger_frame;
+};
+
 #endif /* !_NXPWIFI_CFG_H_ */

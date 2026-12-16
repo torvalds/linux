@@ -365,6 +365,7 @@ void nxpwifi_init_lock_list(struct nxpwifi_adapter *adapter)
 	spin_lock_init(&adapter->int_lock);
 	spin_lock_init(&adapter->nxpwifi_cmd_lock);
 	spin_lock_init(&adapter->queue_lock);
+	mutex_init(&adapter->mfg_lock);
 	for (i = 0; i < adapter->priv_num; i++) {
 		priv = adapter->priv[i];
 		spin_lock_init(&priv->wmm.ra_list_spinlock);
