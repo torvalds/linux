@@ -119,12 +119,21 @@ static const struct attribute_group sure_start_attr_group = {
 
 void hp_exit_sure_start_attributes(void)
 {
-	sysfs_remove_group(bioscfg_drv.sure_start_attr_kobj,
-			   &sure_start_attr_group);
+	if (bioscfg_drv.sure_start_attr_kobj) {
+		sysfs_remove_group(bioscfg_drv.sure_start_attr_kobj,
+				   &sure_start_attr_group);
+		bioscfg_drv.sure_start_attr_kobj = NULL;
+	}
 }
 
 int hp_populate_sure_start_data(struct kobject *attr_name_kobj)
 {
+	int ret;
+
+	ret = sysfs_create_group(attr_name_kobj, &sure_start_attr_group);
+	if (ret)
+		return ret;
+
 	bioscfg_drv.sure_start_attr_kobj = attr_name_kobj;
-	return sysfs_create_group(attr_name_kobj, &sure_start_attr_group);
+	return 0;
 }
