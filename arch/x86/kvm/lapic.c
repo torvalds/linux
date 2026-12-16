@@ -1903,11 +1903,17 @@ static void cancel_hv_timer(struct kvm_lapic *apic);
 
 static void cancel_apic_timer(struct kvm_lapic *apic)
 {
-	hrtimer_cancel(&apic->lapic_timer.timer);
+	/*
+	 * Cancel the hypervisor timer *before* canceling the hrimter, as KVM
+	 * can fall back to the hrtimer if the hypervisor timer is in-use and
+	 * the vCPU task is preempted+migrated (KVM must re-arm the hypervisor
+	 * timer if the vCPU is migrated to a different pCPU).
+	 */
 	preempt_disable();
 	if (apic->lapic_timer.hv_timer_in_use)
 		cancel_hv_timer(apic);
 	preempt_enable();
+	hrtimer_cancel(&apic->lapic_timer.timer);
 	atomic_set(&apic->lapic_timer.pending, 0);
 }
 
