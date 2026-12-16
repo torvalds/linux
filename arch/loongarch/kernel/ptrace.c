@@ -535,6 +535,12 @@ static struct perf_event *ptrace_hbp_get_initialised_bp(unsigned int note_type,
 
 	if (!bp)
 		bp = ptrace_hbp_create(note_type, tsk, idx);
+	else {
+		if (!IS_ERR(bp) && bp->overflow_handler != ptrace_hbptriggered) {
+			bp->overflow_handler = ptrace_hbptriggered;
+			counter_arch_bp(bp)->mask = 0;
+		}
+	}
 
 	return bp;
 }
@@ -1061,6 +1067,7 @@ static int set_single_step(struct task_struct *tsk, unsigned long addr)
 	} else {
 		int err;
 
+		bp->overflow_handler = ptrace_triggered;
 		attr = bp->attr;
 		attr.bp_addr = addr;
 
