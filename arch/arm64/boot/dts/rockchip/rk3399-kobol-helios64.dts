@@ -230,6 +230,7 @@
 		gpio = <&gpio1 RK_PD0 GPIO_ACTIVE_HIGH>;
 		pinctrl-0 = <&pcie_pwr>;
 		pinctrl-names = "default";
+		regulator-always-on;
 		regulator-boot-on;
 		regulator-name = "pcie_power";
 		startup-delay-us = <10000>;
