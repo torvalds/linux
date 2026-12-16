@@ -305,6 +305,29 @@ static const struct drm_mode_config_funcs hv_drm_mode_config_funcs = {
 	.atomic_commit = drm_atomic_helper_commit,
 };
 
+/*
+ * Like drm_atomic_helper_commit_tail(), but wait for the commit's vblank
+ * events rather than for the vblank counter to advance. The host can delay
+ * the vblank timer for longer than drm_atomic_helper_wait_for_vblanks()
+ * waits before warning.
+ */
+static void hv_drm_atomic_commit_tail(struct drm_atomic_commit *state)
+{
+	struct drm_device *dev = state->dev;
+
+	drm_atomic_helper_commit_modeset_disables(dev, state);
+	drm_atomic_helper_commit_planes(dev, state, 0);
+	drm_atomic_helper_commit_modeset_enables(dev, state);
+	drm_atomic_helper_fake_vblank(state);
+	drm_atomic_helper_commit_hw_done(state);
+	drm_atomic_helper_wait_for_flip_done(dev, state);
+	drm_atomic_helper_cleanup_planes(dev, state);
+}
+
+static const struct drm_mode_config_helper_funcs hv_drm_mode_config_helper_funcs = {
+	.atomic_commit_tail = hv_drm_atomic_commit_tail,
+};
+
 int hv_drm_mode_config_init(struct hv_drm_device *hv)
 {
 	struct drm_device *dev = &hv->dev;
@@ -325,6 +348,7 @@ int hv_drm_mode_config_init(struct hv_drm_device *hv)
 	dev->mode_config.prefer_shadow = 0;
 
 	dev->mode_config.funcs = &hv_drm_mode_config_funcs;
+	dev->mode_config.helper_private = &hv_drm_mode_config_helper_funcs;
 
 	ret = hv_drm_pipe_init(hv);
 	if (ret) {
