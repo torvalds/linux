@@ -234,7 +234,7 @@ static inline int sound_set_format(int format)
 
 static int sound_set_speed(int speed)
 {
-	if (speed < 0)
+	if (speed <= 0)
 		return dmasound.soft.speed;
 
 	/* trap out-of-range speed settings.
