@@ -1963,6 +1963,17 @@ static void vcpu_intervention_kick(struct kvm_vcpu *vcpu, u64 type)
 	kvm_s390_vcpu_wakeup(vcpu);
 }
 
+/* Floating IRQs (including GISA IPM) pending for the VM */
+static unsigned long pending_float_irqs(struct kvm *kvm)
+{
+	struct kvm_s390_gisa_interrupt *gi = &kvm->arch.gisa_int;
+	unsigned long pending = kvm->arch.float_int.pending_irqs;
+
+	if (gi->origin)
+		pending |= (unsigned long)gisa_get_ipm(gi->origin) << IRQ_PEND_IO_ISC_7;
+	return pending & ~kvm->arch.float_int.masked_irqs;
+}
+
 static void kick_cpu_irq(struct kvm *kvm, u64 type, u64 parm)
 {
 	struct kvm_vcpu *dst_vcpu;
@@ -1981,6 +1992,9 @@ static void kick_cpu_irq(struct kvm *kvm, u64 type, u64 parm)
 		if (!is_vcpu_stopped(dst_vcpu) &&
 		    deliverable_irqs(dst_vcpu) & irq_pend_mask)
 			break;
+		/* IRQ already delivered (e.g. via GISA), nobody to kick */
+		if (!(pending_float_irqs(kvm) & irq_pend_mask))
+			return;
 		/* avoid endless loops if all vcpus are stopped */
 		if (nr_tries++ >= online_vcpus) {
 			dst_vcpu = NULL;

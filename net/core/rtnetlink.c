@@ -4316,9 +4316,9 @@ static int rtnl_getlink(struct sk_buff *skb, struct nlmsghdr *nlh,
 	struct net *net = sock_net(skb->sk);
 	struct nlattr *tb[IFLA_MAX + 1];
 	netdevice_tracker dev_tracker;
-	struct net_device *dev = NULL;
 	struct net *tgt_net = net;
 	u32 ext_filter_mask = 0;
+	struct net_device *dev;
 	struct ifinfomsg *ifm;
 	struct sk_buff *nskb;
 	int netnsid = -1;
@@ -4344,29 +4344,25 @@ static int rtnl_getlink(struct sk_buff *skb, struct nlmsghdr *nlh,
 		ext_filter_mask = nla_get_u32(tb[IFLA_EXT_MASK]);
 
 	ifm = nlmsg_data(nlh);
-	rcu_read_lock();
-	if (ifm->ifi_index > 0) {
-		dev = dev_get_by_index_rcu(tgt_net, ifm->ifi_index);
-	} else if (tb[IFLA_IFNAME] || tb[IFLA_ALT_IFNAME]) {
-		dev = rtnl_dev_get_rcu(tgt_net, tb);
-	} else {
-		rcu_read_unlock();
+	if (ifm->ifi_index <= 0 && !tb[IFLA_IFNAME] && !tb[IFLA_ALT_IFNAME]) {
 		err = -EINVAL;
 		goto out;
 	}
-	netdev_hold(dev, &dev_tracker, GFP_ATOMIC);
-	rcu_read_unlock();
-
-	err = -ENODEV;
-	if (dev == NULL)
-		goto out;
 
 	need_rtnl = !(ext_filter_mask & RTEXT_FILTER_NAME_ONLY);
 
 retry:
 	if (need_rtnl) {
+		/* Look the device up under the lock the reply is built under:
+		 * RTNL keeps it registered in tgt_net, with the requested
+		 * ifindex or name, until the reply is complete.
+		 */
 		rtnl_lock();
-		if (!netif_is_alive(dev)) {
+		if (ifm->ifi_index > 0)
+			dev = __dev_get_by_index(tgt_net, ifm->ifi_index);
+		else
+			dev = rtnl_dev_get(tgt_net, tb);
+		if (!dev) {
 			err = -ENODEV;
 			nskb = NULL;
 			goto unlock;
@@ -4378,6 +4374,18 @@ retry:
 		 * already report carrier on, even if it doesn't work yet.
 		 */
 		linkwatch_sync_dev(dev);
+	} else {
+		rcu_read_lock();
+		if (ifm->ifi_index > 0)
+			dev = dev_get_by_index_rcu(tgt_net, ifm->ifi_index);
+		else
+			dev = rtnl_dev_get_rcu(tgt_net, tb);
+		netdev_hold(dev, &dev_tracker, GFP_ATOMIC);
+		rcu_read_unlock();
+		if (!dev) {
+			err = -ENODEV;
+			goto out;
+		}
 	}
 
 	err = -ENOBUFS;
@@ -4387,27 +4395,36 @@ retry:
 				       RTM_NEWLINK, NETLINK_CB(skb).portid,
 				       nlh->nlmsg_seq, 0, 0, ext_filter_mask,
 				       0, NULL, 0, netnsid, GFP_KERNEL);
+	if (!need_rtnl)
+		netdev_put(dev, &dev_tracker);
+	if (!err) {
+		/* rtmsg_ifinfo() builds and queues link notifications in one
+		 * RTNL hold. A reply built under RTNL is queued before the
+		 * lock is released, so that it cannot reach a socket listening
+		 * to RTNLGRP_LINK after such a notification that was built
+		 * later.
+		 */
+		err = rtnl_unicast(nskb, net, NETLINK_CB(skb).portid);
+		if (need_rtnl)
+			rtnl_unlock();
+		goto out;
+	}
 
 unlock:
 	if (need_rtnl)
 		rtnl_unlock();
 
-	if (err < 0) {
-		kfree_skb(nskb);
-		if (err == -EMSGSIZE) {
-			if (!need_rtnl) {
-				/* Some altnames were added, retry with RTNL. */
-				need_rtnl = true;
-				goto retry;
-			}
-			/* -EMSGSIZE implies BUG in if_nlmsg_size */
-			WARN_ON_ONCE(1);
+	kfree_skb(nskb);
+	if (err == -EMSGSIZE) {
+		if (!need_rtnl) {
+			/* Some altnames were added, retry with RTNL. */
+			need_rtnl = true;
+			goto retry;
 		}
-	} else {
-		err = rtnl_unicast(nskb, net, NETLINK_CB(skb).portid);
+		/* -EMSGSIZE implies BUG in if_nlmsg_size */
+		WARN_ON_ONCE(1);
 	}
 out:
-	netdev_put(dev, &dev_tracker);
 	if (netnsid >= 0)
 		put_net(tgt_net);
 

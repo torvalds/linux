@@ -459,6 +459,7 @@ static const struct xe_device_desc nvls_desc = {
 	.dma_mask_size = 46,
 	.has_display = true,
 	.has_flat_ccs = 1,
+	.has_pm_pme = true,
 	.has_pre_prod_wa = 1,
 	.has_sriov = true,
 	.has_pxp = true,
@@ -501,6 +502,7 @@ static const struct xe_device_desc nvlp_desc = {
 	.has_display = true,
 	.has_flat_ccs = 1,
 	.has_page_reclaim_hw_assist = true,
+	.has_pm_pme = true,
 	.has_pre_prod_wa = true,
 	.has_sriov = true,
 	.max_gt_per_tile = 2,
@@ -810,6 +812,7 @@ static int xe_info_init_early(struct xe_device *xe,
 	xe->info.has_llc = desc->has_llc;
 	xe->info.has_mert = desc->has_mert;
 	xe->info.has_page_reclaim_hw_assist = desc->has_page_reclaim_hw_assist;
+	xe->info.has_pm_pme = desc->has_pm_pme;
 	xe->info.has_pre_prod_wa = desc->has_pre_prod_wa;
 	xe->info.has_pt_mirror = desc->has_pt_mirror;
 	xe->info.has_pxp = desc->has_pxp;
@@ -1382,6 +1385,21 @@ static int xe_pci_resume(struct device *dev)
 	return 0;
 }
 
+static void xe_pci_runtime_disable_pme(struct device *dev, bool pme_enabled)
+{
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct xe_device *xe = pdev_to_xe_device(pdev);
+	unsigned int flags;
+
+	if (pme_enabled) {
+		flags = memalloc_noreclaim_save();
+		pci_enable_wake(pdev, PCI_D3hot, false);
+		memalloc_noreclaim_restore(flags);
+	}
+
+	xe_pm_update_pme_enabled(xe, false);
+}
+
 static int xe_pci_runtime_suspend(struct device *dev)
 {
 	struct pci_dev *pdev = to_pci_dev(dev);
@@ -1408,20 +1426,14 @@ static int xe_pci_runtime_suspend(struct device *dev)
 
 	err = xe_pm_runtime_suspend(xe);
 	if (err) {
-		if (pme_enabled) {
-			flags = memalloc_noreclaim_save();
-			pci_enable_wake(pdev, PCI_D3hot, false);
-			memalloc_noreclaim_restore(flags);
-
-			xe_pm_update_pme_enabled(xe, false);
-		}
-
+		xe_pci_runtime_disable_pme(dev, pme_enabled);
 		return err;
 	}
 
 	err = xe_pm_wait_all_c6(xe);
 	if (err) {
 		drm_dbg(&xe->drm, "Resuming - GT C6 check failed!");
+		xe_pci_runtime_disable_pme(dev, pme_enabled);
 		ret = xe_pm_runtime_resume(xe);
 		if (ret) {
 			drm_err(&xe->drm, "Resume failed after suspend was canceled");

@@ -244,7 +244,8 @@ static const struct dmi_system_id dmi_table[] = {
 };
 
 static const struct gpd_fan_drvdata *gpd_module_drvdata[] = {
-	&gpd_win_mini_drvdata, &gpd_win4_drvdata, &gpd_wm2_drvdata, &gpd_mpc2_drvdata, NULL
+	&gpd_win_mini_drvdata, &gpd_win4_drvdata, &gpd_wm2_drvdata,
+	&gpd_mpc2_drvdata, &gpd_duo_drvdata, NULL
 };
 
 // Helper functions to handle EC read/write

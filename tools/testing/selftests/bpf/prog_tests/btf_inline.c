@@ -6,7 +6,7 @@
 #include <bpf/libbpf.h>
 
 #define BTF_SYSFS_DIR		"/sys/kernel/btf"
-#define BTF_INLINE_SUFFIX	".inline"
+#define BTF_INLINE_SUFFIX	".extra"
 
 /*
  * For a specific inline site, verify we have the right function,

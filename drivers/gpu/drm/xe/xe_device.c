@@ -1121,7 +1121,7 @@ err_unregister_hwmon:
 	xe_hwmon_unregister(xe);
 err_unregister_display:
 	xe_display_unregister(xe);
-	drm_dev_unregister(&xe->drm);
+	drm_dev_unplug(&xe->drm);
 
 	return err;
 }

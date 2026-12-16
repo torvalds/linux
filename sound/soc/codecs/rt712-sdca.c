@@ -77,20 +77,21 @@ static void rt712_sdca_clk_patch(struct rt712_sdca_priv *rt712)
 {
 	rt712_sdca_index_write(rt712, RT712_VENDOR_REG, 0x65, 0x0000);
 	regmap_write(rt712->regmap, RT712_SDW_ROOT_CLK, 0x03);
-	usleep_range(1000, 1100);
+	usleep_range(20000, 21000);
 	regmap_write(rt712->regmap, RT712_SDW_ROOT_CLK, 0x02);
-	usleep_range(1000, 1100);
+	usleep_range(20000, 21000);
 	regmap_update_bits(rt712->regmap, RT712_PLL2_CONF2, 0x0080, 0x0000);
 	regmap_update_bits(rt712->regmap, RT712_PLL2_CONF2, 0x001f, 0x0017);
 	regmap_update_bits(rt712->regmap, RT712_PLL2_CONF3, 0x0010, 0x0000);
 	regmap_update_bits(rt712->regmap, RT712_PLL2_CONF1, 0x0081, 0x0001);
+	usleep_range(10000, 11000);
 	regmap_write(rt712->regmap, RT712_SDW_ROOT_CLK, 0x03);
-	usleep_range(1000, 1100);
+	usleep_range(10000, 11000);
 	regmap_update_bits(rt712->regmap, RT712_PLL2_CONF1, 0x0081, 0x0081);
 	regmap_update_bits(rt712->regmap, RT712_PLL2_CONF2, 0x0080, 0x0080);
 	regmap_update_bits(rt712->regmap, RT712_PLL2_CONF2, 0x001f, 0x0000);
 	regmap_update_bits(rt712->regmap, RT712_PLL2_CONF3, 0x0010, 0x0010);
-	usleep_range(1000, 1100);
+	usleep_range(10000, 11000);
 	rt712_sdca_index_write(rt712, RT712_VENDOR_REG, 0x65, 0x0081);
 }
 

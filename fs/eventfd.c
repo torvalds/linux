@@ -322,17 +322,15 @@ static const struct file_operations eventfd_fops = {
  */
 struct file *eventfd_fget(int fd)
 {
+	CLASS(fd, f)(fd);
 	struct file *file;
 
-	file = fget(fd);
-	if (!file)
+	if (fd_empty(f))
 		return ERR_PTR(-EBADF);
-	if (file->f_op != &eventfd_fops) {
-		fput(file);
+	file = verify_file(fd_file(f), &eventfd_fops);
+	if (!file)
 		return ERR_PTR(-EINVAL);
-	}
-
-	return file;
+	return get_file(file);
 }
 EXPORT_SYMBOL_GPL(eventfd_fget);
 
@@ -367,7 +365,8 @@ struct eventfd_ctx *eventfd_ctx_fileget(struct file *file)
 {
 	struct eventfd_ctx *ctx;
 
-	if (file->f_op != &eventfd_fops)
+	file = verify_file(file, &eventfd_fops);
+	if (!file)
 		return ERR_PTR(-EINVAL);
 
 	ctx = file->private_data;

@@ -13,6 +13,7 @@
 #include <linux/cleanup.h>
 #include <linux/err.h>
 #include <linux/vfsdebug.h>
+#include <linux/nospec.h>
 
 struct file;
 
@@ -84,6 +85,18 @@ static inline void fdput_pos(struct fd f)
 DEFINE_CLASS(fd, struct fd, fdput(_T), fdget(fd), int fd)
 DEFINE_CLASS(fd_raw, struct fd, fdput(_T), fdget_raw(fd), int fd)
 DEFINE_CLASS(fd_pos, struct fd, fdput_pos(_T), fdget_pos(fd), int fd)
+
+/*
+ * verify_file - @file if its file operations are @fops, NULL otherwise
+ *
+ * The check is a data dependency, not a branch, so the result is NULL
+ * even when the CPU speculates. Use it as 'file = verify_file(file, ops)'
+ * and only use the returned pointer afterwards: testing the result is
+ * fine, testing it and then using the original @file is not.
+ */
+#define verify_file(file, fops) ({					\
+	typeof(file) __vf_file = (file);				\
+	ternary_nospec_eq(__vf_file->f_op, fops, __vf_file, NULL); })
 
 extern int f_dupfd(unsigned int from, struct file *file, unsigned flags);
 extern int replace_fd(unsigned fd, struct file *file, unsigned flags);

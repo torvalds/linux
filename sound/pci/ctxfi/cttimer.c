@@ -111,11 +111,17 @@ static void ct_systimer_stop(struct ct_timer_instance *ti)
 
 static void ct_systimer_prepare(struct ct_timer_instance *ti)
 {
+	/* non-sleeping: also runs under the PCM stream lock */
 	ct_systimer_stop(ti);
 	timer_delete_sync_try(&ti->timer);
 }
 
-#define ct_systimer_free	ct_systimer_prepare
+static void ct_systimer_free(struct ct_timer_instance *ti)
+{
+	/* may sleep: wait for a callback running on another CPU */
+	ct_systimer_stop(ti);
+	timer_shutdown_sync(&ti->timer);
+}
 
 static const struct ct_timer_ops ct_systimer_ops = {
 	.init = ct_systimer_init,

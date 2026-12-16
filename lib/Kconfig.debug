@@ -437,7 +437,7 @@ config DEBUG_INFO_BTF_INLINE
 	help
 	  Generate information about inline sites in .BTF.inline sections.
 	  These sections contain split BTF relative to the kernel or module BTF
-	  and are made available in /sys/kernel/btf with a ".inline" suffix.
+	  and are made available in /sys/kernel/btf with a ".extra" suffix.
 	  The information describes inline locations and how to retrieve their
 	  associated parameters.
 

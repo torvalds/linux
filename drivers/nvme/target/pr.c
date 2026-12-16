@@ -900,6 +900,9 @@ static void nvmet_execute_pr_report(struct nvmet_req *req)
 
 	put_unaligned_le16(num_ctrls, data->regctl);
 	status = nvmet_copy_to_sgl(req, 0, data, num_bytes);
+	if (!status && req->transfer_len > num_bytes)
+		status = nvmet_zero_sgl(req, num_bytes,
+					req->transfer_len - num_bytes);
 	kfree(data);
 out:
 	nvmet_req_complete(req, status);

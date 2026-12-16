@@ -43,6 +43,10 @@ static inline bool mlx5e_channel_no_affinity_change(struct mlx5e_channel *c)
 {
 	int current_cpu = smp_processor_id();
 
+	/* Busy polling can't complete NAPI, so the IRQ can't move it. */
+	if (test_bit(NAPI_STATE_IN_BUSY_POLL, &c->napi.state))
+		return true;
+
 	return cpumask_test_cpu(current_cpu, c->aff_mask);
 }
 
@@ -83,6 +87,23 @@ void mlx5e_trigger_irq(struct mlx5e_icosq *sq)
 
 	nopwqe = mlx5e_post_nop(wq, sq->sqn, &sq->pc);
 	mlx5e_notify_hw(wq, sq->pc, sq->uar_map, &nopwqe->ctrl);
+}
+
+static bool mlx5e_channel_force_irq(struct mlx5e_channel *c)
+{
+	struct mlx5e_icosq *icosq = &c->icosq;
+	bool sync_locked, forced = false;
+
+	sync_locked = mlx5e_icosq_sync_lock(icosq);
+	if (likely(test_bit(MLX5E_SQ_STATE_ENABLED, &icosq->state) &&
+		   !test_bit(MLX5E_SQ_STATE_RECOVERING, &icosq->state))) {
+		if (icosq->pc == icosq->cc)
+			mlx5e_trigger_irq(icosq);
+		forced = true;
+	}
+	mlx5e_icosq_sync_unlock(icosq, sync_locked);
+
+	return forced;
 }
 
 static bool mlx5e_napi_xsk_post(struct mlx5e_xdpsq *xsksq, struct mlx5e_rq *xskrq)
@@ -132,7 +153,7 @@ int mlx5e_napi_poll(struct napi_struct *napi, int budget)
 	struct mlx5e_rq *xskrq = &c->xskrq;
 	struct mlx5e_rq *rq = &c->rq;
 	bool aff_change = false;
-	bool busy_xsk = false;
+	bool icosq_drained;
 	bool busy = false;
 	int work_done = 0;
 	u16 qos_sqs_size;
@@ -179,7 +200,8 @@ int mlx5e_napi_poll(struct napi_struct *napi, int budget)
 
 	busy |= work_done == budget;
 
-	mlx5e_poll_ico_cq(&c->icosq.cq);
+	icosq_drained = mlx5e_poll_ico_cq(&c->icosq.cq) <
+			MLX5E_TX_CQ_POLL_BUDGET;
 	if (aicosq) {
 		if (mlx5e_poll_ico_cq(&aicosq->cq))
 			/* Don't clear the flag if nothing was polled to prevent
@@ -195,9 +217,7 @@ int mlx5e_napi_poll(struct napi_struct *napi, int budget)
 
 		if (xsk_open) {
 			busy |= mlx5e_poll_xdpsq_cq(&xsksq->cq);
-			busy_xsk |= mlx5e_napi_xsk_post(xsksq, xskrq);
-
-			busy |= busy_xsk;
+			busy |= mlx5e_napi_xsk_post(xsksq, xskrq);
 		}
 	}
 
@@ -208,6 +228,11 @@ int mlx5e_napi_poll(struct napi_struct *napi, int budget)
 
 	if (busy) {
 		if (likely(mlx5e_channel_no_affinity_change(c))) {
+			work_done = budget;
+			goto out;
+		}
+		if (unlikely(!icosq_drained || !mlx5e_channel_force_irq(c))) {
+			/* No guaranteed event; poll another round. */
 			work_done = budget;
 			goto out;
 		}
@@ -252,10 +277,8 @@ int mlx5e_napi_poll(struct napi_struct *napi, int budget)
 			mlx5e_cq_arm(&c->xdpsq->cq);
 	}
 
-	if (unlikely(aff_change && busy_xsk)) {
-		mlx5e_trigger_napi_async_icosq(c);
+	if (unlikely(aff_change))
 		ch_stats->force_irq++;
-	}
 
 out:
 	rcu_read_unlock();

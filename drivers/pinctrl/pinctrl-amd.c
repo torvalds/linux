@@ -581,7 +581,7 @@ static int amd_gpio_irq_set_type(struct irq_data *d, unsigned int type)
 	pin_reg_irq_en &= ~BIT(INTERRUPT_MASK_OFF);
 	writel(pin_reg_irq_en, amd_gpio_pin_reg(gpio_dev, hwirq));
 	if (readl_poll_timeout_atomic(amd_gpio_pin_reg(gpio_dev, hwirq), reg,
-				      (reg & mask) == mask, 1, 1000))
+				      (reg & mask) == mask, 1, 1000000))
 		ret = -ETIMEDOUT;
 	writel(pin_reg, amd_gpio_pin_reg(gpio_dev, hwirq));
 	raw_spin_unlock_irqrestore(&gpio_dev->lock, flags);

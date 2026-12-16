@@ -1232,7 +1232,7 @@ struct fuse_notify_backing_remove_out {
 #define FUSE_BACKING_MAP_CYCLIC	(1 << 1)
 
 struct fuse_notify_backing_map_out {
-	uint64_t	backing_id;
+	uint64_t	backing_id;	/* Zero value is reserved */
 	uint32_t	num_extents;
 	uint32_t	flags;
 	uint64_t	reserved[2];

@@ -504,12 +504,19 @@ abort:
  * Enable or disable periodic RDMAs from the host to make certain
  * chipsets resend dropped PCIe messages
  */
-
 static void myri10ge_dummy_rdma(struct myri10ge_priv *mgp, int enable)
 {
 	char __iomem *submit;
-	__be32 buf[16] __attribute__ ((__aligned__(8)));
-	u32 dma_low, dma_high;
+	u32 dma_low = MYRI10GE_LOWPART_TO_U32(mgp->cmd_bus);
+	u32 dma_high = MYRI10GE_HIGHPART_TO_U32(mgp->cmd_bus);
+	__be32 buf[16] __aligned(8) = {
+		[0] = htonl(dma_high),			/* confirm addr MSW */
+		[1] = htonl(dma_low),			/* confirm addr LSW */
+		[2] = MYRI10GE_NO_CONFIRM_DATA,		/* confirm data */
+		[3] = htonl(dma_high),			/* dummy addr MSW */
+		[4] = htonl(dma_low),			/* dummy addr LSW */
+		[5] = htonl(enable),			/* enable? */
+	};
 	int i;
 
 	/* clear confirmation addr */
@@ -520,16 +527,6 @@ static void myri10ge_dummy_rdma(struct myri10ge_priv *mgp, int enable)
 	 * response in the confirmation address.  The firmware should
 	 * write a -1 there to indicate it is alive and well
 	 */
-	dma_low = MYRI10GE_LOWPART_TO_U32(mgp->cmd_bus);
-	dma_high = MYRI10GE_HIGHPART_TO_U32(mgp->cmd_bus);
-
-	buf[0] = htonl(dma_high);	/* confirm addr MSW */
-	buf[1] = htonl(dma_low);	/* confirm addr LSW */
-	buf[2] = MYRI10GE_NO_CONFIRM_DATA;	/* confirm data */
-	buf[3] = htonl(dma_high);	/* dummy addr MSW */
-	buf[4] = htonl(dma_low);	/* dummy addr LSW */
-	buf[5] = htonl(enable);	/* enable? */
-
 	submit = mgp->sram + MXGEFW_BOOT_DUMMY_RDMA;
 
 	myri10ge_pio_copy(submit, &buf, sizeof(buf));

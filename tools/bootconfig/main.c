@@ -170,7 +170,7 @@ static void xbc_show_list(void)
 			break;
 		}
 		printf("%s = ", key);
-		if (!val || val[0] == '\0') {
+		if (!val || !xbc_node_get_child(leaf)) {
 			printf("\"\"\n");
 			continue;
 		}
@@ -589,6 +589,11 @@ int main(int argc, char **argv)
 
 	if (optind >= argc) {
 		pr_err("Error: No initrd is specified.\n");
+		return usage();
+	}
+
+	if (argc - optind > 1) {
+		pr_err("Error: Specify only one input path.\n");
 		return usage();
 	}
 
