@@ -2999,8 +2999,8 @@ static int ntfs_init_fs_context(struct fs_context *fc)
 	*vol = (struct ntfs_volume) {
 		.uid = INVALID_UID,
 		.gid = INVALID_GID,
-		.fmask = 0,
-		.dmask = 0,
+		.fmask = 0177,
+		.dmask = 0077,
 		.mft_zone_multiplier = 1,
 		.on_errors = ON_ERRORS_CONTINUE,
 		.nls_map = load_nls_default(),
