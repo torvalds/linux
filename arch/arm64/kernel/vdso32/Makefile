@@ -33,6 +33,8 @@ cc32-option = $(call try-run,\
 VDSO_CPPFLAGS := -DBUILD_VDSO -D__KERNEL__ -nostdinc
 VDSO_CPPFLAGS += -isystem $(shell $(CC_COMPAT) -print-file-name=include 2>/dev/null)
 VDSO_CPPFLAGS += $(LINUXINCLUDE)
+# arch/arm64/Makefile puts this in KBUILD_CPPFLAGS, which is not used here
+VDSO_CPPFLAGS += -DARM64_S390_COMMON=1
 
 # Common C and assembly flags
 # From top-level Makefile
