@@ -3780,6 +3780,52 @@ out:
 	return rc;
 }
 
+ssize_t cifs_strict_splice_read(struct file *in, loff_t *ppos,
+				struct pipe_inode_info *pipe, size_t len,
+				unsigned int flags)
+{
+	struct inode *inode = file_inode(in);
+	struct cifs_sb_info *cifs_sb = CIFS_SB(inode);
+	struct cifsInodeInfo *cinode = CIFS_I(inode);
+	ssize_t rc;
+
+	if (!CIFS_CACHE_READ(cinode))
+		return copy_splice_read(in, ppos, pipe, len, flags);
+
+	rc = netfs_start_io_read(inode);
+	if (rc < 0)
+		return rc;
+
+	if (!CIFS_CACHE_READ(cinode)) {
+		netfs_end_io_read(inode);
+		return copy_splice_read(in, ppos, pipe, len, flags);
+	}
+
+	if (cifs_sb_flags(cifs_sb) & CIFS_MOUNT_NOPOSIXBRL) {
+		struct cifsFileInfo *cfile = in->private_data;
+		struct cifs_tcon *tcon = tlink_tcon(cfile->tlink);
+		struct TCP_Server_Info *server = tcon->ses->server;
+
+		down_read(&cinode->lock_sem);
+		if (!CIFS_CACHE_READ(cinode)) {
+			up_read(&cinode->lock_sem);
+			netfs_end_io_read(inode);
+			return copy_splice_read(in, ppos, pipe, len, flags);
+		}
+		if (cifs_find_lock_conflict(cfile, *ppos, len,
+					    server->vals->shared_lock_type,
+					    0, NULL, CIFS_READ_OP))
+			rc = -EACCES;
+		else
+			rc = filemap_splice_read(in, ppos, pipe, len, flags);
+		up_read(&cinode->lock_sem);
+	} else {
+		rc = filemap_splice_read(in, ppos, pipe, len, flags);
+	}
+	netfs_end_io_read(inode);
+	return rc;
+}
+
 static vm_fault_t cifs_page_mkwrite(struct vm_fault *vmf)
 {
 	return netfs_page_mkwrite(vmf, NULL);
