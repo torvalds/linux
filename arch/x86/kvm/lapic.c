@@ -1933,6 +1933,23 @@ static void apic_update_lvtt(struct kvm_lapic *apic)
 	u32 timer_mode = kvm_lapic_get_reg(apic, APIC_LVTT) &
 			 kvm_apic_get_lvtt_mode_mask(apic);
 
+	switch (timer_mode) {
+	case APIC_LVT_TIMER_ONESHOT:
+	case APIC_LVT_TIMER_PERIODIC:
+	case APIC_LVT_TIMER_TSCDEADLINE:
+		break;
+	default:
+		/*
+		 * Force the default mode (one-shot, because it's '0') if the
+		 * requested mode is reserved.  Architecturally, the result is
+		 * undefined, but forcing one-shot matches what would happen if
+		 * the vCPU were saved and restored into a new vCPU structure,
+		 * i.e. helps avoid spurious mode changes across save/restore.
+		 */
+		timer_mode = APIC_LVT_TIMER_ONESHOT;
+		break;
+	}
+
 	if (apic->lapic_timer.timer_mode != timer_mode) {
 		if (apic_lvtt_tscdeadline(apic) != (timer_mode ==
 				APIC_LVT_TIMER_TSCDEADLINE)) {
@@ -2364,6 +2381,8 @@ static void start_sw_timer(struct kvm_lapic *apic)
 		start_sw_period(apic);
 	else if (apic_lvtt_tscdeadline(apic))
 		start_sw_tscdeadline(apic);
+	else
+		WARN_ON_ONCE(1);
 	trace_kvm_hv_timer_state(apic->vcpu->vcpu_id, false);
 }
 
