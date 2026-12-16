@@ -673,6 +673,7 @@ int thread__memcpy(struct thread *thread, struct machine *machine,
 	struct addr_location al;
 	struct dso *dso;
 	long offset;
+	int ret;
 
 	if (machine__kernel_ip(machine, ip))
 		cpumode = PERF_RECORD_MISC_KERNEL;
@@ -694,9 +695,10 @@ int thread__memcpy(struct thread *thread, struct machine *machine,
 	if (is64bit)
 		*is64bit = dso__is_64_bit(dso);
 
+	ret = dso__data_read_offset(dso, machine, offset, buf, len);
 	addr_location__exit(&al);
 
-	return dso__data_read_offset(dso, machine, offset, buf, len);
+	return ret;
 }
 
 void thread__free_stitch_list(struct thread *thread)
