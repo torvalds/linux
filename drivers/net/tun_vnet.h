@@ -158,7 +158,7 @@ static inline int __tun_vnet_hdr_put(int sz, netdev_features_t features,
 {
 	unsigned int parsed_size = tun_vnet_parse_size(features);
 
-	if (unlikely(iov_iter_count(iter) < sz))
+	if (unlikely(sz < parsed_size || iov_iter_count(iter) < sz))
 		return -EINVAL;
 
 	if (unlikely(copy_to_iter(hdr, parsed_size, iter) != parsed_size))
