@@ -46,10 +46,27 @@ check_result() {
 cleanup_files()
 {
 	echo "Cleaning up files..."
-	rm -f ${PERF_DATA}
+	rm -f ${PERF_DATA} ${ERR_FILE}
 }
 
 trap cleanup_files exit term int
+
+# Probe with a trivial workload using the real record's flags: only a
+# permission refusal skips (LC_ALL=C, -v so the paranoid fallback
+# message shows on AMD IBS without swfilt, whose retry fails EINVAL
+# with no permission text in the final error).
+probe_record_skip()
+{
+	if ! probe_out=$(LC_ALL=C perf mem record -v "$@" -o /dev/null -- true \
+		2>&1 >/dev/null); then
+		case "$probe_out" in
+		*ermission*|*"Access to performance monitoring"*|*"kernel.perf_event_paranoid="*)
+			echo "Skip: cannot record memory events on this system"
+			exit 2
+			;;
+		esac
+	fi
+}
 
 echo "Recording workload..."
 
@@ -80,12 +97,20 @@ if (($is_amd >= 1)); then
 		fi
 	fi
 
+	# '-C 0' needs CPU event access, denied to unprivileged users
+	# with kernel.perf_event_paranoid >= 1.
+	probe_record_skip -C 0
+
 	# perf mem/c2c internally uses IBS PMU on AMD CPU which doesn't
 	# support user/kernel filtering and per-process monitoring on older
 	# kernels, spin program on specific CPU and test in per-CPU mode.
-	perf mem record -vvv -o ${PERF_DATA} -C 0 -- taskset -c 0 $TEST_PROGRAM 2>"${ERR_FILE}"
+	perf mem record -vvv -o ${PERF_DATA} -C 0 -- taskset -c 0 $TEST_PROGRAM \
+		2>"${ERR_FILE}" || { cat "${ERR_FILE}" >&2; exit 1; }
 else
-	perf mem record -vvv --all-user -o ${PERF_DATA} -- $TEST_PROGRAM 2>"${ERR_FILE}"
+	probe_record_skip --all-user
+
+	perf mem record -vvv --all-user -o ${PERF_DATA} -- $TEST_PROGRAM \
+		2>"${ERR_FILE}" || { cat "${ERR_FILE}" >&2; exit 1; }
 fi
 
 check_result
