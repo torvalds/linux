@@ -428,7 +428,8 @@ static int seq_ump_notify_ep_change(struct snd_ump_endpoint *ump)
 	/* update sequencer client name if needed */
 	if (*ump->core.name && strcmp(ump->core.name, cptr->name)) {
 		strscpy(cptr->name, ump->core.name, sizeof(cptr->name));
-		snd_seq_system_client_ev_client_change(client_id);
+		snd_seq_system_broadcast(client_id, 0,
+					 SNDRV_SEQ_EVENT_CLIENT_CHANGE, true);
 	}
 
 	snd_seq_kernel_client_put(cptr);
