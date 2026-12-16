@@ -1,29 +1,40 @@
 // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 /*
- * Copyright 2025 PHYTEC Messtechnik GmbH
+ * Copyright 2026 PHYTEC Messtechnik GmbH
  */
 
 #include <dt-bindings/net/ti-dp83867.h>
 #include "imx95.dtsi"
 
 / {
-	model = "PHYTEC phyCORE-i.MX95 FPSC";
-	compatible = "phytec,imx95-phycore-fpsc", "fsl,imx95";
+	compatible = "phytec,imx95-phyflex-fpsc-g", "fsl,imx95";
+	model = "PHYTEC phyFLEX-i.MX95 FPSC";
 
 	aliases {
+		/* FPSC alias definitions */
 		ethernet1 = &enetc_port1;
+		ethernet2 = &enetc_port0;
+		gpio0 = &gpio1;
+		gpio1 = &gpio2;
+		gpio2 = &gpio3;
+		gpio3 = &gpio4;
+		gpio4 = &gpio5;
 		i2c1 = &lpi2c2;
 		i2c2 = &lpi2c5;
 		i2c3 = &lpi2c3;
 		i2c4 = &lpi2c4;
 		i2c5 = &lpi2c1;
-		rtc0 = &rv3028;
-		rtc1 = &scmi_bbm;
+		serial1 = &lpuart8;
+		serial2 = &lpuart5;
+		serial3 = &lpuart7;
+		spi1 = &lpspi7;
+		spi2 = &lpspi3;
+		spi3 = &lpspi4;
 	};
 
 	memory@80000000 {
 		device_type = "memory";
-		reg = <0x00000000 0x80000000 0x00000001 0x00000000>;
+		reg = <0x00000000 0x80000000 0x00000002 0x00000000>;
 	};
 
 	reg_nvcc_aon: regulator-nvcc-aon {
@@ -45,6 +56,7 @@
 		regulator-name = "VDDSW_SD2";
 		gpio = <&gpio3 7 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
+		bootph-pre-ram;
 	};
 
 	reserved-memory {
@@ -54,9 +66,9 @@
 
 		linux,cma {
 			compatible = "shared-dma-pool";
-			alloc-ranges = <0 0x80000000 0 0x7f000000>;
+			alloc-ranges = <0x00000000 0x90200000 0x00000000 0x6fe00000>;
 			reusable;
-			size = <0 0x3c000000>;
+			size = <0x00000000 0x3c000000>;
 			linux,cma-default;
 		};
 	};
@@ -73,6 +85,7 @@
 	phy-mode = "rgmii-id";
 	pinctrl-0 = <&pinctrl_enetc1>;
 	pinctrl-names = "default";
+
 	status = "okay";
 };
 
@@ -92,19 +105,21 @@
 };
 
 &gpio1 { /* FPSC GPIO */
-	gpio-line-names = "", "", "", "", "GPIO2",
-			  "GPIO1", "", "", "", "",
-			  "PCIE1_nPERST", "USB1_PWR_EN", "GPIO3", "USB2_PWR_EN", "PCIE2_nPERST";
+	gpio-line-names = "", "", "", "",
+			  "GPIO2", "GPIO1", "", "",
+			  "", "", "PCIE1_nPERST", "USB1_PWR_EN",
+			  "GPIO3", "USB2_PWR_EN", "PCIE2_nPERST";
 	pinctrl-0 = <&pinctrl_gpio1>;
 	pinctrl-names = "default";
+
 	status = "okay";
 };
 
 &gpio2 { /* FPSC GPIO */
-	gpio-line-names = "", "", "", "", "",
+	gpio-line-names = "", "", "", "", "SPI1_CS",
+			  "", "", "", "SPI2_CS", "",
 			  "", "", "", "", "",
-			  "", "", "", "", "",
-			  "", "RGMII2_nINT", "GPIO4";
+			  "", "RGMII2_nINT", "GPIO4", "SPI3_CS";
 	pinctrl-0 = <&pinctrl_gpio2>;
 	pinctrl-names = "default";
 };
@@ -128,35 +143,45 @@
 	clock-frequency = <400000>;
 	pinctrl-0 = <&pinctrl_lpi2c1>;
 	pinctrl-names = "default";
+	bootph-all;
+
 	status = "okay";
 
 	dram_sense: temperature-sensor@48 {
 		compatible = "ti,tmp102";
 		reg = <0x48>;
 		#thermal-sensor-cells = <1>;
+
+		status = "disabled";
 	};
 
 	emmc_sense: temperature-sensor@49 {
 		compatible = "ti,tmp102";
 		reg = <0x49>;
 		#thermal-sensor-cells = <1>;
+
+		status = "disabled";
 	};
 
 	ethphy_sense: temperature-sensor@4a {
 		compatible = "ti,tmp102";
 		reg = <0x4a>;
 		#thermal-sensor-cells = <1>;
+
+		status = "disabled";
 	};
 
 	pmic_sense: temperature-sensor@4b {
 		compatible = "ti,tmp102";
 		reg = <0x4b>;
 		#thermal-sensor-cells = <1>;
+
+		status = "disabled";
 	};
 
 	/* User EEPROM */
 	eeprom@50 {
-		compatible = "st,24c32", "atmel,24c32";
+		compatible = "atmel,24c32";
 		reg = <0x50>;
 		pagesize = <32>;
 		vcc-supply = <&reg_nvcc_aon>;
@@ -164,20 +189,23 @@
 
 	/* Factory EEPROM */
 	eeprom@51 {
-		compatible = "st,24c32", "atmel,24c32";
+		compatible = "atmel,24c32";
 		reg = <0x51>;
 		pagesize = <32>;
+		read-only;
 		vcc-supply = <&reg_nvcc_aon>;
 	};
 
 	rv3028: rtc@52 {
 		compatible = "microcrystal,rv3028";
 		reg = <0x52>;
+		#clock-cells = <0>;
+		trickle-resistor-ohms = <3000>;
 	};
 
 	/* User EEPROM ID page */
 	eeprom@58 {
-		compatible = "st,24c32", "atmel,24c32";
+		compatible = "atmel,24c32d-wl";
 		reg = <0x58>;
 		pagesize = <32>;
 		vcc-supply = <&reg_nvcc_aon>;
@@ -211,16 +239,19 @@
 &lpspi3 { /* FPSC SPI2 */
 	pinctrl-0 = <&pinctrl_lpspi3>;
 	pinctrl-names = "default";
+	cs-gpios = <&gpio2 8 GPIO_ACTIVE_LOW>;
 };
 
 &lpspi4 { /* FPSC SPI3 */
 	pinctrl-0 = <&pinctrl_lpspi4>;
 	pinctrl-names = "default";
+	cs-gpios = <&gpio2 18 GPIO_ACTIVE_LOW>;
 };
 
 &lpspi7 { /* FPSC SPI1 */
 	pinctrl-0 = <&pinctrl_lpspi7>;
 	pinctrl-names = "default";
+	cs-gpios = <&gpio2 4 GPIO_ACTIVE_LOW>;
 };
 
 &lpuart5 { /* FPSC UART2 */
@@ -231,6 +262,7 @@
 &lpuart7 { /* FPSC UART3 */
 	pinctrl-0 = <&pinctrl_lpuart7>;
 	pinctrl-names = "default";
+	bootph-all;
 };
 
 &lpuart8 { /* FPSC UART1 */
@@ -245,6 +277,7 @@
 &netc_emdio { /* FPSC RGMII2 */
 	pinctrl-0 = <&pinctrl_emdio>;
 	pinctrl-names = "default";
+
 	status = "okay";
 
 	ethphy1: ethernet-phy@0 {
@@ -255,6 +288,7 @@
 		enet-phy-lane-no-swap;
 		ti,clk-output-sel = <DP83867_CLK_O_SEL_OFF>;
 		ti,fifo-depth = <DP83867_PHYCR_FIFO_DEPTH_4_B_NIB>;
+		ti,min-output-impedance;
 		ti,rx-internal-delay = <DP83867_RGMIIDCTL_2_00_NS>;
 		ti,tx-internal-delay = <DP83867_RGMIIDCTL_2_00_NS>;
 	};
@@ -274,9 +308,9 @@
 	pinctrl-names = "default";
 };
 
-&sai5 {	/* FPSC SAI1 */
+&sai5 { /* FPSC SAI1 */
 	pinctrl-0 = <&pinctrl_sai5>;
-	pintrc-names = "default";
+	pinctrl-names = "default";
 };
 
 &scmi_iomuxc {
@@ -293,11 +327,11 @@
 			IMX95_PAD_CCM_CLKO3__NETCMIX_TOP_NETC_TMR_1588_TRIG2	0x31e	/* RGMII2_EVENT_IN */
 			IMX95_PAD_CCM_CLKO4__NETCMIX_TOP_NETC_TMR_1588_PP2	0x31e	/* RGMII2_EVENT_OUT */
 
-			IMX95_PAD_ENET1_TD3__NETCMIX_TOP_ETH0_RGMII_TD3		0x57e	/* RGMII2_TX_3 */
-			IMX95_PAD_ENET1_TD2__NETCMIX_TOP_ETH0_RGMII_TD2		0x57e	/* RGMII2_TX_2 */
-			IMX95_PAD_ENET1_TD1__NETCMIX_TOP_ETH0_RGMII_TD1		0x57e	/* RGMII2_TX_1 */
-			IMX95_PAD_ENET1_TD0__NETCMIX_TOP_ETH0_RGMII_TD0		0x57e	/* RGMII2_TX_0 */
-			IMX95_PAD_ENET1_TX_CTL__NETCMIX_TOP_ETH0_RGMII_TX_CTL	0x57e	/* RGMII2_TX_CTL */
+			IMX95_PAD_ENET1_TD3__NETCMIX_TOP_ETH0_RGMII_TD3		0x51e	/* RGMII2_TX_3 */
+			IMX95_PAD_ENET1_TD2__NETCMIX_TOP_ETH0_RGMII_TD2		0x51e	/* RGMII2_TX_2 */
+			IMX95_PAD_ENET1_TD1__NETCMIX_TOP_ETH0_RGMII_TD1		0x51e	/* RGMII2_TX_1 */
+			IMX95_PAD_ENET1_TD0__NETCMIX_TOP_ETH0_RGMII_TD0		0x51e	/* RGMII2_TX_0 */
+			IMX95_PAD_ENET1_TX_CTL__NETCMIX_TOP_ETH0_RGMII_TX_CTL	0x51e	/* RGMII2_TX_CTL */
 			IMX95_PAD_ENET1_TXC__NETCMIX_TOP_ETH0_RGMII_TX_CLK	0x58e	/* RGMII2_TXC */
 			IMX95_PAD_ENET1_RD3__NETCMIX_TOP_ETH0_RGMII_RD3		0x57e	/* RGMII2_RX_3 */
 			IMX95_PAD_ENET1_RD2__NETCMIX_TOP_ETH0_RGMII_RD2		0x57e	/* RGMII2_RX_2 */
@@ -313,8 +347,8 @@
 			IMX95_PAD_ENET1_MDC__GPIO4_IO_BIT0			0x31e
 			IMX95_PAD_ENET2_TD0__NETCMIX_TOP_ETH1_RGMII_TD0		0x57e
 			IMX95_PAD_ENET2_TD1__NETCMIX_TOP_ETH1_RGMII_TD1		0x57e
-			IMX95_PAD_ENET2_TD2__NETCMIX_TOP_ETH1_RGMII_TD2		0x57e
-			IMX95_PAD_ENET2_TD3__NETCMIX_TOP_ETH1_RGMII_TD3		0x57e
+			IMX95_PAD_ENET2_TD2__NETCMIX_TOP_ETH1_RGMII_TD2		0x51e
+			IMX95_PAD_ENET2_TD3__NETCMIX_TOP_ETH1_RGMII_TD3		0x51e
 			IMX95_PAD_ENET2_TX_CTL__NETCMIX_TOP_ETH1_RGMII_TX_CTL	0x57e
 			IMX95_PAD_ENET2_TXC__NETCMIX_TOP_ETH1_RGMII_TX_CLK	0x58e
 			IMX95_PAD_ENET2_RD0__NETCMIX_TOP_ETH1_RGMII_RD0		0x57e
@@ -342,13 +376,12 @@
 
 	pinctrl_flexspi: flexspigrp {
 		fsl,pins = <
-			IMX95_PAD_XSPI1_SS0_B__FLEXSPI1_A_SS0_B		0x3fe	/* QSPI_CE */
-			IMX95_PAD_XSPI1_SCLK__FLEXSPI1_A_SCLK		0x3fe	/* QSPI_CLK */
-			IMX95_PAD_XSPI1_DATA0__FLEXSPI1_A_DATA_BIT0	0x3fe	/* QSPI_DATA_0 */
-			IMX95_PAD_XSPI1_DATA1__FLEXSPI1_A_DATA_BIT1	0x3fe	/* QSPI_DATA_1 */
-			IMX95_PAD_XSPI1_DATA2__FLEXSPI1_A_DATA_BIT2	0x3fe	/* QSPI_DATA_2 */
-			IMX95_PAD_XSPI1_DATA3__FLEXSPI1_A_DATA_BIT3	0x3fe	/* QSPI_DATA_3 */
-			IMX95_PAD_XSPI1_DQS__FLEXSPI1_A_DQS		0x3fe	/* QSPI_DQS */
+			IMX95_PAD_XSPI1_SS0_B__FLEXSPI1_A_SS0_B		0x39e	/* QSPI_CE */
+			IMX95_PAD_XSPI1_SCLK__FLEXSPI1_A_SCLK		0x39e	/* QSPI_CLK */
+			IMX95_PAD_XSPI1_DATA0__FLEXSPI1_A_DATA_BIT0	0x39e	/* QSPI_DATA_0 */
+			IMX95_PAD_XSPI1_DATA1__FLEXSPI1_A_DATA_BIT1	0x39e	/* QSPI_DATA_1 */
+			IMX95_PAD_XSPI1_DATA2__FLEXSPI1_A_DATA_BIT2	0x39e	/* QSPI_DATA_2 */
+			IMX95_PAD_XSPI1_DATA3__FLEXSPI1_A_DATA_BIT3	0x39e	/* QSPI_DATA_3 */
 		>;
 	};
 
@@ -371,6 +404,7 @@
 			IMX95_PAD_I2C1_SCL__AONMIX_TOP_LPI2C1_SCL	0x40000b9e	/* I2C5_SCL */
 			IMX95_PAD_I2C1_SDA__AONMIX_TOP_LPI2C1_SDA	0x40000b9e	/* I2C5_SDA */
 		>;
+		bootph-all;
 	};
 
 	pinctrl_lpi2c2: lpi2c2grp {
@@ -401,30 +435,34 @@
 		>;
 	};
 
+	/* lpspi driver only works with cs-gpios currently, thus mux
+	 * to gpio instead of native controller cs signal. To compensate,
+	 * cs-gpios is defined as active low in this file.
+	 */
 	pinctrl_lpspi3: lpspi3grp {
 		fsl,pins = <
-			IMX95_PAD_GPIO_IO11__LPSPI3_SCK		0x51e	/* SPI2_SCLK */
-			IMX95_PAD_GPIO_IO10__LPSPI3_SOUT	0x51e	/* SPI2_MOSI */
-			IMX95_PAD_GPIO_IO09__LPSPI3_SIN		0x51e	/* SPI2_MISO */
-			IMX95_PAD_GPIO_IO08__LPSPI3_PCS0	0x51e	/* SPI2_CS */
+			IMX95_PAD_GPIO_IO11__LPSPI3_SCK		0x3fe	/* SPI2_SCLK */
+			IMX95_PAD_GPIO_IO10__LPSPI3_SOUT	0x3fe	/* SPI2_MOSI */
+			IMX95_PAD_GPIO_IO09__LPSPI3_SIN		0x3fe	/* SPI2_MISO */
+			IMX95_PAD_GPIO_IO08__GPIO2_IO_BIT8	0x3fe	/* SPI2_CS */
 		>;
 	};
 
 	pinctrl_lpspi4: lpspi4grp {
 		fsl,pins = <
-			IMX95_PAD_GPIO_IO21__LPSPI4_SCK		0x51e	/* SPI3_SCLK */
-			IMX95_PAD_GPIO_IO20__LPSPI4_SOUT	0x51e	/* SPI3_MOSI */
-			IMX95_PAD_GPIO_IO19__LPSPI4_SIN		0x51e	/* SPI3_MISO */
-			IMX95_PAD_GPIO_IO18__LPSPI4_PCS0	0x51e	/* SPI3_CS */
+			IMX95_PAD_GPIO_IO21__LPSPI4_SCK		0x3fe	/* SPI3_SCLK */
+			IMX95_PAD_GPIO_IO20__LPSPI4_SOUT	0x3fe	/* SPI3_MOSI */
+			IMX95_PAD_GPIO_IO19__LPSPI4_SIN		0x3fe	/* SPI3_MISO */
+			IMX95_PAD_GPIO_IO18__GPIO2_IO_BIT18	0x3fe	/* SPI3_CS */
 		>;
 	};
 
 	pinctrl_lpspi7: lpspi7grp {
 		fsl,pins = <
-			IMX95_PAD_GPIO_IO07__LPSPI7_SCK		0x51e	/* SPI1_SCLK */
-			IMX95_PAD_GPIO_IO06__LPSPI7_SOUT	0x51e	/* SPI1_MOSI */
-			IMX95_PAD_GPIO_IO05__LPSPI7_SIN		0x51e	/* SPI1_MISO */
-			IMX95_PAD_GPIO_IO04__LPSPI7_PCS0	0x51e	/* SPI1_CS */
+			IMX95_PAD_GPIO_IO07__LPSPI7_SCK		0x3fe	/* SPI1_SCLK */
+			IMX95_PAD_GPIO_IO06__LPSPI7_SOUT	0x3fe	/* SPI1_MOSI */
+			IMX95_PAD_GPIO_IO05__LPSPI7_SIN		0x3fe	/* SPI1_MISO */
+			IMX95_PAD_GPIO_IO04__GPIO2_IO_BIT4	0x3fe	/* SPI1_CS */
 		>;
 	};
 
@@ -442,6 +480,7 @@
 			IMX95_PAD_GPIO_IO37__LPUART7_RX	0x31e	/* UART3_RXD */
 			IMX95_PAD_GPIO_IO36__LPUART7_TX	0x31e	/* UART3_TXD */
 		>;
+		bootph-all;
 	};
 
 	pinctrl_lpuart8: lpuart8grp {
@@ -471,6 +510,7 @@
 		fsl,pins = <
 			IMX95_PAD_SD2_RESET_B__GPIO3_IO_BIT7	0x31e
 		>;
+		bootph-all;
 	};
 
 	pinctrl_sai5: sai5grp {
@@ -485,15 +525,15 @@
 	};
 
 	pinctrl_tpm3: tpm3grp {
-	      fsl,pins = <
-		      IMX95_PAD_GPIO_IO24__TPM3_CH3	0x51e	/* PWM1 */
-	      >;
+		fsl,pins = <
+			IMX95_PAD_GPIO_IO24__TPM3_CH3	0x51e	/* PWM1 */
+		>;
 	};
 
 	pinctrl_tpm5: tpm5grp {
-	      fsl,pins = <
-		      IMX95_PAD_GPIO_IO26__TPM5_CH3	0x51e	/* PWM2 */
-	      >;
+		fsl,pins = <
+			IMX95_PAD_GPIO_IO26__TPM5_CH3	0x51e	/* PWM2 */
+		>;
 	};
 
 	pinctrl_usbc: usbcgrp {
@@ -524,6 +564,7 @@
 			IMX95_PAD_SD1_CLK__USDHC1_CLK			0x158e
 			IMX95_PAD_SD1_STROBE__USDHC1_STROBE		0x158e
 		>;
+		bootph-pre-ram;
 	};
 
 	pinctrl_usdhc1_100mhz: usdhc1-100mhzgrp {
@@ -540,6 +581,7 @@
 			IMX95_PAD_SD1_CLK__USDHC1_CLK			0x158e
 			IMX95_PAD_SD1_STROBE__USDHC1_STROBE		0x158e
 		>;
+		bootph-pre-ram;
 	};
 
 	pinctrl_usdhc1_200mhz: usdhc1-200mhzgrp {
@@ -556,6 +598,7 @@
 			IMX95_PAD_SD1_CLK__USDHC1_CLK			0x15fe
 			IMX95_PAD_SD1_STROBE__USDHC1_STROBE		0x15fe
 		>;
+		bootph-pre-ram;
 	};
 
 	pinctrl_usdhc2: usdhc2grp {
@@ -570,6 +613,7 @@
 			IMX95_PAD_SD2_VSELECT__USDHC2_VSELECT	0x51e
 
 		>;
+		bootph-all;
 	};
 
 	pinctrl_usdhc2_100mhz: usdhc2-100mhzgrp {
@@ -583,29 +627,53 @@
 			IMX95_PAD_SD2_DATA3__USDHC2_DATA3	0x138e	/* DATA3 */
 			IMX95_PAD_SD2_VSELECT__USDHC2_VSELECT	0x51e
 		>;
+		bootph-all;
 	};
 
 	pinctrl_usdhc2_200mhz: usdhc2-200mhzgrp {
 		fsl,pins = <
 			IMX95_PAD_SD2_CD_B__USDHC2_CD_B		0x31e	/* CD */
-			IMX95_PAD_SD2_CLK__USDHC2_CLK		0x15fe	/* CLK */
-			IMX95_PAD_SD2_CMD__USDHC2_CMD		0x13fe	/* CMD */
-			IMX95_PAD_SD2_DATA0__USDHC2_DATA0	0x13fe	/* DATA0 */
-			IMX95_PAD_SD2_DATA1__USDHC2_DATA1	0x13fe	/* DATA1 */
-			IMX95_PAD_SD2_DATA2__USDHC2_DATA2	0x13fe	/* DATA2 */
-			IMX95_PAD_SD2_DATA3__USDHC2_DATA3	0x13fe	/* DATA3 */
+			IMX95_PAD_SD2_CLK__USDHC2_CLK		0x158e	/* CLK */
+			IMX95_PAD_SD2_CMD__USDHC2_CMD		0x138e	/* CMD */
+			IMX95_PAD_SD2_DATA0__USDHC2_DATA0	0x138e	/* DATA0 */
+			IMX95_PAD_SD2_DATA1__USDHC2_DATA1	0x138e	/* DATA1 */
+			IMX95_PAD_SD2_DATA2__USDHC2_DATA2	0x138e	/* DATA2 */
+			IMX95_PAD_SD2_DATA3__USDHC2_DATA3	0x138e	/* DATA3 */
 			IMX95_PAD_SD2_VSELECT__USDHC2_VSELECT	0x51e
 		>;
+		bootph-all;
 	};
 
 	pinctrl_usdhc3: usdhc3grp {
 		fsl,pins = <
-			IMX95_PAD_SD3_CLK__USDHC3_CLK		0x158e	/* SDIO_CLK */
-			IMX95_PAD_SD3_CMD__USDHC3_CMD		0x138e	/* SDIO_CMD */
-			IMX95_PAD_SD3_DATA0__USDHC3_DATA0	0x138e	/* SDIO_DATA0 */
-			IMX95_PAD_SD3_DATA1__USDHC3_DATA1	0x138e	/* SDIO_DATA1 */
-			IMX95_PAD_SD3_DATA2__USDHC3_DATA2	0x138e	/* SDIO_DATA2 */
-			IMX95_PAD_SD3_DATA3__USDHC3_DATA3	0x138e	/* SDIO_DATA3 */
+			IMX95_PAD_SD3_CLK__USDHC3_CLK		0x159e	/* SDIO_CLK */
+			IMX95_PAD_SD3_CMD__USDHC3_CMD		0x139e	/* SDIO_CMD */
+			IMX95_PAD_SD3_DATA0__USDHC3_DATA0	0x139e	/* SDIO_DATA0 */
+			IMX95_PAD_SD3_DATA1__USDHC3_DATA1	0x139e	/* SDIO_DATA1 */
+			IMX95_PAD_SD3_DATA2__USDHC3_DATA2	0x139e	/* SDIO_DATA2 */
+			IMX95_PAD_SD3_DATA3__USDHC3_DATA3	0x139e	/* SDIO_DATA3 */
+		>;
+	};
+
+	pinctrl_usdhc3_100mhz: usdhc3-100mhzgrp {
+		fsl,pins = <
+			IMX95_PAD_SD3_CLK__USDHC3_CLK		0x159e	/* SDIO_CLK */
+			IMX95_PAD_SD3_CMD__USDHC3_CMD		0x139e	/* SDIO_CMD */
+			IMX95_PAD_SD3_DATA0__USDHC3_DATA0	0x139e	/* SDIO_DATA0 */
+			IMX95_PAD_SD3_DATA1__USDHC3_DATA1	0x139e	/* SDIO_DATA1 */
+			IMX95_PAD_SD3_DATA2__USDHC3_DATA2	0x139e	/* SDIO_DATA2 */
+			IMX95_PAD_SD3_DATA3__USDHC3_DATA3	0x139e	/* SDIO_DATA3 */
+		>;
+	};
+
+	pinctrl_usdhc3_200mhz: usdhc3-200mhzgrp {
+		fsl,pins = <
+			IMX95_PAD_SD3_CLK__USDHC3_CLK		0x159e	/* SDIO_CLK */
+			IMX95_PAD_SD3_CMD__USDHC3_CMD		0x139e	/* SDIO_CMD */
+			IMX95_PAD_SD3_DATA0__USDHC3_DATA0	0x139e	/* SDIO_DATA0 */
+			IMX95_PAD_SD3_DATA1__USDHC3_DATA1	0x139e	/* SDIO_DATA1 */
+			IMX95_PAD_SD3_DATA2__USDHC3_DATA2	0x139e	/* SDIO_DATA2 */
+			IMX95_PAD_SD3_DATA3__USDHC3_DATA3	0x139e	/* SDIO_DATA3 */
 		>;
 	};
 };
@@ -615,7 +683,7 @@
 	pinctrl-names = "default";
 };
 
-&tpm5 {	/* FPSC PWM2 */
+&tpm5 { /* FPSC PWM2 */
 	pinctrl-0 = <&pinctrl_tpm5>;
 	pinctrl-names = "default";
 };
@@ -627,6 +695,7 @@
 
 &usdhc1 {
 	bus-width = <8>;
+	mmc-hs400-1_8v;
 	non-removable;
 	no-sd;
 	no-sdio;
@@ -635,12 +704,15 @@
 	pinctrl-2 = <&pinctrl_usdhc1_200mhz>;
 	pinctrl-3 = <&pinctrl_usdhc1>;
 	pinctrl-names = "default", "state_100mhz", "state_200mhz", "sleep";
+	bootph-pre-ram;
+
 	status = "okay";
 };
 
 &usdhc2 { /* FPSC SDCARD */
 	bus-width = <4>;
 	disable-wp;
+	no-mmc-hs400;
 	pinctrl-0 = <&pinctrl_usdhc2>;
 	pinctrl-1 = <&pinctrl_usdhc2_100mhz>;
 	pinctrl-2 = <&pinctrl_usdhc2_200mhz>;
@@ -648,9 +720,21 @@
 	pinctrl-names = "default", "state_100mhz", "state_200mhz", "sleep";
 	sd-uhs-sdr104;
 	vmmc-supply = <&reg_usdhc2_vmmc>;
+	bootph-pre-ram;
 };
 
 &usdhc3 { /* FPSC SDIO */
+	bus-width = <4>;
+	no-mmc-hs400;
 	pinctrl-0 = <&pinctrl_usdhc3>;
-	pinctrl-names = "default";
+	pinctrl-1 = <&pinctrl_usdhc3_100mhz>;
+	pinctrl-2 = <&pinctrl_usdhc3_200mhz>;
+	pinctrl-3 = <&pinctrl_usdhc3>;
+	pinctrl-names = "default", "state_100mhz", "state_200mhz", "sleep";
+};
+
+&wdog3 {
+	fsl,ext-reset-output;
+
+	status = "okay";
 };

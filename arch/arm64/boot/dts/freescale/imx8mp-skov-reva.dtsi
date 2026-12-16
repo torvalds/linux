@@ -253,7 +253,7 @@
 		reg = <0x25>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&pinctrl_pmic>;
-		interrupts-extended = <&gpio1 3 IRQ_TYPE_EDGE_RISING>;
+		interrupts-extended = <&gpio1 3 IRQ_TYPE_LEVEL_LOW>;
 		inl1-supply = <&reg_5v_p>;
 		inb13-supply = <&reg_5v_p>;
 		inb26-supply = <&reg_5v_p>;

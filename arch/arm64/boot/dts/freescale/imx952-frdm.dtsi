@@ -39,6 +39,25 @@
 		#sound-dai-cells = <1>;
 	};
 
+	can_mux: mux-controller-0 {
+		compatible = "gpio-mux";
+		#mux-control-cells = <0>;
+		#mux-state-cells = <1>;
+		mux-gpios = <&pcal6416 4 GPIO_ACTIVE_HIGH>;
+	};
+
+	can_mux_pinctrl: pinctrl-gpiomux {
+		compatible = "pinctrl-multiplexer";
+
+		can2_fun: can-grp {
+			mux-states = <&can_mux 0>;
+		};
+
+		gpio_fun: gpio-grp {
+			mux-states = <&can_mux 1>;
+		};
+	};
+
 	chosen {
 		stdout-path = &lpuart1;
 	};
@@ -274,7 +293,7 @@
 
 &flexcan2 {
 	pinctrl-names = "default";
-	pinctrl-0 = <&pinctrl_flexcan2>;
+	pinctrl-0 = <&pinctrl_flexcan2>, <&can2_fun>;
 	phys = <&flexcan2_phy>;
 	status = "okay";
 };
@@ -304,13 +323,6 @@
 		pinctrl-0 = <&pinctrl_pcal6416>;
 		pinctrl-names = "default";
 		vcc-supply = <&reg_3p3v>;
-
-		/* When low, select CAN; When high, select gpio. */
-		can-gpio-sel-hog {
-			gpios = <4 GPIO_ACTIVE_HIGH>;
-			gpio-hog;
-			output-low;
-		};
 	};
 };
 
