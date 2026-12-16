@@ -1033,17 +1033,6 @@ int efa_com_create_action(struct efa_com_dev *edev,
 	struct efa_admin_create_action_resp resp;
 	int err;
 
-	/*
-	 * The command carries the length of the target buffer in 32 bits and
-	 * the write size in a byte
-	 */
-	if (params->length > U32_MAX || params->write_size > U8_MAX) {
-		ibdev_dbg(edev->efa_dev,
-			  "Action length[%llu] or write size[%u] out of range\n",
-			  params->length, params->write_size);
-		return -EINVAL;
-	}
-
 	cmd.type = EFA_ADMIN_ACTION_TYPE_MEMSET;
 	cmd.pd = params->pdn;
 	cmd.action_data.memset.paddr = params->dma_addr;

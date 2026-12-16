@@ -2553,6 +2553,14 @@ int efa_create_comp_mem_action(struct ib_comp_action *ibca,
 		return -EINVAL;
 	}
 
+	/* The device takes the length of the target memory in 32 bits */
+	if (umem->length > U32_MAX) {
+		ibdev_dbg(&dev->ibdev, "Action memory length[%zu] out of range\n",
+			  umem->length);
+		ib_umem_release(umem);
+		return -EINVAL;
+	}
+
 	ma->umem = umem;
 	ma->modify_size = attr->modify_size;
 	return 0;
