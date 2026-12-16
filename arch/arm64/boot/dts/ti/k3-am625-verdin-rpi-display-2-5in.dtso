@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Copyright (c) Toradex
+ *
+ * Raspberry Pi Touch Display 2 5" on Verdin DSI_1 and I2C_2_DSI
+ *
+ * https://www.raspberrypi.com/products/touch-display-2/
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include "k3-am625-verdin-rpi-display-2.dtsi"
+
+&panel_rpi {
+	compatible = "raspberrypi,dsi-5inch", "ilitek,ili9881c";
+};
