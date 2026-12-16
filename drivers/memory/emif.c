@@ -10,6 +10,7 @@
 #include <linux/cleanup.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
+#include <linux/log2.h>
 #include <linux/reboot.h>
 #include <linux/platform_data/emif_plat.h>
 #include <linux/io.h>
@@ -891,13 +892,13 @@ static void of_get_ddr_info(struct device_node *np_emif,
 	of_property_read_u32(np_ddr, "io-width", &io_width);
 
 	/* Convert from density in Mb to the density encoding in jedc_ddr.h */
-	if (density & (density - 1))
+	if (!is_power_of_2(density) || density < 64)
 		dev_info->density = 0;
 	else
 		dev_info->density = __fls(density) - 5;
 
 	/* Convert from io_width in bits to io_width encoding in jedc_ddr.h */
-	if (io_width & (io_width - 1))
+	if (!is_power_of_2(io_width) || io_width < 4)
 		dev_info->io_width = 0;
 	else
 		dev_info->io_width = __fls(io_width) - 1;
@@ -1038,6 +1039,7 @@ static struct emif_data *get_device_details(
 	 * custom_configs is not very critical
 	 */
 	cust_cfgs = pd->custom_configs;
+	pd->custom_configs = NULL;
 	if (cust_cfgs && is_custom_config_valid(cust_cfgs, dev)) {
 		temp = devm_kzalloc_obj(dev, *cust_cfgs);
 		if (temp)
