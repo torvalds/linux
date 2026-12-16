@@ -668,6 +668,81 @@ cleanup:
 	btf__free(btf1);
 }
 
+static struct btf *btf_new_split_funcs(struct btf *base)
+{
+	struct btf *btf;
+
+	btf = btf__new_empty_split(base);
+	if (!ASSERT_OK_PTR(btf, "empty_split_btf"))
+		return NULL;
+
+	if (!ASSERT_EQ(btf__add_func_proto(btf, 1), 4, "split_proto") ||
+	    !ASSERT_OK(btf__add_func_param(btf, "p1", 1), "split_param") ||
+	    !ASSERT_EQ(btf__add_func(btf, "foo", BTF_FUNC_STATIC, 4), 5, "split_foo1") ||
+	    !ASSERT_EQ(btf__add_func(btf, "foo", BTF_FUNC_STATIC, 4), 6, "split_foo2") ||
+	    !ASSERT_EQ(btf__add_func(btf, "bar", BTF_FUNC_STATIC, 4), 7, "split_bar")) {
+		btf__free(btf);
+		return NULL;
+	}
+
+	return btf;
+}
+
+static void test_split_funcs(void)
+{
+	LIBBPF_OPTS(btf_dedup_opts, opts, .merge_base_funcs = true);
+	struct btf *btf1, *btf2 = NULL;
+	int err;
+
+	btf1 = btf__new_empty();
+	if (!ASSERT_OK_PTR(btf1, "empty_main_btf"))
+		return;
+
+	if (!ASSERT_EQ(btf__add_int(btf1, "int", 4, BTF_INT_SIGNED), 1, "base_int") ||
+	    !ASSERT_EQ(btf__add_func_proto(btf1, 1), 2, "base_proto") ||
+	    !ASSERT_OK(btf__add_func_param(btf1, "p1", 1), "base_param") ||
+	    !ASSERT_EQ(btf__add_func(btf1, "foo", BTF_FUNC_STATIC, 2), 3, "base_foo"))
+		goto cleanup;
+
+	/* Split BTF keeps its own foo, but only one */
+	btf2 = btf_new_split_funcs(btf1);
+	if (!btf2)
+		goto cleanup;
+	err = btf__dedup(btf2, NULL);
+	if (!ASSERT_OK(err, "btf_dedup"))
+		goto cleanup;
+
+	VALIDATE_RAW_BTF(
+		btf2,
+		"[1] INT 'int' size=4 bits_offset=0 nr_bits=32 encoding=SIGNED",
+		"[2] FUNC_PROTO '(anon)' ret_type_id=1 vlen=1\n"
+		"\t'p1' type_id=1",
+		"[3] FUNC 'foo' type_id=2 linkage=static",
+		"[4] FUNC 'foo' type_id=2 linkage=static",
+		"[5] FUNC 'bar' type_id=2 linkage=static");
+	btf__free(btf2);
+
+	/* With merge_base_funcs foo of split BTF is merged into the one of base */
+	btf2 = btf_new_split_funcs(btf1);
+	if (!btf2)
+		goto cleanup;
+	err = btf__dedup(btf2, &opts);
+	if (!ASSERT_OK(err, "btf_dedup_merge_base_funcs"))
+		goto cleanup;
+
+	VALIDATE_RAW_BTF(
+		btf2,
+		"[1] INT 'int' size=4 bits_offset=0 nr_bits=32 encoding=SIGNED",
+		"[2] FUNC_PROTO '(anon)' ret_type_id=1 vlen=1\n"
+		"\t'p1' type_id=1",
+		"[3] FUNC 'foo' type_id=2 linkage=static",
+		"[4] FUNC 'bar' type_id=2 linkage=static");
+
+cleanup:
+	btf__free(btf2);
+	btf__free(btf1);
+}
+
 void test_btf_dedup_split()
 {
 	if (test__start_subtest("split_simple"))
@@ -682,4 +757,6 @@ void test_btf_dedup_split()
 		test_split_module();
 	if (test__start_subtest("split_loc"))
 		test_split_loc();
+	if (test__start_subtest("split_funcs"))
+		test_split_funcs();
 }
