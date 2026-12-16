@@ -204,6 +204,7 @@ DECLARE_SUITE(hybrid_merge);
 DECLARE_SUITE(symbols);
 DECLARE_SUITE(symbol_lazy);
 DECLARE_SUITE(util);
+DECLARE_SUITE(annotate_parse);
 DECLARE_SUITE(uncore_event_sorting);
 DECLARE_SUITE(subcmd_help);
 DECLARE_SUITE(kallsyms_split);
