@@ -7,6 +7,7 @@
 
 #include <linux/error-injection.h>
 
+#include <linux/string.h>
 #include <linux/utsname.h>
 #include <drm/drm_managed.h>
 
@@ -499,47 +500,54 @@ xe_guc_log_add_log_event(struct drm_printer *p, struct xe_guc_log_snapshot *snap
 	return size;
 }
 
+static bool
+xe_guc_log_has_nonzero(struct xe_guc_log_snapshot *snapshot, size_t offset,
+		       size_t buf_size)
+{
+	size_t chunk_from = offset % GUC_LOG_CHUNK_SIZE;
+	u32 chunk_id = offset / GUC_LOG_CHUNK_SIZE;
+	size_t remain = buf_size;
+
+	while (remain) {
+		size_t len = min(GUC_LOG_CHUNK_SIZE - chunk_from, remain);
+
+		if (memchr_inv(snapshot->copy[chunk_id] + chunk_from, 0, len))
+			return true;
+
+		remain -= len;
+		chunk_id++;
+		chunk_from = 0;
+	}
+
+	return false;
+}
+
 static int
 xe_guc_log_add_crash_dump(struct drm_printer *p, struct xe_guc_log_snapshot *snapshot,
 			  struct guc_lic_save *config)
 {
 	struct guc_log_buffer_entry_list *entry;
-	int chunk_from, chunk_id;
-	int from, to, i;
-	size_t size = 0;
-	u32 *buf32;
+	struct guc_lfd_data lfd;
+	size_t size;
 
 	entry = &config->entry[GUC_LOG_TYPE_CRASH_DUMP];
 
-	/* Skip zero sized crash dump */
-	if (!entry->buf_size)
+	/* Skip zero sized or all-zero crash dump */
+	if (!entry->buf_size ||
+	    !xe_guc_log_has_nonzero(snapshot, entry->offset, entry->buf_size))
 		return 0;
 
-	/* Check if crash dump section are all zero */
-	from = entry->offset;
-	to = entry->offset + entry->buf_size;
-	chunk_from = from % GUC_LOG_CHUNK_SIZE;
-	chunk_id = from / GUC_LOG_CHUNK_SIZE;
-	buf32 = snapshot->copy[chunk_id] + chunk_from;
+	size = xe_guc_log_add_lfd_header(&lfd);
+	lfd.header |= FIELD_PREP(GUC_LFD_DATA_HEADER_MASK_TYPE, GUC_LFD_TYPE_FW_CRASH_DUMP);
+	/* Calculate data length */
+	lfd.data_count = DIV_ROUND_UP(entry->buf_size, sizeof(u32));
+	/* Output GUC_LFD_TYPE_FW_CRASH_DUMP header */
+	lfd_output_binary(p, (char *)&lfd, size);
 
-	for (i = 0; i < entry->buf_size / sizeof(u32); i++)
-		if (buf32[i])
-			break;
+	/* rd/wr ptr is not used for crash dump */
+	xe_guc_log_print_chunks(p, snapshot, entry->offset,
+				entry->offset + entry->buf_size);
 
-	/* Buffer has non-zero data? */
-	if (i < entry->buf_size / sizeof(u32)) {
-		struct guc_lfd_data lfd;
-
-		size = xe_guc_log_add_lfd_header(&lfd);
-		lfd.header |= FIELD_PREP(GUC_LFD_DATA_HEADER_MASK_TYPE, GUC_LFD_TYPE_FW_CRASH_DUMP);
-		/* Calculate data length */
-		lfd.data_count = DIV_ROUND_UP(entry->buf_size, sizeof(u32));
-		/* Output GUC_LFD_TYPE_FW_CRASH_DUMP header */
-		lfd_output_binary(p, (char *)&lfd, size);
-
-		/* rd/wr ptr is not used for crash dump */
-		xe_guc_log_print_chunks(p, snapshot, from, to);
-	}
 	return size;
 }
 
