@@ -41,6 +41,8 @@ static const struct option options[] = {
 		     "Number of incremental symbol appends per iteration (default: 200)"),
 	OPT_BOOLEAN(0, "no-demangle", &no_demangle,
 		    "Disable symbol demangling during ELF load"),
+	OPT_BOOLEAN(0, "lazy-load-symbols", &symbol_conf.lazy_load_symbols,
+		    "Read symbol names only when they are needed"),
 	OPT_END()
 };
 
@@ -238,6 +240,7 @@ int bench_symbols(int argc, const char **argv)
 	char exe_buf[PATH_MAX];
 	const char *path;
 	bool orig_demangle;
+	bool orig_lazy = symbol_conf.lazy_load_symbols;
 	bool skipped = false;
 	int err;
 
@@ -247,8 +250,10 @@ int bench_symbols(int argc, const char **argv)
 		exit(EXIT_FAILURE);
 	}
 
-	if (symbol__init(NULL) < 0)
+	if (symbol__init(NULL) < 0) {
+		symbol_conf.lazy_load_symbols = orig_lazy;
 		return -1;
+	}
 
 	orig_demangle = symbol_conf.demangle;
 	if (no_demangle)
@@ -268,6 +273,7 @@ int bench_symbols(int argc, const char **argv)
 		err = do_synthetic_symbols_bench();
 
 	symbol_conf.demangle = orig_demangle;
+	symbol_conf.lazy_load_symbols = orig_lazy;
 	symbol__exit();
 	return err;
 }

@@ -493,6 +493,9 @@ static int perf_default_core_config(const char *var, const char *value)
 	if (!strcmp(var, "core.addr2line-disable-warn"))
 		symbol_conf.addr2line_disable_warn = perf_config_bool(var, value);
 
+	if (!strcmp(var, "core.lazy-load-symbols"))
+		symbol_conf.lazy_load_symbols = perf_config_bool(var, value);
+
 	if (!strcmp(var, "core.hybrid-merge")) {
 		/*
 		 * Note, this is for sampling tools like perf report and top.

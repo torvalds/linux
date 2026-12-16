@@ -355,6 +355,8 @@ Suite for evaluating perf's event synthesis performance. The
 
 *symbols*::
 Suite for evaluating ELF symbol loading, sorting, and lookup performance.
+The --[no-]lazy-load-symbols option controls whether symbol names are read
+lazily from the binary only when needed.
 
 *maps*::
 Suite for evaluating maps insertion, sorting, and lookup performance.

@@ -1296,6 +1296,8 @@ static const struct option options[] = {
 		   "only consider symbols in these tids"),
 	OPT_BOOLEAN(0, "stream", &pdiff.stream,
 		    "Enable hot streams comparison."),
+	OPT_BOOLEAN(0, "lazy-load-symbols", &symbol_conf.lazy_load_symbols,
+		    "Read symbol names only when they are needed"),
 	OPT_END()
 };
 

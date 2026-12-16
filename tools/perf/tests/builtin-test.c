@@ -2468,17 +2468,18 @@ int cmd_test(int argc, const char **argv)
 
 	/*
 	 * Isolate the test suite from the user's ~/.perfconfig to ensure
-	 * behavior isn't impacted by custom variables (e.g. core.hybrid-merge).
+	 * behavior isn't impacted by custom variables (e.g. core.hybrid-merge
+	 * or core.lazy-load-symbols).
 	 * Setting PERF_CONFIG isolates the perf commands run by the shell
 	 * tests, config_exclusive_filename does the same for this process.
-	 * Config values already read by main's perf_config are reset here, so
-	 * far only the hybrid-merge value is known to alter test output.
+	 * Config values already read by main's perf_config are reset here.
 	 */
 	if (setenv("PERF_CONFIG", "/dev/null", 1) < 0)
 		return -1;
 	config_exclusive_filename = "/dev/null";
 	perf_config__exit();
 	symbol_conf.hybrid_merge = false;
+	symbol_conf.lazy_load_symbols = false;
 
 	/* Unbuffered output */
 	setvbuf(stdout, NULL, _IONBF, 0);

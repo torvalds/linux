@@ -189,6 +189,11 @@ OPTIONS
 	Enable hot streams comparison. Stream can be a callchain which is
 	aggregated by the branch records from samples.
 
+--lazy-load-symbols::
+	Read and demangle userspace ELF symbol names only when perf needs
+	them. Use --no-lazy-load-symbols to read every symbol name eagerly.
+	Can also be configured via core.lazy-load-symbols in perfconfig.
+
 COMPARISON
 ----------
 The comparison is governed by the baseline file. The baseline perf.data

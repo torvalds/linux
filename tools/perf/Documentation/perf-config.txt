@@ -222,6 +222,12 @@ core.*::
 	addr2line-timeout::
 		Sets a timeout (in milliseconds) for parsing 'addr2line'
 		output.  The default timeout is 5s.
+	lazy-load-symbols::
+		Read and demangle userspace ELF symbol names only when perf
+		needs them, reducing memory use when samples reference only a
+		small fraction of a binary's symbols. Defaults to 'false'. Can
+		be overridden by --[no-]lazy-load-symbols on supported
+		subcommands.
 
 	hybrid-merge::
 		Merge matching events from all hybrid core PMUs into one display
