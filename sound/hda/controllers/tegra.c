@@ -202,8 +202,10 @@ static int hda_tegra_runtime_resume(struct device *dev)
 		usleep_range(10, 100);
 
 		rc = reset_control_bulk_deassert(hda->nresets, hda->resets);
-		if (rc)
+		if (rc) {
+			clk_bulk_disable_unprepare(hda->nclocks, hda->clocks);
 			return rc;
+		}
 	}
 
 	return 0;
