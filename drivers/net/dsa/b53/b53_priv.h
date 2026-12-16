@@ -173,6 +173,7 @@ struct b53_device {
 	/* run time configuration */
 	bool enable_jumbo;
 	unsigned int mirror_port;
+	bool cpu_mirror;
 
 	unsigned int num_vlans;
 	struct b53_vlan *vlans;
