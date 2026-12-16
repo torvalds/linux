@@ -1074,12 +1074,8 @@ static struct cm_device *cm_enter_timewait(struct cm_id_private *cm_id_priv)
 	cm_id_priv->id.state = IB_CM_TIMEWAIT;
 	wait_time = cm_convert_to_ms(cm_id_priv->av.timeout);
 
-	/* Check if the device started its remove_one */
-	spin_lock_irqsave(&cm.lock, flags);
-	if (!cm_dev->going_down)
-		queue_delayed_work(cm.wq, &cm_id_priv->timewait_info->work.work,
-				   msecs_to_jiffies(wait_time));
-	spin_unlock_irqrestore(&cm.lock, flags);
+	cm_queue_delayed_work(cm_dev, &cm_id_priv->timewait_info->work.work,
+			      msecs_to_jiffies(wait_time));
 
 	/*
 	 * The timewait_info is converted into a work and gets freed during
@@ -4157,15 +4153,10 @@ static int cm_establish(struct ib_cm_id *cm_id)
 	work->mad_recv_wc = NULL;
 	work->cm_event.event = IB_CM_USER_ESTABLISHED;
 
-	/* Check if the device started its remove_one */
-	spin_lock_irqsave(&cm.lock, flags);
-	if (!cm_dev->going_down) {
-		queue_delayed_work(cm.wq, &work->work, 0);
-	} else {
+	if (!cm_queue_delayed_work(cm_dev, &work->work, 0)) {
 		kfree(work);
 		ret = -ENODEV;
 	}
-	spin_unlock_irqrestore(&cm.lock, flags);
 
 out:
 	return ret;
@@ -4219,7 +4210,6 @@ static void cm_recv_handler(struct ib_mad_agent *mad_agent,
 	bool alt_path = false;
 	u16 attr_id;
 	int paths = 0;
-	int going_down = 0;
 
 	switch (mad_recv_wc->recv_buf.mad->mad_hdr.attr_id) {
 	case CM_REQ_ATTR_ID:
@@ -4278,15 +4268,7 @@ static void cm_recv_handler(struct ib_mad_agent *mad_agent,
 	work->mad_recv_wc = mad_recv_wc;
 	work->port = port;
 
-	/* Check if the device started its remove_one */
-	spin_lock_irq(&cm.lock);
-	if (!port->cm_dev->going_down)
-		queue_delayed_work(cm.wq, &work->work, 0);
-	else
-		going_down = 1;
-	spin_unlock_irq(&cm.lock);
-
-	if (going_down) {
+	if (!cm_queue_delayed_work(port->cm_dev, &work->work, 0)) {
 		kfree(work);
 		ib_free_recv_mad(mad_recv_wc);
 	}
