@@ -464,4 +464,14 @@ void xenvif_init_hash(struct xenvif *vif)
 void xenvif_deinit_hash(struct xenvif *vif)
 {
 	xenvif_flush_hash(vif);
+
+	/* The hash configuration was set up through the control ring that
+	 * is going away. Reset it, so that a later connection without a
+	 * control ring does not keep hashing packets into the hash cache,
+	 * which is only flushed when a control ring is disconnected.
+	 */
+	vif->hash.alg = XEN_NETIF_CTRL_HASH_ALGORITHM_NONE;
+	vif->hash.flags = 0;
+	memset(vif->hash.key, 0, sizeof(vif->hash.key));
+	vif->hash.size = 0;
 }

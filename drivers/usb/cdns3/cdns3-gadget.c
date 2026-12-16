@@ -2530,9 +2530,9 @@ static int cdns3_gadget_ep_disable(struct usb_ep *ep)
 				  !(val & EP_STS_DBUSY), 1, 10);
 	writel(EP_CMD_EPRST, &priv_dev->regs->ep_cmd);
 
-	readl_poll_timeout_atomic(&priv_dev->regs->ep_cmd, val,
-				  !(val & (EP_CMD_CSTALL | EP_CMD_EPRST)),
-				  1, 1000);
+	ret = readl_poll_timeout_atomic(&priv_dev->regs->ep_cmd, val,
+					!(val & (EP_CMD_CSTALL | EP_CMD_EPRST)),
+					1, 1000);
 	if (unlikely(ret))
 		dev_err(priv_dev->dev, "Timeout: %s resetting failed.\n",
 			priv_ep->name);
@@ -3190,8 +3190,7 @@ static int cdns3_init_eps(struct cdns3_device *priv_dev)
 			continue;
 		}
 
-		priv_ep = devm_kzalloc(priv_dev->dev, sizeof(*priv_ep),
-				       GFP_KERNEL);
+		priv_ep = devm_kzalloc_obj(priv_dev->dev, *priv_ep);
 		if (!priv_ep)
 			goto err;
 
@@ -3512,7 +3511,7 @@ int cdns3_gadget_init(struct cdns *cdns)
 {
 	struct cdns_role_driver *rdrv;
 
-	rdrv = devm_kzalloc(cdns->dev, sizeof(*rdrv), GFP_KERNEL);
+	rdrv = devm_kzalloc_obj(cdns->dev, *rdrv);
 	if (!rdrv)
 		return -ENOMEM;
 

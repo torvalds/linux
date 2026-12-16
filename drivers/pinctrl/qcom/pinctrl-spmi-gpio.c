@@ -480,12 +480,14 @@ static int pmic_gpio_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 				unsigned long *configs, unsigned nconfs)
 {
 	struct pmic_gpio_state *state = pinctrl_dev_get_drvdata(pctldev);
-	struct pmic_gpio_pad *pad;
+	struct pmic_gpio_pad *old, *pad, cpy;
 	unsigned param, arg;
 	unsigned int val;
 	int i, ret;
 
-	pad = pctldev->desc->pins[pin].drv_data;
+	old = pctldev->desc->pins[pin].drv_data;
+	cpy = *old;
+	pad = &cpy;
 
 	pad->is_enabled = true;
 	for (i = 0; i < nconfs; i++) {
@@ -651,8 +653,11 @@ static int pmic_gpio_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 	val = pad->is_enabled << PMIC_GPIO_REG_MASTER_EN_SHIFT;
 
 	ret = pmic_gpio_write(state, pad, PMIC_GPIO_REG_EN_CTL, val);
+	if (ret < 0)
+		return ret;
 
-	return ret;
+	*old = cpy;
+	return 0;
 }
 
 static void pmic_gpio_config_dbg_show(struct pinctrl_dev *pctldev,
@@ -1113,7 +1118,7 @@ static int pmic_gpio_probe(struct platform_device *pdev)
 
 	npins = (uintptr_t) device_get_match_data(&pdev->dev);
 
-	state = devm_kzalloc(dev, sizeof(*state), GFP_KERNEL);
+	state = devm_kzalloc_obj(dev, *state);
 	if (!state)
 		return -ENOMEM;
 
@@ -1125,15 +1130,15 @@ static int pmic_gpio_probe(struct platform_device *pdev)
 	state->usid = parent_spmi_dev->usid;
 	state->pid_base = reg >> 8;
 
-	pindesc = devm_kcalloc(dev, npins, sizeof(*pindesc), GFP_KERNEL);
+	pindesc = devm_kzalloc_objs(dev, *pindesc, npins);
 	if (!pindesc)
 		return -ENOMEM;
 
-	pads = devm_kcalloc(dev, npins, sizeof(*pads), GFP_KERNEL);
+	pads = devm_kzalloc_objs(dev, *pads, npins);
 	if (!pads)
 		return -ENOMEM;
 
-	pctrldesc = devm_kzalloc(dev, sizeof(*pctrldesc), GFP_KERNEL);
+	pctrldesc = devm_kzalloc_obj(dev, *pctrldesc);
 	if (!pctrldesc)
 		return -ENOMEM;
 

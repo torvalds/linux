@@ -399,10 +399,13 @@ static void ipu6_internal_pdata_init(struct ipu6_device *isp)
 		isys_ipdata.csi2.nports = 4;
 	}
 
+	if (IS_IPU7P5(isp))
+		isys_ipdata.csi2.nports = 3;
+
 	if (IS_IPU8(isp)) {
 		isys_ipdata.csi2.gpreg = IPU8_IS_IO_CSI2_GPREGS_BASE;
 		isys_ipdata.csi2.gpreg_stride = IPU8_IS_IO_CSI2_GPREGS_STRIDE;
-		isys_ipdata.csi2.nports = 4;
+		isys_ipdata.csi2.nports = 3;
 	}
 }
 
@@ -649,7 +652,7 @@ static int ipu6_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	     id->device == PCI_DEVICE_ID_INTEL_IPU7P5) && force_no_probe_ipu7)
 		return -ENODEV;
 
-	isp = devm_kzalloc(dev, sizeof(*isp), GFP_KERNEL);
+	isp = devm_kzalloc_obj(dev, *isp);
 	if (!isp)
 		return -ENOMEM;
 

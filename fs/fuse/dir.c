@@ -644,13 +644,17 @@ static struct dentry *fuse_lookup(struct inode *dir, struct dentry *entry,
 	if (inode && get_node_id(inode) == FUSE_ROOT_ID)
 		goto out_iput;
 
+	/* Set before the dentry is visible, or a racing lookup invalidates it */
+	fuse_dentry_set_epoch(entry, epoch);
 	newent = d_splice_alias(inode, entry);
 	err = PTR_ERR(newent);
 	if (IS_ERR(newent))
 		goto out_err;
 
-	entry = newent ? newent : entry;
-	fuse_dentry_set_epoch(entry, epoch);
+	if (newent) {
+		entry = newent;
+		fuse_dentry_set_epoch(entry, epoch);
+	}
 	if (outarg_valid)
 		fuse_change_entry_timeout(entry, &outarg);
 	else
@@ -907,22 +911,35 @@ static int fuse_create_open(const struct mnt_idmap *idmap, struct inode *dir,
 		goto out_err;
 	}
 	kfree(forget);
-	d_instantiate(entry, inode);
 	fuse_dentry_set_epoch(entry, epoch);
+	d_instantiate(entry, inode);
 	fuse_change_entry_timeout(entry, &outentry);
 	fuse_dir_changed(dir);
-	err = generic_file_open(inode, file);
-	if (!err) {
-		file->private_data = ff;
-		err = finish_open(file, entry, fuse_finish_open);
+	/* No truncate for DAX yet */
+	if (fm->fc->atomic_o_trunc && trunc && FUSE_IS_EXTMAP_DAX(inode)) {
+		err = -EINVAL;
+	} else {
+		err = generic_file_open(inode, file);
+		if (!err) {
+			file->private_data = ff;
+			err = finish_open(file, entry, fuse_finish_open);
+		}
 	}
 	if (err) {
-		fi = get_fuse_inode(inode);
-		fuse_sync_release(fi, ff, flags);
+		if (!(file->f_mode & FMODE_OPENED)) {
+			/*
+			 * Only release ff here if the file was not opened.  If
+			 * finish_open() failed after having set FMODE_OPENED, then the
+			 * VFS owns the file and will call fuse_release(), which
+			 * releases ff.
+			 */
+			fi = get_fuse_inode(inode);
+			fuse_sync_release(fi, ff, flags);
+		}
 	} else {
 		if (fm->fc->atomic_o_trunc && trunc)
 			truncate_pagecache(inode, 0);
-		else if (!(ff->open_flags & FOPEN_KEEP_CACHE))
+		else if (!(ff->open_flags & FOPEN_KEEP_CACHE) && !IS_DAX(inode))
 			invalidate_inode_pages2(inode->i_mapping);
 	}
 	return err;
@@ -1030,6 +1047,7 @@ static struct dentry *create_new_entry(const struct mnt_idmap *idmap, struct fus
 		fuse_chan_queue_forget(fm->fc->chan, forget, outarg.nodeid, 1);
 		return ERR_PTR(-ENOMEM);
 	}
+	fuse_dentry_set_epoch(entry, epoch);
 	kfree(forget);
 
 	d = d_splice_alias(inode, entry);
@@ -1040,7 +1058,6 @@ static struct dentry *create_new_entry(const struct mnt_idmap *idmap, struct fus
 		fuse_dentry_set_epoch(d, epoch);
 		fuse_change_entry_timeout(d, &outarg);
 	} else {
-		fuse_dentry_set_epoch(entry, epoch);
 		fuse_change_entry_timeout(entry, &outarg);
 	}
 	fuse_dir_changed(dir);
@@ -2181,7 +2198,7 @@ int fuse_do_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		err = fuse_vdax_break_layouts(inode, 0, -1);
 		if (err)
 			goto unlock;
-	} else if (IS_DAX(inode) && is_truncate) {
+	} else if (FUSE_IS_EXTMAP_DAX(inode) && is_truncate) {
 		/* No truncate for DAX yet */
 		return -EINVAL;
 	}
@@ -2286,8 +2303,14 @@ int fuse_do_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 				      fuse_get_cache_mask(inode), 0);
 	oldsize = inode->i_size;
 	/* see the comment in fuse_change_attributes() */
-	if (!is_wb || is_truncate)
+	if ((!is_wb || is_truncate) && oldsize != outarg.attr.size) {
+		if (!fuse_size_change_allowed(inode)) {
+			spin_unlock(&fi->lock);
+			err = -EIO;
+			goto error;
+		}
 		i_size_write(inode, outarg.attr.size);
+	}
 
 	if (is_truncate) {
 		/* NOTE: this may release/reacquire fi->lock */

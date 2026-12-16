@@ -8,6 +8,7 @@
 
 #include <linux/cleanup.h>
 #include <linux/device.h>
+#include <linux/dmi.h>
 #include <linux/module.h>
 #include <linux/soundwire/sdw.h>
 #include <linux/soundwire/sdw_type.h>
@@ -73,8 +74,8 @@ static int es9356_sdw_component_probe(struct snd_soc_component *component)
 }
 
 static const DECLARE_TLV_DB_SCALE(out_vol_tlv, -9600, 12, 0);
-static const DECLARE_TLV_DB_SCALE(amic_gain_tlv, 0, 3, 0);
-static const DECLARE_TLV_DB_SCALE(dmic_gain_tlv, 0, 6, 0);
+static const DECLARE_TLV_DB_SCALE(amic_gain_tlv, 0, 300, 0);
+static const DECLARE_TLV_DB_SCALE(dmic_gain_tlv, 0, 600, 0);
 
 static const struct snd_kcontrol_new es9356_sdca_controls[] = {
 	SDCA_SINGLE_Q78_TLV("FU41 Left Playback Volume",
@@ -836,7 +837,12 @@ static int es9356_register_init(struct es9356_sdw_priv *es9356)
 	regmap_write(es9356->regmap, ES9356_ADC_AMIC_CTL, 0x05);
 	regmap_write(es9356->regmap, ES9356_STATE, 0x0e);
 	regmap_write(es9356->regmap, ES9356_CSM_RESET, 0x00);
-	regmap_write(es9356->regmap, ES9356_HP_TYPE, 0x08);
+	/* The MECHREVO WUJIE 14SAG uses inverted jack detection. */
+	if (dmi_match(DMI_SYS_VENDOR, "MECHREVO") &&
+	    dmi_match(DMI_BOARD_NAME, "WUJIE Series-U4GPLNAV"))
+		regmap_write(es9356->regmap, ES9356_HP_TYPE, 0x08 | BIT(4));
+	else
+		regmap_write(es9356->regmap, ES9356_HP_TYPE, 0x08);
 	regmap_write(es9356->regmap, ES9356_DAC_AUTOMUTE, 0x31);
 	regmap_write(es9356->regmap, ES9356_DAC_AUTOMUTE_WINSIZE, 0x3D);
 	regmap_write(es9356->regmap, ES9356_DAC_AUTOMUTE_RESULT1, 0x80);
@@ -966,9 +972,8 @@ static int es9356_sdw_read_prop(struct sdw_slave *slave)
 	prop->sink_ports = BIT(3) | BIT(4);
 
 	nval = hweight32(prop->source_ports);
-	prop->src_dpn_prop = devm_kcalloc(&slave->dev, nval,
-					  sizeof(*prop->src_dpn_prop),
-					  GFP_KERNEL);
+	prop->src_dpn_prop = devm_kzalloc_objs(&slave->dev, *prop->src_dpn_prop,
+					       nval);
 	if (!prop->src_dpn_prop)
 		return -ENOMEM;
 
@@ -984,9 +989,8 @@ static int es9356_sdw_read_prop(struct sdw_slave *slave)
 
 	/* do this again for sink now */
 	nval = hweight32(prop->sink_ports);
-	prop->sink_dpn_prop = devm_kcalloc(&slave->dev, nval,
-					   sizeof(*prop->sink_dpn_prop),
-					   GFP_KERNEL);
+	prop->sink_dpn_prop = devm_kzalloc_objs(&slave->dev,
+						*prop->sink_dpn_prop, nval);
 	if (!prop->sink_dpn_prop)
 		return -ENOMEM;
 
@@ -1087,7 +1091,7 @@ static int es9356_sdca_init(struct device *dev, struct regmap *regmap, struct sd
 	struct es9356_sdw_priv *es9356;
 	int ret;
 
-	es9356 = devm_kzalloc(dev, sizeof(*es9356), GFP_KERNEL);
+	es9356 = devm_kzalloc_obj(dev, *es9356);
 	if (!es9356)
 		return -ENOMEM;
 

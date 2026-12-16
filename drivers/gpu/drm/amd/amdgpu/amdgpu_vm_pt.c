@@ -346,6 +346,28 @@ static void amdgpu_vm_pt_next_dfs(struct amdgpu_device *adev,
 	     amdgpu_vm_pt_continue_dfs((start), (entry));			\
 	     (entry) = (cursor).entry, amdgpu_vm_pt_next_dfs((adev), &(cursor)))
 
+/* Set @addr and @flags for cleared PDEs/PTEs */
+static void amdgpu_vm_pt_clear_flags(struct amdgpu_device *adev,
+				     struct amdgpu_vm *vm,
+				     unsigned int level, uint64_t *addr,
+				     uint64_t *flags)
+{
+	if (adev->asic_type < CHIP_VEGA10)
+		return;
+
+	if (level != AMDGPU_VM_PTB) {
+		*flags |= AMDGPU_PDE_PTE_FLAG(adev);
+		if (vm->is_npa)
+			*flags |= adev->gmc.noretry_flags;
+		amdgpu_gmc_get_vm_pde(adev, level, addr, flags);
+	} else if (vm->is_npa) {
+		*flags |= adev->gmc.noretry_flags;
+	} else {
+		/* Workaround for fault priority problem on GMC9 */
+		*flags |= AMDGPU_PTE_EXECUTABLE | adev->gmc.init_pte_flags;
+	}
+}
+
 /**
  * amdgpu_vm_pt_clear - initially clear the PDs/PTs
  *
@@ -366,10 +388,9 @@ int amdgpu_vm_pt_clear(struct amdgpu_device *adev, struct amdgpu_vm *vm,
 	struct ttm_operation_ctx ctx = { true, false };
 	struct amdgpu_vm_update_params params;
 	struct amdgpu_bo *ancestor = &vmbo->bo;
-	unsigned int entries;
 	struct amdgpu_bo *bo = &vmbo->bo;
+	unsigned int entries;
 	uint64_t value = 0, flags = 0;
-	uint64_t addr;
 	int r, idx;
 
 	/* Figure out our place in the hierarchy */
@@ -398,32 +419,15 @@ int amdgpu_vm_pt_clear(struct amdgpu_device *adev, struct amdgpu_vm *vm,
 	params.adev = adev;
 	params.vm = vm;
 	params.immediate = immediate;
+	params.k_job_id = AMDGPU_KERNEL_JOB_ID_VM_PT_CLEAR;
 
-	r = vm->update_funcs->prepare(&params, NULL,
-				      AMDGPU_KERNEL_JOB_ID_VM_PT_CLEAR);
+	r = vm->update_funcs->prepare(&params, NULL);
 	if (r)
 		goto exit;
 
-	addr = 0;
-
-	if (adev->asic_type >= CHIP_VEGA10) {
-		if (level != AMDGPU_VM_PTB) {
-			if (vm->is_npa)
-				flags = adev->gmc.noretry_flags;
-			/* Handle leaf PDEs as PTEs */
-			flags |= AMDGPU_PDE_PTE_FLAG(adev);
-			amdgpu_gmc_get_vm_pde(adev, level,
-					      &value, &flags);
-		} else if (vm->is_npa) {
-			flags = adev->gmc.noretry_flags;
-		} else {
-			/* Workaround for fault priority problem on GMC9 */
-			flags = AMDGPU_PTE_EXECUTABLE | adev->gmc.init_pte_flags;
-		}
-	}
-
-	r = vm->update_funcs->update(&params, vmbo, addr, 0, entries,
-				     value, flags);
+	amdgpu_vm_pt_clear_flags(adev, vm, level, &value, &flags);
+	r = vm->update_funcs->update(&params, vmbo, 0, 0, entries, value,
+				     flags);
 	if (r)
 		goto exit;
 
@@ -714,15 +718,9 @@ static void amdgpu_vm_pte_update_flags(struct amdgpu_vm_update_params *params,
 		flags |= AMDGPU_PDE_PTE_FLAG(params->adev);
 		amdgpu_gmc_get_vm_pde(adev, level, &addr, &flags);
 
-	} else if (adev->asic_type >= CHIP_VEGA10 &&
-		   !(flags & AMDGPU_PTE_VALID) &&
+	} else if (!(flags & AMDGPU_PTE_VALID) &&
 		   !(flags & AMDGPU_PTE_PRT_FLAG(params->adev))) {
-
-		/* Workaround for fault priority problem on GMC9 and GFX12,
-		 * EXECUTABLE for GMC9 fault priority and init_pte_flags
-		 * (e.g. AMDGPU_PTE_IS_PTE on GFX12)
-		 */
-		flags |= AMDGPU_PTE_EXECUTABLE | adev->gmc.init_pte_flags;
+		amdgpu_vm_pt_clear_flags(adev, params->vm, level, &addr, &flags);
 	}
 
 	/*

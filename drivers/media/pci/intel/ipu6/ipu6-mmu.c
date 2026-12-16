@@ -680,7 +680,7 @@ struct ipu6_mmu *ipu6_mmu_init(struct device *dev,
 	struct ipu6_mmu *mmu;
 	int ret;
 
-	mmu = devm_kzalloc(dev, sizeof(*mmu), GFP_KERNEL);
+	mmu = devm_kzalloc_obj(dev, *mmu);
 	if (!mmu)
 		return ERR_PTR(-ENOMEM);
 
@@ -688,6 +688,7 @@ struct ipu6_mmu *ipu6_mmu_init(struct device *dev,
 	mmu->mmid = mmid;
 	mmu->ready = false;
 	INIT_LIST_HEAD(&mmu->vma_list);
+	mutex_init(&mmu->vma_lock);
 	spin_lock_init(&mmu->ready_lock);
 
 	ret = mmu->ops->init_hw_data(mmu, dev, base);
@@ -712,4 +713,5 @@ void ipu6_mmu_cleanup(struct ipu6_mmu *mmu)
 	iova_cache_put();
 	put_iova_domain(&dmap->iovad);
 	kfree(dmap);
+	mutex_destroy(&mmu->vma_lock);
 }

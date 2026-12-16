@@ -700,7 +700,7 @@ static int rp2_probe(struct pci_dev *pdev,
 	struct rp2_uart_port *ports;
 	int rc;
 
-	card = devm_kzalloc(&pdev->dev, sizeof(*card), GFP_KERNEL);
+	card = devm_kzalloc_obj(&pdev->dev, *card);
 	if (!card)
 		return -ENOMEM;
 	pci_set_drvdata(pdev, card);
@@ -734,8 +734,7 @@ static int rp2_probe(struct pci_dev *pdev,
 
 	rp2_init_card(card);
 
-	ports = devm_kcalloc(&pdev->dev, card->n_ports, sizeof(*ports),
-			     GFP_KERNEL);
+	ports = devm_kzalloc_objs(&pdev->dev, *ports, card->n_ports);
 	if (!ports)
 		return -ENOMEM;
 	card->ports = ports;
@@ -756,9 +755,9 @@ static int rp2_probe(struct pci_dev *pdev,
 	rc = devm_request_irq(&pdev->dev, pdev->irq, rp2_uart_interrupt,
 			      IRQF_SHARED, DRV_NAME, card);
 	if (rc)
-		return rc;
+		rp2_remove_ports(card);
 
-	return 0;
+	return rc;
 }
 
 static void rp2_remove(struct pci_dev *pdev)

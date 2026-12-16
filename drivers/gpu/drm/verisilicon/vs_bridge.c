@@ -67,8 +67,7 @@ static u32 *vs_bridge_atomic_get_output_bus_fmts_dpi(struct drm_bridge *bridge,
 
 	*num_output_fmts = 2;
 
-	output_fmts = kcalloc(*num_output_fmts, sizeof(*output_fmts),
-			      GFP_KERNEL);
+	output_fmts = kzalloc_objs(*output_fmts, *num_output_fmts);
 	if (!output_fmts)
 		return NULL;
 
@@ -90,8 +89,7 @@ static u32 *vs_bridge_atomic_get_output_bus_fmts_dp(struct drm_bridge *bridge,
 
 	*num_output_fmts = ARRAY_SIZE(vsdc_dp_supported_fmts);
 
-	output_fmts = kcalloc(*num_output_fmts, sizeof(*output_fmts),
-			      GFP_KERNEL);
+	output_fmts = kzalloc_objs(*output_fmts, *num_output_fmts);
 	if (!output_fmts)
 		return NULL;
 
@@ -162,6 +160,14 @@ static void vs_bridge_enable_common(struct vs_crtc *crtc,
 			VSDC_DISP_PANEL_CONFIG_DE_EN |
 			VSDC_DISP_PANEL_CONFIG_DAT_EN |
 			VSDC_DISP_PANEL_CONFIG_CLK_EN);
+
+	/* Disable it first to prevent stale hardware state */
+	regmap_clear_bits(dc->regs, VSDC_DISP_PANEL_START,
+			  VSDC_DISP_PANEL_START_MULTI_DISP_SYNC |
+			  VSDC_DISP_PANEL_START_RUNNING(output));
+	regmap_clear_bits(dc->regs, VSDC_DISP_PANEL_CONFIG(output),
+			  VSDC_DISP_PANEL_CONFIG_RUNNING);
+
 	regmap_set_bits(dc->regs, VSDC_DISP_PANEL_CONFIG(output),
 			VSDC_DISP_PANEL_CONFIG_RUNNING);
 	regmap_clear_bits(dc->regs, VSDC_DISP_PANEL_START,

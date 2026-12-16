@@ -2272,10 +2272,9 @@ static int joycon_player_led_brightness_set(struct led_classdev *led,
 		return -ENODEV;
 	}
 
+	mutex_lock(&ctlr->output_mutex);
 	for (i = 0; i < JC_NUM_LEDS; i++)
 		val |= ctlr->leds[i].brightness << i;
-
-	mutex_lock(&ctlr->output_mutex);
 	ret = joycon_set_player_leds(ctlr, 0, val);
 	mutex_unlock(&ctlr->output_mutex);
 
@@ -2730,7 +2729,7 @@ static int joycon_probe(struct hid_device *hdev,
 
 	hid_dbg(hdev, "probe - start\n");
 
-	ctlr = devm_kzalloc(&hdev->dev, sizeof(*ctlr), GFP_KERNEL);
+	ctlr = devm_kzalloc_obj(&hdev->dev, *ctlr);
 	if (!ctlr) {
 		ret = -ENOMEM;
 		goto err;
@@ -2792,7 +2791,7 @@ static int joycon_probe(struct hid_device *hdev,
 	ret = joycon_leds_create(ctlr);
 	if (ret) {
 		hid_err(hdev, "Failed to create leds; ret=%d\n", ret);
-		goto err_io_stop;
+		goto err_ida;
 	}
 
 	/* Initialize the battery power supply */
@@ -3687,7 +3686,7 @@ static int switch2_init_input(struct switch2_controller *ns2)
 	player_led_pattern = ns2->player_id % JC_NUM_LED_PATTERNS;
 	hid_dbg(hdev, "assigned player %d led pattern", player_led_pattern + 1);
 
-	ns2->leds = devm_kcalloc(&input->dev, JC_NUM_LEDS, sizeof(*ns2->leds), GFP_KERNEL);
+	ns2->leds = devm_kzalloc_objs(&input->dev, *ns2->leds, JC_NUM_LEDS);
 	if (!ns2->leds) {
 		input_unregister_device(input);
 		return -ENOMEM;
@@ -4292,6 +4291,7 @@ int switch2_controller_attach_cfg(const char *phys, struct switch2_cfg_intf *cfg
 	mutex_lock(&ns2->lock);
 	if (ns2->cfg) {
 		ret = -EBUSY;
+		mutex_unlock(&ns2->lock);
 		goto out;
 	}
 	cfg->parent = ns2;
@@ -4301,15 +4301,16 @@ int switch2_controller_attach_cfg(const char *phys, struct switch2_cfg_intf *cfg
 		ret = switch2_init_controller(ns2);
 
 	if (ret < 0) {
+		ns2->cfg = NULL;
+		mutex_unlock(&ns2->lock);
 		if (cfg->shutdown)
 			cfg->shutdown(cfg);
 		cfg->parent = NULL;
-		ns2->cfg = NULL;
+	} else {
+		mutex_unlock(&ns2->lock);
 	}
 
 out:
-	mutex_unlock(&ns2->lock);
-
 	if (ret < 0)
 		kref_put(&ns2->refcount, switch2_kref_put);
 	return ret;

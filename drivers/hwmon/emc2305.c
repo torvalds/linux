@@ -270,6 +270,8 @@ static int emc2305_show_fan(struct device *dev, int channel)
 		return ret;
 
 	ret = ret >> EMC2305_TACH_REGS_UNUSE_BITS;
+	if (ret == 0)
+		return 0;
 	ret = EMC2305_RPM_FACTOR / ret;
 	if (ret <= EMC2305_TACH_RANGE_MIN)
 		return 0;
@@ -641,7 +643,7 @@ static int emc2305_probe(struct i2c_client *client)
 	if (vendor != EMC2305_VENDOR)
 		return -ENODEV;
 
-	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
+	data = devm_kzalloc_obj(dev, *data);
 	if (!data)
 		return -ENOMEM;
 

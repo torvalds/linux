@@ -576,7 +576,7 @@ static int airoha_pinconf_get(struct pinctrl_dev *pctrl_dev,
 		else if (param == PIN_CONFIG_BIAS_PULL_DOWN &&
 			 !(pull_down && !pull_up))
 			return -EINVAL;
-		else if (pull_up || pull_down)
+		else if (param == PIN_CONFIG_BIAS_DISABLE && (pull_up || pull_down))
 			return -EINVAL;
 
 		arg = 1;
@@ -805,7 +805,7 @@ int airoha_pinctrl_probe(struct platform_device *pdev)
 	if (!data)
 		return -EINVAL;
 
-	pinctrl = devm_kzalloc(dev, sizeof(*pinctrl), GFP_KERNEL);
+	pinctrl = devm_kzalloc_obj(dev, *pinctrl);
 	if (!pinctrl)
 		return -ENOMEM;
 

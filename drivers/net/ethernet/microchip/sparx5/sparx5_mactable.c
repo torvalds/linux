@@ -244,8 +244,7 @@ static struct sparx5_mact_entry *alloc_mact_entry(struct sparx5 *sparx5,
 {
 	struct sparx5_mact_entry *mact_entry;
 
-	mact_entry = devm_kzalloc(sparx5->dev,
-				  sizeof(*mact_entry), GFP_ATOMIC);
+	mact_entry = devm_kzalloc_obj(sparx5->dev, *mact_entry, GFP_ATOMIC);
 	if (!mact_entry)
 		return NULL;
 
@@ -328,8 +327,10 @@ update_hw:
 	/* New entry? */
 	if (mact_entry->flags == 0) {
 		mact_entry->flags |= MAC_ENT_LOCK; /* Don't age this */
-		sparx5_fdb_call_notifiers(SWITCHDEV_FDB_ADD_TO_BRIDGE, addr, vid,
-					  dev, true);
+		/* Host entries are bridged in software, don't report them */
+		if (sparx5_netdevice_check(dev))
+			sparx5_fdb_call_notifiers(SWITCHDEV_FDB_ADD_TO_BRIDGE,
+						  addr, vid, dev, true);
 	}
 
 	return ret;

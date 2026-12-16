@@ -78,8 +78,6 @@
  * management (RPS).
  */
 
-#define HAS_PM_PME_SUPPORT(xe) (GRAPHICS_VERx100(xe) >= 3500)
-
 #ifdef CONFIG_LOCKDEP
 static struct lockdep_map xe_pm_runtime_d3cold_map = {
 	.name = "xe_rpm_d3cold_map"
@@ -241,15 +239,15 @@ int xe_pm_resume(struct xe_device *xe)
 	drm_dbg(&xe->drm, "Resuming device\n");
 	trace_xe_pm_resume(xe, __builtin_return_address(0));
 
-	for_each_gt(gt, xe, id)
-		xe_gt_idle_disable_c6(gt);
+	err = xe_pcode_ready(xe, true);
+	if (err)
+		return err;
 
 	for_each_tile(tile, xe, id)
 		xe_wa_apply_tile_workarounds(tile);
 
-	err = xe_pcode_ready(xe, true);
-	if (err)
-		return err;
+	for_each_gt(gt, xe, id)
+		xe_gt_idle_disable_c6(gt);
 
 	xe_display_pm_resume_early(xe);
 
@@ -390,7 +388,7 @@ static bool xe_pm_pci_pme_capable(struct xe_device *xe)
 {
 	struct pci_dev *pdev = to_pci_dev(xe->drm.dev);
 
-	return HAS_PM_PME_SUPPORT(xe) ?
+	return xe->info.has_pm_pme ?
 		pci_pme_capable(pdev, PCI_D3hot) : false;
 }
 
@@ -687,6 +685,7 @@ out:
  */
 int xe_pm_runtime_resume(struct xe_device *xe)
 {
+	struct xe_tile *tile;
 	struct xe_gt *gt;
 	u8 id;
 	int err = 0;
@@ -698,12 +697,15 @@ int xe_pm_runtime_resume(struct xe_device *xe)
 	xe_rpm_lockmap_acquire(xe);
 
 	if (xe->d3cold.allowed) {
-		for_each_gt(gt, xe, id)
-			xe_gt_idle_disable_c6(gt);
-
 		err = xe_pcode_ready(xe, true);
 		if (err)
 			goto out;
+
+		for_each_tile(tile, xe, id)
+			xe_wa_apply_tile_workarounds(tile);
+
+		for_each_gt(gt, xe, id)
+			xe_gt_idle_disable_c6(gt);
 
 		xe_display_pm_resume_early(xe);
 

@@ -225,7 +225,7 @@ static int dwc3_ti_probe(struct platform_device *pdev)
 	unsigned long rate;
 	int i, ret;
 
-	am62 = devm_kzalloc(dev, sizeof(*am62), GFP_KERNEL);
+	am62 = devm_kzalloc_obj(dev, *am62);
 	if (!am62)
 		return -ENOMEM;
 
@@ -320,9 +320,11 @@ static void dwc3_ti_remove(struct platform_device *pdev)
 	reg &= ~USBSS_MODE_VALID;
 	dwc3_ti_writel(am62, USBSS_MODE_CONTROL, reg);
 
-	pm_runtime_put_sync(dev);
+	pm_runtime_put_noidle(dev);
 	pm_runtime_disable(dev);
 	pm_runtime_dont_use_autosuspend(dev);
+	if (!pm_runtime_status_suspended(dev))
+		clk_disable_unprepare(am62->usb2_refclk);
 	pm_runtime_set_suspended(dev);
 }
 

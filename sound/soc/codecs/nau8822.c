@@ -727,6 +727,8 @@ static int nau8822_set_pll(struct snd_soc_dai *dai, int pll_id, int source,
 		dev_dbg(component->dev, "PLL disabled\n");
 		snd_soc_component_update_bits(component,
 			NAU8822_REG_POWER_MANAGEMENT_1, NAU8822_PLL_EN_MASK, NAU8822_PLL_OFF);
+		pll_param->freq_in = 0;
+		pll_param->freq_out = 0;
 		return 0;
 	}
 
@@ -1192,7 +1194,7 @@ static int nau8822_i2c_probe(struct i2c_client *i2c)
 	int ret, i;
 
 	if (!nau8822) {
-		nau8822 = devm_kzalloc(dev, sizeof(*nau8822), GFP_KERNEL);
+		nau8822 = devm_kzalloc_obj(dev, *nau8822);
 		if (nau8822 == NULL)
 			return -ENOMEM;
 	}

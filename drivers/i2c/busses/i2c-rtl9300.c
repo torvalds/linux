@@ -474,9 +474,15 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 	u32 clock_freq, scl_num, sda_num;
 	int ret, i = 0;
 
-	i2c = devm_kzalloc(dev, sizeof(*i2c), GFP_KERNEL);
+	i2c = devm_kzalloc_obj(dev, *i2c);
 	if (!i2c)
 		return -ENOMEM;
+
+	/*
+	 * No channel is configured yet. Adapter registration probes the client
+	 * drivers, and their first transfers must configure the controller.
+	 */
+	i2c->sda_num = 0xff;
 
 	i2c->regmap = syscon_node_to_regmap(dev->parent->of_node);
 	if (IS_ERR(i2c->regmap))
@@ -549,7 +555,6 @@ static int rtl9300_i2c_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 	}
-	i2c->sda_num = 0xff;
 
 	ret = drv_data->misc_init(i2c);
 	if (ret)

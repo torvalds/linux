@@ -352,7 +352,14 @@ static int max34451_set_supported_funcs(struct i2c_client *client,
 	if (rv < 0)
 		return rv;
 
-	if (data->id == max34451 && rv >= MAX34451ETNA6_MFR_REV) {
+	/*
+	 * Legacy MAX34451 parts report MFR_REVISION (0x9b) as two ISO/IEC
+	 * 8859-1 characters (e.g. 0x3236), whereas MAX34451ETNA6+ / ETNA8+
+	 * use single-byte binary revisions 0x0012 / 0x0014. Require a zero
+	 * upper byte so legacy parts keep 1 mV/LSB scaling and do not
+	 * expose unsupported VIN/IIN channels.
+	 */
+	if (data->id == max34451 && rv >= MAX34451ETNA6_MFR_REV && rv < 0x0100) {
 		max34451_na6 = true;
 		data->info.format[PSC_VOLTAGE_IN] = direct;
 		data->info.format[PSC_CURRENT_IN] = direct;
@@ -790,8 +797,7 @@ static int max34440_probe(struct i2c_client *client)
 	struct max34440_data *data;
 	int rv;
 
-	data = devm_kzalloc(&client->dev, sizeof(struct max34440_data),
-			    GFP_KERNEL);
+	data = devm_kzalloc_obj(&client->dev, struct max34440_data);
 	if (!data)
 		return -ENOMEM;
 	data->id = (uintptr_t)i2c_get_match_data(client);

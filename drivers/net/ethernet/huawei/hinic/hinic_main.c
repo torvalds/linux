@@ -134,8 +134,8 @@ static int create_txqs(struct hinic_dev *nic_dev)
 	if (nic_dev->txqs)
 		return -EINVAL;
 
-	nic_dev->txqs = devm_kcalloc(&netdev->dev, num_txqs,
-				     sizeof(*nic_dev->txqs), GFP_KERNEL);
+	nic_dev->txqs = devm_kzalloc_objs(&netdev->dev, *nic_dev->txqs,
+					  num_txqs);
 	if (!nic_dev->txqs)
 		return -ENOMEM;
 
@@ -231,8 +231,8 @@ static int create_rxqs(struct hinic_dev *nic_dev)
 	if (nic_dev->rxqs)
 		return -EINVAL;
 
-	nic_dev->rxqs = devm_kcalloc(&netdev->dev, num_rxqs,
-				     sizeof(*nic_dev->rxqs), GFP_KERNEL);
+	nic_dev->rxqs = devm_kzalloc_objs(&netdev->dev, *nic_dev->rxqs,
+					  num_rxqs);
 	if (!nic_dev->rxqs)
 		return -ENOMEM;
 
@@ -308,7 +308,7 @@ static int hinic_rss_init(struct hinic_dev *nic_dev)
 	u32 *indir_tbl;
 	int err, i;
 
-	indir_tbl = kcalloc(HINIC_RSS_INDIR_SIZE, sizeof(u32), GFP_KERNEL);
+	indir_tbl = kzalloc_objs(u32, HINIC_RSS_INDIR_SIZE);
 	if (!indir_tbl)
 		return -ENOMEM;
 
@@ -1098,9 +1098,12 @@ static int set_features(struct hinic_dev *nic_dev,
 		ret = hinic_set_vlan_fliter(nic_dev,
 					    !!(features &
 					       NETIF_F_HW_VLAN_CTAG_FILTER));
-		if (ret) {
+		if (ret && ret != HINIC_MGMT_CMD_UNSUPPORTED) {
 			err = ret;
 			failed_features |= NETIF_F_HW_VLAN_CTAG_FILTER;
+		} else if (ret) {
+			dev_info(&nic_dev->hwdev->hwif->pdev->dev,
+				 "Firmware does not support rx-vlan-filter, feature left enabled\n");
 		}
 	}
 

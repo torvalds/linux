@@ -248,8 +248,11 @@ retry:
 		 * reboot request
 		 */
 		if (opcode == FCP_USB_REBOOT &&
-		    (err == -ESHUTDOWN || err == -EPROTO))
+		    (err == -ESHUTDOWN || err == -EPROTO)) {
+			if (resp_data && resp_size > 0)
+				memset(resp_data, 0, resp_size);
 			return 0;
+		}
 
 		usb_audio_err(mixer->chip,
 			      "FCP read response %08x failed: %d\n",
@@ -585,7 +588,7 @@ static int fcp_ioctl_cmd(struct usb_mixer_interface *mixer,
 	buf_size = max(cmd.req_size, cmd.resp_size);
 
 	if (buf_size > 0) {
-		data = kmalloc(buf_size, GFP_KERNEL);
+		data = kzalloc(buf_size, GFP_KERNEL);
 		if (!data)
 			return -ENOMEM;
 	}
