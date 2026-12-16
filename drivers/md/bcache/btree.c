@@ -867,6 +867,13 @@ out:
 
 static int mca_cannibalize_lock(struct cache_set *c, struct btree_op *op)
 {
+	/*
+	 * Ownership can only be cleared by the current owner.  If we observe
+	 * ourselves as owner, this is a recursive acquisition.
+	 */
+	if (likely(READ_ONCE(c->btree_cache_alloc_lock) == current))
+		return 0;
+
 	spin_lock(&c->btree_cannibalize_lock);
 	if (likely(c->btree_cache_alloc_lock == NULL)) {
 		c->btree_cache_alloc_lock = current;
