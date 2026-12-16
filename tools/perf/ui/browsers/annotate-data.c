@@ -102,6 +102,7 @@ static int add_child_entries(struct annotated_data_browser *browser,
 	entry->parent = parent;
 	entry->indent = indent;
 	if (get_member_overhead(adt, entry, evsel) < 0) {
+		zfree(&entry->hists);
 		free(entry);
 		return -1;
 	}
@@ -171,14 +172,26 @@ static int annotated_data_browser__collect_entries(struct annotated_data_browser
 	return 0;
 }
 
+static void browser_entry__delete(struct browser_entry *entry)
+{
+	struct browser_entry *pos, *tmp;
+
+	list_for_each_entry_safe(pos, tmp, &entry->children, node) {
+		list_del_init(&pos->node);
+		browser_entry__delete(pos);
+	}
+	/* entry->data points into the annotated_member tree, not owned here. */
+	zfree(&entry->hists);
+	free(entry);
+}
+
 static void annotated_data_browser__delete_entries(struct annotated_data_browser *browser)
 {
 	struct browser_entry *pos, *tmp;
 
 	list_for_each_entry_safe(pos, tmp, &browser->entries, node) {
 		list_del_init(&pos->node);
-		zfree(&pos->hists);
-		free(pos);
+		browser_entry__delete(pos);
 	}
 }
 
