@@ -57,7 +57,7 @@
  */
 #define FRAMEDONE_IRQ_TIMEOUT		100
 
-#if defined(CONFIG_FB_OMAP2)
+#if IS_ENABLED(CONFIG_FB_OMAP2)
 static struct platform_device omap_display_device = {
 	.name          = "omapdss",
 	.id            = -1,
