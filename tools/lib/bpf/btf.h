@@ -277,6 +277,19 @@ LIBBPF_API int btf__add_decl_attr(struct btf *btf, const char *value, int ref_ty
 /* location construction APIs */
 LIBBPF_API int btf__add_loc_param(struct btf *btf, __u32 size, __u32 flags);
 
+struct btf_loc_param_opts {
+	size_t sz;
+	/* name of the ELF section the BTF_LOC_PARAM_ADDR address is relative to */
+	const char *name;
+	/* combination of enum btf_loc_param_flags values */
+	__u32 flags;
+	size_t:0;
+};
+#define btf_loc_param_opts__last_field flags
+
+LIBBPF_API int btf__add_loc_param_opts(struct btf *btf, __u32 size,
+				       const struct btf_loc_param_opts *opts);
+
 LIBBPF_API int btf__add_loc_param_value(struct btf *btf, __u32 value);
 
 LIBBPF_API int btf__add_loc_proto(struct btf *btf);

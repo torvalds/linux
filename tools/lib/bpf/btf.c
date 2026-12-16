@@ -3414,6 +3414,67 @@ int btf__add_decl_attr(struct btf *btf, const char *value, int ref_type_id,
 }
 
 /*
+ * Append new BTF_KIND_LOC_PARAM with specified size.  Values are added via
+ * btf__add_loc_param_value().
+ *
+ * - *byte_sz* - size of the type, in bytes (1 through 16);
+ * - *opts* - optional settings:
+ *   - *flags* - combination of enum btf_loc_param_flags values;
+ *   - *name* - name of the ELF section the address is relative to, allowed
+ *     only for BTF_LOC_PARAM_ADDR location, can be NULL or empty;
+ *
+ * Returns:
+ *   -  >0, type ID of newly added BTF type;
+ *   - <0, on error.
+ */
+int btf__add_loc_param_opts(struct btf *btf, __u32 byte_sz,
+			    const struct btf_loc_param_opts *opts)
+{
+	struct btf_loc_param *p;
+	struct btf_type *t;
+	int sz, err, name_off = 0;
+	const char *name;
+	__u32 flags;
+
+	if (!OPTS_VALID(opts, btf_loc_param_opts))
+		return libbpf_err(-EINVAL);
+
+	if (!byte_sz || byte_sz > 16)
+		return libbpf_err(-EINVAL);
+
+	name = OPTS_GET(opts, name, NULL);
+	flags = OPTS_GET(opts, flags, 0);
+
+	/* only the address can have a name */
+	if (!str_is_empty(name) && !(flags & BTF_LOC_PARAM_ADDR))
+		return libbpf_err(-EINVAL);
+
+	err = btf_ensure_modifiable(btf);
+	if (err)
+		return libbpf_err(err);
+
+	sz = sizeof(struct btf_type) + sizeof(*p);
+	t = btf_add_type_mem(btf, sz);
+	if (!t)
+		return libbpf_err(-ENOMEM);
+
+	if (!str_is_empty(name)) {
+		name_off = btf__add_str(btf, name);
+		if (name_off < 0)
+			return libbpf_err(name_off);
+	}
+
+	t->name_off = name_off;
+	t->info = btf_type_info(BTF_KIND_LOC_PARAM, 0, 0);
+	t->size = byte_sz;
+
+	p = btf_loc_param(t);
+	p->flags = flags;
+
+	return btf_commit_type(btf, sz);
+}
+
+/*
  * Append new BTF_KIND_LOC_PARAM with specified size and flags.  Values are
  * added via btf__add_loc_param_value().
  *
@@ -3426,30 +3487,9 @@ int btf__add_decl_attr(struct btf *btf, const char *value, int ref_type_id,
  */
 int btf__add_loc_param(struct btf *btf, __u32 byte_sz, __u32 flags)
 {
-	struct btf_loc_param *p;
-	struct btf_type *t;
-	int sz, err;
+	LIBBPF_OPTS(btf_loc_param_opts, opts, .flags = flags);
 
-	if (!byte_sz || byte_sz > 16)
-		return libbpf_err(-EINVAL);
-
-	err = btf_ensure_modifiable(btf);
-	if (err)
-		return libbpf_err(err);
-
-	sz = sizeof(struct btf_type) + sizeof(*p);
-	t = btf_add_type_mem(btf, sz);
-	if (!t)
-		return libbpf_err(-ENOMEM);
-
-	t->name_off = 0;
-	t->info = btf_type_info(BTF_KIND_LOC_PARAM, 0, 0);
-	t->size = byte_sz;
-
-	p = btf_loc_param(t);
-	p->flags = flags;
-
-	return btf_commit_type(btf, sz);
+	return btf__add_loc_param_opts(btf, byte_sz, &opts);
 }
 
 /*
