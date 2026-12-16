@@ -145,6 +145,8 @@ static void blkg_free_workfn(struct work_struct *work)
 	spin_lock_irq(&q->queue_lock);
 	list_del_init(&blkg->q_node);
 	spin_unlock_irq(&q->queue_lock);
+	if (blkg->blkcg == &blkcg_root)
+		wake_up_var_locked(&q->blkg_list, &q->blkcg_mutex);
 	mutex_unlock(&q->blkcg_mutex);
 
 	/*
@@ -633,9 +635,8 @@ restart:
 
 	q->root_blkg = NULL;
 	spin_unlock_irq(&q->queue_lock);
+	wake_up_var_locked(&q->blkg_list, &q->blkcg_mutex);
 	mutex_unlock(&q->blkcg_mutex);
-
-	wake_up_var(&q->root_blkg);
 }
 
 static void blkg_iostat_set(struct blkg_iostat *dst, struct blkg_iostat *src)
@@ -1508,14 +1509,17 @@ int blkcg_init_disk(struct gendisk *disk)
 	/*
 	 * If the queue is shared across disk rebind (e.g., SCSI), the
 	 * previous disk's blkcg state is cleaned up asynchronously via
-	 * disk_release() -> blkcg_exit_disk(). Wait for that cleanup to
-	 * finish (indicated by root_blkg becoming NULL) before setting up
-	 * new blkcg state. Otherwise, we may overwrite q->root_blkg while
-	 * the old one is still alive, and radix_tree_insert() in
-	 * blkg_create() will fail with -EEXIST because the old entries
-	 * still occupy the same queue id slot in blkcg->blkg_tree.
+	 * disk_release() -> blkcg_exit_disk(). Wait for root_blkg to be cleared
+	 * after blkcg_pols so the new root blkg does not allocate policy data
+	 * for the previous disk's policies. Also wait for all old blkgs to
+	 * finish policy cleanup and leave blkg_list before initializing new
+	 * per-disk state on the queue.
 	 */
-	wait_var_event(&q->root_blkg, !READ_ONCE(q->root_blkg));
+	mutex_lock(&q->blkcg_mutex);
+	wait_var_event_mutex(&q->blkg_list,
+			     !q->root_blkg && list_empty(&q->blkg_list),
+			     &q->blkcg_mutex);
+	mutex_unlock(&q->blkcg_mutex);
 
 	new_blkg = blkg_alloc(&blkcg_root, disk, GFP_KERNEL);
 	if (!new_blkg)
