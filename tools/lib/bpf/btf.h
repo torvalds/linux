@@ -305,9 +305,15 @@ struct btf_dedup_opts {
 	struct btf_ext *btf_ext;
 	/* force hash collisions (used for testing) */
 	bool force_collisions;
+	/*
+	 * merge FUNCs of split BTF into identical FUNCs of base BTF; by
+	 * default split BTF keeps its own FUNCs, as they describe other
+	 * functions than those of base BTF
+	 */
+	bool merge_base_funcs;
 	size_t :0;
 };
-#define btf_dedup_opts__last_field force_collisions
+#define btf_dedup_opts__last_field merge_base_funcs
 
 LIBBPF_API int btf__dedup(struct btf *btf, const struct btf_dedup_opts *opts);
 

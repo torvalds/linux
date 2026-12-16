@@ -4438,6 +4438,8 @@ struct btf_dedup {
 	 * BTF is considered to be immutable.
 	 */
 	bool hypot_adjust_canon;
+	/* Merge FUNCs of split BTF into identical FUNCs of base BTF */
+	bool merge_base_funcs;
 	/* Various option modifying behavior of algorithm */
 	struct btf_dedup_opts opts;
 	/* temporary strings deduplication state */
@@ -4530,6 +4532,7 @@ static struct btf_dedup *btf_dedup_new(struct btf *btf, const struct btf_dedup_o
 
 	d->btf = btf;
 	d->btf_ext = OPTS_GET(opts, btf_ext, NULL);
+	d->merge_base_funcs = OPTS_GET(opts, merge_base_funcs, false);
 
 	d->dedup_table = hashmap__new(hash_fn, btf_dedup_equal_fn, NULL);
 	if (IS_ERR(d->dedup_table)) {
@@ -5068,12 +5071,17 @@ static int btf_dedup_prep(struct btf_dedup *d)
 		case BTF_KIND_LOCSEC:
 			/* VAR DATASEC and LOCSEC are never hash/deduplicated */
 			continue;
+		case BTF_KIND_FUNC:
+			/* A FUNC of split BTF can't resolve to one which isn't hashed */
+			if (!d->merge_base_funcs)
+				continue;
+			h = btf_hash_common(t);
+			break;
 		case BTF_KIND_CONST:
 		case BTF_KIND_VOLATILE:
 		case BTF_KIND_RESTRICT:
 		case BTF_KIND_PTR:
 		case BTF_KIND_FWD:
-		case BTF_KIND_FUNC:
 		case BTF_KIND_FLOAT:
 		case BTF_KIND_TYPE_TAG:
 			h = btf_hash_common(t);
