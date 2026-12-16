@@ -903,6 +903,18 @@ static int bch_root_node_dirty_init(struct cache_set *c,
 	return ret;
 }
 
+#define BCH_DIRTY_INIT_THRD_MAX	12
+
+struct bch_dirty_init_state {
+	struct cache_set		*c;
+	struct bcache_device		*d;
+	int				total_threads;
+	int				key_idx;
+	spinlock_t			idx_lock;
+	atomic_t			enough;
+	struct completion		done;
+};
+
 static int bch_dirty_init_thread(void *arg)
 {
 	struct bch_dirty_init_state *state = arg;

@@ -20,23 +20,12 @@
 #define BCH_WRITEBACK_FRAGMENT_THRESHOLD_MID 57
 #define BCH_WRITEBACK_FRAGMENT_THRESHOLD_HIGH 64
 
-#define BCH_DIRTY_INIT_THRD_MAX	12
 /*
  * 14 (16384ths) is chosen here as something that each backing device
  * should be a reasonable fraction of the share, and not to blow up
  * until individual backing devices are a petabyte.
  */
 #define WRITEBACK_SHARE_SHIFT   14
-
-struct bch_dirty_init_state {
-	struct cache_set		*c;
-	struct bcache_device		*d;
-	int				total_threads;
-	int				key_idx;
-	spinlock_t			idx_lock;
-	atomic_t			enough;
-	struct completion		done;
-};
 
 static inline uint64_t bcache_dev_sectors_dirty(struct bcache_device *d)
 {
