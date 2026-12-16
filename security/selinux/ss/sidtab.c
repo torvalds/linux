@@ -32,7 +32,7 @@ struct sidtab_str_cache {
 #define index_to_sid(index) ((index) + SECINITSID_NUM + 1)
 #define sid_to_index(sid)   ((sid) - (SECINITSID_NUM + 1))
 
-int sidtab_init(struct sidtab *s)
+void sidtab_init(struct sidtab *s)
 {
 	u32 i;
 
@@ -53,8 +53,6 @@ int sidtab_init(struct sidtab *s)
 	INIT_LIST_HEAD(&s->cache_lru_list);
 	spin_lock_init(&s->cache_lock);
 #endif
-
-	return 0;
 }
 
 static u32 context_to_sid(struct sidtab *s, struct context *context, u32 hash)

@@ -39,22 +39,32 @@ static inline void mls_context_init(struct context *c)
 	memset(&c->range, 0, sizeof(c->range));
 }
 
-static inline int mls_context_cpy(struct context *dst,
-				  const struct context *src)
+/*
+ * Sets the MLS range of 'dst' to the levels 'low' and 'high'.
+ */
+static inline int mls_context_cpy_levels(struct context *dst,
+					 const struct mls_level *low,
+					 const struct mls_level *high)
 {
 	int rc;
 
-	dst->range.level[0].sens = src->range.level[0].sens;
-	rc = ebitmap_cpy(&dst->range.level[0].cat, &src->range.level[0].cat);
+	dst->range.level[0].sens = low->sens;
+	rc = ebitmap_cpy(&dst->range.level[0].cat, &low->cat);
 	if (rc)
-		goto out;
+		return rc;
 
-	dst->range.level[1].sens = src->range.level[1].sens;
-	rc = ebitmap_cpy(&dst->range.level[1].cat, &src->range.level[1].cat);
+	dst->range.level[1].sens = high->sens;
+	rc = ebitmap_cpy(&dst->range.level[1].cat, &high->cat);
 	if (rc)
 		ebitmap_destroy(&dst->range.level[0].cat);
-out:
 	return rc;
+}
+
+static inline int mls_context_cpy(struct context *dst,
+				  const struct context *src)
+{
+	return mls_context_cpy_levels(dst, &src->range.level[0],
+				      &src->range.level[1]);
 }
 
 /*
@@ -63,19 +73,8 @@ out:
 static inline int mls_context_cpy_low(struct context *dst,
 				      const struct context *src)
 {
-	int rc;
-
-	dst->range.level[0].sens = src->range.level[0].sens;
-	rc = ebitmap_cpy(&dst->range.level[0].cat, &src->range.level[0].cat);
-	if (rc)
-		goto out;
-
-	dst->range.level[1].sens = src->range.level[0].sens;
-	rc = ebitmap_cpy(&dst->range.level[1].cat, &src->range.level[0].cat);
-	if (rc)
-		ebitmap_destroy(&dst->range.level[0].cat);
-out:
-	return rc;
+	return mls_context_cpy_levels(dst, &src->range.level[0],
+				      &src->range.level[0]);
 }
 
 /*
@@ -84,19 +83,8 @@ out:
 static inline int mls_context_cpy_high(struct context *dst,
 				       const struct context *src)
 {
-	int rc;
-
-	dst->range.level[0].sens = src->range.level[1].sens;
-	rc = ebitmap_cpy(&dst->range.level[0].cat, &src->range.level[1].cat);
-	if (rc)
-		goto out;
-
-	dst->range.level[1].sens = src->range.level[1].sens;
-	rc = ebitmap_cpy(&dst->range.level[1].cat, &src->range.level[1].cat);
-	if (rc)
-		ebitmap_destroy(&dst->range.level[0].cat);
-out:
-	return rc;
+	return mls_context_cpy_levels(dst, &src->range.level[1],
+				      &src->range.level[1]);
 }
 
 static inline int mls_context_glblub(struct context *dst,
@@ -105,7 +93,7 @@ static inline int mls_context_glblub(struct context *dst,
 {
 	struct mls_range *dr = &dst->range;
 	const struct mls_range *r1 = &c1->range, *r2 = &c2->range;
-	int rc = 0;
+	int rc;
 
 	if (r1->level[1].sens < r2->level[0].sens ||
 	    r2->level[1].sens < r1->level[0].sens)
@@ -121,24 +109,17 @@ static inline int mls_context_glblub(struct context *dst,
 	rc = ebitmap_and(&dr->level[0].cat, &r1->level[0].cat,
 			 &r2->level[0].cat);
 	if (rc)
-		goto out;
+		return rc;
 
-	rc = ebitmap_and(&dr->level[1].cat, &r1->level[1].cat,
-			 &r2->level[1].cat);
-	if (rc)
-		goto out;
-
-out:
-	return rc;
+	return ebitmap_and(&dr->level[1].cat, &r1->level[1].cat,
+			   &r2->level[1].cat);
 }
 
 static inline bool mls_context_equal(const struct context *c1,
 				     const struct context *c2)
 {
-	return ((c1->range.level[0].sens == c2->range.level[0].sens) &&
-		ebitmap_equal(&c1->range.level[0].cat, &c2->range.level[0].cat) &&
-		(c1->range.level[1].sens == c2->range.level[1].sens) &&
-		ebitmap_equal(&c1->range.level[1].cat, &c2->range.level[1].cat));
+	return mls_level_eq(&c1->range.level[0], &c2->range.level[0]) &&
+	       mls_level_eq(&c1->range.level[1], &c2->range.level[1]);
 }
 
 static inline void mls_context_destroy(struct context *c)

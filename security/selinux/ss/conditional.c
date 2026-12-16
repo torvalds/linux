@@ -655,10 +655,10 @@ static int duplicate_policydb_cond_list(struct policydb *newp,
 		newp->cond_list_len++;
 
 		newn->cur_state = orign->cur_state;
-		newn->expr.nodes =
-			kmemdup(orign->expr.nodes,
-				orign->expr.len * sizeof(*orign->expr.nodes),
-				GFP_KERNEL);
+		newn->expr.nodes = kmemdup_array(orign->expr.nodes,
+						 orign->expr.len,
+						 sizeof(*orign->expr.nodes),
+						 GFP_KERNEL);
 		if (!newn->expr.nodes)
 			goto error;
 

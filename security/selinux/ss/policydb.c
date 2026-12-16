@@ -221,42 +221,35 @@ static void constraint_expr_destroy(struct constraint_expr *expr)
 	}
 }
 
+static void constraint_list_destroy(struct constraint_node *constraint)
+{
+	struct constraint_node *ctemp;
+	struct constraint_expr *e, *etmp;
+
+	while (constraint) {
+		e = constraint->expr;
+		while (e) {
+			etmp = e;
+			e = e->next;
+			constraint_expr_destroy(etmp);
+		}
+		ctemp = constraint;
+		constraint = constraint->next;
+		kfree(ctemp);
+	}
+}
+
 static int cls_destroy(void *key, void *datum, void *p)
 {
 	struct class_datum *cladatum;
-	struct constraint_node *constraint, *ctemp;
-	struct constraint_expr *e, *etmp;
 
 	kfree(key);
 	if (datum) {
 		cladatum = datum;
 		hashtab_map(&cladatum->permissions.table, perm_destroy, NULL);
 		hashtab_destroy(&cladatum->permissions.table);
-		constraint = cladatum->constraints;
-		while (constraint) {
-			e = constraint->expr;
-			while (e) {
-				etmp = e;
-				e = e->next;
-				constraint_expr_destroy(etmp);
-			}
-			ctemp = constraint;
-			constraint = constraint->next;
-			kfree(ctemp);
-		}
-
-		constraint = cladatum->validatetrans;
-		while (constraint) {
-			e = constraint->expr;
-			while (e) {
-				etmp = e;
-				e = e->next;
-				constraint_expr_destroy(etmp);
-			}
-			ctemp = constraint;
-			constraint = constraint->next;
-			kfree(ctemp);
-		}
+		constraint_list_destroy(cladatum->constraints);
+		constraint_list_destroy(cladatum->validatetrans);
 		kfree(cladatum->comkey);
 	}
 	kfree(datum);
@@ -665,6 +658,7 @@ static int sens_index(void *key, void *datum, void *datap)
 		if (p->sym_val_to_name[SYM_LEVELS][levdatum->level.sens - 1])
 			return -EINVAL;
 		p->sym_val_to_name[SYM_LEVELS][levdatum->level.sens - 1] = key;
+		p->level_val_to_struct[levdatum->level.sens - 1] = levdatum;
 	}
 
 	return 0;
@@ -857,6 +851,11 @@ static int policydb_index(struct policydb *p)
 	if (!p->type_val_to_struct)
 		return -ENOMEM;
 
+	p->level_val_to_struct = kvzalloc_objs(*p->level_val_to_struct,
+					       p->p_levels.nprim);
+	if (!p->level_val_to_struct)
+		return -ENOMEM;
+
 	rc = cond_init_bool_indexes(p);
 	if (rc)
 		goto out;
@@ -948,6 +947,7 @@ void policydb_destroy(struct policydb *p)
 	kfree(p->role_val_to_struct);
 	kfree(p->user_val_to_struct);
 	kvfree(p->type_val_to_struct);
+	kvfree(p->level_val_to_struct);
 
 	avtab_destroy(&p->te_avtab);
 
@@ -1018,11 +1018,7 @@ int policydb_load_isids(struct policydb *p, struct sidtab *s)
 	bool isid_init;
 	int rc;
 
-	rc = sidtab_init(s);
-	if (rc) {
-		pr_err("SELinux:  out of memory on SID table init\n");
-		return rc;
-	}
+	sidtab_init(s);
 
 	isid_init = ebitmap_get_bit(&p->policycaps,
 				    POLICYDB_CAP_USERSPACE_INITIAL_CONTEXT);
@@ -1312,8 +1308,8 @@ static u32 perm_claimed_mask(u32 nprim)
 	return nprim ? U32_MAX >> (SEL_VEC_MAX - nprim) : 0;
 }
 
-static int perm_read(struct policydb *p, struct symtab *s,
-		     struct policy_file *fp, u32 *claimed)
+static int perm_read(struct symtab *s, struct policy_file *fp,
+		     u32 *claimed)
 {
 	char *key = NULL;
 	struct perm_datum *perdatum;
@@ -1398,7 +1394,7 @@ static int common_read(struct policydb *p, struct symtab *s, struct policy_file 
 		goto bad;
 
 	for (i = 0; i < nel; i++) {
-		rc = perm_read(p, &comdatum->permissions, fp, &claimed);
+		rc = perm_read(&comdatum->permissions, fp, &claimed);
 		if (rc)
 			goto bad;
 	}
@@ -1649,7 +1645,7 @@ static int class_read(struct policydb *p, struct symtab *s, struct policy_file *
 		}
 	}
 	for (i = 0; i < nel; i++) {
-		rc = perm_read(p, &cladatum->permissions, fp, &claimed);
+		rc = perm_read(&cladatum->permissions, fp, &claimed);
 		if (rc)
 			goto bad;
 	}
@@ -2191,10 +2187,10 @@ u32 string_to_av_perm(struct policydb *p, u16 tclass, const char *name)
 	struct perm_datum *perdatum = NULL;
 	struct common_datum *comdatum;
 
-	if (!tclass || tclass > p->p_classes.nprim)
+	cladatum = policydb_class_datum(p, tclass);
+	if (!cladatum)
 		return 0;
 
-	cladatum = p->class_val_to_struct[tclass - 1];
 	comdatum = cladatum->comdatum;
 	if (comdatum)
 		perdatum = symtab_search(&comdatum->permissions, name);
@@ -2276,18 +2272,23 @@ static int range_read(struct policydb *p, struct policy_file *fp)
 		rc = -EINVAL;
 		if (!mls_range_isvalid(p, r)) {
 			pr_warn("SELinux:  rangetrans:  invalid range\n");
-			goto out;
+			goto out_destroy;
 		}
 
 		rc = hashtab_insert(&p->range_tr, rt, r, rangetr_key_params);
 		if (rc)
-			goto out;
+			goto out_destroy;
 
 		rt = NULL;
 		r = NULL;
 	}
 	hash_eval(&p->range_tr, "rangetr", NULL);
-	rc = 0;
+
+	return 0;
+
+out_destroy:
+	ebitmap_destroy(&r->level[0].cat);
+	ebitmap_destroy(&r->level[1].cat);
 out:
 	kfree(rt);
 	kfree(r);
@@ -2376,13 +2377,13 @@ static int filename_trans_read_helper_compat(struct policydb *p, struct policy_f
 			name = NULL;
 
 			rc = ebitmap_set_bit(&p->filename_trans_ttypes,
-					     key.ttype, 1);
+					     key.ttype);
 			if (rc)
 				return rc;
 		}
 	}
 	kfree(name);
-	return ebitmap_set_bit(&datum->stypes, stype - 1, 1);
+	return ebitmap_set_bit(&datum->stypes, stype - 1);
 
 out:
 	kfree(ft);
@@ -2484,7 +2485,7 @@ static int filename_trans_read_helper(struct policydb *p, struct policy_file *fp
 	if (rc)
 		goto out;
 
-	return ebitmap_set_bit(&p->filename_trans_ttypes, ttype, 1);
+	return ebitmap_set_bit(&p->filename_trans_ttypes, ttype);
 
 out:
 	kfree(ft);
@@ -3206,7 +3207,7 @@ int policydb_read(struct policydb *p, struct policy_file *fp)
 			goto bad;
 
 		/* add the type itself as the degenerate case */
-		rc = ebitmap_set_bit(e, i, 1);
+		rc = ebitmap_set_bit(e, i);
 		if (rc)
 			goto bad;
 	}
@@ -3405,7 +3406,7 @@ static int role_allow_write(struct role_allow *r, struct policy_file *fp)
  * Write a security context structure
  * to a policydb binary representation file.
  */
-static int context_write(struct policydb *p, struct context *c, struct policy_file *fp)
+static int context_write(struct context *c, struct policy_file *fp)
 {
 	int rc;
 	__le32 buf[3];
@@ -3793,7 +3794,7 @@ static int ocontext_write(struct policydb *p,
 				rc = put_entry(buf, sizeof(u32), 1, fp);
 				if (rc)
 					return rc;
-				rc = context_write(p, &c->context[0], fp);
+				rc = context_write(&c->context[0], fp);
 				if (rc)
 					return rc;
 				break;
@@ -3807,10 +3808,10 @@ static int ocontext_write(struct policydb *p,
 				rc = put_entry(c->u.name, 1, len, fp);
 				if (rc)
 					return rc;
-				rc = context_write(p, &c->context[0], fp);
+				rc = context_write(&c->context[0], fp);
 				if (rc)
 					return rc;
-				rc = context_write(p, &c->context[1], fp);
+				rc = context_write(&c->context[1], fp);
 				if (rc)
 					return rc;
 				break;
@@ -3821,7 +3822,7 @@ static int ocontext_write(struct policydb *p,
 				rc = put_entry(buf, sizeof(u32), 3, fp);
 				if (rc)
 					return rc;
-				rc = context_write(p, &c->context[0], fp);
+				rc = context_write(&c->context[0], fp);
 				if (rc)
 					return rc;
 				break;
@@ -3831,7 +3832,7 @@ static int ocontext_write(struct policydb *p,
 				rc = put_entry(nodebuf, sizeof(u32), 2, fp);
 				if (rc)
 					return rc;
-				rc = context_write(p, &c->context[0], fp);
+				rc = context_write(&c->context[0], fp);
 				if (rc)
 					return rc;
 				break;
@@ -3845,7 +3846,7 @@ static int ocontext_write(struct policydb *p,
 				rc = put_entry(c->u.name, 1, len, fp);
 				if (rc)
 					return rc;
-				rc = context_write(p, &c->context[0], fp);
+				rc = context_write(&c->context[0], fp);
 				if (rc)
 					return rc;
 				break;
@@ -3861,7 +3862,7 @@ static int ocontext_write(struct policydb *p,
 				rc = put_entry(nodebuf, sizeof(u32), 8, fp);
 				if (rc)
 					return rc;
-				rc = context_write(p, &c->context[0], fp);
+				rc = context_write(&c->context[0], fp);
 				if (rc)
 					return rc;
 				break;
@@ -3880,7 +3881,7 @@ static int ocontext_write(struct policydb *p,
 				rc = put_entry(buf, sizeof(u32), 2, fp);
 				if (rc)
 					return rc;
-				rc = context_write(p, &c->context[0], fp);
+				rc = context_write(&c->context[0], fp);
 				if (rc)
 					return rc;
 				break;
@@ -3895,7 +3896,7 @@ static int ocontext_write(struct policydb *p,
 					       fp);
 				if (rc)
 					return rc;
-				rc = context_write(p, &c->context[0], fp);
+				rc = context_write(&c->context[0], fp);
 				if (rc)
 					return rc;
 				break;
@@ -3949,7 +3950,7 @@ static int genfs_write(struct policydb *p, struct policy_file *fp)
 			rc = put_entry(buf, sizeof(u32), 1, fp);
 			if (rc)
 				return rc;
-			rc = context_write(p, &c->context[0], fp);
+			rc = context_write(&c->context[0], fp);
 			if (rc)
 				return rc;
 		}

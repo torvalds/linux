@@ -24,6 +24,7 @@
 #include <linux/namei.h>
 #include <linux/init.h>
 #include <linux/string.h>
+#include <linux/string_helpers.h>
 #include <linux/security.h>
 #include <linux/major.h>
 #include <linux/seq_file.h>
@@ -77,7 +78,6 @@ struct selinux_fs_info {
 	struct dentry *class_dir;
 	u64 last_class_ino;
 	u64 last_ino;
-	struct super_block *sb;
 };
 
 static int selinux_fs_info_create(struct super_block *sb)
@@ -89,19 +89,14 @@ static int selinux_fs_info_create(struct super_block *sb)
 		return -ENOMEM;
 
 	fsi->last_ino = SEL_INO_NEXT - 1;
-	fsi->sb = sb;
 	sb->s_fs_info = fsi;
 	return 0;
 }
 
 static void selinux_fs_info_free(struct selinux_fs_info *fsi)
 {
-	unsigned int i;
-
 	if (fsi) {
-		for (i = 0; i < fsi->bool_num; i++)
-			kfree(fsi->bool_pending_names[i]);
-		kfree(fsi->bool_pending_names);
+		kfree_strarray(fsi->bool_pending_names, fsi->bool_num);
 		kfree(fsi->bool_pending_values);
 	}
 	kfree(fsi);
@@ -236,27 +231,25 @@ static ssize_t sel_read_handle_status(struct file *filp, char __user *buf,
 				       sizeof(struct selinux_kernel_status));
 }
 
-static int sel_mmap_handle_status(struct file *filp,
-				  struct vm_area_struct *vma)
+static int sel_mmap_prepare_handle_status(struct vm_area_desc *desc)
 {
-	struct page    *status = filp->private_data;
-	unsigned long	size = vma->vm_end - vma->vm_start;
+	struct page    *status = desc->file->private_data;
 
 	BUG_ON(!status);
 
 	/* only allows one page from the head */
-	if (vma->vm_pgoff > 0 || size != PAGE_SIZE)
+	if (desc->pgoff > 0 || vma_desc_size(desc) != PAGE_SIZE)
 		return -EIO;
 
-	return remap_pfn_range(vma, vma->vm_start,
-			       page_to_pfn(status),
-			       size, vma->vm_page_prot);
+	mmap_action_remap_full(desc, page_to_pfn(status));
+
+	return 0;
 }
 
 static const struct file_operations sel_handle_status_ops = {
 	.open		= sel_open_handle_status,
 	.read		= sel_read_handle_status,
-	.mmap		= sel_mmap_handle_status,
+	.mmap_prepare	= sel_mmap_prepare_handle_status,
 	.llseek		= generic_file_llseek,
 };
 
@@ -298,15 +291,14 @@ static int sel_make_bools(struct selinux_policy *newpolicy, struct dentry *bool_
 			  unsigned int *bool_num, char ***bool_pending_names,
 			  int **bool_pending_values);
 static int sel_make_classes(struct selinux_policy *newpolicy,
-			    struct dentry *class_dir,
-			    u64 *last_class_ino);
+			    struct dentry *class_dir);
 
 /* declaration for sel_make_class_dirs */
 static struct dentry *sel_make_dir(struct dentry *dir, const char *name,
-				   u64 *ino);
+				   u64 ino);
 
 /* declaration for sel_make_policy_nodes */
-static struct dentry *sel_make_swapover_dir(struct super_block *sb, u64 *ino);
+static struct dentry *sel_make_swapover_dir(struct super_block *sb, u64 ino);
 
 static ssize_t sel_read_mls(struct file *filp, char __user *buf,
 				size_t count, loff_t *ppos)
@@ -331,7 +323,7 @@ struct policy_load_memory {
 
 static int sel_open_policy(struct inode *inode, struct file *filp)
 {
-	struct policy_load_memory *plm = NULL;
+	struct policy_load_memory *plm;
 	int rc;
 
 	if (filp->f_mode & FMODE_WRITE)
@@ -363,8 +355,7 @@ static int sel_open_policy(struct inode *inode, struct file *filp)
 err:
 	mutex_unlock(&selinux_state.policy_mutex);
 
-	if (plm)
-		vfree(plm->data);
+	vfree(plm->data);
 	kfree(plm);
 	return rc;
 }
@@ -399,7 +390,7 @@ static vm_fault_t sel_mmap_policy_fault(struct vm_fault *vmf)
 	unsigned long offset;
 	struct page *page;
 
-	if (vmf->flags & (FAULT_FLAG_MKWRITE | FAULT_FLAG_WRITE))
+	if (vmf->flags & FAULT_FLAG_WRITE)
 		return VM_FAULT_SIGBUS;
 
 	offset = vmf->pgoff << PAGE_SHIFT;
@@ -416,13 +407,12 @@ static vm_fault_t sel_mmap_policy_fault(struct vm_fault *vmf)
 
 static const struct vm_operations_struct sel_mmap_policy_ops = {
 	.fault = sel_mmap_policy_fault,
-	.page_mkwrite = sel_mmap_policy_fault,
 };
 
-static int sel_mmap_policy(struct file *filp, struct vm_area_struct *vma)
+static int sel_mmap_prepare_policy(struct vm_area_desc *desc)
 {
-	vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
-	vma->vm_ops = &sel_mmap_policy_ops;
+	vma_desc_set_flags(desc, VMA_DONTEXPAND_BIT, VMA_DONTDUMP_BIT);
+	desc->vm_ops = &sel_mmap_policy_ops;
 
 	return 0;
 }
@@ -430,7 +420,7 @@ static int sel_mmap_policy(struct file *filp, struct vm_area_struct *vma)
 static const struct file_operations sel_policy_ops = {
 	.open		= sel_open_policy,
 	.read		= sel_read_policy,
-	.mmap		= sel_mmap_policy,
+	.mmap_prepare	= sel_mmap_prepare_policy,
 	.release	= sel_release_policy,
 	.llseek		= generic_file_llseek,
 };
@@ -438,60 +428,36 @@ static const struct file_operations sel_policy_ops = {
 static void sel_remove_old_bool_data(unsigned int bool_num, char **bool_names,
 				     int *bool_values)
 {
-	u32 i;
-
 	/* bool_dir cleanup */
-	for (i = 0; i < bool_num; i++)
-		kfree(bool_names[i]);
-	kfree(bool_names);
+	kfree_strarray(bool_names, bool_num);
 	kfree(bool_values);
 }
 
-/*
- * The pending boolean values of a new policy start out as its committed
- * values.  Carry over the pending values of the booleans that exist in both
- * policies, so a value written but not yet committed is not silently lost
- * if a policy load happens in between.
- */
-static void sel_keep_pending_bools(const struct selinux_fs_info *fsi,
-				   struct selinux_policy *newpolicy,
-				   int *bool_values)
+static int sel_make_policy_nodes(struct super_block *sb,
+				 struct selinux_policy *newpolicy)
 {
-	unsigned int i;
-	int index;
-
-	for (i = 0; i < fsi->bool_num; i++) {
-		index = security_get_bool_index(newpolicy,
-						fsi->bool_pending_names[i]);
-		if (index >= 0)
-			bool_values[index] = fsi->bool_pending_values[i];
-	}
-}
-
-static int sel_make_policy_nodes(struct selinux_fs_info *fsi,
-				struct selinux_policy *newpolicy)
-{
+	struct selinux_fs_info *fsi = sb->s_fs_info;
 	int ret = 0;
 	struct dentry *tmp_parent, *tmp_bool_dir, *tmp_class_dir;
 	struct renamedata rd = {};
 	unsigned int bool_num = 0;
 	char **bool_names = NULL;
 	int *bool_values = NULL;
-	u64 tmp_ino = fsi->last_ino; /* Don't increment last_ino in this function */
 
-	tmp_parent = sel_make_swapover_dir(fsi->sb, &tmp_ino);
+	/* Don't increment last_ino in this function */
+	tmp_parent = sel_make_swapover_dir(sb, fsi->last_ino + 1);
 	if (IS_ERR(tmp_parent))
 		return PTR_ERR(tmp_parent);
 
-	tmp_ino = fsi->bool_dir->d_inode->i_ino - 1; /* sel_make_dir will increment and set */
-	tmp_bool_dir = sel_make_dir(tmp_parent, BOOL_DIR_NAME, &tmp_ino);
+	tmp_bool_dir = sel_make_dir(tmp_parent, BOOL_DIR_NAME,
+				    d_inode(fsi->bool_dir)->i_ino);
 	if (IS_ERR(tmp_bool_dir)) {
 		ret = PTR_ERR(tmp_bool_dir);
 		goto out;
 	}
 
-	tmp_ino = fsi->class_dir->d_inode->i_ino - 1; /* sel_make_dir will increment and set */
-	tmp_class_dir = sel_make_dir(tmp_parent, CLASS_DIR_NAME, &tmp_ino);
+	tmp_class_dir = sel_make_dir(tmp_parent, CLASS_DIR_NAME,
+				     d_inode(fsi->class_dir)->i_ino);
 	if (IS_ERR(tmp_class_dir)) {
 		ret = PTR_ERR(tmp_class_dir);
 		goto out;
@@ -502,15 +468,12 @@ static int sel_make_policy_nodes(struct selinux_fs_info *fsi,
 	if (ret)
 		goto out;
 
-	sel_keep_pending_bools(fsi, newpolicy, bool_values);
-
-	ret = sel_make_classes(newpolicy, tmp_class_dir,
-			       &fsi->last_class_ino);
+	ret = sel_make_classes(newpolicy, tmp_class_dir);
 	if (ret)
 		goto out;
 
 	rd.old_parent = tmp_parent;
-	rd.new_parent = fsi->sb->s_root;
+	rd.new_parent = sb->s_root;
 
 	/* booleans */
 	ret = start_renaming_two_dentries(&rd, tmp_bool_dir, fsi->bool_dir);
@@ -551,7 +514,6 @@ static ssize_t sel_write_load(struct file *file, const char __user *buf,
 			      size_t count, loff_t *ppos)
 
 {
-	struct selinux_fs_info *fsi;
 	struct selinux_load_state load_state;
 	ssize_t length;
 	void *data = NULL;
@@ -568,13 +530,9 @@ static ssize_t sel_write_load(struct file *file, const char __user *buf,
 	if (length)
 		return length;
 
-	data = vmalloc(count);
-	if (!data)
-		return -ENOMEM;
-	if (copy_from_user(data, buf, count) != 0) {
-		length = -EFAULT;
-		goto out;
-	}
+	data = vmemdup_user(buf, count);
+	if (IS_ERR(data))
+		return PTR_ERR(data);
 
 	mutex_lock(&selinux_state.policy_mutex);
 	length = security_load_policy(data, count, &load_state);
@@ -582,8 +540,8 @@ static ssize_t sel_write_load(struct file *file, const char __user *buf,
 		pr_warn_ratelimited("SELinux: failed to load policy\n");
 		goto out_unlock;
 	}
-	fsi = file_inode(file)->i_sb->s_fs_info;
-	length = sel_make_policy_nodes(fsi, load_state.policy);
+	length = sel_make_policy_nodes(file_inode(file)->i_sb,
+				       load_state.policy);
 	if (length) {
 		pr_warn_ratelimited("SELinux: failed to initialize selinuxfs\n");
 		selinux_policy_cancel(&load_state);
@@ -599,8 +557,7 @@ static ssize_t sel_write_load(struct file *file, const char __user *buf,
 
 out_unlock:
 	mutex_unlock(&selinux_state.policy_mutex);
-out:
-	vfree(data);
+	kvfree(data);
 	return length;
 }
 
@@ -609,22 +566,17 @@ static const struct file_operations sel_load_ops = {
 	.llseek		= generic_file_llseek,
 };
 
-static ssize_t sel_write_context(struct file *file, char *buf, size_t size)
+/*
+ * Store the context of @sid as the response of a transaction based
+ * write method in @buf and return its length.
+ */
+static ssize_t sel_sid_to_payload(u32 sid, char *buf)
 {
-	char *canon = NULL;
-	u32 sid, len;
+	char *con = NULL;
+	u32 len;
 	ssize_t length;
 
-	length = avc_has_perm(current_sid(), SECINITSID_SECURITY,
-			      SECCLASS_SECURITY, SECURITY__CHECK_CONTEXT, NULL);
-	if (length)
-		goto out;
-
-	length = security_context_to_sid(buf, size, &sid, GFP_KERNEL);
-	if (length)
-		goto out;
-
-	length = security_sid_to_context(sid, &canon, &len);
+	length = security_sid_to_context(sid, &con, &len);
 	if (length)
 		goto out;
 
@@ -635,11 +587,28 @@ static ssize_t sel_write_context(struct file *file, char *buf, size_t size)
 		goto out;
 	}
 
-	memcpy(buf, canon, len);
+	memcpy(buf, con, len);
 	length = len;
 out:
-	kfree(canon);
+	kfree(con);
 	return length;
+}
+
+static ssize_t sel_write_context(struct file *file, char *buf, size_t size)
+{
+	u32 sid;
+	ssize_t length;
+
+	length = avc_has_perm(current_sid(), SECINITSID_SECURITY,
+			      SECCLASS_SECURITY, SECURITY__CHECK_CONTEXT, NULL);
+	if (length)
+		return length;
+
+	length = security_context_to_sid(buf, size, &sid, GFP_KERNEL);
+	if (length)
+		return length;
+
+	return sel_sid_to_payload(sid, buf);
 }
 
 static ssize_t sel_read_checkreqprot(struct file *filp, char __user *buf,
@@ -853,8 +822,6 @@ static ssize_t sel_write_create(struct file *file, char *buf, size_t size)
 	u32 ssid, tsid, newsid;
 	u16 tclass;
 	ssize_t length;
-	char *newcon = NULL;
-	u32 len;
 	int nargs;
 
 	length = avc_has_perm(current_sid(), SECINITSID_SECURITY,
@@ -926,39 +893,26 @@ static ssize_t sel_write_create(struct file *file, char *buf, size_t size)
 	if (length)
 		goto out;
 
-	length = security_sid_to_context(newsid, &newcon, &len);
-	if (length)
-		goto out;
-
-	length = -ERANGE;
-	if (len > SIMPLE_TRANSACTION_LIMIT) {
-		pr_err("SELinux: %s:  context size (%u) exceeds "
-			"payload max\n", __func__, len);
-		goto out;
-	}
-
-	memcpy(buf, newcon, len);
-	length = len;
+	length = sel_sid_to_payload(newsid, buf);
 out:
-	kfree(newcon);
 	kfree(namebuf);
 	kfree(tcon);
 	kfree(scon);
 	return length;
 }
 
-static ssize_t sel_write_relabel(struct file *file, char *buf, size_t size)
+static ssize_t sel_write_compute_sid(char *buf, size_t size, u32 perm,
+				     int (*compute_sid)(u32 ssid, u32 tsid,
+							u16 tclass,
+							u32 *out_sid))
 {
 	char *scon = NULL, *tcon = NULL;
 	u32 ssid, tsid, newsid;
 	u16 tclass;
 	ssize_t length;
-	char *newcon = NULL;
-	u32 len;
 
 	length = avc_has_perm(current_sid(), SECINITSID_SECURITY,
-			      SECCLASS_SECURITY, SECURITY__COMPUTE_RELABEL,
-			      NULL);
+			      SECCLASS_SECURITY, perm, NULL);
 	if (length)
 		goto out;
 
@@ -984,25 +938,21 @@ static ssize_t sel_write_relabel(struct file *file, char *buf, size_t size)
 	if (length)
 		goto out;
 
-	length = security_change_sid(ssid, tsid, tclass, &newsid);
+	length = compute_sid(ssid, tsid, tclass, &newsid);
 	if (length)
 		goto out;
 
-	length = security_sid_to_context(newsid, &newcon, &len);
-	if (length)
-		goto out;
-
-	length = -ERANGE;
-	if (len > SIMPLE_TRANSACTION_LIMIT)
-		goto out;
-
-	memcpy(buf, newcon, len);
-	length = len;
+	length = sel_sid_to_payload(newsid, buf);
 out:
-	kfree(newcon);
 	kfree(tcon);
 	kfree(scon);
 	return length;
+}
+
+static ssize_t sel_write_relabel(struct file *file, char *buf, size_t size)
+{
+	return sel_write_compute_sid(buf, size, SECURITY__COMPUTE_RELABEL,
+				     security_change_sid);
 }
 
 static ssize_t sel_write_user(struct file *file, char *buf, size_t size)
@@ -1016,63 +966,8 @@ static ssize_t sel_write_user(struct file *file, char *buf, size_t size)
 
 static ssize_t sel_write_member(struct file *file, char *buf, size_t size)
 {
-	char *scon = NULL, *tcon = NULL;
-	u32 ssid, tsid, newsid;
-	u16 tclass;
-	ssize_t length;
-	char *newcon = NULL;
-	u32 len;
-
-	length = avc_has_perm(current_sid(), SECINITSID_SECURITY,
-			      SECCLASS_SECURITY, SECURITY__COMPUTE_MEMBER,
-			      NULL);
-	if (length)
-		goto out;
-
-	length = -ENOMEM;
-	scon = kzalloc(size + 1, GFP_KERNEL);
-	if (!scon)
-		goto out;
-
-	length = -ENOMEM;
-	tcon = kzalloc(size + 1, GFP_KERNEL);
-	if (!tcon)
-		goto out;
-
-	length = -EINVAL;
-	if (sscanf(buf, "%s %s %hu", scon, tcon, &tclass) != 3)
-		goto out;
-
-	length = security_context_str_to_sid(scon, &ssid, GFP_KERNEL);
-	if (length)
-		goto out;
-
-	length = security_context_str_to_sid(tcon, &tsid, GFP_KERNEL);
-	if (length)
-		goto out;
-
-	length = security_member_sid(ssid, tsid, tclass, &newsid);
-	if (length)
-		goto out;
-
-	length = security_sid_to_context(newsid, &newcon, &len);
-	if (length)
-		goto out;
-
-	length = -ERANGE;
-	if (len > SIMPLE_TRANSACTION_LIMIT) {
-		pr_err("SELinux: %s:  context size (%u) exceeds "
-			"payload max\n", __func__, len);
-		goto out;
-	}
-
-	memcpy(buf, newcon, len);
-	length = len;
-out:
-	kfree(newcon);
-	kfree(tcon);
-	kfree(scon);
-	return length;
+	return sel_write_compute_sid(buf, size, SECURITY__COMPUTE_MEMBER,
+				     security_member_sid);
 }
 
 static struct inode *sel_make_inode(struct super_block *sb, umode_t mode)
@@ -1477,22 +1372,14 @@ static const struct file_operations sel_avc_cache_stats_ops = {
 };
 #endif
 
-static int sel_make_avc_files(struct dentry *dir)
+static int sel_make_files(struct dentry *dir, const struct tree_descr *files,
+			  unsigned int nfiles)
 {
-	struct super_block *sb = dir->d_sb;
-	struct selinux_fs_info *fsi = sb->s_fs_info;
+	struct selinux_fs_info *fsi = dir->d_sb->s_fs_info;
 	unsigned int i;
 	int err = 0;
-	static const struct tree_descr files[] = {
-		{ "cache_threshold",
-		  &sel_avc_cache_threshold_ops, S_IRUGO|S_IWUSR },
-		{ "hash_stats", &sel_avc_hash_stats_ops, S_IRUGO },
-#ifdef CONFIG_SECURITY_SELINUX_AVC_STATS
-		{ "cache_stats", &sel_avc_cache_stats_ops, S_IRUGO },
-#endif
-	};
 
-	for (i = 0; !err && i < ARRAY_SIZE(files); i++) {
+	for (i = 0; !err && i < nfiles; i++) {
 		struct inode *inode;
 
 		inode = sel_make_inode(dir->d_sb, S_IFREG|files[i].mode);
@@ -1508,30 +1395,27 @@ static int sel_make_avc_files(struct dentry *dir)
 	return err;
 }
 
+static int sel_make_avc_files(struct dentry *dir)
+{
+	static const struct tree_descr files[] = {
+		{ "cache_threshold",
+		  &sel_avc_cache_threshold_ops, S_IRUGO|S_IWUSR },
+		{ "hash_stats", &sel_avc_hash_stats_ops, S_IRUGO },
+#ifdef CONFIG_SECURITY_SELINUX_AVC_STATS
+		{ "cache_stats", &sel_avc_cache_stats_ops, S_IRUGO },
+#endif
+	};
+
+	return sel_make_files(dir, files, ARRAY_SIZE(files));
+}
+
 static int sel_make_ss_files(struct dentry *dir)
 {
-	struct super_block *sb = dir->d_sb;
-	struct selinux_fs_info *fsi = sb->s_fs_info;
-	unsigned int i;
-	int err = 0;
 	static const struct tree_descr files[] = {
 		{ "sidtab_hash_stats", &sel_sidtab_hash_stats_ops, S_IRUGO },
 	};
 
-	for (i = 0; !err && i < ARRAY_SIZE(files); i++) {
-		struct inode *inode;
-
-		inode = sel_make_inode(dir->d_sb, S_IFREG|files[i].mode);
-		if (!inode)
-			return -ENOMEM;
-
-		inode->i_fop = files[i].ops;
-		inode->i_ino = ++fsi->last_ino;
-
-		err = sel_attach_file(dir, files[i].name, inode);
-	}
-
-	return err;
+	return sel_make_files(dir, files, ARRAY_SIZE(files));
 }
 
 static ssize_t sel_read_initcon(struct file *file, char __user *buf,
@@ -1676,9 +1560,7 @@ static int sel_make_perm_files(struct selinux_policy *newpolicy,
 
 		rc = sel_attach_file(dir, perms[i], inode);
 	}
-	for (i = 0; i < nperms; i++)
-		kfree(perms[i]);
-	kfree(perms);
+	kfree_strarray(perms, nperms);
 	return rc;
 }
 
@@ -1703,7 +1585,7 @@ static int sel_make_class_dir_entries(struct selinux_policy *newpolicy,
 	if (err)
 		return err;
 
-	dentry = sel_make_dir(dir, "perms", &fsi->last_class_ino);
+	dentry = sel_make_dir(dir, "perms", ++fsi->last_class_ino);
 	if (IS_ERR(dentry))
 		return PTR_ERR(dentry);
 
@@ -1711,9 +1593,9 @@ static int sel_make_class_dir_entries(struct selinux_policy *newpolicy,
 }
 
 static int sel_make_classes(struct selinux_policy *newpolicy,
-			    struct dentry *class_dir,
-			    u64 *last_class_ino)
+			    struct dentry *class_dir)
 {
+	struct selinux_fs_info *fsi = class_dir->d_sb->s_fs_info;
 	u32 i, nclasses;
 	int rc;
 	char **classes;
@@ -1723,13 +1605,13 @@ static int sel_make_classes(struct selinux_policy *newpolicy,
 		return rc;
 
 	/* +2 since classes are 1-indexed */
-	*last_class_ino = sel_class_to_ino(nclasses + 2);
+	fsi->last_class_ino = sel_class_to_ino(nclasses + 2);
 
 	for (i = 0; i < nclasses; i++) {
 		struct dentry *class_name_dir;
 
 		class_name_dir = sel_make_dir(class_dir, classes[i],
-					      last_class_ino);
+					      ++fsi->last_class_ino);
 		if (IS_ERR(class_name_dir)) {
 			rc = PTR_ERR(class_name_dir);
 			goto out;
@@ -1743,9 +1625,7 @@ static int sel_make_classes(struct selinux_policy *newpolicy,
 	}
 	rc = 0;
 out:
-	for (i = 0; i < nclasses; i++)
-		kfree(classes[i]);
-	kfree(classes);
+	kfree_strarray(classes, nclasses);
 	return rc;
 }
 
@@ -1777,7 +1657,7 @@ static int sel_make_policycap(struct dentry *dir)
 }
 
 static struct dentry *sel_make_dir(struct dentry *dir, const char *name,
-				   u64 *ino)
+				   u64 ino)
 {
 	struct inode *inode;
 
@@ -1787,7 +1667,7 @@ static struct dentry *sel_make_dir(struct dentry *dir, const char *name,
 
 	inode->i_op = &simple_dir_inode_operations;
 	inode->i_fop = &simple_dir_operations;
-	inode->i_ino = ++(*ino);
+	inode->i_ino = ino;
 	/* directory inodes start off with i_nlink == 2 (for "." entry) */
 	inc_nlink(inode);
 	/* bump link count on parent directory, too */
@@ -1806,7 +1686,7 @@ static const struct inode_operations swapover_dir_inode_operations = {
 	.permission	= reject_all,
 };
 
-static struct dentry *sel_make_swapover_dir(struct super_block *sb, u64 *ino)
+static struct dentry *sel_make_swapover_dir(struct super_block *sb, u64 ino)
 {
 	struct dentry *dentry;
 	struct inode *inode;
@@ -1822,7 +1702,7 @@ static struct dentry *sel_make_swapover_dir(struct super_block *sb, u64 *ino)
 	}
 
 	inode->i_op = &swapover_dir_inode_operations;
-	inode->i_ino = ++(*ino);
+	inode->i_ino = ino;
 	/* directory inodes start off with i_nlink == 2 (for "." entry) */
 	inc_nlink(inode);
 	d_make_persistent(dentry, inode);
@@ -1883,11 +1763,11 @@ static int sel_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (ret)
 		goto err;
 
-	sel_mark_immutable(sb->s_root, "status");
-	sel_mark_immutable(sb->s_root, "policy");
+	sel_mark_immutable(sb->s_root, selinux_files[SEL_STATUS].name);
+	sel_mark_immutable(sb->s_root, selinux_files[SEL_POLICY].name);
 
 	fsi = sb->s_fs_info;
-	fsi->bool_dir = sel_make_dir(sb->s_root, BOOL_DIR_NAME, &fsi->last_ino);
+	fsi->bool_dir = sel_make_dir(sb->s_root, BOOL_DIR_NAME, ++fsi->last_ino);
 	if (IS_ERR(fsi->bool_dir)) {
 		ret = PTR_ERR(fsi->bool_dir);
 		fsi->bool_dir = NULL;
@@ -1910,7 +1790,7 @@ static int sel_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (ret)
 		goto err;
 
-	dentry = sel_make_dir(sb->s_root, "avc", &fsi->last_ino);
+	dentry = sel_make_dir(sb->s_root, "avc", ++fsi->last_ino);
 	if (IS_ERR(dentry)) {
 		ret = PTR_ERR(dentry);
 		goto err;
@@ -1920,7 +1800,7 @@ static int sel_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (ret)
 		goto err;
 
-	dentry = sel_make_dir(sb->s_root, "ss", &fsi->last_ino);
+	dentry = sel_make_dir(sb->s_root, "ss", ++fsi->last_ino);
 	if (IS_ERR(dentry)) {
 		ret = PTR_ERR(dentry);
 		goto err;
@@ -1930,7 +1810,7 @@ static int sel_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (ret)
 		goto err;
 
-	dentry = sel_make_dir(sb->s_root, "initial_contexts", &fsi->last_ino);
+	dentry = sel_make_dir(sb->s_root, "initial_contexts", ++fsi->last_ino);
 	if (IS_ERR(dentry)) {
 		ret = PTR_ERR(dentry);
 		goto err;
@@ -1940,14 +1820,14 @@ static int sel_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (ret)
 		goto err;
 
-	fsi->class_dir = sel_make_dir(sb->s_root, CLASS_DIR_NAME, &fsi->last_ino);
+	fsi->class_dir = sel_make_dir(sb->s_root, CLASS_DIR_NAME, ++fsi->last_ino);
 	if (IS_ERR(fsi->class_dir)) {
 		ret = PTR_ERR(fsi->class_dir);
 		fsi->class_dir = NULL;
 		goto err;
 	}
 
-	dentry = sel_make_dir(sb->s_root, "policy_capabilities", &fsi->last_ino);
+	dentry = sel_make_dir(sb->s_root, "policy_capabilities", ++fsi->last_ino);
 	if (IS_ERR(dentry)) {
 		ret = PTR_ERR(dentry);
 		goto err;

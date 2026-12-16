@@ -479,8 +479,8 @@ int avtab_read_item(struct avtab *a, struct policy_file *fp, struct policydb *po
 			pr_err("SELinux: avtab: truncated entry\n");
 			return rc;
 		}
-		for (i = 0; i < ARRAY_SIZE(xperms.perms.p); i++)
-			xperms.perms.p[i] = le32_to_cpu(buf32[i]);
+		memcpy_from_le32(xperms.perms.p, buf32,
+				 ARRAY_SIZE(xperms.perms.p));
 		datum.u.xperms = &xperms;
 	} else {
 		rc = next_entry(buf32, fp, sizeof(u32));
@@ -557,7 +557,6 @@ int avtab_write_item(struct policydb *p, const struct avtab_node *cur, struct po
 	__le16 buf16[4];
 	__le32 buf32[ARRAY_SIZE(cur->datum.u.xperms->perms.p)];
 	int rc;
-	unsigned int i;
 
 	buf16[0] = cpu_to_le16(cur->key.source_type);
 	buf16[1] = cpu_to_le16(cur->key.target_type);
@@ -575,8 +574,8 @@ int avtab_write_item(struct policydb *p, const struct avtab_node *cur, struct po
 		rc = put_entry(&cur->datum.u.xperms->driver, sizeof(u8), 1, fp);
 		if (rc)
 			return rc;
-		for (i = 0; i < ARRAY_SIZE(cur->datum.u.xperms->perms.p); i++)
-			buf32[i] = cpu_to_le32(cur->datum.u.xperms->perms.p[i]);
+		memcpy_to_le32(buf32, cur->datum.u.xperms->perms.p,
+			       ARRAY_SIZE(cur->datum.u.xperms->perms.p));
 		rc = put_entry(buf32, sizeof(u32),
 			       ARRAY_SIZE(cur->datum.u.xperms->perms.p), fp);
 	} else {

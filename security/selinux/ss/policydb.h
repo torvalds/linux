@@ -256,6 +256,8 @@ struct policydb {
 	struct role_datum **role_val_to_struct;
 	struct user_datum **user_val_to_struct;
 	struct type_datum **type_val_to_struct;
+	/* non-alias sensitivities indexed by (sens - 1) */
+	struct level_datum **level_val_to_struct;
 
 	/* type enforcement access vectors and transitions */
 	struct avtab te_avtab;
@@ -404,6 +406,15 @@ static inline const char *sym_name(const struct policydb *p, unsigned int sym_nu
 			     unsigned int element_nr)
 {
 	return p->sym_val_to_name[sym_num][element_nr];
+}
+
+static inline struct class_datum *policydb_class_datum(const struct policydb *p,
+						       u16 tclass)
+{
+	if (!tclass || tclass > p->p_classes.nprim)
+		return NULL;
+
+	return p->class_val_to_struct[tclass - 1];
 }
 
 static inline bool val_is_boolean(u32 value)

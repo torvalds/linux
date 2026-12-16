@@ -158,17 +158,12 @@ void mls_sid_to_context(struct policydb *p, struct context *context,
 
 bool mls_level_isvalid(const struct policydb *p, const struct mls_level *l)
 {
-	const char *name;
 	const struct level_datum *levdatum;
 
 	if (!l->sens || l->sens > p->p_levels.nprim)
 		return false;
 
-	name = sym_name(p, SYM_LEVELS, l->sens - 1);
-	if (!name)
-		return false;
-
-	levdatum = symtab_search(&p->p_levels, name);
+	levdatum = p->level_val_to_struct[l->sens - 1];
 	if (!levdatum)
 		return false;
 
@@ -318,7 +313,7 @@ int mls_context_to_sid(struct policydb *pol, char oldc, char *scontext,
 				return -EINVAL;
 
 			rc = ebitmap_set_bit(&context->range.level[l].cat,
-					     catdatum->value - 1, 1);
+					     catdatum->value - 1);
 			if (rc)
 				return rc;
 
@@ -335,7 +330,7 @@ int mls_context_to_sid(struct policydb *pol, char oldc, char *scontext,
 
 			for (i = catdatum->value; i < rngdatum->value; i++) {
 				rc = ebitmap_set_bit(
-					&context->range.level[l].cat, i, 1);
+					&context->range.level[l].cat, i);
 				if (rc)
 					return rc;
 			}
@@ -438,7 +433,7 @@ int mls_convert_context(struct policydb *oldp, struct policydb *newp,
 			if (!catdatum)
 				return -EINVAL;
 			rc = ebitmap_set_bit(&newc->range.level[l].cat,
-					     catdatum->value - 1, 1);
+					     catdatum->value - 1);
 			if (rc)
 				return rc;
 		}
@@ -469,11 +464,9 @@ int mls_compute_sid(struct policydb *p, struct context *scontext,
 		if (r)
 			return mls_range_set(newcontext, r);
 
-		if (tclass && tclass <= p->p_classes.nprim) {
-			cladatum = p->class_val_to_struct[tclass - 1];
-			if (cladatum)
-				default_range = cladatum->default_range;
-		}
+		cladatum = policydb_class_datum(p, tclass);
+		if (cladatum)
+			default_range = cladatum->default_range;
 
 		switch (default_range) {
 		case DEFAULT_SOURCE_LOW:
