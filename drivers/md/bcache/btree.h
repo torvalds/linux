@@ -219,25 +219,6 @@ struct btree_op {
 	unsigned int		insert_collision:1;
 };
 
-struct btree_check_state;
-struct btree_check_info {
-	struct btree_check_state	*state;
-	struct task_struct		*thread;
-	int				result;
-};
-
-#define BCH_BTR_CHKTHREAD_MAX	12
-struct btree_check_state {
-	struct cache_set		*c;
-	int				total_threads;
-	int				key_idx;
-	spinlock_t			idx_lock;
-	atomic_t			started;
-	atomic_t			enough;
-	wait_queue_head_t		wait;
-	struct btree_check_info		infos[BCH_BTR_CHKTHREAD_MAX];
-};
-
 static inline void bch_btree_op_init(struct btree_op *op, int write_lock_level)
 {
 	memset(op, 0, sizeof(struct btree_op));
