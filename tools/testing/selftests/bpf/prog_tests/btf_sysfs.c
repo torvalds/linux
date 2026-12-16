@@ -11,7 +11,7 @@
 #include <unistd.h>
 
 #define BTF_SYSFS_DIR		"/sys/kernel/btf"
-#define BTF_INLINE_SUFFIX	".inline"
+#define BTF_INLINE_SUFFIX	".extra"
 
 static void test_btf_mmap_sysfs(const char *path, struct btf *base)
 {
