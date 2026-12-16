@@ -392,6 +392,14 @@ enum {
 	 */
 	HCI_QUIRK_BROKEN_READ_PAGE_SCAN_TYPE,
 
+	/*
+	 * When this quirk is set, ll_privacy_capable() returns false even if the
+	 * controller reports LL Privacy support. Use it for controllers whose
+	 * firmware crashes, or does not resolve addresses, once the resolving
+	 * list is programmed.
+	 */
+	HCI_QUIRK_BROKEN_LL_PRIVACY,
+
 	__HCI_NUM_QUIRKS,
 };
 

@@ -5084,7 +5084,7 @@ static int hci_le_read_accept_list_size_sync(struct hci_dev *hdev)
 /* Read LE Resolving List Size */
 static int hci_le_read_resolv_list_size_sync(struct hci_dev *hdev)
 {
-	if (!(hdev->commands[34] & 0x40))
+	if (!ll_privacy_capable(hdev) || !(hdev->commands[34] & 0x40))
 		return 0;
 
 	return __hci_cmd_sync_status(hdev, HCI_OP_LE_READ_RESOLV_LIST_SIZE,
@@ -5094,7 +5094,7 @@ static int hci_le_read_resolv_list_size_sync(struct hci_dev *hdev)
 /* Clear LE Resolving List */
 static int hci_le_clear_resolv_list_sync(struct hci_dev *hdev)
 {
-	if (!(hdev->commands[34] & 0x20))
+	if (!ll_privacy_capable(hdev) || !(hdev->commands[34] & 0x20))
 		return 0;
 
 	return __hci_cmd_sync_status(hdev, HCI_OP_LE_CLEAR_RESOLV_LIST, 0, NULL,
@@ -5106,7 +5106,7 @@ static int hci_le_set_rpa_timeout_sync(struct hci_dev *hdev)
 {
 	__le16 timeout = cpu_to_le16(hdev->rpa_timeout);
 
-	if (!(hdev->commands[35] & 0x04) ||
+	if (!ll_privacy_capable(hdev) || !(hdev->commands[35] & 0x04) ||
 	    hci_test_quirk(hdev, HCI_QUIRK_BROKEN_SET_RPA_TIMEOUT))
 		return 0;
 
