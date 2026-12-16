@@ -3,9 +3,11 @@
 .. Copyright © 2019-2020 ANSSI
 .. Copyright © 2021-2022 Microsoft Corporation
 
-=====================================
-Landlock: unprivileged access control
-=====================================
+.. _landlock-unprivileged-access-control:
+
+==========================
+Landlock: Sandboxing guide
+==========================
 
 :Author: Mickaël Salaün
 :Date: December 2026
@@ -25,6 +27,19 @@ Developers can also easily check for Landlock support with a
 :ref:`related system call <landlock_abi_versions>`.
 If Landlock is not currently supported, we need to
 :ref:`configure the kernel appropriately <kernel_support>`.
+
+Landlock libraries
+==================
+
+When using Landlock from Rust or Go, we strongly recommend the `Landlock
+crate <https://crates.io/crates/landlock>`_ or the `Go Landlock package
+<https://pkg.go.dev/github.com/landlock-lsm/go-landlock/landlock>`_ rather
+than calling the system calls directly.  The Landlock team maintains these
+libraries and tests them across kernel versions.  They simplify sandbox setup
+and help it work across kernels that support different Landlock features.
+
+See the library documentation for examples.  For guidance on handling
+differences between kernel versions, see `Backward and forward compatibility`_.
 
 Landlock rules
 ==============
@@ -101,13 +116,8 @@ to be explicit about the denied-by-default access rights.
             LANDLOCK_PERMISSION_CAPABILITY_USE,
     };
 
-Because we may not know which kernel version an application will be executed
-on, it is safer to follow a best-effort security approach.  Indeed, we
-should try to protect users as much as possible whatever the kernel they are
-using.
-
 To be compatible with older Linux versions, we detect the available Landlock ABI
-version, and only use the available subset of access rights:
+version and filter out unsupported ruleset features:
 
 .. code-block:: c
 
@@ -731,12 +741,15 @@ handled access rights explicit enables the kernel and user space to have a clear
 contract with each other.  This is required to make sure sandboxing will not
 get stricter with a system update, which could break applications.
 
+Because we may not know which kernel version an application will be executed
+on, it is safer to follow a best-effort security approach.  Indeed, we
+should try to protect users as much as possible whatever the kernel they are
+using.  Use strict enforcement only when specific restrictions must be in place
+before proceeding.
+
 Developers can subscribe to the `Landlock mailing list
 <https://subspace.kernel.org/lists.linux.dev.html>`_ to knowingly update and
-test their applications with the latest available features.  In the interest of
-users, and because they may use different kernel versions, it is strongly
-encouraged to follow a best-effort security approach by checking the Landlock
-ABI version at runtime and only enforcing the supported features.
+test their applications with the latest available features.
 
 .. _landlock_abi_versions:
 
