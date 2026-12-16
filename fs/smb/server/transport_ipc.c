@@ -1052,6 +1052,16 @@ void ksmbd_ipc_soft_reset(void)
 	cancel_delayed_work_sync(&ipc_timer_work);
 }
 
+bool ksmbd_ipc_daemon_connected(void)
+{
+	bool connected;
+
+	mutex_lock(&startup_lock);
+	connected = ksmbd_tools_pid != 0;
+	mutex_unlock(&startup_lock);
+	return connected;
+}
+
 int ksmbd_ipc_init(void)
 {
 	int ret = 0;

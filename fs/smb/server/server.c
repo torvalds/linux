@@ -612,6 +612,14 @@ static int server_ctrl_handle_init(void)
 {
 	int ret;
 
+	/*
+	 * A reset that ran after the startup request was accepted has freed
+	 * its configuration and detached the daemon.
+	 */
+	if (READ_ONCE(server_conf.state) != SERVER_STATE_STARTING_UP ||
+	    !ksmbd_ipc_daemon_connected())
+		return 0;
+
 	ret = ksmbd_prepare_request_wq();
 	if (ret) {
 		pr_err("Failed to configure request workqueue: %d\n", ret);
