@@ -662,7 +662,13 @@
 			self-powered;
 			try-power-role = "sink";
 			op-sink-microwatt = <2600000>;
+			new-source-frs-typec-current = <FRS_5V_1P5A>;
 			slow-charger-loop;
+			pd-revision = /bits/ 8 <0x03 0x01 0x01 0x08>;
+			cc-debounce-time-ms = <170>;
+			ps-source-off-time-ms = <870>;
+			sink-wait-cap-time-ms = <450>;
+			sink-bc12-completion-time-ms = <500>;
 			/*
 			 * max77759 operating in reverse boost mode (0xA) can
 			 * source up to 1.5A while extboost can only do ~1A.
@@ -700,12 +706,6 @@
 						0, 0, 0x18d1)
 					VDO_CERT(0x0)
 					VDO_PRODUCT(0x4ee1, 0x0)>;
-			/*
-			 * Until bootloader is updated to set those two when
-			 * console is enabled, we disable PD here.
-			 */
-			pd-disable;
-			typec-power-opmode = "default";
 
 			ports {
 				#address-cells = <1>;
