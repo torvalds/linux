@@ -2892,7 +2892,12 @@ void device_block_translation(struct device *dev)
 	if (!info->domain_attached)
 		return;
 
-	if (info->domain)
+	/*
+	 * Real DMA subdevices take no cache tag of their own on attach (see
+	 * dmar_domain_attach_device()). Unassigning one here would drop the
+	 * real DMA device's IOTLB tag, which the subdevices share.
+	 */
+	if (info->domain && !dev_is_real_dma_subdevice(dev))
 		cache_tag_unassign_domain(info->domain, dev, IOMMU_NO_PASID);
 
 	if (!dev_is_real_dma_subdevice(dev)) {
