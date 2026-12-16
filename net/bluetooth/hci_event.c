@@ -4859,6 +4859,20 @@ static u8 hci_cc_func(struct hci_dev *hdev, const struct hci_cc *cc,
 	return cc->func(hdev, data, skb);
 }
 
+/* Check whether a reply can complete the pending request. While the
+ * request waits for an event, another command may use the same opcode.
+ */
+static bool hci_req_cmd_match(struct hci_dev *hdev, u16 opcode)
+{
+	if (READ_ONCE(hdev->req_status) == HCI_REQ_PEND &&
+	    hdev->req_skb && hci_skb_event(hdev->req_skb) &&
+	    hdev->sent_cmd)
+		return hci_skb_opcode(hdev->sent_cmd) != opcode ||
+		       (bt_cb(hdev->sent_cmd)->hci.req_flags & HCI_REQ_SKB);
+
+	return true;
+}
+
 static void hci_cmd_complete_evt(struct hci_dev *hdev, void *data,
 				 struct sk_buff *skb, u16 *opcode, u8 *status,
 				 hci_req_complete_t *req_complete,
@@ -4898,13 +4912,14 @@ static void hci_cmd_complete_evt(struct hci_dev *hdev, void *data,
 
 	handle_cmd_cnt_and_timer(hdev, ev->ncmd);
 
-	hci_req_cmd_complete(hdev, *opcode, *status, req_complete,
-			     req_complete_skb);
-
-	if (hci_dev_test_flag(hdev, HCI_CMD_PENDING)) {
-		bt_dev_err(hdev,
-			   "unexpected event for opcode 0x%4.4x", *opcode);
-		return;
+	if (hci_req_cmd_match(hdev, *opcode)) {
+		hci_req_cmd_complete(hdev, *opcode, *status, req_complete,
+				     req_complete_skb);
+		if (hci_dev_test_flag(hdev, HCI_CMD_PENDING)) {
+			bt_dev_err(hdev, "unexpected event for opcode 0x%4.4x",
+				   *opcode);
+			return;
+		}
 	}
 
 	if (atomic_read(&hdev->cmd_cnt) && !skb_queue_empty(&hdev->cmd_q))
@@ -5024,7 +5039,8 @@ static void hci_cmd_status_evt(struct hci_dev *hdev, void *data,
 	 * (since for this kind of commands there will not be a command
 	 * complete event).
 	 */
-	if (ev->status || (hdev->req_skb && !hci_skb_event(hdev->req_skb))) {
+	if ((ev->status && hci_req_cmd_match(hdev, *opcode)) ||
+	    (hdev->req_skb && !hci_skb_event(hdev->req_skb))) {
 		hci_req_cmd_complete(hdev, *opcode, ev->status, req_complete,
 				     req_complete_skb);
 		if (hci_dev_test_flag(hdev, HCI_CMD_PENDING)) {
