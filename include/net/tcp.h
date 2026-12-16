@@ -1412,7 +1412,9 @@ struct tcp_congestion_ops {
 	 *
 	 * If provided, this callback supplies the TSO segment target count
 	 * instead of using tcp_tso_autosize(). The returned value is
-	 * subsequently clamped to [1, sk->sk_gso_max_segs] by the caller.
+	 * subsequently clamped to [1, sk->sk_gso_max_segs] by the caller,
+	 * then lowered if needed so that tso_segs * mss_now does not exceed
+	 * sk->sk_gso_max_size.
 	 *
 	 * For the kernel callback path, mss_now originates from
 	 * tcp_current_mss() and should never be zero.

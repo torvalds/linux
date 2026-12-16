@@ -1824,6 +1824,8 @@ static int tcp_set_skb_tso_segs(struct sk_buff *skb, unsigned int mss_now)
 	}
 	TCP_SKB_CB(skb)->tcp_gso_size = mss_now;
 	tso_segs = DIV_ROUND_UP(skb->len, mss_now);
+	/* TCP_SKB_CB(skb)->tcp_gso_segs is 16 bits. */
+	DEBUG_NET_WARN_ON_ONCE(skb->len > GSO_MAX_SIZE || tso_segs > U16_MAX);
 	tcp_skb_pcount_set(skb, tso_segs);
 	return tso_segs;
 }
@@ -2347,7 +2349,19 @@ static u32 tcp_tso_segs(struct sock *sk, unsigned int mss_now)
 			ca_ops->tso_segs(sk, mss_now) :
 			tcp_tso_autosize(sk, mss_now,
 					 READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_min_tso_segs));
-	return clamp_t(u32, tso_segs, 1, sk->sk_gso_max_segs);
+	tso_segs = clamp_t(u32, tso_segs, 1, sk->sk_gso_max_segs);
+
+	/* tcp_min_tso_segs or ca_ops->tso_segs() can ask for more than
+	 * sk_gso_max_size bytes. Do not let callers build such skbs:
+	 * GSO_MAX_SIZE is 65535 * TCP_MIN_GSO_SIZE, so that tcp_gso_segs
+	 * (16 bits) can not overflow if MSS shrinks later.
+	 * Note: tso_segs * mss_now can not overflow, both fit in 16 bits.
+	 */
+	if (unlikely(tso_segs > 1 &&
+		     tso_segs * mss_now > sk->sk_gso_max_size))
+		tso_segs = max(sk->sk_gso_max_size / mss_now, 1U);
+
+	return tso_segs;
 }
 
 /* Returns the portion of skb which can be sent right away */
