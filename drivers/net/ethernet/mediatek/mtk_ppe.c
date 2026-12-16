@@ -1098,7 +1098,7 @@ void mtk_ppe_start(struct mtk_ppe *ppe)
 		ppe_m32(ppe, MTK_PPE_MIB_CFG, MTK_PPE_MIB_CFG_RD_CLR,
 			MTK_PPE_MIB_CFG_RD_CLR);
 		ppe_m32(ppe, MTK_PPE_MIB_CACHE_CTL, MTK_PPE_MIB_CACHE_CTL_EN,
-			MTK_PPE_MIB_CFG_RD_CLR);
+			MTK_PPE_MIB_CACHE_CTL_EN);
 	}
 }
 
@@ -1130,6 +1130,17 @@ int mtk_ppe_stop(struct mtk_ppe *ppe)
 
 	if (mtk_ppe_wait_busy(ppe))
 		return -ETIMEDOUT;
+
+	if (ppe->accounting) {
+		/* the counter cache writes its counts back to the table as it
+		 * turns off, and finishes only while the PPE is enabled
+		 */
+		ppe_clear(ppe, MTK_PPE_MIB_CACHE_CTL, MTK_PPE_MIB_CACHE_CTL_EN);
+		if (readl_poll_timeout(ppe->base + MTK_PPE_MIB_CACHE_CTL, val,
+				       !(val & MTK_PPE_MIB_CACHE_CTL_FLUSH),
+				       20, MTK_PPE_WAIT_TIMEOUT_US))
+			dev_err(ppe->dev, "PPE MIB cache flush timed out");
+	}
 
 	/* disable offload engine */
 	ppe_clear(ppe, MTK_PPE_GLO_CFG, MTK_PPE_GLO_CFG_EN);
