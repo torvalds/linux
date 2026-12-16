@@ -11,6 +11,7 @@
 #include <linux/mm.h>
 
 #include <asm/kvm_emulate.h>
+#include <asm/kvm_hypevents.h>
 #include <asm/spectre.h>
 
 #include <nvhe/alloc.h>
@@ -1482,11 +1483,12 @@ bool kvm_handle_pvm_hvc64(struct kvm_vcpu *vcpu, u64 *exit_code)
 {
 	struct pkvm_hyp_vcpu *hyp_vcpu = container_of(vcpu, struct pkvm_hyp_vcpu, vcpu);
 	u64 val[4] = { SMCCC_RET_INVALID_PARAMETER };
+	u32 fn = smccc_get_function(vcpu);
 	bool handled = true;
 	u32 feature;
 	uuid_t uuid;
 
-	switch (smccc_get_function(vcpu)) {
+	switch (fn) {
 	case ARM_SMCCC_VERSION_FUNC_ID:
 		/* Nothing to be handled by the host. Go back to the guest. */
 		val[0] = ARM_SMCCC_VERSION_1_1;
@@ -1579,10 +1581,16 @@ bool kvm_handle_pvm_hvc64(struct kvm_vcpu *vcpu, u64 *exit_code)
 		pkvm_memunshare_call(val, vcpu);
 		break;
 	default:
-		return pkvm_handle_psci(hyp_vcpu);
+		handled = pkvm_handle_psci(hyp_vcpu);
+		goto out;
 	}
 
 	if (handled)
 		smccc_set_retval(vcpu, val[0], val[1], val[2], val[3]);
+
+out:
+	if (handled)
+		trace_guest_hvc(fn, vcpu_get_reg(vcpu, 0));
+
 	return handled;
 }
