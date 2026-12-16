@@ -49,6 +49,7 @@ properties:
               - andestech,a27l2
               - andestech,ax45mp
               - canaan,k210
+              - mips,p8700
               - nuclei,ux900
               - openhwgroup,cv32a6
               - openhwgroup,cv64a6
