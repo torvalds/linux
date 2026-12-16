@@ -645,6 +645,9 @@
 	sdhci0_pwrseq: pwrseq-sdhci0 {
 		compatible = "mmc-pwrseq-simple";
 
+		clocks = <&tegra_pmc TEGRA_PMC_CLK_BLINK>;
+		clock-names = "ext_clock";
+
 		reset-gpios = <&gpio TEGRA_GPIO(X, 7) GPIO_ACTIVE_LOW>;
 	};
 
