@@ -24,6 +24,7 @@
 		serial1 = &usart1;
 		serial2 = &uart8;
 		serial3 = &usart2;
+		watchdog0 = &arm_wdt;
 	};
 
 	chosen {
@@ -563,7 +564,7 @@
 		pinctrl-names = "default", "sleep";
 		status = "okay";
 	};
-	timer@13 {
+	timer@d {
 		status = "okay";
 	};
 };
