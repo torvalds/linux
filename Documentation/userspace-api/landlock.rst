@@ -387,10 +387,18 @@ The current thread is now ready to sandbox itself with the ruleset.
 
 If the ``landlock_restrict_self`` system call succeeds, the current thread is
 now restricted and this policy will be enforced on all its subsequently created
-children as well.  Once a thread is landlocked, there is no way to remove its
-security policy; only adding more restrictions is allowed.  These threads are
-now in a new Landlock domain, which is a merger of their parent one (if any)
-with the new ruleset.
+children as well.  Enforcing another ruleset can only add restrictions to the
+calling thread's own policy.  These threads are now in a new Landlock domain,
+which is a merger of their parent one (if any) with the new ruleset.
+
+.. warning::
+
+   Without ``LANDLOCK_RESTRICT_SELF_TSYNC``, enforcing a ruleset leaves
+   existing sibling threads' Landlock policies unchanged.  To sandbox the
+   whole process, use thread synchronization when available (see
+   sys_landlock_restrict_self()), or enforce the ruleset before creating other
+   threads.  Successful thread synchronization replaces sibling policies with
+   the caller's resulting policy rather than adding a layer to theirs.
 
 Full working code can be found in `samples/landlock/sandboxer.c`_.
 
@@ -680,6 +688,31 @@ ruleset gets enforced and the process keeps file descriptors which were opened
 both before and after the enforcement.  It is also possible to pass such file
 descriptors between processes, keeping their Landlock properties, even when some
 of the involved processes do not have an enforced Landlock ruleset.
+
+Sharing io_uring rings
+----------------------
+
+A thread that can submit work to an :manpage:`io_uring(7)` ring may be able to
+use credentials already saved on that ring.  This can let it perform new
+operations that its own Landlock domain would deny, without changing that
+domain.  Do not share a ring with threads (or processes) that should not be
+able to use those credentials.
+
+``IORING_REGISTER_PERSONALITY`` saves the registering thread's
+credentials as a personality on the ring.  Threads submitting to the
+ring can select a registered personality in the submission queue entry.
+
+With ``IORING_SETUP_SQPOLL``, the polling thread uses the credentials
+saved at ring creation when submitting requests, even if no personality
+is selected.
+
+Enforce the intended policy before creating an SQPOLL ring or registering a
+personality, so it applies to the thread whose credentials are saved.  Later
+restrictions do not update the saved credentials.
+
+For deliberate delegation, a sandboxed thread can let another thread open a
+file on its behalf using a registered personality.  Applicable Landlock
+checks on that open use the domain saved at registration.
 
 Compatibility
 =============
