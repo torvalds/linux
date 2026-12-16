@@ -59,6 +59,14 @@
 	};
 };
 
+&isp {
+	status = "okay";
+};
+
+&ivc {
+	status = "okay";
+};
+
 &ostm0 {
 	status = "okay";
 };
