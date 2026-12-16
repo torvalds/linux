@@ -34,7 +34,6 @@ struct iomap_ioend *iomap_init_ioend(struct inode *inode,
 	ioend->io_private = NULL;
 	return ioend;
 }
-EXPORT_SYMBOL_GPL(iomap_init_ioend);
 
 /*
  * We're now finished for good with this ioend structure.  Update the folio

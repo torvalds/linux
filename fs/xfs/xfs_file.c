@@ -180,13 +180,13 @@ xfs_dio_read_bounce_submit_io(
 	struct bio		*bio,
 	loff_t			file_offset)
 {
-	xfs_ioend_submit_read(iter->inode, bio, file_offset,
-			iomap_ioend_flags(&iter->iomap) | IOMAP_IOEND_DIRECT);
+	xfs_ioend_submit_read(iter->inode, bio);
 }
 
 static const struct iomap_dio_ops xfs_dio_read_bounce_ops = {
 	.submit_io	= xfs_dio_read_bounce_submit_io,
 	.bio_set	= &iomap_ioend_bioset,
+	.submit_flags	= IOMAP_SUBMIT_F_IOEND,
 };
 
 static int
@@ -712,7 +712,6 @@ xfs_dio_zoned_submit_io(
 	struct xfs_mount	*mp = XFS_I(iter->inode)->i_mount;
 	struct xfs_zone_alloc_ctx *ac = iter->private;
 	xfs_filblks_t		count_fsb;
-	struct iomap_ioend	*ioend;
 
 	count_fsb = XFS_B_TO_FSB(mp, bio->bi_iter.bi_size);
 	if (count_fsb > ac->reserved_blocks) {
@@ -726,15 +725,14 @@ xfs_dio_zoned_submit_io(
 	ac->reserved_blocks -= count_fsb;
 
 	bio->bi_end_io = xfs_end_bio;
-	ioend = iomap_init_ioend(iter->inode, bio, file_offset,
-			iomap_ioend_flags(&iter->iomap) | IOMAP_IOEND_DIRECT);
-	xfs_zone_alloc_and_submit(ioend, &ac->open_zone);
+	xfs_zone_alloc_and_submit(iomap_ioend_from_bio(bio), &ac->open_zone);
 }
 
 static const struct iomap_dio_ops xfs_dio_zoned_write_ops = {
 	.bio_set	= &iomap_ioend_bioset,
 	.submit_io	= xfs_dio_zoned_submit_io,
 	.end_io		= xfs_zoned_dio_write_end_io,
+	.submit_flags	= IOMAP_SUBMIT_F_IOEND,
 };
 
 /*

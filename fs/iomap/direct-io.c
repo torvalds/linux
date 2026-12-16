@@ -74,9 +74,16 @@ static void iomap_dio_submit_bio(const struct iomap_iter *iter,
 		WRITE_ONCE(iocb->private, bio);
 	}
 
-	if (dio->dops && dio->dops->submit_io) {
-		dio->dops->submit_io(iter, bio, pos);
-		return;
+	if (dio->dops) {
+		if (dio->dops->submit_flags & IOMAP_SUBMIT_F_IOEND) {
+			iomap_init_ioend(iter->inode, bio, pos,
+					iomap_ioend_flags(&iter->iomap) |
+					IOMAP_IOEND_DIRECT);
+		}
+		if (dio->dops->submit_io) {
+			dio->dops->submit_io(iter, bio, pos);
+			return;
+		}
 	}
 
 	WARN_ON_ONCE(iter->iomap.flags & IOMAP_F_ANON_WRITE);
