@@ -41,7 +41,7 @@ static DECLARE_RWSEM(minors_rwsem);
 
 static inline bool hidraw_is_revoked(struct hidraw_list *list)
 {
-	return list->revoked;
+	return READ_ONCE(list->revoked);
 }
 
 static ssize_t hidraw_read_report(struct kiocb *iocb, struct iov_iter *to)
@@ -62,6 +62,11 @@ static ssize_t hidraw_read_report(struct kiocb *iocb, struct iov_iter *to)
 	mutex_lock(&list->read_mutex);
 
 	while (ret == 0) {
+		/* checked on every pass, including after sleeping below */
+		if (hidraw_is_revoked(list)) {
+			ret = -ENODEV;
+			goto out;
+		}
 		/* nothing to wait for, so no signal check either */
 		if (list->head == list->tail && nonblock) {
 			ret = list->hidraw->exist ? -EAGAIN : -EIO;
@@ -74,6 +79,10 @@ static ssize_t hidraw_read_report(struct kiocb *iocb, struct iov_iter *to)
 			while (list->head == list->tail) {
 				if (signal_pending(current)) {
 					ret = -ERESTARTSYS;
+					break;
+				}
+				if (hidraw_is_revoked(list)) {
+					ret = -ENODEV;
 					break;
 				}
 				if (!list->hidraw->exist) {
@@ -89,10 +98,10 @@ static ssize_t hidraw_read_report(struct kiocb *iocb, struct iov_iter *to)
 
 			set_current_state(TASK_RUNNING);
 			remove_wait_queue(&list->hidraw->wait, &wait);
-		}
 
-		if (ret)
-			goto out;
+			/* re-check revoked before copying a report that just arrived */
+			continue;
+		}
 
 		len = list->buffer[list->tail].len > count ?
 			count : list->buffer[list->tail].len;
@@ -435,7 +444,16 @@ static int hidraw_release(struct inode * inode, struct file * file)
 
 static int hidraw_revoke(struct hidraw_list *list)
 {
-	list->revoked = true;
+	/*
+	 * Don't take read_mutex here: a reader holds it across copy_to_iter(),
+	 * which userspace can stall indefinitely, and we run under minors_rwsem.
+	 * Readers check the flag under read_mutex before dequeuing each report,
+	 * so only a report already being copied out can still be returned.
+	 */
+	WRITE_ONCE(list->revoked, true);
+
+	/* kick readers and pollers sleeping on this device */
+	wake_up_interruptible_all(&list->hidraw->wait);
 
 	return 0;
 }
