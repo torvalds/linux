@@ -600,7 +600,7 @@ static int protected_save_lbt_context(struct extctx_layout *extctx)
 	struct lbt_context __user *lbt_ctx =
 		(struct lbt_context *)get_ctx_through_ctxinfo(info);
 	uint64_t __user *regs	= (uint64_t *)&lbt_ctx->regs;
-	uint32_t __user *eflags	= (uint32_t *)&lbt_ctx->eflags;
+	uint32_t __user *ftop	= (uint32_t *)&lbt_ctx->ftop;
 
 	err |= __put_user(LBT_CTX_MAGIC, &info->magic);
 	err |= __put_user(extctx->lbt.size, &info->size);
@@ -621,7 +621,7 @@ static int protected_save_lbt_context(struct extctx_layout *extctx)
 		if (likely(!err))
 			break;
 		/* Touch the LBT context and try again */
-		err = __put_user(0, &regs[0]) | __put_user(0, eflags);
+		err = __put_user(0, &regs[0]) | __put_user(0, ftop);
 
 		if (err)
 			return err;
@@ -637,7 +637,7 @@ static int protected_restore_lbt_context(struct extctx_layout *extctx)
 	struct lbt_context __user *lbt_ctx =
 		(struct lbt_context *)get_ctx_through_ctxinfo(info);
 	uint64_t __user *regs	= (uint64_t *)&lbt_ctx->regs;
-	uint32_t __user *eflags	= (uint32_t *)&lbt_ctx->eflags;
+	uint32_t __user *ftop	= (uint32_t *)&lbt_ctx->ftop;
 
 	while (1) {
 		lock_lbt_owner();
@@ -654,7 +654,7 @@ static int protected_restore_lbt_context(struct extctx_layout *extctx)
 		if (likely(!err))
 			break;
 		/* Touch the LBT context and try again */
-		err = __get_user(tmp, &regs[0]) | __get_user(tmp, eflags);
+		err = __get_user(tmp, &regs[0]) | __get_user(tmp, ftop);
 
 		if (err)
 			return err;
