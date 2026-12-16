@@ -77,6 +77,7 @@ struct nvmet_rdma_rsp {
 
 	struct list_head	wait_list;
 	int			tag;
+	enum dma_data_direction dma_dir;
 };
 
 enum nvmet_rdma_queue_state {
@@ -632,15 +633,17 @@ static int nvmet_rdma_rw_ctx_init(struct nvmet_rdma_rsp *rsp, u64 addr, u32 key,
 	struct nvmet_req *req = &rsp->req;
 	int ret;
 
+	rsp->dma_dir = nvmet_data_dir(req);
+
 	if (req->metadata_len)
 		ret = rdma_rw_ctx_signature_init(&rsp->rw, cm_id->qp,
 			cm_id->port_num, req->sg, req->sg_cnt,
 			req->metadata_sg, req->metadata_sg_cnt, sig_attrs,
-			addr, key, nvmet_data_dir(req));
+			addr, key, rsp->dma_dir);
 	else
 		ret = rdma_rw_ctx_init(&rsp->rw, cm_id->qp, cm_id->port_num,
 				       req->sg, req->sg_cnt, 0, addr, key,
-				       nvmet_data_dir(req));
+				       rsp->dma_dir);
 
 	return ret;
 }
@@ -654,10 +657,10 @@ static void nvmet_rdma_rw_ctx_destroy(struct nvmet_rdma_rsp *rsp)
 		rdma_rw_ctx_destroy_signature(&rsp->rw, cm_id->qp,
 			cm_id->port_num, req->sg, req->sg_cnt,
 			req->metadata_sg, req->metadata_sg_cnt,
-			nvmet_data_dir(req));
+			rsp->dma_dir);
 	else
 		rdma_rw_ctx_destroy(&rsp->rw, cm_id->qp, cm_id->port_num,
-				    req->sg, req->sg_cnt, nvmet_data_dir(req));
+				    req->sg, req->sg_cnt, rsp->dma_dir);
 }
 
 static void nvmet_rdma_free_rsp_resources(struct nvmet_rdma_rsp *rsp)
