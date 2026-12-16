@@ -75,6 +75,7 @@ static int qcom_pbs_wait_for_ack(struct pbs_dev *pbs, u8 bit_pos)
 int qcom_pbs_trigger_event(struct pbs_dev *pbs, u8 bitmap)
 {
 	unsigned int val;
+	int cleanup_ret;
 	u16 bit_pos;
 	int ret;
 
@@ -128,7 +129,11 @@ int qcom_pbs_trigger_event(struct pbs_dev *pbs, u8 bitmap)
 	}
 
 	/* Clear all the requested bitmap */
-	return regmap_update_bits(pbs->regmap, pbs->base + PBS_CLIENT_SCRATCH1, bitmap, 0);
+	cleanup_ret = regmap_update_bits(pbs->regmap,
+					 pbs->base + PBS_CLIENT_SCRATCH1,
+					 bitmap, 0);
+
+	return ret < 0 ? ret : cleanup_ret;
 }
 EXPORT_SYMBOL_GPL(qcom_pbs_trigger_event);
 

@@ -104,16 +104,12 @@ static const struct qcom_ubwc_cfg_data glymur_data = {
 
 static const struct qcom_ubwc_cfg_data milos_data = {
 	.ubwc_enc_version = UBWC_4_0,
-	.flags = UBWC_SWIZZLE_ENABLE_LVL2 |
-		 UBWC_SWIZZLE_ENABLE_LVL3,
 	/* TODO: highest_bank_bit = 14 for LP_DDR4 */
 	.highest_bank_bit = 15,
 };
 
 static const struct qcom_ubwc_cfg_data ubwc_7_0_hbb16 = {
 	.ubwc_enc_version = UBWC_7_0,
-	.flags = UBWC_SWIZZLE_ENABLE_LVL2 |
-		 UBWC_SWIZZLE_ENABLE_LVL3,
 	.highest_bank_bit = 16,
 };
 

@@ -194,13 +194,16 @@ static bool qcom_smp2p_check_ssr(struct qcom_smp2p *smp2p)
 
 	restart_done = in->flags & BIT(SMP2P_FLAGS_RESTART_DONE_BIT);
 	restart = restart_done != smp2p->ssr_ack;
+	if (!restart)
+		return false;
+
 	list_for_each_entry(entry, &smp2p->inbound, node) {
 		if (!entry->value)
 			continue;
 		entry->last_value = 0;
 	}
 
-	return restart;
+	return true;
 }
 
 static void qcom_smp2p_do_ssr_ack(struct qcom_smp2p *smp2p)
@@ -529,9 +532,8 @@ static const struct qcom_smem_state_ops smp2p_state_ops = {
 	.update_bits = smp2p_update_bits,
 };
 
-static int qcom_smp2p_outbound_entry(struct qcom_smp2p *smp2p,
-				     struct smp2p_entry *entry,
-				     struct device_node *node)
+static int qcom_smp2p_claim_outbound_entry(struct qcom_smp2p *smp2p,
+					   struct smp2p_entry *entry)
 {
 	struct smp2p_smem_item *out = smp2p->out;
 	char buf[SMP2P_MAX_ENTRY_NAME] = {};
@@ -549,6 +551,19 @@ static int qcom_smp2p_outbound_entry(struct qcom_smp2p *smp2p,
 	entry->value = (u32 __iomem *)&out->entries[out->valid_entries].value;
 
 	out->valid_entries++;
+
+	return 0;
+}
+
+static int qcom_smp2p_outbound_entry(struct qcom_smp2p *smp2p,
+				     struct smp2p_entry *entry,
+				     struct device_node *node)
+{
+	int ret;
+
+	ret = qcom_smp2p_claim_outbound_entry(smp2p, entry);
+	if (ret < 0)
+		return ret;
 
 	entry->state = qcom_smem_state_register(node, &smp2p_state_ops, entry);
 	if (IS_ERR(entry->state)) {
@@ -798,6 +813,46 @@ report_read_failure:
 	return -EINVAL;
 }
 
+/*
+ * A hibernation image is restored after a power cycle. Shared memory has been
+ * set up anew since and the remote starts from nothing, so forget what was
+ * negotiated with it and build our item again.
+ */
+static int qcom_smp2p_restore_noirq(struct device *dev)
+{
+	struct qcom_smp2p *smp2p = dev_get_drvdata(dev);
+	struct smp2p_entry *entry;
+	int ret;
+
+	smp2p->in = NULL;
+	smp2p->valid_entries = 0;
+	smp2p->negotiation_done = false;
+	smp2p->ssr_ack_enabled = false;
+	smp2p->ssr_ack = false;
+
+	list_for_each_entry(entry, &smp2p->inbound, node) {
+		entry->value = NULL;
+		entry->last_value = 0;
+	}
+
+	ret = qcom_smp2p_alloc_outbound_item(smp2p);
+	if (ret < 0)
+		return ret;
+
+	/* Entries were added at the head of the list, so walk it backwards. */
+	list_for_each_entry_reverse(entry, &smp2p->outbound, node)
+		qcom_smp2p_claim_outbound_entry(smp2p, entry);
+
+	qcom_smp2p_start_in(smp2p);
+	qcom_smp2p_kick(smp2p);
+
+	return 0;
+}
+
+static const struct dev_pm_ops qcom_smp2p_pm_ops = {
+	.restore_noirq = pm_sleep_ptr(qcom_smp2p_restore_noirq),
+};
+
 static const struct of_device_id qcom_smp2p_of_match[] = {
 	{ .compatible = "qcom,smp2p" },
 	{}
@@ -809,6 +864,7 @@ static struct platform_driver qcom_smp2p_driver = {
 	.driver  = {
 		.name  = "qcom_smp2p",
 		.of_match_table = qcom_smp2p_of_match,
+		.pm = &qcom_smp2p_pm_ops,
 	},
 };
 module_platform_driver(qcom_smp2p_driver);

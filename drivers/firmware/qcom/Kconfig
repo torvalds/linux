@@ -28,16 +28,12 @@ config QCOM_PAS_TEE
 config QCOM_SCM
 	tristate "Qualcomm PAS SCM interface driver" if ARCH_QCOM || COMPILE_TEST
 	select QCOM_PAS
-	select QCOM_TZMEM
-	default y if ARCH_QCOM
-
-config QCOM_TZMEM
-	tristate
 	select GENERIC_ALLOCATOR
+	default y if ARCH_QCOM
 
 config QCOM_TZMEM_MODE_SHMBRIDGE
 	bool "TrustZone interface memory allocator: SHM Bridge"
-	depends on QCOM_TZMEM
+	depends on QCOM_SCM
 	help
 	  Use Qualcomm Shared Memory Bridge as memory allocator. The memory has the
 	  same alignment as in the 'Generic' allocator, which is used when this option

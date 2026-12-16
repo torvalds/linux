@@ -1243,6 +1243,54 @@ int geni_se_resources_init(struct geni_se *se)
 EXPORT_SYMBOL_GPL(geni_se_resources_init);
 
 /**
+ * geni_se_is_minicore() - Check whether a protocol runs on a hardware FSM.
+ * @se: Pointer to the concerned serial engine.
+ * @protocol: Protocol to check.
+ *
+ * Minicore serial engines implement the protocol in a hardware state
+ * machine and have no program RAM: SE_HW_PARAM_2 reports a depth of 0 and
+ * sets GEN_USE_MINICORES plus the GEN_HW_FSM bit of each protocol the FSM
+ * can run. Only the revision registers need to be programmed to select the
+ * protocol on them. Engines whose RAM depth comes from the wrapper data have
+ * no SE_HW_PARAM_2 and are never minicore.
+ *
+ * Return: true when the engine runs @protocol on a hardware FSM.
+ */
+static bool geni_se_is_minicore(struct geni_se *se, enum geni_se_protocol_type protocol)
+{
+	u32 val, fsm;
+
+	if (se->wrapper->prog_ram_depth)
+		return false;
+
+	val = readl_relaxed(se->base + SE_HW_PARAM_2);
+	if (!(val & GEN_USE_MINICORES))
+		return false;
+
+	switch (protocol) {
+	case GENI_SE_SPI:
+		fsm = GEN_HW_FSM_SPI;
+		break;
+	case GENI_SE_UART:
+		fsm = GEN_HW_FSM_UART;
+		break;
+	case GENI_SE_I2C:
+		fsm = GEN_HW_FSM_I2C;
+		break;
+	case GENI_SE_I3C:
+		fsm = GEN_HW_FSM_I3C;
+		break;
+	case GENI_SE_SPI_SLAVE:
+		fsm = GEN_HW_FSM_SPI_S;
+		break;
+	default:
+		return false;
+	}
+
+	return val & fsm;
+}
+
+/**
  * geni_find_protocol_fw() - Locate and validate SE firmware for a protocol.
  * @se: Pointer to the serial engine structure.
  * @fw: Pointer to the firmware image.
@@ -1331,7 +1379,7 @@ static const struct se_fw_hdr *geni_find_protocol_fw(struct geni_se *se, const s
 		else
 			prog_ram_depth = FIELD_GET(PROG_RAM_DEPTH_MSK,
 					readl_relaxed(se->base + SE_HW_PARAM_2));
-		if (fw_size >= prog_ram_depth) {
+		if (!geni_se_is_minicore(se, protocol) && fw_size >= prog_ram_depth) {
 			dev_err(dev, "Firmware size (%u) exceeds RAM size (%u)\n",
 				fw_size, prog_ram_depth);
 			continue;
@@ -1466,18 +1514,6 @@ static int geni_load_se_fw(struct geni_se *se, const struct firmware *fw,
 	cfg_idx_arr = (const u8 *)hdr + le16_to_cpu(hdr->cfg_idx_offset);
 	cfg_val_arr = (const u32 *)((const u8 *)hdr + le16_to_cpu(hdr->cfg_val_offset));
 
-	ret = geni_icc_set_bw(se);
-	if (ret)
-		return ret;
-
-	ret = geni_icc_enable(se);
-	if (ret)
-		return ret;
-
-	ret = geni_se_resources_on(se);
-	if (ret)
-		goto out_icc_disable;
-
 	/*
 	 * Disable high-priority interrupts until all currently executing
 	 * low-priority interrupts have been fully handled.
@@ -1527,15 +1563,16 @@ static int geni_load_se_fw(struct geni_se *se, const struct firmware *fw,
 
 	ret = geni_configure_xfer_mode(se, mode);
 	if (ret)
-		goto out_resources_off;
+		return ret;
 
 	geni_enable_interrupts(se);
 
 	geni_write_fw_revision(se, le16_to_cpu(hdr->serial_protocol), le16_to_cpu(hdr->fw_version));
 
-	/* Program RAM address space. */
-	memcpy_toio(se->base + SE_GENI_CFG_RAMN, fw_data,
-		    fw_size_in_items * sizeof(u32));
+	/* Program RAM address space, unless a hardware FSM runs the protocol. */
+	if (!geni_se_is_minicore(se, protocol))
+		memcpy_toio(se->base + SE_GENI_CFG_RAMN, fw_data,
+			    fw_size_in_items * sizeof(u32));
 
 	/* Put default values on GENI's output pads. */
 	writel_relaxed(0x1, se->base + GENI_FORCE_DEFAULT_REG);
@@ -1554,11 +1591,6 @@ static int geni_load_se_fw(struct geni_se *se, const struct firmware *fw,
 	else
 		geni_setbits32(se->base + SE_FIFO_IF_DISABLE, FIFO_IF_DISABLE);
 
-out_resources_off:
-	geni_se_resources_off(se);
-
-out_icc_disable:
-	geni_icc_disable(se);
 	return ret;
 }
 
@@ -1571,6 +1603,10 @@ out_icc_disable:
  * (FIFO or GSI DMA) based on device tree configuration. Enforces FIFO mode for
  * UART protocol due to lack of GSI DMA support. Requests the firmware and loads
  * it into the SE.
+ *
+ * The caller must keep the SE resources and interconnect paths enabled for the
+ * duration of this call, including holding a runtime PM reference when runtime
+ * PM manages these resources.
  *
  * Return: 0 on success, negative error code on failure.
  */
@@ -1599,7 +1635,7 @@ int geni_load_se_firmware(struct geni_se *se, enum geni_se_protocol_type protoco
 	if (protocol == GENI_SE_UART)
 		mode = GENI_SE_FIFO;
 
-	ret = request_firmware(&fw, fw_name, se->dev);
+	ret = firmware_request_nowarn(&fw, fw_name, se->dev);
 	if (ret) {
 		if (ret == -ENOENT)
 			return -EPROBE_DEFER;
