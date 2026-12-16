@@ -3,12 +3,12 @@
 .. Copyright © 2019-2020 ANSSI
 .. Copyright © 2026 Cloudflare, Inc.
 
-==================================
-Landlock LSM: kernel documentation
-==================================
+=========================
+Landlock: Security design
+=========================
 
 :Author: Mickaël Salaün
-:Date: November 2026
+:Date: December 2026
 
 Landlock's goal is to create scoped access-control (i.e. sandboxing).  To
 harden a whole system, this feature should be available to any process,
@@ -28,6 +28,102 @@ constraints can be added.
 
 User space documentation can be found here:
 Documentation/userspace-api/landlock.rst.
+
+Threat model
+============
+
+This section concerns policy enforcement.  Vulnerabilities in Landlock's
+implementation, like those in other kernel code, are also subject to
+Documentation/process/threat-model.rst.
+
+What Landlock protects
+----------------------
+
+A Landlock domain is the policy enforced on a thread.  It is attached to the
+thread's credentials, inherited by its children and preserved across
+:manpage:`execve(2)`.  Each enforced ruleset adds a layer.  A Landlock domain
+allows an operation only if every layer allows it.  A thread cannot regain
+access by enforcing another ruleset on itself.
+
+* A layer declares which access rights and permissions it handles.  Rules
+  grant exceptions to these restrictions, for example to open files beneath a
+  directory or to exercise a particular Linux capability.  Where a rule grant
+  is required, at least one applicable rule in the layer must grant each
+  handled right or permission the operation needs.  Some controls also allow
+  access without a rule, for example through a domain-scope exception.
+* A layer can scope an outgoing interaction.  For example, it can restrict
+  signals sent to other processes to recipients in the domain it creates or in
+  descendant domains.
+* Some restrictions are implicit.  For example, a sandboxed tracer thread can
+  only establish a tracing relationship with a target thread in the same or
+  a descendant domain, regardless of the rights its rulesets handle.
+
+Threads of one process share an address space and are not security boundaries.
+A successful sys_landlock_restrict_self() call with
+``LANDLOCK_RESTRICT_SELF_TSYNC`` replaces the sibling threads' policies with
+the caller's resulting Landlock policy rather than adding a layer to theirs.
+
+Authority already held
+----------------------
+
+Adding a layer does not revoke rights already attached to an open file.
+Those rights stay with the open file when its descriptor is inherited or
+passed to another process, even one in a less restricted domain (see
+:ref:`landlock-fd-rights`).
+
+Opening another file relative to a directory descriptor is a new access.
+The descriptor identifies where to start lookup, not which files the task may
+open.
+
+Landlock can restrict a caller's connections to a service's socket, but work
+performed under the service's own credentials is subject to the service's
+policy, not the caller's.
+
+Asynchronous work can use credentials, including a Landlock domain, different
+from those of the submitting thread.  For example, an io_uring file open can
+use a registered personality's saved credentials (see
+:ref:`landlock-io-uring-credentials`).
+
+Classifying a report
+--------------------
+
+Identify the documented operation and the Landlock restrictions that should
+have applied to it, including which credentials should have governed it.
+Consult :ref:`userspace-api/landlock:Kernel interface` for the scope of each
+control.  A Landlock restriction applies to the operation it covers regardless
+of which system call performs it.  For example, the TCP connect right covers
+connecting a TCP socket through :manpage:`connect(2)` or as part of TCP Fast
+Open.  It does not cover connecting an MPTCP socket.
+
+Classify the report by what Landlock was expected to enforce:
+
+* **Under-enforcement:** Landlock fails to enforce an applicable restriction,
+  even if another mechanism ultimately denies the operation.  Unexpected loss
+  of an inherited restriction is also a security bug, even without an explicit
+  domain transition.  The sibling synchronization described above is
+  intentional.  Holding a capability does not exempt a task from an applicable
+  Landlock restriction.
+* **Over-enforcement:** Landlock denies more than its contract requires.  This
+  is a compatibility bug, not a bypass.  An intentional implicit denial is
+  not over-enforcement.
+* **No Landlock enforcement bug:** The active policy may permit the operation
+  or leave it unrestricted.  An operation outside Landlock's documented
+  coverage for the running ABI and kernel configuration is a coverage
+  limitation.  Best-effort sandboxing is a userspace choice: the kernel
+  rejects unknown handled rights (see
+  :ref:`userspace-api/landlock:Compatibility`).
+
+For an enforcement bug, distinguish a missed check for one right from loss of
+an entire domain; other access controls, including DAC and other LSMs, still
+apply.  Follow Documentation/process/security-bugs.rst for security reports
+and Documentation/admin-guide/reporting-issues.rst for ordinary bugs.
+
+Before filing a feature request for an operation Landlock cannot currently
+restrict, check :ref:`userspace-api/landlock:Current limitations` and look for
+duplicates in the
+`Landlock issue tracker <https://github.com/landlock-lsm/linux/issues>`_ and
+the `Linux Security Module mailing-list archive
+<https://lore.kernel.org/linux-security-module/>`_.
 
 Guiding principles for safe access controls
 ===========================================

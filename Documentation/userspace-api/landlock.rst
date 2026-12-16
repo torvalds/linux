@@ -670,6 +670,8 @@ for writing, sidestepping the ``LANDLOCK_ACCESS_FS_TRUNCATE`` right.
 
 The truncate right is associated with the opened file (see below).
 
+.. _landlock-fd-rights:
+
 Rights associated with file descriptors
 ---------------------------------------
 
@@ -688,6 +690,8 @@ ruleset gets enforced and the process keeps file descriptors which were opened
 both before and after the enforcement.  It is also possible to pass such file
 descriptors between processes, keeping their Landlock properties, even when some
 of the involved processes do not have an enforced Landlock ruleset.
+
+.. _landlock-io-uring-credentials:
 
 Sharing io_uring rings
 ----------------------
