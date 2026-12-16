@@ -702,10 +702,21 @@ void hidraw_disconnect(struct hid_device *hid)
  */
 int hidraw_instance(const struct hid_device *hdev)
 {
-	if ((hdev->claimed & HID_CLAIMED_HIDRAW) && hdev->hidraw)
-		return ((struct hidraw *)hdev->hidraw)->minor;
+	struct hidraw *hidraw;
+	int minor = -ENODEV;
 
-	return -ENODEV;
+	/*
+	 * hidraw_disconnect() can clear hdev->hidraw and free the object
+	 * concurrently: load the pointer once and stay in an RCU read-side
+	 * section so it cannot go away under us.
+	 */
+	rcu_read_lock();
+	hidraw = READ_ONCE(hdev->hidraw);
+	if ((hdev->claimed & HID_CLAIMED_HIDRAW) && hidraw)
+		minor = hidraw->minor;
+	rcu_read_unlock();
+
+	return minor;
 }
 EXPORT_SYMBOL_GPL(hidraw_instance);
 
