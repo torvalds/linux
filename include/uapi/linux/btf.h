@@ -237,6 +237,10 @@ struct btf_loc_param {
  *   respect to the runtime base address of that section instead. That's the
  *   case for relocatable objects like kernel modules, where sections are
  *   loaded separately and there's no base address for the whole object.
+ * - a BTF_LOC_PARAM_ADDR|BTF_LOC_PARAM_CONST|BTF_LOC_PARAM_DEREF dereferences
+ *   the address above, the parameter is the value stored at that address.
+ *   The size describes the represented parameter, while the address has
+ *   the width of the value words.
  * - a BTF_LOC_PARAM_REG with vlen 1 is a simple register number;
  *   with vlen 2 it is a multi-register parameter.  Register numbers are
  *   numbers derived from DW_OP_reg values, i.e. 0 is DW_OP_reg0; since

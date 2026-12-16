@@ -4874,6 +4874,14 @@ static s32 btf_loc_param_check_meta(struct btf_verifier_env *env,
 		if (vlen != (size > sizeof(__u32) ? 2 : 1))
 			goto invalid_vlen;
 		break;
+	case BTF_LOC_PARAM_CONST | BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_DEREF:
+		/*
+		 * The size is the size of the value stored at the address,
+		 * so it does not determine the vlen of the address.
+		 */
+		if (vlen > 2)
+			goto invalid_vlen;
+		break;
 	case BTF_LOC_PARAM_REG:
 		/* Reg or reg/reg pair */
 		if (vlen > 2)

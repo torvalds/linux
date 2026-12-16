@@ -598,6 +598,11 @@ The ``flags`` field describes how to interpret ``values``:
     address of the whole object. For example, a ``BTF_KIND_LOC_PARAM`` named
     ``.data`` with value ``0x40`` is the address ``0x40`` bytes from the start
     of the loaded ``.data`` section.
+  * ``BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST | BTF_LOC_PARAM_DEREF``
+    dereferences the address described above; the parameter is the value
+    stored at that address, for example the value of a global variable. In
+    this case ``size`` is the size of that value and the address is stored in
+    one or two value words.
   * ``BTF_LOC_PARAM_REG`` with one word describes a register number; with two
     words it describes a multi-register parameter.
   * ``BTF_LOC_PARAM_REG | BTF_LOC_PARAM_OFFSET`` describes an address held in
