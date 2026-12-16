@@ -540,7 +540,7 @@ static int __init lenovo_yoga_tab2_830_1050_init_codec(void)
 	return 0;
 
 err_put_pinctrl:
-	pinctrl_put(lenovo_yoga_tab2_830_1050_codec_pinctrl);
+	pinctrl_put(pinctrl);
 err_unregister_mappings:
 	pinctrl_unregister_mappings(&lenovo_yoga_tab2_830_1050_codec_pinctrl_map);
 err_put_device:
