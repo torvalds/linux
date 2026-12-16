@@ -623,8 +623,10 @@ static char *__dso__get_filename(struct dso *dso, const char *root_dir,
 			goto out;
 
 		new_name = dso__filename_with_chroot(dso, name);
-		if (!new_name)
+		if (!new_name || !is_regular_file(new_name)) {
+			free(new_name);
 			goto out;
+		}
 
 		free(name);
 		name = new_name;
