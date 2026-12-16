@@ -17,6 +17,17 @@
 #define VALID_OPENAT2_FLAGS	(VALID_OPEN_FLAGS | OPENAT2_REGULAR)
 
 /*
+ * Kernel-internal open flag for files opened for execution by execve() and
+ * execveat(), including interpreters and AT_EXECVE_CHECK. It propagates
+ * through op->open_flag into f->f_flags where LSMs and fsnotify test it. It
+ * is never set in f->f_mode.
+ *
+ * Bit 5 is not claimed by any O_* flag on any architecture. fcntl_init()
+ * enforces that it never aliases an open-flag bit.
+ */
+#define __FMODE_EXEC		(1 << 5)
+
+/*
  * Kernel-internal carrier for OPENAT2_REGULAR. The UAPI bit lives in the
  * upper 32 bits of open_how::flags so open()/openat() cannot encode it.
  * build_open_flags() translates it to this internal flag, which then

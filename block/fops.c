@@ -680,8 +680,6 @@ static int blkdev_open(struct inode *inode, struct file *filp)
 
 	if (bdev_can_atomic_write(bdev))
 		filp->f_mode |= FMODE_CAN_ATOMIC_WRITE;
-	if (blk_get_integrity(bdev->bd_disk))
-		filp->f_mode |= FMODE_HAS_METADATA;
 
 	ret = bdev_open(bdev, mode, filp->private_data, NULL, filp);
 	if (ret)
@@ -759,6 +757,9 @@ static ssize_t blkdev_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	size_t shorted = 0;
 	bool need_sync = false;
 	ssize_t ret;
+
+	if ((iocb->ki_flags & IOCB_HAS_METADATA) && !bdev_get_integrity(bdev))
+		return -EINVAL;
 
 	if (bdev_read_only(bdev))
 		return -EPERM;
@@ -845,6 +846,9 @@ static ssize_t blkdev_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	size_t shorted = 0;
 	ssize_t ret = 0;
 	size_t count;
+
+	if ((iocb->ki_flags & IOCB_HAS_METADATA) && !bdev_get_integrity(bdev))
+		return -EINVAL;
 
 	if (unlikely(pos + iov_iter_count(to) > size)) {
 		if (pos >= size)
@@ -1040,7 +1044,9 @@ const struct file_operations def_blk_fops = {
 	.splice_write	= iter_file_splice_write,
 	.fallocate	= blkdev_fallocate,
 	.uring_cmd	= blkdev_uring_cmd,
-	.fop_flags	= FOP_BUFFER_RASYNC | FOP_DONTCACHE,
+	.fop_flags	= FOP_BUFFER_RASYNC | FOP_DONTCACHE |
+			  (IS_ENABLED(CONFIG_BLK_DEV_INTEGRITY) ?
+			   FOP_HAS_METADATA : 0),
 	.init_dma_buf_io_ctx = blkdev_init_dma_buf_io_ctx,
 };
 
