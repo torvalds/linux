@@ -1749,33 +1749,22 @@ struct ib_cq {
 	struct rdma_restrack_entry res;
 };
 
-enum ib_qp_attach_comp_action_op {
-	IB_QP_ATTACH_COMP_ACTION_OP_SEND = IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_SEND,
-	IB_QP_ATTACH_COMP_ACTION_OP_RECV = IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_RECV,
-	IB_QP_ATTACH_COMP_ACTION_OP_RDMA_READ = IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_RDMA_READ,
-	IB_QP_ATTACH_COMP_ACTION_OP_REMOTE_RDMA_READ =
-		IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_REMOTE_RDMA_READ,
-	IB_QP_ATTACH_COMP_ACTION_OP_RDMA_WRITE = IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_RDMA_WRITE,
-	IB_QP_ATTACH_COMP_ACTION_OP_REMOTE_RDMA_WRITE =
-		IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_REMOTE_RDMA_WRITE,
+enum ib_comp_action_op {
+	IB_COMP_ACTION_OP_SEND = IB_UVERBS_COMP_ACTION_OP_SEND,
+	IB_COMP_ACTION_OP_RECV = IB_UVERBS_COMP_ACTION_OP_RECV,
+	IB_COMP_ACTION_OP_RDMA_READ = IB_UVERBS_COMP_ACTION_OP_RDMA_READ,
+	IB_COMP_ACTION_OP_REMOTE_RDMA_READ = IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_READ,
+	IB_COMP_ACTION_OP_RDMA_WRITE = IB_UVERBS_COMP_ACTION_OP_RDMA_WRITE,
+	IB_COMP_ACTION_OP_REMOTE_RDMA_WRITE = IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE,
+	IB_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITHOUT_IMM =
+		IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITHOUT_IMM,
+	IB_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITH_IMM =
+		IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITH_IMM,
 };
 
 enum ib_comp_action_cap_flags {
 	IB_COMP_ACTION_CAP_WR_TRIGGER = IB_UVERBS_COMP_ACTION_CAP_WR_TRIGGER,
 	IB_COMP_ACTION_CAP_WR_TRIGGER_WITH_DATA = IB_UVERBS_COMP_ACTION_CAP_WR_TRIGGER_WITH_DATA,
-};
-
-enum ib_comp_action_wr_trigger_op {
-	IB_COMP_ACTION_WR_TRIGGER_OP_SEND = IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_SEND,
-	IB_COMP_ACTION_WR_TRIGGER_OP_RECV = IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_RECV,
-	IB_COMP_ACTION_WR_TRIGGER_OP_RDMA_READ = IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_RDMA_READ,
-	IB_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_READ =
-		IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_READ,
-	IB_COMP_ACTION_WR_TRIGGER_OP_RDMA_WRITE = IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_RDMA_WRITE,
-	IB_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_WRITE =
-		IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_WRITE,
-	IB_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_WRITE_IMM =
-		IB_UVERBS_COMP_ACTION_WR_TRIGGER_OP_REMOTE_RDMA_WRITE_IMM,
 };
 
 enum ib_comp_action_type {
@@ -1796,12 +1785,12 @@ struct ib_comp_mem_action_attr {
 struct ib_comp_action_caps {
 	u64 cntr_max_value;
 	u32 max_cntr_actions;
-	u32 cntr_supported_qp_attach_ops; /* Bitmask of enum ib_qp_attach_comp_action_op */
+	u32 cntr_supported_qp_attach_ops; /* Bitmask of enum ib_comp_action_op */
 	u32 cap_flags; /* Bitmask of enum ib_comp_action_cap_flags */
 	u32 max_trigger_ids;
-	u32 cntr_supported_wr_trigger_ops; /* Bitmask of enum ib_comp_action_wr_trigger_op */
+	u32 cntr_supported_wr_trigger_ops; /* Bitmask of enum ib_comp_action_op */
 	u32 max_mem_actions;
-	u32 mem_supported_wr_trigger_ops; /* Bitmask of enum ib_comp_action_wr_trigger_op */
+	u32 mem_supported_wr_trigger_ops; /* Bitmask of enum ib_comp_action_op */
 };
 
 struct ib_comp_action {
@@ -1826,7 +1815,7 @@ enum ib_comp_cntr_modify_op {
 };
 
 struct ib_qp_attach_comp_action_attr {
-	u32 op_mask; /* Bitmask of enum ib_qp_attach_comp_action_op */
+	u32 op_mask; /* Bitmask of enum ib_comp_action_op */
 };
 
 struct ib_srq {

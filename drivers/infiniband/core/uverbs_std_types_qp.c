@@ -372,6 +372,16 @@ DECLARE_UVERBS_NAMED_METHOD(
 			    UVERBS_ATTR_TYPE(struct ib_uverbs_destroy_qp_resp),
 			    UA_MANDATORY));
 
+/* Remote writes cover remote writes both without and with immediate data */
+static u32 comp_action_ops_covered(u32 op_mask)
+{
+	if (op_mask & IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE)
+		op_mask |= IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITHOUT_IMM |
+			   IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITH_IMM;
+
+	return op_mask;
+}
+
 static int UVERBS_HANDLER(UVERBS_METHOD_QP_ATTACH_COMP_ACTION)(
 	struct uverbs_attr_bundle *attrs)
 {
@@ -391,19 +401,21 @@ static int UVERBS_HANDLER(UVERBS_METHOD_QP_ATTACH_COMP_ACTION)(
 
 	ret = uverbs_get_flags32(&attr.op_mask, attrs,
 				 UVERBS_ATTR_QP_ATTACH_COMP_ACTION_OP_MASK,
-				 IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_SEND |
-				 IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_RECV |
-				 IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_RDMA_READ |
-				 IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_REMOTE_RDMA_READ |
-				 IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_RDMA_WRITE |
-				 IB_UVERBS_QP_ATTACH_COMP_ACTION_OP_REMOTE_RDMA_WRITE);
+				 IB_UVERBS_COMP_ACTION_OP_SEND |
+				 IB_UVERBS_COMP_ACTION_OP_RECV |
+				 IB_UVERBS_COMP_ACTION_OP_RDMA_READ |
+				 IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_READ |
+				 IB_UVERBS_COMP_ACTION_OP_RDMA_WRITE |
+				 IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE |
+				 IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITHOUT_IMM |
+				 IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITH_IMM);
 	if (ret)
 		return ret;
 
 	if (!attr.op_mask)
 		return -EINVAL;
 
-	if (attr.op_mask & qp->comp_action_op_mask)
+	if (comp_action_ops_covered(attr.op_mask) & qp->comp_action_op_mask)
 		return -EBUSY;
 
 	ret = xa_err(xa_store(&qp->comp_actions, attr.op_mask, ca, GFP_KERNEL));
@@ -417,7 +429,7 @@ static int UVERBS_HANDLER(UVERBS_METHOD_QP_ATTACH_COMP_ACTION)(
 	}
 
 	atomic_inc(&ca->usecnt);
-	qp->comp_action_op_mask |= attr.op_mask;
+	qp->comp_action_op_mask |= comp_action_ops_covered(attr.op_mask);
 
 	return 0;
 }
@@ -433,7 +445,7 @@ DECLARE_UVERBS_NAMED_METHOD(
 			UVERBS_ACCESS_READ,
 			UA_MANDATORY),
 	UVERBS_ATTR_FLAGS_IN(UVERBS_ATTR_QP_ATTACH_COMP_ACTION_OP_MASK,
-			     enum ib_uverbs_qp_attach_comp_action_op,
+			     enum ib_uverbs_comp_action_op,
 			     UA_MANDATORY));
 
 DECLARE_UVERBS_NAMED_OBJECT(
