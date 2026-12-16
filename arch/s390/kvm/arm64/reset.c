@@ -59,6 +59,8 @@ void kvm_reset_vcpu(struct kvm_vcpu *vcpu)
 	if (current->thread.kfpu_flags)
 		load_vx_regs(vcpu->arch.ctxt.vregs);
 
+	vcpu->mmio_needed = false;
+
 	if (loaded)
 		vcpu_load(vcpu);
 
