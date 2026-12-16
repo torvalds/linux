@@ -5750,6 +5750,15 @@ static int init_map_in_map_slots(struct bpf_object *obj, struct bpf_map *map)
 			continue;
 
 		targ_map = map->init_slots[i];
+		/*
+		 * A map that is not created still has the placeholder fd from
+		 * open time, which the kernel rejects with a less clear error.
+		 */
+		if (!targ_map->autocreate && !targ_map->reused) {
+			pr_warn("map '%s': slot [%u] map '%s' is not created\n",
+				map->name, i, targ_map->name);
+			return -EINVAL;
+		}
 		fd = targ_map->fd;
 
 		if (obj->gen_loader) {
