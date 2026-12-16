@@ -2651,6 +2651,10 @@ int efa_qp_attach_comp_action(struct ib_qp *ibqp, struct ib_comp_action *ibca,
 	if (ibca->type != IB_COMP_ACTION_TYPE_CNTR)
 		return -EOPNOTSUPP;
 
+	if (attr->op_mask &
+	    ~efa_comp_cntr_qp_attach_ops(dev->dev_attr.supported_event_counter_qp_events))
+		return -EINVAL;
+
 	params.cntr_handle = cc->comp_handle;
 	params.qp_handle = qp->qp_handle;
 	params.events = efa_comp_action_op_to_comp_events(attr->op_mask);
