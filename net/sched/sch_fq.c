@@ -1068,7 +1068,7 @@ static void fq_prio2band_decompress_crumb(const u8 *in, u8 *out)
 }
 
 static int fq_load_weights(struct fq_sched_data *q,
-			   const struct nlattr *attr,
+			   const struct nlattr *attr, bool apply,
 			   struct netlink_ext_ack *extack)
 {
 	s32 *weights = nla_data(attr);
@@ -1081,13 +1081,14 @@ static int fq_load_weights(struct fq_sched_data *q,
 			return -EINVAL;
 		}
 	}
-	for (i = 0; i < FQ_BANDS; i++)
-		WRITE_ONCE(q->band_flows[i].quantum, weights[i]);
+	if (apply)
+		for (i = 0; i < FQ_BANDS; i++)
+			WRITE_ONCE(q->band_flows[i].quantum, weights[i]);
 	return 0;
 }
 
 static int fq_load_priomap(struct fq_sched_data *q,
-			   const struct nlattr *attr,
+			   const struct nlattr *attr, bool apply,
 			   struct netlink_ext_ack *extack)
 {
 	const struct tc_prio_qopt *map = nla_data(attr);
@@ -1104,7 +1105,8 @@ static int fq_load_priomap(struct fq_sched_data *q,
 			return -EINVAL;
 		}
 	}
-	fq_prio2band_compress_crumb(map->priomap, q->prio2band);
+	if (apply)
+		fq_prio2band_compress_crumb(map->priomap, q->prio2band);
 	return 0;
 }
 
@@ -1122,41 +1124,77 @@ static int fq_change(struct Qdisc *sch, struct nlattr *opt,
 	if (err < 0)
 		return err;
 
-	sch_tree_lock(sch);
-
 	fq_log = q->fq_trees_log;
 
+	/* Validate every attribute before committing any of them. */
 	if (tb[TCA_FQ_BUCKETS_LOG]) {
 		u32 nval = nla_get_u32(tb[TCA_FQ_BUCKETS_LOG]);
 
-		if (nval >= 1 && nval <= ilog2(256*1024))
-			fq_log = nval;
-		else
-			err = -EINVAL;
+		if (nval < 1 || nval > ilog2(256 * 1024)) {
+			NL_SET_ERR_MSG_ATTR(extack, tb[TCA_FQ_BUCKETS_LOG],
+					    "BUCKETS_LOG outside [1..ilog2(256K)]");
+			return -EINVAL;
+		}
+		fq_log = nval;
 	}
+	if (tb[TCA_FQ_RATE_ENABLE]) {
+		u32 enable = nla_get_u32(tb[TCA_FQ_RATE_ENABLE]);
+
+		if (enable > 1) {
+			NL_SET_ERR_MSG_ATTR(extack, tb[TCA_FQ_RATE_ENABLE],
+					    "RATE_ENABLE must be 0 or 1");
+			return -EINVAL;
+		}
+	}
+	if (tb[TCA_FQ_PRIOMAP]) {
+		err = fq_load_priomap(q, tb[TCA_FQ_PRIOMAP], false, extack);
+		if (err)
+			return err;
+	}
+	if (tb[TCA_FQ_WEIGHTS]) {
+		err = fq_load_weights(q, tb[TCA_FQ_WEIGHTS], false, extack);
+		if (err)
+			return err;
+	}
+	if (tb[TCA_FQ_OFFLOAD_HORIZON]) {
+		u64 offload_horizon = (u64)NSEC_PER_USEC *
+				      nla_get_u32(tb[TCA_FQ_OFFLOAD_HORIZON]);
+
+		if (offload_horizon && !qdisc_dev(sch)->pacing_offload) {
+			NL_SET_ERR_MSG_MOD(extack, "device pacing offload is disabled");
+			return -EINVAL;
+		}
+		if (offload_horizon >
+		    qdisc_dev(sch)->max_pacing_offload_horizon) {
+			NL_SET_ERR_MSG_MOD(extack, "invalid offload_horizon");
+			return -EINVAL;
+		}
+	}
+	if (tb[TCA_FQ_FLOW_DEFAULT_RATE])
+		pr_warn_ratelimited("sch_fq: defrate %u ignored.\n",
+				    nla_get_u32(tb[TCA_FQ_FLOW_DEFAULT_RATE]));
+
+	err = fq_resize(sch, fq_log);
+	if (err)
+		return err;
+
+	sch_tree_lock(sch);
+
 	if (tb[TCA_FQ_PLIMIT])
 		WRITE_ONCE(sch->limit,
 			   nla_get_u32(tb[TCA_FQ_PLIMIT]));
-
 	if (tb[TCA_FQ_FLOW_PLIMIT])
 		WRITE_ONCE(q->flow_plimit,
 			   nla_get_u32(tb[TCA_FQ_FLOW_PLIMIT]));
-
 	if (tb[TCA_FQ_QUANTUM]) {
 		u32 quantum = clamp_t(u32, nla_get_u32(tb[TCA_FQ_QUANTUM]),
 				     256, 1 << 20);
 
 		WRITE_ONCE(q->quantum, quantum);
 	}
-
 	if (tb[TCA_FQ_INITIAL_QUANTUM])
 		WRITE_ONCE(q->initial_quantum,
 			   nla_get_u32(tb[TCA_FQ_INITIAL_QUANTUM]));
-
-	if (tb[TCA_FQ_FLOW_DEFAULT_RATE])
-		pr_warn_ratelimited("sch_fq: defrate %u ignored.\n",
-				    nla_get_u32(tb[TCA_FQ_FLOW_DEFAULT_RATE]));
-
 	if (tb[TCA_FQ_FLOW_MAX_RATE]) {
 		u32 rate = nla_get_u32(tb[TCA_FQ_FLOW_MAX_RATE]);
 
@@ -1166,73 +1204,37 @@ static int fq_change(struct Qdisc *sch, struct nlattr *opt,
 	if (tb[TCA_FQ_LOW_RATE_THRESHOLD])
 		WRITE_ONCE(q->low_rate_threshold,
 			   nla_get_u32(tb[TCA_FQ_LOW_RATE_THRESHOLD]));
-
-	if (tb[TCA_FQ_RATE_ENABLE]) {
-		u32 enable = nla_get_u32(tb[TCA_FQ_RATE_ENABLE]);
-
-		if (enable <= 1)
-			WRITE_ONCE(q->rate_enable,
-				   enable);
-		else
-			err = -EINVAL;
-	}
-
-	if (tb[TCA_FQ_FLOW_REFILL_DELAY]) {
-		u32 usecs_delay = nla_get_u32(tb[TCA_FQ_FLOW_REFILL_DELAY]) ;
-
+	if (tb[TCA_FQ_RATE_ENABLE])
+		WRITE_ONCE(q->rate_enable,
+			   nla_get_u32(tb[TCA_FQ_RATE_ENABLE]));
+	if (tb[TCA_FQ_FLOW_REFILL_DELAY])
 		WRITE_ONCE(q->flow_refill_delay,
-			   usecs_to_jiffies(usecs_delay));
-	}
-
-	if (!err && tb[TCA_FQ_PRIOMAP])
-		err = fq_load_priomap(q, tb[TCA_FQ_PRIOMAP], extack);
-
-	if (!err && tb[TCA_FQ_WEIGHTS])
-		err = fq_load_weights(q, tb[TCA_FQ_WEIGHTS], extack);
-
+			   usecs_to_jiffies(nla_get_u32(tb[TCA_FQ_FLOW_REFILL_DELAY])));
+	if (tb[TCA_FQ_PRIOMAP])
+		fq_load_priomap(q, tb[TCA_FQ_PRIOMAP], true, NULL);
+	if (tb[TCA_FQ_WEIGHTS])
+		fq_load_weights(q, tb[TCA_FQ_WEIGHTS], true, NULL);
 	if (tb[TCA_FQ_ORPHAN_MASK])
 		WRITE_ONCE(q->orphan_mask,
 			   nla_get_u32(tb[TCA_FQ_ORPHAN_MASK]));
-
 	if (tb[TCA_FQ_CE_THRESHOLD])
 		WRITE_ONCE(q->ce_threshold,
 			   (u64)NSEC_PER_USEC *
 			   nla_get_u32(tb[TCA_FQ_CE_THRESHOLD]));
-
 	if (tb[TCA_FQ_TIMER_SLACK])
 		WRITE_ONCE(q->timer_slack,
 			   nla_get_u32(tb[TCA_FQ_TIMER_SLACK]));
-
 	if (tb[TCA_FQ_HORIZON])
 		WRITE_ONCE(q->horizon,
 			   (u64)NSEC_PER_USEC *
 			   nla_get_u32(tb[TCA_FQ_HORIZON]));
-
 	if (tb[TCA_FQ_HORIZON_DROP])
 		WRITE_ONCE(q->horizon_drop,
 			   nla_get_u8(tb[TCA_FQ_HORIZON_DROP]));
-
-	if (tb[TCA_FQ_OFFLOAD_HORIZON]) {
-		u64 offload_horizon = (u64)NSEC_PER_USEC *
-				      nla_get_u32(tb[TCA_FQ_OFFLOAD_HORIZON]);
-
-		if (offload_horizon && !qdisc_dev(sch)->pacing_offload) {
-			NL_SET_ERR_MSG_MOD(extack, "device pacing offload is disabled");
-			err = -EINVAL;
-		} else if (offload_horizon >
-			   qdisc_dev(sch)->max_pacing_offload_horizon) {
-			NL_SET_ERR_MSG_MOD(extack, "invalid offload_horizon");
-			err = -EINVAL;
-		} else {
-			WRITE_ONCE(q->offload_horizon, offload_horizon);
-		}
-	}
-	if (!err) {
-
-		sch_tree_unlock(sch);
-		err = fq_resize(sch, fq_log);
-		sch_tree_lock(sch);
-	}
+	if (tb[TCA_FQ_OFFLOAD_HORIZON])
+		WRITE_ONCE(q->offload_horizon,
+			   (u64)NSEC_PER_USEC *
+			   nla_get_u32(tb[TCA_FQ_OFFLOAD_HORIZON]));
 
 	while (sch->q.qlen > sch->limit) {
 		struct sk_buff *skb = qdisc_dequeue_internal(sch, false);
@@ -1247,7 +1249,7 @@ static int fq_change(struct Qdisc *sch, struct nlattr *opt,
 	qdisc_tree_reduce_backlog(sch, dropped_pkts, dropped_bytes);
 
 	sch_tree_unlock(sch);
-	return err;
+	return 0;
 }
 
 static void fq_destroy(struct Qdisc *sch)
