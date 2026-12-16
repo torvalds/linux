@@ -107,8 +107,10 @@ void eea_ering_sq_cancel(struct eea_ring *ering)
 	ering->sq.shadow_num = 0;
 }
 
-/* cq api */
-void eea_ering_cq_ack_desc(struct eea_ring *ering, u32 num)
+/* Advance the CQ for num completions without returning those
+ * descriptor credits.
+ */
+void eea_ering_cq_skip_desc(struct eea_ring *ering, u32 num)
 {
 	struct eea_ring_cq *cq = &ering->cq;
 
@@ -119,6 +121,12 @@ void eea_ering_cq_ack_desc(struct eea_ring *ering, u32 num)
 		cq->head -= ering->num;
 		cq->phase ^= EEA_RING_DESC_F_CQ_PHASE;
 	}
+}
+
+/* cq api */
+void eea_ering_cq_ack_desc(struct eea_ring *ering, u32 num)
+{
+	eea_ering_cq_skip_desc(ering, num);
 
 	ering->num_free += num;
 }
