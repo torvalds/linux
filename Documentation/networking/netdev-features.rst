@@ -83,10 +83,16 @@ bit in ``ethtool_ops::op_needs_rtnl``. The ethtool core then keeps
 rtnl_lock held across those SET callbacks so the contract above still
 holds.
 
-ndo_features_check is called for each skb before that skb is passed to
-ndo_start_xmit. Driver may perform any non-trivial checks (e.g. exact
+ndo_features_check is called in the core transmit path before the skb is
+passed to ndo_start_xmit. Driver may perform any non-trivial checks (e.g. exact
 header geometry / length) and withdraw features like HW_CSUM or TSO,
 requesting the networking stack to fall back to the software implementation.
+
+ndo_start_xmit must enforce hardware limits itself: not every skb that
+reaches it has passed ndo_features_check, and skbs produced by software
+GSO segmentation are not checked again. Driver must handle any skb that
+reaches ndo_start_xmit, either by falling back to software processing
+or by dropping it safely.
 
 Part III: Implementation hints
 ==============================
