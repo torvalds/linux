@@ -474,7 +474,8 @@ static int ncsi_rsp_handler_sma(struct ncsi_request *nr)
 	bitmap = &ncf->bitmap;
 
 	if (cmd->index == 0 ||
-	    cmd->index > ncf->n_uc + ncf->n_mc + ncf->n_mixed)
+	    cmd->index > ncf->n_uc + ncf->n_mc + ncf->n_mixed ||
+	    cmd->index > BITS_PER_TYPE(ncf->bitmap))
 		return -ERANGE;
 
 	index = (cmd->index - 1) * ETH_ALEN;
@@ -790,6 +791,7 @@ static int ncsi_rsp_handler_gc(struct ncsi_request *nr)
 	struct ncsi_dev_priv *ndp = nr->ndp;
 	struct ncsi_channel *nc;
 	struct ncsi_package *np;
+	unsigned int vlan_cnt;
 	size_t size;
 
 	/* Find the channel */
@@ -820,15 +822,25 @@ static int ncsi_rsp_handler_gc(struct ncsi_request *nr)
 	nc->mac_filter.n_mc = rsp->mc_cnt;
 	nc->mac_filter.n_mixed = rsp->mixed_cnt;
 
+	/* One u64 bitmap tracks the VLAN filters; DSP0222 allows 15 */
+	vlan_cnt = rsp->vlan_cnt;
+	if (vlan_cnt > BITS_PER_TYPE(nc->vlan_filter.bitmap)) {
+		netdev_warn(ndp->ndev.dev,
+			    "NCSI: Channel %u reports %u VLAN filters, using %zu\n",
+			    nc->id, vlan_cnt,
+			    BITS_PER_TYPE(nc->vlan_filter.bitmap));
+		vlan_cnt = BITS_PER_TYPE(nc->vlan_filter.bitmap);
+	}
+
 	nc->vlan_filter.vids = kzalloc_objs(*nc->vlan_filter.vids,
-					    rsp->vlan_cnt, GFP_ATOMIC);
+					    vlan_cnt, GFP_ATOMIC);
 	if (!nc->vlan_filter.vids)
 		return -ENOMEM;
 	/* Set VLAN filters active so they are cleared in the first
 	 * configuration state
 	 */
 	nc->vlan_filter.bitmap = U64_MAX;
-	nc->vlan_filter.n_vids = rsp->vlan_cnt;
+	nc->vlan_filter.n_vids = vlan_cnt;
 	/* Channel Count bounds the per-channel walks in ncsi-manage.c, and
 	 * the channel ID is only 5 bits wide with 0x1f reserved. A controller
 	 * that answered on this channel has at least one channel, so keep
