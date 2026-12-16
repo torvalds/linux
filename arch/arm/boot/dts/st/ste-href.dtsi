@@ -8,14 +8,14 @@
 #include "ste-href-family-pinctrl.dtsi"
 
 / {
-	memory {
+	memory@0 {
 		device_type = "memory";
 		reg = <0x00000000 0x20000000>;
 	};
 
 	battery: battery {
 		compatible = "simple-battery";
-		battery-type = "lithium-ion-polymer";
+		device-chemistry = "lithium-ion-polymer";
 	};
 
 	thermal-zones {
@@ -42,6 +42,14 @@
 		pullup-ohm = <230000>;
 		pulldown-ohm = <0>;
 		#thermal-sensor-cells = <0>;
+	};
+
+	pinctrl {
+		sdi0 {
+			sdi0_default_mode: sdi0_default {
+				/* Some boards set additional settings here */
+			};
+		};
 	};
 
 	soc {
@@ -242,13 +250,6 @@
 			status = "okay";
 		};
 
-		pinctrl {
-			sdi0 {
-				sdi0_default_mode: sdi0_default {
-					/* Some boards set additional settings here */
-				};
-			};
-		};
 
 		mcde@a0350000 {
 			pinctrl-names = "default", "sleep";

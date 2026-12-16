@@ -10,17 +10,66 @@
 / {
 	gpio_keys {
 		compatible = "gpio-keys";
-		#address-cells = <1>;
-		#size-cells = <0>;
-		vdd-supply = <&ab8500_ldo_aux1_reg>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&hall_tvk_mode>;
 
-		button@145 {
+		button-145 {
 			/* Hall sensor */
 			gpios = <&gpio4 17 GPIO_ACTIVE_HIGH>;
 			linux,code = <0>; /* SW_LID */
 			label = "HED54XXU11 Hall Effect Sensor";
+		};
+	};
+
+	pinctrl {
+		hall {
+			hall_tvk_mode: hall_tvk {
+				tvk_cfg {
+					pins = "GPIO145_C13";
+					ste,config = <&gpio_in_pu>;
+				};
+			};
+		};
+		tc35893 {
+			/* IRQ from the TC35893 */
+			tc35893_tvk_mode: tc35893_tvk {
+				tvk_cfg {
+					pins = "GPIO64_F3";
+					ste,config = <&gpio_in_pu>;
+				};
+			};
+		};
+		accelerometer {
+			accel_tvk_mode: accel_tvk {
+				/* Accelerometer interrupt lines 1 & 2 */
+				tvk_cfg {
+					pins = "GPIO82_C1", "GPIO83_D3";
+					ste,config = <&gpio_in_pd>;
+				};
+			};
+		};
+		magnetometer {
+			magn_tvk_mode: magn_tvk {
+				/* GPIO 32 used for DRDY, pull this down */
+				tvk_cfg {
+					pins = "GPIO32_V2";
+					ste,config = <&gpio_in_pd>;
+				};
+			};
+		};
+		cyttsp {
+			cyttsp_tvk_mode: cyttsp_tvk {
+				/* Touchscreen uses GPIO84 for IRQ */
+				tvk_cfg1 {
+					pins = "GPIO84_C2";
+					ste,config = <&gpio_in_pu>;
+				};
+				/* GPIO143 is reset */
+				tvk_cfg2 {
+					pins = "GPIO143_D12";
+					ste,config = <&gpio_out_hi>;
+				};
+			};
 		};
 	};
 
@@ -156,7 +205,7 @@
 			status = "okay";
 
 			dsi@a0351000 {
-				panel {
+				panel@0 {
 					compatible = "sony,acx424akp";
 					reg = <0>;
 					vddi-supply = <&ab8500_ldo_aux1_reg>;
@@ -165,56 +214,5 @@
 			};
 		};
 
-		pinctrl {
-			hall {
-				hall_tvk_mode: hall_tvk {
-					tvk_cfg {
-						pins = "GPIO145_C13";
-						ste,config = <&gpio_in_pu>;
-					};
-				};
-			};
-			tc35893 {
-				/* IRQ from the TC35893 */
-				tc35893_tvk_mode: tc35893_tvk {
-					tvk_cfg {
-						pins = "GPIO64_F3";
-						ste,config = <&gpio_in_pu>;
-					};
-				};
-			};
-			accelerometer {
-				accel_tvk_mode: accel_tvk {
-					/* Accelerometer interrupt lines 1 & 2 */
-					tvk_cfg {
-						pins = "GPIO82_C1", "GPIO83_D3";
-						ste,config = <&gpio_in_pd>;
-					};
-				};
-			};
-			magnetometer {
-				magn_tvk_mode: magn_tvk {
-					/* GPIO 32 used for DRDY, pull this down */
-					tvk_cfg {
-						pins = "GPIO32_V2";
-						ste,config = <&gpio_in_pd>;
-					};
-				};
-			};
-			cyttsp {
-				cyttsp_tvk_mode: cyttsp_tvk {
-					/* Touchscreen uses GPIO84 for IRQ */
-					tvk_cfg1 {
-						pins = "GPIO84_C2";
-						ste,config = <&gpio_in_pu>;
-					};
-					/* GPIO143 is reset */
-					tvk_cfg2 {
-						pins = "GPIO143_D12";
-						ste,config = <&gpio_out_hi>;
-					};
-				};
-			};
-		};
 	};
 };
