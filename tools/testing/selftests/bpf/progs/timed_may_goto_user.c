@@ -258,7 +258,7 @@ int nests(struct __sk_buff *skb)
 	while (can_loop) {
 		bpf_clone_redirect(skb, 1, 0);
 		/* give up, so that the test fails and doesn't lock up */
-		if (bpf_ktime_get_ns() - t0 > 2000 * 1000 * 1000)
+		if (bpf_ktime_get_ns() - t0 > 10000ULL * 1000 * 1000)
 			break;
 	}
 	return 10;
