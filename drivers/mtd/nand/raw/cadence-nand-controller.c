@@ -563,6 +563,7 @@ struct cdns_nand_chip {
 	struct nand_chip chip;
 	u8 nsels;
 	struct list_head node;
+	bool registered;
 
 	/*
 	 * part of oob area of NAND flash memory page.
@@ -3074,14 +3075,6 @@ static int cadence_nand_chip_init(struct cdns_nand_ctrl *cdns_ctrl,
 		return ret;
 	}
 
-	ret = mtd_device_register(mtd, NULL, 0);
-	if (ret) {
-		dev_err(cdns_ctrl->dev,
-			"failed to register mtd device: %d\n", ret);
-		nand_cleanup(chip);
-		return ret;
-	}
-
 	list_add_tail(&cdns_chip->node, &cdns_ctrl->chips);
 
 	return 0;
@@ -3095,8 +3088,10 @@ static void cadence_nand_chips_cleanup(struct cdns_nand_ctrl *cdns_ctrl)
 
 	list_for_each_entry_safe(entry, temp, &cdns_ctrl->chips, node) {
 		chip = &entry->chip;
-		ret = mtd_device_unregister(nand_to_mtd(chip));
-		WARN_ON(ret);
+		if (entry->registered) {
+			ret = mtd_device_unregister(nand_to_mtd(chip));
+			WARN_ON(ret);
+		}
 		nand_cleanup(chip);
 		list_del(&entry->node);
 	}
@@ -3105,6 +3100,7 @@ static void cadence_nand_chips_cleanup(struct cdns_nand_ctrl *cdns_ctrl)
 static int cadence_nand_chips_init(struct cdns_nand_ctrl *cdns_ctrl)
 {
 	struct device_node *np = cdns_ctrl->dev->of_node;
+	struct cdns_nand_chip *entry;
 	int max_cs = cdns_ctrl->caps2.max_banks;
 	int nchips, ret;
 
@@ -3123,6 +3119,17 @@ static int cadence_nand_chips_init(struct cdns_nand_ctrl *cdns_ctrl)
 			cadence_nand_chips_cleanup(cdns_ctrl);
 			return ret;
 		}
+	}
+
+	list_for_each_entry(entry, &cdns_ctrl->chips, node) {
+		ret = mtd_device_register(nand_to_mtd(&entry->chip), NULL, 0);
+		if (ret) {
+			dev_err(cdns_ctrl->dev,
+				"failed to register mtd device: %d\n", ret);
+			cadence_nand_chips_cleanup(cdns_ctrl);
+			return ret;
+		}
+		entry->registered = true;
 	}
 
 	return 0;
