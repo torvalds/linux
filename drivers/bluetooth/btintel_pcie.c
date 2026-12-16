@@ -102,6 +102,8 @@ struct btintel_pcie_dev_recovery {
 
 #define BTINTEL_PCIE_RESET_WINDOW_SECS		5
 #define BTINTEL_PCIE_FLR_MAX_RETRY	1
+#define BTINTEL_PCIE_RESET_BUSY_RETRIES	25
+#define BTINTEL_PCIE_RESET_BUSY_DELAY_MS	20
 
 /* Alive interrupt context */
 enum {
@@ -187,6 +189,7 @@ struct btintel_pcie_fwtrigger_evt {
 } __packed;
 
 static LIST_HEAD(btintel_pcie_recovery_list);
+static struct workqueue_struct *btintel_pcie_reset_wq;
 static DEFINE_SPINLOCK(btintel_pcie_recovery_lock);
 
 static inline char *btintel_pcie_alivectxt_state2str(u32 alive_intr_ctxt)
@@ -3587,7 +3590,8 @@ static void btintel_pcie_hw_rfkill_delay_work(struct work_struct *wk)
 	/* Firmware is not ready for the rfkill handshake before setup
 	 * completes; setup schedules its own state check afterwards.
 	 */
-	if (!test_bit(BTINTEL_PCIE_SETUP_DONE, &data->flags))
+	if (!test_bit(BTINTEL_PCIE_SETUP_DONE, &data->flags) ||
+	    test_bit(BTINTEL_PCIE_CORE_HALTED, &data->flags))
 		return;
 
 	/* Intentional: with the fatal error test mode enabled, the post-setup
@@ -3825,6 +3829,8 @@ static struct btintel_pcie_causes_list causes_list[] = {
 	{ BTINTEL_PCIE_MSIX_FH_INT_CAUSES_0,	BTINTEL_PCIE_CSR_MSIX_FH_INT_MASK,	0x00 },
 	{ BTINTEL_PCIE_MSIX_FH_INT_CAUSES_1,	BTINTEL_PCIE_CSR_MSIX_FH_INT_MASK,	0x01 },
 	{ BTINTEL_PCIE_MSIX_HW_INT_CAUSES_GP0,	BTINTEL_PCIE_CSR_MSIX_HW_INT_MASK,	0x20 },
+	{ BTINTEL_PCIE_MSIX_HW_INT_CAUSES_GP1,
+	  BTINTEL_PCIE_CSR_MSIX_HW_INT_MASK, 0x21 },
 	{ BTINTEL_PCIE_MSIX_HW_INT_CAUSES_GP2,	BTINTEL_PCIE_CSR_MSIX_HW_INT_MASK,	0x22 },
 	{ BTINTEL_PCIE_MSIX_HW_INT_CAUSES_HWEXP, BTINTEL_PCIE_CSR_MSIX_HW_INT_MASK,	0x23 },
 	{ BTINTEL_PCIE_MSIX_HW_INT_CAUSES_FWTRIG, BTINTEL_PCIE_CSR_MSIX_HW_INT_MASK,	0x25 },
@@ -3840,22 +3846,28 @@ static struct btintel_pcie_causes_list causes_list[] = {
  */
 static void btintel_pcie_config_msix(struct btintel_pcie_data *data)
 {
+	u32 fh = 0, hw = 0;
 	int i;
 	int val = data->def_irq | BTINTEL_PCIE_MSIX_NON_AUTO_CLEAR_CAUSE;
 
-	/* Set Non Auto Clear Cause */
+	/* Derive the masks from the supported causes. A failed reset can
+	 * leave BAR reads returning all ones. Program IVARs before unmasking.
+	 */
 	for (i = 0; i < ARRAY_SIZE(causes_list); i++) {
-		btintel_pcie_wr_reg8(data,
-				     BTINTEL_PCIE_CSR_MSIX_IVAR(causes_list[i].cause_num),
-				     val);
-		btintel_pcie_clr_reg_bits(data,
-					  causes_list[i].mask_reg,
-					  causes_list[i].cause);
+		const struct btintel_pcie_causes_list *cause = &causes_list[i];
+		u32 reg = BTINTEL_PCIE_CSR_MSIX_IVAR(cause->cause_num);
+
+		btintel_pcie_wr_reg8(data, reg, val);
+		if (cause->mask_reg == BTINTEL_PCIE_CSR_MSIX_FH_INT_MASK)
+			fh |= cause->cause;
+		else
+			hw |= cause->cause;
 	}
 
-	/* Save the initial interrupt mask */
-	data->fh_init_mask = ~btintel_pcie_rd_reg32(data, BTINTEL_PCIE_CSR_MSIX_FH_INT_MASK);
-	data->hw_init_mask = ~btintel_pcie_rd_reg32(data, BTINTEL_PCIE_CSR_MSIX_HW_INT_MASK);
+	data->fh_init_mask = fh;
+	data->hw_init_mask = hw;
+	btintel_pcie_wr_reg32(data, BTINTEL_PCIE_CSR_MSIX_FH_INT_MASK, ~fh);
+	btintel_pcie_wr_reg32(data, BTINTEL_PCIE_CSR_MSIX_HW_INT_MASK, ~hw);
 }
 
 static int btintel_pcie_config_pcie(struct pci_dev *pdev,
@@ -4461,8 +4473,8 @@ static void btintel_pcie_release_hdev(struct btintel_pcie_data *data)
 static void btintel_pcie_disable_interrupts(struct btintel_pcie_data *data)
 {
 	spin_lock(&data->irq_lock);
-	btintel_pcie_wr_reg32(data, BTINTEL_PCIE_CSR_MSIX_FH_INT_MASK, data->fh_init_mask);
-	btintel_pcie_wr_reg32(data, BTINTEL_PCIE_CSR_MSIX_HW_INT_MASK, data->hw_init_mask);
+	btintel_pcie_wr_reg32(data, BTINTEL_PCIE_CSR_MSIX_FH_INT_MASK, U32_MAX);
+	btintel_pcie_wr_reg32(data, BTINTEL_PCIE_CSR_MSIX_HW_INT_MASK, U32_MAX);
 	spin_unlock(&data->irq_lock);
 }
 
@@ -4856,9 +4868,90 @@ static void btintel_pcie_inc_recovery_count(struct pci_dev *pdev,
 	}
 }
 
-#ifdef CONFIG_ACPI
-static int btintel_pcie_acpi_reset_method(struct btintel_pcie_data *data)
+/* A failed probe leaves the device unbound without necessarily making
+ * device_reprobe() fail, so check the binding as well. device_is_bound()
+ * needs the device lock, which device_reprobe() has already released.
+ */
+static int btintel_pcie_check_binding(struct pci_dev *pdev, const char *name,
+				      int err)
 {
+	bool bound;
+
+	/* device_attach() returns 1 on success. */
+	if (err > 0)
+		return 0;
+	/* Probing is deferred during system sleep transitions; the PM core
+	 * probes the device once they complete.
+	 */
+	if (err == -EPROBE_DEFER) {
+		BT_DBG("%s reprobe deferred for BDF:%s", name, pci_name(pdev));
+		return 0;
+	}
+	if (!err) {
+		device_lock(&pdev->dev);
+		bound = device_is_bound(&pdev->dev);
+		device_unlock(&pdev->dev);
+		if (!bound)
+			err = -ENODEV;
+	}
+
+	if (err)
+		BT_ERR("%s reprobe failed for BDF:%s (%d)", name,
+		       pci_name(pdev), err);
+
+	return err;
+}
+
+static int btintel_pcie_reprobe(struct pci_dev *pdev, const char *name)
+{
+	return btintel_pcie_check_binding(pdev, name,
+					  device_reprobe(&pdev->dev));
+}
+
+#ifdef CONFIG_ACPI
+struct btintel_pcie_wifi_unbind {
+	struct notifier_block nb;
+	struct device *dev;
+	struct task_struct *task;
+	bool detached;
+};
+
+/* device_release_driver() has no return value. Only restore a binding
+ * that this task removed, not one removed concurrently through sysfs.
+ */
+static int btintel_pcie_wifi_notify(struct notifier_block *nb,
+				    unsigned long action, void *dev)
+{
+	struct btintel_pcie_wifi_unbind *unbind =
+		container_of(nb, struct btintel_pcie_wifi_unbind, nb);
+
+	if (dev == unbind->dev && action == BUS_NOTIFY_UNBOUND_DRIVER)
+		unbind->detached = current == unbind->task;
+
+	return NOTIFY_DONE;
+}
+
+/* Retry only the BT lock, sharing one wait budget across WiFi unbind. */
+static bool btintel_pcie_lock_for_pldr(struct btintel_pcie_data *data,
+				       int *retries)
+{
+	while (!test_bit(BTINTEL_PCIE_REMOVING, &data->flags)) {
+		if (pci_dev_trylock(data->pdev))
+			return true;
+		if (!*retries)
+			break;
+		(*retries)--;
+		msleep(BTINTEL_PCIE_RESET_BUSY_DELAY_MS);
+	}
+
+	return false;
+}
+
+static int btintel_pcie_acpi_reset_method(struct btintel_pcie_data *data,
+					  struct pci_dev *wifi)
+{
+	int retries = BTINTEL_PCIE_RESET_BUSY_RETRIES;
+	bool detached = false;
 	union acpi_object *obj, argv4;
 	acpi_handle handle;
 	int ret;
@@ -4888,6 +4981,46 @@ static int btintel_pcie_acpi_reset_method(struct btintel_pcie_data *data)
 		return -ENODEV;
 	}
 
+	/* Check before WiFi is unbound for a PLDR that cannot run */
+	if (!acpi_check_dsm(handle, &btintel_guid_dsm, 0,
+			    BIT(BTINTEL_PCIE_DSM_DYNAMIC_PLDR))) {
+		bt_dev_err(data->hdev, "No support for dynamic PLDR in ACPI");
+		return -EOPNOTSUPP;
+	}
+
+	/* Unbind may hold the device lock while waiting for reset_work. */
+	if (!btintel_pcie_lock_for_pldr(data, &retries))
+		return -EAGAIN;
+
+	if (wifi) {
+		struct btintel_pcie_wifi_unbind unbind = {
+			.nb.notifier_call = btintel_pcie_wifi_notify,
+			.dev = &wifi->dev,
+			.task = current,
+		};
+
+		pci_dev_unlock(data->pdev);
+		ret = bus_register_notifier(&pci_bus_type, &unbind.nb);
+		if (ret)
+			return ret;
+		device_release_driver(&wifi->dev);
+		bus_unregister_notifier(&pci_bus_type, &unbind.nb);
+		detached = unbind.detached;
+
+		/* The PCI rescan lock does not exclude sysfs bind. Keep WiFi
+		 * unbound through _PRR, or abort if another driver got there.
+		 */
+		device_lock(&wifi->dev);
+		if (device_is_bound(&wifi->dev)) {
+			device_unlock(&wifi->dev);
+			return -EBUSY;
+		}
+		if (!btintel_pcie_lock_for_pldr(data, &retries)) {
+			ret = -EBUSY;
+			goto out_wifi;
+		}
+	}
+
 	argv4.buffer.type = ACPI_TYPE_BUFFER;
 	argv4.buffer.length = sizeof(mode);
 	argv4.buffer.pointer = (void *)&mode;
@@ -4896,29 +5029,38 @@ static int btintel_pcie_acpi_reset_method(struct btintel_pcie_data *data)
 				BTINTEL_PCIE_DSM_DYNAMIC_PLDR, &argv4);
 	if (!obj) {
 		bt_dev_err(data->hdev, "Failed to call dsm to set reset method");
-		return -EIO;
+		ret = -EIO;
+		goto out_unlock;
 	}
 	ACPI_FREE(obj);
 
-	pci_dev_lock(data->pdev);
 	pci_save_state(data->pdev);
 	ret = btintel_acpi_reset_method(hdev);
 	if (ret)
 		bt_dev_err(data->hdev, "ACPI _PRR reset failed (%d), PLDR incomplete",
 			   ret);
 	pci_restore_state(data->pdev);
+out_unlock:
 	pci_dev_unlock(data->pdev);
+out_wifi:
+	if (wifi)
+		device_unlock(&wifi->dev);
+	/* Do not detach a new driver that raced the restore. */
+	if (detached)
+		btintel_pcie_check_binding(wifi, "WiFi",
+					   device_attach(&wifi->dev));
 	return ret;
 }
 #else
-static int btintel_pcie_acpi_reset_method(struct btintel_pcie_data *data)
+static int btintel_pcie_acpi_reset_method(struct btintel_pcie_data *data,
+					  struct pci_dev *wifi)
 {
 	bt_dev_err(data->hdev, "No support for ACPI, cold boot");
 	return -EOPNOTSUPP;
 }
 #endif
 
-static void btintel_pcie_perform_pldr(struct btintel_pcie_data *data)
+static int btintel_pcie_perform_pldr(struct btintel_pcie_data *data)
 {
 	struct pci_dev *pdev = data->pdev;
 	struct pci_dev *wifi = NULL;
@@ -4939,7 +5081,7 @@ static void btintel_pcie_perform_pldr(struct btintel_pcie_data *data)
 
 	bus = pdev->bus;
 	if (!bus)
-		return;
+		return -ENODEV;
 
 	list_for_each_entry(tmp, &bus->devices, bus_list) {
 		if (pci_match_id(wifi_device_ids, tmp)) {
@@ -4948,9 +5090,6 @@ static void btintel_pcie_perform_pldr(struct btintel_pcie_data *data)
 		}
 	}
 
-	if (wifi)
-		device_release_driver(&wifi->dev);
-
 	/* Wi-Fi is fully unbound before the reset and fully reprobed after
 	 * the normal PCI probe path handles all state setup from scratch.
 	 * BT needs pci_save_state()/pci_restore_state() because the BT driver
@@ -4958,18 +5097,15 @@ static void btintel_pcie_perform_pldr(struct btintel_pcie_data *data)
 	 * The PCI device needs to remain minimally functional so that
 	 * device_reprobe(&pdev->dev) can work afterward
 	 */
-	ret = btintel_pcie_acpi_reset_method(data);
+	ret = btintel_pcie_acpi_reset_method(data, wifi);
 
-	if (wifi) {
-		if (device_reprobe(&wifi->dev))
-			BT_ERR("WiFi reprobe failed for BDF:%s", pci_name(wifi));
+	if (wifi)
 		pci_dev_put(wifi);
-	}
 
-	if (!ret) {
-		if (device_reprobe(&pdev->dev))
-			BT_ERR("BT reprobe failed for BDF:%s", pci_name(pdev));
-	}
+	if (!ret)
+		btintel_pcie_reprobe(pdev, "BT");
+
+	return ret;
 }
 
 /*
@@ -4992,18 +5128,74 @@ static int btintel_pcie_perform_flr(struct btintel_pcie_data *data)
 	 */
 	err = pci_try_reset_function(pdev);
 	if (err) {
-		BT_ERR("Failed resetting the pcie device (%d)", err);
+		/* Busy is retried by the caller */
+		if (err != -EAGAIN)
+			BT_ERR("Failed resetting the pcie device (%d)", err);
 		return err;
 	}
 
 	/* device_reprobe() always detaches the driver first (running
-	 * .remove(), which frees 'data'); any re-probe failure leaves the
-	 * device unbound but 'data' is already gone, so just log it.
+	 * .remove(), which frees 'data'), so only the result is used.
 	 */
-	if (device_reprobe(&pdev->dev))
-		BT_ERR("BT reprobe failed for BDF:%s", pci_name(pdev));
+	btintel_pcie_reprobe(pdev, "BT");
 
 	return 0;
+}
+
+/* FLR may have reset the controller before timing out. Neither the
+ * cached boot stage nor SETUP_DONE tells us whether firmware survived.
+ */
+static bool btintel_pcie_opfw_ready(struct btintel_pcie_data *data)
+{
+	u32 stage;
+
+	stage = btintel_pcie_rd_reg32(data, BTINTEL_PCIE_CSR_BOOT_STAGE_REG);
+	return stage != U32_MAX && (stage & BTINTEL_PCIE_CSR_BOOT_STAGE_OPFW) &&
+	       !(stage & (BTINTEL_PCIE_CSR_BOOT_STAGE_D3_STATE_READY |
+			  BTINTEL_PCIE_CSR_BOOT_STAGE_ABORT_HANDLER |
+			  BTINTEL_PCIE_CSR_BOOT_STAGE_DEVICE_HALTED));
+}
+
+static int btintel_pcie_retry_flr(struct btintel_pcie_data *data)
+{
+	int err, i = 0;
+
+	while ((err = btintel_pcie_perform_flr(data)) == -EAGAIN &&
+	       !test_bit(BTINTEL_PCIE_REMOVING, &data->flags) &&
+	       i++ < BTINTEL_PCIE_RESET_BUSY_RETRIES)
+		msleep(BTINTEL_PCIE_RESET_BUSY_DELAY_MS);
+
+	return err;
+}
+
+/* A failed reset leaves the original binding responsible for recovery. */
+static void btintel_pcie_reset_complete(struct btintel_pcie_data *data)
+{
+	clear_bit(BTINTEL_PCIE_COREDUMP_INPROGRESS, &data->flags);
+	clear_bit(BTINTEL_PCIE_FWTRIGGER_DUMP_INPROGRESS, &data->flags);
+	clear_bit(BTINTEL_PCIE_MAIL_BOX_INTR, &data->flags);
+	enable_work(&data->user_dump_req_work);
+	enable_work(&data->coredump_work);
+	enable_work(&data->hwexp_work);
+	enable_work(&data->fwtrigger_work);
+	enable_work(&data->mbox_work);
+	enable_delayed_work(&data->user_dump_work);
+	enable_delayed_work(&data->hw_rfkill_work);
+
+	if (!btintel_pcie_opfw_ready(data))
+		set_bit(BTINTEL_PCIE_CORE_HALTED, &data->flags);
+
+	guard(spinlock)(&data->irq_lock);
+	if (!test_bit(BTINTEL_PCIE_CORE_HALTED, &data->flags)) {
+		/* Ignore the reply to a dump cancelled by reset_work. */
+		btintel_pcie_wr_reg32(data,
+				      BTINTEL_PCIE_CSR_MSIX_HW_INT_CAUSES,
+				      BTINTEL_PCIE_MSIX_HW_INT_CAUSES_FWTRIG);
+		btintel_pcie_config_msix(data);
+		set_bit(BTINTEL_PCIE_HW_RFKILL_STATE_CHECK, &data->flags);
+		btintel_delayed_hw_rfkill(data, true);
+	}
+	clear_bit(BTINTEL_PCIE_RECOVERY_IN_PROGRESS, &data->flags);
 }
 
 static void btintel_pcie_reset_work(struct work_struct *wk)
@@ -5011,6 +5203,7 @@ static void btintel_pcie_reset_work(struct work_struct *wk)
 	struct btintel_pcie_data *data =
 		container_of(wk, struct btintel_pcie_data, reset_work);
 	struct pci_dev *pdev = data->pdev;
+	int err;
 
 	pci_lock_rescan_remove();
 
@@ -5040,32 +5233,12 @@ static void btintel_pcie_reset_work(struct work_struct *wk)
 	clear_bit(BTINTEL_PCIE_USER_TRIGGERED_DUMP, &data->flags);
 	bt_dev_dbg(data->hdev, "Release bluetooth interface");
 
-	/* Both reset paths follow the same contract: on success they
-	 * destroy 'data' via device_reprobe() (a fresh probe re-INIT_WORKs
-	 * the dump workers with disable count 0), so enable_work() must
-	 * NOT be called on the success path. Only the FLR path can fail
-	 * with 'data' still alive, in which case we balance the
-	 * disable_work_sync() calls above so a later successful reset is
-	 * not permanently blocked.
-	 *
-	 * pci_lock_rescan_remove() (held above) serializes against PCI
-	 * device addition/removal (hotplug), so no device can be added to
-	 * or removed from the bus list while this code runs.
-	 */
-	if (data->reset_type == BTINTEL_PCIE_IOSF_PRR_PLDR) {
-		btintel_pcie_perform_pldr(data);
-		goto out;
-	}
-
-	if (btintel_pcie_perform_flr(data)) {
-		enable_work(&data->user_dump_req_work);
-		enable_work(&data->coredump_work);
-		enable_work(&data->hwexp_work);
-		enable_work(&data->fwtrigger_work);
-		enable_work(&data->mbox_work);
-		enable_delayed_work(&data->user_dump_work);
-		enable_delayed_work(&data->hw_rfkill_work);
-	}
+	if (data->reset_type == BTINTEL_PCIE_IOSF_PRR_PLDR)
+		err = btintel_pcie_perform_pldr(data);
+	else
+		err = btintel_pcie_retry_flr(data);
+	if (err)
+		btintel_pcie_reset_complete(data);
 
 out:
 	pci_dev_put(pdev);
@@ -5089,10 +5262,7 @@ out:
  *     in-flight one (whose recovery will reinitialize the device
  *     regardless of the dropped trigger's variant).
  *
- * The bit is cleared only by .remove() / re-probe via fresh devm
- * allocation, which is the intended one-shot semantics: a reset
- * tears down and re-probes 'data', so there is no "in-flight"
- * reset to follow up after device_reprobe() succeeds.
+ * A failed reset releases the claim after restoring the workers.
  */
 static void btintel_pcie_request_reset(struct btintel_pcie_data *data,
 				       enum btintel_pcie_reset_type type)
@@ -5106,7 +5276,10 @@ static void btintel_pcie_request_reset(struct btintel_pcie_data *data,
 	data->reset_type = type;
 
 	pci_dev_get(data->pdev);
-	schedule_work(&data->reset_work);
+	if (!queue_work(btintel_pcie_reset_wq, &data->reset_work)) {
+		pci_dev_put(data->pdev);
+		clear_bit(BTINTEL_PCIE_RECOVERY_IN_PROGRESS, &data->flags);
+	}
 }
 
 static void btintel_pcie_hci_reset(struct hci_dev *hdev)
@@ -5477,9 +5650,18 @@ static void btintel_pcie_remove(struct pci_dev *pdev)
 	 * within the reset work itself (PLDR device_reprobe path) to avoid
 	 * deadlock. current_work() returns the work_struct of the caller if
 	 * we are in a workqueue context.
+	 *
+	 * If a queued reset_work is cancelled before it runs, release the
+	 * pci_dev reference that it owned.
 	 */
-	if (current_work() != &data->reset_work)
-		disable_work_sync(&data->reset_work);
+	if (current_work() != &data->reset_work) {
+		/* Tell a running reset_work to stop retrying the device lock
+		 * that remove() holds.
+		 */
+		set_bit(BTINTEL_PCIE_REMOVING, &data->flags);
+		if (disable_work_sync(&data->reset_work))
+			pci_dev_put(pdev);
+	}
 
 	btintel_pcie_mask_hw_rfkill(data);
 	btintel_pcie_synchronize_irqs(data);
@@ -5993,12 +6175,26 @@ static struct pci_driver btintel_pcie_driver = {
 
 static int __init btintel_pcie_init(void)
 {
-	return pci_register_driver(&btintel_pcie_driver);
+	int err;
+
+	btintel_pcie_reset_wq = alloc_workqueue(KBUILD_MODNAME "_reset",
+					       WQ_UNBOUND, 0);
+	if (!btintel_pcie_reset_wq)
+		return -ENOMEM;
+
+	err = pci_register_driver(&btintel_pcie_driver);
+	if (err)
+		destroy_workqueue(btintel_pcie_reset_wq);
+	return err;
 }
 
 static void __exit btintel_pcie_exit(void)
 {
 	pci_unregister_driver(&btintel_pcie_driver);
+	/* A worker that detached its own device during reprobe may still
+	 * be using the recovery list after driver unregistration.
+	 */
+	destroy_workqueue(btintel_pcie_reset_wq);
 	btintel_pcie_free_restart_list();
 }
 
