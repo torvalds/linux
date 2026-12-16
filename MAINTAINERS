@@ -5729,7 +5729,10 @@ F:	drivers/pmdomain/bcm/bcm-pmb.c
 F:	include/dt-bindings/soc/bcm-pmb.h
 
 BROADCOM SPECIFIC AMBA DRIVER (BCMA)
+M:	Florian Fainelli <florian.fainelli@broadcom.com>
 M:	Rafał Miłecki <zajec5@gmail.com>
+R:	Broadcom internal kernel review list <bcm-kernel-feedback-list@broadcom.com>
+T:	git https://github.com/broadcom/stblinux.git
 L:	linux-wireless@vger.kernel.org
 S:	Maintained
 F:	drivers/bcma/
