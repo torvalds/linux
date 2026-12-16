@@ -1582,6 +1582,9 @@ static inline void __ublk_complete_rq(struct request *req, struct ublk_io *io,
 
 	if (io->res < 0) {
 		res = errno_to_blk_status(io->res);
+		/* only valid with REQ_NOWAIT, which the server never sees */
+		if (res == BLK_STS_AGAIN)
+			res = BLK_STS_IOERR;
 		goto exit;
 	}
 
