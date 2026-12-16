@@ -1656,7 +1656,24 @@ static char *read_name_at(int fd, u64 off)
 	return NULL;
 }
 
-static int read_symbol_names(struct dso *dso, int fd, struct symbol **syms, size_t nr)
+#define LAZY_NAME_READ_BUF_SIZE	(32 * 1024)
+#define LAZY_NAME_BULK_MIN	8
+
+static int load_raw_symbol_name(struct dso *dso, struct symbol *sym, const char *raw)
+{
+	char *name = dso__demangle_sym(dso, /*kmodule=*/0, raw);
+
+	if (!name) {
+		name = strdup(raw);
+		if (!name)
+			return -1;
+	}
+	symbol__set_loaded_name(sym, name);
+	return 0;
+}
+
+static int read_symbol_names_unbuffered(struct dso *dso, int fd,
+					struct symbol **syms, size_t nr)
 {
 	int err = 0;
 
@@ -1679,6 +1696,116 @@ static int read_symbol_names(struct dso *dso, int fd, struct symbol **syms, size
 		}
 		symbol__set_loaded_name(syms[i], name);
 	}
+	return err;
+}
+
+static int cmp_sym_name_off(const void *a, const void *b)
+{
+	const struct symbol *sa = *(const struct symbol *const *)a;
+	const struct symbol *sb = *(const struct symbol *const *)b;
+
+	if (sa->name_off < sb->name_off)
+		return -1;
+	if (sa->name_off > sb->name_off)
+		return 1;
+	return 0;
+}
+
+static int load_buffered_lazy_name(struct dso *dso, int fd, struct symbol *sym,
+				   char *buf, u64 *buf_off, size_t *buf_len)
+{
+	u64 off;
+	const char *raw = NULL;
+
+	if (!symbol__needs_lazy_name(sym))
+		return 0;
+	off = sym->name_off;
+
+	if (*buf_len > 0 && off >= *buf_off && off - *buf_off < *buf_len) {
+		size_t pos = off - *buf_off;
+
+		if (memchr(buf + pos, '\0', *buf_len - pos))
+			raw = buf + pos;
+	}
+	if (!raw) {
+		size_t filled = 0;
+
+		while (filled < LAZY_NAME_READ_BUF_SIZE) {
+			ssize_t n = pread(fd, buf + filled,
+					  LAZY_NAME_READ_BUF_SIZE - filled,
+					  off + filled);
+
+			if (n < 0) {
+				if (errno == EINTR)
+					continue;
+				*buf_len = 0;
+				pr_debug("%s: cannot read the symbol name at %#" PRIx64 "\n",
+					 dso__long_name(dso), off);
+				return -1;
+			}
+			if (n == 0)
+				break;
+			if (memchr(buf + filled, '\0', n)) {
+				filled += n;
+				raw = buf;
+				break;
+			}
+			filled += n;
+		}
+		*buf_off = off;
+		*buf_len = filled;
+		if (!raw) {
+			if (filled == LAZY_NAME_READ_BUF_SIZE)
+				return read_symbol_names_unbuffered(dso, fd, &sym, 1);
+
+			pr_debug("%s: cannot read the symbol name at %#" PRIx64 "\n",
+				 dso__long_name(dso), off);
+			return -1;
+		}
+	}
+
+	return load_raw_symbol_name(dso, sym, raw);
+}
+
+static int read_symbol_names(struct dso *dso, int fd, struct symbol **syms, size_t nr)
+{
+	struct symbol **sorted;
+	char *buf;
+	size_t lazy_cnt = 0, idx = 0, buf_len = 0;
+	u64 buf_off = 0;
+	int err = 0;
+
+	for (size_t i = 0; i < nr; i++) {
+		if (symbol__needs_lazy_name(syms[i]))
+			lazy_cnt++;
+	}
+	if (lazy_cnt == 0)
+		return 0;
+	if (lazy_cnt < LAZY_NAME_BULK_MIN)
+		return read_symbol_names_unbuffered(dso, fd, syms, nr);
+
+	sorted = malloc(lazy_cnt * sizeof(*sorted));
+	buf = malloc(LAZY_NAME_READ_BUF_SIZE);
+	if (!sorted || !buf) {
+		free(sorted);
+		free(buf);
+		return read_symbol_names_unbuffered(dso, fd, syms, nr);
+	}
+
+	for (size_t i = 0; i < nr; i++) {
+		if (symbol__needs_lazy_name(syms[i]))
+			sorted[idx++] = syms[i];
+	}
+	qsort(sorted, lazy_cnt, sizeof(*sorted), cmp_sym_name_off);
+
+	for (size_t i = 0; i < lazy_cnt; i++) {
+		if (load_buffered_lazy_name(dso, fd, sorted[i], buf,
+					    &buf_off, &buf_len) < 0)
+			err = -1;
+	}
+
+	free(buf);
+	free(sorted);
 	return err;
 }
 
