@@ -976,12 +976,14 @@ set_fattr:
 		if (err)
 			goto out;
 
-		if (ni->flags != fattr) {
-			ni->flags = fattr;
+		if ((ni->flags ^ fattr) & FILE_ATTR_READONLY) {
 			if (fattr & FILE_ATTR_READONLY)
 				inode->i_mode &= ~0222;
 			else
 				inode->i_mode |= 0222;
+		}
+		if (ni->flags != fattr) {
+			ni->flags = fattr;
 			NInoSetFileNameDirty(ni);
 			mark_inode_dirty(inode);
 		}
