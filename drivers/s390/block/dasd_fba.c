@@ -42,9 +42,9 @@ struct dasd_fba_private {
 };
 
 static struct ccw_device_id dasd_fba_ids[] = {
-	{ CCW_DEVICE_DEVTYPE (0x6310, 0, 0x9336, 0), .driver_info = 0x1},
-	{ CCW_DEVICE_DEVTYPE (0x3880, 0, 0x3370, 0), .driver_info = 0x2},
-	{ /* end of list */ },
+	{CCW_DEVICE_DEVTYPE(0x6310, 0, 0x9336, 0), .driver_info = 0x1},
+	{CCW_DEVICE_DEVTYPE(0x3880, 0, 0x3370, 0), .driver_info = 0x2},
+	{/* end of list */ },
 };
 
 MODULE_DEVICE_TABLE(ccw, dasd_fba_ids);
@@ -72,14 +72,14 @@ static struct ccw_driver dasd_fba_driver = {
 };
 
 static void
-define_extent(struct ccw1 * ccw, struct DE_fba_data *data, int rw,
+define_extent(struct ccw1 *ccw, struct DE_fba_data *data, int rw,
 	      int blksize, int beg, int nr)
 {
 	ccw->cmd_code = DASD_FBA_CCW_DEFINE_EXTENT;
 	ccw->flags = 0;
 	ccw->count = 16;
 	ccw->cda = virt_to_dma32(data);
-	memset(data, 0, sizeof (struct DE_fba_data));
+	memset(data, 0, sizeof(struct DE_fba_data));
 	if (rw == WRITE)
 		(data->mask).perm = 0x0;
 	else if (rw == READ)
@@ -92,14 +92,14 @@ define_extent(struct ccw1 * ccw, struct DE_fba_data *data, int rw,
 }
 
 static void
-locate_record(struct ccw1 * ccw, struct LO_fba_data *data, int rw,
+locate_record(struct ccw1 *ccw, struct LO_fba_data *data, int rw,
 	      int block_nr, int block_ct)
 {
 	ccw->cmd_code = DASD_FBA_CCW_LOCATE;
 	ccw->flags = 0;
 	ccw->count = 8;
 	ccw->cda = virt_to_dma32(data);
-	memset(data, 0, sizeof (struct LO_fba_data));
+	memset(data, 0, sizeof(struct LO_fba_data));
 	if (rw == WRITE)
 		data->operation.cmd = 0x5;
 	else if (rw == READ)
@@ -120,20 +120,17 @@ dasd_fba_check_characteristics(struct dasd_device *device)
 
 	if (!private) {
 		private = kzalloc_obj(*private, GFP_KERNEL | GFP_DMA);
-		if (!private) {
-			dev_warn(&device->cdev->dev,
-				 "Allocating memory for private DASD "
-				 "data failed\n");
+		if (!private)
 			return -ENOMEM;
-		}
+
 		device->private = private;
 	} else {
 		memset(private, 0, sizeof(*private));
 	}
 	block = dasd_alloc_block();
 	if (IS_ERR(block)) {
-		DBF_EVENT_DEVID(DBF_WARNING, cdev, "%s", "could not allocate "
-				"dasd block structure");
+		DBF_EVENT_DEVID(DBF_WARNING, cdev, "%s",
+				"could not allocate dasd block structure");
 		device->private = NULL;
 		kfree(private);
 		return PTR_ERR(block);
@@ -145,8 +142,8 @@ dasd_fba_check_characteristics(struct dasd_device *device)
 	rc = dasd_generic_read_dev_chars(device, DASD_FBA_MAGIC,
 					 &private->rdc_data, 32);
 	if (rc) {
-		DBF_EVENT_DEVID(DBF_WARNING, cdev, "Read device "
-				"characteristics returned error %d", rc);
+		DBF_EVENT_DEVID(DBF_WARNING, cdev,
+				"Read device characteristics returned error %d", rc);
 		device->block = NULL;
 		dasd_free_block(block);
 		device->private = NULL;
@@ -166,8 +163,7 @@ dasd_fba_check_characteristics(struct dasd_device *device)
 	dasd_set_feature(cdev, DASD_FEATURE_DISCARD, 1);
 
 	dev_info(&device->cdev->dev,
-		 "New FBA DASD %04X/%02X (CU %04X/%02X) with %d MB "
-		 "and %d B/blk%s\n",
+		 "New FBA DASD %04X/%02X (CU %04X/%02X) with %d MB and %d B/blk%s\n",
 		 cdev->id.dev_type,
 		 cdev->id.dev_model,
 		 cdev->id.cu_type,
@@ -210,13 +206,13 @@ static int dasd_fba_fill_geometry(struct dasd_block *block,
 }
 
 static dasd_erp_fn_t
-dasd_fba_erp_action(struct dasd_ccw_req * cqr)
+dasd_fba_erp_action(struct dasd_ccw_req *cqr)
 {
 	return dasd_default_erp_action;
 }
 
 static dasd_erp_fn_t
-dasd_fba_erp_postaction(struct dasd_ccw_req * cqr)
+dasd_fba_erp_postaction(struct dasd_ccw_req *cqr)
 {
 	if (cqr->function == dasd_default_erp_action)
 		return dasd_default_erp_postaction;
@@ -439,11 +435,11 @@ static struct dasd_ccw_req *dasd_fba_build_cp_regular(
 	unsigned int blksize, off;
 	unsigned char cmd;
 
-	if (rq_data_dir(req) == READ) {
+	if (rq_data_dir(req) == READ)
 		cmd = DASD_FBA_CCW_READ;
-	} else if (rq_data_dir(req) == WRITE) {
+	else if (rq_data_dir(req) == WRITE)
 		cmd = DASD_FBA_CCW_WRITE;
-	} else
+	else
 		return ERR_PTR(-EINVAL);
 	blksize = block->bp_block;
 	/* Calculate record id of first and last block. */
@@ -458,7 +454,7 @@ static struct dasd_ccw_req *dasd_fba_build_cp_regular(
 			/* Fba can only do full blocks. */
 			return ERR_PTR(-EINVAL);
 		count += bv.bv_len >> (block->s2b_shift + 9);
-		if (idal_is_needed (page_address(bv.bv_page), bv.bv_len))
+		if (idal_is_needed(page_address(bv.bv_page), bv.bv_len))
 			cidaw += bv.bv_len / blksize;
 	}
 	/* Paranoia. */
@@ -614,8 +610,8 @@ static void dasd_fba_handle_terminated_request(struct dasd_ccw_req *cqr)
 };
 
 static int
-dasd_fba_fill_info(struct dasd_device * device,
-		   struct dasd_information2_t * info)
+dasd_fba_fill_info(struct dasd_device *device,
+		   struct dasd_information2_t *info)
 {
 	struct dasd_fba_private *private = device->private;
 
@@ -638,8 +634,8 @@ dasd_fba_dump_sense_dbf(struct dasd_device *device, struct irb *irb,
 	sense = (u64 *) dasd_get_sense(irb);
 	if (sense) {
 		DBF_DEV_EVENT(DBF_EMERG, device,
-			      "%s: %s %02x%02x%02x %016llx %016llx %016llx "
-			      "%016llx", reason,
+			      "%s: %s %02x%02x%02x %016llx %016llx %016llx %016llx",
+			      reason,
 			      scsw_is_tm(&irb->scsw) ? "t" : "c",
 			      scsw_cc(&irb->scsw), scsw_cstat(&irb->scsw),
 			      scsw_dstat(&irb->scsw), sense[0], sense[1],
@@ -652,7 +648,7 @@ dasd_fba_dump_sense_dbf(struct dasd_device *device, struct irb *irb,
 
 
 static void
-dasd_fba_dump_sense(struct dasd_device *device, struct dasd_ccw_req * req,
+dasd_fba_dump_sense(struct dasd_device *device, struct dasd_ccw_req *req,
 		    struct irb *irb)
 {
 	struct ccw1 *act, *end, *last;
@@ -692,7 +688,8 @@ dasd_fba_dump_sense(struct dasd_device *device, struct dasd_ccw_req * req,
 	/* dump the Channel Program */
 	/* print first CCWs (maximum 8) */
 	act = req->cpaddr;
-	for (last = act; last->flags & (CCW_FLAG_CC | CCW_FLAG_DC); last++);
+	for (last = act; last->flags & (CCW_FLAG_CC | CCW_FLAG_DC); last++)
+		;
 	end = min(act + 8, last);
 	len = sprintf(page, "Related CP in req: %px\n", req);
 	while (act <= end) {
