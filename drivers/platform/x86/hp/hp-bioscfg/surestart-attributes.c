@@ -67,7 +67,7 @@ static ssize_t audit_log_entries_show(struct kobject *kobj,
 	 * The show() api will not work if the audit logs ever go
 	 * beyond 4KB
 	 */
-	if (count * LOG_ENTRY_SIZE > PAGE_SIZE)
+	if (count > LOG_MAX_ENTRIES || count > PAGE_SIZE / LOG_ENTRY_SIZE)
 		return -EIO;
 
 	/*
