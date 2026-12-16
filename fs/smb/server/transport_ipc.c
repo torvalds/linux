@@ -69,7 +69,8 @@ struct ipc_msg_table_entry {
 	unsigned int		msg_sz;
 };
 
-static struct delayed_work ipc_timer_work;
+static void ipc_timer_heartbeat(struct work_struct *work);
+static DECLARE_DELAYED_WORK(ipc_timer_work, ipc_timer_heartbeat);
 
 static int handle_startup_event(struct sk_buff *skb, struct genl_info *info);
 static int handle_unsupported_event(struct sk_buff *skb, struct genl_info *info);
@@ -1056,7 +1057,6 @@ int ksmbd_ipc_init(void)
 	int ret = 0;
 
 	ksmbd_nl_init_fixup();
-	INIT_DELAYED_WORK(&ipc_timer_work, ipc_timer_heartbeat);
 
 	ret = genl_register_family(&ksmbd_genl_family);
 	if (ret) {
