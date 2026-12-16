@@ -2956,7 +2956,6 @@ struct b53_chip_data {
 	u16 vlans;
 	u16 enabled_ports;
 	u8 imp_port;
-	u8 cpu_port;
 	u8 vta_regs[3];
 	u8 arl_bins;
 	u16 arl_buckets;
@@ -3269,7 +3268,6 @@ static const struct b53_chip_data b53_switch_chips[] = {
 		.vlans = 4096,
 		.enabled_ports = 0x12f,
 		.imp_port = 8,
-		.cpu_port = B53_CPU_PORT,
 		.vta_regs = B53_VTA_REGS,
 		.arl_bins = 4,
 		.arl_buckets = 1024,
