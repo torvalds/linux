@@ -1664,7 +1664,7 @@ void mptcpv6_handle_mapped(struct sock *sk, bool mapped)
 		return;
 
 	subflow->icsk_af_ops = icsk->icsk_af_ops;
-	icsk->icsk_af_ops = target;
+	WRITE_ONCE(icsk->icsk_af_ops, target);
 }
 #endif
 
