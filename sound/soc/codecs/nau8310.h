@@ -415,6 +415,7 @@
 #define NAU8310_I2C_DEVICE_ID_MASK		(0x7f << NAU8310_I2C_DEVICE_ID_SFT)
 #define NAU8310_REG_SI_REV_MASK			0xff
 #define NAU8310_REG_SI_REV_G10			0xe1
+#define NAU8310_REG_SI_REV_G10VGT		0xe2
 #define NAU8310_REG_SI_REV_G20			0x61
 
 /* BIAS_ADJ (0x60) */
@@ -576,12 +577,20 @@ enum {
 	NAU8310_CLK_ID_INT,
 };
 
+struct nau8310_chip_cfg {
+	bool boost;
+	unsigned int adc_osr;
+	unsigned int seg_thld;
+	unsigned int temp_comp_ctrl;
+	unsigned int vbat_ctrl;
+};
+
 struct nau8310 {
 	struct device *dev;
 	struct regmap *regmap;
 	struct mutex lock;
 	struct snd_soc_dapm_context *dapm;
-	char silicon_id;
+	const struct nau8310_chip_cfg *cfg;
 	int mclk;
 	int vref_impedance_ohms;
 	int dac_vref_microvolt;

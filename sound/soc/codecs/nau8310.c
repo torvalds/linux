@@ -1063,7 +1063,7 @@ static int nau8310_hw_params(struct snd_pcm_substream *substream,
 	}
 	ret = nau8310_clock_config(nau8310, fs, nau8310->mclk);
 	if (ret)
-		return -EINVAL;
+		return ret;
 
 	switch (params_width(params)) {
 	case 16:
@@ -1721,8 +1721,9 @@ static void nau8310_set_boost_ctrl(struct nau8310 *nau8310)
 
 static void nau8310_init_regs(struct nau8310 *nau8310)
 {
+	const struct nau8310_chip_cfg *cfg = nau8310->cfg;
 	struct regmap *regmap = nau8310->regmap;
-	unsigned int clk_det = 0, ana_ctrl = 0;
+	unsigned int clk_det = 0;
 
 	/* Latch IIC LSB value */
 	regmap_write(regmap, NAU8310_R02_I2C_ADDR, 0x0001);
@@ -1760,8 +1761,7 @@ static void nau8310_init_regs(struct nau8310 *nau8310)
 	 */
 	regmap_update_bits(regmap, NAU8310_R28_ADC_RATE,
 		NAU8310_I2S_MODE | NAU8310_ADC_SYNC_DOWN_MASK,
-		(nau8310->normal_iis_data << NAU8310_I2S_MODE_SFT) |
-		NAU8310_ADC_SYNC_DOWN_64);
+		(nau8310->normal_iis_data << NAU8310_I2S_MODE_SFT) | cfg->adc_osr);
 	regmap_update_bits(regmap, NAU8310_R29_DAC_CTRL1,
 		NAU8310_DAC_OVERSAMPLE_MASK, NAU8310_DAC_OVERSAMPLE_64);
 	/* Enable auto attenuation for better output signal */
@@ -1777,6 +1777,8 @@ static void nau8310_init_regs(struct nau8310 *nau8310)
 	regmap_update_bits(regmap, NAU8310_R2E_ALC_CTRL3,
 		NAU8310_LIM_MDE_MASK | NAU8310_VBAT_THLD_MASK,
 		(0x3 << NAU8310_LIM_MDE_SFT) | (0x18 << NAU8310_VBAT_THLD_SFT));
+	/* Set ALC segment threshold */
+	regmap_write(regmap, NAU8310_R2F_ALC_CTRL4, cfg->seg_thld);
 
 	if (!nau8310->clock_detection)
 		clk_det |= NAU8310_CLKPWRUP_DIS;
@@ -1791,8 +1793,8 @@ static void nau8310_init_regs(struct nau8310 *nau8310)
 		(nau8310->boost_target_limit << NAU8310_BSTLIMIT_SFT) |
 		nau8310->boost_target_margin);
 	/* Temperature compensation */
-	regmap_update_bits(regmap, NAU8310_R30_TEMP_COMP_CTRL,
-		NAU8310_TEMP_COMP_ACT2_MASK, 0);
+	regmap_write(regmap, NAU8310_R30_TEMP_COMP_CTRL, cfg->temp_comp_ctrl);
+
 	/* Low pass filter control */
 	regmap_update_bits(regmap, NAU8310_R33_LPF_CTRL,
 		NAU8310_LPF_IN1_EN | NAU8310_LPF_IN1_TC_MASK |
@@ -1830,15 +1832,8 @@ static void nau8310_init_regs(struct nau8310 *nau8310)
 		(0x2 << NAU8310_BSTSLEWPON_SFT) | (0x2 << NAU8310_BSTSLEWNON_SFT) |
 		(0x1 << NAU8310_BSTSLEWNOFF_SFT) | 0x4);
 
-	if (nau8310->silicon_id == NAU8310_REG_SI_REV_G10)
-		/* Peak Current 4A, Low Voltage 2.8V */
-		ana_ctrl = (0x11 << NAU8310_VBAT_PCL_SFT) | (0xf << NAU8310_VBAT_THD_SFT);
-	else if (nau8310->silicon_id == NAU8310_REG_SI_REV_G20)
-		/* Peak Current 1A, Low Voltage 3.6V */
-		ana_ctrl = (0x7 << NAU8310_VBAT_THD_SFT);
-
 	regmap_update_bits(regmap, NAU8310_R6B_ANALOG_CONTROL_8,
-		NAU8310_VBAT_PCL_MASK | NAU8310_VBAT_THD_MASK, ana_ctrl);
+		NAU8310_VBAT_PCL_MASK | NAU8310_VBAT_THD_MASK, cfg->vbat_ctrl);
 
 	/* current limiting for low VBAT level */
 	regmap_update_bits(regmap, NAU8310_R6C_ANALOG_CONTROL_9,
@@ -1933,7 +1928,7 @@ static int nau8310_read_device_properties(struct nau8310 *nau8310)
 		device_property_read_bool(dev, "nuvoton,clock-det-data");
 	nau8310->temp_compensation =
 		device_property_read_bool(dev, "nuvoton,temp-compensation");
-	if (nau8310->silicon_id == NAU8310_REG_SI_REV_G10) {
+	if (nau8310->cfg->boost) {
 		ret = device_property_read_u32(dev, "nuvoton,boost-delay-ms",
 			&nau8310->boost_delay_ms);
 		if (ret)
@@ -1980,11 +1975,41 @@ static int nau8310_read_device_properties(struct nau8310 *nau8310)
 	return 0;
 }
 
+/*
+ * vbat_ctrl configuration by silicon revision:
+ * G10 / G10VGT: Peak Current 4A, Low Voltage 2.8V
+ * G20: Peak Current 1A, Low Voltage 3.6V
+ */
+static const struct nau8310_chip_cfg nau8310_cfg = {
+	.boost = true,
+	.adc_osr = NAU8310_ADC_SYNC_DOWN_64,
+	.seg_thld = 0x00bf,
+	.temp_comp_ctrl = 0x7d00,
+	.vbat_ctrl = (0x11 << NAU8310_VBAT_PCL_SFT) | (0xf << NAU8310_VBAT_THD_SFT),
+};
+
+static const struct nau8310_chip_cfg nau8310vgt_cfg = {
+	.boost = true,
+	.adc_osr = NAU8310_ADC_SYNC_DOWN_128,
+	.seg_thld = 0x017f,
+	.temp_comp_ctrl = 0x7545,
+	.vbat_ctrl = (0x11 << NAU8310_VBAT_PCL_SFT) | (0xf << NAU8310_VBAT_THD_SFT),
+};
+
+static const struct nau8310_chip_cfg nau8320_cfg = {
+	.boost = false,
+	.adc_osr = NAU8310_ADC_SYNC_DOWN_64,
+	.seg_thld = 0x00bf,
+	.temp_comp_ctrl = 0x7d00,
+	.vbat_ctrl = (0x7 << NAU8310_VBAT_THD_SFT),
+};
+
 static int nau8310_i2c_probe(struct i2c_client *i2c)
 {
 	struct device *dev = &i2c->dev;
 	struct nau8310 *nau8310;
-	int ret, value, dev_id;
+	unsigned int value, silicon_id;
+	int ret, dev_id;
 
 	nau8310 = devm_kzalloc(dev, sizeof(*nau8310), GFP_KERNEL);
 	if (!nau8310)
@@ -2010,13 +2035,28 @@ static int nau8310_i2c_probe(struct i2c_client *i2c)
 		return ret;
 	}
 
+	silicon_id = value & NAU8310_REG_SI_REV_MASK;
 	dev_id = (int)(uintptr_t)i2c_get_match_data(i2c);
-	nau8310->silicon_id = value & NAU8310_REG_SI_REV_MASK;
-
-	if (dev_id != nau8310->silicon_id) {
-		dev_warn(dev, "Device Tree ID (0x%x) does not match hardware ID (0x%x)\n",
-			 dev_id, nau8310->silicon_id);
+	if ((dev_id & 0xf0) != (silicon_id & 0xf0)) {
+		dev_warn(dev, "Expected device ID (0x%x) does not match silicon ID (0x%x)\n",
+			dev_id, silicon_id);
 	}
+
+	switch (silicon_id) {
+	case NAU8310_REG_SI_REV_G10:
+		nau8310->cfg = &nau8310_cfg;
+		break;
+	case NAU8310_REG_SI_REV_G10VGT:
+		nau8310->cfg = &nau8310vgt_cfg;
+		break;
+	case NAU8310_REG_SI_REV_G20:
+		nau8310->cfg = &nau8320_cfg;
+		break;
+	default:
+		dev_err(dev, "Unknown NAU8310/20 silicon revision: 0x%02x\n", silicon_id);
+		return -ENODEV;
+	}
+
 	ret = nau8310_read_device_properties(nau8310);
 	if (ret)
 		return ret;
@@ -2043,8 +2083,8 @@ static const struct of_device_id nau8310_of_ids[] = {
 MODULE_DEVICE_TABLE(of, nau8310_of_ids);
 
 static const struct acpi_device_id nau8310_acpi_match[] = {
-	{ .id = "NVTN2000" },
-	{ .id = "NVTN2001" },
+	{ .id = "NVTN2000", .driver_data = (kernel_ulong_t)NAU8310_REG_SI_REV_G10 },
+	{ .id = "NVTN2001", .driver_data = (kernel_ulong_t)NAU8310_REG_SI_REV_G20 },
 	{}
 };
 MODULE_DEVICE_TABLE(acpi, nau8310_acpi_match);
