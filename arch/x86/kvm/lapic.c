@@ -1901,7 +1901,7 @@ static void limit_periodic_timer_frequency(struct kvm_lapic *apic)
 
 static void cancel_hv_timer(struct kvm_lapic *apic);
 
-static void cancel_apic_timer(struct kvm_lapic *apic)
+static bool cancel_apic_timer(struct kvm_lapic *apic)
 {
 	/*
 	 * Cancel the hypervisor timer *before* canceling the hrimter, as KVM
@@ -1914,23 +1914,37 @@ static void cancel_apic_timer(struct kvm_lapic *apic)
 		cancel_hv_timer(apic);
 	preempt_enable();
 	hrtimer_cancel(&apic->lapic_timer.timer);
+
+	if (!atomic_read(&apic->lapic_timer.pending))
+		return false;
+
 	atomic_set(&apic->lapic_timer.pending, 0);
+	return true;
 }
 
-static void __kvm_lapic_reset_timer(struct kvm_lapic *apic)
+static void __kvm_lapic_reset_timer(struct kvm_lapic *apic, bool is_full_reload)
 {
 	struct kvm_timer *ktimer = &apic->lapic_timer;
 
-	cancel_apic_timer(apic);
+	/*
+	 * Preserve expired_tscdeadline if the timer itself was NOT pending and
+	 * KVM isn't reloading all APIC state.  If a pending timer IRQ has been
+	 * moved from the timer to the PIR, IRR, or ISR, but hasn't been fully
+	 * delivered to the guest, then the expiration time is still needed by
+	 * kvm_wait_lapic_expire().  If the timer itself was pending, then that
+	 * pending IRQ has been canceled (and apic_timer_fn() already clobbered
+	 * expired_tscdeadline if there was an in-flight timer IRQ elsewhere).
+	 */
+	if (cancel_apic_timer(apic) || is_full_reload)
+		ktimer->expired_tscdeadline = 0;
 
 	ktimer->period = 0;
 	ktimer->target_expiration = 0;
-	ktimer->expired_tscdeadline = 0;
 }
 
-static void kvm_lapic_reset_timer(struct kvm_lapic *apic)
+static void kvm_lapic_reset_timer(struct kvm_lapic *apic, bool is_full_reload)
 {
-	__kvm_lapic_reset_timer(apic);
+	__kvm_lapic_reset_timer(apic, is_full_reload);
 	apic->lapic_timer.tscdeadline = 0;
 }
 
@@ -1959,7 +1973,7 @@ static void apic_update_lvtt(struct kvm_lapic *apic)
 	if (apic->lapic_timer.timer_mode != timer_mode) {
 		if (apic_lvtt_tscdeadline(apic) != (timer_mode ==
 				APIC_LVT_TIMER_TSCDEADLINE)) {
-			kvm_lapic_reset_timer(apic);
+			kvm_lapic_reset_timer(apic, false);
 			kvm_lapic_set_reg(apic, APIC_TMICT, 0);
 		}
 		apic->lapic_timer.timer_mode = timer_mode;
@@ -3052,7 +3066,7 @@ void kvm_lapic_reset(struct kvm_vcpu *vcpu, bool init_event)
 	if (!apic)
 		return;
 
-	kvm_lapic_reset_timer(apic);
+	kvm_lapic_reset_timer(apic, true);
 
 	/* The xAPIC ID is set at RESET even if the APIC was already enabled. */
 	if (!init_event)
@@ -3390,7 +3404,7 @@ int kvm_apic_set_state(struct kvm_vcpu *vcpu, struct kvm_lapic_state *s)
 		return r;
 	}
 
-	__kvm_lapic_reset_timer(apic);
+	__kvm_lapic_reset_timer(apic, true);
 
 	memcpy(vcpu->arch.apic->regs, s->regs, sizeof(*s));
 
