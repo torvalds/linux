@@ -434,7 +434,7 @@ static int rk817_probe(struct snd_soc_component *component)
 
 static void rk817_remove(struct snd_soc_component *component)
 {
-	snd_soc_component_exit_regmap(component);
+	component->regmap = NULL;
 }
 
 static const struct snd_soc_component_driver soc_codec_dev_rk817 = {

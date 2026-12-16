@@ -225,7 +225,7 @@ struct wcd_iir_filter_ctl {
 };
 
 struct msm8916_wcd_digital_priv {
-	struct clk *ahbclk, *mclk;
+	struct clk *mclk;
 };
 
 static const unsigned long rx_gain_reg[] = {
@@ -819,26 +819,6 @@ static const struct snd_soc_dapm_widget msm8916_wcd_digital_dapm_widgets[] = {
 
 };
 
-static int msm8916_wcd_digital_get_clks(struct platform_device *pdev,
-					struct msm8916_wcd_digital_priv	*priv)
-{
-	struct device *dev = &pdev->dev;
-
-	priv->ahbclk = devm_clk_get(dev, "ahbix-clk");
-	if (IS_ERR(priv->ahbclk)) {
-		dev_err(dev, "failed to get ahbix clk\n");
-		return PTR_ERR(priv->ahbclk);
-	}
-
-	priv->mclk = devm_clk_get(dev, "mclk");
-	if (IS_ERR(priv->mclk)) {
-		dev_err(dev, "failed to get mclk\n");
-		return PTR_ERR(priv->mclk);
-	}
-
-	return 0;
-}
-
 static int msm8916_wcd_digital_component_probe(struct snd_soc_component *component)
 {
 	struct msm8916_wcd_digital_priv *priv = dev_get_drvdata(component->dev);
@@ -1169,7 +1149,7 @@ static int msm8916_wcd_digital_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	void __iomem *base;
 	struct regmap *digital_map;
-	int ret;
+	struct clk *ahbclk;
 
 	priv = devm_kzalloc_obj(dev, *priv);
 	if (!priv)
@@ -1179,51 +1159,26 @@ static int msm8916_wcd_digital_probe(struct platform_device *pdev)
 	if (IS_ERR(base))
 		return PTR_ERR(base);
 
-	digital_map =
-	    devm_regmap_init_mmio(&pdev->dev, base,
-				  &msm8916_codec_regmap_config);
+	digital_map = devm_regmap_init_mmio(&pdev->dev, base,
+					    &msm8916_codec_regmap_config);
 	if (IS_ERR(digital_map))
 		return PTR_ERR(digital_map);
 
-	ret = msm8916_wcd_digital_get_clks(pdev, priv);
-	if (ret < 0)
-		return ret;
+	ahbclk = devm_clk_get_enabled(dev, "ahbix-clk");
+	if (IS_ERR(ahbclk))
+		return dev_err_probe(dev, PTR_ERR(ahbclk),
+				     "failed to get/enable ahbix clk\n");
 
-	ret = clk_prepare_enable(priv->ahbclk);
-	if (ret < 0) {
-		dev_err(dev, "failed to enable ahbclk %d\n", ret);
-		return ret;
-	}
-
-	ret = clk_prepare_enable(priv->mclk);
-	if (ret < 0) {
-		dev_err(dev, "failed to enable mclk %d\n", ret);
-		goto err_clk;
-	}
+	priv->mclk = devm_clk_get_enabled(dev, "mclk");
+	if (IS_ERR(priv->mclk))
+		return dev_err_probe(dev, PTR_ERR(priv->mclk),
+				     "failed to get/enable mclk\n");
 
 	dev_set_drvdata(dev, priv);
 
-	ret = devm_snd_soc_register_component(dev, &msm8916_wcd_digital,
-				      msm8916_wcd_digital_dai,
-				      ARRAY_SIZE(msm8916_wcd_digital_dai));
-	if (ret)
-		goto err_mclk;
-
-	return 0;
-
-err_mclk:
-	clk_disable_unprepare(priv->mclk);
-err_clk:
-	clk_disable_unprepare(priv->ahbclk);
-	return ret;
-}
-
-static void msm8916_wcd_digital_remove(struct platform_device *pdev)
-{
-	struct msm8916_wcd_digital_priv *priv = dev_get_drvdata(&pdev->dev);
-
-	clk_disable_unprepare(priv->mclk);
-	clk_disable_unprepare(priv->ahbclk);
+	return devm_snd_soc_register_component(dev, &msm8916_wcd_digital,
+					       msm8916_wcd_digital_dai,
+					       ARRAY_SIZE(msm8916_wcd_digital_dai));
 }
 
 static const struct of_device_id msm8916_wcd_digital_match_table[] = {
@@ -1239,7 +1194,6 @@ static struct platform_driver msm8916_wcd_digital_driver = {
 		   .of_match_table = msm8916_wcd_digital_match_table,
 	},
 	.probe = msm8916_wcd_digital_probe,
-	.remove = msm8916_wcd_digital_remove,
 };
 
 module_platform_driver(msm8916_wcd_digital_driver);

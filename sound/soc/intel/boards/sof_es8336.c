@@ -82,6 +82,7 @@ static const struct acpi_gpio_mapping acpi_speakers_enable_gpio0[] = {
 
 static const struct acpi_gpio_mapping acpi_speakers_enable_gpio1[] = {
 	{ "speakers-enable-gpios", &enable_gpio1, 1, ACPI_GPIO_QUIRK_ONLY_GPIOIO },
+	{ }
 };
 
 static const struct acpi_gpio_mapping acpi_enable_both_gpios[] = {

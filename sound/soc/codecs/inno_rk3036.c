@@ -24,13 +24,6 @@
 
 #include "inno_rk3036.h"
 
-struct rk3036_codec_priv {
-	void __iomem *base;
-	struct clk *pclk;
-	struct regmap *regmap;
-	struct device *dev;
-};
-
 static const DECLARE_TLV_DB_MINMAX(rk3036_codec_hp_tlv, -39, 0);
 
 static int rk3036_codec_antipop_info(struct snd_kcontrol *kcontrol,
@@ -412,26 +405,22 @@ static const struct regmap_config rk3036_codec_regmap_config = {
 
 static int rk3036_codec_platform_probe(struct platform_device *pdev)
 {
-	struct rk3036_codec_priv *priv;
 	struct device_node *of_node = pdev->dev.of_node;
 	void __iomem *base;
+	struct clk *pclk;
 	struct regmap *grf;
+	struct regmap *regmap;
 	int ret;
-
-	priv = devm_kzalloc_obj(&pdev->dev, *priv);
-	if (!priv)
-		return -ENOMEM;
 
 	base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(base))
 		return PTR_ERR(base);
 
-	priv->base = base;
-	priv->regmap = devm_regmap_init_mmio(&pdev->dev, priv->base,
-					     &rk3036_codec_regmap_config);
-	if (IS_ERR(priv->regmap)) {
+	regmap = devm_regmap_init_mmio(&pdev->dev, base,
+				       &rk3036_codec_regmap_config);
+	if (IS_ERR(regmap)) {
 		dev_err(&pdev->dev, "init regmap failed\n");
-		return PTR_ERR(priv->regmap);
+		return PTR_ERR(regmap);
 	}
 
 	grf = syscon_regmap_lookup_by_phandle(of_node, "rockchip,grf");
@@ -445,35 +434,14 @@ static int rk3036_codec_platform_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	priv->pclk = devm_clk_get(&pdev->dev, "acodec_pclk");
-	if (IS_ERR(priv->pclk))
-		return PTR_ERR(priv->pclk);
+	pclk = devm_clk_get_enabled(&pdev->dev, "acodec_pclk");
+	if (IS_ERR(pclk))
+		return dev_err_probe(&pdev->dev, PTR_ERR(pclk),
+				     "failed to get/enable clk\n");
 
-	ret = clk_prepare_enable(priv->pclk);
-	if (ret < 0) {
-		dev_err(&pdev->dev, "failed to enable clk\n");
-		return ret;
-	}
-
-	priv->dev = &pdev->dev;
-	dev_set_drvdata(&pdev->dev, priv);
-
-	ret = devm_snd_soc_register_component(&pdev->dev, &rk3036_codec_driver,
-				     rk3036_codec_dai_driver,
-				     ARRAY_SIZE(rk3036_codec_dai_driver));
-	if (ret) {
-		clk_disable_unprepare(priv->pclk);
-		dev_set_drvdata(&pdev->dev, NULL);
-	}
-
-	return ret;
-}
-
-static void rk3036_codec_platform_remove(struct platform_device *pdev)
-{
-	struct rk3036_codec_priv *priv = dev_get_drvdata(&pdev->dev);
-
-	clk_disable_unprepare(priv->pclk);
+	return devm_snd_soc_register_component(&pdev->dev, &rk3036_codec_driver,
+					       rk3036_codec_dai_driver,
+					       ARRAY_SIZE(rk3036_codec_dai_driver));
 }
 
 static const struct of_device_id rk3036_codec_of_match[] __maybe_unused = {
@@ -488,7 +456,6 @@ static struct platform_driver rk3036_codec_platform_driver = {
 		.of_match_table = of_match_ptr(rk3036_codec_of_match),
 	},
 	.probe = rk3036_codec_platform_probe,
-	.remove = rk3036_codec_platform_remove,
 };
 
 module_platform_driver(rk3036_codec_platform_driver);

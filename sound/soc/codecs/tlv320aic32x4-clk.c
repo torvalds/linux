@@ -399,7 +399,7 @@ static const struct clk_ops aic32x4_bdiv_ops = {
 	.recalc_rate = clk_aic32x4_div_recalc_rate,
 };
 
-static struct aic32x4_clkdesc aic32x4_clkdesc_array[] = {
+static const struct aic32x4_clkdesc aic32x4_clkdesc_array[] = {
 	{
 		.name = "pll",
 		.parent_names =
@@ -455,7 +455,7 @@ static struct aic32x4_clkdesc aic32x4_clkdesc_array[] = {
 };
 
 static struct clk *aic32x4_register_clk(struct device *dev,
-					struct aic32x4_clkdesc *desc)
+					const struct aic32x4_clkdesc *desc)
 {
 	struct clk_aic32x4 *priv;
 	struct clk_init_data init = {};
@@ -482,6 +482,10 @@ static struct clk *aic32x4_register_clk(struct device *dev,
 
 int aic32x4_register_clocks(struct device *dev, const char *mclk_name)
 {
+	const char * const pll_parents[] = { mclk_name, "bclk", "gpio", "din" };
+	const char * const clkin_parents[] = {
+		mclk_name, "bclk", "gpio", "pll"
+	};
 	int i;
 
 	/*
@@ -490,13 +494,16 @@ int aic32x4_register_clocks(struct device *dev, const char *mclk_name)
 	 * by DT nodes so that the connections can be set up in configuration
 	 * rather than code.
 	 */
-	aic32x4_clkdesc_array[0].parent_names =
-			(const char* []) { mclk_name, "bclk", "gpio", "din" };
-	aic32x4_clkdesc_array[1].parent_names =
-			(const char *[]) { mclk_name, "bclk", "gpio", "pll" };
+	for (i = 0; i < ARRAY_SIZE(aic32x4_clkdesc_array); ++i) {
+		struct aic32x4_clkdesc desc = aic32x4_clkdesc_array[i];
 
-	for (i = 0; i < ARRAY_SIZE(aic32x4_clkdesc_array); ++i)
-		aic32x4_register_clk(dev, &aic32x4_clkdesc_array[i]);
+		if (i == 0)
+			desc.parent_names = pll_parents;
+		else if (i == 1)
+			desc.parent_names = clkin_parents;
+
+		aic32x4_register_clk(dev, &desc);
+	}
 
 	return 0;
 }

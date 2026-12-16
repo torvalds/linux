@@ -7,7 +7,7 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: XMOS XVF3500 VocalFusion Voice Processor
 
 maintainers:
-  - Javier Carrasco <javier.carrasco@wolfvision.net>
+  - Javier Carrasco <javier.carrasco.cruz@gmail.com>
 
 description:
   The XMOS XVF3500 VocalFusion Voice Processor is a low-latency, 32-bit

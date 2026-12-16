@@ -306,9 +306,9 @@ static const struct snd_soc_dapm_route ak4497_intercon[] = {
 
 };
 
-static int ak4458_get_tdm_mode(struct ak4458_priv *ak4458)
+static int ak4458_get_tdm_mode(int slots, int slot_width)
 {
-	switch (ak4458->slots * ak4458->slot_width) {
+	switch (slots * slot_width) {
 	case 128:
 		return 1;
 	case 256:
@@ -440,7 +440,7 @@ static int ak4458_hw_params(struct snd_pcm_substream *substream,
 	 * Enable/disable Daisy Chain if in TDM mode and the number of played
 	 * channels is bigger than the maximum supported number of channels
 	 */
-	dchn = ak4458_get_tdm_mode(ak4458) &&
+	dchn = ak4458_get_tdm_mode(ak4458->slots, ak4458->slot_width) &&
 		(ak4458->fmt == SND_SOC_DAIFMT_DSP_B) &&
 		(channels > channels_max) ? AK4458_DCHAIN_MASK : 0;
 
@@ -549,16 +549,18 @@ static int ak4458_set_tdm_slot(struct snd_soc_dai *dai, unsigned int tx_mask,
 {
 	struct snd_soc_component *component = dai->component;
 	struct ak4458_priv *ak4458 = snd_soc_component_get_drvdata(component);
-	int mode;
+	int mode, ret;
+
+	mode = ak4458_get_tdm_mode(slots, slot_width) << AK4458_MODE_SHIFT;
+
+	/* A failed write may already have updated the register cache. */
+	ret = regmap_write_bits(ak4458->regmap, AK4458_0A_CONTROL6,
+				AK4458_MODE_MASK, mode);
+	if (ret)
+		return ret;
 
 	ak4458->slots = slots;
 	ak4458->slot_width = slot_width;
-
-	mode = ak4458_get_tdm_mode(ak4458) << AK4458_MODE_SHIFT;
-
-	snd_soc_component_update_bits(component, AK4458_0A_CONTROL6,
-			    AK4458_MODE_MASK,
-			    mode);
 
 	return 0;
 }
@@ -687,6 +689,8 @@ static int ak4458_runtime_resume(struct device *dev)
 	return 0;
 err:
 	regcache_cache_only(ak4458->regmap, true);
+	ak4458_reset(ak4458, true);
+
 	regulator_bulk_disable(ARRAY_SIZE(ak4458->supplies), ak4458->supplies);
 	return ret;
 }
@@ -782,6 +786,11 @@ static int ak4458_i2c_probe(struct i2c_client *i2c)
 		return ret;
 	}
 
+	ret = devm_pm_runtime_enable(&i2c->dev);
+	if (ret)
+		return ret;
+	regcache_cache_only(ak4458->regmap, true);
+
 	ret = devm_snd_soc_register_component(ak4458->dev,
 					      ak4458->drvdata->comp_drv,
 					      ak4458->drvdata->dai_drv, 1);
@@ -790,15 +799,7 @@ static int ak4458_i2c_probe(struct i2c_client *i2c)
 		return ret;
 	}
 
-	pm_runtime_enable(&i2c->dev);
-	regcache_cache_only(ak4458->regmap, true);
-
 	return 0;
-}
-
-static void ak4458_i2c_remove(struct i2c_client *i2c)
-{
-	pm_runtime_disable(&i2c->dev);
 }
 
 static const struct of_device_id ak4458_of_match[] = {
@@ -815,7 +816,6 @@ static struct i2c_driver ak4458_i2c_driver = {
 		.of_match_table = ak4458_of_match,
 		},
 	.probe = ak4458_i2c_probe,
-	.remove = ak4458_i2c_remove,
 };
 
 module_i2c_driver(ak4458_i2c_driver);

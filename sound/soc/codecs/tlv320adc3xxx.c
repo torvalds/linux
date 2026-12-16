@@ -1057,13 +1057,6 @@ static const struct gpio_chip adc3xxx_gpio_chip = {
 	.can_sleep		= 1,
 };
 
-static void adc3xxx_free_gpio(struct adc3xxx *adc3xxx)
-{
-#ifdef CONFIG_GPIOLIB
-	gpiochip_remove(&adc3xxx->gpio_chip);
-#endif
-}
-
 static void adc3xxx_init_gpio(struct adc3xxx *adc3xxx)
 {
 	int gpio, micbias;
@@ -1074,7 +1067,7 @@ static void adc3xxx_init_gpio(struct adc3xxx *adc3xxx)
 	adc3xxx->gpio_chip.parent = adc3xxx->dev;
 	adc3xxx->gpio_chip.base = -1;
 
-	ret = gpiochip_add_data(&adc3xxx->gpio_chip, adc3xxx);
+	ret = devm_gpiochip_add_data(adc3xxx->dev, &adc3xxx->gpio_chip, adc3xxx);
 	if (ret)
 		dev_err(adc3xxx->dev, "Failed to add gpios: %d\n", ret);
 
@@ -1508,7 +1501,6 @@ static void adc3xxx_i2c_remove(struct i2c_client *client)
 	struct adc3xxx *adc3xxx = i2c_get_clientdata(client);
 
 	clk_disable_unprepare(adc3xxx->mclk);
-	adc3xxx_free_gpio(adc3xxx);
 	snd_soc_unregister_component(&client->dev);
 }
 

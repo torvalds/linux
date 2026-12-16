@@ -441,7 +441,7 @@ static int pcm3168a_hw_params(struct snd_pcm_substream *substream,
 	struct pcm3168a_io_params *io_params = &pcm3168a->io_params[dai->id];
 	bool provider_mode, tdm_mode;
 	unsigned int format;
-	unsigned int reg, mask, ms, ms_shift, fmt, fmt_shift, ratio, tdm_slots;
+	unsigned int reg, mask, ms, ms_shift, fmt, fmt_shift, tdm_slots;
 	int i, num_scki_ratios, slot_width;
 
 	if (dai->id == PCM3168A_DAI_DAC) {
@@ -461,10 +461,10 @@ static int pcm3168a_hw_params(struct snd_pcm_substream *substream,
 	provider_mode = io_params->provider_mode;
 
 	if (provider_mode) {
-		ratio = pcm3168a->sysclk / params_rate(params);
+		unsigned int rate = params_rate(params);
 
 		for (i = 0; i < num_scki_ratios; i++) {
-			if (pcm3168a_scki_ratios[i] == ratio)
+			if (pcm3168a->sysclk == pcm3168a_scki_ratios[i] * rate)
 				break;
 		}
 
@@ -725,16 +725,11 @@ int pcm3168a_probe(struct device *dev, struct regmap *regmap)
 	dev_set_drvdata(dev, pcm3168a);
 
 	/*
-	 * Request the reset (connected to RST pin) gpio line as non exclusive
-	 * as the same reset line might be connected to multiple pcm3168a codec
-	 *
 	 * The RST is low active, we want the GPIO line to be high initially, so
 	 * request the initial level to LOW which in practice means DEASSERTED:
 	 * The deasserted level of GPIO_ACTIVE_LOW is HIGH.
 	 */
-	pcm3168a->gpio_rst = devm_gpiod_get_optional(dev, "reset",
-						GPIOD_OUT_LOW |
-						GPIOD_FLAGS_BIT_NONEXCLUSIVE);
+	pcm3168a->gpio_rst = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(pcm3168a->gpio_rst))
 		return dev_err_probe(dev, PTR_ERR(pcm3168a->gpio_rst),
 				     "failed to acquire RST gpio\n");
@@ -802,6 +797,7 @@ int pcm3168a_probe(struct device *dev, struct regmap *regmap)
 					      ARRAY_SIZE(pcm3168a->dai_drv));
 	if (ret) {
 		dev_err(dev, "failed to register component: %d\n", ret);
+		pm_runtime_disable(dev);
 		goto err_regulator;
 	}
 

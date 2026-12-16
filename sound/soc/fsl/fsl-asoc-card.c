@@ -744,6 +744,22 @@ static const struct fsl_asoc_card_pdata fsl_asoc_wm8962_pdata = {
 	.num_dapm_routes     = ARRAY_SIZE(audio_map),
 };
 
+/*
+ * MR-NAVQ95 quirk: codec uses external XTAL for clock generation.
+ * Otherwise, same configuration as the generic "fsl,imx-audio-wm8962".
+ */
+static const struct fsl_asoc_card_pdata fsl_asoc_navq95_wm8962_pdata = {
+	.codec_dai_name      = "wm8962",
+	.dai_fmt             = DAI_FMT_BASE | SND_SOC_DAIFMT_CBP_CFP,
+	.codec_mclk_id       = WM8962_SYSCLK_MCLK,
+	.has_pll             = true,
+	.codec_fll_id        = WM8962_SYSCLK_FLL,
+	.codec_pll_id        = WM8962_FLL_OSC,
+	.exclude_format      = SNDRV_PCM_FMTBIT_S20_3LE,
+	.dapm_routes         = audio_map,
+	.num_dapm_routes     = ARRAY_SIZE(audio_map),
+};
+
 static const struct fsl_asoc_card_pdata fsl_asoc_wm8960_pdata = {
 	.codec_dai_name      = "wm8960-hifi",
 	.dai_fmt             = DAI_FMT_BASE | SND_SOC_DAIFMT_CBP_CFP,
@@ -1030,8 +1046,8 @@ static int fsl_asoc_card_late_probe(struct snd_soc_card *card)
 	int ret;
 
 	/* Use the first rtd which carries the CPU+codec DAIs */
-	rtd = list_first_entry(&card->rtd_list,
-			       struct snd_soc_pcm_runtime, list);
+	rtd = list_first_entry(&card->rtd_list_head,
+			       struct snd_soc_pcm_runtime, rtd_list);
 
 	ret = fsl_asoc_card_init_jack(card);
 	if (ret)
@@ -1378,6 +1394,8 @@ static int fsl_asoc_card_probe(struct platform_device *pdev)
 	}
 
 asrc_fail:
+	if (asrc_pdev)
+		put_device(&asrc_pdev->dev);
 	of_node_put(asrc_np);
 	of_node_put(codec_np[0]);
 	of_node_put(codec_np[1]);
@@ -1403,6 +1421,7 @@ static const struct of_device_id fsl_asoc_card_dt_ids[] = {
 	{ .compatible = "fsl,imx-audio-nau8822",        .data = &fsl_asoc_nau8822_pdata },
 	{ .compatible = "fsl,imx-audio-wm8904",         .data = &fsl_asoc_wm8904_pdata },
 	{ .compatible = "fsl,imx-audio-spdif",          .data = &fsl_asoc_spdif_pdata },
+	{ .compatible = "fsl,imx95-navq-wm8962",        .data = &fsl_asoc_navq95_wm8962_pdata },
 	{}
 };
 MODULE_DEVICE_TABLE(of, fsl_asoc_card_dt_ids);

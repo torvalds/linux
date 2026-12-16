@@ -57,7 +57,7 @@ struct sof_ipc4_llp_reading {
 } __packed __aligned(4);
 
 /**
- * struct of sof_ipc4_llp_reading_extended - Extended llp info
+ * struct sof_ipc4_llp_reading_extended - Extended llp info
  * @llp_reading: Llp information in memory window
  * @tpd_low: Total processed data (low part)
  * @tpd_high: Total processed data (high part)

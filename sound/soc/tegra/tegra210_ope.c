@@ -333,6 +333,10 @@ static int tegra210_ope_probe(struct platform_device *pdev)
 	if (err < 0)
 		return err;
 
+	err = devm_pm_runtime_enable(dev);
+	if (err)
+		return err;
+
 	err = devm_snd_soc_register_component(dev, &tegra210_ope_cmpnt,
 					      tegra210_ope_dais,
 					      ARRAY_SIZE(tegra210_ope_dais));
@@ -340,14 +344,7 @@ static int tegra210_ope_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, err,
 				     "can't register OPE component\n");
 
-	pm_runtime_enable(dev);
-
 	return 0;
-}
-
-static void tegra210_ope_remove(struct platform_device *pdev)
-{
-	pm_runtime_disable(&pdev->dev);
 }
 
 static int tegra210_ope_runtime_suspend(struct device *dev)
@@ -405,7 +402,6 @@ static struct platform_driver tegra210_ope_driver = {
 		.pm = pm_ptr(&tegra210_ope_pm_ops),
 	},
 	.probe = tegra210_ope_probe,
-	.remove = tegra210_ope_remove,
 };
 module_platform_driver(tegra210_ope_driver)
 

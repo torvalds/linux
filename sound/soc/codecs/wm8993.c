@@ -1729,14 +1729,13 @@ static int wm8993_i2c_probe(struct i2c_client *i2c)
 			&soc_component_dev_wm8993, &wm8993_dai, 1);
 	if (ret != 0) {
 		dev_err(&i2c->dev, "Failed to register CODEC: %d\n", ret);
-		goto err_irq;
+		if (i2c->irq)
+			free_irq(i2c->irq, wm8993);
+		return ret;
 	}
 
 	return 0;
 
-err_irq:
-	if (i2c->irq)
-		free_irq(i2c->irq, wm8993);
 err_enable:
 	regulator_bulk_disable(ARRAY_SIZE(wm8993->supplies), wm8993->supplies);
 	return ret;
@@ -1748,7 +1747,6 @@ static void wm8993_i2c_remove(struct i2c_client *i2c)
 
 	if (i2c->irq)
 		free_irq(i2c->irq, wm8993);
-	regulator_bulk_disable(ARRAY_SIZE(wm8993->supplies), wm8993->supplies);
 }
 
 static const struct i2c_device_id wm8993_i2c_id[] = {

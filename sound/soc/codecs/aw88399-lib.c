@@ -202,7 +202,7 @@ static int aw_dev_check_sysst(struct aw_device *aw_dev)
 
 		if ((reg_val & (~AW88399_BIT_SYSST_CHECK_MASK) & check_val) != check_val) {
 			dev_err(aw_dev->dev, "check sysst fail, cnt=%d, reg_val=0x%04x, check:0x%x",
-				i, reg_val, AW88399_BIT_SYSST_NOSWS_CHECK);
+				i, reg_val, check_val);
 			usleep_range(AW88399_2000_US, AW88399_2000_US + 10);
 		} else {
 			return 0;
@@ -296,7 +296,7 @@ static int aw88399_dev_get_vcalk(struct aw88399 *aw88399, int16_t *vcalk)
 	else
 		vcalk_val = vcalkh_val | vcalkl_val;
 
-	if (vcalk_val & AW88399_EF_VSN_GESLP_SIGN_MASK)
+	if (vcalk_val & (~AW88399_EF_VSN_GESLP_SIGN_MASK))
 		vcalk_val = vcalk_val | AW88399_EF_VSN_GESLP_SIGN_NEG;
 	*vcalk = (int16_t)vcalk_val;
 
@@ -437,11 +437,13 @@ static int aw_dev_fw_crc_check(struct aw_device *aw_dev)
 	/* enable fw crc check */
 	ret = regmap_update_bits(aw_dev->regmap, AW88399_CRCCTRL_REG,
 		~AW88399_CRC_CODE_EN_MASK, AW88399_CRC_CODE_EN_ENABLE_VALUE);
+	if (ret)
+		return ret;
 
 	usleep_range(AW88399_2000_US, AW88399_2000_US + 10);
 
 	/* read crc check result */
-	regmap_read(aw_dev->regmap, AW88399_HAGCST_REG, &reg_val);
+	ret = regmap_read(aw_dev->regmap, AW88399_HAGCST_REG, &reg_val);
 	if (ret)
 		return ret;
 
@@ -957,7 +959,7 @@ static int aw_dev_update_reg_container(struct aw88399 *aw88399,
 			else
 				aw_dev->dsp_cfg = AW88399_DEV_DSP_WORK;
 
-			reg_val &= (AW88399_HMUTE_MASK | AW88399_PWDN_MASK |
+			reg_val &= (AW88399_HMUTE_MASK & AW88399_PWDN_MASK &
 						AW88399_DSPBY_MASK);
 			reg_val |= (AW88399_HMUTE_ENABLE_VALUE | AW88399_PWDN_POWER_DOWN_VALUE |
 						AW88399_DSPBY_BYPASS_VALUE);

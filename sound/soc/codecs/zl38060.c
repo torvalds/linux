@@ -534,7 +534,7 @@ static int zl38_bus_write(void *context, const void *data, size_t count)
 	memcpy(buf + len, data8 + 2, val_len);
 	len += val_len;
 
-	return spi_write(spi, buf, len);
+	return spi_write_then_read(spi, buf, len, NULL, 0);
 }
 
 static const struct regmap_bus zl38_regmap_bus = {

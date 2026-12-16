@@ -168,20 +168,29 @@ static const struct snd_kcontrol_new wm8731_input_mux_controls =
 SOC_DAPM_ENUM("Input Select", wm8731_insel_enum);
 
 static const struct snd_soc_dapm_widget wm8731_dapm_widgets[] = {
-SND_SOC_DAPM_SUPPLY("ACTIVE",WM8731_ACTIVE, 0, 0, NULL, 0),
-SND_SOC_DAPM_SUPPLY("OSC", WM8731_PWR, 5, 1, NULL, 0),
+/*
+ * Power on the ADC/DAC should only be toggled whilst not ACTIVE and
+ * OUTPD is set. Handle both ADC and DAC together through a single
+ * converters widget, to allow capture/playback to be opened
+ * separately from user-space.
+ */
+SND_SOC_DAPM_SUPPLY_S("OSC", -1, WM8731_PWR, 5, 1, NULL, 0),
+SND_SOC_DAPM_REG(snd_soc_dapm_supply, "Converters Power", WM8731_PWR, 2, 3, 0, 3),
+SND_SOC_DAPM_SUPPLY("Line Input Power", WM8731_PWR, 0, 1, NULL, 0),
+SND_SOC_DAPM_SUPPLY("Mic Bias Power", WM8731_PWR, 1, 1, NULL, 0),
+SND_SOC_DAPM_SUPPLY_S("ACTIVE", 1, WM8731_ACTIVE, 0, 0, NULL, 0),
 SND_SOC_DAPM_MIXER("Output Mixer", WM8731_PWR, 4, 1,
 	&wm8731_output_mixer_controls[0],
 	ARRAY_SIZE(wm8731_output_mixer_controls)),
-SND_SOC_DAPM_DAC("DAC", "HiFi Playback", WM8731_PWR, 3, 1),
+SND_SOC_DAPM_DAC("DAC", "HiFi Playback", SND_SOC_NOPM, 0, 0),
 SND_SOC_DAPM_OUTPUT("LOUT"),
 SND_SOC_DAPM_OUTPUT("LHPOUT"),
 SND_SOC_DAPM_OUTPUT("ROUT"),
 SND_SOC_DAPM_OUTPUT("RHPOUT"),
-SND_SOC_DAPM_ADC("ADC", "HiFi Capture", WM8731_PWR, 2, 1),
+SND_SOC_DAPM_ADC("ADC", "HiFi Capture", SND_SOC_NOPM, 0, 0),
 SND_SOC_DAPM_MUX("Input Mux", SND_SOC_NOPM, 0, 0, &wm8731_input_mux_controls),
-SND_SOC_DAPM_PGA("Line Input", WM8731_PWR, 0, 1, NULL, 0),
-SND_SOC_DAPM_MICBIAS("Mic Bias", WM8731_PWR, 1, 1),
+SND_SOC_DAPM_PGA("Line Input", SND_SOC_NOPM, 0, 0, NULL, 0),
+SND_SOC_DAPM_MICBIAS("Mic Bias", SND_SOC_NOPM, 0, 0),
 SND_SOC_DAPM_INPUT("MICIN"),
 SND_SOC_DAPM_INPUT("RLINEIN"),
 SND_SOC_DAPM_INPUT("LLINEIN"),
@@ -201,6 +210,10 @@ static const struct snd_soc_dapm_route wm8731_intercon[] = {
 	{"ADC", NULL, "OSC", wm8731_check_osc},
 	{"DAC", NULL, "ACTIVE"},
 	{"ADC", NULL, "ACTIVE"},
+	{"DAC", NULL, "Converters Power"},
+	{"ADC", NULL, "Converters Power"},
+	{"Line Input", NULL, "Line Input Power"},
+	{"Mic Bias", NULL, "Mic Bias Power"},
 
 	/* output mixer */
 	{"Output Mixer", "Line Bypass Switch", "Line Input"},
@@ -557,6 +570,7 @@ static struct snd_soc_dai_driver wm8731_dai = {
 		.formats = WM8731_FORMATS,},
 	.ops = &wm8731_dai_ops,
 	.symmetric_rate = 1,
+	.symmetric_sample_bits = 1,
 };
 
 static const struct snd_soc_component_driver soc_component_dev_wm8731 = {

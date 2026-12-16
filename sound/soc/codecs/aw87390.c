@@ -11,6 +11,7 @@
 #include <linux/i2c.h>
 #include <linux/firmware.h>
 #include <linux/regmap.h>
+#include <linux/slab.h>
 #include <sound/soc.h>
 #include "aw87390.h"
 #include "aw88395/aw88395_data_type.h"
@@ -261,8 +262,7 @@ static int aw87390_request_firmware_file(struct aw87390 *aw87390)
 	dev_dbg(aw87390->aw_pa->dev, "loaded %s - size: %zu\n",
 			AW87390_ACF_FILE, cont ? cont->size : 0);
 
-	aw87390->aw_cfg = devm_kzalloc_flex(aw87390->aw_pa->dev,
-					    *aw87390->aw_cfg, data, cont->size);
+	aw87390->aw_cfg = kzalloc_flex(*aw87390->aw_cfg, data, cont->size);
 	if (!aw87390->aw_cfg)
 		return -ENOMEM;
 
@@ -372,11 +372,22 @@ static int aw87390_codec_probe(struct snd_soc_component *component)
 	int ret;
 
 	ret = aw87390_request_firmware_file(aw87390);
-	if (ret)
+	if (ret) {
+		kfree(aw87390->aw_cfg);
+		aw87390->aw_cfg = NULL;
 		return dev_err_probe(aw87390->aw_pa->dev, ret,
 				"aw87390_request_firmware_file failed\n");
+	}
 
 	return 0;
+}
+
+static void aw87390_codec_remove(struct snd_soc_component *component)
+{
+	struct aw87390 *aw87390 = snd_soc_component_get_drvdata(component);
+
+	kfree(aw87390->aw_cfg);
+	aw87390->aw_cfg = NULL;
 }
 
 /*
@@ -455,6 +466,7 @@ static int aw87391_rgds_codec_probe(struct snd_soc_component *component)
 
 static const struct snd_soc_component_driver soc_codec_dev_aw87390 = {
 	.probe = aw87390_codec_probe,
+	.remove = aw87390_codec_remove,
 	.dapm_widgets = aw87390_dapm_widgets,
 	.num_dapm_widgets = ARRAY_SIZE(aw87390_dapm_widgets),
 	.dapm_routes = aw87390_dapm_routes,

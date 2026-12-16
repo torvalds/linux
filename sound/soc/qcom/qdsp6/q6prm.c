@@ -190,7 +190,8 @@ EXPORT_SYMBOL_GPL(q6prm_set_lpass_clock);
 static int prm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
 {
 	gpr_device_t *gdev = priv;
-	struct q6prm *prm = dev_get_drvdata(&gdev->dev);
+	/* Pairs with the release store in prm_probe(). */
+	struct q6prm *prm = smp_load_acquire(&gdev->dev.driver_data);
 	const struct gpr_ibasic_rsp_result_t *result;
 	const struct gpr_hdr *hdr = &data->hdr;
 
@@ -225,7 +226,11 @@ static int prm_probe(gpr_device_t *gdev)
 	cc->gdev = gdev;
 	mutex_init(&cc->lock);
 	init_waitqueue_head(&cc->wait);
-	dev_set_drvdata(dev, cc);
+	/*
+	 * Publish the driver data with release semantics; the callback
+	 * pairs with this through smp_load_acquire().
+	 */
+	smp_store_release(&dev->driver_data, cc);
 
 	if (!q6apm_is_adsp_ready())
 		return -EPROBE_DEFER;

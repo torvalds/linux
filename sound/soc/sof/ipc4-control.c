@@ -58,20 +58,27 @@ static int sof_ipc4_set_get_kcontrol_data(struct snd_sof_control *scontrol,
 
 	/* It is a set-data operation, and we have a valid backup that we can restore */
 	if (ret < 0) {
+		struct sof_ipc4_control_data *cdata = scontrol->ipc_control_data;
+
 		if (!scontrol->old_ipc_control_data)
 			goto unlock;
 		/*
-		 * Current ipc_control_data is not valid, we use the last known good
-		 * configuration
+		 * Current ipc_control_data is not valid, we use the last known
+		 * good configuration. The backup covers the whole allocated
+		 * control data, so the ABI header and payload are restored even
+		 * when the control was loaded without initial data.
 		 */
 		memcpy(scontrol->ipc_control_data, scontrol->old_ipc_control_data,
-		       scontrol->size);
+		       sizeof(*cdata) + scontrol->max_size);
+		/* Keep the size consistent with the restored control data */
+		scontrol->size = sizeof(*cdata) + sizeof(*cdata->data) +
+				 cdata->data->size;
 		kfree(scontrol->old_ipc_control_data);
 		scontrol->old_ipc_control_data = NULL;
-		/* Send the last known good configuration to firmware */
-		ret = iops->set_get_data(sdev, msg, msg->data_size, set);
-		if (ret < 0)
-			goto unlock;
+		/*
+		 * The caller is responsible for rebuilding the message from
+		 * the restored control data and replaying it.
+		 */
 	}
 
 unlock:
@@ -282,10 +289,9 @@ static void sof_ipc4_refresh_generic_control(struct snd_sof_control *scontrol)
 }
 
 static int
-sof_ipc4_set_bytes_control_data(struct snd_sof_control *scontrol, bool lock)
+sof_ipc4_send_bytes_control_data(struct snd_sof_control *scontrol, bool lock)
 {
 	struct sof_ipc4_control_data *cdata = scontrol->ipc_control_data;
-	struct snd_soc_component *scomp = scontrol->scomp;
 	struct sof_ipc4_control_msg_payload *msg_data;
 	struct sof_abi_hdr *data = cdata->data;
 	struct sof_ipc4_msg msg;
@@ -308,9 +314,6 @@ sof_ipc4_set_bytes_control_data(struct snd_sof_control *scontrol, bool lock)
 	msg.data_size = data_size;
 
 	ret = sof_ipc4_set_get_kcontrol_data(scontrol, &msg, true, lock);
-	if (ret < 0)
-		dev_err(scomp->dev, "%s: Failed to set control update for %s\n",
-			__func__, scontrol->name);
 
 	kfree(msg_data);
 
@@ -503,7 +506,9 @@ static int sof_ipc4_set_get_bytes_data(struct snd_sof_dev *sdev,
 	struct sof_ipc4_control_data *cdata = scontrol->ipc_control_data;
 	struct sof_abi_hdr *data = cdata->data;
 	struct sof_ipc4_msg msg;
-	int ret = 0;
+	void *old_ipc_control_data;
+	bool restored = false;
+	int ret;
 
 	/* Send the new data to the firmware only if it is powered up */
 	if (set) {
@@ -517,23 +522,43 @@ static int sof_ipc4_set_get_bytes_data(struct snd_sof_dev *sdev,
 		}
 	}
 
+	old_ipc_control_data = scontrol->old_ipc_control_data;
+
+replay:
 	if (data->type == SOF_IPC4_BYTES_CONTROL_PARAM_ID) {
-		if (set)
-			return sof_ipc4_set_bytes_control_data(scontrol, lock);
-		else
+		if (!set)
 			return sof_ipc4_refresh_bytes_control(scontrol, lock);
+		ret = sof_ipc4_send_bytes_control_data(scontrol, lock);
+	} else {
+		memcpy(&msg, &cdata->msg, sizeof(msg));
+		msg.extension = SOF_IPC4_MOD_EXT_MSG_PARAM_ID(data->type);
+
+		msg.data_ptr = data->data;
+		if (set)
+			msg.data_size = data->size;
+		else
+			msg.data_size = scontrol->max_size - sizeof(*data);
+
+		ret = sof_ipc4_set_get_kcontrol_data(scontrol, &msg, set, lock);
 	}
 
-	memcpy(&msg, &cdata->msg, sizeof(msg));
-	msg.extension = SOF_IPC4_MOD_EXT_MSG_PARAM_ID(data->type);
+	/*
+	 * The new data was rejected and sof_ipc4_set_get_kcontrol_data()
+	 * restored the last known good configuration. Revalidate the restored
+	 * data and replay the message rebuilt from it, so an empty payload is
+	 * not sent and the format matches the restored type.
+	 */
+	if (ret < 0 && set && !restored && old_ipc_control_data &&
+	    !scontrol->old_ipc_control_data) {
+		if (!data->size) {
+			dev_dbg(sdev->dev, "%s: No data to be sent.\n",
+				scontrol->name);
+			return 0;
+		}
+		restored = true;
+		goto replay;
+	}
 
-	msg.data_ptr = data->data;
-	if (set)
-		msg.data_size = data->size;
-	else
-		msg.data_size = scontrol->max_size - sizeof(*data);
-
-	ret = sof_ipc4_set_get_kcontrol_data(scontrol, &msg, set, lock);
 	if (ret < 0) {
 		dev_err(sdev->dev, "Failed to %s for %s\n",
 			set ? "set bytes update" : "get bytes",
@@ -630,6 +655,7 @@ static int sof_ipc4_bytes_ext_put(struct snd_sof_control *scontrol,
 	struct sof_abi_hdr *data = cdata->data;
 	struct sof_abi_hdr abi_hdr;
 	struct snd_ctl_tlv header;
+	int ret;
 
 	/*
 	 * The beginning of bytes data contains a header from where
@@ -681,9 +707,16 @@ static int sof_ipc4_bytes_ext_put(struct snd_sof_control *scontrol,
 	}
 
 	if (!scontrol->old_ipc_control_data) {
-		/* Create a backup of the current, valid bytes control */
-		scontrol->old_ipc_control_data = kmemdup(scontrol->ipc_control_data,
-							 scontrol->size, GFP_KERNEL);
+		/*
+		 * Create a backup of the current, valid bytes control. Cover
+		 * the whole allocated control data, including the ABI header
+		 * and payload, so that the last known good configuration can
+		 * always be restored, even when the control has no initial
+		 * data (priv_size == 0).
+		 */
+		scontrol->old_ipc_control_data =
+			kmemdup(scontrol->ipc_control_data,
+				sizeof(*cdata) + scontrol->max_size, GFP_KERNEL);
 		if (!scontrol->old_ipc_control_data)
 			return -ENOMEM;
 	}
@@ -691,16 +724,23 @@ static int sof_ipc4_bytes_ext_put(struct snd_sof_control *scontrol,
 	/* Copy the whole binary data which includes the ABI header and the payload */
 	if (copy_from_user(data, tlvd->tlv, header.length)) {
 		memcpy(scontrol->ipc_control_data, scontrol->old_ipc_control_data,
-		       scontrol->size);
+		       sizeof(*cdata) + scontrol->max_size);
+		scontrol->size = sizeof(*cdata) + sizeof(*data) + data->size;
 		kfree(scontrol->old_ipc_control_data);
 		scontrol->old_ipc_control_data = NULL;
 		return -EFAULT;
 	}
 
-	/* Update the cdata size */
-	scontrol->size = sizeof(*cdata) + header.length;
+	ret = sof_ipc4_set_get_bytes_data(sdev, scontrol, true, true);
+	if (!ret)
+		/*
+		 * Update the cdata size. Use the payload size from the control
+		 * data so that a restore of the last known good configuration
+		 * does not get overwritten with the size of rejected data.
+		 */
+		scontrol->size = sizeof(*cdata) + sizeof(*data) + data->size;
 
-	return sof_ipc4_set_get_bytes_data(sdev, scontrol, true, true);
+	return ret;
 }
 
 static int _sof_ipc4_bytes_ext_get(struct snd_sof_control *scontrol,

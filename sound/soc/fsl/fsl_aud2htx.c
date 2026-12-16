@@ -212,23 +212,22 @@ static int fsl_aud2htx_probe(struct platform_device *pdev)
 
 	ret = devm_request_irq(&pdev->dev, irq, fsl_aud2htx_isr, 0,
 			       dev_name(&pdev->dev), aud2htx);
-	if (ret) {
-		dev_err(&pdev->dev, "failed to claim irq %u: %d\n", irq, ret);
+	if (ret)
 		return ret;
-	}
 
 	aud2htx->bus_clk = devm_clk_get(&pdev->dev, "bus");
-	if (IS_ERR(aud2htx->bus_clk)) {
-		dev_err(&pdev->dev, "failed to get mem clock\n");
-		return PTR_ERR(aud2htx->bus_clk);
-	}
+	if (IS_ERR(aud2htx->bus_clk))
+		return dev_err_probe(&pdev->dev, PTR_ERR(aud2htx->bus_clk),
+				     "failed to get bus clock\n");
 
 	aud2htx->dma_params_tx.chan_name = "tx";
 	aud2htx->dma_params_tx.maxburst = AUD2HTX_MAXBURST;
 	aud2htx->dma_params_tx.addr = res->start + AUD2HTX_WR;
 
 	platform_set_drvdata(pdev, aud2htx);
-	pm_runtime_enable(&pdev->dev);
+	ret = devm_pm_runtime_enable(&pdev->dev);
+	if (ret)
+		return ret;
 
 	regcache_cache_only(aud2htx->regmap, true);
 
@@ -239,25 +238,12 @@ static int fsl_aud2htx_probe(struct platform_device *pdev)
 	ret = devm_snd_dmaengine_pcm_register(&pdev->dev, NULL, 0);
 	if (ret) {
 		dev_err(&pdev->dev, "failed to pcm register\n");
-		pm_runtime_disable(&pdev->dev);
 		return ret;
 	}
 
-	ret = devm_snd_soc_register_component(&pdev->dev,
-					      &fsl_aud2htx_component,
-					      &fsl_aud2htx_dai, 1);
-	if (ret) {
-		dev_err(&pdev->dev, "failed to register ASoC DAI\n");
-		pm_runtime_disable(&pdev->dev);
-		return ret;
-	}
-
-	return ret;
-}
-
-static void fsl_aud2htx_remove(struct platform_device *pdev)
-{
-	pm_runtime_disable(&pdev->dev);
+	return devm_snd_soc_register_component(&pdev->dev,
+					       &fsl_aud2htx_component,
+					       &fsl_aud2htx_dai, 1);
 }
 
 static int fsl_aud2htx_runtime_suspend(struct device *dev)
@@ -294,7 +280,6 @@ static const struct dev_pm_ops fsl_aud2htx_pm_ops = {
 
 static struct platform_driver fsl_aud2htx_driver = {
 	.probe = fsl_aud2htx_probe,
-	.remove = fsl_aud2htx_remove,
 	.driver = {
 		.name = "fsl-aud2htx",
 		.pm = pm_ptr(&fsl_aud2htx_pm_ops),

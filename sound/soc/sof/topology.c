@@ -1071,6 +1071,7 @@ static int sof_control_unload(struct snd_soc_component *scomp,
 
 	/* free all data before returning in case of error too */
 	kfree(scontrol->ipc_control_data);
+	kfree(scontrol->old_ipc_control_data);
 	kfree(scontrol->priv);
 	kfree(scontrol->name);
 	list_del(&scontrol->list);
@@ -1631,6 +1632,8 @@ free:
 	kfree(swidget->private);
 	kfree(swidget->tuples);
 widget_free:
+	sof_free_pin_binding(swidget, SOF_PIN_TYPE_INPUT);
+	sof_free_pin_binding(swidget, SOF_PIN_TYPE_OUTPUT);
 	kfree(swidget);
 	return ret;
 }
@@ -1719,6 +1722,7 @@ static int sof_widget_unload(struct snd_soc_component *scomp,
 			goto out;
 		}
 		kfree(scontrol->ipc_control_data);
+		kfree(scontrol->old_ipc_control_data);
 		list_del(&scontrol->list);
 		kfree(scontrol->name);
 		kfree(scontrol);

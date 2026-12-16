@@ -29,6 +29,7 @@
 #define TIMEOUT_MS 1000
 #define RESET_COPP_ID 99
 #define INVALID_COPP_ID 0xFF
+#define ADM_CMD_COPP_OPEN_END_POINT_ID_2_IGNORE	0xFFFF
 /* Definition for a legacy device session. */
 #define ADM_LEGACY_DEVICE_SESSION	0
 #define ADM_MATRIX_ID_AUDIO_RX		0
@@ -349,6 +350,7 @@ static int q6adm_device_open(struct q6adm *adm, struct q6copp *copp,
 	open->flags = ADM_LEGACY_DEVICE_SESSION;
 	open->mode_of_operation = path;
 	open->endpoint_id_1 = afe_port;
+	open->endpoint_id_2 = ADM_CMD_COPP_OPEN_END_POINT_ID_2_IGNORE;
 	open->topology_id = topology;
 	open->dev_num_channel = channel_mode & 0x00FF;
 	open->bit_width = bit_width;

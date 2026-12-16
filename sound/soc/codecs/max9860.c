@@ -594,17 +594,22 @@ static int max9860_resume(struct device *dev)
 	ret = regcache_sync(max9860->regmap);
 	if (ret) {
 		dev_err(dev, "Failed to sync cache: %d\n", ret);
-		return ret;
+		goto err_regulator;
 	}
 
 	ret = regmap_update_bits(max9860->regmap, MAX9860_SYSCLK,
 				 MAX9860_PSCLK, max9860->psclk);
 	if (ret) {
 		dev_err(dev, "Failed to enable clock: %d\n", ret);
-		return ret;
+		goto err_regulator;
 	}
 
 	return 0;
+
+err_regulator:
+	regcache_cache_only(max9860->regmap, true);
+	regulator_disable(max9860->dvddio);
+	return ret;
 }
 
 static const struct dev_pm_ops max9860_pm_ops = {
@@ -630,13 +635,6 @@ static int max9860_probe(struct i2c_client *i2c)
 		return dev_err_probe(dev, PTR_ERR(max9860->dvddio),
 				     "Failed to get DVDDIO supply\n");
 
-	max9860->dvddio_nb.notifier_call = max9860_dvddio_event;
-
-	ret = devm_regulator_register_notifier(max9860->dvddio,
-					       &max9860->dvddio_nb);
-	if (ret)
-		dev_err(dev, "Failed to register DVDDIO notifier: %d\n", ret);
-
 	ret = regulator_enable(max9860->dvddio);
 	if (ret != 0) {
 		dev_err(dev, "Failed to enable DVDDIO: %d\n", ret);
@@ -648,6 +646,13 @@ static int max9860_probe(struct i2c_client *i2c)
 		ret = PTR_ERR(max9860->regmap);
 		goto err_regulator;
 	}
+
+	max9860->dvddio_nb.notifier_call = max9860_dvddio_event;
+
+	ret = devm_regulator_register_notifier(max9860->dvddio,
+					       &max9860->dvddio_nb);
+	if (ret)
+		dev_err(dev, "Failed to register DVDDIO notifier: %d\n", ret);
 
 	dev_set_drvdata(dev, max9860);
 

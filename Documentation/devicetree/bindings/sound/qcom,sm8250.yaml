@@ -25,6 +25,9 @@ properties:
               - qcom,db845c-sndcard
           - const: qcom,sdm845-sndcard
       - items:
+          - const: qcom,sm8350-sndcard
+          - const: qcom,sm8250-sndcard
+      - items:
           - enum:
               - qcom,eliza-sndcard
               - qcom,hawi-sndcard
@@ -40,6 +43,7 @@ properties:
           - fairphone,fp4-sndcard
           - fairphone,fp5-sndcard
           - motorola,dubai-sndcard
+          - motorola,vantage-sndcard
           - qcom,apq8096-sndcard
           - qcom,glymur-sndcard
           - qcom,nord-sndcard
@@ -56,6 +60,9 @@ properties:
           - qcom,sc8280xp-sndcard
           - qcom,sdm660-sndcard
           - qcom,sdm845-sndcard
+          - qcom,shikra-cqm-sndcard
+          - qcom,shikra-cqs-sndcard
+          - qcom,shikra-iqs-sndcard
           - qcom,sm8250-sndcard
           - qcom,sm8450-sndcard
           - qcom,x1e80100-sndcard

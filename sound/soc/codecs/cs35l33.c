@@ -1245,6 +1245,7 @@ static int cs35l33_i2c_probe(struct i2c_client *i2c_client)
 	if (ret < 0) {
 		dev_err(&i2c_client->dev, "%s: Register component failed\n",
 			__func__);
+		pm_runtime_disable(&i2c_client->dev);
 		goto err_enable;
 	}
 

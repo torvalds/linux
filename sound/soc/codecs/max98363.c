@@ -437,6 +437,11 @@ static int max98363_sdw_probe(struct sdw_slave *slave,
 	return max98363_init(slave, regmap);
 }
 
+static void max98363_sdw_remove(struct sdw_slave *slave)
+{
+	pm_runtime_disable(&slave->dev);
+}
+
 static const struct sdw_device_id max98363_id[] = {
 	SDW_SLAVE_ENTRY(0x019F, 0x8363, 0),
 	{},
@@ -449,6 +454,7 @@ static struct sdw_driver max98363_sdw_driver = {
 		.pm = pm_ptr(&max98363_pm),
 	},
 	.probe = max98363_sdw_probe,
+	.remove = max98363_sdw_remove,
 	.ops = &max98363_slave_ops,
 	.id_table = max98363_id,
 };

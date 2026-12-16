@@ -11,6 +11,7 @@
 #include <linux/firmware.h>
 #include <linux/i2c.h>
 #include <linux/regmap.h>
+#include <linux/slab.h>
 #include <sound/soc.h>
 #include "aw88081.h"
 #include "aw88395/aw88395_device.h"
@@ -1146,8 +1147,7 @@ static int aw88081_request_firmware_file(struct aw88081 *aw88081)
 	dev_dbg(aw88081->aw_pa->dev, "loaded %s - size: %zu\n",
 			AW88081_ACF_FILE, cont ? cont->size : 0);
 
-	aw_cfg = devm_kzalloc_flex(aw88081->aw_pa->dev, *aw_cfg, data,
-				   cont->size);
+	aw_cfg = kzalloc_flex(*aw_cfg, data, cont->size);
 	if (!aw_cfg)
 		return -ENOMEM;
 
@@ -1211,8 +1211,11 @@ static int aw88081_codec_probe(struct snd_soc_component *component)
 	INIT_DELAYED_WORK(&aw88081->start_work, aw88081_startup_work);
 
 	ret = aw88081_request_firmware_file(aw88081);
-	if (ret)
+	if (ret) {
 		dev_err(aw88081->aw_pa->dev, "%s: request firmware failed\n", __func__);
+		kfree(aw88081->aw_cfg);
+		aw88081->aw_cfg = NULL;
+	}
 
 	return ret;
 }
@@ -1222,6 +1225,8 @@ static void aw88081_codec_remove(struct snd_soc_component *aw_codec)
 	struct aw88081 *aw88081 = snd_soc_component_get_drvdata(aw_codec);
 
 	cancel_delayed_work_sync(&aw88081->start_work);
+	kfree(aw88081->aw_cfg);
+	aw88081->aw_cfg = NULL;
 }
 
 static const struct snd_soc_component_driver soc_codec_dev_aw88081 = {

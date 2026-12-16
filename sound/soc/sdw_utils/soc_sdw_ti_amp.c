@@ -15,10 +15,11 @@
 #include <sound/soc_sdw_utils.h>
 
 #define TIAMP_SPK_VOLUME_0DB		200
+#define TITAC_SPK_VOLUME_0DB		144
 #define TAC5XX2_WIDGET_NAME_MAX		32
 
-int asoc_sdw_ti_amp_initial_settings(struct snd_soc_card *card,
-				     const char *name_prefix)
+static int ti_spk_limit_volume(struct snd_soc_card *card,
+			       const char *name_prefix, int max_volume)
 {
 	char *volume_ctl_name;
 	int ret;
@@ -28,15 +29,19 @@ int asoc_sdw_ti_amp_initial_settings(struct snd_soc_card *card,
 	if (!volume_ctl_name)
 		return -ENOMEM;
 
-	ret = snd_soc_limit_volume(card, volume_ctl_name,
-				   TIAMP_SPK_VOLUME_0DB);
+	ret = snd_soc_limit_volume(card, volume_ctl_name, max_volume);
 	if (ret)
-		dev_err(card->dev,
-			"%s update failed %d\n",
+		dev_err(card->dev, "%s update failed %d\n",
 			volume_ctl_name, ret);
 
 	kfree(volume_ctl_name);
 	return 0;
+}
+
+int asoc_sdw_ti_amp_initial_settings(struct snd_soc_card *card,
+				     const char *name_prefix)
+{
+	return ti_spk_limit_volume(card, name_prefix, TIAMP_SPK_VOLUME_0DB);
 }
 EXPORT_SYMBOL_NS(asoc_sdw_ti_amp_initial_settings, "SND_SOC_SDW_UTILS");
 
@@ -139,6 +144,7 @@ int asoc_sdw_ti_tac5xx2_spk_rtd_init(struct snd_soc_pcm_runtime *rtd,
 				codec_dai->name);
 			continue;
 		}
+		ti_spk_limit_volume(card, prefix, TITAC_SPK_VOLUME_0DB);
 		ret = asoc_sdw_ti_add_tac5xx2_routes(dapm, prefix);
 		if (ret) {
 			dev_err(card->dev, "Failed to add routes for %s: %d\n",

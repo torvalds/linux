@@ -484,7 +484,7 @@ static int rtq9128_component_probe(struct snd_soc_component *comp)
 	for (i = 0, curr = table; i < table_size; i++, curr++) {
 		ret = snd_soc_component_write(comp, curr->reg, curr->val);
 		if (ret < 0)
-			return ret;
+			goto out_put;
 	}
 
 
@@ -492,13 +492,14 @@ static int rtq9128_component_probe(struct snd_soc_component *comp)
 		/* Enable RTQ9154 Specific AUTO ULQM feature */
 		ret = snd_soc_component_write(comp, RTQ9154_REG_AUTOULQM, RTQ9154_AUTOULQM_VAL);
 		if (ret < 0)
-			return ret;
+			goto out_put;
 	}
 
+out_put:
 	pm_runtime_mark_last_busy(comp->dev);
 	pm_runtime_put(comp->dev);
 
-	return 0;
+	return ret;
 }
 
 static const struct snd_soc_component_driver rtq9128_comp_driver = {

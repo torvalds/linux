@@ -14,6 +14,7 @@
 #include <linux/i2c.h>
 #include <linux/minmax.h>
 #include <linux/regmap.h>
+#include <linux/slab.h>
 #include <sound/soc.h>
 #include "aw88166.h"
 #include "aw88395/aw88395_device.h"
@@ -205,7 +206,7 @@ static int aw_dev_check_sysst(struct aw_device *aw_dev)
 
 		if ((reg_val & (~AW88166_BIT_SYSST_CHECK_MASK) & check_val) != check_val) {
 			dev_err(aw_dev->dev, "check sysst fail, cnt=%d, reg_val=0x%04x, check:0x%x",
-				i, reg_val, AW88166_BIT_SYSST_NOSWS_CHECK);
+				i, reg_val, check_val);
 			usleep_range(AW88166_2000_US, AW88166_2000_US + 10);
 		} else {
 			return 0;
@@ -461,11 +462,13 @@ static int aw_dev_fw_crc_check(struct aw_device *aw_dev)
 	/* enable fw crc check */
 	ret = regmap_update_bits(aw_dev->regmap, AW88166_CRCCTRL_REG,
 		~AW88166_CRC_CODE_EN_MASK, AW88166_CRC_CODE_EN_ENABLE_VALUE);
+	if (ret)
+		return ret;
 
 	usleep_range(AW88166_2000_US, AW88166_2000_US + 10);
 
 	/* read crc check result */
-	regmap_read(aw_dev->regmap, AW88166_HAGCST_REG, &reg_val);
+	ret = regmap_read(aw_dev->regmap, AW88166_HAGCST_REG, &reg_val);
 	if (ret)
 		return ret;
 
@@ -961,7 +964,7 @@ static int aw_dev_update_reg_container(struct aw88166 *aw88166,
 			else
 				aw_dev->dsp_cfg = AW88166_DEV_DSP_WORK;
 
-			reg_val &= (AW88166_HMUTE_MASK | AW88166_PWDN_MASK |
+			reg_val &= (AW88166_HMUTE_MASK & AW88166_PWDN_MASK &
 						AW88166_DSPBY_MASK);
 			reg_val |= (AW88166_HMUTE_ENABLE_VALUE | AW88166_PWDN_POWER_DOWN_VALUE |
 						AW88166_DSPBY_BYPASS_VALUE);
@@ -988,12 +991,14 @@ static int aw_dev_update_reg_container(struct aw88166 *aw88166,
 		}
 
 		if (reg_addr == AW88166_ACR1_REG) {
-			aw88166->re_init_val |= (uint32_t)reg_val << 16;
+			aw88166->re_init_val = (aw88166->re_init_val & AW88166_CALI_RE_HBITS_MASK) |
+						(uint32_t)reg_val << AW88166_CALI_RE_HBITS_SHIFT;
 			continue;
 		}
 
 		if (reg_addr == AW88166_ACR2_REG) {
-			aw88166->re_init_val |= (uint32_t)reg_val;
+			aw88166->re_init_val = (aw88166->re_init_val & AW88166_CALI_RE_LBITS_MASK) |
+						(uint32_t)reg_val << AW88166_CALI_RE_LBITS_SHIFT;
 			continue;
 		}
 
@@ -1588,8 +1593,7 @@ static int aw88166_request_firmware_file(struct aw88166 *aw88166)
 	dev_dbg(aw88166->aw_pa->dev, "loaded %s - size: %zu\n",
 			fw_name, cont ? cont->size : 0);
 
-	aw88166->aw_cfg = devm_kzalloc_flex(aw88166->aw_pa->dev,
-					    *aw88166->aw_cfg, data, cont->size);
+	aw88166->aw_cfg = kzalloc_flex(*aw88166->aw_cfg, data, cont->size);
 	if (!aw88166->aw_cfg)
 		return -ENOMEM;
 
@@ -1674,8 +1678,11 @@ static int aw88166_codec_probe(struct snd_soc_component *component)
 	INIT_DELAYED_WORK(&aw88166->start_work, aw88166_startup_work);
 
 	ret = aw88166_request_firmware_file(aw88166);
-	if (ret)
+	if (ret) {
 		dev_err(aw88166->aw_pa->dev, "%s failed\n", __func__);
+		kfree(aw88166->aw_cfg);
+		aw88166->aw_cfg = NULL;
+	}
 
 	return ret;
 }
@@ -1685,6 +1692,8 @@ static void aw88166_codec_remove(struct snd_soc_component *aw_codec)
 	struct aw88166 *aw88166 = snd_soc_component_get_drvdata(aw_codec);
 
 	cancel_delayed_work_sync(&aw88166->start_work);
+	kfree(aw88166->aw_cfg);
+	aw88166->aw_cfg = NULL;
 }
 
 static const struct snd_soc_component_driver soc_codec_dev_aw88166 = {
@@ -1730,6 +1739,11 @@ static int aw88166_init(struct aw88166 *aw88166, struct i2c_client *i2c, struct 
 		dev_err(&i2c->dev, "%s read chipid error. ret = %d\n", __func__, ret);
 		return ret;
 	}
+	if (chip_id != AW88166_CHIP_ID) {
+		dev_err(&i2c->dev, "unsupported chip ID 0x%04x\n", chip_id);
+		return -ENXIO;
+	}
+	dev_dbg(&i2c->dev, "chip ID 0x%04x\n", chip_id);
 
 	aw_dev = devm_kzalloc_obj(&i2c->dev, *aw_dev);
 	if (!aw_dev)

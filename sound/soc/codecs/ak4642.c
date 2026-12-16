@@ -610,7 +610,7 @@ static const struct ak4642_drvdata ak4648_drvdata = {
 static struct clk *ak4642_of_parse_mcko(struct device *dev)
 {
 	struct device_node *np = dev->of_node;
-	struct clk *clk;
+	struct clk_hw *hw;
 	const char *clk_name = np->name;
 	const char *parent_clk_name;
 	u32 rate;
@@ -622,11 +622,14 @@ static struct clk *ak4642_of_parse_mcko(struct device *dev)
 
 	of_property_read_string(np, "clock-output-names", &clk_name);
 
-	clk = clk_register_fixed_rate(dev, clk_name, parent_clk_name, 0, rate);
-	if (!IS_ERR(clk))
-		of_clk_add_provider(np, of_clk_src_simple_get, clk);
+	hw = devm_clk_hw_register_fixed_rate(dev, clk_name, parent_clk_name, 0, rate);
+	if (IS_ERR(hw))
+		return ERR_CAST(hw);
 
-	return clk;
+	if (devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get, hw))
+		dev_warn(dev, "Failed to publish output clock\n");
+
+	return hw->clk;
 }
 #else
 #define ak4642_of_parse_mcko(d) 0

@@ -273,21 +273,21 @@ static int cs35l56_sdw_read_prop(struct sdw_slave *peripheral)
 	if (!ports)
 		return -ENOMEM;
 
-	prop->source_ports = BIT(CS35L56_SDW1_CAPTURE_PORT) | BIT(CS35L56_OT25_CAPTURE_PORT);
-	prop->sink_ports = BIT(CS35L56_SDW1_PLAYBACK_PORT);
+	prop->source_ports = BIT(CS35L56_OT127_CAPTURE_PORT) | BIT(CS35L56_OT25_CAPTURE_PORT);
+	prop->sink_ports = BIT(CS35L56_IT21_PLAYBACK_PORT);
 	prop->paging_support = true;
 	prop->use_domain_irq = true;
 	prop->quirks = SDW_SLAVE_QUIRKS_INVALID_INITIAL_PARITY;
 	prop->scp_int1_mask = SDW_SCP_INT1_BUS_CLASH | SDW_SCP_INT1_PARITY | SDW_SCP_INT1_IMPL_DEF;
 
 	/* DP1 - playback */
-	ports[0].num = CS35L56_SDW1_PLAYBACK_PORT;
+	ports[0].num = CS35L56_IT21_PLAYBACK_PORT;
 	ports[0].type = SDW_DPN_FULL;
 	ports[0].ch_prep_timeout = 10;
 	prop->sink_dpn_prop = &ports[0];
 
 	/* DP3 - capture */
-	ports[1].num = CS35L56_SDW1_CAPTURE_PORT;
+	ports[1].num = CS35L56_OT127_CAPTURE_PORT;
 	ports[1].type = SDW_DPN_FULL;
 	ports[1].ch_prep_timeout = 10;
 
@@ -337,7 +337,7 @@ static const struct sdw_slave_ops cs35l56_sdw_ops = {
 	.update_status = cs35l56_sdw_update_status,
 };
 
-static int __maybe_unused cs35l56_sdw_handle_unattach(struct cs35l56_private *cs35l56)
+static int cs35l56_sdw_handle_unattach(struct cs35l56_private *cs35l56)
 {
 	struct sdw_slave *peripheral = cs35l56->sdw_peripheral;
 	int ret;
@@ -358,7 +358,7 @@ static int __maybe_unused cs35l56_sdw_handle_unattach(struct cs35l56_private *cs
 	return 0;
 }
 
-static int __maybe_unused cs35l56_sdw_runtime_suspend(struct device *dev)
+static int cs35l56_sdw_runtime_suspend(struct device *dev)
 {
 	struct cs35l56_private *cs35l56 = dev_get_drvdata(dev);
 
@@ -368,7 +368,7 @@ static int __maybe_unused cs35l56_sdw_runtime_suspend(struct device *dev)
 	return cs35l56_runtime_suspend_common(&cs35l56->base);
 }
 
-static int __maybe_unused cs35l56_sdw_runtime_resume(struct device *dev)
+static int cs35l56_sdw_runtime_resume(struct device *dev)
 {
 	struct cs35l56_private *cs35l56 = dev_get_drvdata(dev);
 	int ret;
@@ -398,7 +398,7 @@ static int cs35l56_sdw_system_suspend_prepare(struct device *dev)
 	return 0;
 }
 
-static int __maybe_unused cs35l56_sdw_system_suspend(struct device *dev)
+static int cs35l56_sdw_system_suspend(struct device *dev)
 {
 	struct cs35l56_private *cs35l56 = dev_get_drvdata(dev);
 	int ret;
@@ -485,7 +485,7 @@ static void cs35l56_sdw_remove(struct sdw_slave *peripheral)
 
 static const struct dev_pm_ops cs35l56_sdw_pm = {
 	.prepare = cs35l56_sdw_system_suspend_prepare,
-	SET_RUNTIME_PM_OPS(cs35l56_sdw_runtime_suspend, cs35l56_sdw_runtime_resume, NULL)
+	RUNTIME_PM_OPS(cs35l56_sdw_runtime_suspend, cs35l56_sdw_runtime_resume, NULL)
 	SYSTEM_SLEEP_PM_OPS(cs35l56_sdw_system_suspend, cs35l56_system_resume)
 	LATE_SYSTEM_SLEEP_PM_OPS(cs35l56_system_suspend_late, cs35l56_system_resume_early)
 	/* NOIRQ stage not needed, SoundWire doesn't use a hard IRQ */

@@ -13,9 +13,6 @@ description:
 maintainers:
   - Vincenzo Frascino <vincenzo.frascino@arm.com>
 
-allOf:
-  - $ref: dai-common.yaml#
-
 properties:
   compatible:
     enum:
@@ -41,12 +38,22 @@ properties:
     items:
       - const: s_axi_lite_aclk
       - const: aud_mclk
+      - const: m_axis_mm2s_aclk
+      - const: s_axis_s2mm_aclk
 
   clocks:
     minItems: 1
     items:
-      - description: clock for the axi data stream
-      - description: clock for the MEMS microphone data stream
+      - description: AXI4-Lite control interface clock
+      - description: audio master clock
+      - description: AXI4-Stream clock of the MM2S data mover
+      - description: AXI4-Stream clock of the S2MM data mover
+
+  xlnx,addrwidth:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [32, 64]
+    default: 32
+    description: Width of the AXI4 master address bus in bits.
 
 required:
   - compatible
@@ -55,6 +62,9 @@ required:
   - interrupts
   - clock-names
   - clocks
+
+allOf:
+  - $ref: dai-common.yaml#
 
 additionalProperties: false
 
@@ -66,7 +76,9 @@ examples:
       interrupt-names = "irq_mm2s", "irq_s2mm";
       interrupt-parent = <&gic>;
       interrupts = <0 104 4>, <0 105 4>;
-      clock-names = "s_axi_lite_aclk", "aud_mclk";
-      clocks = <&clk 71>, <&clk_wiz_1 0>;
+      clock-names = "s_axi_lite_aclk", "aud_mclk",
+                    "m_axis_mm2s_aclk", "s_axis_s2mm_aclk";
+      clocks = <&clk 71>, <&clk_wiz_1 0>, <&clk 72>, <&clk 73>;
+      xlnx,addrwidth = <64>;
     };
 ...

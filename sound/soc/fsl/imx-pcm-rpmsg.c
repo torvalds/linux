@@ -696,7 +696,7 @@ static void imx_rpmsg_pcm_work(struct work_struct *work)
 static int imx_rpmsg_pcm_probe(struct platform_device *pdev)
 {
 	struct rpmsg_info *info;
-	int ret, i;
+	int i;
 
 	info = devm_kzalloc_obj(&pdev->dev, *info);
 	if (!info)
@@ -707,10 +707,11 @@ static int imx_rpmsg_pcm_probe(struct platform_device *pdev)
 	info->rpdev = container_of(pdev->dev.parent, struct rpmsg_device, dev);
 	info->dev = &pdev->dev;
 	/* Setup work queue */
-	info->rpmsg_wq = alloc_ordered_workqueue(info->rpdev->id.name,
-						 WQ_HIGHPRI |
-						 WQ_UNBOUND |
-						 WQ_FREEZABLE);
+	info->rpmsg_wq = devm_alloc_ordered_workqueue(&pdev->dev,
+						      info->rpdev->id.name,
+						      WQ_HIGHPRI |
+						      WQ_UNBOUND |
+						      WQ_FREEZABLE);
 	if (!info->rpmsg_wq) {
 		dev_err(&pdev->dev, "workqueue create failed\n");
 		return -ENOMEM;
@@ -740,27 +741,9 @@ static int imx_rpmsg_pcm_probe(struct platform_device *pdev)
 	spin_lock_init(&info->lock[RX]);
 	spin_lock_init(&info->wq_lock);
 
-	ret = devm_snd_soc_register_component(&pdev->dev,
-					      &imx_rpmsg_soc_component,
-					      NULL, 0);
-	if (ret)
-		goto fail;
-
-	return 0;
-
-fail:
-	if (info->rpmsg_wq)
-		destroy_workqueue(info->rpmsg_wq);
-
-	return ret;
-}
-
-static void imx_rpmsg_pcm_remove(struct platform_device *pdev)
-{
-	struct rpmsg_info *info = platform_get_drvdata(pdev);
-
-	if (info->rpmsg_wq)
-		destroy_workqueue(info->rpmsg_wq);
+	return devm_snd_soc_register_component(&pdev->dev,
+					       &imx_rpmsg_soc_component,
+					       NULL, 0);
 }
 
 static int imx_rpmsg_pcm_runtime_resume(struct device *dev)
@@ -832,7 +815,6 @@ MODULE_DEVICE_TABLE(platform, imx_rpmsg_pcm_id_table);
 
 static struct platform_driver imx_pcm_rpmsg_driver = {
 	.probe  = imx_rpmsg_pcm_probe,
-	.remove = imx_rpmsg_pcm_remove,
 	.id_table = imx_rpmsg_pcm_id_table,
 	.driver = {
 		.name = IMX_PCM_DRV_NAME,

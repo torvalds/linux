@@ -139,14 +139,18 @@ struct wmfw_adsp_alg_data {
 	u8 data[];
 } __packed;
 
-struct wmfw_adsp_coeff_data {
-	struct {
-		__le16 offset;
-		__le16 type;
-		__le32 size;
-	} hdr;
+struct wmfw_adsp_coeff_data_hdr {
+	__le16 offset;
+	__le16 type;
+	__le32 size;
+} __packed;
+
+struct wmfw_adsp_v1_coeff_data_strings {
 	u8 name[WMFW_MAX_COEFF_NAME];
 	u8 descr[WMFW_MAX_COEFF_DESCR_NAME];
+} __packed;
+
+struct wmfw_adsp_coeff_data_ftr {
 	__le16 ctl_type;
 	__le16 flags;
 	__le32 len;

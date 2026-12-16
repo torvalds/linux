@@ -1971,6 +1971,9 @@ static void rt5651_disable_jack_detect(struct snd_soc_component *component)
 {
 	struct rt5651_priv *rt5651 = snd_soc_component_get_drvdata(component);
 
+	if (!rt5651->hp_jack)
+		return;
+
 	disable_irq(rt5651->irq);
 	rt5651_cancel_work(rt5651);
 
