@@ -148,9 +148,10 @@ static void btf_loc_param_raw_str(const struct btf_loc_param *p, __u32 vlen,
 		snprintf(str + off, sz - off, "]");
 }
 
-static void btf_loc_param_str(const struct btf_type *t, char *str, size_t sz)
+static void btf_loc_param_str(const struct btf *btf, const struct btf_type *t,
+			      char *str, size_t sz)
 {
-	const char *op = "", *prefix = "";
+	const char *op = "", *prefix = "", *sec = "";
 	const struct btf_loc_param *p;
 	__u32 i = 0, vlen;
 	__u64 value;
@@ -234,10 +235,14 @@ static void btf_loc_param_str(const struct btf_type *t, char *str, size_t sz)
 						(1ULL << bits) - value;
 			}
 		}
-		if (p->flags & BTF_LOC_PARAM_ADDR)
+		if (p->flags & BTF_LOC_PARAM_ADDR) {
 			prefix = "address ";
-		else if (p->flags & BTF_LOC_PARAM_CONST)
+			/* The name is the section the address is relative to. */
+			if (t->name_off)
+				sec = btf_str(btf, t->name_off);
+		} else if (p->flags & BTF_LOC_PARAM_CONST) {
 			prefix = "const ";
+		}
 		snprintf(num, sizeof(num), "0x%llx",
 			 (unsigned long long)value);
 	}
@@ -248,9 +253,11 @@ static void btf_loc_param_str(const struct btf_type *t, char *str, size_t sz)
 	if (num[0])
 		op = regs[0] ? (negative ? " - " : " + ") : negative ? "-" : "";
 
-	snprintf(str, sz, "%s%s%s%s%s%s",
+	snprintf(str, sz, "%s%s%s%s%s%s%s%s",
 		 p->flags & BTF_LOC_PARAM_DEREF ? "*(" : "",
 		 prefix,
+		 sec,
+		 sec[0] ? "+" : "",
 		 regs,
 		 op,
 		 num,
@@ -333,7 +340,7 @@ static void btf_locsec_func_str(const struct btf *btf,
 			break;
 		} else if (loc_params[i]) {
 			param_loc = btf__type_by_id(btf, loc_params[i]);
-			btf_loc_param_str(param_loc, param_str, sizeof(param_str));
+			btf_loc_param_str(btf, param_loc, param_str, sizeof(param_str));
 		} else {
 			snprintf(param_str, sizeof(param_str), "<unavailable>");
 		}
@@ -656,7 +663,7 @@ static int dump_btf_type(const struct btf *btf, __u32 id,
 		__u32 vlen = btf_vlen(t);
 		char param_str[256] = {};
 
-		btf_loc_param_str(t, param_str, sizeof(param_str));
+		btf_loc_param_str(btf, t, param_str, sizeof(param_str));
 
 		if (json_output) {
 			jsonw_uint_field(w, "size", t->size);
@@ -687,7 +694,7 @@ static int dump_btf_type(const struct btf *btf, __u32 id,
 
 			if (*params) {
 				p = btf__type_by_id(btf, *params);
-				btf_loc_param_str(p, param_str, sizeof(param_str));
+				btf_loc_param_str(btf, p, param_str, sizeof(param_str));
 			} else {
 				snprintf(param_str, sizeof(param_str), "<unavailable>");
 			}
