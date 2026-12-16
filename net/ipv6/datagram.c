@@ -80,6 +80,9 @@ int ip6_datagram_dst_update(struct sock *sk, bool fix_sk_saddr)
 	struct flowi6 *fl6;
 	int err = 0;
 
+	if (unlikely(!skb_queue_empty(&sk->sk_write_queue)))
+		return -EBUSY;
+
 	if (inet6_test_bit(SNDFLOW, sk) &&
 	    (np->flow_label & IPV6_FLOWLABEL_MASK)) {
 		flowlabel = fl6_sock_lookup(sk, np->flow_label);
@@ -219,6 +222,9 @@ ipv4_connected:
 
 		goto out;
 	}
+
+	if (unlikely(!skb_queue_empty(&sk->sk_write_queue)))
+		return -EBUSY;
 
 	old_bound_dev_if = sk->sk_bound_dev_if;
 

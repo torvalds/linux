@@ -33,6 +33,9 @@ int __ip4_datagram_connect(struct sock *sk, struct sockaddr_unsized *uaddr, int 
 	if (usin->sin_family != AF_INET)
 		return -EAFNOSUPPORT;
 
+	if (unlikely(!skb_queue_empty(&sk->sk_write_queue)))
+		return -EBUSY;
+
 	sk_dst_reset(sk);
 
 	oif = sk->sk_bound_dev_if;
