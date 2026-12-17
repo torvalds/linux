@@ -3471,8 +3471,10 @@ static inline int kfd_profiler_pmc(struct kfd_process *p,
 	/* Enable/disable perfcount if requested */
 	mutex_lock(&p->mutex);
 	pdd = kfd_process_device_data_by_id(p, args->gpu_id);
-	dqm = pdd->dev->dqm;
 	mutex_unlock(&p->mutex);
+	if (!pdd)
+		return -EINVAL;
+	dqm = pdd->dev->dqm;
 
 	dqm->ops.set_perfcount(dqm, args->perfcount_enable);
 	return status;
@@ -3674,8 +3676,15 @@ static long kfd_ioctl(struct file *filep, unsigned int cmd, unsigned long arg)
 		ptrace_attached = true;
 	rcu_read_unlock();
 
-	if (process->lead_thread != current->group_leader
-	    && !ptrace_attached) {
+	/*
+	 * The fd must be used by the task that opened it, with the address
+	 * space it was opened in. A fd that survives execve() (no O_CLOEXEC)
+	 * keeps the group leader, but current->mm is then a new mm and the old
+	 * one is torn down by the MMU notifier, which also destroys the
+	 * queue manager.
+	 */
+	if ((process->lead_thread != current->group_leader ||
+	     process->mm != current->mm) && !ptrace_attached) {
 		dev_dbg(kfd_device, "Using KFD FD in wrong process\n");
 		retcode = -EBADF;
 		goto err_i1;
@@ -3798,7 +3807,9 @@ static int kfd_mmap(struct file *filep, struct vm_area_struct *vma)
 	if (!process)
 		return -ESRCH;
 
-	if (process->lead_thread != current->group_leader)
+	/* Same check as kfd_ioctl(): refuse a fd inherited across execve() */
+	if (process->lead_thread != current->group_leader ||
+	    process->mm != current->mm)
 		return -EBADF;
 
 	mmap_offset = vma->vm_pgoff << PAGE_SHIFT;
