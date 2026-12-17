@@ -47,3 +47,7 @@
 &usb3_phy {
 	status = "okay";
 };
+
+&gmac1 {
+	status = "okay";
+};

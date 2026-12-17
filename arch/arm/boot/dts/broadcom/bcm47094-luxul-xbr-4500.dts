@@ -47,7 +47,6 @@
 				<&xhci_port1>;
 			linux,default-trigger = "usbport";
 		};
-
 	};
 
 	gpio-keys {
@@ -67,6 +66,11 @@
 
 &gmac0 {
 	nvmem-cells = <&et0macaddr 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gmac2 {
+	nvmem-cells = <&et0macaddr 1>;
 	nvmem-cell-names = "mac-address";
 };
 
@@ -104,15 +108,7 @@
 			label = "lan1";
 		};
 
-		port@5 {
-			label = "cpu";
-		};
-
 		port@7 {
-			status = "disabled";
-		};
-
-		port@8 {
 			status = "disabled";
 		};
 	};

@@ -146,7 +146,6 @@
 				#address-cells = <1>;
 				#size-cells = <0>;
 				reset-gpios = <&chipcommon 10 GPIO_ACTIVE_LOW>;
-				reset-names = "robo_reset";
 				reg = <0>;
 				dsa,member = <1 0>;
 				pinctrl-names = "default";
@@ -184,7 +183,7 @@
 					sw1_p8: port@8 {
 						reg = <8>;
 						ethernet = <&sw0_p0>;
-						label = "cpu";
+						phy-mode = "rgmii";
 
 						fixed-link {
 							speed = <1000>;
@@ -240,9 +239,6 @@
 		};
 
 		port@5 {
-			label = "cpu";
-			status = "disabled";
-
 			fixed-link {
 				speed = <1000>;
 				full-duplex;
@@ -250,17 +246,12 @@
 		};
 
 		port@7 {
-			label = "cpu";
 			status = "disabled";
 
 			fixed-link {
 				speed = <1000>;
 				full-duplex;
 			};
-		};
-
-		port@8 {
-			label = "cpu";
 		};
 	};
 };
@@ -306,4 +297,9 @@
 			reg = <0x05200000 0x02e00000>;
 		};
 	};
+};
+
+&gmac0 {
+	nvmem-cells = <&et2macaddr 1>;
+	nvmem-cell-names = "mac-address";
 };
