@@ -702,10 +702,10 @@ struct bpf_prog *bpf_iter_get_info(struct bpf_iter_meta *meta, bool in_stop)
 	void *seq_priv;
 
 	seq = meta->seq;
-	if (seq->file->f_op != &bpf_iter_fops)
+	seq_priv = ternary_nospec_eq(seq->file->f_op, &bpf_iter_fops, seq->private, NULL);
+	if (!seq_priv)
 		return NULL;
 
-	seq_priv = seq->private;
 	iter_priv = container_of(seq_priv, struct bpf_iter_priv_data,
 				 target_private);
 

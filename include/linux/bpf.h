@@ -3147,6 +3147,15 @@ void __bpf_obj_drop_impl(void *p, const struct btf_record *rec, bool percpu);
 struct bpf_map *bpf_map_get(u32 ufd);
 struct bpf_map *bpf_map_get_with_uref(u32 ufd);
 
+/* A file of another type yields ERR_PTR(-EINVAL) under speculation too */
+static inline void *bpf_obj_of_fd(struct fd f, const struct file_operations *fops)
+{
+	if (fd_empty(f))
+		return ERR_PTR(-EBADF);
+	return ternary_nospec_eq(fd_file(f)->f_op, fops,
+				 fd_file(f)->private_data, ERR_PTR(-EINVAL));
+}
+
 /*
  * The __bpf_map_get() and __btf_get_by_fd() functions parse a file
  * descriptor and return a corresponding map or btf object.
@@ -3157,20 +3166,12 @@ struct bpf_map *bpf_map_get_with_uref(u32 ufd);
 
 static inline struct bpf_map *__bpf_map_get(struct fd f)
 {
-	if (fd_empty(f))
-		return ERR_PTR(-EBADF);
-	if (unlikely(fd_file(f)->f_op != &bpf_map_fops))
-		return ERR_PTR(-EINVAL);
-	return fd_file(f)->private_data;
+	return bpf_obj_of_fd(f, &bpf_map_fops);
 }
 
 static inline struct btf *__btf_get_by_fd(struct fd f)
 {
-	if (fd_empty(f))
-		return ERR_PTR(-EBADF);
-	if (unlikely(fd_file(f)->f_op != &btf_fops))
-		return ERR_PTR(-EINVAL);
-	return fd_file(f)->private_data;
+	return bpf_obj_of_fd(f, &btf_fops);
 }
 
 void bpf_map_inc(struct bpf_map *map);

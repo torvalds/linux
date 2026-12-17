@@ -2712,11 +2712,7 @@ bool bpf_prog_get_ok(struct bpf_prog *prog,
 
 static struct bpf_prog *bpf_prog_of_fd(struct fd f)
 {
-	if (fd_empty(f))
-		return ERR_PTR(-EBADF);
-	if (fd_file(f)->f_op != &bpf_prog_fops)
-		return ERR_PTR(-EINVAL);
-	return fd_file(f)->private_data;
+	return bpf_obj_of_fd(f, &bpf_prog_fops);
 }
 
 static struct bpf_prog *__bpf_prog_get(u32 ufd, enum bpf_prog_type *attach_type,
@@ -3791,18 +3787,20 @@ int bpf_link_new_fd(struct bpf_link *link)
 				link, O_CLOEXEC);
 }
 
+static struct bpf_link *bpf_link_of_fd(struct fd f)
+{
+	struct bpf_link *link = bpf_obj_of_fd(f, &bpf_link_fops);
+
+	return IS_ERR(link) ? bpf_obj_of_fd(f, &bpf_link_fops_poll) : link;
+}
+
 struct bpf_link *bpf_link_get_from_fd(u32 ufd)
 {
 	CLASS(fd, f)(ufd);
-	struct bpf_link *link;
+	struct bpf_link *link = bpf_link_of_fd(f);
 
-	if (fd_empty(f))
-		return ERR_PTR(-EBADF);
-	if (fd_file(f)->f_op != &bpf_link_fops && fd_file(f)->f_op != &bpf_link_fops_poll)
-		return ERR_PTR(-EINVAL);
-
-	link = fd_file(f)->private_data;
-	bpf_link_inc(link);
+	if (!IS_ERR(link))
+		bpf_link_inc(link);
 	return link;
 }
 EXPORT_SYMBOL_NS(bpf_link_get_from_fd, "BPF_INTERNAL");
@@ -5901,6 +5899,8 @@ static int token_get_info_by_fd(struct file *file,
 static int bpf_obj_get_info_by_fd(const union bpf_attr *attr,
 				  union bpf_attr __user *uattr)
 {
+	void *obj;
+
 	if (CHECK_ATTR(BPF_OBJ_GET_INFO_BY_FD))
 		return -EINVAL;
 
@@ -5908,20 +5908,21 @@ static int bpf_obj_get_info_by_fd(const union bpf_attr *attr,
 	if (fd_empty(f))
 		return -EBADFD;
 
-	if (fd_file(f)->f_op == &bpf_prog_fops)
-		return bpf_prog_get_info_by_fd(fd_file(f), fd_file(f)->private_data, attr,
-					      uattr);
-	else if (fd_file(f)->f_op == &bpf_map_fops)
-		return bpf_map_get_info_by_fd(fd_file(f), fd_file(f)->private_data, attr,
-					     uattr);
-	else if (fd_file(f)->f_op == &btf_fops)
-		return bpf_btf_get_info_by_fd(fd_file(f), fd_file(f)->private_data, attr, uattr);
-	else if (fd_file(f)->f_op == &bpf_link_fops || fd_file(f)->f_op == &bpf_link_fops_poll)
-		return bpf_link_get_info_by_fd(fd_file(f), fd_file(f)->private_data,
-					      attr, uattr);
-	else if (fd_file(f)->f_op == &bpf_token_fops)
-		return token_get_info_by_fd(fd_file(f), fd_file(f)->private_data,
-					    attr, uattr);
+	obj = bpf_prog_of_fd(f);
+	if (!IS_ERR(obj))
+		return bpf_prog_get_info_by_fd(fd_file(f), obj, attr, uattr);
+	obj = __bpf_map_get(f);
+	if (!IS_ERR(obj))
+		return bpf_map_get_info_by_fd(fd_file(f), obj, attr, uattr);
+	obj = __btf_get_by_fd(f);
+	if (!IS_ERR(obj))
+		return bpf_btf_get_info_by_fd(fd_file(f), obj, attr, uattr);
+	obj = bpf_link_of_fd(f);
+	if (!IS_ERR(obj))
+		return bpf_link_get_info_by_fd(fd_file(f), obj, attr, uattr);
+	obj = bpf_obj_of_fd(f, &bpf_token_fops);
+	if (!IS_ERR(obj))
+		return token_get_info_by_fd(fd_file(f), obj, attr, uattr);
 	return -EINVAL;
 }
 
