@@ -681,11 +681,10 @@ __cold void io_uring_cancel_generic(bool cancel_all, struct io_sq_data *sqd)
 		unsigned int state;
 
 		io_uring_drop_tctx_refs(current);
+		/* read completions before checking for them, and cancelations */
+		inflight = tctx_inflight(tctx, false);
 		if (io_tctx_cancel_done(tctx, cancel_all, group_exit))
 			break;
-
-		/* read completions before cancelations */
-		inflight = tctx_inflight(tctx, false);
 
 		if (!sqd) {
 			xa_for_each(&tctx->xa, index, node) {
