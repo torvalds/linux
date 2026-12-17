@@ -434,6 +434,10 @@ terminate_pids() {
 	for pid in "$@"; do
 		kill -SIGTERM "${pid}" &>/dev/null || :
 	done
+
+	for pid in "$@"; do
+		wait "${pid}" &>/dev/null || :
+	done
 }
 
 vng_dry_run() {
