@@ -107,7 +107,14 @@ void tcx_uninstall(struct net_device *dev, bool ingress)
 	if (active)
 		bpf_mprog_clear_all(entry, &entry_new);
 	tcx_entry_update(dev, entry_new, ingress);
-	tcx_entry_sync();
+	/*
+	 * No wait: what readers of the old entry use is freed after a
+	 * grace period, and unregister_netdevice_many() waits for them
+	 * before it puts the device. If clsact keeps the bundle, the old
+	 * entry is now its peer.
+	 */
+	if (active)
+		bpf_mprog_defer_sync(entry);
 	bpf_mprog_foreach_tuple(entry, fp, cp, tuple) {
 		if (tuple.link)
 			tcx_link(tuple.link)->dev = NULL;
