@@ -1039,11 +1039,10 @@ int hw_atl_b0_hw_irq_read(struct aq_hw_s *self, u64 *mask)
 
 #define IS_FILTER_ENABLED(_F_) ((packet_filter & (_F_)) ? 1U : 0U)
 
-int hw_atl_b0_hw_packet_filter_set(struct aq_hw_s *self,
-				   unsigned int packet_filter)
+void hw_atl_b0_hw_packet_filter_set_mc(struct aq_hw_s *self,
+				       unsigned int packet_filter)
 {
 	struct aq_nic_cfg_s *cfg = self->aq_nic_cfg;
-	unsigned int i = 0U;
 	u32 vlan_promisc;
 	u32 l2_promisc;
 
@@ -1064,7 +1063,17 @@ int hw_atl_b0_hw_packet_filter_set(struct aq_hw_s *self,
 					      IS_FILTER_ENABLED(IFF_MULTICAST));
 
 	hw_atl_rpfl2broadcast_en_set(self, IS_FILTER_ENABLED(IFF_BROADCAST));
+}
 
+#undef IS_FILTER_ENABLED
+
+static int hw_atl_b0_hw_packet_filter_set(struct aq_hw_s *self,
+					  unsigned int packet_filter)
+{
+	struct aq_nic_cfg_s *cfg = self->aq_nic_cfg;
+	unsigned int i;
+
+	hw_atl_b0_hw_packet_filter_set_mc(self, packet_filter);
 
 	for (i = HW_ATL_B0_MAC_MIN; i < HW_ATL_B0_MAC_MAX; ++i)
 		hw_atl_rpfl2_uc_flr_en_set(self,
@@ -1074,8 +1083,6 @@ int hw_atl_b0_hw_packet_filter_set(struct aq_hw_s *self,
 
 	return aq_hw_err_from_flags(self);
 }
-
-#undef IS_FILTER_ENABLED
 
 static int hw_atl_b0_hw_multicast_list_set(struct aq_hw_s *self,
 					   u8 ar_mac
