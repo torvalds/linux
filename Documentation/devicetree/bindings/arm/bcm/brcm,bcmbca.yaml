@@ -45,6 +45,7 @@ properties:
               - asus,gt-ac5300
               - brcm,bcm94908
               - netgear,raxe500
+              - tplink,archer-ax6000-v1
           - const: brcm,bcm4908
           - const: brcm,bcmbca
 
