@@ -344,8 +344,8 @@ int hci_uart_register_device_priv(struct hci_uart *hu,
 			     const struct hci_uart_proto *p,
 			     int sizeof_priv)
 {
-	int err;
 	struct hci_dev *hdev;
+	int err;
 
 	BT_DBG("");
 
@@ -354,26 +354,16 @@ int hci_uart_register_device_priv(struct hci_uart *hu,
 	if (percpu_init_rwsem(&hu->proto_lock))
 		return -ENOMEM;
 
-	err = serdev_device_open(hu->serdev);
-	if (err)
-		goto err_rwsem;
-
-	err = p->open(hu);
-	if (err)
-		goto err_open;
-
-	hu->proto = p;
-	set_bit(HCI_UART_PROTO_READY, &hu->flags);
-
-	/* Initialize and register HCI device */
+	/* Initialize HCI device and work items before opening serdev/protocol */
 	hdev = hci_alloc_dev_priv(sizeof_priv);
 	if (!hdev) {
 		BT_ERR("Can't allocate HCI device");
 		err = -ENOMEM;
-		goto err_alloc;
+		goto err_rwsem;
 	}
 
 	hu->hdev = hdev;
+	hu->proto = p;
 
 	hdev->bus = HCI_UART;
 	hci_set_drvdata(hdev, hu);
@@ -397,6 +387,14 @@ int hci_uart_register_device_priv(struct hci_uart *hu,
 		hdev->wakeup = hci_uart_wakeup;
 	SET_HCIDEV_DEV(hdev, &hu->serdev->dev);
 
+	err = serdev_device_open(hu->serdev);
+	if (err)
+		goto err_serdev;
+
+	err = p->open(hu);
+	if (err)
+		goto err_open;
+
 	if (test_bit(HCI_UART_NO_SUSPEND_NOTIFIER, &hu->flags))
 		hci_set_quirk(hdev, HCI_QUIRK_NO_SUSPEND_NOTIFIER);
 
@@ -405,6 +403,8 @@ int hci_uart_register_device_priv(struct hci_uart *hu,
 
 	if (test_bit(HCI_UART_EXT_CONFIG, &hu->hdev_flags))
 		hci_set_quirk(hdev, HCI_QUIRK_EXTERNAL_CONFIG);
+
+	set_bit(HCI_UART_PROTO_READY, &hu->flags);
 
 	if (test_bit(HCI_UART_INIT_PENDING, &hu->hdev_flags))
 		return 0;
@@ -420,12 +420,21 @@ int hci_uart_register_device_priv(struct hci_uart *hu,
 	return 0;
 
 err_register:
-	hci_free_dev(hdev);
-err_alloc:
+	cancel_work_sync(&hu->init_ready);
+	percpu_down_write(&hu->proto_lock);
 	clear_bit(HCI_UART_PROTO_READY, &hu->flags);
+	percpu_up_write(&hu->proto_lock);
+	cancel_work_sync(&hu->write_work);
+	kfree_skb(hu->tx_skb);
+	hu->tx_skb = NULL;
+	serdev_device_write_flush(hu->serdev);
 	p->close(hu);
 err_open:
 	serdev_device_close(hu->serdev);
+err_serdev:
+	hu->hdev = NULL;
+	hu->proto = NULL;
+	hci_free_dev(hdev);
 err_rwsem:
 	percpu_free_rwsem(&hu->proto_lock);
 	return err;
