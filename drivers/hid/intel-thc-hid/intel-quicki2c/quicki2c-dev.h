@@ -5,6 +5,7 @@
 #define _QUICKI2C_DEV_H_
 
 #include <linux/hid-over-i2c.h>
+#include <linux/suspend.h>
 #include <linux/workqueue.h>
 
 #include "intel-thc-dev.h"
@@ -192,6 +193,7 @@ struct acpi_device;
  * @i2c_int_delay: Interrupt detection delay value (unit in 10 us)
  * @recover_work: Work structure for recovery
  * @recovery_disabled: Whether recovery work is blocked during teardown
+ * @last_suspend_state: save last system suspend state
  */
 struct quicki2c_device {
 	struct device *dev;
@@ -227,6 +229,7 @@ struct quicki2c_device {
 
 	struct work_struct recover_work;
 	bool recovery_disabled;
+	suspend_state_t last_suspend_state;
 };
 
 #endif /* _QUICKI2C_DEV_H_ */

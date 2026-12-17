@@ -10,6 +10,7 @@
 #include <linux/pci.h>
 #include <linux/sizes.h>
 #include <linux/pm_runtime.h>
+#include <linux/suspend.h>
 
 #include <linux/gpio/consumer.h>
 
@@ -47,6 +48,29 @@ static const struct acpi_gpio_mapping quicki2c_gpios[] = {
 	{ "wake-on-touch", &wake_gpio, 1 },
 	{ }
 };
+
+/**
+ * acpi_reset_tic - Call ACPI _RST method
+ * @adev: Point to ACPI device
+ *
+ * This is a help function for device to call ACPI _RST DSM method.
+ * As this _RST method isn't mandatory required by HID-over-I2C SPEC, this function will no
+ * error return
+ */
+static void acpi_reset_tic(struct quicki2c_device *qcdev)
+{
+	acpi_status status = 0;
+	acpi_handle handle;
+
+	if (!qcdev->acpi_dev)
+		return;
+
+	handle = acpi_device_handle(qcdev->acpi_dev);
+	status = acpi_execute_simple_method(handle, "_RST", 0);
+	if (ACPI_FAILURE(status))
+		dev_info(qcdev->dev,
+			 "Failed to reset device through ACPI method, ret = %d\n", status);
+}
 
 /**
  * quicki2c_acpi_get_dsm_property - Query device ACPI DSM parameter
@@ -876,6 +900,8 @@ static int quicki2c_suspend(struct device *device)
 
 	thc_dma_unconfigure(qcdev->thc_hw);
 
+	qcdev->last_suspend_state = pm_suspend_target_state;
+
 	return 0;
 }
 
@@ -888,6 +914,10 @@ static int quicki2c_resume(struct device *device)
 	qcdev = pci_get_drvdata(pdev);
 	if (!qcdev)
 		return -ENODEV;
+
+	/* If it's resume from S3, reset device as it was powered off */
+	if (qcdev->last_suspend_state == PM_SUSPEND_MEM)
+		acpi_reset_tic(qcdev);
 
 	ret = thc_port_select(qcdev->thc_hw, THC_PORT_TYPE_I2C);
 	if (ret)
@@ -1003,6 +1033,9 @@ static int quicki2c_restore(struct device *device)
 	qcdev = pci_get_drvdata(pdev);
 	if (!qcdev)
 		return -ENODEV;
+
+	/* Reset device as it was powered off during hibernate */
+	acpi_reset_tic(qcdev);
 
 	/* Reconfig THC HW when back from hibernate */
 	ret = thc_port_select(qcdev->thc_hw, THC_PORT_TYPE_I2C);
