@@ -334,6 +334,9 @@ int fuse_ext_map_populate(struct fuse_conn *fc, struct fuse_notify_backing_map_o
 	unsigned int i;
 	int err;
 
+	if (!arg->backing_id)
+		return fuse_EIO("invalid backing ID");
+
 	if (!arg->num_extents)
 		return fuse_EIO("no extents");
 

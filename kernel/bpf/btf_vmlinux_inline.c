@@ -19,7 +19,7 @@ static int __init btf_vmlinux_inline_init(void)
 	size_t data_size = __stop_BTF_inline - __start_BTF_inline;
 
 	if (data_size)
-		sysfs_btf_add("vmlinux.inline", __start_BTF_inline, data_size, true, NULL);
+		sysfs_btf_add("vmlinux.extra", __start_BTF_inline, data_size, true, NULL);
 #endif
 	return 0;
 }

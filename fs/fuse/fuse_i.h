@@ -802,7 +802,7 @@ struct fuse_conn {
 	/** @vdax_mode: Virtiofs DAX mode */
 	enum fuse_vdax_mode vdax_mode;
 
-	/** @dax: Dax specific conn data, non-NULL if virtiofs DAX is enabled */
+	/** @vdax: Dax specific conn data, non-NULL if virtiofs DAX is enabled */
 	struct fuse_conn_vdax *vdax;
 #endif
 
@@ -1270,6 +1270,8 @@ struct posix_acl *fuse_get_acl(const struct mnt_idmap *idmap,
 int fuse_set_acl(const struct mnt_idmap *, struct dentry *dentry,
 		 struct posix_acl *acl, int type);
 
+bool fuse_size_change_allowed(struct inode *inode);
+
 /* readdir.c */
 int fuse_readdir(struct file *file, struct dir_context *ctx);
 
@@ -1402,6 +1404,16 @@ extern void fuse_sysctl_unregister(void);
 #endif /* CONFIG_SYSCTL */
 
 /* ext_map.c */
+
+/*
+ * S_DAX on a plain fuse connection means a passthrough extent map on a dax
+ * device.  On virtiofs the same flag means per inode virtiofs DAX instead,
+ * which is a completely different mechanism (see FUSE_IS_VDAX()).
+ */
+static inline bool FUSE_IS_EXTMAP_DAX(struct inode *inode)
+{
+	return IS_DAX(inode) && !get_fuse_conn(inode)->is_virtiofs;
+}
 
 void fuse_ext_map_destroy(struct fuse_backing *fb);
 ssize_t fuse_ext_map_write_iter(struct kiocb *iocb, struct iov_iter *from);

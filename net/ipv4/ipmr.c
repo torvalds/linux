@@ -1173,6 +1173,11 @@ static int ipmr_cache_unresolved(struct mr_table *mrt, vifi_t vifi,
 	bool found = false;
 	int err;
 
+	if (!skb_dst_force(skb)) {
+		kfree_skb(skb);
+		return -EINVAL;
+	}
+
 	spin_lock_bh(&mfc_unres_lock);
 
 	if (!check_net(net)) {

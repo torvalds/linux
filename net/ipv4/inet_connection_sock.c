@@ -511,6 +511,9 @@ int inet_csk_get_port(struct sock *sk, unsigned short snum)
 	struct net *net = sock_net(sk);
 
 	l3mdev = inet_sk_bound_l3mdev(sk);
+	if (inet_csk(sk)->icsk_bind_hash &&
+	    inet_csk(sk)->icsk_bind_hash->l3mdev != l3mdev)
+		return -EINVAL;
 
 	if (!port) {
 		head = inet_csk_find_open_port(sk, &tb, &tb2, &head2, &port);

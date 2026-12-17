@@ -13448,7 +13448,7 @@ rtw89_fw_cmd_ofld_write8_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask,
 		.type = RTW89_FW_CMD_OFLD_WRITE,
 		.offset = ALIGN_DOWN(addr, 4),
 		.mask = (mask << shift) & dword_mask,
-		.value = (data << shift) & dword_mask,
+		.value = data,
 	};
 	int ret;
 
@@ -13468,7 +13468,7 @@ rtw89_fw_cmd_ofld_write16_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask,
 		.type = RTW89_FW_CMD_OFLD_WRITE,
 		.offset = ALIGN_DOWN(addr, 4),
 		.mask = (mask << shift) & dword_mask,
-		.value = (data << shift) & dword_mask,
+		.value = data,
 	};
 	int ret;
 
@@ -13498,19 +13498,25 @@ rtw89_fw_cmd_ofld_write32_mask(struct rtw89_dev *rtwdev, u32 addr, u32 mask,
 static void
 rtw89_fw_cmd_ofld_write8_set(struct rtw89_dev *rtwdev, u32 addr, u8 bit)
 {
-	rtw89_fw_cmd_ofld_write8_mask(rtwdev, addr, bit, bit);
+	u8 data = bit >> __ffs(bit);
+
+	rtw89_fw_cmd_ofld_write8_mask(rtwdev, addr, bit, data);
 }
 
 static void
 rtw89_fw_cmd_ofld_write16_set(struct rtw89_dev *rtwdev, u32 addr, u16 bit)
 {
-	rtw89_fw_cmd_ofld_write16_mask(rtwdev, addr, bit, bit);
+	u16 data = bit >> __ffs(bit);
+
+	rtw89_fw_cmd_ofld_write16_mask(rtwdev, addr, bit, data);
 }
 
 static void
 rtw89_fw_cmd_ofld_write32_set(struct rtw89_dev *rtwdev, u32 addr, u32 bit)
 {
-	rtw89_fw_cmd_ofld_write32_mask(rtwdev, addr, bit, bit);
+	u32 data = bit >> __ffs(bit);
+
+	rtw89_fw_cmd_ofld_write32_mask(rtwdev, addr, bit, data);
 }
 
 static void

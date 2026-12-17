@@ -1002,7 +1002,8 @@ static void npc_cn20k_config_kw_x2(struct rvu *rvu, struct npc_mcam *mcam,
 	 * req_kw_type will be x2, and kw_type will be x4.
 	 * So in the case ignore kw bits in mcam.
 	 */
-	if (kw_type == NPC_MCAM_KEY_X4 && req_kw_type == NPC_MCAM_KEY_X2) {
+	if (kw_type == NPC_MCAM_KEY_X4 && req_kw_type == NPC_MCAM_KEY_X2 &&
+	    bank == 0) {
 		kw_type = 0;
 		kw_type_mask = 0;
 	}

@@ -28,11 +28,6 @@ static const struct nla_policy psp_dev_set_nl_policy[PSP_A_DEV_PSP_VERSIONS_ENA 
 	[PSP_A_DEV_PSP_VERSIONS_ENA] = NLA_POLICY_MASK(NLA_U32, 0xf),
 };
 
-/* PSP_CMD_KEY_ROTATE - do */
-static const struct nla_policy psp_key_rotate_nl_policy[PSP_A_DEV_ID + 1] = {
-	[PSP_A_DEV_ID] = NLA_POLICY_MIN(NLA_U32, 1),
-};
-
 /* PSP_CMD_RX_ASSOC - do */
 static const struct nla_policy psp_rx_assoc_nl_policy[PSP_A_ASSOC_SOCK_FD + 1] = {
 	[PSP_A_ASSOC_DEV_ID] = NLA_POLICY_MIN(NLA_U32, 1),
@@ -55,13 +50,6 @@ static const struct nla_policy psp_get_stats_nl_policy[PSP_A_STATS_DEV_ID + 1] =
 
 /* PSP_CMD_DEV_ASSOC - do */
 static const struct nla_policy psp_dev_assoc_nl_policy[PSP_A_DEV_NSID + 1] = {
-	[PSP_A_DEV_ID] = NLA_POLICY_MIN(NLA_U32, 1),
-	[PSP_A_DEV_IFINDEX] = { .type = NLA_U32, },
-	[PSP_A_DEV_NSID] = { .type = NLA_S32, },
-};
-
-/* PSP_CMD_DEV_DISASSOC - do */
-static const struct nla_policy psp_dev_disassoc_nl_policy[PSP_A_DEV_NSID + 1] = {
 	[PSP_A_DEV_ID] = NLA_POLICY_MIN(NLA_U32, 1),
 	[PSP_A_DEV_IFINDEX] = { .type = NLA_U32, },
 	[PSP_A_DEV_NSID] = { .type = NLA_S32, },
@@ -97,7 +85,7 @@ static const struct genl_split_ops psp_nl_ops[] = {
 		.pre_doit	= psp_device_get_locked_admin,
 		.doit		= psp_nl_key_rotate_doit,
 		.post_doit	= psp_device_unlock,
-		.policy		= psp_key_rotate_nl_policy,
+		.policy		= psp_dev_get_nl_policy,
 		.maxattr	= PSP_A_DEV_ID,
 		.flags		= GENL_ADMIN_PERM | GENL_CMD_CAP_DO,
 	},
@@ -147,7 +135,7 @@ static const struct genl_split_ops psp_nl_ops[] = {
 		.pre_doit	= psp_device_get_locked,
 		.doit		= psp_nl_dev_disassoc_doit,
 		.post_doit	= psp_device_unlock,
-		.policy		= psp_dev_disassoc_nl_policy,
+		.policy		= psp_dev_assoc_nl_policy,
 		.maxattr	= PSP_A_DEV_NSID,
 		.flags		= GENL_ADMIN_PERM | GENL_CMD_CAP_DO,
 	},

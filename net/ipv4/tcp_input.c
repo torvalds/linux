@@ -967,9 +967,12 @@ void tcp_rcvbuf_grow(struct sock *sk, u32 newval)
 		 * but will avoid sk_rcvbuf inflation and poor cache use.
 		 */
 		grow = div_u64((u64)rcvwin * rtt_us, rtt_threshold);
-	} else {
+	} else if (likely(oldval)) {
 		/* slow start: allow the sender to double its rate. */
 		grow = div_u64(((u64)rcvwin << 1) * (newval - oldval), oldval);
+	} else {
+		/* No prior sample (zero initial window): assume doubling. */
+		grow = (u64)rcvwin << 1;
 	}
 	rcvwin += grow;
 

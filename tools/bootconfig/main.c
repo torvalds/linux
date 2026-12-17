@@ -170,7 +170,7 @@ static void xbc_show_list(void)
 			break;
 		}
 		printf("%s = ", key);
-		if (!val || val[0] == '\0') {
+		if (!val || !xbc_node_get_child(leaf)) {
 			printf("\"\"\n");
 			continue;
 		}
@@ -372,7 +372,10 @@ static int show_xbc(const char *path, bool list, bool render_cmdline)
 			pr_err("Failed to load a boot config: %d\n", ret);
 			goto out;
 		}
-		if (init_xbc_with_error(buf, ret) < 0)
+		if (!ret)
+			goto out;
+		ret = init_xbc_with_error(buf, ret);
+		if (ret < 0)
 			goto out;
 	}
 	if (render_cmdline)
@@ -589,6 +592,11 @@ int main(int argc, char **argv)
 
 	if (optind >= argc) {
 		pr_err("Error: No initrd is specified.\n");
+		return usage();
+	}
+
+	if (argc - optind > 1) {
+		pr_err("Error: Specify only one input path.\n");
 		return usage();
 	}
 

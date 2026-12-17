@@ -7,6 +7,7 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/bitops.h>
 #include <linux/device.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -23,6 +24,8 @@
 #define ACX00_EPHY_CONFIG_CALIBRATION_MASK	GENMASK(3, 0)
 #define ACX00_EPHY_CONFIG_VARIANT_AC300		BIT(8)
 #define ACX00_EPHY_CONFIG_CALIBRATION_LOW	BIT(9)
+
+#define ACX00_EPHY_TX_TRIM_MAX			7
 
 #define ACX00_PAGE_SELECT_REG			0x1f
 #define ACX00_PAGE_SELECT_MASK			GENMASK(12, 8)
@@ -92,6 +95,25 @@ struct acx00_ephy_priv {
 	bool use_low_calibration_tuning;
 	bool xmii_rx_clock_inverted;
 };
+
+s8 acx00_ephy_tx_trim(struct phy_device *phydev, unsigned int fuse, u8 offset)
+{
+	s8 factory = sign_extend32(FIELD_GET(ACX00_EPHY_CONFIG_CALIBRATION_MASK,
+					     fuse), 3);
+
+	/*
+	 * The four-bit two's complement trim wraps from maximum TX amplitude
+	 * at +7 to minimum at -8. The offset can also hide a negative fuse
+	 * value, so check the factory trim as well as the sum.
+	 */
+	if (factory >= 0 && factory + offset <= ACX00_EPHY_TX_TRIM_MAX)
+		return factory + offset;
+
+	phydev_warn(phydev, "TX trim fuse %#lx (%d), adjusted %d; using +%d\n",
+		    fuse & ACX00_EPHY_CONFIG_CALIBRATION_MASK, factory,
+		    factory + offset, ACX00_EPHY_TX_TRIM_MAX);
+	return ACX00_EPHY_TX_TRIM_MAX;
+}
 
 static int acx00_ephy_read_page(struct phy_device *phydev)
 {
@@ -200,7 +222,6 @@ static int acx00_ephy_init_package(struct phy_device *phydev,
 	bool selectable;
 	bool fixed_ac300;
 	bool has_configuration;
-	u8 calibration;
 	u32 base_addr;
 	u16 configuration = 0;
 	int ret;
@@ -269,9 +290,6 @@ static int acx00_ephy_init_package(struct phy_device *phydev,
 		}
 	}
 
-	calibration = FIELD_GET(ACX00_EPHY_CONFIG_CALIBRATION_MASK,
-				configuration);
-
 	priv->use_low_calibration_tuning =
 		priv->is_ac300 &&
 		!!(configuration & ACX00_EPHY_CONFIG_CALIBRATION_LOW);
@@ -282,12 +300,12 @@ static int acx00_ephy_init_package(struct phy_device *phydev,
 	if (priv->is_ac300)
 		priv->control =
 			ac300_ephy_ctl_create(phydev, package_node,
-					      calibration);
+					      configuration);
 	else
 		priv->control =
 			ac200_ephy_ctl_create(phydev, package_node,
 					      has_configuration,
-					      calibration);
+					      configuration);
 	ret = PTR_ERR_OR_ZERO(priv->control);
 
 out_put_node:

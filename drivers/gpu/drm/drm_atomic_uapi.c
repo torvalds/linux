@@ -1322,6 +1322,14 @@ int drm_atomic_set_property(struct drm_atomic_commit *state,
 			break;
 		}
 
+		if (async_flip) {
+			/* no-op changes are always allowed */
+			ret = drm_atomic_colorop_get_property(colorop, colorop_state,
+							      prop, &old_val);
+			ret = drm_atomic_check_prop_changes(ret, old_val, prop_value, prop);
+			break;
+		}
+
 		ret = drm_atomic_colorop_set_property(colorop, colorop_state,
 						      file_priv, prop, prop_value,
 						      &replaced);

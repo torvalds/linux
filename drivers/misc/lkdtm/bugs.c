@@ -472,11 +472,13 @@ struct lkdtm_cb_fam {
 	int array[] __counted_by(count);
 };
 
-static volatile int element_count = 4;
+static int element_count = 4;
 
 static void lkdtm_FAM_BOUNDS(void)
 {
 	struct lkdtm_cb_fam *inst;
+
+	OPTIMIZER_HIDE_VAR(element_count);
 
 	inst = kzalloc_flex(*inst, array, element_count + 1);
 	if (!inst) {
@@ -533,6 +535,8 @@ static noinline void check_ptr_len(struct lkdtm_cb_ptr *p, size_t len)
 static void lkdtm_PTR_BOUNDS(void)
 {
 	struct lkdtm_cb_ptr *inst;
+
+	OPTIMIZER_HIDE_VAR(element_count);
 
 	inst = kzalloc_obj(*inst);
 	if (!inst) {

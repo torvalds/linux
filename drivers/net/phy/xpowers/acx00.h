@@ -17,12 +17,14 @@ struct acx00_ephy_control {
 			     phy_interface_t interface);
 };
 
+s8 acx00_ephy_tx_trim(struct phy_device *phydev, unsigned int fuse, u8 offset);
+
 struct acx00_ephy_control *
 ac200_ephy_ctl_create(struct phy_device *phydev,
 		      struct device_node *package_node,
-		      bool has_calibration, u8 calibration);
+		      bool has_configuration, unsigned int fuse);
 struct acx00_ephy_control *
 ac300_ephy_ctl_create(struct phy_device *phydev,
-		      struct device_node *package_node, u8 calibration);
+		      struct device_node *package_node, unsigned int fuse);
 
 #endif

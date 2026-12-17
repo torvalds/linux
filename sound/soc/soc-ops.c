@@ -456,8 +456,15 @@ int snd_soc_limit_volume(struct snd_soc_card *card, const char *name, int max)
 	if (kctl) {
 		struct soc_mixer_control *mc =
 			(struct soc_mixer_control *)kctl->private_value;
+		int ctl_max;
 
-		if (max <= mc->max - mc->min) {
+		if (kctl->info == snd_soc_info_volsw_sx)
+		/* For SX controls max is the number of steps from min. */
+			ctl_max = mc->max;
+		else
+			ctl_max = mc->max - mc->min;
+
+		if (max <= ctl_max) {
 			mc->platform_max = max;
 			ret = snd_soc_clip_to_platform_max(kctl);
 		}

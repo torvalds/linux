@@ -78,8 +78,6 @@
  * management (RPS).
  */
 
-#define HAS_PM_PME_SUPPORT(xe) (GRAPHICS_VERx100(xe) >= 3500)
-
 #ifdef CONFIG_LOCKDEP
 static struct lockdep_map xe_pm_runtime_d3cold_map = {
 	.name = "xe_rpm_d3cold_map"
@@ -390,7 +388,7 @@ static bool xe_pm_pci_pme_capable(struct xe_device *xe)
 {
 	struct pci_dev *pdev = to_pci_dev(xe->drm.dev);
 
-	return HAS_PM_PME_SUPPORT(xe) ?
+	return xe->info.has_pm_pme ?
 		pci_pme_capable(pdev, PCI_D3hot) : false;
 }
 

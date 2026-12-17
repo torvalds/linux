@@ -54,6 +54,7 @@ struct xe_device_desc {
 	u8 has_mbx_thermal_info:1;
 	u8 has_mert:1;
 	u8 has_page_reclaim_hw_assist:1;
+	u8 has_pm_pme:1;
 	u8 has_pre_prod_wa:1;
 	u8 has_pt_mirror:1;
 	u8 has_pxp:1;
