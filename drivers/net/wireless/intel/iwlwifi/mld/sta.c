@@ -14,6 +14,7 @@
 #include "agg.h"
 #include "tlc.h"
 #include "nan.h"
+#include "tx.h"
 #include "fw/api/sta.h"
 #include "fw/api/mac.h"
 #include "fw/api/rx.h"
@@ -404,29 +405,12 @@ static int iwl_mld_send_sta_cmd(struct iwl_mld *mld,
 {
 	int cmd_id = WIDE_ID(MAC_CONF_GROUP, STA_CONFIG_CMD);
 	int cmd_ver = iwl_fw_lookup_cmd_ver(mld->fw, cmd_id, 0);
-	int len = sizeof(*cmd);
 	int ret;
 
-	if (cmd_ver < 2) {
+	if (cmd_ver < 3) {
 		IWL_ERR(mld, "Unsupported STA_CONFIG_CMD version %d\n",
 			cmd_ver);
 		return -EINVAL;
-	} else if (cmd_ver == 2) {
-		struct iwl_sta_cfg_cmd_v2 *cmd_v2 = (void *)cmd;
-
-		if (WARN_ON(cmd->station_type == cpu_to_le32(STATION_TYPE_NAN_PEER_NMI) ||
-			    cmd->station_type == cpu_to_le32(STATION_TYPE_NAN_PEER_NDI) ||
-			    hweight32(le32_to_cpu(cmd->link_mask)) != 1))
-			return -EINVAL;
-		/*
-		 * These fields are located in a different place in the struct of v2.
-		 * The assumption is that UHR won't be used with FW that has v2.
-		 */
-		if (WARN_ON(cmd->mic_prep_pad_delay || cmd->mic_compute_pad_delay))
-			return -EINVAL;
-
-		len = sizeof(struct iwl_sta_cfg_cmd_v2);
-		cmd_v2->link_id = cpu_to_le32(__ffs(le32_to_cpu(cmd->link_mask)));
 	} else if (cmd->station_type ==
 		   cpu_to_le32(STATION_TYPE_NAN_MCAST_DATA)) {
 		if (WARN_ON(!hweight32(le32_to_cpu(cmd->link_mask))))
@@ -439,7 +423,11 @@ static int iwl_mld_send_sta_cmd(struct iwl_mld *mld,
 		return -EINVAL;
 	}
 
-	ret = iwl_mld_send_cmd_pdu(mld, cmd_id, cmd, len);
+	/* cip_defer overlaps trig_rnd_alloc of older versions */
+	if (cmd_ver < 4)
+		cmd->cip_defer = 0;
+
+	ret = iwl_mld_send_cmd_pdu(mld, cmd_id, cmd);
 	if (ret)
 		IWL_ERR(mld, "STA_CONFIG_CMD send failed, ret=0x%x\n", ret);
 	return ret;
@@ -456,6 +444,20 @@ static u32 iwl_mld_get_nan_link_mask(struct iwl_mld *mld)
 		link_mask |= BIT(nan_link->fw_id);
 
 	return link_mask;
+}
+
+static int iwl_mld_link_conf_to_fw_id(struct iwl_mld *mld,
+				      struct ieee80211_bss_conf *link_conf)
+{
+	if (WARN_ON(!link_conf))
+		return -EINVAL;
+
+	for (int i = 0; i < ARRAY_SIZE(mld->fw_id_to_bss_conf); i++) {
+		if (rcu_access_pointer(mld->fw_id_to_bss_conf[i]) == link_conf)
+			return i;
+	}
+
+	return -ENOENT;
 }
 
 int iwl_mld_add_modify_sta_cmd(struct iwl_mld *mld,
@@ -482,17 +484,13 @@ int iwl_mld_add_modify_sta_cmd(struct iwl_mld *mld,
 
 		link_mask = iwl_mld_get_nan_link_mask(mld);
 	} else {
-		struct ieee80211_bss_conf *link;
-		struct iwl_mld_link *mld_link;
+		struct ieee80211_bss_conf *link = link_sta->link_conf;
+		int fw_link_id = iwl_mld_link_conf_to_fw_id(mld, link);
 
-		link = link_conf_dereference_protected(mld_sta->vif,
-						       link_sta->link_id);
-		mld_link = iwl_mld_link_from_mac80211(link);
-
-		if (WARN_ON(!link || !mld_link))
+		if (WARN_ON(fw_link_id < 0))
 			return -EINVAL;
 
-		link_mask = BIT(mld_link->fw_id);
+		link_mask = BIT(fw_link_id);
 		is_6ghz = link->chanreq.oper.chan->band == NL80211_BAND_6GHZ;
 	}
 
@@ -508,6 +506,26 @@ int iwl_mld_add_modify_sta_cmd(struct iwl_mld *mld,
 
 	if (sta->mfp || mld_sta->sta_state < IEEE80211_STA_AUTHORIZED)
 		cmd.mfp = cpu_to_le32(1);
+
+	if (sta->cip) {
+		/* Always add padding when soliciting protected frames */
+		cmd.mic_prep_pad_delay =
+			u8_get_bits(link_sta->cip_cap,
+				    IEEE80211_CIP_CAP_MIC_PADDING);
+
+		/* But skip adding it inside our own protected frames */
+		if (!(link_sta->cip_cap &
+		      IEEE80211_CIP_CAP_PROTECTED_CTRL_FRAME_ONLY))
+			cmd.mic_compute_pad_delay = cmd.mic_prep_pad_delay;
+	}
+
+	/* In case of EPP connection, tell the FW to defer unicast
+	 * control frame protection until we are associated, as the
+	 * control frame protection parameters are only negotiated
+	 * during association.
+	 */
+	cmd.cip_defer = sta->epp_peer &&
+		mld_sta->sta_state < IEEE80211_STA_ASSOC;
 
 	switch (link_sta->rx_nss) {
 	case 1:
@@ -563,6 +581,11 @@ int iwl_mld_add_modify_sta_cmd(struct iwl_mld *mld,
 		    IEEE80211_HE_MAC_CAP2_ACK_EN)
 			cmd.ack_enabled = cpu_to_le32(1);
 	}
+
+	if (link_sta->uhr_cap.has_uhr &&
+	    le32_get_bits(link_sta->uhr_cap.phy.cap,
+			  IEEE80211_UHR_PHY_CAP_2XLDPC_RX))
+		cmd.use_ldpc_x2_cw = 1;
 
 	if (mld_sta->sta_type == STATION_TYPE_NAN_PEER_NDI) {
 		struct ieee80211_sta *nmi_sta =
@@ -890,8 +913,6 @@ void iwl_mld_wait_sta_txqs_empty(struct iwl_mld *mld, struct ieee80211_sta *sta)
 
 void iwl_mld_remove_sta(struct iwl_mld *mld, struct ieee80211_sta *sta)
 {
-	struct iwl_mld_sta *mld_sta = iwl_mld_sta_from_mac80211(sta);
-	struct ieee80211_vif *vif = mld_sta->vif;
 	struct ieee80211_link_sta *link_sta;
 	u8 link_id;
 
@@ -908,13 +929,6 @@ void iwl_mld_remove_sta(struct iwl_mld *mld, struct ieee80211_sta *sta)
 		iwl_mld_remove_txq(mld, sta->txq[i]);
 
 	for_each_sta_active_link(sta, link_sta, link_id) {
-		/* Mac8011 will remove the groupwise keys after the sta is
-		 * removed, but FW expects all the keys to be removed before
-		 * the STA is, so remove them all here.
-		 */
-		if (vif->type == NL80211_IFTYPE_STATION && !sta->tdls)
-			iwl_mld_remove_ap_keys(mld, vif, sta, link_id);
-
 		/* Remove the link_sta */
 		iwl_mld_remove_link_sta(mld, link_sta);
 	}
@@ -967,7 +981,7 @@ static void iwl_mld_count_mpdu(struct ieee80211_link_sta *link_sta, int queue,
 		return;
 
 	mld_vif = iwl_mld_vif_from_mac80211(mld_sta->vif);
-	mld_link = iwl_mld_link_dereference_check(mld_vif, link_sta->link_id);
+	mld_link = iwl_mld_link_from_mac80211(link_sta->link_conf);
 
 	if (WARN_ON_ONCE(!mld_link))
 		return;
@@ -1045,8 +1059,8 @@ static int iwl_mld_allocate_internal_txq(struct iwl_mld *mld,
 	size = max_t(u32, IWL_MGMT_QUEUE_SIZE,
 		     mld->trans->mac_cfg->base->min_txq_size);
 
-	queue = iwl_trans_txq_alloc(mld->trans, 0, sta_mask, tid, size,
-				    IWL_WATCHDOG_DISABLED);
+	queue = iwl_mld_alloc_fw_txq(mld, sta_mask, tid, size,
+				     IWL_WATCHDOG_DISABLED);
 
 	if (queue >= 0)
 		IWL_DEBUG_TX_QUEUES(mld,

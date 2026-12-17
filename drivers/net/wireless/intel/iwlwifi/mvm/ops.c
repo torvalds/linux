@@ -785,14 +785,16 @@ static void iwl_mvm_tx_unblock_dwork(struct work_struct *work)
 	RCU_INIT_POINTER(mvm->csa_tx_blocked_vif, NULL);
 }
 
-static void iwl_mvm_fwrt_dump_start(void *ctx)
+static void
+iwl_mvm_fwrt_dump_start(void *ctx) __acquires(&((struct iwl_mvm *)ctx)->mutex)
 {
 	struct iwl_mvm *mvm = ctx;
 
 	mutex_lock(&mvm->mutex);
 }
 
-static void iwl_mvm_fwrt_dump_end(void *ctx)
+static void
+iwl_mvm_fwrt_dump_end(void *ctx) __releases(&((struct iwl_mvm *)ctx)->mutex)
 {
 	struct iwl_mvm *mvm = ctx;
 
@@ -850,7 +852,6 @@ static int iwl_mvm_start_get_nvm(struct iwl_mvm *mvm)
 	}
 
 get_nvm_from_fw:
-	rtnl_lock();
 	wiphy_lock(mvm->hw->wiphy);
 	mutex_lock(&mvm->mutex);
 
@@ -858,7 +859,6 @@ get_nvm_from_fw:
 	if (ret) {
 		mutex_unlock(&mvm->mutex);
 		wiphy_unlock(mvm->hw->wiphy);
-		rtnl_unlock();
 		return ret;
 	}
 
@@ -874,7 +874,6 @@ get_nvm_from_fw:
 
 	mutex_unlock(&mvm->mutex);
 	wiphy_unlock(mvm->hw->wiphy);
-	rtnl_unlock();
 
 	if (ret)
 		IWL_ERR(mvm, "Failed to run INIT ucode: %d\n", ret);
@@ -1394,6 +1393,12 @@ iwl_op_mode_mvm_start(struct iwl_trans *trans, const struct iwl_rf_cfg *cfg,
 
 	trans->conf.rx_buf_size = iwl_amsdu_size_to_rxb_size();
 
+	if (trans->info.rx_split_rb &&
+	    iwl_fw_lookup_cmd_ver(mvm->fw, WIDE_ID(DATA_PATH_GROUP,
+						   RFH_QUEUE_CONFIG_CMD),
+				  1) >= 3)
+		trans->conf.rx_buf_size = IWL_AMSDU_2K;
+
 	trans->conf.wide_cmd_header = true;
 
 	trans->conf.command_groups = iwl_mvm_groups;
@@ -1418,13 +1423,15 @@ iwl_op_mode_mvm_start(struct iwl_trans *trans, const struct iwl_rf_cfg *cfg,
 			    IWL_UCODE_TLV_CAPA_FW_RESET_HANDSHAKE) &&
 		mvm->fw->ucode_ver > 77;
 
-	trans->conf.queue_alloc_cmd_ver =
+	trans->conf.fragmented_pnvm =
+		fw_has_capa(&mvm->fw->ucode_capa,
+			    IWL_UCODE_TLV_CAPA_FRAGMENTED_PNVM_IMG);
+
+	mvm->sta_remove_requires_queue_remove =
 		iwl_fw_lookup_cmd_ver(mvm->fw,
 				      WIDE_ID(DATA_PATH_GROUP,
 					      SCD_QUEUE_CONFIG_CMD),
-				      0);
-	mvm->sta_remove_requires_queue_remove =
-		trans->conf.queue_alloc_cmd_ver > 0;
+				      0) > 0;
 
 	mvm->mld_api_is_used = iwl_mvm_has_mld_api(mvm->fw);
 
@@ -1653,13 +1660,16 @@ static void iwl_mvm_async_handlers_by_context(struct iwl_mvm *mvm,
 	spin_unlock_bh(&mvm->async_handlers_lock);
 
 	list_for_each_entry_safe(entry, tmp, &local_list, list) {
-		if (entry->context != RX_HANDLER_ASYNC_UNLOCKED)
+		if (entry->context == RX_HANDLER_ASYNC_UNLOCKED) {
+			entry->fn(mvm, &entry->rxb);
+		} else {
 			mutex_lock(&mvm->mutex);
-		entry->fn(mvm, &entry->rxb);
+			entry->fn(mvm, &entry->rxb);
+			mutex_unlock(&mvm->mutex);
+		}
+
 		iwl_free_rxb(&entry->rxb);
 		list_del(&entry->list);
-		if (entry->context != RX_HANDLER_ASYNC_UNLOCKED)
-			mutex_unlock(&mvm->mutex);
 		kfree(entry);
 	}
 }
@@ -1755,8 +1765,8 @@ static void iwl_mvm_rx_common(struct iwl_mvm *mvm,
 		if (!entry)
 			return;
 
-		entry->rxb._page = rxb_steal_page(rxb);
-		entry->rxb._offset = rxb->_offset;
+		entry->rxb._frags[0].page = rxb_steal_page(rxb);
+		entry->rxb._frags[0].offset = rxb->_frags[0].offset;
 		entry->rxb._rx_page_order = rxb->_rx_page_order;
 		entry->fn = rx_h->fn;
 		entry->context = rx_h->context;
@@ -1782,6 +1792,8 @@ static void iwl_mvm_rx(struct iwl_op_mode *op_mode,
 
 	if (likely(cmd == WIDE_ID(LEGACY_GROUP, REPLY_RX_MPDU_CMD)))
 		iwl_mvm_rx_rx_mpdu(mvm, napi, rxb);
+	else if (unlikely(rxb_is_split(rxb)))
+		IWL_ERR(mvm, "dropping split notification 0x%04x\n", cmd);
 	else if (cmd == WIDE_ID(LEGACY_GROUP, REPLY_RX_PHY_CMD))
 		iwl_mvm_rx_rx_phy_cmd(mvm, rxb);
 	else
@@ -1798,6 +1810,8 @@ void iwl_mvm_rx_mq(struct iwl_op_mode *op_mode,
 
 	if (likely(cmd == WIDE_ID(LEGACY_GROUP, REPLY_RX_MPDU_CMD)))
 		iwl_mvm_rx_mpdu_mq(mvm, napi, rxb, 0);
+	else if (unlikely(rxb_is_split(rxb)))
+		IWL_ERR(mvm, "dropping split notification 0x%04x\n", cmd);
 	else if (unlikely(cmd == WIDE_ID(DATA_PATH_GROUP,
 					 RX_QUEUES_NOTIFICATION)))
 		iwl_mvm_rx_queue_notif(mvm, napi, rxb, 0);
@@ -2129,13 +2143,15 @@ static void iwl_mvm_rx_mq_rss(struct iwl_op_mode *op_mode,
 	if (unlikely(queue >= mvm->trans->info.num_rxqs))
 		return;
 
-	if (unlikely(cmd == WIDE_ID(LEGACY_GROUP, FRAME_RELEASE)))
+	if (likely(cmd == WIDE_ID(LEGACY_GROUP, REPLY_RX_MPDU_CMD)))
+		iwl_mvm_rx_mpdu_mq(mvm, napi, rxb, queue);
+	else if (unlikely(rxb_is_split(rxb)))
+		IWL_ERR(mvm, "dropping split notification 0x%04x\n", cmd);
+	else if (unlikely(cmd == WIDE_ID(LEGACY_GROUP, FRAME_RELEASE)))
 		iwl_mvm_rx_frame_release(mvm, napi, rxb, queue);
 	else if (unlikely(cmd == WIDE_ID(DATA_PATH_GROUP,
 					 RX_QUEUES_NOTIFICATION)))
 		iwl_mvm_rx_queue_notif(mvm, napi, rxb, queue);
-	else if (likely(cmd == WIDE_ID(LEGACY_GROUP, REPLY_RX_MPDU_CMD)))
-		iwl_mvm_rx_mpdu_mq(mvm, napi, rxb, queue);
 }
 
 static const struct iwl_op_mode_ops iwl_mvm_ops_mq = {

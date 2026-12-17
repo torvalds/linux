@@ -42,6 +42,16 @@ IWL_BIOS_TABLE_LOADER_DATA(eckv, u32);
 IWL_BIOS_TABLE_LOADER_DATA(wbem, u32);
 IWL_BIOS_TABLE_LOADER_DATA(dsbr, u32);
 
+int iwl_bios_get_pdgc(struct iwl_trans *trans, u32 *value)
+{
+	int ret;
+
+	ret = iwl_uefi_get_pdgc(trans, value);
+	if (ret < 0)
+		ret = iwl_acpi_get_pdgc(trans, value);
+
+	return ret;
+}
 
 static const struct dmi_system_id dmi_ppag_approved_list[] = {
 	{ .ident = "HP",
@@ -149,6 +159,11 @@ static const struct dmi_system_id dmi_tas_approved_list[] = {
 	{ .ident = "DELL",
 	  .matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
+		},
+	},
+	{ .ident = "DELL",
+	  .matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Alienware"),
 		},
 	},
 	{ .ident = "MSFT",
@@ -428,22 +443,6 @@ int iwl_bios_get_dsm(struct iwl_fw_runtime *fwrt, enum iwl_dsm_funcs func,
 }
 IWL_EXPORT_SYMBOL(iwl_bios_get_dsm);
 
-bool iwl_puncturing_is_allowed_in_bios(u32 puncturing, u16 mcc)
-{
-	/* Some kind of regulatory mess means we need to currently disallow
-	 * puncturing in the US and Canada unless enabled in BIOS.
-	 */
-	switch (mcc) {
-	case IWL_MCC_US:
-		return puncturing & IWL_UEFI_CNV_PUNCTURING_USA_EN_MSK;
-	case IWL_MCC_CANADA:
-		return puncturing & IWL_UEFI_CNV_PUNCTURING_CANADA_EN_MSK;
-	default:
-		return true;
-	}
-}
-IWL_EXPORT_SYMBOL(iwl_puncturing_is_allowed_in_bios);
-
 bool iwl_rfi_is_enabled_in_bios(struct iwl_fw_runtime *fwrt)
 {
 	/* default behaviour is disabled */
@@ -477,7 +476,7 @@ IWL_EXPORT_SYMBOL(iwl_rfi_is_enabled_in_bios);
 
 /**
  * iwl_bios_get_guid_lock_status - resolve connectivity variables lock status
- * @fwrt: the firmware runtime context
+ * @trans: the transport context
  *
  * Determine the root-of-trust for the connectivity UEFI variables. The UEFI
  * GUID Lock Indicator (GLUI) is preferred: if it attests the tables as locked
@@ -485,16 +484,18 @@ IWL_EXPORT_SYMBOL(iwl_rfi_is_enabled_in_bios);
  * reports unlocked) the ACPI GUID Lock Indicator is consulted and can override
  * the GLUI result.
  *
- * This only caches the result in &fwrt->uefi_tables_lock_status
+ * This only caches the result in &trans->uefi_tables_lock_status
  * (see &enum iwl_uefi_cnv_guid_status).
  */
-void iwl_bios_get_guid_lock_status(struct iwl_fw_runtime *fwrt)
+void iwl_bios_get_guid_lock_status(struct iwl_trans *trans)
 {
-	iwl_uefi_get_guid_lock_status(fwrt);
-	if (fwrt->uefi_tables_lock_status == UEFI_CNV_GUID_LOCKED ||
-	    fwrt->uefi_tables_lock_status == UEFI_CNV_GUID_TEST_MODE)
+	/* default until the GUID lock status is resolved */
+	trans->uefi_tables_lock_status = UEFI_CNV_GUID_UNKNOWN;
+
+	iwl_uefi_get_guid_lock_status(trans);
+	if (trans->uefi_tables_lock_status == UEFI_CNV_GUID_LOCKED ||
+	    trans->uefi_tables_lock_status == UEFI_CNV_GUID_TEST_MODE)
 		return;
 
-	iwl_acpi_get_guid_lock_status(fwrt);
+	iwl_acpi_get_guid_lock_status(trans);
 }
-IWL_EXPORT_SYMBOL(iwl_bios_get_guid_lock_status);

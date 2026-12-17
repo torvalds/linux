@@ -10,3 +10,5 @@ iwlmld-$(CONFIG_IWLWIFI_LEDS) += led.o
 iwlmld-$(CONFIG_PM_SLEEP) += d3.o
 
 subdir-ccflags-y += -I$(src)/../
+
+CONTEXT_ANALYSIS := y

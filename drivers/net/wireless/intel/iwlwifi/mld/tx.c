@@ -129,9 +129,6 @@ void iwl_mld_tx_gp2_start(struct iwl_mld *mld)
 {
 	lockdep_assert_wiphy(mld->wiphy);
 
-	if (iwl_fw_lookup_cmd_ver(mld->fw, TX_CMD, 0) < 12)
-		return;
-
 	iwl_mld_tx_gp2_refresh(mld);
 }
 
@@ -139,9 +136,6 @@ void iwl_mld_tx_gp2_start(struct iwl_mld *mld)
 void iwl_mld_tx_gp2_stop(struct iwl_mld *mld)
 {
 	lockdep_assert_wiphy(mld->wiphy);
-
-	if (iwl_fw_lookup_cmd_ver(mld->fw, TX_CMD, 0) < 12)
-		return;
 
 	wiphy_delayed_work_cancel(mld->wiphy, &mld->tx_gp2.wk);
 
@@ -195,12 +189,73 @@ iwl_mld_get_queue_size(struct iwl_mld *mld, struct ieee80211_txq *txq)
 	return max_size;
 }
 
+struct iwl_mld_txq_alloc_data {
+	u32 sta_mask;
+	u8 tid;
+};
+
+static int iwl_mld_txq_alloc_cmd(struct iwl_op_mode *op_mode,
+				 const struct iwl_txq_alloc_info *info,
+				 struct iwl_txq_alloc_result *result,
+				 void *data)
+{
+	const struct iwl_mld_txq_alloc_data *params = data;
+	struct iwl_mld *mld = IWL_OP_MODE_GET_MLD(op_mode);
+	struct iwl_scd_queue_cfg_cmd cmd = {
+		.operation = cpu_to_le32(IWL_SCD_QUEUE_ADD),
+		.u.add.tfdq_dram_addr = cpu_to_le64(info->tfdq_dram_addr),
+		.u.add.bc_dram_addr = cpu_to_le64(info->bc_dram_addr),
+		.u.add.cb_size = cpu_to_le32(info->cb_size),
+		.u.add.sta_mask = cpu_to_le32(params->sta_mask),
+		.u.add.tid = params->tid,
+	};
+	struct iwl_host_cmd hcmd = {
+		.id = WIDE_ID(DATA_PATH_GROUP, SCD_QUEUE_CONFIG_CMD),
+		.flags = CMD_WANT_SKB,
+		.data = { &cmd, },
+		.len = { sizeof(cmd), },
+	};
+	struct iwl_tx_queue_cfg_rsp *rsp;
+	int ret;
+
+	ret = iwl_mld_send_cmd(mld, &hcmd);
+	if (ret)
+		return ret;
+
+	if (WARN_ON(iwl_rx_packet_payload_len(hcmd.resp_pkt) != sizeof(*rsp))) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	rsp = (void *)hcmd.resp_pkt->data;
+	result->qid = le16_to_cpu(rsp->queue_number);
+	result->wr_ptr = le16_to_cpu(rsp->write_pointer);
+
+out:
+	iwl_free_resp(&hcmd);
+	return ret;
+}
+
+int iwl_mld_alloc_fw_txq(struct iwl_mld *mld, u32 sta_mask,
+			 u8 tid, int size, unsigned int timeout)
+{
+	struct iwl_mld_txq_alloc_data data = {
+		.sta_mask = sta_mask,
+		.tid = tid,
+	};
+
+	return iwl_trans_txq_alloc(mld->trans, size, timeout,
+				   iwl_mld_txq_alloc_cmd, &data);
+}
+
 static int iwl_mld_allocate_txq(struct iwl_mld *mld, struct ieee80211_txq *txq)
 {
 	u8 tid = txq->tid == IEEE80211_NUM_TIDS ? IWL_MGMT_TID : txq->tid;
 	u32 fw_sta_mask = iwl_mld_fw_sta_id_mask(mld, txq->sta);
 	unsigned int watchdog_timeout;
 	int queue, size;
+
+	lockdep_assert_wiphy(mld->wiphy);
 
 	switch (txq->vif->type) {
 	case NL80211_IFTYPE_AP:		/* STA might go to PS */
@@ -212,17 +267,14 @@ static int iwl_mld_allocate_txq(struct iwl_mld *mld, struct ieee80211_txq *txq)
 		break;
 	}
 
-	lockdep_assert_wiphy(mld->wiphy);
-
 	if (tid == IWL_MGMT_TID)
 		size = max_t(u32, IWL_MGMT_QUEUE_SIZE,
 			     mld->trans->mac_cfg->base->min_txq_size);
 	else
 		size = iwl_mld_get_queue_size(mld, txq);
 
-	queue = iwl_trans_txq_alloc(mld->trans, 0, fw_sta_mask, tid, size,
-				    watchdog_timeout);
-
+	queue = iwl_mld_alloc_fw_txq(mld, fw_sta_mask, tid, size,
+				     watchdog_timeout);
 	if (queue >= 0)
 		IWL_DEBUG_TX_QUEUES(mld,
 				    "Enabling TXQ #%d for sta mask 0x%x tid %d\n",
@@ -237,7 +289,6 @@ static int iwl_mld_add_txq(struct iwl_mld *mld, struct ieee80211_txq *txq)
 
 	lockdep_assert_wiphy(mld->wiphy);
 
-	/* This will alse send the SCD_QUEUE_CONFIG_CMD */
 	id = iwl_mld_allocate_txq(mld, txq);
 	if (id < 0)
 		return id;
@@ -818,9 +869,6 @@ iwl_mld_get_tx_queue_id(struct iwl_mld *mld, struct ieee80211_txq *txq,
 	case NL80211_IFTYPE_NAN_DATA:
 		WARN_ON(!ieee80211_is_data(fc));
 
-		if (!iwl_mld_nan_use_nan_stations(mld))
-			break;
-
 		mld_vif = iwl_mld_vif_from_mac80211(info->control.vif);
 		return mld_vif->nan.mcast_data_sta.queue_id;
 	default:
@@ -887,21 +935,22 @@ static int iwl_mld_tx_mpdu(struct iwl_mld *mld, struct sk_buff *skb,
 	struct iwl_device_tx_cmd *dev_tx_cmd;
 	int queue = iwl_mld_get_tx_queue_id(mld, txq, skb);
 	u8 tid = IWL_MAX_TID_COUNT;
+	int ret;
 
 	if (WARN_ONCE(queue == IWL_MLD_INVALID_QUEUE, "Invalid TX Queue id") ||
 	    queue == IWL_MLD_INVALID_DROP_TX)
-		return -1;
+		return -EINVAL;
 
 	if (unlikely(ieee80211_is_any_nullfunc(hdr->frame_control)))
-		return -1;
+		return -EINVAL;
 
 	dev_tx_cmd = iwl_trans_alloc_tx_cmd(mld->trans);
 	if (unlikely(!dev_tx_cmd))
-		return -1;
+		return -ENOMEM;
 
 	if (unlikely(ieee80211_is_probe_resp(hdr->frame_control))) {
 		if (IWL_MLD_NON_TRANSMITTING_AP)
-			return -1;
+			return -EINVAL;
 
 		iwl_mld_probe_resp_set_noa(mld, skb);
 	}
@@ -924,7 +973,8 @@ static int iwl_mld_tx_mpdu(struct iwl_mld *mld, struct sk_buff *skb,
 
 	info->driver_data[1] = dev_tx_cmd;
 
-	if (iwl_trans_tx(mld->trans, skb, dev_tx_cmd, queue))
+	ret = iwl_trans_tx(mld->trans, skb, dev_tx_cmd, queue);
+	if (ret)
 		goto err;
 
 	/* Update low-latency counter when a packet is queued instead
@@ -938,7 +988,7 @@ static int iwl_mld_tx_mpdu(struct iwl_mld *mld, struct sk_buff *skb,
 err:
 	iwl_trans_free_tx_cmd(mld->trans, dev_tx_cmd);
 	IWL_DEBUG_TX(mld, "TX from Q:%d dropped\n", queue);
-	return -1;
+	return ret;
 }
 
 #ifdef CONFIG_INET
@@ -1038,7 +1088,7 @@ static int iwl_mld_tx_tso(struct iwl_mld *mld, struct sk_buff *skb,
 	int ret;
 
 	if (WARN_ON(!txq || !txq->sta))
-		return -1;
+		return -EINVAL;
 
 	payload_len = skb_tail_pointer(skb) - skb_transport_header(skb) -
 		tcp_hdrlen(skb) + skb->data_len;
@@ -1047,7 +1097,7 @@ static int iwl_mld_tx_tso(struct iwl_mld *mld, struct sk_buff *skb,
 		return iwl_mld_tx_mpdu(mld, skb, txq);
 
 	if (!info->control.vif)
-		return -1;
+		return -EINVAL;
 
 	__skb_queue_head_init(&mpdus_skbs);
 
@@ -1092,7 +1142,7 @@ static int iwl_mld_tx_tso(struct iwl_mld *mld, struct sk_buff *skb,
 	/* Impossible to get TSO without CONFIG_INET */
 	WARN_ON(1);
 
-	return -1;
+	return -EINVAL;
 }
 #endif /* CONFIG_INET */
 
@@ -1484,7 +1534,7 @@ int iwl_mld_update_sta_txqs(struct iwl_mld *mld,
 
 	lockdep_assert_wiphy(mld->wiphy);
 
-	if (mld->trans->conf.queue_alloc_cmd_ver >= 4)
+	if (iwl_mld_queue_cmd_has_flags(mld))
 		cmd.u.modify.flags =
 			cpu_to_le16(IWL_SCD_QUEUE_MODIFY_FLAG_STA_MSK);
 

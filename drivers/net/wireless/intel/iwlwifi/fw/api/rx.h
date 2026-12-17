@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause */
 /*
- * Copyright (C) 2012-2014, 2018-2025 Intel Corporation
+ * Copyright (C) 2012-2014, 2018-2026 Intel Corporation
  * Copyright (C) 2013-2015 Intel Mobile Communications GmbH
  * Copyright (C) 2015-2017 Intel Deutschland GmbH
  */
@@ -271,6 +271,10 @@ enum iwl_rx_mpdu_phy_info {
 	IWL_RX_MPDU_PHY_SHORT_PREAMBLE	= BIT(7),
 	/* short preamble is only for CCK, for non-CCK overridden by this */
 	IWL_RX_MPDU_PHY_NCCK_ADDTL_NTFY	= BIT(7),
+	/*
+	 * Reserved if the FW supports PHY_AIR_SNIFFER_NOTIF,
+	 * otherwise always set in monitor mode and never in non-monitor mode.
+	 */
 	IWL_RX_MPDU_PHY_TSF_OVERLOAD	= BIT(8),
 };
 
@@ -620,8 +624,9 @@ struct iwl_rx_mpdu_desc_v3 {
 	union {
 		/**
 		 * @tsf_on_air_rise:
-		 * TSF value on air rise (INA), only valid if
-		 * %IWL_RX_MPDU_PHY_TSF_OVERLOAD isn't set
+		 * TSF value on air rise (INA), valid when not in monitor mode.
+		 * Some FW versions will set %IWL_RX_MPDU_PHY_TSF_OVERLOAD when
+		 * it is not valid.
 		 */
 		__le64 tsf_on_air_rise;
 
@@ -631,18 +636,19 @@ struct iwl_rx_mpdu_desc_v3 {
 			 */
 			__le32 phy_data0;
 			/**
-			 * @phy_data1: valid only if
-			 * %IWL_RX_MPDU_PHY_TSF_OVERLOAD is set,
-			 * see &enum iwl_rx_phy_data1.
+			 * @phy_data1: valid only if in sniffer mode, and
+			 * @tsf_on_air_rise is not reported,
+			 * see &enum iwl_rx_phy_common_data1 or
+			 *     &enum iwl_rx_phy_he_data1 or
+			 *     &enum iwl_rx_phy_eht_data1.
 			 */
 			__le32 phy_data1;
 		};
 	};
 	/* DW16 */
 	/**
-	 * @phy_data5: valid only if
-	 * %IWL_RX_MPDU_PHY_TSF_OVERLOAD is set,
-	 * see &enum iwl_rx_phy_data5.
+	 * @phy_data5: valid only if in sniffer mode, and @tsf_on_air_rise is
+	 * not reported, see &enum iwl_rx_phy_data5.
 	 */
 	__le32 phy_data5;
 	/* DW17 */
@@ -1029,14 +1035,20 @@ struct iwl_rfh_queue_data {
 /**
  * struct iwl_rfh_queue_config - RX queue configuration
  * @num_queues: number of queues configured
+ * @rx_queue_no_rss_mode: split the RX queues without using RSS
+ * @en_split_rb: enable "split RB" mode, i.e. let the device spread a packet
+ *	that doesn't fit into a single RB over multiple RBs instead of
+ *	dropping it (only in command version 3 and higher)
  * @reserved: alignment
  * @data: DMA addresses per-queue
  */
 struct iwl_rfh_queue_config {
 	u8 num_queues;
-	u8 reserved[3];
+	u8 rx_queue_no_rss_mode;
+	u8 en_split_rb;
+	u8 reserved;
 	struct iwl_rfh_queue_data data[];
-} __packed; /* RFH_QUEUE_CONFIG_API_S_VER_1 */
+} __packed; /* RFH_QUEUE_CONFIG_API_S_VER_1 - 3 */
 
 /**
  * struct iwl_beacon_filter_notif_v1 - beacon filter notification
@@ -1393,12 +1405,6 @@ union iwl_sigs {
 enum iwl_sniffer_status {
 	IWL_SNIF_STAT_PLCP_RX_OK	= 0,
 	IWL_SNIF_STAT_AID_NOT_FOR_US	= 1,
-	IWL_SNIF_STAT_PLCP_RX_LSIG_ERR	= 2,
-	IWL_SNIF_STAT_PLCP_RX_SIGA_ERR	= 3,
-	IWL_SNIF_STAT_PLCP_RX_SIGB_ERR	= 4,
-	IWL_SNIF_STAT_UNEXPECTED_TB	= 5,
-	IWL_SNIF_STAT_UNSUPPORTED_RATE	= 6,
-	IWL_SNIF_STAT_UNKNOWN_ERROR	= 7,
 }; /* AIR_SNIFFER_STATUS_E_VER_1 */
 
 enum iwl_sniffer_flags {

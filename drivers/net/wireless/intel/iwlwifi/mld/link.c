@@ -264,6 +264,57 @@ static bool iwl_mld_fill_mu_edca(struct iwl_mld *mld,
 	return true;
 }
 
+#ifdef CONFIG_IWLWIFI_DEBUGFS
+static bool iwl_mld_link_can_use_dps(struct ieee80211_bss_conf *link)
+{
+	struct ieee80211_vif *vif = link->vif;
+	struct iwl_mld_vif *mld_vif = iwl_mld_vif_from_mac80211(vif);
+	struct ieee80211_link_sta *link_sta;
+
+	if (!mld_vif->ap_sta)
+		return false;
+
+	/*
+	 * Link programming during SMD Transition might get here when
+	 * adding the new links, but the AP STA is still the old one,
+	 * so check if the link is live (i.e. current AP MLD) to not
+	 * confuse the two, and say it's not supported for now.
+	 */
+	if (rcu_access_pointer(vif->link_conf[link->link_id]) != link)
+		return false;
+
+	link_sta = link_sta_dereference_check(mld_vif->ap_sta, link->link_id);
+
+	return link_sta && link_sta->uhr_cap.has_uhr &&
+	       link_sta->uhr_cap.mac.mac_cap[0] &
+			IEEE80211_UHR_MAC_CAP0_DPS_ASSIST_SUPP;
+}
+
+/*
+ * The firmware enables/disables NPCA and DPS with the AP when the
+ * UHR params are changed in the link command. Only use them via
+ * debugfs since we don't have a manager yet.
+ */
+u16 iwl_mld_link_uhr_modes_wanted(struct ieee80211_bss_conf *link)
+{
+	struct iwl_mld_link *mld_link = iwl_mld_link_from_mac80211(link);
+
+	if (link->vif->type != NL80211_IFTYPE_STATION || !link->uhr_support ||
+	    !mld_link)
+		return 0;
+
+	/* only use the forced mode if it's available */
+	return mld_link->uhr_modes_force &
+	       ((iwl_mld_link_npca_enabled(link) ? IWL_MLD_UHR_MODE_NPCA : 0) |
+		(iwl_mld_link_can_use_dps(link) ? IWL_MLD_UHR_MODE_DPS : 0));
+}
+#else
+u16 iwl_mld_link_uhr_modes_wanted(struct ieee80211_bss_conf *link)
+{
+	return 0;
+}
+#endif
+
 int
 iwl_mld_change_link_in_fw(struct iwl_mld *mld, struct ieee80211_bss_conf *link,
 			  u32 changes)
@@ -273,6 +324,7 @@ iwl_mld_change_link_in_fw(struct iwl_mld *mld, struct ieee80211_bss_conf *link,
 	struct iwl_mld_vif *mld_vif = iwl_mld_vif_from_mac80211(vif);
 	struct ieee80211_chanctx_conf *chan_ctx;
 	struct iwl_link_config_cmd cmd = {};
+	u16 uhr_modes = 0;
 	u32 flags = 0;
 
 	lockdep_assert_wiphy(mld->wiphy);
@@ -346,11 +398,6 @@ iwl_mld_change_link_in_fw(struct iwl_mld *mld, struct ieee80211_bss_conf *link,
 			cmd.ul_mu_data_disable = 1;
 
 		if (link_sta->uhr_cap.has_uhr &&
-		    link_sta->uhr_cap.mac.mac_cap[0] &
-				IEEE80211_UHR_MAC_CAP0_DPS_ASSIST_SUPP)
-			flags |= LINK_FLG_DPS;
-
-		if (link_sta->uhr_cap.has_uhr &&
 		    link_sta->uhr_cap.mac.mac_cap[1] &
 				IEEE80211_UHR_MAC_CAP1_DUO_SUPP)
 			flags |= LINK_FLG_DUO;
@@ -390,7 +437,15 @@ iwl_mld_change_link_in_fw(struct iwl_mld *mld, struct ieee80211_bss_conf *link,
 	if (WARN_ON(changes & LINK_CONTEXT_MODIFY_EHT_PARAMS))
 		changes &= ~LINK_CONTEXT_MODIFY_EHT_PARAMS;
 
-	if (link->uhr_support && link->npca.enabled) {
+	if (vif->type == NL80211_IFTYPE_STATION)
+		uhr_modes = iwl_mld_link_uhr_modes_wanted(link);
+	else if (iwl_mld_link_npca_enabled(link))
+		uhr_modes = IWL_MLD_UHR_MODE_NPCA;
+
+	if (uhr_modes & IWL_MLD_UHR_MODE_DPS)
+		flags |= LINK_FLG_DPS;
+
+	if (uhr_modes & IWL_MLD_UHR_MODE_NPCA) {
 		flags |= LINK_FLG_NPCA;
 		if (link->npca.moplen)
 			cmd.npca_params.flags |= IWL_NPCA_FLAG_MAC_HDR_BASED;
@@ -572,6 +627,31 @@ void iwl_mld_remove_link(struct iwl_mld *mld,
 
 	if (!is_deflink)
 		kfree_rcu(link, rcu_head);
+}
+
+void iwl_mld_handle_uhr_omp_status_notif(struct iwl_mld *mld,
+					 struct iwl_rx_packet *pkt)
+{
+	const struct iwl_uhr_omp_status_notif *notif = (const void *)pkt->data;
+	u32 fw_link_id = le32_to_cpu(notif->link_id);
+	u32 mode_id = le32_to_cpu(notif->mode_id);
+	bool enable = le32_to_cpu(notif->enable);
+	u32 status = le32_to_cpu(notif->status);
+	struct ieee80211_bss_conf *bss_conf =
+		iwl_mld_fw_id_to_link_conf(mld, fw_link_id, false);
+
+	if (!bss_conf)
+		return;
+
+	IWL_DEBUG_EHT(mld, "UHR OMP: FW link %u mode %u %s, status %u\n",
+		      fw_link_id, mode_id, enable ? "enable" : "disable",
+		      status);
+
+	if (mode_id != IEEE80211_UHR_MODE_CHANGE_MODE_ID_EMLSR ||
+	    status == IWL_UHR_OMP_STATUS_SUCCESS)
+		return;
+
+	iwl_mld_emlsr_trans_failed(mld, bss_conf, enable);
 }
 
 void iwl_mld_handle_missed_beacon_notif(struct iwl_mld *mld,

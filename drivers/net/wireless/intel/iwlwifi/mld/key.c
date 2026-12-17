@@ -19,6 +19,9 @@ static u32 iwl_mld_get_key_flags(struct iwl_mld *mld,
 	if (!pairwise)
 		flags |= IWL_SEC_KEY_FLAG_MCAST_KEY;
 
+	if (key->flags & IEEE80211_KEY_FLAG_CIP)
+		flags |= IWL_SEC_KEY_FLAG_CTRL_FRAME;
+
 	switch (key->cipher) {
 	case WLAN_CIPHER_SUITE_TKIP:
 		flags |= IWL_SEC_KEY_FLAG_CIPHER_TKIP;
@@ -76,12 +79,6 @@ static u32 iwl_mld_get_key_sta_mask(struct iwl_mld *mld,
 	lockdep_assert_wiphy(mld->wiphy);
 
 	if (vif->type == NL80211_IFTYPE_NAN_DATA && !sta) {
-		/* Older firmware versions do not support transmission of
-		 * multicast data frames.
-		 */
-		if (!iwl_mld_nan_use_nan_stations(mld))
-			return 0;
-
 		if (WARN_ON(mld_vif->nan.mcast_data_sta.sta_id ==
 			    IWL_INVALID_STA))
 			return 0;
@@ -90,12 +87,6 @@ static u32 iwl_mld_get_key_sta_mask(struct iwl_mld *mld,
 	}
 
 	if (vif->type == NL80211_IFTYPE_NAN && !sta) {
-		/* Older firmware versions do not support installation of
-		 * IGTK/BIGTK keys.
-		 */
-		if (!iwl_mld_nan_use_nan_stations(mld))
-			return 0;
-
 		if (WARN_ON(mld_vif->nan.bcast_sta.sta_id == IWL_INVALID_STA ||
 			    mld_vif->nan.mgmt_sta.sta_id == IWL_INVALID_STA))
 			return 0;
@@ -301,12 +292,6 @@ int iwl_mld_add_key(struct iwl_mld *mld,
 	lockdep_assert_wiphy(mld->wiphy);
 
 	if (!sta_mask) {
-		/* for NAN (GTK) indicate SW-only, it's not used at all */
-		if (vif->type == NL80211_IFTYPE_NAN_DATA && !sta &&
-		    !iwl_mld_nan_use_nan_stations(mld))
-			return 1;
-
-		/* otherwise that's not valid */
 		IWL_WARN(mld, "empty STA mask for key %d\n", key->keyidx);
 		return -EINVAL;
 	}
@@ -343,49 +328,6 @@ int iwl_mld_add_key(struct iwl_mld *mld,
 	return 0;
 }
 
-struct remove_ap_keys_iter_data {
-	u8 link_id;
-	struct ieee80211_sta *sta;
-};
-
-static void iwl_mld_remove_ap_keys_iter(struct ieee80211_hw *hw,
-					struct ieee80211_vif *vif,
-					struct ieee80211_sta *sta,
-					struct ieee80211_key_conf *key,
-					void *_data)
-{
-	struct iwl_mld *mld = IWL_MAC80211_GET_MLD(hw);
-	struct remove_ap_keys_iter_data *data = _data;
-
-	if (key->hw_key_idx == STA_KEY_IDX_INVALID)
-		return;
-
-	/* All the pairwise keys should have been removed by now */
-	if (WARN_ON(sta))
-		return;
-
-	if (key->link_id >= 0 && key->link_id != data->link_id)
-		return;
-
-	iwl_mld_remove_key(mld, vif, data->sta, key);
-}
-
-void iwl_mld_remove_ap_keys(struct iwl_mld *mld, struct ieee80211_vif *vif,
-			    struct ieee80211_sta *sta, unsigned int link_id)
-{
-	struct remove_ap_keys_iter_data iter_data = {
-		.link_id = link_id,
-		.sta = sta,
-	};
-
-	if (WARN_ON_ONCE(vif->type != NL80211_IFTYPE_STATION))
-		return;
-
-	ieee80211_iter_keys(mld->hw, vif,
-			    iwl_mld_remove_ap_keys_iter,
-			    &iter_data);
-}
-
 struct iwl_mvm_sta_key_update_data {
 	struct ieee80211_sta *sta;
 	u32 old_sta_mask;
@@ -411,8 +353,7 @@ static void iwl_mld_update_sta_key_iter(struct ieee80211_hw *hw,
 	};
 	int err;
 
-	/* only need to do this for pairwise keys (link_id == -1) */
-	if (sta != data->sta || key->link_id >= 0)
+	if (sta != data->sta || !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
 		return;
 
 	err = iwl_mld_send_cmd_pdu(mld, WIDE_ID(DATA_PATH_GROUP, SEC_KEY_CMD),
