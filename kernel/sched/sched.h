@@ -2567,8 +2567,12 @@ static inline int task_on_rq_migrating(struct task_struct *p)
  * preserve CPU locality or make the wakee run next.
  */
 #define WF_SYNC			0x10
-#define WF_MIGRATED		0x20 /* Internal use, task got migrated */
-#define WF_CURRENT_CPU		0x40 /* Prefer to move the wakee to the current CPU. */
+#define WF_CURRENT_CPU		0x20 /* Prefer to move the wakee to the current CPU. */
+/*
+ * Keep WF_MIGRATED and WF_RQ_SELECTED consecutive in the same order as
+ * task_struct::{sched_remote_wakeup,sched_rq_selected} for better codegen.
+ */
+#define WF_MIGRATED		0x40 /* Internal use, task got migrated */
 #define WF_RQ_SELECTED		0x80 /* ->select_task_rq() was called */
 #define WF_TTWU_RQ		0x100 /* Wakeup completed through ttwu_runnable() */
 
