@@ -2397,7 +2397,8 @@ static unsigned long ftrace_get_entry_ip(unsigned long fentry_ip)
 	return ip ? : fentry_ip;
 }
 
-static int copy_user_syms(struct user_syms *us, unsigned long __user *usyms, u32 cnt)
+static int copy_user_syms(struct user_syms *us, unsigned long __user *usyms, u32 cnt,
+			  struct bpf_verifier_log *log)
 {
 	unsigned long __user usymbol;
 	const char **syms = NULL;
@@ -2405,8 +2406,10 @@ static int copy_user_syms(struct user_syms *us, unsigned long __user *usyms, u32
 	int err = -ENOMEM;
 	unsigned int i;
 
-	if (!access_ok(usyms, cnt * sizeof(*usyms)))
+	if (!access_ok(usyms, cnt * sizeof(*usyms))) {
+		bpf_log(log, "Symbols access check failed.\n");
 		return -EFAULT;
+	}
 
 	syms = kvmalloc_objs(*syms, cnt);
 	if (!syms)
@@ -2418,14 +2421,20 @@ static int copy_user_syms(struct user_syms *us, unsigned long __user *usyms, u32
 
 	for (p = buf, i = 0; i < cnt; i++) {
 		if (get_user(usymbol, usyms + i)) {
+			bpf_log(log, "Read syms[%u] pointer failed.\n", i);
 			err = -EFAULT;
 			goto error;
 		}
 		err = strncpy_from_user(p, (const char __user *) usymbol, KSYM_NAME_LEN);
-		if (err == KSYM_NAME_LEN)
+		if (err == KSYM_NAME_LEN) {
+			bpf_log(log, "Syms[%u] is too long.\n", i);
 			err = -E2BIG;
-		if (err < 0)
 			goto error;
+		}
+		if (err < 0) {
+			bpf_log(log, "Copy syms[%u] name failed.\n", i);
+			goto error;
+		}
 		syms[i] = p;
 		p += err + 1;
 	}
@@ -2809,7 +2818,8 @@ static int addrs_check_error_injection_list(unsigned long *addrs, u32 cnt)
 	return 0;
 }
 
-int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog)
+int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog,
+				 struct bpf_verifier_log *log)
 {
 	struct bpf_kprobe_multi_link *link = NULL;
 	struct bpf_link_primer link_primer;
@@ -2821,38 +2831,53 @@ int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 	void __user *usyms;
 	int err;
 
-	/* no support for 32bit archs yet */
-	if (sizeof(u64) != sizeof(void *))
+	if (sizeof(u64) != sizeof(void *)) {
+		bpf_log(log, "No support for 32bit archs yet.\n");
 		return -EOPNOTSUPP;
+	}
 
-	if (attr->link_create.flags)
+	if (attr->link_create.flags) {
+		bpf_log(log, "flags must be zero.\n");
 		return -EINVAL;
+	}
 
-	if (!is_kprobe_multi(prog))
+	if (!is_kprobe_multi(prog)) {
+		bpf_log(log, "expected_attach_type must be kprobe_multi or kprobe_session.\n");
 		return -EINVAL;
+	}
 
-	/* kprobe_multi is not allowed to be sleepable. */
-	if (prog->sleepable)
+	if (prog->sleepable) {
+		bpf_log(log, "Sleepable prog is not allowed.\n");
 		return -EINVAL;
+	}
 
-	/* Writing to context is not allowed for kprobes. */
-	if (prog->aux->kprobe_write_ctx)
+	if (prog->aux->kprobe_write_ctx) {
+		bpf_log(log, "Writing to context is not allowed.\n");
 		return -EINVAL;
+	}
 
 	flags = attr->link_create.kprobe_multi.flags;
-	if (flags & ~BPF_F_KPROBE_MULTI_RETURN)
+	if (flags & ~BPF_F_KPROBE_MULTI_RETURN) {
+		bpf_log(log, "Invalid kprobe_multi.flags.\n");
 		return -EINVAL;
+	}
 
 	uaddrs = u64_to_user_ptr(attr->link_create.kprobe_multi.addrs);
 	usyms = u64_to_user_ptr(attr->link_create.kprobe_multi.syms);
-	if (!!uaddrs == !!usyms)
+	if (!!uaddrs == !!usyms) {
+		bpf_log(log,
+			"Exactly one of kprobe_multi.addrs and kprobe_multi.syms must be set.\n");
 		return -EINVAL;
+	}
 
 	cnt = attr->link_create.kprobe_multi.cnt;
 	if (!cnt)
 		return -EINVAL;
-	if (cnt > MAX_KPROBE_MULTI_CNT)
+	if (cnt > MAX_KPROBE_MULTI_CNT) {
+		bpf_log(log, "kprobe_multi.cnt %u is larger than limit %u.\n",
+			cnt, MAX_KPROBE_MULTI_CNT);
 		return -E2BIG;
+	}
 
 	size = cnt * sizeof(*addrs);
 	addrs = kvmalloc_objs(*addrs, cnt);
@@ -2867,6 +2892,7 @@ int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 			goto error;
 		}
 		if (copy_from_user(cookies, ucookies, size)) {
+			bpf_log(log, "Read cookies failed.\n");
 			err = -EFAULT;
 			goto error;
 		}
@@ -2874,6 +2900,7 @@ int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 
 	if (uaddrs) {
 		if (copy_from_user(addrs, uaddrs, size)) {
+			bpf_log(log, "Read addrs failed.\n");
 			err = -EFAULT;
 			goto error;
 		}
@@ -2883,7 +2910,7 @@ int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 		};
 		struct user_syms us;
 
-		err = copy_user_syms(&us, usyms, cnt);
+		err = copy_user_syms(&us, usyms, cnt, log);
 		if (err)
 			goto error;
 
@@ -2900,6 +2927,7 @@ int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 	}
 
 	if (prog->kprobe_override && addrs_check_error_injection_list(addrs, cnt)) {
+		bpf_log(log, "All kprobe override targets must be on the error injection list.\n");
 		err = -EINVAL;
 		goto error;
 	}
@@ -2965,8 +2993,10 @@ error:
 	return err;
 }
 #else /* !CONFIG_FPROBE */
-int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog)
+int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog,
+				 struct bpf_verifier_log *log)
 {
+	bpf_log(log, "This kernel does not support fprobe.\n");
 	return -EOPNOTSUPP;
 }
 static u64 bpf_kprobe_multi_cookie(struct bpf_run_ctx *ctx)
@@ -3248,23 +3278,30 @@ static u64 bpf_uprobe_multi_cookie(struct bpf_run_ctx *ctx)
 	return run_ctx->uprobe->cookie;
 }
 
-static int bpf_uprobe_multi_get_path(const union bpf_attr *attr, struct path *path)
+static int bpf_uprobe_multi_get_path(const union bpf_attr *attr, struct path *path,
+				     struct bpf_verifier_log *log)
 {
 	void __user *upath = u64_to_user_ptr(attr->link_create.uprobe_multi.path);
 	u32 path_fd = attr->link_create.uprobe_multi.path_fd;
 	u32 flags = attr->link_create.uprobe_multi.flags;
+	int ret;
 
 	if (flags & BPF_F_UPROBE_MULTI_PATH_FD) {
 		/*
 		 * When BPF_F_UPROBE_MULTI_PATH_FD is set, the executable is
 		 * identified by path_fd, upath must be NULL.
 		 */
-		if (upath)
+		if (upath) {
+			bpf_log(log,
+				"uprobe_multi.path must not be set when BPF_F_UPROBE_MULTI_PATH_FD is set.\n");
 			return -EINVAL;
+		}
 
 		CLASS(fd, f)(path_fd);
-		if (fd_empty(f))
+		if (fd_empty(f)) {
+			bpf_log(log, "Invalid uprobe_multi.path_fd.\n");
 			return -EBADF;
+		}
 		*path = fd_file(f)->f_path;
 		path_get(path);
 		return 0;
@@ -3274,13 +3311,23 @@ static int bpf_uprobe_multi_get_path(const union bpf_attr *attr, struct path *pa
 	 * When BPF_F_UPROBE_MULTI_PATH_FD is not set, the path is resolved
 	 * relative to the cwd (AT_FDCWD) or absolute using the upath string.
 	 */
-	if (!upath || path_fd)
+	if (!upath) {
+		bpf_log(log, "uprobe_multi.path must be set.\n");
 		return -EINVAL;
+	}
+	if (path_fd) {
+		bpf_log(log, "uprobe_multi.path_fd must not be set.\n");
+		return -EINVAL;
+	}
 
-	return user_path_at(AT_FDCWD, upath, LOOKUP_FOLLOW, path);
+	ret = user_path_at(AT_FDCWD, upath, LOOKUP_FOLLOW, path);
+	if (ret)
+		bpf_log(log, "Invalid uprobe_multi.path.\n");
+	return ret;
 }
 
-int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog)
+int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog,
+				 struct bpf_verifier_log *log)
 {
 	struct bpf_uprobe_multi_link *link = NULL;
 	unsigned long __user *uref_ctr_offsets;
@@ -3295,19 +3342,26 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 	pid_t pid;
 	int err;
 
-	/* no support for 32bit archs yet */
-	if (sizeof(u64) != sizeof(void *))
+	if (sizeof(u64) != sizeof(void *)) {
+		bpf_log(log, "No support for 32bit archs yet.\n");
 		return -EOPNOTSUPP;
+	}
 
-	if (attr->link_create.flags)
+	if (attr->link_create.flags) {
+		bpf_log(log, "flags must be zero.\n");
 		return -EINVAL;
+	}
 
-	if (!is_uprobe_multi(prog))
+	if (!is_uprobe_multi(prog)) {
+		bpf_log(log, "expected_attach_type must be uprobe_multi or uprobe_session.\n");
 		return -EINVAL;
+	}
 
 	flags = attr->link_create.uprobe_multi.flags;
-	if (flags & ~(BPF_F_UPROBE_MULTI_RETURN | BPF_F_UPROBE_MULTI_PATH_FD))
+	if (flags & ~(BPF_F_UPROBE_MULTI_RETURN | BPF_F_UPROBE_MULTI_PATH_FD)) {
+		bpf_log(log, "Invalid uprobe_multi.flags.\n");
 		return -EINVAL;
+	}
 
 	/*
 	 * offsets and cnt are mandatory,
@@ -3319,8 +3373,11 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 
 	if (!uoffsets || !cnt || pid < 0)
 		return -EINVAL;
-	if (cnt > MAX_UPROBE_MULTI_CNT)
+	if (cnt > MAX_UPROBE_MULTI_CNT) {
+		bpf_log(log, "uprobe_multi.cnt %u is larger than limit %u.\n",
+			cnt, MAX_UPROBE_MULTI_CNT);
 		return -E2BIG;
+	}
 
 	uref_ctr_offsets = u64_to_user_ptr(attr->link_create.uprobe_multi.ref_ctr_offsets);
 	ucookies = u64_to_user_ptr(attr->link_create.uprobe_multi.cookies);
@@ -3331,15 +3388,25 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 	 * fails before anything is looked up or allocated.
 	 */
 	size = sizeof(*uoffsets) * cnt;
-	if (!access_ok(uoffsets, size) || !access_ok(uref_ctr_offsets, size) ||
-	    !access_ok(ucookies, size))
+	if (!access_ok(uoffsets, size)) {
+		bpf_log(log, "offsets access check failed.\n");
 		return -EFAULT;
+	}
+	if (!access_ok(uref_ctr_offsets, size)) {
+		bpf_log(log, "ref_ctr_offsets access check failed.\n");
+		return -EFAULT;
+	}
+	if (!access_ok(ucookies, size)) {
+		bpf_log(log, "cookies access check failed.\n");
+		return -EFAULT;
+	}
 
-	err = bpf_uprobe_multi_get_path(attr, &path);
+	err = bpf_uprobe_multi_get_path(attr, &path, log);
 	if (err)
 		return err;
 
 	if (!d_is_reg(path.dentry)) {
+		bpf_log(log, "Invalid path.\n");
 		err = -EBADF;
 		goto error_path_put;
 	}
@@ -3349,6 +3416,7 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 		task = get_pid_task(find_vpid(pid), PIDTYPE_TGID);
 		rcu_read_unlock();
 		if (!task) {
+			bpf_log(log, "Invalid uprobe_multi.pid.\n");
 			err = -ESRCH;
 			goto error_path_put;
 		}
@@ -3364,18 +3432,22 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 
 	for (i = 0; i < cnt; i++) {
 		if (get_user(uprobes[i].offset, uoffsets + i)) {
+			bpf_log(log, "Read offsets[%u] failed.\n", i);
 			err = -EFAULT;
 			goto error_free;
 		}
 		if (uprobes[i].offset < 0) {
+			bpf_log(log, "offsets[%u] must not be negative.\n", i);
 			err = -EINVAL;
 			goto error_free;
 		}
 		if (uref_ctr_offsets && get_user(uprobes[i].ref_ctr_offset, uref_ctr_offsets + i)) {
+			bpf_log(log, "Read ref_ctr_offsets[%u] failed.\n", i);
 			err = -EFAULT;
 			goto error_free;
 		}
 		if (ucookies && get_user(uprobes[i].cookie, ucookies + i)) {
+			bpf_log(log, "Read cookies[%u] failed.\n", i);
 			err = -EFAULT;
 			goto error_free;
 		}
@@ -3407,6 +3479,7 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 						    uprobes[i].ref_ctr_offset,
 						    &uprobes[i].consumer);
 		if (IS_ERR(uprobes[i].uprobe)) {
+			bpf_log(log, "Register uprobes[%u] failed.\n", i);
 			err = PTR_ERR(uprobes[i].uprobe);
 			link->cnt = i;
 			goto error_unregister;
@@ -3432,8 +3505,10 @@ error_path_put:
 	return err;
 }
 #else /* !CONFIG_UPROBES */
-int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog)
+int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog,
+				 struct bpf_verifier_log *log)
 {
+	bpf_log(log, "This kernel does not support uprobes.\n");
 	return -EOPNOTSUPP;
 }
 static u64 bpf_uprobe_multi_cookie(struct bpf_run_ctx *ctx)
