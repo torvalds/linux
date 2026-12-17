@@ -13,7 +13,6 @@ sockex1
 sockex2
 sockex3
 spintest
-syscall_nrs.h
 syscall_tp
 task_fd_query
 tc_l2_redirect
@@ -26,7 +25,6 @@ test_current_task_under_cgroup
 test_lru_dist
 test_map_in_map
 test_probe_write_user
-tracex5
 xdp_adjust_tail
 xdp_fwd
 xdp_router_ipv4
