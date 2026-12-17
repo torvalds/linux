@@ -27,7 +27,7 @@
 
 		xo_board: xo-board-clk {
 			compatible = "fixed-factor-clock";
-			clocks = <&xo_clk>;
+			clocks = <&ref_48mhz_clk>;
 			#clock-cells = <0>;
 		};
 
@@ -224,6 +224,7 @@
 			clock-names = "iface",
 				      "core",
 				      "xo";
+			resets = <&gcc GCC_SDCC_BCR>;
 			non-removable;
 
 			status = "disabled";

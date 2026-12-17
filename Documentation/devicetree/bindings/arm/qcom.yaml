@@ -56,20 +56,6 @@ properties:
           - const: qcom,apq8084
 
       - items:
-          - const: qcom,eliza-cqs-evk-emmc
-          - const: qcom,eliza-cqs-evk
-          - const: qcom,eliza-cqs-som-emmc
-          - const: qcom,eliza-cqs-som
-          - const: qcom,eliza
-
-      - items:
-          - const: qcom,eliza-cqs-evk-ufs
-          - const: qcom,eliza-cqs-evk
-          - const: qcom,eliza-cqs-som-ufs
-          - const: qcom,eliza-cqs-som
-          - const: qcom,eliza
-
-      - items:
           - enum:
               - sony,karin_windy
           - const: qcom,apq8094
@@ -87,6 +73,20 @@ properties:
           - const: qcom,apq8096-sbc
           - const: qcom,apq8096sg
           - const: qcom,apq8096
+
+      - items:
+          - const: qcom,eliza-cqs-evk-emmc
+          - const: qcom,eliza-cqs-evk
+          - const: qcom,eliza-cqs-som-emmc
+          - const: qcom,eliza-cqs-som
+          - const: qcom,eliza
+
+      - items:
+          - const: qcom,eliza-cqs-evk-ufs
+          - const: qcom,eliza-cqs-evk
+          - const: qcom,eliza-cqs-som-ufs
+          - const: qcom,eliza-cqs-som
+          - const: qcom,eliza
 
       - items:
           - enum:
@@ -1160,6 +1160,7 @@ properties:
       - items:
           - enum:
               - fairphone,fp4
+              - samsung,gts7xllite
           - const: qcom,sm7225
 
       - items:
@@ -1188,8 +1189,15 @@ properties:
               - samsung,x1q
               - sony,pdx203-generic
               - sony,pdx206-generic
-              - xiaomi,elish
               - xiaomi,pipa
+          - const: qcom,sm8250
+
+      - description: Xiaomi Mi Pad 5 Pro
+        items:
+          - enum:
+              - xiaomi,elish-boe
+              - xiaomi,elish-csot
+          - const: xiaomi,elish
           - const: qcom,sm8250
 
       - items:
@@ -1218,6 +1226,7 @@ properties:
               - samsung,gts9wifi
               - samsung,q5q
               - sony,pdx234
+              - xiaomi,ishtar
           - const: qcom,sm8550
 
       - items:
@@ -1263,6 +1272,7 @@ properties:
 
       - items:
           - enum:
+              - lenovo,elden
               - qcom,sm8750-mtp
               - qcom,sm8750-qrd
           - const: qcom,sm8750
@@ -1315,6 +1325,13 @@ properties:
 
       - items:
           - enum:
+              - samsung,galaxy-book4-edge-14
+              - samsung,galaxy-book4-edge-16
+          - const: samsung,galaxy-book4-edge
+          - const: qcom,x1e80100
+
+      - items:
+          - enum:
               - qcom,hamoa-iot-evk
           - const: qcom,hamoa-iot-som
           - const: qcom,x1e80100
@@ -1350,7 +1367,17 @@ properties:
 
       - items:
           - enum:
+              - lenovo,ideapad-slim5x-lcd
+              - lenovo,ideapad-slim5x-oled
+          - const: lenovo,ideapad-5
+          - const: qcom,x1p42100
+
+      - items:
+          - enum:
+              - asus,vivobook-16-x1607qa
               - asus,vivobook-s15-x1p4
+              - asus,vivobook-s16-s3607qa
+              - hp,elitebook-6-g1q
               - hp,omnibook-x14-fe1
               - lenovo,thinkbook-16
               - qcom,x1p42100-crd

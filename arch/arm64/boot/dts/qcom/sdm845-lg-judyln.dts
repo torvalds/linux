@@ -111,7 +111,6 @@
 &mdss_dsi0_out {
 	data-lanes = <0 1 2 3>;
 	remote-endpoint = <&panel_in>;
-	qcom,te-source = "mdp_vsync_e";
 };
 
 &ibb {
@@ -120,6 +119,7 @@
 	regulator-over-current-protection;
 	regulator-pull-down;
 	regulator-soft-start;
+	regulator-always-on;
 	qcom,discharge-resistor-kohms = <300>;
 };
 
@@ -137,6 +137,12 @@
 
 &pmi8998_charger {
 	monitored-battery = <&battery>;
+
+	status = "okay";
+};
+
+&slpi_pas {
+	firmware-name = "qcom/sdm845/LG/judyln/slpi.mbn";
 
 	status = "okay";
 };

@@ -27,7 +27,6 @@
 		serial0 = &blsp_uart1;
 		serial1 = &blsp_uart2;
 		spi0 = &blsp_spi5;
-		usid0 = &pm8916_0;
 	};
 
 	chosen {
@@ -213,9 +212,17 @@
 	status = "okay";
 };
 
+&mdss_dsi0 {
+	status = "okay";
+};
+
 &mdss_dsi0_out {
 	data-lanes = <0 1 2 3>;
 	remote-endpoint = <&adv7533_in>;
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
 };
 
 &pm8916_codec {
