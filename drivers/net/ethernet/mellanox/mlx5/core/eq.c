@@ -1025,10 +1025,8 @@ static int create_comp_eq(struct mlx5_core_dev *dev, u16 vecidx)
 	if (err)
 		goto clean_eq;
 	err = mlx5_eq_enable(dev, &eq->core, &eq->irq_nb);
-	if (err) {
-		destroy_unmap_eq(dev, &eq->core);
-		goto clean_eq;
-	}
+	if (err)
+		goto destroy_eq;
 
 	mlx5_core_dbg(dev, "allocated completion EQN %d\n", eq->core.eqn);
 	err = xa_err(xa_store(&table->comp_eqs, vecidx, eq, GFP_KERNEL));
@@ -1040,6 +1038,8 @@ static int create_comp_eq(struct mlx5_core_dev *dev, u16 vecidx)
 
 disable_eq:
 	mlx5_eq_disable(dev, &eq->core, &eq->irq_nb);
+destroy_eq:
+	destroy_unmap_eq(dev, &eq->core);
 clean_eq:
 	kfree(eq);
 clean_irq:
