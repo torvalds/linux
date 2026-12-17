@@ -202,6 +202,15 @@ static struct btf *mk_legacy_arena_split_btf(void)
 
 static struct btf *mk_loc_btf(void)
 {
+	LIBBPF_OPTS(btf_loc_param_opts, data_opts,
+		.name = ".data",
+		.flags = BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST,
+	);
+	LIBBPF_OPTS(btf_loc_param_opts, bss_opts,
+		.name = ".bss",
+		.flags = BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST |
+			 BTF_LOC_PARAM_DEREF,
+	);
 	struct btf *btf;
 
 	btf = btf__new_empty();
@@ -216,6 +225,9 @@ static struct btf *mk_loc_btf(void)
 	btf__add_func_param(btf, "arg4", 1);
 	btf__add_func_param(btf, "arg5", 1);
 	btf__add_func_param(btf, "arg6", 1);
+	btf__add_func_param(btf, "arg7", 1);
+	btf__add_func_param(btf, "arg8", 1);
+	btf__add_func_param(btf, "arg9", 1);
 	btf__add_func(btf, "foo", BTF_FUNC_STATIC, 2);
 
 	btf__add_loc_param(btf, 4, BTF_LOC_PARAM_REG);
@@ -239,6 +251,19 @@ static struct btf *mk_loc_btf(void)
 			    BTF_LOC_PARAM_SIGNED);
 	btf__add_loc_param_value(btf, BTF_LOC_PARAM_FBREG);
 	btf__add_loc_param_value(btf, -0x20);
+	/* The address relative to the section, stored in the type name. */
+	btf__add_loc_param_opts(btf, 8, &data_opts);
+	btf__add_loc_param_value(btf, 0x40);
+	btf__add_loc_param_value(btf, 0);
+	/* The value stored at the address. */
+	btf__add_loc_param_opts(btf, 4, &bss_opts);
+	btf__add_loc_param_value(btf, 0x20);
+	btf__add_loc_param_value(btf, 0);
+	btf__add_loc_param(btf, 8, BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST |
+			   BTF_LOC_PARAM_DEREF);
+	btf__add_loc_param_value(btf, 0x1000);
+	btf__add_loc_param_value(btf, 0);
+
 	btf__add_loc_proto(btf);
 	btf__add_loc_proto_param(btf, 4);
 	btf__add_loc_proto_param(btf, 5);
@@ -246,8 +271,11 @@ static struct btf *mk_loc_btf(void)
 	btf__add_loc_proto_param(btf, 7);
 	btf__add_loc_proto_param(btf, 8);
 	btf__add_loc_proto_param(btf, 9);
+	btf__add_loc_proto_param(btf, 10);
+	btf__add_loc_proto_param(btf, 11);
+	btf__add_loc_proto_param(btf, 12);
 	btf__add_locsec(btf, "inline.text");
-	btf__add_locsec_loc(btf, 3, 10, 64);
+	btf__add_locsec_loc(btf, 3, 13, 64);
 
 	return btf;
 }
@@ -419,13 +447,16 @@ static void test_loc_dump(const char *btf_path)
 {
 	const char expected[] =
 		"[1] INT 'int' size=4 bits_offset=0 nr_bits=32 encoding=SIGNED\n"
-		"[2] FUNC_PROTO '(anon)' ret_type_id=1 vlen=6\n"
+		"[2] FUNC_PROTO '(anon)' ret_type_id=1 vlen=9\n"
 		"\t'arg1' type_id=1\n"
 		"\t'arg2' type_id=1\n"
 		"\t'arg3' type_id=1\n"
 		"\t'arg4' type_id=1\n"
 		"\t'arg5' type_id=1\n"
 		"\t'arg6' type_id=1\n"
+		"\t'arg7' type_id=1\n"
+		"\t'arg8' type_id=1\n"
+		"\t'arg9' type_id=1\n"
 		"[3] FUNC 'foo' type_id=2 linkage=static\n"
 		"[4] LOC_PARAM '(anon)' size=4 flags=0x8 vlen=1 values='reg1'\n"
 		"[5] LOC_PARAM '(anon)' size=8 flags=0x38 vlen=2 values='*(reg2 + 0x10)'\n"
@@ -433,15 +464,21 @@ static void test_loc_dump(const char *btf_path)
 		"[7] LOC_PARAM '(anon)' size=8 flags=0x6 vlen=2 values='address 0x123456789abcdef0'\n"
 		"[8] LOC_PARAM '(anon)' size=8 flags=0x2 vlen=2 values='const 0xdeadbeeffeedface'\n"
 		"[9] LOC_PARAM '(anon)' size=8 flags=0x39 vlen=2 values='*(fbreg - 0x20)'\n"
-		"[10] LOC_PROTO '(anon)' vlen=6\n"
+		"[10] LOC_PARAM '.data' size=8 flags=0x6 vlen=2 values='address .data+0x40'\n"
+		"[11] LOC_PARAM '.bss' size=4 flags=0x16 vlen=2 values='*(address .bss+0x20)'\n"
+		"[12] LOC_PARAM '(anon)' size=8 flags=0x16 vlen=2 values='*(address 0x1000)'\n"
+		"[13] LOC_PROTO '(anon)' vlen=9\n"
 		"\ttype_id=4 value='reg1'\n"
 		"\ttype_id=5 value='*(reg2 + 0x10)'\n"
 		"\ttype_id=6 value='fbreg - 0x10'\n"
 		"\ttype_id=7 value='address 0x123456789abcdef0'\n"
 		"\ttype_id=8 value='const 0xdeadbeeffeedface'\n"
 		"\ttype_id=9 value='*(fbreg - 0x20)'\n"
-		"[11] LOCSEC 'inline.text' vlen=1\n"
-		"\tfunc='foo(arg1 [reg1], arg2 [*(reg2 + 0x10)], arg3 [fbreg - 0x10], arg4 [address 0x123456789abcdef0], arg5 [const 0xdeadbeeffeedface], arg6 [*(fbreg - 0x20)])' func_type_id=3 loc_proto_type_id=10 offset=64\n";
+		"\ttype_id=10 value='address .data+0x40'\n"
+		"\ttype_id=11 value='*(address .bss+0x20)'\n"
+		"\ttype_id=12 value='*(address 0x1000)'\n"
+		"[14] LOCSEC 'inline.text' vlen=1\n"
+		"\tfunc='foo(arg1 [reg1], arg2 [*(reg2 + 0x10)], arg3 [fbreg - 0x10], arg4 [address 0x123456789abcdef0], arg5 [const 0xdeadbeeffeedface], arg6 [*(fbreg - 0x20)], arg7 [address .data+0x40], arg8 [*(address .bss+0x20)], arg9 [*(address 0x1000)])' func_type_id=3 loc_proto_type_id=13 offset=64\n";
 	char *dump;
 
 	dump = dump_raw(btf_path);

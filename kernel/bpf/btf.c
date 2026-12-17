@@ -4837,7 +4837,13 @@ static s32 btf_loc_param_check_meta(struct btf_verifier_env *env,
 		return -EINVAL;
 	}
 
-	if (t->name_off) {
+	/*
+	 * Only an address can have a name, it's the section the address
+	 * is relative to.
+	 */
+	if (t->name_off &&
+	    (!(p->flags & BTF_LOC_PARAM_ADDR) ||
+	     !btf_name_valid(env, t->name_off))) {
 		btf_verifier_log_type(env, t, "Invalid name");
 		return -EINVAL;
 	}
@@ -4866,6 +4872,14 @@ static s32 btf_loc_param_check_meta(struct btf_verifier_env *env,
 			goto invalid_vlen;
 		/* Ensure size/vlen are consistent */
 		if (vlen != (size > sizeof(__u32) ? 2 : 1))
+			goto invalid_vlen;
+		break;
+	case BTF_LOC_PARAM_CONST | BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_DEREF:
+		/*
+		 * The size is the size of the value stored at the address,
+		 * so it does not determine the vlen of the address.
+		 */
+		if (vlen > 2)
 			goto invalid_vlen;
 		break;
 	case BTF_LOC_PARAM_REG:
