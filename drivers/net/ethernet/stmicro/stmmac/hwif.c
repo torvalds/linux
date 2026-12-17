@@ -342,6 +342,8 @@ int stmmac_hwif_init(struct stmmac_priv *priv)
 	}
 
 	spin_lock_init(&mac->irq_ctrl_lock);
+	spin_lock_init(&mac->ts_status_lock);
+	INIT_KFIFO(mac->tx_ts);
 
 	/* Fallback to generic HW */
 
