@@ -305,7 +305,7 @@ static void free_skbufs(struct net_device *dev)
 	for (i = 0; i < tx_descs; i++)
 		tse_free_tx_buffer(priv, &priv->tx_ring[i]);
 
-
+	kfree(priv->rx_ring);
 	kfree(priv->tx_ring);
 }
 
