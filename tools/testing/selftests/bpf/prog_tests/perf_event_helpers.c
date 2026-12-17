@@ -17,7 +17,7 @@ static int setup_and_run(struct bpf_map *map, struct bpf_program *prog,
 
 	pfd = syscall(__NR_perf_event_open, &attr, 0 /* pid */,
 		      -1 /* cpu 0 */, -1 /* group id */, 0 /* flags */);
-	if (!ASSERT_GT(pfd, 0, "perf_event_open"))
+	if (!ASSERT_OK_FD(pfd, "perf_event_open"))
 		return pfd;
 
 	err = bpf_map_update_elem(bpf_map__fd(map), &key, &pfd, BPF_ANY);
@@ -75,18 +75,15 @@ static void test_prog_read_value(struct test_perf_event_helpers *skel)
 		.config = PERF_COUNT_SW_CPU_CLOCK,
 		.sample_type = PERF_SAMPLE_IP,
 		.freq = 1,
-		.sample_freq = read_perf_max_sample_freq(),
+		.sample_freq = 1000
 	};
 	struct bpf_link *link;
-	int pfd;
+	int pfd, i;
 
 	pfd = syscall(__NR_perf_event_open, &attr, -1 /* pid */,
 		      0 /* cpu */, -1 /* group id */, 0 /* flags */);
-	if (pfd < 0) {
-		printf("%s:SKIP:perf_event_open failed (errno %d)\n", __func__, errno);
-		test__skip();
+	if (!ASSERT_OK_FD(pfd, "open perf event"))
 		return;
-	}
 
 	link = bpf_program__attach_perf_event(skel->progs.read_prog_value, pfd);
 	if (!ASSERT_OK_PTR(link, "attach_perf_event")) {
@@ -94,15 +91,15 @@ static void test_prog_read_value(struct test_perf_event_helpers *skel)
 		return;
 	}
 
-	usleep(100);
+	for (i = 0; i < 10000 && !*(volatile int *)&skel->bss->run_cnt; ++i)
+		usleep(100);
+
+	bpf_link__destroy(link);
 
 	ASSERT_OK(skel->data->read_prog_value_ret, "bpf_perf_prog_read_value");
 	ASSERT_GT(skel->bss->read_prog_value_counter, 0, "read_prog_value_counter");
 	ASSERT_GT(skel->bss->read_prog_value_enabled, 0, "read_prog_value_enabled");
 	ASSERT_GT(skel->bss->read_prog_value_running, 0, "read_prog_value_running");
-
-	bpf_link__destroy(link);
-	close(pfd);
 }
 
 void test_perf_event_helpers(void)

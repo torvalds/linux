@@ -48,7 +48,8 @@ int BPF_PROG(read_array_1_legacy)
 	return bpf_perf_event_read(&array_3, 0);
 }
 
-long read_prog_value_ret = 1;
+int run_cnt = 0;
+int read_prog_value_ret = 1;
 long read_prog_value_counter = 0;
 long read_prog_value_enabled = 0;
 long read_prog_value_running = 0;
@@ -65,6 +66,7 @@ int read_prog_value(struct bpf_perf_event_data *ctx)
 		read_prog_value_enabled = value.enabled;
 		read_prog_value_running = value.running;
 	}
+	run_cnt = 1;
 	return 0;
 }
 
