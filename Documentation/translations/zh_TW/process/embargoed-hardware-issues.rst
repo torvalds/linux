@@ -223,7 +223,7 @@ CVE分配
   Red Hat	Josh Poimboeuf <jpoimboe@redhat.com>
   SUSE		Jiri Kosina <jkosina@suse.cz>
 
-  Google	Kees Cook <keescook@google.com>
+  Google
 
   LLVM		Nick Desaulniers <ndesaulniers@google.com>
   ============= ========================================================
