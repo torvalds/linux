@@ -145,9 +145,6 @@ print_one_histogram() { # prefix
 	if xbc_has_key "${1}.size"; then
 		echo -n ":size="`xbc_get_val ${1}.size`
 	fi
-	if xbc_has_key "${1}.name"; then
-		echo -n ":name="`xbc_get_val ${1}.name`
-	fi
 	for __var in `xbc_subkeys "${1}.var" 1`; do
 		print_hist_var ${1} ${__var}
 	done

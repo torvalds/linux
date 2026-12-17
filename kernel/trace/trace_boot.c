@@ -417,7 +417,6 @@ trace_boot_hist_add_handlers(struct xbc_node *hnode, char **bufp,
  *	values = <VAL>[,...]
  *	sort = <SORT-KEY>[,...]
  *	size = <ENTRIES>
- *	name = <HISTNAME>
  *	var { <VAR> = <EXPR> ... }
  *	pause|continue|clear
  *	onmax|onchange[.N] { var = <VAR>; <ACTION> [= <PARAM>] }
@@ -458,10 +457,6 @@ trace_boot_compose_hist_cmd(struct xbc_node *hnode, char *buf, size_t size)
 	p = xbc_node_find_value(hnode, "size", NULL);
 	if (p)
 		append_printf(&buf, end, ":size=%s", p);
-
-	p = xbc_node_find_value(hnode, "name", NULL);
-	if (p)
-		append_printf(&buf, end, ":name=%s", p);
 
 	node = xbc_node_find_subkey(hnode, "var");
 	if (node) {

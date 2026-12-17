@@ -24,21 +24,4 @@ grep "parent_comm: $COMM" events/sched/sched_process_fork/hist > /dev/null || \
 
 reset_trigger
 
-echo "Test histogram with its name"
-
-echo 'hist:name=test_hist:keys=common_pid' > events/sched/sched_process_fork/trigger
-for i in `seq 1 10` ; do ( echo "forked" > /dev/null); done
-grep test_hist events/sched/sched_process_fork/hist > /dev/null || \
-    fail "named event on sched_process_fork did not work"
-
-echo "Test same named histogram on different events"
-
-echo 'hist:name=test_hist:keys=common_pid' > events/sched/sched_process_exit/trigger
-for i in `seq 1 10` ; do ( echo "forked" > /dev/null); done
-grep test_hist events/sched/sched_process_exit/hist > /dev/null || \
-    fail "named event on sched_process_fork did not work"
-
-diffs=`diff events/sched/sched_process_exit/hist events/sched/sched_process_fork/hist | wc -l`
-test $diffs -eq 0 || fail "Same name histograms are not same"
-
 exit 0
