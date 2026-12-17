@@ -879,9 +879,6 @@ qcaspi_netdev_setup(struct net_device *dev)
 	dev->max_mtu = QCAFRM_MAX_MTU;
 
 	qca = netdev_priv(dev);
-	memset(qca, 0, sizeof(struct qcaspi));
-
-	memset(&qca->txr, 0, sizeof(qca->txr));
 	qca->txr.count = QCASPI_TX_RING_MAX_LEN;
 }
 
