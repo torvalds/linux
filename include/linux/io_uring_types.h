@@ -547,6 +547,7 @@ struct io_ring_ctx {
 	ktime_t			napi_busy_poll_dt;
 	bool			napi_prefer_busy_poll;
 	u8			napi_track_mode;
+	u16			napi_busy_poll_budget;
 
 	DECLARE_HASHTABLE(napi_ht, 4);
 #endif

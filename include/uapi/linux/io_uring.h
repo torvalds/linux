@@ -1006,7 +1006,8 @@ struct io_uring_napi {
 
 	/* a io_uring_napi_op value */
 	__u8	opcode;
-	__u8	pad[2];
+	/* Zero selects the default busy-poll budget. */
+	__u16	busy_poll_budget;
 
 	/*
 	 * for IO_URING_NAPI_REGISTER_OP, it is a
