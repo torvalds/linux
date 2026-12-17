@@ -27,6 +27,19 @@ typedef struct {
 
 extern map2_t map2 SEC(".maps");
 
+/*
+ * map2 is defined in linked_maps2.c, so the linked object has this outer
+ * map ahead of its inner map in .maps.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY_OF_MAPS);
+	__uint(max_entries, 1);
+	__type(key, int);
+	__array(values, map2_t);
+} outer_map SEC(".maps") = {
+	.values = { [0] = &map2 },
+};
+
 /* This should be the winning map definition, but we have no way of verifying,
  * so we just make sure that it links and works without errors
  */

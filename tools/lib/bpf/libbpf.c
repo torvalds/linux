@@ -5750,6 +5750,15 @@ static int init_map_in_map_slots(struct bpf_object *obj, struct bpf_map *map)
 			continue;
 
 		targ_map = map->init_slots[i];
+		/*
+		 * A map that is not created still has the placeholder fd from
+		 * open time, which the kernel rejects with a less clear error.
+		 */
+		if (!targ_map->autocreate && !targ_map->reused) {
+			pr_warn("map '%s': slot [%u] map '%s' is not created\n",
+				map->name, i, targ_map->name);
+			return -EINVAL;
+		}
 		fd = targ_map->fd;
 
 		if (obj->gen_loader) {
@@ -5858,16 +5867,30 @@ static int map_set_def_max_entries(struct bpf_map *map)
 	return 0;
 }
 
+static bool map_has_static_slots(const struct bpf_map *map)
+{
+	return map->init_slots_sz && map->def.type != BPF_MAP_TYPE_PROG_ARRAY;
+}
+
 static int
 bpf_object__create_maps(struct bpf_object *obj)
 {
 	struct bpf_map *map;
-	unsigned int i, j;
+	unsigned int i, j, k;
 	int err;
 	bool retried;
 
-	for (i = 0; i < obj->nr_maps; i++) {
+	/*
+	 * Go over the maps twice and create the outer maps with static slots
+	 * in the second round, so that the maps in their slots exist by then.
+	 * An inner map has no slots of its own, as the kernel allows only one
+	 * level of map-in-map.
+	 */
+	for (k = 0; k < 2 * obj->nr_maps; k++) {
+		i = k % obj->nr_maps;
 		map = &obj->maps[i];
+		if (map_has_static_slots(map) != (k >= obj->nr_maps))
+			continue;
 
 		/* To support old kernels, we skip creating global data maps
 		 * (.rodata, .data, .kconfig, etc); later on, during program
@@ -5959,7 +5982,7 @@ retry:
 					relocate_arena_ptrs(obj, map);
 				}
 			}
-			if (map->init_slots_sz && map->def.type != BPF_MAP_TYPE_PROG_ARRAY) {
+			if (map_has_static_slots(map)) {
 				err = init_map_in_map_slots(obj, map);
 				if (err < 0)
 					goto err_out;
@@ -5985,8 +6008,17 @@ retry:
 err_out:
 	pr_warn("map '%s': failed to create: %s\n", map->name, errstr(err));
 	pr_perm_msg(err);
-	for (j = 0; j < i; j++)
-		zclose(obj->maps[j].fd);
+	/*
+	 * Close the maps gone over so far. The first round has done the maps
+	 * before maps[i] that have no static slots, the second one every map
+	 * without static slots and every map before maps[i].
+	 */
+	for (j = 0; j < obj->nr_maps; j++) {
+		bool slots = map_has_static_slots(&obj->maps[j]);
+
+		if (k < obj->nr_maps ? j < i && !slots : j < i || !slots)
+			zclose(obj->maps[j].fd);
+	}
 	return err;
 }
 
