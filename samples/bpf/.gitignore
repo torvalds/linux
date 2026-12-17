@@ -26,7 +26,6 @@ test_current_task_under_cgroup
 test_lru_dist
 test_map_in_map
 test_probe_write_user
-tracex3
 tracex4
 tracex5
 xdp_adjust_tail
