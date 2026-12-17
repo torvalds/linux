@@ -898,6 +898,9 @@ static int x25_connect(struct socket *sock, struct sockaddr_unsized *uaddr,
 		goto out_put_route;
 
 	rc = x25_wait_for_connection_establishment(sk);
+	/* Like a nonblocking connect, a signal leaves the call in progress */
+	if (rc == -ERESTARTSYS)
+		goto out_put_route;
 	if (rc)
 		goto out_put_neigh;
 
