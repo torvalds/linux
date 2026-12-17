@@ -32,6 +32,12 @@
 #define GD_ECCSR_LAST_PAGE(eccsr)	FIELD_GET(GENMASK(3, 0), eccsr)
 #define GD_ECCSR_ACCUMULATED(eccsr)	FIELD_GET(GENMASK(7, 4), eccsr)
 
+#define GD_ECCSR_STATUS_MASK		GENMASK(3, 2)
+#define GD_ECCSR_NO_BITFLIPS		0
+#define GD_ECCSR_1_7_BITFLIPS		1
+#define GD_ECCSR_UNCOR_ERROR		2
+#define GD_ECCSR_8_BITFLIPS		3
+
 struct gigadevice_priv {
 	bool continuous_read;
 };
@@ -97,11 +103,47 @@ static int gd5fxgm9_get_eccsr(struct spinand_device *spinand, u8 *eccsr)
 	return 0;
 }
 
+static int gd5fxgm9_decode_eccsr(u8 eccsr)
+{
+	switch (FIELD_GET(GD_ECCSR_STATUS_MASK, eccsr)) {
+	case GD_ECCSR_NO_BITFLIPS:
+		return 0;
+
+	case GD_ECCSR_1_7_BITFLIPS:
+		/*
+		 * 4..7 bits are flipped (1..4 cannot be distinguished, so
+		 * 0100b reports the maximum of 4).
+		 */
+		return eccsr;
+
+	case GD_ECCSR_8_BITFLIPS:
+		return 8;
+
+	case GD_ECCSR_UNCOR_ERROR:
+		return -EBADMSG;
+
+	default:
+		return -EINVAL;
+	}
+}
+
 static int gd5fxgm9_ecc_get_status(struct spinand_device *spinand, u8 status)
 {
-	struct nand_device *nand = spinand_to_nand(spinand);
-	u8 eccsr;
+	struct gigadevice_priv *priv = spinand->priv;
 	int ret;
+
+	/*
+	 * In continuous read mode, status register C0h only reflects the last
+	 * page read. Always query 7Ch to get the accumulated max ECC status
+	 * across all pages read in the continuous transfer.
+	 */
+	if (priv->continuous_read) {
+		ret = gd5fxgm9_get_eccsr(spinand, spinand->scratchbuf);
+		if (ret)
+			return ret;
+
+		return gd5fxgm9_decode_eccsr(*spinand->scratchbuf);
+	}
 
 	switch (status & STATUS_ECC_MASK) {
 	case STATUS_ECC_NO_BITFLIPS:
@@ -110,13 +152,9 @@ static int gd5fxgm9_ecc_get_status(struct spinand_device *spinand, u8 status)
 	case GD5FXGQ4XA_STATUS_ECC_1_7_BITFLIPS:
 		ret = gd5fxgm9_get_eccsr(spinand, spinand->scratchbuf);
 		if (ret)
-			return nanddev_get_ecc_conf(nand)->strength;
+			return ret;
 
-		eccsr = *spinand->scratchbuf;
-		if (WARN_ON(!eccsr || eccsr > nanddev_get_ecc_conf(nand)->strength))
-			return nanddev_get_ecc_conf(nand)->strength;
-
-		return eccsr;
+		return gd5fxgm9_decode_eccsr(*spinand->scratchbuf);
 
 	case GD5FXGQ4XA_STATUS_ECC_8_BITFLIPS:
 		return 8;
