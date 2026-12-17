@@ -120,6 +120,7 @@ static int hw_atl_b0_hw_reset(struct aq_hw_s *self)
 	if (err)
 		return err;
 
+	self->multicast_address_max = AQ_HW_MULTICAST_ADDRESS_MAX;
 	self->aq_fw_ops->set_state(self, MPI_RESET);
 
 	err = aq_hw_err_from_flags(self);
