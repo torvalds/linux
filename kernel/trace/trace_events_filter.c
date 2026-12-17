@@ -1236,8 +1236,7 @@ int filter_match_preds(struct event_filter *filter, void *rec)
 	if (!filter)
 		return 1;
 
-	/* Protected by either SRCU(tracepoint_srcu) or preempt_disable */
-	prog = rcu_dereference_raw(filter->prog);
+	prog = rcu_dereference_sched(filter->prog);
 	if (!prog)
 		return 1;
 
