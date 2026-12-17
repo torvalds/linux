@@ -76,13 +76,6 @@ static const struct nla_policy netdev_page_pool_stats_get_do_nl_policy[NETDEV_A_
 };
 #endif /* CONFIG_PAGE_POOL_STATS */
 
-/* NETDEV_CMD_PAGE_POOL_STATS_GET - dump */
-#ifdef CONFIG_PAGE_POOL_STATS
-static const struct nla_policy netdev_page_pool_stats_get_dump_nl_policy[NETDEV_A_PAGE_POOL_STATS_INFO + 1] = {
-	[NETDEV_A_PAGE_POOL_STATS_INFO] = NLA_POLICY_NESTED(netdev_page_pool_info_nl_policy),
-};
-#endif /* CONFIG_PAGE_POOL_STATS */
-
 /* NETDEV_CMD_QUEUE_GET - do */
 static const struct nla_policy netdev_queue_get_do_nl_policy[NETDEV_A_QUEUE_TYPE + 1] = {
 	[NETDEV_A_QUEUE_IFINDEX] = NLA_POLICY_MIN(NLA_U32, 1),
@@ -182,7 +175,7 @@ static const struct genl_split_ops netdev_nl_ops[] = {
 	{
 		.cmd		= NETDEV_CMD_PAGE_POOL_STATS_GET,
 		.dumpit		= netdev_nl_page_pool_stats_get_dumpit,
-		.policy		= netdev_page_pool_stats_get_dump_nl_policy,
+		.policy		= netdev_page_pool_stats_get_do_nl_policy,
 		.maxattr	= NETDEV_A_PAGE_POOL_STATS_INFO,
 		.flags		= GENL_CMD_CAP_DUMP,
 	},

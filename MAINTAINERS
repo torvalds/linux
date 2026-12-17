@@ -4441,9 +4441,8 @@ W:	http://www.attotech.com
 F:	drivers/scsi/esas2r
 
 ATUSB IEEE 802.15.4 RADIO DRIVER
-M:	Stefan Schmidt <stefan@datenfreihafen.org>
 L:	linux-wpan@vger.kernel.org
-S:	Maintained
+S:	Orphaned
 F:	drivers/net/ieee802154/at86rf230.h
 F:	drivers/net/ieee802154/atusb.c
 F:	drivers/net/ieee802154/atusb.h
@@ -6109,9 +6108,8 @@ F:	net/sched/sch_etf.c
 F:	net/sched/sch_taprio.c
 
 CC2520 IEEE-802.15.4 RADIO DRIVER
-M:	Stefan Schmidt <stefan@datenfreihafen.org>
 L:	linux-wpan@vger.kernel.org
-S:	Odd Fixes
+S:	Orphaned
 F:	Documentation/devicetree/bindings/net/ieee802154/cc2520.txt
 F:	drivers/net/ieee802154/cc2520.c
 
@@ -12872,7 +12870,6 @@ F:	drivers/clk/clk-versaclock5.c
 
 IEEE 802.15.4 SUBSYSTEM
 M:	Alexander Aring <alex.aring@gmail.com>
-M:	Stefan Schmidt <stefan@datenfreihafen.org>
 M:	Miquel Raynal <miquel.raynal@bootlin.com>
 L:	linux-wpan@vger.kernel.org
 S:	Maintained
@@ -13392,19 +13389,67 @@ S:	Supported
 F:	drivers/platform/x86/intel/ehl_pse_io.c
 F:	include/linux/ehl_pse_io_aux.h
 
+INTEL ETHERNET CLIENT DRIVERS
+M:	Tony Nguyen <anthony.l.nguyen@intel.com>
+M:	Przemek Kitszel <przemyslaw.kitszel@intel.com>
+M:	Jacob Keller <jacob.e.keller@intel.com>
+R:	Dima Ruinskiy <dima.ruinskiy@intel.com>
+L:	intel-wired-lan@lists.osuosl.org (moderated for non-subscribers)
+S:	Maintained
+F:	drivers/net/ethernet/intel/e1000e/
+F:	drivers/net/ethernet/intel/igc/
+
 INTEL ETHERNET DRIVERS
 M:	Tony Nguyen <anthony.l.nguyen@intel.com>
 M:	Przemek Kitszel <przemyslaw.kitszel@intel.com>
+M:	Jacob Keller <jacob.e.keller@intel.com>
+R:	Alexander Lobakin <aleksander.lobakin@intel.com>
+R:	Maciej Fijalkowski <maciej.fijalkowski@intel.com>
 L:	intel-wired-lan@lists.osuosl.org (moderated for non-subscribers)
 S:	Maintained
 W:	https://www.intel.com/content/www/us/en/support.html
-Q:	https://patchwork.ozlabs.org/project/intel-wired-lan/list/
+Q:	https://patchwork.kernel.org/project/intel-wired-lan/list/
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/tnguy/net-queue.git
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/tnguy/next-queue.git
 F:	Documentation/networking/device_drivers/ethernet/intel/
 F:	drivers/net/ethernet/intel/
 F:	drivers/net/ethernet/intel/*/
 F:	include/linux/net/intel/
+
+INTEL ETHERNET I40E DRIVER
+M:	Tony Nguyen <anthony.l.nguyen@intel.com>
+M:	Przemek Kitszel <przemyslaw.kitszel@intel.com>
+M:	Jacob Keller <jacob.e.keller@intel.com>
+L:	intel-wired-lan@lists.osuosl.org (moderated for non-subscribers)
+S:	Supported
+F:	drivers/net/ethernet/intel/i40e/
+
+INTEL ETHERNET ICE DRIVER
+M:	Tony Nguyen <anthony.l.nguyen@intel.com>
+M:	Przemek Kitszel <przemyslaw.kitszel@intel.com>
+M:	Jacob Keller <jacob.e.keller@intel.com>
+L:	intel-wired-lan@lists.osuosl.org (moderated for non-subscribers)
+S:	Supported
+F:	drivers/net/ethernet/intel/ice/
+
+INTEL ETHERNET IDPF DRIVER
+M:	Tony Nguyen <anthony.l.nguyen@intel.com>
+M:	Przemek Kitszel <przemyslaw.kitszel@intel.com>
+M:	Jacob Keller <jacob.e.keller@intel.com>
+R:	Emil Tantilov <emil.s.tantilov@intel.com>
+L:	intel-wired-lan@lists.osuosl.org (moderated for non-subscribers)
+S:	Supported
+F:	drivers/net/ethernet/intel/idpf/
+
+INTEL ETHERNET LEGACY DRIVERS
+M:	Tony Nguyen <anthony.l.nguyen@intel.com>
+M:	Przemek Kitszel <przemyslaw.kitszel@intel.com>
+M:	Jacob Keller <jacob.e.keller@intel.com>
+L:	intel-wired-lan@lists.osuosl.org (moderated for non-subscribers)
+S:	Odd Fixes
+F:	drivers/net/ethernet/intel/e100.c
+F:	drivers/net/ethernet/intel/e1000/
+F:	drivers/net/ethernet/intel/fm10k/
 
 INTEL ETHERNET PROTOCOL DRIVER FOR RDMA
 M:	Tatyana Nikolova <tatyana.e.nikolova@intel.com>
@@ -16680,9 +16725,8 @@ F:	Documentation/devicetree/bindings/iio/dac/microchip,mcp4821.yaml
 F:	drivers/iio/dac/mcp4821.c
 
 MCR20A IEEE-802.15.4 RADIO DRIVER
-M:	Stefan Schmidt <stefan@datenfreihafen.org>
 L:	linux-wpan@vger.kernel.org
-S:	Odd Fixes
+S:	Orphaned
 W:	https://github.com/xueliu/mcr20a-linux
 F:	Documentation/devicetree/bindings/net/ieee802154/mcr20a.txt
 F:	drivers/net/ieee802154/mcr20a.c
@@ -19017,9 +19061,8 @@ T:	git git://linuxtv.org/media.git
 F:	drivers/media/radio/radio-mr800.c
 
 MRF24J40 IEEE 802.15.4 RADIO DRIVER
-M:	Stefan Schmidt <stefan@datenfreihafen.org>
 L:	linux-wpan@vger.kernel.org
-S:	Odd Fixes
+S:	Orphaned
 F:	Documentation/devicetree/bindings/net/ieee802154/mrf24j40.txt
 F:	drivers/net/ieee802154/mrf24j40.c
 

@@ -51,12 +51,6 @@ static const struct nla_policy net_shaper_set_nl_policy[NET_SHAPER_A_IFINDEX + 1
 	[NET_SHAPER_A_WEIGHT] = { .type = NLA_U32, },
 };
 
-/* NET_SHAPER_CMD_DELETE - do */
-static const struct nla_policy net_shaper_delete_nl_policy[NET_SHAPER_A_IFINDEX + 1] = {
-	[NET_SHAPER_A_IFINDEX] = { .type = NLA_U32, },
-	[NET_SHAPER_A_HANDLE] = NLA_POLICY_NESTED(net_shaper_handle_nl_policy),
-};
-
 /* NET_SHAPER_CMD_GROUP - do */
 static const struct nla_policy net_shaper_group_nl_policy[NET_SHAPER_A_LEAVES + 1] = {
 	[NET_SHAPER_A_IFINDEX] = { .type = NLA_U32, },
@@ -116,7 +110,7 @@ static const struct genl_split_ops net_shaper_nl_ops[] = {
 		.pre_doit	= net_shaper_nl_pre_doit_write,
 		.doit		= net_shaper_nl_delete_doit,
 		.post_doit	= net_shaper_nl_post_doit_write,
-		.policy		= net_shaper_delete_nl_policy,
+		.policy		= net_shaper_get_do_nl_policy,
 		.maxattr	= NET_SHAPER_A_IFINDEX,
 		.flags		= GENL_ADMIN_PERM | GENL_CMD_CAP_DO,
 	},

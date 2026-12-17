@@ -14,6 +14,7 @@
 
 #include <linux/if_arp.h>
 #include <linux/init.h>
+#include <linux/rtnetlink.h>
 #include <linux/slab.h>
 #include <net/x25.h>
 
@@ -174,15 +175,18 @@ int x25_route_ioctl(unsigned int cmd, void __user *arg)
 	if (rt.sigdigits > 15)
 		goto out;
 
+	rtnl_lock();
 	dev = x25_dev_get(rt.device);
 	if (!dev)
-		goto out;
+		goto out_unlock;
 
 	if (cmd == SIOCADDRT)
 		rc = x25_add_route(&rt.address, rt.sigdigits, dev);
 	else
 		rc = x25_del_route(&rt.address, rt.sigdigits, dev);
 	dev_put(dev);
+out_unlock:
+	rtnl_unlock();
 out:
 	return rc;
 }

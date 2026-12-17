@@ -15,7 +15,6 @@
 #include "../phylib.h"
 #include "acx00.h"
 
-#define AC300_EPHY_BGS_EFFUSE_OFFSET	3
 #define AC300_EPHY_CLK_RATE_24_MHZ	24000000
 #define AC300_EPHY_CLK_RATE_25_MHZ	25000000
 #define AC300_EPHY_CLK_RATE_27_MHZ	27000000
@@ -317,12 +316,12 @@ static void ac300_ephy_clk_put(void *data)
 
 struct acx00_ephy_control *
 ac300_ephy_ctl_create(struct phy_device *phydev,
-		      struct device_node *package_node, u8 calibration)
+		      struct device_node *package_node, unsigned int fuse)
 {
 	struct device *dev = &phydev->mdio.dev;
 	struct ac300_ephy_ctl *priv;
 	unsigned long clk_rate;
-	u8 bgs_effuse_code;
+	s8 bgs_effuse_code;
 	int ret;
 
 	priv = devm_kzalloc_obj(dev, *priv);
@@ -370,11 +369,9 @@ ac300_ephy_ctl_create(struct phy_device *phydev,
 	}
 	priv->sys_control |= AC300_SYS_CONTROL_ENABLE_BITS;
 
-	/* The vendor driver supplies no transfer function beyond this offset. */
-	bgs_effuse_code = (calibration + AC300_EPHY_BGS_EFFUSE_OFFSET) &
-			   FIELD_MAX(AC300_EPHY_BGS_EFFUSE_MASK);
-	priv->ephy_config =
-		FIELD_PREP(AC300_EPHY_BGS_EFFUSE_MASK, bgs_effuse_code);
+	bgs_effuse_code = acx00_ephy_tx_trim(phydev, fuse, 0);
+	priv->ephy_config = FIELD_PREP(AC300_EPHY_BGS_EFFUSE_MASK,
+				       bgs_effuse_code);
 	/* EPHY_MODE and BIST_CLK_EN stay clear for normal operation. */
 
 	priv->control.power_on = ac300_ephy_ctl_power_on;
