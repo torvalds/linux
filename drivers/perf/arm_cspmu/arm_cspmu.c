@@ -359,6 +359,13 @@ static struct arm_cspmu_impl_match impl_match[] = {
 		.impl_init_ops	= NULL,
 	},
 	{
+		.module_name	= "arm_syspmu",
+		.pmiidr_val	= ARM_CSPMU_IMPL_ID_ARM,
+		.pmiidr_mask	= PMIIDR_IMPLEMENTER,
+		.module		= NULL,
+		.impl_init_ops	= NULL,
+	},
+	{
 		.module_name	= "ampere_cspmu",
 		.pmiidr_val	= ARM_CSPMU_IMPL_ID_AMPERE,
 		.pmiidr_mask	= PMIIDR_IMPLEMENTER,
