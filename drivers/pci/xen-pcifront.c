@@ -46,7 +46,7 @@ struct pcifront_device {
 	int irq;
 
 	/* Lock this when doing any operations in sh_info */
-	spinlock_t sh_info_lock;
+	raw_spinlock_t sh_info_lock;
 	struct xen_pci_sharedinfo *sh_info;
 	struct work_struct op_work;
 	unsigned long flags;
@@ -117,7 +117,7 @@ static int do_pci_op(struct pcifront_device *pdev, struct xen_pci_op *op)
 	unsigned int irq = pdev->irq;
 	s64 ns, ns_timeout;
 
-	spin_lock_irqsave(&pdev->sh_info_lock, irq_flags);
+	raw_spin_lock_irqsave(&pdev->sh_info_lock, irq_flags);
 
 	memcpy(active_op, op, sizeof(struct xen_pci_op));
 
@@ -167,7 +167,7 @@ static int do_pci_op(struct pcifront_device *pdev, struct xen_pci_op *op)
 
 	err = op->err;
 out:
-	spin_unlock_irqrestore(&pdev->sh_info_lock, irq_flags);
+	raw_spin_unlock_irqrestore(&pdev->sh_info_lock, irq_flags);
 	return err;
 }
 
@@ -711,7 +711,7 @@ static struct pcifront_device *alloc_pdev(struct xenbus_device *xdev)
 
 	INIT_LIST_HEAD(&pdev->root_buses);
 
-	spin_lock_init(&pdev->sh_info_lock);
+	raw_spin_lock_init(&pdev->sh_info_lock);
 
 	pdev->evtchn = INVALID_EVTCHN;
 	pdev->irq = -1;
