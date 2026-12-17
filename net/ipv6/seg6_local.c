@@ -412,7 +412,7 @@ out:
 	}
 
 	skb_dst_drop(skb);
-	if ((flags & RT6_LOOKUP_F_DST_NOREF) && !dst->rt_uncached_list)
+	if (flags & RT6_LOOKUP_F_DST_NOREF)
 		skb_dst_set_noref(skb, dst);
 	else
 		skb_dst_set(skb, dst);

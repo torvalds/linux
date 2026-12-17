@@ -121,9 +121,15 @@ static void dst_destroy(struct dst_entry *dst)
 	else
 		kmem_cache_free(dst->ops->kmem_cachep, dst);
 
-	dst = child;
-	if (dst)
-		dst_release_immediate(dst);
+	if (child) {
+		/* The last child of a bundle is a route that lookups may still
+		 * use without a reference so release it after a grace period.
+		 */
+		if (dst_xfrm(child))
+			dst_release_immediate(child);
+		else
+			dst_release(child);
+	}
 }
 
 static void dst_destroy_rcu(struct rcu_head *head)
