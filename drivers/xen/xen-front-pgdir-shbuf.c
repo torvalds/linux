@@ -123,6 +123,8 @@ int xen_front_pgdir_shbuf_unmap(struct xen_front_pgdir_shbuf *buf)
 }
 EXPORT_SYMBOL_GPL(xen_front_pgdir_shbuf_unmap);
 
+static int get_num_pages_dir(struct xen_front_pgdir_shbuf *buf);
+
 /*
  * Free all the resources of the shared buffer.
  *
@@ -138,7 +140,9 @@ void xen_front_pgdir_shbuf_free(struct xen_front_pgdir_shbuf *buf)
 				gnttab_end_foreign_access(buf->grefs[i], NULL);
 	}
 	kfree(buf->grefs);
-	kfree(buf->directory);
+	if (buf->directory)
+		free_pages_exact(buf->directory,
+				 get_num_pages_dir(buf) * PAGE_SIZE);
 }
 EXPORT_SYMBOL_GPL(xen_front_pgdir_shbuf_free);
 
@@ -480,7 +484,8 @@ static int alloc_storage(struct xen_front_pgdir_shbuf *buf)
 	if (!buf->grefs)
 		return -ENOMEM;
 
-	buf->directory = kcalloc(get_num_pages_dir(buf), PAGE_SIZE, GFP_KERNEL);
+	buf->directory = alloc_pages_exact(get_num_pages_dir(buf) * PAGE_SIZE,
+					   GFP_KERNEL | __GFP_ZERO);
 	if (!buf->directory)
 		return -ENOMEM;
 
