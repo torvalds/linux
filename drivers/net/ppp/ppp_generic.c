@@ -720,7 +720,7 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	struct ppp_idle64 idle64;
 	struct npioctl npi;
 	int unit, cflags;
-	struct slcompress *vj;
+	struct slcompress *vj, *old_vj = NULL;
 	void __user *argp = (void __user *)arg;
 	int __user *p = argp;
 
@@ -899,9 +899,12 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			break;
 		}
 		ppp_lock(ppp);
-		if (ppp->vj)
-			slhc_free(ppp->vj);
-		ppp->vj = vj;
+		old_vj = ppp->vj;
+		/* Ensure slhc_init() stores are visible before
+		 * publishing ppp->vj to RCU readers.
+		 */
+		smp_wmb();
+		WRITE_ONCE(ppp->vj, vj);
 		ppp_unlock(ppp);
 		err = 0;
 		break;
@@ -969,6 +972,10 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 out:
 	mutex_unlock(&ppp_mutex);
+	if (old_vj) {
+		synchronize_rcu();
+		slhc_free(old_vj);
+	}
 
 	return err;
 }
@@ -3404,7 +3411,7 @@ static void
 ppp_get_stats(struct ppp *ppp, struct ppp_stats *st)
 {
 	struct net_device *dev = netdev_from_priv(ppp);
-	struct slcompress *vj = ppp->vj;
+	struct slcompress *vj;
 	int cpu;
 
 	memset(st, 0, sizeof(*st));
@@ -3424,16 +3431,20 @@ ppp_get_stats(struct ppp *ppp, struct ppp_stats *st)
 	}
 	st->p.ppp_ierrors = DEV_STATS_READ(dev, rx_errors);
 	st->p.ppp_oerrors = DEV_STATS_READ(dev, tx_errors);
-	if (!vj)
-		return;
-	st->vj.vjs_packets = vj->sls_o_compressed + vj->sls_o_uncompressed;
-	st->vj.vjs_compressed = vj->sls_o_compressed;
-	st->vj.vjs_searches = vj->sls_o_searches;
-	st->vj.vjs_misses = vj->sls_o_misses;
-	st->vj.vjs_errorin = vj->sls_i_error;
-	st->vj.vjs_tossed = vj->sls_i_tossed;
-	st->vj.vjs_uncompressedin = vj->sls_i_uncompressed;
-	st->vj.vjs_compressedin = vj->sls_i_compressed;
+	rcu_read_lock();
+	vj = READ_ONCE(ppp->vj);
+	if (vj) {
+		st->vj.vjs_packets = vj->sls_o_compressed +
+				     vj->sls_o_uncompressed;
+		st->vj.vjs_compressed = vj->sls_o_compressed;
+		st->vj.vjs_searches = vj->sls_o_searches;
+		st->vj.vjs_misses = vj->sls_o_misses;
+		st->vj.vjs_errorin = vj->sls_i_error;
+		st->vj.vjs_tossed = vj->sls_i_tossed;
+		st->vj.vjs_uncompressedin = vj->sls_i_uncompressed;
+		st->vj.vjs_compressedin = vj->sls_i_compressed;
+	}
+	rcu_read_unlock();
 }
 
 /*
