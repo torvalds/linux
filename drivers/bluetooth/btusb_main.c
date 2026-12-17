@@ -4784,6 +4784,12 @@ static int btusb_probe(struct usb_interface *intf,
 	if (id->driver_info & BTUSB_INVALID_LE_STATES)
 		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_LE_STATES);
 
+	/* Barrot 33fa:0010 stops answering HCI commands when extended
+	 * scanning is set up on the LE Coded PHY.
+	 */
+	if ((id->driver_info & BTUSB_BARROT) && id->idProduct == 0x0010)
+		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_LE_CODED);
+
 	if (id->driver_info & BTUSB_BROKEN_HCI_TU_SIZE)
 		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_HCI_TRANSPORT_UNIT_SIZE);
 
