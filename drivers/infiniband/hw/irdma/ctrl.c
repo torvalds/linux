@@ -42,6 +42,7 @@ struct irdma_sc_qp *irdma_get_qp_from_list(struct list_head *head,
  */
 void irdma_sc_suspend_resume_qps(struct irdma_sc_vsi *vsi, u8 op)
 {
+	bool ws_tree = vsi->dev->hw_attrs.uk_attrs.hw_rev == IRDMA_GEN_2;
 	struct irdma_sc_qp *qp = NULL;
 	u8 i;
 
@@ -50,7 +51,7 @@ void irdma_sc_suspend_resume_qps(struct irdma_sc_vsi *vsi, u8 op)
 		qp = irdma_get_qp_from_list(&vsi->qos[i].qplist, qp);
 		while (qp) {
 			if (op == IRDMA_OP_RESUME) {
-				if (!qp->dev->ws_add(vsi, i)) {
+				if (!ws_tree || !__irdma_ws_add(vsi, i)) {
 					qp->qs_handle =
 						vsi->qos[qp->user_pri].qs_handle;
 					irdma_cqp_qp_suspend_resume(qp, op);
@@ -121,7 +122,8 @@ void irdma_change_l2params(struct irdma_sc_vsi *vsi,
 
 	vsi->tc_change_pending = false;
 	irdma_set_qos_info(vsi, l2params);
-	irdma_sc_suspend_resume_qps(vsi, IRDMA_OP_RESUME);
+	scoped_guard(mutex, &vsi->dev->ws_mutex)
+		irdma_sc_suspend_resume_qps(vsi, IRDMA_OP_RESUME);
 }
 
 /**
