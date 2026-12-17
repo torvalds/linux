@@ -1107,7 +1107,7 @@ __test_loopback_two_netns_sotype() {
 __test_loopback_two_netns() {
 	local exp_rc=$1
 	shift
-	local rc0
+	local rc0 rc1
 
 	init_namespaces
 
@@ -1117,7 +1117,11 @@ __test_loopback_two_netns() {
 	__test_loopback_two_netns_sotype "$@" ""
 	rc0=$?
 
-	if [[ "${rc0}" -eq "${exp_rc}" ]]; then
+	# SOCK_SEQPACKET
+	__test_loopback_two_netns_sotype "$@" "socktype=5"
+	rc1=$?
+
+	if [[ "${rc0}" -eq "${rc1}" ]] && [[ "${rc0}" -eq "${exp_rc}" ]]; then
 		return "${KSFT_PASS}"
 	fi
 
