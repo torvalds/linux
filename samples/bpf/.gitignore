@@ -28,11 +28,9 @@ test_map_in_map
 test_probe_write_user
 trace_output
 tracex1
-tracex2
 tracex3
 tracex4
 tracex5
-tracex7
 xdp_adjust_tail
 xdp_fwd
 xdp_router_ipv4
