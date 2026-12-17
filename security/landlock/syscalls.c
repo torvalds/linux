@@ -212,8 +212,11 @@ const int landlock_abi_version = 12;
  *
  * Return: The ruleset file descriptor on success, the Landlock ABI version if
  * %LANDLOCK_CREATE_RULESET_VERSION is set, the errata value if
- * %LANDLOCK_CREATE_RULESET_ERRATA is set, or -errno on failure.  Possible
- * returned errors are:
+ * %LANDLOCK_CREATE_RULESET_ERRATA is set, or -errno on failure.
+ *
+ * For the returned ruleset, the ``FD_CLOEXEC`` flag is set.
+ *
+ * Possible returned errors are:
  *
  * - %EOPNOTSUPP: Landlock is supported by the kernel but disabled at boot time;
  * - %EINVAL: unknown @flags, access, scope, or permission, or too small @size;
