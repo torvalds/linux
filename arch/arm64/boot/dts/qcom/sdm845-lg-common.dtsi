@@ -451,6 +451,10 @@
 	status = "okay";
 };
 
+&dispcc {
+	status = "disabled";
+};
+
 &gcc {
 	protected-clocks = <GCC_QSPI_CORE_CLK>,
 			   <GCC_QSPI_CORE_CLK_SRC>,
@@ -557,14 +561,6 @@
 	regulator-min-microamp = <500000>;
 	regulator-max-microamp = <1500000>;
 
-	status = "okay";
-};
-
-&pmi8998_wled {
-	qcom,current-limit-microamp = <20000>;
-	qcom,ovp-millivolt = <29600>;
-	qcom,switching-freq = <800>;
-	qcom,cabc;
 	status = "okay";
 };
 

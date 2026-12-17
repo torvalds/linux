@@ -8,6 +8,7 @@
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/phy/phy.h>
+#include <dt-bindings/usb/pd.h>
 #include "sm8650.dtsi"
 #include "pm8010.dtsi"
 #include "pm8550.dtsi"
@@ -333,6 +334,10 @@
 			regulator-min-microvolt = <2720000>;
 			regulator-max-microvolt = <3008000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+
+			/* Drives passive USB protection MUX */
+			regulator-always-on;
+			regulator-boot-on;
 		};
 
 		vreg_l1b_1p8: ldo1 {
@@ -1118,6 +1123,46 @@
 	io-channel-names = "thermal";
 };
 
+&pm8550b_typec {
+	vdd-pdphy-supply = <&vreg_l5b_3p1>;
+
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+
+		power-role = "dual";
+		data-role = "dual";
+		try-power-role = "sink";
+		self-powered;
+
+		vbus-supply = <&pm8550b_vbus>;
+
+		source-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
+					 PDO_FIXED_DATA_SWAP | PDO_FIXED_USB_COMM)>;
+		sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
+				       PDO_FIXED_DATA_SWAP | PDO_FIXED_USB_COMM)>;
+		op-sink-microwatt = <15000000>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				pmic_typec_hs_in: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs>;
+				};
+			};
+		};
+	};
+};
+
+&pm8550b_vbus {
+	status = "okay";
+};
+
 &pm8550vs_c {
 	status = "okay";
 };
@@ -1475,7 +1520,8 @@
 };
 
 &usb_1 {
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
 
 	/* USB 2.0 only */
 	qcom,select-utmi-as-pipe-clk;
@@ -1486,6 +1532,10 @@
 	phy-names = "usb2-phy";
 
 	status = "okay";
+};
+
+&usb_1_dwc3_hs {
+	remote-endpoint = <&pmic_typec_hs_in>;
 };
 
 &usb_1_hsphy {
