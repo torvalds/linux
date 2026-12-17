@@ -75,10 +75,10 @@ static void test_prog_read_value(struct test_perf_event_helpers *skel)
 		.config = PERF_COUNT_SW_CPU_CLOCK,
 		.sample_type = PERF_SAMPLE_IP,
 		.freq = 1,
-		.sample_freq = read_perf_max_sample_freq(),
+		.sample_freq = 1000
 	};
 	struct bpf_link *link;
-	int pfd;
+	int pfd, i;
 
 	pfd = syscall(__NR_perf_event_open, &attr, -1 /* pid */,
 		      0 /* cpu */, -1 /* group id */, 0 /* flags */);
@@ -91,7 +91,8 @@ static void test_prog_read_value(struct test_perf_event_helpers *skel)
 		return;
 	}
 
-	usleep(100);
+	for (i = 0; i < 10000 && !*(volatile int *)&skel->bss->run_cnt; ++i)
+		usleep(100);
 
 	ASSERT_OK(skel->data->read_prog_value_ret, "bpf_perf_prog_read_value");
 	ASSERT_GT(skel->bss->read_prog_value_counter, 0, "read_prog_value_counter");
