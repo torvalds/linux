@@ -497,8 +497,12 @@ again:
 	 * while we were looking at it. Start over: there is exit information
 	 * now, or a new task. Don't go by ->thread_pid, exchange_tids()
 	 * updates it only after it has moved @pid.
+	 *
+	 * A NULL ->thread_pid is the exception: the task was reaped. It makes
+	 * the ppid read as 0, and can be visible before the task has left @pid.
 	 */
-	if (!pidfs_task_owns_pid(task, pid) || kinfo.tgid == 0) {
+	if (!pidfs_task_owns_pid(task, pid) || !pid_alive(task) ||
+	    kinfo.tgid == 0) {
 		put_task_struct(task);
 		task = NULL;
 		memset(&kinfo, 0, sizeof(kinfo));

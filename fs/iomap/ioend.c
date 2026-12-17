@@ -525,36 +525,51 @@ void iomap_bounce_read(struct iomap_ioend *orig_ioend, unsigned int minsize,
 }
 EXPORT_SYMBOL_GPL(iomap_bounce_read);
 
-static void iomap_ioend_unbounce(struct iomap_ioend *orig_ioend,
-		struct iomap_ioend *ioend)
+static int iomap_ioend_unbounce(struct iomap_ioend *ioend,
+		struct bio *orig_bio)
 {
-	struct bio *orig_bio = &orig_ioend->io_bio;
-	struct iov_iter to;
+	struct iomap_ioend *orig_ioend = iomap_ioend_from_bio(orig_bio);
+	struct bvec_iter to = BVEC_ITER_IOEND(orig_ioend);
 	struct bio_vec *bv;
 	int i;
 
-	iov_iter_bvec(&to, ITER_DEST, orig_bio->bi_io_vec, orig_bio->bi_vcnt,
-			orig_ioend->io_size);
-	to.iov_offset = orig_ioend->io_bvec_offset;
-
 	if (ioend->io_offset != orig_ioend->io_offset) {
-		WARN_ON_ONCE(ioend->io_offset < orig_ioend->io_offset);
-		iov_iter_advance(&to, ioend->io_offset - orig_ioend->io_offset);
+		if (WARN_ON_ONCE(ioend->io_offset < orig_ioend->io_offset))
+			return -EIO;
+		bio_advance_iter(orig_bio, &to,
+				 ioend->io_offset - orig_ioend->io_offset);
 	}
 
-	/* copying to pinned pages should always work */
-	bio_for_each_bvec_all(bv, &ioend->io_bio, i)
-		WARN_ON_ONCE(copy_to_iter(bvec_virt(bv), bv->bv_len, &to) !=
-				bv->bv_len);
+	/*
+	 * Walk the original bio with a bvec_iter instead of relying on bi_vcnt,
+	 * which is not set for bio_vecs borrowed from a bvec iov_iter.
+	 */
+	bio_for_each_bvec_all(bv, &ioend->io_bio, i) {
+		u32 copied = 0;
+
+		while (copied < bv->bv_len) {
+			struct bio_vec dst;
+
+			if (WARN_ON_ONCE(!to.bi_size))
+				return -EIO;
+
+			dst = bio_iter_iovec(orig_bio, to);
+			dst.bv_len = min(bv->bv_len - copied, dst.bv_len);
+			memcpy_to_bvec(&dst, bvec_virt(bv) + copied);
+			bio_advance_iter_single(orig_bio, &to, dst.bv_len);
+			copied += dst.bv_len;
+		}
+	}
+	return 0;
 }
 
 void iomap_bounce_read_end_io(struct iomap_ioend *ioend, struct bio *orig_bio,
 		int error)
 {
+	if (!error)
+		error = iomap_ioend_unbounce(ioend, orig_bio);
 	if (error)
 		orig_bio->bi_status = errno_to_blk_status(error);
-	else
-		iomap_ioend_unbounce(iomap_ioend_from_bio(orig_bio), ioend);
 
 	bio_free_folios(&ioend->io_bio);
 	if (bio_integrity(&ioend->io_bio))

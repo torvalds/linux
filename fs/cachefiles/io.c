@@ -649,6 +649,7 @@ static void cachefiles_collect_write(struct netfs_io_request *wreq,
 	uoff_t new_size;
 	uoff_t data_to = object->object_size;
 	uoff_t end = start + len;
+	uoff_t pad_end;
 	int ret;
 
 	if (!file)
@@ -767,14 +768,21 @@ discontiguous:
 clear_gap:
 	/* We need to clear any partial padding that got jumped over.  It
 	 * *should* be all zeros, but shared-writable mmap exists...
+	 *
+	 * The padding is only the rest of the block that holds the EOF.
+	 * The backing file may be larger than that if another write to the
+	 * cache (such as a concurrent copy-to-cache from a second readahead
+	 * request) has written data beyond object_size and not been collected
+	 * yet: that data must not be cleared.
 	 */
-	if (old_size > data_to) {
-		trace_cachefiles_trunc(object, inode, data_to, old_size,
+	pad_end = umin(old_size, round_up(data_to, cache->bsize));
+	if (pad_end > data_to) {
+		trace_cachefiles_trunc(object, inode, data_to, pad_end,
 				       cachefiles_trunc_clear_padding);
 		ret = cachefiles_inject_write_error();
 		if (ret == 0)
 			ret = vfs_fallocate(file, FALLOC_FL_ZERO_RANGE,
-					    data_to, old_size - data_to);
+					    data_to, pad_end - data_to);
 		if (ret < 0) {
 			trace_cachefiles_io_error(object, inode, ret,
 						  cachefiles_trace_fallocate_error);
