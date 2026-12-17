@@ -142,7 +142,8 @@ static int appletb_bl_probe(struct hid_device *hdev, const struct hid_device_id 
 	bl->brightness_field = brightness_field;
 
 	ret = appletb_bl_set_brightness(bl,
-		appletb_bl_brightness_map[(appletb_bl_def_brightness > 2) ? 2 : appletb_bl_def_brightness]);
+		appletb_bl_brightness_map[clamp_t(int, appletb_bl_def_brightness, 0,
+					  ARRAY_SIZE(appletb_bl_brightness_map) - 1)]);
 
 	if (ret) {
 		dev_err_probe(dev, ret, "Failed to set default touch bar brightness to %d\n",
