@@ -303,6 +303,8 @@ static const struct class ppp_class = {
 	.name = "ppp",
 };
 
+static DEFINE_MUTEX(ppp_comp_mutex);
+
 /* per net-namespace data */
 static inline struct ppp_net *ppp_pernet(struct net *net)
 {
@@ -1508,10 +1510,12 @@ ppp_net_siocdevprivate(struct net_device *dev, struct ifreq *ifr,
 
 	case SIOCGPPPCSTATS:
 		memset(&cstats, 0, sizeof(cstats));
+		mutex_lock(&ppp_comp_mutex);
 		if (ppp->xc_state)
 			ppp->xcomp->comp_stat(ppp->xc_state, &cstats.c);
 		if (ppp->rc_state)
 			ppp->rcomp->decomp_stat(ppp->rc_state, &cstats.d);
+		mutex_unlock(&ppp_comp_mutex);
 		if (copy_to_user(addr, &cstats, sizeof(cstats)))
 			break;
 		err = 0;
@@ -3152,6 +3156,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 	if (data->transmit) {
 		state = cp->comp_alloc(ccp_option, data->length);
 		if (state) {
+			mutex_lock(&ppp_comp_mutex);
 			ppp_xmit_lock(ppp);
 			ppp->xstate &= ~SC_COMP_RUN;
 			ocomp = ppp->xcomp;
@@ -3163,6 +3168,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 				ocomp->comp_free(ostate);
 				module_put(ocomp->owner);
 			}
+			mutex_unlock(&ppp_comp_mutex);
 			err = 0;
 		} else
 			module_put(cp->owner);
@@ -3170,6 +3176,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 	} else {
 		state = cp->decomp_alloc(ccp_option, data->length);
 		if (state) {
+			mutex_lock(&ppp_comp_mutex);
 			ppp_recv_lock(ppp);
 			ppp->rstate &= ~SC_DECOMP_RUN;
 			ocomp = ppp->rcomp;
@@ -3181,6 +3188,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 				ocomp->decomp_free(ostate);
 				module_put(ocomp->owner);
 			}
+			mutex_unlock(&ppp_comp_mutex);
 			err = 0;
 		} else
 			module_put(cp->owner);
@@ -3288,6 +3296,7 @@ ppp_ccp_closed(struct ppp *ppp)
 	void *xstate, *rstate;
 	struct compressor *xcomp, *rcomp;
 
+	mutex_lock(&ppp_comp_mutex);
 	ppp_lock(ppp);
 	ppp->flags &= ~(SC_CCP_OPEN | SC_CCP_UP);
 	ppp->xstate = 0;
@@ -3308,6 +3317,7 @@ ppp_ccp_closed(struct ppp *ppp)
 		rcomp->decomp_free(rstate);
 		module_put(rcomp->owner);
 	}
+	mutex_unlock(&ppp_comp_mutex);
 }
 
 /* List of compressors. */
