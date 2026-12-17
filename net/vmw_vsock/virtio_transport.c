@@ -22,6 +22,12 @@
 #include <linux/mutex.h>
 #include <net/af_vsock.h>
 
+/*
+ * Bound the number of packets processed while an RX worker owns a socket
+ * lock. The 64-packet policy uses VHOST_NET_BATCH as a reference.
+ */
+#define VIRTIO_VSOCK_RX_BATCH_MAX	64
+
 static struct workqueue_struct *virtio_vsock_workqueue;
 static struct virtio_vsock __rcu *the_virtio_vsock;
 static DEFINE_MUTEX(the_virtio_vsock_mutex); /* protects the_virtio_vsock */
@@ -633,6 +639,9 @@ static void virtio_transport_rx_work(struct work_struct *work)
 {
 	struct virtio_vsock *vsock =
 		container_of(work, struct virtio_vsock, rx_work);
+	struct sock *batch_sk = NULL;
+	unsigned int batch_pkts = 0;
+	struct sock *prev_batch_sk;
 	struct virtqueue *vq;
 
 	mutex_lock(&vsock->rx_lock);
@@ -685,11 +694,45 @@ static void virtio_transport_rx_work(struct work_struct *work)
 			/* Force virtio-transport into global mode since it
 			 * does not yet support local-mode namespacing.
 			 */
-			virtio_transport_recv_pkt(&virtio_transport, skb, NULL);
+			if (hdr->op != cpu_to_le16(VIRTIO_VSOCK_OP_RW) ||
+			    hdr->type != cpu_to_le16(VIRTIO_VSOCK_TYPE_STREAM)) {
+				if (batch_sk) {
+					release_sock(batch_sk);
+					sock_put(batch_sk);
+					batch_sk = NULL;
+					batch_pkts = 0;
+				}
+
+				virtio_transport_recv_pkt(&virtio_transport,
+							  skb, NULL);
+				continue;
+			}
+
+			prev_batch_sk = batch_sk;
+			if (!virtio_transport_recv_pkt_batch(&virtio_transport,
+							     skb, NULL,
+							     &batch_sk)) {
+				batch_pkts = 0;
+				continue;
+			}
+
+			if (batch_sk != prev_batch_sk)
+				batch_pkts = 0;
+
+			if (++batch_pkts >= VIRTIO_VSOCK_RX_BATCH_MAX) {
+				release_sock(batch_sk);
+				sock_put(batch_sk);
+				batch_sk = NULL;
+				batch_pkts = 0;
+			}
 		}
 	} while (!virtqueue_enable_cb(vq));
 
 out:
+	if (batch_sk) {
+		release_sock(batch_sk);
+		sock_put(batch_sk);
+	}
 	if (vsock->rx_buf_nr < vsock->rx_buf_max_nr / 2)
 		virtio_vsock_rx_fill(vsock);
 out_nofill:
