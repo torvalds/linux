@@ -24,6 +24,7 @@
 #include <linux/static_call.h>
 #include <linux/u64_stats_sync.h>
 #include <linux/math64.h>
+#include <linux/nospec.h>
 
 #include <net/sch_generic.h>
 
@@ -918,6 +919,18 @@ struct sk_filter {
 
 DECLARE_STATIC_KEY_FALSE(bpf_stats_enabled_key);
 
+/*
+ * The CPU can execute the clock read of sched_clock() (RDTSC on x86) before the
+ * instructions in front of it have completed, so a read at the end of a program
+ * would not wait for its cache misses. The barrier makes it wait. It is empty on
+ * arm64, which synchronizes the read of its counter itself.
+ */
+static __always_inline u64 bpf_stats_clock(void)
+{
+	barrier_nospec();
+	return sched_clock();
+}
+
 void bpf_struct_ops_update_stats(const void *func, u64 start);
 u64 bpf_struct_ops_enter_sleepable(struct bpf_run_ctx *run_ctx);
 void bpf_struct_ops_exit_sleepable(const void *func, u64 start, struct bpf_run_ctx *run_ctx);
@@ -938,7 +951,7 @@ static __always_inline u64 bpf_struct_ops_enter(struct bpf_run_ctx *run_ctx)
 	RCU_LOCKDEP_WARN(!bpf_rcu_lock_held(), "BPF program is called without RCU protection");
 	cant_migrate();
 	bpf_set_run_ctx(run_ctx);
-	return static_branch_unlikely(&bpf_stats_enabled_key) ? sched_clock() : 0;
+	return static_branch_unlikely(&bpf_stats_enabled_key) ? bpf_stats_clock() : 0;
 }
 
 static __always_inline void bpf_struct_ops_exit(const void *func, u64 start,
@@ -968,12 +981,12 @@ static __always_inline u32 __bpf_prog_run(const struct bpf_prog *prog,
 	cant_migrate();
 	if (static_branch_unlikely(&bpf_stats_enabled_key)) {
 		struct bpf_prog_stats *stats;
-		u64 duration, start = sched_clock();
+		u64 duration, start = bpf_stats_clock();
 		unsigned long flags;
 
 		ret = dfunc(ctx, prog->insnsi, prog->bpf_func);
 
-		duration = sched_clock() - start;
+		duration = bpf_stats_clock() - start;
 		if (likely(prog->stats)) {
 			stats = this_cpu_ptr(prog->stats);
 			flags = u64_stats_update_begin_irqsave(&stats->syncp);

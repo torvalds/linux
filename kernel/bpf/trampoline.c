@@ -1316,7 +1316,7 @@ static __always_inline u64 notrace bpf_prog_start_time(void)
 	u64 start = NO_START_TIME;
 
 	if (static_branch_unlikely(&bpf_stats_enabled_key)) {
-		start = sched_clock();
+		start = bpf_stats_clock();
 		if (unlikely(!start))
 			start = NO_START_TIME;
 	}
@@ -1375,7 +1375,7 @@ static __always_inline void notrace update_prog_stats(struct bpf_prog *prog,
 						      u64 start)
 {
 	if (static_branch_unlikely(&bpf_stats_enabled_key))
-		__update_prog_stats(prog, start, sched_clock());
+		__update_prog_stats(prog, start, bpf_stats_clock());
 }
 
 static void notrace __bpf_prog_exit_recur(struct bpf_prog *prog, u64 start,
@@ -1481,7 +1481,7 @@ static void notrace __bpf_prog_exit(struct bpf_prog *prog, u64 start,
 
 void bpf_struct_ops_update_stats(const void *func, u64 start)
 {
-	u64 end = sched_clock();
+	u64 end = bpf_stats_clock();
 	struct bpf_prog *prog;
 
 	guard(rcu)();
