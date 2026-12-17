@@ -950,7 +950,7 @@ static void arm64_send_ipi(const cpumask_t *mask, unsigned int nr)
 	ipi_ops->send(mask, nr);
 }
 
-static void arm64_backtrace_ipi(cpumask_t *mask)
+void arm64_backtrace_ipi(cpumask_t *mask)
 {
 	arm64_send_ipi(mask, IPI_CPU_BACKTRACE);
 }
