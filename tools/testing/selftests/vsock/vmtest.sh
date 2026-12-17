@@ -1105,7 +1105,11 @@ __test_loopback_two_netns_sotype() {
 }
 
 __test_loopback_two_netns() {
+	local exp_rc=$1
+	shift
 	local rc0
+
+	init_namespaces
 
 	# SOCK_STREAM
 	# socat takes socktype as an integer, but its value for STREAM varies by
@@ -1113,57 +1117,31 @@ __test_loopback_two_netns() {
 	__test_loopback_two_netns_sotype "$@" ""
 	rc0=$?
 
-	return "$rc0"
+	if [[ "${rc0}" -eq "${exp_rc}" ]]; then
+		return "${KSFT_PASS}"
+	fi
+
+	return "${KSFT_FAIL}"
 }
 
 test_ns_diff_global_to_local_loopback_local_fails() {
-	init_namespaces
-
-	if ! __test_loopback_two_netns "global0" "local0"; then
-		return "${KSFT_PASS}"
-	fi
-
-	return "${KSFT_FAIL}"
+	__test_loopback_two_netns 1 "global0" "local0"
 }
 
 test_ns_diff_local_to_global_loopback_fails() {
-	init_namespaces
-
-	if ! __test_loopback_two_netns "local0" "global0"; then
-		return "${KSFT_PASS}"
-	fi
-
-	return "${KSFT_FAIL}"
+	__test_loopback_two_netns 1 "local0" "global0"
 }
 
 test_ns_diff_local_to_local_loopback_fails() {
-	init_namespaces
-
-	if ! __test_loopback_two_netns "local0" "local1"; then
-		return "${KSFT_PASS}"
-	fi
-
-	return "${KSFT_FAIL}"
+	__test_loopback_two_netns 1 "local0" "local1"
 }
 
 test_ns_diff_global_to_global_loopback_ok() {
-	init_namespaces
-
-	if __test_loopback_two_netns "global0" "global1"; then
-		return "${KSFT_PASS}"
-	fi
-
-	return "${KSFT_FAIL}"
+	__test_loopback_two_netns 0 "global0" "global1"
 }
 
 test_ns_same_local_loopback_ok() {
-	init_namespaces
-
-	if __test_loopback_two_netns "local0" "local0"; then
-		return "${KSFT_PASS}"
-	fi
-
-	return "${KSFT_FAIL}"
+	__test_loopback_two_netns 0 "local0" "local0"
 }
 
 test_ns_same_local_host_connect_to_local_vm_ok() {
