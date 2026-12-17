@@ -35,7 +35,9 @@
 #endif
 
 /* make sure libbpf doesn't use kernel-only integer typedefs */
+#ifndef LIBBPF_ALLOW_KERNEL_TYPEDEFS
 #pragma GCC poison u8 u16 u32 u64 s8 s16 s32 s64
+#endif
 
 /* prevent accidental re-addition of reallocarray() */
 #pragma GCC poison reallocarray
@@ -251,6 +253,10 @@ const struct btf_header *btf_header(const struct btf *btf);
 void btf_set_base_btf(struct btf *btf, const struct btf *base_btf);
 int btf_relocate(struct btf *btf, const struct btf *base_btf, __u32 **id_map,
 		 __u32 **str_map);
+void btf_name_prefix_range(const struct btf *btf, const char *name, size_t name_len,
+			   __u32 *start, __u32 *end);
+int btf_kfunc_proto_match(const struct btf *a, __u32 a_id,
+			  const struct btf *b, __u32 b_id);
 bool btf_type_is_traceable_func(const struct btf *btf, const struct btf_type *t);
 
 static inline enum btf_func_linkage btf_func_linkage(const struct btf_type *t)
