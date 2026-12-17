@@ -94,13 +94,12 @@ static void test_prog_read_value(struct test_perf_event_helpers *skel)
 	for (i = 0; i < 10000 && !*(volatile int *)&skel->bss->run_cnt; ++i)
 		usleep(100);
 
+	bpf_link__destroy(link);
+
 	ASSERT_OK(skel->data->read_prog_value_ret, "bpf_perf_prog_read_value");
 	ASSERT_GT(skel->bss->read_prog_value_counter, 0, "read_prog_value_counter");
 	ASSERT_GT(skel->bss->read_prog_value_enabled, 0, "read_prog_value_enabled");
 	ASSERT_GT(skel->bss->read_prog_value_running, 0, "read_prog_value_running");
-
-	bpf_link__destroy(link);
-	close(pfd);
 }
 
 void test_perf_event_helpers(void)
