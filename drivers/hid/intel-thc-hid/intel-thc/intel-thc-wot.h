@@ -20,7 +20,7 @@ struct thc_wot {
 
 struct thc_device;
 
-void thc_wot_config(struct thc_device *thc_dev, const struct acpi_gpio_mapping *gpio_map);
+int thc_wot_config(struct thc_device *thc_dev, const struct acpi_gpio_mapping *gpio_map);
 void thc_wot_unconfig(struct thc_device *thc_dev);
 
 #endif /* _INTEL_THC_WOT_H_ */
