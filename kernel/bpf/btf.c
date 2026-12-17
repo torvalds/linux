@@ -81,12 +81,12 @@
  * but it can also refer to a later btf_type object.
  *
  * For example, to describe "const void *".  A btf_type
- * object describing "const" may refer to another btf_type
- * object describing "void *".  This type-reference is done
- * by specifying type_id:
+ * object describing a pointer may refer to another btf_type
+ * object describing "const void".  This type-reference is
+ * done by specifying type_id:
  *
- * [1] CONST (anon) type_id=2
- * [2] PTR (anon) type_id=0
+ * [1] PTR (anon) type_id=2
+ * [2] CONST (anon) type_id=0
  *
  * The above is the btf_verifier debug log:
  *   - Each line started with "[?]" is a btf_type object
