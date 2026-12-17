@@ -443,15 +443,16 @@ config SCHED_HW_PRESSURE
 	help
 	  Select this option to enable HW pressure accounting in the
 	  scheduler. HW pressure is the value conveyed to the scheduler
-	  that reflects the reduction in CPU compute capacity resulted from
-	  HW throttling. HW throttling occurs when the performance of
-	  a CPU is capped due to high operating temperatures as an example.
+	  that reflects the reduction in CPU compute capacity resulting
+	  from HW throttling. HW throttling occurs when the performance
+	  of a CPU is capped, for example due to high operating
+	  temperatures.
 
 	  If selected, the scheduler will be able to balance tasks accordingly,
 	  i.e. put less load on throttled CPUs than on non/less throttled ones.
 
 	  This requires the architecture to implement
-	  arch_update_hw_pressure() and arch_scale_thermal_pressure().
+	  arch_update_hw_pressure() and arch_scale_hw_pressure().
 
 config BSD_PROCESS_ACCT
 	bool "BSD Process Accounting (DEPRECATED)"
