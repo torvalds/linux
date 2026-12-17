@@ -18592,7 +18592,7 @@ void scalar_alu(struct scalar *dst, const struct scalar *src, const struct bpf_i
 
 	if (!is_safe_to_compute_dst_reg_range(insn, src)) {
 		scalar_set_unknown(dst);
-		return;
+		goto out;
 	}
 
 	/* The count of a shift is a range: a bit of dst can end up in more than one place */
@@ -18755,6 +18755,7 @@ void scalar_alu(struct scalar *dst, const struct scalar *src, const struct bpf_i
 		break;
 	}
 
+out:
 	/*
 	 * ALU32 ops are zero extended into 64bit register.
 	 *

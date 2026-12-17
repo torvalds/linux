@@ -26,6 +26,9 @@
 /* The read is not allowed */
 #define UNLESS(cond)	"if " cond " goto +1; r0 = *(u64 *)(r10 + 8);"
 
+/* The read is not allowed unless the upper half of r7 <insn> r6 is 0 */
+#define UPPER_HALF_0(insn)	"r8 = r7;" insn "r8 >>= 32;" UNLESS("r8 == 0")
+
 /* r6 is the second operand. r7 and r8 are x. */
 #define ALU(src_lo, src_mask, x_lo, x_mask, insns)			\
 	asm volatile (							\
@@ -147,16 +150,38 @@ __naked void mod32_by_zero(void)
 	ALU(0, 3, 128, 127, "w7 %%= w6;" UNLESS("w7 <= 2"));
 }
 
-/* The cpu takes the count modulo 64 or 32, and a signed division can change the sign */
+/*
+ * A count of 64 or 32 is not reduced in the same way by every cpu, and a signed
+ * division can change the sign. A 32-bit result is still 0 in its upper half.
+ */
 OK("not known: a count of 64 or 32, a signed division")
 __msg("r7 >>= r6 {{.*}} R7=scalar()")
-__msg("w8 >>= w6 {{.*}} R8=scalar()")
+__msg("w8 >>= w6 {{.*}} R8=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))")
 __msg("r7 s/= r6 {{.*}} R7=scalar()")
-__msg("w8 s%= w6 {{.*}} R8=scalar()")
+__msg("w8 s%= w6 {{.*}} R8=scalar(smin=0,smax=umax=0xffffffff,var_off=(0x0; 0xffffffff))")
 __naked void not_known(void)
 {
 	ALU(63, 1, 128, 127, "r7 >>= r6; r6 += -32; w8 >>= w6;"
 	    RANGE(r7, 128, 127) "r8 = r7; r7 s/= r6; w8 s%%= w6;");
+}
+
+OK("not known: a 32-bit shift by 31 or 32 is 0 in its upper half")
+__naked void not_known_shift32_upper_half(void)
+{
+	ALU(31, 1, 128, 127, UPPER_HALF_0("w8 <<= w6;") UPPER_HALF_0("w8 >>= w6;")
+	    UPPER_HALF_0("w8 s>>= w6;"));
+}
+
+OK("not known: a 32-bit signed division by 31 or 32 is 0 in its upper half")
+__naked void not_known_sdiv32_upper_half(void)
+{
+	ALU(31, 1, 128, 127, UPPER_HALF_0("w8 s/= w6;") UPPER_HALF_0("w8 s%%= w6;"));
+}
+
+BAD("not known: the lower half of a 32-bit shift by 31 or 32 is not known")
+__naked void not_known_shift32_lower_half(void)
+{
+	ALU(31, 1, 128, 127, "w7 <<= w6;" UNLESS("w7 == 0"));
 }
 
 BAD("x >> 64 is x")
