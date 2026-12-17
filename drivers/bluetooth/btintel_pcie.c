@@ -295,6 +295,10 @@ static inline bool btintel_pcie_dbg_to_wifi(struct btintel_pcie_data *data)
  * @frag: pointer to fragment buffer array
  * @buf_index: buffer index (for error messages)
  * @buf_count: number of buffers to allocate
+ * @per_buf_size: requested size of one fragment, in bytes
+ * @min_buf_size: size of the single fragment to fall back to, in bytes
+ * @out_count: receives the number of fragments that were allocated
+ * @out_buf_size: receives the fragment size that was allocated
  */
 static int btintel_pcie_alloc_dbgc_buf(struct btintel_pcie_data *data,
 				       struct data_buf **buf,
@@ -303,8 +307,12 @@ static int btintel_pcie_alloc_dbgc_buf(struct btintel_pcie_data *data,
 				       struct btintel_pcie_dbgc_ctxt_buf *frag,
 				       u32 buf_index,
 				       u32 buf_count,
-				       u32 per_buf_size)
+				       u32 per_buf_size,
+				       u32 min_buf_size,
+				       u32 *out_count,
+				       u32 *out_buf_size)
 {
+	u32 try_count, try_size;
 	struct data_buf *b;
 	int i;
 
@@ -315,33 +323,59 @@ static int btintel_pcie_alloc_dbgc_buf(struct btintel_pcie_data *data,
 		return -ENOMEM;
 	}
 
+	try_count = buf_count;
+	try_size = per_buf_size;
 	*v_addr = dmam_alloc_coherent(&data->pdev->dev,
-				      buf_count * per_buf_size,
-					p_addr,
-					GFP_KERNEL | __GFP_NOWARN);
+				      try_count * try_size,
+				      p_addr,
+				      GFP_KERNEL | __GFP_NOWARN);
+
+	/* All fragments share one DMA allocation. Retry with a single
+	 * fragment only if it reduces the total allocation size.
+	 */
+	if (!*v_addr && min_buf_size && min_buf_size < try_count * try_size) {
+		BT_WARN("dbgc buf %u: %u x %u failed, retrying with 1 x %u",
+			buf_index + 1, buf_count, per_buf_size, min_buf_size);
+
+		try_count = 1;
+		try_size = min_buf_size;
+		*v_addr = dmam_alloc_coherent(&data->pdev->dev, try_size,
+					      p_addr,
+					      GFP_KERNEL | __GFP_NOWARN);
+	}
+
 	if (!*v_addr) {
-		BT_ERR("Failed to allocate dbgc buf: %u DMA", buf_index + 1);
+		BT_ERR("Failed to allocate dbgc buf: %u DMA (%u x %u)",
+		       buf_index + 1, try_count, try_size);
 		return -ENOMEM;
 	}
 
-	for (i = 0; i < buf_count; i++) {
+	for (i = 0; i < try_count; i++) {
 		b = &(*buf)[i];
-		b->data_p_addr = *p_addr + i * per_buf_size;
-		b->data = *v_addr + i * per_buf_size;
+		b->data_p_addr = *p_addr + i * try_size;
+		b->data = *v_addr + i * try_size;
 		frag[i].buf_addr_lsb = lower_32_bits(b->data_p_addr);
 		frag[i].buf_addr_msb = upper_32_bits(b->data_p_addr);
-		frag[i].buf_size = per_buf_size;
+		frag[i].buf_size = try_size;
 	}
 
+	/* The caller caches these for the firmware and the dump path, which
+	 * walks that many fragments of that size; stale request values would
+	 * read past the buffer.
+	 */
+	*out_count = try_count;
+	*out_buf_size = try_size;
+
 	BT_INFO("dbgc buf %u allocated: frag_num=%u per_buf_size=%u total_size=%u",
-		buf_index + 1, buf_count, per_buf_size, buf_count * per_buf_size);
+		buf_index + 1, try_count, try_size, try_count * try_size);
 
 	return 0;
 }
 
 /* Returns false if YoYo is enabled and @alloc_id is not configured */
 static bool btintel_pcie_get_mdbgc_cfg(struct btintel_pcie_data *data,
-				       u32 alloc_id, u32 *count, u32 *size)
+				       u32 alloc_id, u32 *count, u32 *size,
+				       u32 *min_size)
 {
 	const struct btintel_pcie_buf_alloc *ba;
 
@@ -349,6 +383,8 @@ static bool btintel_pcie_get_mdbgc_cfg(struct btintel_pcie_data *data,
 	if (ba) {
 		*count = ba->max_num_frags;
 		*size = ba->req_buf_size / ba->max_num_frags;
+		/* The fallback is one fragment of this size, not a split */
+		*min_size = ba->min_buf_size;
 		return true;
 	}
 
@@ -357,6 +393,7 @@ static bool btintel_pcie_get_mdbgc_cfg(struct btintel_pcie_data *data,
 
 	*count = BTINTEL_PCIE_DBGC_BUFFER_COUNT;
 	*size = BTINTEL_PCIE_DBGC_BUFFER_SIZE;
+	*min_size = BTINTEL_PCIE_MIN_BUF_SIZE;
 	return true;
 }
 
@@ -369,7 +406,7 @@ static int btintel_pcie_setup_mdbgc(struct btintel_pcie_data *data)
 	struct btintel_pcie_mdbgc_ctxt db_frag;
 	u32 frag_size = sizeof(db_frag);
 	void *frag_v_addr;
-	u32 buf_count, buf_size;
+	u32 buf_count, buf_size, min_buf_size;
 	int err;
 
 	/* Allocate fragment context structure */
@@ -391,11 +428,8 @@ static int btintel_pcie_setup_mdbgc(struct btintel_pcie_data *data)
 
 	/* Allocate DBGC buffer 1 */
 	if (btintel_pcie_get_mdbgc_cfg(data, BTINTEL_PCIE_ALLOC_ID_DBGC1,
-				       &buf_count, &buf_size)) {
+				       &buf_count, &buf_size, &min_buf_size)) {
 		db_frag.buf1_index = BTINTEL_PCIE_MDBGC_ALLOCATIONID_1;
-		data->mdbgc.buf1_count = buf_count;
-		data->mdbgc.buf1_size = buf_size;
-		db_frag.buf1_count = buf_count;
 
 		err = btintel_pcie_alloc_dbgc_buf(data,
 						  &data->mdbgc.buf1,
@@ -404,18 +438,20 @@ static int btintel_pcie_setup_mdbgc(struct btintel_pcie_data *data)
 						  db_frag.buf1,
 						  0,
 						  buf_count,
-						  buf_size);
+						  buf_size,
+						  min_buf_size,
+						  &data->mdbgc.buf1_count,
+						  &data->mdbgc.buf1_size);
 		if (err)
 			return err;
+
+		db_frag.buf1_count = data->mdbgc.buf1_count;
 	}
 
 	/* Allocate DBGC buffer 2 */
 	if (btintel_pcie_get_mdbgc_cfg(data, BTINTEL_PCIE_ALLOC_ID_DBGC2,
-				       &buf_count, &buf_size)) {
+				       &buf_count, &buf_size, &min_buf_size)) {
 		db_frag.buf2_index = BTINTEL_PCIE_MDBGC_ALLOCATIONID_2;
-		data->mdbgc.buf2_count = buf_count;
-		data->mdbgc.buf2_size = buf_size;
-		db_frag.buf2_count = buf_count;
 
 		err = btintel_pcie_alloc_dbgc_buf(data,
 						  &data->mdbgc.buf2,
@@ -424,18 +460,20 @@ static int btintel_pcie_setup_mdbgc(struct btintel_pcie_data *data)
 						  db_frag.buf2,
 						  1,
 						  buf_count,
-						  buf_size);
+						  buf_size,
+						  min_buf_size,
+						  &data->mdbgc.buf2_count,
+						  &data->mdbgc.buf2_size);
 		if (err)
 			return err;
+
+		db_frag.buf2_count = data->mdbgc.buf2_count;
 	}
 
 	/* Allocate DBGC buffer 3 */
 	if (btintel_pcie_get_mdbgc_cfg(data, BTINTEL_PCIE_ALLOC_ID_DBGC3,
-				       &buf_count, &buf_size)) {
+				       &buf_count, &buf_size, &min_buf_size)) {
 		db_frag.buf3_index = BTINTEL_PCIE_MDBGC_ALLOCATIONID_3;
-		data->mdbgc.buf3_count = buf_count;
-		data->mdbgc.buf3_size = buf_size;
-		db_frag.buf3_count = buf_count;
 
 		err = btintel_pcie_alloc_dbgc_buf(data,
 						  &data->mdbgc.buf3,
@@ -444,9 +482,14 @@ static int btintel_pcie_setup_mdbgc(struct btintel_pcie_data *data)
 						  db_frag.buf3,
 						  2,
 						  buf_count,
-						  buf_size);
+						  buf_size,
+						  min_buf_size,
+						  &data->mdbgc.buf3_count,
+						  &data->mdbgc.buf3_size);
 		if (err)
 			return err;
+
+		db_frag.buf3_count = data->mdbgc.buf3_count;
 	}
 
 	/* Copy fragment to DMA coherent memory */
@@ -467,7 +510,7 @@ static int btintel_pcie_setup_dbgc(struct btintel_pcie_data *data)
 	struct btintel_pcie_dbgc_ctxt db_frag;
 	u32 frag_size = sizeof(db_frag);
 	const struct btintel_pcie_buf_alloc *ba;
-	u32 buf_count, buf_size;
+	u32 buf_count, buf_size, min_buf_size, alloc_count;
 	int err;
 
 	ba = btintel_pcie_yoyo_get_buf_alloc(&data->yoyo,
@@ -475,12 +518,11 @@ static int btintel_pcie_setup_dbgc(struct btintel_pcie_data *data)
 	buf_count = ba ? ba->max_num_frags : BTINTEL_PCIE_DBGC_BUFFER_COUNT;
 	buf_size = ba ? ba->req_buf_size / ba->max_num_frags :
 		BTINTEL_PCIE_DBGC_BUFFER_SIZE;
+	/* The fallback is one fragment of this size, not a split */
+	min_buf_size = ba ? ba->min_buf_size : BTINTEL_PCIE_MIN_BUF_SIZE;
 
 	BT_INFO("dbgc setup: frag_num=%u per_buf_size=%u total_size=%u",
 		buf_count, buf_size, buf_count * buf_size);
-
-	data->dbgc.count = buf_count;
-	data->dbgc.buf_size = buf_size;
 
 	/* Allocate fragment context structure */
 	data->dbgc.frag_v_addr = dmam_alloc_coherent(&data->pdev->dev,
@@ -498,9 +540,6 @@ static int btintel_pcie_setup_dbgc(struct btintel_pcie_data *data)
 	memset(&db_frag, 0, sizeof(db_frag));
 	db_frag.magic_num = BTINTEL_PCIE_MAGIC_NUM;
 	db_frag.ver = BTINTEL_PCIE_DBGC_FRAG_VERSION;
-	db_frag.total_size = sizeof(db_frag.num_buf) +
-			     buf_count * sizeof(db_frag.bufs[0]);
-	db_frag.num_buf = buf_count;
 
 	/* Allocate DBGC buffers */
 	err = btintel_pcie_alloc_dbgc_buf(data,
@@ -510,9 +549,17 @@ static int btintel_pcie_setup_dbgc(struct btintel_pcie_data *data)
 					  db_frag.bufs,
 					  0,
 					  buf_count,
-					  buf_size);
+					  buf_size,
+					  min_buf_size,
+					  &alloc_count,
+					  &data->dbgc.buf_size);
 	if (err)
 		return err;
+
+	data->dbgc.count = alloc_count;
+	db_frag.total_size = sizeof(db_frag.num_buf) +
+			     alloc_count * sizeof(db_frag.bufs[0]);
+	db_frag.num_buf = alloc_count;
 
 	/* Copy fragment to DMA coherent memory */
 	memcpy(data->dbgc.frag_v_addr, &db_frag, sizeof(db_frag));
