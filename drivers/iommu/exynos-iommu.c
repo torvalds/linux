@@ -962,7 +962,7 @@ static struct iommu_domain *exynos_iommu_domain_alloc_paging(struct device *dev)
 	domain->domain.pgsize_bitmap = SECT_SIZE | LPAGE_SIZE | SPAGE_SIZE;
 
 	domain->domain.geometry.aperture_start = 0;
-	domain->domain.geometry.aperture_end   = ~0UL;
+	domain->domain.geometry.aperture_end   = (sysmmu_iova_t)~0;
 	domain->domain.geometry.force_aperture = true;
 
 	return &domain->domain;
