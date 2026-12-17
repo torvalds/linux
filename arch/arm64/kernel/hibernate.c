@@ -286,12 +286,12 @@ static int swsusp_mte_save_tags(void)
 				continue;
 			folio = page_folio(page);
 
-			if (folio_test_hugetlb(folio) &&
-			    !folio_test_hugetlb_mte_tagged(folio))
+			if (folio_test_hugetlb(folio)) {
+				if (!folio_test_hugetlb_mte_tagged(folio))
+					continue;
+			} else if (!page_mte_tagged(page)) {
 				continue;
-
-			if (!page_mte_tagged(page))
-				continue;
+			}
 
 			ret = save_tags(page, pfn);
 			if (ret) {
