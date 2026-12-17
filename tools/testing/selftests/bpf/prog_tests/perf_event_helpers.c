@@ -17,7 +17,7 @@ static int setup_and_run(struct bpf_map *map, struct bpf_program *prog,
 
 	pfd = syscall(__NR_perf_event_open, &attr, 0 /* pid */,
 		      -1 /* cpu 0 */, -1 /* group id */, 0 /* flags */);
-	if (!ASSERT_GT(pfd, 0, "perf_event_open"))
+	if (!ASSERT_OK_FD(pfd, "perf_event_open"))
 		return pfd;
 
 	err = bpf_map_update_elem(bpf_map__fd(map), &key, &pfd, BPF_ANY);
@@ -82,11 +82,8 @@ static void test_prog_read_value(struct test_perf_event_helpers *skel)
 
 	pfd = syscall(__NR_perf_event_open, &attr, -1 /* pid */,
 		      0 /* cpu */, -1 /* group id */, 0 /* flags */);
-	if (pfd < 0) {
-		printf("%s:SKIP:perf_event_open failed (errno %d)\n", __func__, errno);
-		test__skip();
+	if (!ASSERT_OK_FD(pfd, "open perf event"))
 		return;
-	}
 
 	link = bpf_program__attach_perf_event(skel->progs.read_prog_value, pfd);
 	if (!ASSERT_OK_PTR(link, "attach_perf_event")) {
