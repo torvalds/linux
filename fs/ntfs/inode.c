@@ -4022,17 +4022,28 @@ static s64 __ntfs_inode_non_resident_attr_pwrite(struct inode *vi,
 		if (sync) {
 			struct ntfs_volume *vol = ni->vol;
 			s64 lcn, lcn_count;
-			unsigned int lcn_folio_off = 0;
+			unsigned long end;
+			unsigned int lcn_folio_off;
 			struct bio *bio;
 			u64 rl_length = 0;
 			s64 vcn;
 			struct runlist_element *rl;
 			int bio_err;
 
+			/*
+			 * The bio must be aligned to the logical block size.
+			 * Write the whole sectors holding the copied range; the
+			 * rest of them is uptodate in the folio.
+			 */
+			end = round_up(offset + attr_len, vol->sector_size);
+			offset = round_down(offset, vol->sector_size);
+			lcn_folio_off = (folio_pos(folio) + offset) &
+					vol->cluster_size_mask;
 			lcn_count = max_t(s64, 1,
-					  ntfs_bytes_to_cluster(vol, attr_len +
+					  ntfs_bytes_to_cluster(vol, lcn_folio_off +
+								end - offset +
 								vol->cluster_size - 1));
-			vcn = ntfs_pidx_to_cluster(vol, folio->index);
+			vcn = ntfs_bytes_to_cluster(vol, folio_pos(folio) + offset);
 
 			do {
 				down_write(&ni->runlist.lock);
@@ -4052,11 +4063,6 @@ static s64 __ntfs_inode_non_resident_attr_pwrite(struct inode *vi,
 				}
 				up_write(&ni->runlist.lock);
 
-				if (vol->cluster_size_bits > PAGE_SHIFT) {
-					lcn_folio_off = folio->index << PAGE_SHIFT;
-					lcn_folio_off &= vol->cluster_size_mask;
-				}
-
 				bio = bio_alloc(vol->sb->s_bdev, 1, REQ_OP_WRITE,
 						GFP_NOIO);
 				bio->bi_iter.bi_sector =
@@ -4064,8 +4070,10 @@ static s64 __ntfs_inode_non_resident_attr_pwrite(struct inode *vi,
 							lcn_folio_off);
 
 				length = min_t(unsigned long,
-					       ntfs_cluster_to_bytes(vol, rl_length),
-					       folio_size(folio));
+					       ntfs_cluster_to_bytes(vol, rl_length) -
+					       lcn_folio_off,
+					       end - offset);
+				lcn_folio_off = 0;
 				if (!bio_add_folio(bio, folio, length, offset)) {
 					ret = -EIO;
 					bio_put(bio);
