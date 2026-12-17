@@ -441,6 +441,10 @@ static struct quickspi_device *quickspi_dev_init(struct pci_dev *pdev, void __io
 		return ERR_PTR(ret);
 	}
 
+	ret = thc_wot_config(qsdev->thc_hw, &quickspi_gpios[0]);
+	if (ret)
+		return ERR_PTR(ret);
+
 	thc_ltr_config(qsdev->thc_hw,
 		       qsdev->active_ltr_val,
 		       qsdev->low_power_ltr_val);
@@ -448,8 +452,6 @@ static struct quickspi_device *quickspi_dev_init(struct pci_dev *pdev, void __io
 	thc_interrupt_config(qsdev->thc_hw);
 
 	thc_interrupt_enable(qsdev->thc_hw, true);
-
-	thc_wot_config(qsdev->thc_hw, &quickspi_gpios[0]);
 
 	qsdev->state = QUICKSPI_INITIATED;
 
@@ -644,8 +646,8 @@ static int quickspi_probe(struct pci_dev *pdev,
 
 	qsdev = quickspi_dev_init(pdev, mem_addr, id);
 	if (IS_ERR(qsdev)) {
-		dev_err(&pdev->dev, "QuickSPI device init failed\n");
-		ret = PTR_ERR(qsdev);
+		ret = dev_err_probe(&pdev->dev, PTR_ERR(qsdev),
+				    "QuickSPI device init failed\n");
 		goto disable_pci_device;
 	}
 

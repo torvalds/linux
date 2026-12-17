@@ -434,13 +434,15 @@ static struct quicki2c_device *quicki2c_dev_init(struct pci_dev *pdev, void __io
 	if (ret)
 		return ERR_PTR(ret);
 
+	ret = thc_wot_config(qcdev->thc_hw, &quicki2c_gpios[0]);
+	if (ret)
+		return ERR_PTR(ret);
+
 	thc_int_trigger_type_select(qcdev->thc_hw, false);
 
 	thc_interrupt_config(qcdev->thc_hw);
 
 	thc_interrupt_enable(qcdev->thc_hw, true);
-
-	thc_wot_config(qcdev->thc_hw, &quicki2c_gpios[0]);
 
 	qcdev->state = QUICKI2C_INITED;
 
@@ -695,8 +697,8 @@ static int quicki2c_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	qcdev = quicki2c_dev_init(pdev, mem_addr, ddata);
 	if (IS_ERR(qcdev)) {
-		dev_err_once(&pdev->dev, "QuickI2C device init failed\n");
-		ret = PTR_ERR(qcdev);
+		ret = dev_err_probe(&pdev->dev, PTR_ERR(qcdev),
+				    "QuickI2C device init failed\n");
 		goto disable_pci_device;
 	}
 
