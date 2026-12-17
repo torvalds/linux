@@ -10,6 +10,7 @@
 #include <linux/device.h>
 #include <linux/errno.h>
 #include <linux/input.h>
+#include <linux/pci_ids.h>
 #include <sound/jack.h>
 #include <linux/soundwire/sdw.h>
 #include <linux/soundwire/sdw_type.h>
@@ -21,6 +22,7 @@
 #include <sound/soc_sdw_utils.h>
 
 #define CS42L43_SPK_VOLUME_0DB	128 /* 0dB Max */
+#define CS42L43_HP_VOLUME_MINUS_2P5DB	224 /* -2.5dB Max expressed in number of steps */
 
 static const struct snd_soc_dapm_route cs42l43_hs_map[] = {
 	{ "Headphone", NULL, "cs42l43 AMP3_OUT" },
@@ -59,7 +61,16 @@ int asoc_sdw_cs42l43_hs_rtd_init(struct snd_soc_pcm_runtime *rtd, struct snd_soc
 	struct snd_soc_jack *jack = &ctx->sdw_headset;
 	struct snd_soc_card *card = rtd->card;
 	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(card);
+	unsigned short vendor, device;
 	int ret;
+
+	if (!snd_soc_card_get_pci_ssid(card, &vendor, &device) &&
+	    vendor == PCI_VENDOR_ID_ASUSTEK && device == 0x1464) {
+		ret = snd_soc_limit_volume(card, "cs42l43 Headphone Digital Volume",
+					   CS42L43_HP_VOLUME_MINUS_2P5DB);
+		if (ret < 0)
+			return dev_err_probe(card->dev, ret, "Failed to limit headphone volume\n");
+	}
 
 	card->components = devm_kasprintf(card->dev, GFP_KERNEL, "%s hs:cs42l43",
 					  card->components);
