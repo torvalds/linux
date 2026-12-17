@@ -19,6 +19,39 @@ struct io_napi_entry {
 	struct rcu_head		rcu;
 };
 
+void __io_napi_suspend_irqs(struct io_ring_ctx *ctx)
+{
+	u8 mode = READ_ONCE(ctx->napi_track_mode);
+	struct io_napi_entry *entry;
+
+	if (ctx->flags & IORING_SETUP_SQPOLL)
+		return;
+	if (mode == IO_URING_NAPI_TRACKING_INACTIVE ||
+	    !READ_ONCE(ctx->napi_prefer_busy_poll))
+		return;
+
+	scoped_guard(rcu) {
+		list_for_each_entry_rcu(entry, &ctx->napi_list, list)
+			napi_suspend_irqs(entry->napi_id);
+	}
+}
+
+bool __io_napi_resume_irqs(struct io_ring_ctx *ctx)
+{
+	struct io_napi_entry *entry;
+
+	if (ctx->flags & IORING_SETUP_SQPOLL)
+		return false;
+	if (!READ_ONCE(ctx->napi_prefer_busy_poll))
+		return false;
+
+	scoped_guard(rcu) {
+		list_for_each_entry_rcu(entry, &ctx->napi_list, list)
+			napi_resume_irqs(entry->napi_id);
+	}
+	return true;
+}
+
 static struct io_napi_entry *io_napi_hash_find(struct hlist_head *hash_list,
 					       unsigned int napi_id)
 {
@@ -107,11 +140,18 @@ static void __io_napi_remove_stale(struct io_ring_ctx *ctx)
 {
 	struct io_napi_entry *e, *next;
 
-	guard(spinlock)(&ctx->napi_lock);
+	/*
+	 * Keep BHs disabled so napi_resume_irqs() cannot run softirqs
+	 * until napi_lock is released.
+	 */
+	guard(spinlock_bh)(&ctx->napi_lock);
 	list_for_each_entry_safe(e, next, &ctx->napi_list, list) {
 		if (time_after(jiffies, READ_ONCE(e->timeout))) {
 			list_del_rcu(&e->list);
 			hash_del_rcu(&e->node);
+			if (!(ctx->flags & IORING_SETUP_SQPOLL) &&
+			    READ_ONCE(ctx->napi_prefer_busy_poll))
+				napi_resume_irqs(e->napi_id);
 			kfree_rcu(e, rcu);
 		}
 	}
@@ -254,6 +294,8 @@ void io_napi_free(struct io_ring_ctx *ctx)
 {
 	struct io_napi_entry *e, *next;
 
+	io_napi_resume_irqs(ctx);
+
 	guard(spinlock)(&ctx->napi_lock);
 	list_for_each_entry_safe(e, next, &ctx->napi_list, list) {
 		hash_del_rcu(&e->node);
@@ -299,6 +341,7 @@ int io_register_napi(struct io_ring_ctx *ctx, void __user *arg)
 		.busy_poll_budget = ctx->napi_busy_poll_budget,
 	};
 	struct io_uring_napi napi;
+	int ret;
 
 	if (ctx->flags & IORING_SETUP_IOPOLL)
 		return -EINVAL;
@@ -328,7 +371,11 @@ int io_register_napi(struct io_ring_ctx *ctx, void __user *arg)
 	case IO_URING_NAPI_STATIC_DEL_ID:
 		if (curr.op_param != IO_URING_NAPI_TRACKING_STATIC)
 			return -EINVAL;
-		return __io_napi_del_id(ctx, napi.op_param);
+		ret = __io_napi_del_id(ctx, napi.op_param);
+		if (!ret && !(ctx->flags & IORING_SETUP_SQPOLL) &&
+		    READ_ONCE(ctx->napi_prefer_busy_poll))
+			napi_resume_irqs(napi.op_param);
+		return ret;
 	default:
 		return -EINVAL;
 	}
@@ -354,10 +401,10 @@ int io_unregister_napi(struct io_ring_ctx *ctx, void __user *arg)
 		return -EFAULT;
 
 	WRITE_ONCE(ctx->napi_track_mode, IO_URING_NAPI_TRACKING_INACTIVE);
+	io_napi_free(ctx);
 	WRITE_ONCE(ctx->napi_busy_poll_dt, 0);
 	WRITE_ONCE(ctx->napi_prefer_busy_poll, false);
 	WRITE_ONCE(ctx->napi_busy_poll_budget, 0);
-	io_napi_free(ctx);
 	return 0;
 }
 

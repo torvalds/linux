@@ -142,6 +142,7 @@ struct io_wait_queue {
 	ktime_t napi_busy_poll_dt;
 	ktime_t napi_busy_poll_end;
 	bool napi_prefer_busy_poll;
+	bool napi_resumed;
 #endif
 };
 

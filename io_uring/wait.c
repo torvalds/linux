@@ -200,10 +200,17 @@ static inline int io_cqring_wait_schedule(struct io_ring_ctx *ctx,
 		return 1;
 	if (unlikely(task_work_pending(current)))
 		return 1;
-	if (unlikely(task_sigpending(current)))
-		return -EINTR;
 	if (unlikely(io_should_wake(iowq)))
 		return 0;
+
+	/*
+	 * Only resume NAPI when we're really going to sleep. That can run
+	 * softirqs and queue task_work without a wakeup, so go around again.
+	 */
+	if (io_napi_resume_irqs_wait(ctx, iowq))
+		return 1;
+	if (unlikely(task_sigpending(current)))
+		return -EINTR;
 
 	return __io_cqring_wait_schedule(ctx, iowq, ext_arg, start_time);
 }
@@ -334,7 +341,10 @@ static noinline int __io_cqring_wait(struct io_ring_ctx *ctx, int min_events,
 		finish_wait(&ctx->cq_wait, &iowq.wq);
 	restore_saved_sigmask_unless(ret == -EINTR);
 
-	return READ_ONCE(rings->cq.head) == READ_ONCE(rings->cq.tail) ? ret : 0;
+	if (READ_ONCE(rings->cq.head) == READ_ONCE(rings->cq.tail))
+		return ret;
+	io_napi_suspend_irqs(ctx);
+	return 0;
 }
 
 /*
