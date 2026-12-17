@@ -202,15 +202,8 @@ static struct btf *mk_legacy_arena_split_btf(void)
 
 static struct btf *mk_loc_btf(void)
 {
-	LIBBPF_OPTS(btf_loc_param_opts, data_opts,
-		.name = ".data",
-		.flags = BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST,
-	);
-	LIBBPF_OPTS(btf_loc_param_opts, bss_opts,
-		.name = ".bss",
-		.flags = BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST |
-			 BTF_LOC_PARAM_DEREF,
-	);
+	LIBBPF_OPTS(btf_loc_param_opts, data_opts, .name = ".data");
+	LIBBPF_OPTS(btf_loc_param_opts, bss_opts, .name = ".bss");
 	struct btf *btf;
 
 	btf = btf__new_empty();
@@ -252,11 +245,13 @@ static struct btf *mk_loc_btf(void)
 	btf__add_loc_param_value(btf, BTF_LOC_PARAM_FBREG);
 	btf__add_loc_param_value(btf, -0x20);
 	/* The address relative to the section, stored in the type name. */
-	btf__add_loc_param_opts(btf, 8, &data_opts);
+	btf__add_loc_param_opts(btf, 8, BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST,
+				&data_opts);
 	btf__add_loc_param_value(btf, 0x40);
 	btf__add_loc_param_value(btf, 0);
 	/* The value stored at the address. */
-	btf__add_loc_param_opts(btf, 4, &bss_opts);
+	btf__add_loc_param_opts(btf, 4, BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST |
+				BTF_LOC_PARAM_DEREF, &bss_opts);
 	btf__add_loc_param_value(btf, 0x20);
 	btf__add_loc_param_value(btf, 0);
 	btf__add_loc_param(btf, 8, BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST |
