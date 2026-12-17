@@ -668,6 +668,12 @@ __cold void io_uring_cancel_generic(bool cancel_all, struct io_sq_data *sqd)
 	 * thread.
 	 */
 	group_exit = !cancel_all && io_task_group_exiting();
+	/*
+	 * Let io-wq finish bounded work first, like regular file writes that
+	 * are queued. It's gone before anything it may arm gets canceled.
+	 */
+	if (group_exit && tctx->io_wq)
+		io_wq_exit_workers(tctx->io_wq);
 	if (cancel_all)
 		flags = IO_CANCEL_ALL;
 	else if (group_exit)

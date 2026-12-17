@@ -1488,7 +1488,11 @@ static void io_wq_show_stuck_workers(struct io_wq *wq)
 	rcu_read_unlock();
 }
 
-static void io_wq_exit_workers(struct io_wq *wq)
+/*
+ * Workers finish the bounded work that is queued before they exit, and cancel
+ * the rest. May be called more than once.
+ */
+void io_wq_exit_workers(struct io_wq *wq)
 {
 	unsigned long timeout, warn_timeout;
 
