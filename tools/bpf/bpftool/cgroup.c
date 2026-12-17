@@ -52,7 +52,8 @@ static const int cgroup_attach_types[] = {
 	BPF_CGROUP_SYSCTL,
 	BPF_CGROUP_GETSOCKOPT,
 	BPF_CGROUP_SETSOCKOPT,
-	BPF_LSM_CGROUP
+	BPF_LSM_CGROUP,
+	BPF_STRUCT_OPS,
 };
 
 #define HELP_SPEC_ATTACH_FLAGS						\
@@ -196,6 +197,51 @@ static void show_attach_flags_json(__u32 flags)
 	jsonw_end_array(json_wtr);
 }
 
+static int show_struct_ops_map(__u32 id, __u32 attach_flags, int level)
+{
+	const char *attach_type_str = libbpf_bpf_attach_type_str(BPF_STRUCT_OPS);
+	LIBBPF_OPTS(bpf_get_fd_by_id_opts, opts, .open_flags = BPF_F_RDONLY);
+	struct bpf_map_info info = {};
+	__u32 info_len = sizeof(info);
+	char attach_flags_str[64];
+	int map_fd;
+
+	map_fd = bpf_map_get_fd_by_id_opts(id, &opts);
+	if (map_fd < 0)
+		return -1;
+
+	if (bpf_map_get_info_by_fd(map_fd, &info, &info_len)) {
+		close(map_fd);
+		return -1;
+	}
+	close(map_fd);
+
+	if (json_output) {
+		jsonw_start_object(json_wtr);
+		jsonw_uint_field(json_wtr, "map_id", info.id);
+		jsonw_string_field(json_wtr, "attach_type", attach_type_str);
+		if (!(query_flags & BPF_F_QUERY_EFFECTIVE))
+			show_attach_flags_json(attach_flags);
+		jsonw_string_field(json_wtr, "name", info.name);
+		jsonw_string_field(json_wtr, "kernel_struct_ops",
+				   struct_ops_type_name(btf_vmlinux, &info));
+		jsonw_end_object(json_wtr);
+	} else {
+		printf("%s%-8u %-15s", level ? "    " : "", info.id,
+		       attach_type_str);
+		if (query_flags & BPF_F_QUERY_EFFECTIVE)
+			printf(" %-15s", info.name);
+		else
+			printf(" %-17s %-15s",
+			       format_attach_flags(attach_flags, attach_flags_str,
+						   sizeof(attach_flags_str)),
+			       info.name);
+		printf(" %-15s\n", struct_ops_type_name(btf_vmlinux, &info));
+	}
+
+	return 0;
+}
+
 static int show_bpf_prog(int id, enum bpf_attach_type attach_type,
 			 __u32 attach_flags, int level)
 {
@@ -206,6 +252,9 @@ static int show_bpf_prog(int id, enum bpf_attach_type attach_type,
 	const char *attach_type_str;
 	__u32 info_len = sizeof(info);
 	int prog_fd;
+
+	if (attach_type == BPF_STRUCT_OPS)
+		return show_struct_ops_map(id, attach_flags, level);
 
 	prog_fd = bpf_prog_get_fd_by_id(id);
 	if (prog_fd < 0)
@@ -292,7 +341,8 @@ static int cgroup_has_attached_progs(int cgroup_fd)
 	for (i = 0; i < ARRAY_SIZE(cgroup_attach_types); i++) {
 		int count = count_attached_bpf_progs(cgroup_fd, cgroup_attach_types[i]);
 
-		if (count < 0 && errno != EINVAL)
+		/* 7.4 returns ENOENT for BPF_STRUCT_OPS without a type_id */
+		if (count < 0 && errno != EINVAL && errno != ENOENT)
 			return -1;
 
 		if (count > 0) {

@@ -48,21 +48,28 @@ static const struct btf *get_btf_vmlinux(void)
 	return btf_vmlinux;
 }
 
-static const char *get_kern_struct_ops_name(const struct bpf_map_info *info)
+const char *struct_ops_type_name(const struct btf *kern_btf,
+				 const struct bpf_map_info *info)
 {
-	const struct btf *kern_btf;
 	const struct btf_type *t;
 	const char *st_ops_name;
 
-	kern_btf = get_btf_vmlinux();
 	if (!kern_btf)
 		return "<btf_vmlinux_not_found>";
 
 	t = btf__type_by_id(kern_btf, info->btf_vmlinux_value_type_id);
+	if (!t) /* the type is in module BTF */
+		return "<unknown>";
+
 	st_ops_name = btf__name_by_offset(kern_btf, t->name_off);
 	st_ops_name += strlen(STRUCT_OPS_VALUE_PREFIX);
 
 	return st_ops_name;
+}
+
+static const char *get_kern_struct_ops_name(const struct bpf_map_info *info)
+{
+	return struct_ops_type_name(get_btf_vmlinux(), info);
 }
 
 static __s32 get_map_info_type_id(void)
@@ -464,6 +471,10 @@ static int __do_dump(int fd, const struct bpf_map_info *info, void *data,
 	 */
 	struct_ops_type = btf__type_by_id(kern_btf,
 					  info->btf_vmlinux_value_type_id);
+	if (!struct_ops_type) {
+		p_err("can't find the type of %s id %u", info->name, info->id);
+		return -1;
+	}
 	struct_ops_name = btf__name_by_offset(kern_btf,
 					      struct_ops_type->name_off);
 	value = calloc(1, info->value_size);
