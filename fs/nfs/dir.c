@@ -1373,14 +1373,15 @@ static int nfs_fsync_dir(struct file *filp, loff_t start, loff_t end,
  * full lookup on all child dentries of 'dir' whenever a change occurs
  * on the server that might have invalidated our dcache.
  *
- * Note that we reserve bit '0' as a tag to let us know when a dentry
- * was revalidated while holding a delegation on its inode.
+ * Note that we reserve the low bits as tags in the verifier of a dentry, e.g.,
+ * to let us know when a dentry was revalidated while holding a delegation on
+ * its inode.
  *
  * The caller should be holding dir->i_lock
  */
 void nfs_force_lookup_revalidate(struct inode *dir)
 {
-	NFS_I(dir)->cache_change_attribute += 2;
+	NFS_I(dir)->cache_change_attribute += NFS_VERF_INC;
 }
 EXPORT_SYMBOL_GPL(nfs_force_lookup_revalidate);
 
@@ -1395,24 +1396,24 @@ EXPORT_SYMBOL_GPL(nfs_force_lookup_revalidate);
  */
 static bool nfs_verify_change_attribute(struct inode *dir, unsigned long verf)
 {
-	return (verf & ~1UL) == nfs_save_change_attribute(dir);
+	return (verf & ~NFS_VERF_DELEGATED) == nfs_save_change_attribute(dir);
 }
 
 static void nfs_set_verifier_delegated(unsigned long *verf)
 {
-	*verf |= 1UL;
+	*verf |= NFS_VERF_DELEGATED;
 }
 
 #if IS_ENABLED(CONFIG_NFS_V4)
 static void nfs_unset_verifier_delegated(unsigned long *verf)
 {
-	*verf &= ~1UL;
+	*verf &= ~NFS_VERF_DELEGATED;
 }
 #endif /* IS_ENABLED(CONFIG_NFS_V4) */
 
 static bool nfs_test_verifier_delegated(unsigned long verf)
 {
-	return verf & 1;
+	return verf & NFS_VERF_DELEGATED;
 }
 
 static bool nfs_verifier_is_delegated(struct dentry *dentry)
