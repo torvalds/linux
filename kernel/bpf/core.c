@@ -1218,6 +1218,7 @@ int bpf_jit_add_poke_descriptor(struct bpf_prog *prog,
 struct bpf_prog_pack {
 	struct list_head list;
 	void *ptr;
+	bool unpriv_cbpf; /* Pack used for unprivileged cBPF only */
 	/* Chunks that were in use since the last predictor flush */
 	unsigned long *dirty_map;
 	unsigned long bitmap[];
@@ -1303,16 +1304,17 @@ out:
 
 void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool was_classic)
 {
-	bool need_clean;
+	bool unpriv_cbpf;
 	unsigned int nbits = BPF_PROG_SIZE_TO_NBITS(size);
 	struct bpf_prog_pack *pack, *p;
 	bool flush = false;
 	unsigned long pos;
 	void *ptr = NULL;
 
-	/* Flush only for cBPF as it may contain a crafted gadget */
-	need_clean = was_classic && static_branch_unlikely(&bpf_pred_flush_enabled);
-	if (need_clean)
+	/* Flush only for unprivileged cBPF as it may contain a crafted gadget */
+	unpriv_cbpf = was_classic && static_branch_unlikely(&bpf_pred_flush_enabled) &&
+		      !capable_noaudit(CAP_SYS_ADMIN);
+	if (unpriv_cbpf)
 		mutex_lock(&pack_flush_mutex);
 
 	mutex_lock(&pack_mutex);
@@ -1323,7 +1325,7 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 		 * safe because cBPF programs (the unprivileged attack surface)
 		 * are bounded well below a pack size.
 		 */
-		if (need_clean)
+		if (unpriv_cbpf)
 			pr_warn_once("BPF: Predictors not flushed for allocations greater than BPF_PROG_PACK_SIZE\n");
 		size = round_up(size, PAGE_SIZE);
 		ptr = bpf_jit_alloc_exec(size);
@@ -1342,9 +1344,11 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 		goto out;
 	}
 
-	if (need_clean) {
+	if (unpriv_cbpf) {
 		/* Prefer a clean area over a flush */
 		list_for_each_entry(pack, &pack_list, list) {
+			if (!pack->unpriv_cbpf)
+				continue;
 			pos = bitmap_find_next_zero_area(pack->dirty_map, BPF_PROG_CHUNK_COUNT, 0,
 							 nbits, 0);
 			if (pos < BPF_PROG_CHUNK_COUNT)
@@ -1353,6 +1357,8 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 	}
 
 	list_for_each_entry(pack, &pack_list, list) {
+		if (pack->unpriv_cbpf != unpriv_cbpf)
+			continue;
 		pos = bitmap_find_next_zero_area(pack->bitmap, BPF_PROG_CHUNK_COUNT, 0, nbits, 0);
 		if (pos < BPF_PROG_CHUNK_COUNT)
 			goto found_free_area;
@@ -1363,9 +1369,11 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 		goto out;
 
 	pos = 0;
+	if (unpriv_cbpf)
+		pack->unpriv_cbpf = true;
 
 found_free_area:
-	if (need_clean) {
+	if (unpriv_cbpf) {
 		/*
 		 * The flush below covers all chunks that are free now. Chunks in
 		 * use stay dirty, the rest become clean.
@@ -1386,7 +1394,7 @@ out:
 	if (flush)
 		static_call_cond(bpf_arch_pred_flush)();
 
-	if (need_clean)
+	if (unpriv_cbpf)
 		mutex_unlock(&pack_flush_mutex);
 
 	return ptr;
