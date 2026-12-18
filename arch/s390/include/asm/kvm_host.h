@@ -9,6 +9,9 @@
 #include <asm/kvm_host_s390.h>
 #endif
 
+extern char sie_exit;
+extern char sae_exit;
+
 #define PGM_OPERATION			0x01
 #define PGM_PRIVILEGED_OP		0x02
 #define PGM_EXECUTE			0x03

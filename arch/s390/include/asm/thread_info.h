@@ -24,6 +24,12 @@
 
 #define STACK_INIT_OFFSET (THREAD_SIZE - STACK_FRAME_OVERHEAD - __PT_SIZE)
 
+/* thread_info.guest bits */
+#define TI_GUEST_NONE		0
+#define TI_GUEST_SIE		0x1
+#define TI_GUEST_SAE		0x2
+#define TI_GUEST_MASK		(TI_GUEST_SIE | TI_GUEST_SAE)
+
 #ifndef __ASSEMBLER__
 
 /*
@@ -36,7 +42,7 @@ struct thread_info {
 	unsigned long		flags;		/* low level flags */
 	unsigned long		syscall_work;	/* SYSCALL_WORK_ flags */
 	unsigned int		cpu;		/* current CPU */
-	unsigned char		sie;		/* running in SIE context */
+	unsigned char		guest;		/* running in guest context (SIE/SAE) */
 };
 
 /*

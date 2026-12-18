@@ -120,7 +120,7 @@ _LPP_OFFSET	= __LC_LPP
 	ni	__SIE_PROG0C+3(%r9),0xfe		# no longer in SIE
 	lctlg	%c1,%c1,__LC_USER_ASCE(\lowcore)	# load primary asce
 	lg	%r9,__LC_CURRENT(\lowcore)
-	mvi	__TI_sie(%r9),0
+	mvi	__TI_guest(%r9),TI_GUEST_NONE
 	larl	%r9,sie_exit			# skip forward to sie_exit
 	.endm
 #endif
@@ -204,7 +204,7 @@ SYM_FUNC_START(__sie64a)
 	xc	__SF_SIE_RETURN(8,%r15),__SF_SIE_RETURN(%r15) # return code = 0
 	mvc	__SF_SIE_FLAGS(8,%r15),__TI_flags(%r14) # copy thread flags
 	lmg	%r0,%r13,0(%r4)			# load guest gprs 0-13
-	mvi	__TI_sie(%r14),1
+	mvi	__TI_guest(%r14),TI_GUEST_SIE
 	stosm	__SF_SIE_IRQ(%r15),0x03		# enable interrupts
 	lctlg	%c1,%c1,__SF_SIE_GUEST_ASCE(%r15) # load primary asce
 	lg	%r14,__SF_SIE_CONTROL(%r15)	# get control block pointer
@@ -227,7 +227,7 @@ SYM_FUNC_START(__sie64a)
 	GET_LC	%r14
 	lctlg	%c1,%c1,__LC_USER_ASCE(%r14)	# load primary asce
 	lg	%r14,__LC_CURRENT(%r14)
-	mvi	__TI_sie(%r14),0
+	mvi	__TI_guest(%r14),TI_GUEST_NONE
 SYM_INNER_LABEL(sie_exit, SYM_L_GLOBAL)
 	stnsm	__SF_SIE_IRQ(%r15),0xfc		# disable interrupts
 	lg	%r14,__SF_SIE_SAVEAREA(%r15)	# load guest register save area
@@ -248,12 +248,30 @@ EXPORT_SYMBOL(sie_exit)
 #if IS_ENABLED(CONFIG_KVM)
 /*
  * SAE calling convention:
- * %r2 physical address of the SAE control block
+ * %r2 pointer to sae control block phys
+ * %r3 pointer to sae control block virt
+ * %r4 vcpu pointer
  */
 SYM_FUNC_START(sae)
 	stmg	%r6,%r14,__SF_GPRS(%r15)	# store kernel registers
 	STBEAR	__SF_SAE_BEAR(%r15)		# save breaking event address register
+	stg	%r3,__SF_SAE_BLOCK(%r15)	# save sae block for perf
+	stg	%r4,__SF_SAE_VCPU(%r15)		# save vcpu ptr for interrupt handling
+	GET_LC	%r13
+	lg	%r14,__LC_CURRENT(%r13)
+	mvi	__TI_guest(%r14),TI_GUEST_SAE
+	stosm	__SF_SAE_IRQ(%r15),0x03
+SYM_INNER_LABEL(sae_entry, SYM_L_LOCAL)
 	.insn	rre,0xb9a50000,%r2,0		# Start Arm Execution
+# Let the next instruction be NOP to avoid triggering a machine check
+# and handling it in a guest as result of the instruction execution.
+	nopr	7
+.Lsae_leave:
+	GET_LC	%r13
+	lg	%r14,__LC_CURRENT(%r13)
+	mvi	__TI_guest(%r14),TI_GUEST_NONE
+SYM_INNER_LABEL(sae_exit, SYM_L_GLOBAL)
+	stnsm	__SF_SAE_IRQ(%r15),0xfc
 	LBEAR	__SF_SAE_BEAR(%r15)		# restore breaking event address register
 	lmg	%r6,%r14,__SF_GPRS(%r15)	# restore kernel registers
 	xgr	%r0,%r0				# clear guest registers to
@@ -265,6 +283,7 @@ SYM_FUNC_START(sae)
 	BR_EX	%r14
 SYM_FUNC_END(sae)
 EXPORT_SYMBOL(sae)
+EXPORT_SYMBOL(sae_exit)
 #endif
 
 /*
@@ -340,8 +359,9 @@ SYM_CODE_START(pgm_check_handler)
 	jo	3f			# -> fault in user space
 #if IS_ENABLED(CONFIG_KVM)
 	lg	%r11,__LC_CURRENT(%r13)
-	tm	__TI_sie(%r11),0xff
+	tm	__TI_guest(%r11),TI_GUEST_SIE
 	jz	1f
+	# program check during SIE execution
 	BPENTER	__SF_SIE_FLAGS(%r15),_TIF_ISOLATE_BP_GUEST
 	SIEEXIT __SF_SIE_CONTROL(%r15),%r13
 	lghi	%r10,PGM_FLAG_GUEST_FAULT
@@ -417,21 +437,34 @@ SYM_CODE_START(\name)
 #endif
 	STBEAR	__LC_LAST_BREAK(%r13)
 	BPOFF
+	# clear r12 and r14 here, will be assigned vcpu pointer
+	xgr	%r12,%r12
+	xgr	%r14,%r14
 	lmg	%r8,%r9,\lc_old_psw(%r13)
 	tmhh	%r8,0x0001			# interrupting from user ?
 	jnz	1f
 #if IS_ENABLED(CONFIG_KVM)
 	lg	%r10,__LC_CURRENT(%r13)
-	tm	__TI_sie(%r10),0xff
+	tm	__TI_guest(%r10),TI_GUEST_MASK
 	jz	0f
+	tm	__TI_guest(%r10),TI_GUEST_SIE
+	jz	4f
+	# Interrupt during SIE execution
 	BPENTER	__SF_SIE_FLAGS(%r15),_TIF_ISOLATE_BP_GUEST
 	SIEEXIT __SF_SIE_CONTROL(%r15),%r13
+	j	0f
+4:	# Interrupt during SAE execution
+	larl	%r9,sae_exit
+	lg	%r12,__SF_SAE_VCPU(%r15)
+	lghi	%r14,_PIF_GUEST_SAE
+	mvi	__TI_guest(%r10),TI_GUEST_NONE
 #endif
 0:	aghi	%r15,-(STACK_FRAME_OVERHEAD + __PT_SIZE)
 	j	2f
 1:	lg	%r15,__LC_KERNEL_STACK(%r13)
 2:	xc	__SF_BACKCHAIN(8,%r15),__SF_BACKCHAIN(%r15)
 	la	%r11,STACK_FRAME_OVERHEAD(%r15)
+	stg	%r12,__PT_SAE_VCPU(%r11)		# store vcpu ptr, 0 if not in SAE
 	stmg	%r0,%r7,__PT_R0(%r11)
 	# clear user controlled registers to prevent speculative use
 	xgr	%r0,%r0
@@ -442,7 +475,7 @@ SYM_CODE_START(\name)
 	xgr	%r6,%r6
 	xgr	%r7,%r7
 	xgr	%r12,%r12
-	xc	__PT_FLAGS(8,%r11),__PT_FLAGS(%r11)
+	stg	%r14,__PT_FLAGS(%r11)
 	mvc	__PT_R8(64,%r11),__LC_SAVE_AREA(%r13)
 	MBEAR	%r11,%r13
 	stmg	%r8,%r9,__PT_PSW(%r11)
@@ -473,6 +506,7 @@ INT_HANDLER io_int_handler,__LC_IO_OLD_PSW,do_io_irq
 SYM_CODE_START(mcck_int_handler)
 	BPOFF
 	GET_LC	%r13
+	xgr	%r12,%r12
 	lmg	%r8,%r9,__LC_MCK_OLD_PSW(%r13)
 	TSTMSK	__LC_MCCK_CODE(%r13),MCCK_CODE_SYSTEM_DAMAGE
 	jo	.Lmcck_panic		# yes -> rest of mcck code invalid
@@ -500,9 +534,11 @@ SYM_CODE_START(mcck_int_handler)
 	jno	.Lmcck_panic
 #if IS_ENABLED(CONFIG_KVM)
 	lg	%r10,__LC_CURRENT(%r13)
-	tm	__TI_sie(%r10),0xff
+	tm	__TI_guest(%r10),TI_GUEST_MASK
 	jz	.Lmcck_user
-	# Need to compare the address instead of __TI_SIE flag.
+	tm	__TI_guest(%r10),TI_GUEST_SIE
+	jz	.Lmcck_sae
+	# Need to compare the address instead of __TI_guest flag.
 	# Otherwise there would be a race between setting the flag
 	# and entering SIE (or leaving and clearing the flag). This
 	# would cause machine checks targeted at the guest to be
@@ -512,13 +548,25 @@ SYM_CODE_START(mcck_int_handler)
 	larl	%r14,.Lsie_leave
 	clgrjhe	%r9,%r14, 4f
 	lg	%r10,__LC_PCPU(%r13)
-	oi	__PCPU_FLAGS+7(%r10), _CIF_MCCK_GUEST
+	oi	__PCPU_FLAGS+7(%r10),_CIF_MCCK_SIE
 4:	BPENTER	__SF_SIE_FLAGS(%r15),_TIF_ISOLATE_BP_GUEST
 	SIEEXIT __SF_SIE_CONTROL(%r15),%r13
+	j	.Lmcck_user
+.Lmcck_sae:
+	larl	%r14,sae_entry
+	clgrjl	%r9,%r14,.Lmcck_user
+	larl	%r14,.Lsae_leave
+	clgrjhe	%r9,%r14,.Lmcck_user
+	mvi	__TI_guest(%r10),TI_GUEST_NONE
+	lg	%r10,__LC_PCPU(%r13)
+	oi	__PCPU_FLAGS+7(%r10),_CIF_MCCK_SAE
+	larl	%r9,sae_exit
+	lg	%r12,__SF_SAE_VCPU(%r15)
 #endif
 .Lmcck_user:
 	lg	%r15,__LC_MCCK_STACK(%r13)
 	la	%r11,STACK_FRAME_OVERHEAD(%r15)
+	stg	%r12,__PT_SAE_VCPU(%r11)		# store vcpu ptr, 0 if not in SAE
 	xc	__SF_BACKCHAIN(8,%r15),__SF_BACKCHAIN(%r15)
 	lay	%r14,__LC_GPREGS_SAVE_AREA(%r13)
 	mvc	__PT_R0(128,%r11),0(%r14)

@@ -18,10 +18,22 @@
 #include <asm/stacktrace.h>
 #include <asm/irq.h>
 #include <asm/cpu_mf.h>
+#include <asm/kvm_host_arm64_types.h>
 #include <asm/lowcore.h>
 #include <asm/processor.h>
 #include <asm/sysinfo.h>
 #include <asm/unwind.h>
+
+/*
+ * The cpum_sf PMU passes pt_regs built from a sample-data entry, see
+ * perf_push_sample(). Only the PSW is valid, gprs[15] is zero.
+ */
+static bool is_cpum_sf_sample(struct pt_regs *regs)
+{
+	if (regs->int_code != 0x1407 || regs->int_parm != CPU_MF_INT_SF_PRA)
+		return false;
+	return !regs->gprs[15];
+}
 
 static struct kvm_s390_sie_block *sie_block(struct pt_regs *regs)
 {
@@ -33,31 +45,64 @@ static struct kvm_s390_sie_block *sie_block(struct pt_regs *regs)
 	return (struct kvm_s390_sie_block *)stack->sie_control_block;
 }
 
-static bool is_in_guest(struct pt_regs *regs)
+static struct kvm_sae_block *sae_block(struct pt_regs *regs)
 {
-	if (user_mode(regs))
-		return false;
+	struct stack_frame *stack = (struct stack_frame *)regs->gprs[15];
+
+	if (!stack)
+		return NULL;
+
+	return (struct kvm_sae_block *)stack->sae_block;
+}
+
+enum guest_type {
+	GUEST_TYPE_NONE = 0,
+	GUEST_TYPE_SIE,
+	GUEST_TYPE_SAE,
+};
+
+static enum guest_type is_in_guest(struct pt_regs *regs)
+{
 #if IS_ENABLED(CONFIG_KVM)
-	return instruction_pointer(regs) == (unsigned long) &sie_exit;
-#else
-	return false;
+	if (user_mode(regs) || is_cpum_sf_sample(regs))
+		return GUEST_TYPE_NONE;
+	if (instruction_pointer(regs) == (unsigned long)&sie_exit)
+		return GUEST_TYPE_SIE;
+	if (instruction_pointer(regs) == (unsigned long)&sae_exit)
+		return GUEST_TYPE_SAE;
 #endif
+	return GUEST_TYPE_NONE;
 }
 
-static unsigned long guest_is_user_mode(struct pt_regs *regs)
-{
-	return sie_block(regs)->gpsw.mask & PSW_MASK_PSTATE;
-}
+/*
+ * Duplicate of relevant arm64 architected PSR bits.
+ * S390 kernel has no access to arm64 sysreg values.
+ */
+#define PSR_MODE_EL0t	0x00000000
+#define PSR_MODE_MASK	0x0000000f
 
-static unsigned long instruction_pointer_guest(struct pt_regs *regs)
+static bool guest_is_user_mode(struct pt_regs *regs)
 {
-	return sie_block(regs)->gpsw.addr;
+	switch (is_in_guest(regs)) {
+	case GUEST_TYPE_SIE:
+		return sie_block(regs)->gpsw.mask & PSW_MASK_PSTATE;
+	case GUEST_TYPE_SAE:
+		return (sae_block(regs)->pstate & PSR_MODE_MASK) == PSR_MODE_EL0t;
+	default:
+		return false;
+	}
 }
 
 unsigned long perf_arch_instruction_pointer(struct pt_regs *regs)
 {
-	return is_in_guest(regs) ? instruction_pointer_guest(regs)
-				 : instruction_pointer(regs);
+	switch (is_in_guest(regs)) {
+	case GUEST_TYPE_SIE:
+		return sie_block(regs)->gpsw.addr;
+	case GUEST_TYPE_SAE:
+		return sae_block(regs)->pc;
+	default:
+		return instruction_pointer(regs);
+	}
 }
 
 static unsigned long perf_misc_guest_flags(struct pt_regs *regs)
@@ -83,13 +128,8 @@ static unsigned long perf_misc_flags_sf(struct pt_regs *regs)
 
 unsigned long perf_arch_misc_flags(struct pt_regs *regs)
 {
-	/* Check if the cpum_sf PMU has created the pt_regs structure.
-	 * In this case, perf misc flags can be easily extracted.  Otherwise,
-	 * do regular checks on the pt_regs content.
-	 */
-	if (regs->int_code == 0x1407 && regs->int_parm == CPU_MF_INT_SF_PRA)
-		if (!regs->gprs[15])
-			return perf_misc_flags_sf(regs);
+	if (is_cpum_sf_sample(regs))
+		return perf_misc_flags_sf(regs);
 
 	if (is_in_guest(regs))
 		return perf_misc_guest_flags(regs);
