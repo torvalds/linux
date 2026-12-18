@@ -8,13 +8,14 @@
 #include <linux/kvm_host.h>
 #include <linux/mm.h>
 #include <linux/sizes.h>
+#include <linux/uaccess.h>
 
+#include <asm/barrier.h>
 #include <asm/bug.h>
 #include <asm/current.h>
 #include <asm/kvm_vcpu_sbi.h>
 #include <asm/page.h>
 #include <asm/sbi.h>
-#include <asm/uaccess.h>
 
 static void kvm_riscv_vcpu_sbi_sta_reset(struct kvm_vcpu *vcpu)
 {
@@ -26,16 +27,17 @@ void kvm_riscv_vcpu_record_steal_time(struct kvm_vcpu *vcpu)
 {
 	gpa_t shmem = vcpu->arch.sta.shmem;
 	u64 last_steal = vcpu->arch.sta.last_steal;
-	__le32 __user *sequence_ptr;
-	__le64 __user *steal_ptr;
-	__le32 sequence_le;
-	__le64 steal_le;
-	u32 sequence;
-	u64 steal;
+	struct sbi_sta_struct __user *st;
 	unsigned long hva;
+	bool updated = false;
+	u64 run_delay;
 	gfn_t gfn;
 
 	if (shmem == INVALID_GPA)
+		return;
+
+	run_delay = READ_ONCE(current->sched_info.run_delay);
+	if (run_delay == last_steal)
 		return;
 
 	/*
@@ -51,31 +53,39 @@ void kvm_riscv_vcpu_record_steal_time(struct kvm_vcpu *vcpu)
 		return;
 	}
 
-	sequence_ptr = (__le32 __user *)(hva + offset_in_page(shmem) +
-			       offsetof(struct sbi_sta_struct, sequence));
-	steal_ptr = (__le64 __user *)(hva + offset_in_page(shmem) +
-			    offsetof(struct sbi_sta_struct, steal));
+	st = (struct sbi_sta_struct __user *)(hva + offset_in_page(shmem));
+	scoped_user_rw_access(st, no_write) {
+		bool wrote_steal = false;
+		__le32 sequence;
+		__le64 steal;
 
-	if (WARN_ON(get_user(sequence_le, sequence_ptr)))
-		return;
+		unsafe_get_user(sequence, &st->sequence, no_write);
+		le32_add_cpu(&sequence, 1);
+		unsafe_put_user(sequence, &st->sequence, no_write);
 
-	sequence = le32_to_cpu(sequence_le);
-	sequence += 1;
+		/* Publish the odd sequence before updating stolen time. */
+		smp_wmb();
+		unsafe_get_user(steal, &st->steal, finish_update);
+		vcpu->arch.sta.last_steal = run_delay;
+		le64_add_cpu(&steal, vcpu->arch.sta.last_steal - last_steal);
+		unsafe_put_user(steal, &st->steal, finish_update);
+		wrote_steal = true;
 
-	if (WARN_ON(put_user(cpu_to_le32(sequence), sequence_ptr)))
-		return;
-
-	if (!WARN_ON(get_user(steal_le, steal_ptr))) {
-		steal = le64_to_cpu(steal_le);
-		vcpu->arch.sta.last_steal = READ_ONCE(current->sched_info.run_delay);
-		steal += vcpu->arch.sta.last_steal - last_steal;
-		WARN_ON(put_user(cpu_to_le64(steal), steal_ptr));
+finish_update:
+		/* Publish stolen time before the sequence becomes even. */
+		smp_wmb();
+		le32_add_cpu(&sequence, 1);
+		unsafe_put_user(sequence, &st->sequence, mark_dirty);
+		updated = wrote_steal;
 	}
 
-	sequence += 1;
-	WARN_ON(put_user(cpu_to_le32(sequence), sequence_ptr));
-
+mark_dirty:
+	WARN_ON(!updated);
 	kvm_vcpu_mark_page_dirty(vcpu, gfn);
+	return;
+
+no_write:
+	WARN_ON(1);
 }
 
 static int kvm_sbi_sta_steal_time_set_shmem(struct kvm_vcpu *vcpu)
