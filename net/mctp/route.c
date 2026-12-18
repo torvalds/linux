@@ -1376,6 +1376,10 @@ static int mctp_pkttype_receive(struct sk_buff *skb, struct net_device *dev,
 	int rc;
 	u8 ver;
 
+	skb = skb_share_check(skb, GFP_ATOMIC);
+	if (!skb)
+		return NET_RX_DROP;
+
 	rcu_read_lock();
 	mdev = __mctp_dev_get(dev);
 	rcu_read_unlock();
