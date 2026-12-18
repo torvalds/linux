@@ -721,6 +721,7 @@ static int mvebu_pwm_get_state(struct pwm_chip *chip,
 
 	regmap_read(mvchip->regs, GPIO_BLINK_EN_OFF + mvchip->offset, &u);
 	state->enabled = !!(u & BIT(pwm->hwpwm));
+	state->polarity = PWM_POLARITY_NORMAL;
 
 	spin_unlock_irqrestore(&mvpwm->lock, flags);
 
@@ -1044,19 +1045,16 @@ mvebu_gpio_restore_irq_masks(struct mvebu_gpio_chip *mvchip, u32 level_cache,
 	}
 }
 
-static int mvebu_gpio_suspend(struct platform_device *pdev, pm_message_t state)
+/*
+ * The per-CPU mask registers are saved and restored in the normal phase:
+ * suspend_device_irqs() and resume_device_irqs() mask and unmask lines on
+ * the running CPU only, so the masks must be saved before the former and
+ * restored after the latter, once the irqchip cache has every line back.
+ */
+static int mvebu_gpio_suspend(struct device *dev)
 {
-	struct mvebu_gpio_chip *mvchip = platform_get_drvdata(pdev);
+	struct mvebu_gpio_chip *mvchip = dev_get_drvdata(dev);
 	int i;
-
-	regmap_read(mvchip->regs, GPIO_OUT_OFF + mvchip->offset,
-		    &mvchip->out_reg);
-	regmap_read(mvchip->regs, GPIO_IO_CONF_OFF + mvchip->offset,
-		    &mvchip->io_conf_reg);
-	regmap_read(mvchip->regs, GPIO_BLINK_EN_OFF + mvchip->offset,
-		    &mvchip->blink_en_reg);
-	regmap_read(mvchip->regs, GPIO_IN_POL_OFF + mvchip->offset,
-		    &mvchip->in_pol_reg);
 
 	switch (mvchip->soc_variant) {
 	case MVEBU_GPIO_SOC_VARIANT_ORION:
@@ -1090,24 +1088,12 @@ static int mvebu_gpio_suspend(struct platform_device *pdev, pm_message_t state)
 		BUG();
 	}
 
-	if (IS_REACHABLE(CONFIG_PWM) && mvchip->mvpwm)
-		mvebu_pwm_suspend(mvchip);
-
 	return 0;
 }
 
-static int mvebu_gpio_resume(struct platform_device *pdev)
+static int mvebu_gpio_resume(struct device *dev)
 {
-	struct mvebu_gpio_chip *mvchip = platform_get_drvdata(pdev);
-
-	regmap_write(mvchip->regs, GPIO_OUT_OFF + mvchip->offset,
-		     mvchip->out_reg);
-	regmap_write(mvchip->regs, GPIO_IO_CONF_OFF + mvchip->offset,
-		     mvchip->io_conf_reg);
-	regmap_write(mvchip->regs, GPIO_BLINK_EN_OFF + mvchip->offset,
-		     mvchip->blink_en_reg);
-	regmap_write(mvchip->regs, GPIO_IN_POL_OFF + mvchip->offset,
-		     mvchip->in_pol_reg);
+	struct mvebu_gpio_chip *mvchip = dev_get_drvdata(dev);
 
 	/*
 	 * genirq skips mask_irq() for a line it already considers masked, so
@@ -1128,6 +1114,46 @@ static int mvebu_gpio_resume(struct platform_device *pdev)
 					     gc->chip_types[0].mask_cache_priv,
 					     gc->chip_types[1].mask_cache_priv);
 	}
+
+	return 0;
+}
+
+/*
+ * The line configuration is restored in the noirq phase, before
+ * resume_device_irqs() unmasks any line, so that no line is unmasked
+ * with its polarity or direction still at the reset value.
+ */
+static int mvebu_gpio_suspend_noirq(struct device *dev)
+{
+	struct mvebu_gpio_chip *mvchip = dev_get_drvdata(dev);
+
+	regmap_read(mvchip->regs, GPIO_OUT_OFF + mvchip->offset,
+		    &mvchip->out_reg);
+	regmap_read(mvchip->regs, GPIO_IO_CONF_OFF + mvchip->offset,
+		    &mvchip->io_conf_reg);
+	regmap_read(mvchip->regs, GPIO_BLINK_EN_OFF + mvchip->offset,
+		    &mvchip->blink_en_reg);
+	regmap_read(mvchip->regs, GPIO_IN_POL_OFF + mvchip->offset,
+		    &mvchip->in_pol_reg);
+
+	if (IS_REACHABLE(CONFIG_PWM) && mvchip->mvpwm)
+		mvebu_pwm_suspend(mvchip);
+
+	return 0;
+}
+
+static int mvebu_gpio_resume_noirq(struct device *dev)
+{
+	struct mvebu_gpio_chip *mvchip = dev_get_drvdata(dev);
+
+	regmap_write(mvchip->regs, GPIO_OUT_OFF + mvchip->offset,
+		     mvchip->out_reg);
+	regmap_write(mvchip->regs, GPIO_IO_CONF_OFF + mvchip->offset,
+		     mvchip->io_conf_reg);
+	regmap_write(mvchip->regs, GPIO_BLINK_EN_OFF + mvchip->offset,
+		     mvchip->blink_en_reg);
+	regmap_write(mvchip->regs, GPIO_IN_POL_OFF + mvchip->offset,
+		     mvchip->in_pol_reg);
 
 	if (IS_REACHABLE(CONFIG_PWM) && mvchip->mvpwm)
 		mvebu_pwm_resume(mvchip);
@@ -1409,13 +1435,18 @@ static int mvebu_gpio_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static const struct dev_pm_ops mvebu_gpio_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(mvebu_gpio_suspend, mvebu_gpio_resume)
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(mvebu_gpio_suspend_noirq,
+				  mvebu_gpio_resume_noirq)
+};
+
 static struct platform_driver mvebu_gpio_driver = {
 	.driver		= {
 		.name		= "mvebu-gpio",
 		.of_match_table = mvebu_gpio_of_match,
+		.pm		= pm_sleep_ptr(&mvebu_gpio_pm_ops),
 	},
 	.probe		= mvebu_gpio_probe,
-	.suspend        = mvebu_gpio_suspend,
-	.resume         = mvebu_gpio_resume,
 };
 builtin_platform_driver(mvebu_gpio_driver);

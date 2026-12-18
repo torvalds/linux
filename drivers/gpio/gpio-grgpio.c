@@ -387,12 +387,11 @@ static int grgpio_probe(struct platform_device *ofdev)
 	 */
 	irqmap = (s32 *)of_get_property(np, "irqmap", &size);
 	if (irqmap) {
-		if (size < gc->ngpio) {
-			dev_err(dev,
-				"irqmap shorter than ngpio (%d < %d)\n",
-				size, gc->ngpio);
-			return -EINVAL;
-		}
+		if (size < gc->ngpio * (int)sizeof(*irqmap))
+			return dev_err_probe(dev, -EINVAL,
+					     "irqmap shorter than ngpio (%d < %d)\n",
+					     size,
+					     gc->ngpio * (int)sizeof(*irqmap));
 
 		priv->domain = irq_domain_create_linear(dev_fwnode(&ofdev->dev), gc->ngpio,
 							&grgpio_irq_domain_ops, priv);
@@ -408,13 +407,17 @@ static int grgpio_probe(struct platform_device *ofdev)
 
 		for (i = 0; i < gc->ngpio; i++) {
 			struct grgpio_lirq *lirq;
+			int index;
 			int ret;
 
 			lirq = &priv->lirqs[i];
-			lirq->index = irqmap[i];
-
-			if (lirq->index < 0)
+			index = irqmap[i];
+			if (index < 0 || index >= GRGPIO_MAX_NGPIO) {
+				lirq->index = -1;
 				continue;
+			}
+
+			lirq->index = index;
 
 			ret = platform_get_irq(ofdev, lirq->index);
 			if (ret <= 0) {
