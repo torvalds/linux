@@ -1208,7 +1208,7 @@ struct dentry *dget_parent(struct dentry *dentry)
 	rcu_read_lock();
 	seq = raw_seqcount_begin(&dentry->d_seq);
 	ret = READ_ONCE(dentry->d_parent);
-	gotref = lockref_get_not_zero(&ret->d_lockref);
+	gotref = dget_not_dead(ret);
 	rcu_read_unlock();
 	if (likely(gotref)) {
 		if (!read_seqcount_retry(&dentry->d_seq, seq))
