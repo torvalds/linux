@@ -564,8 +564,8 @@ greth_start_xmit_gbit(struct sk_buff *skb, struct net_device *dev)
 
 frag_map_error:
 	/* Unmap SKB mappings that succeeded and disable descriptor */
-	for (i = 0; greth->tx_next + i != curr_tx; i++) {
-		bdp = greth->tx_bd_base + greth->tx_next + i;
+	for (i = greth->tx_next; i != curr_tx; i = NEXT_TX(i)) {
+		bdp = greth->tx_bd_base + i;
 		dma_unmap_single(greth->dev,
 				 greth_read_bd(&bdp->addr),
 				 greth_read_bd(&bdp->stat) & GRETH_BD_LEN,
