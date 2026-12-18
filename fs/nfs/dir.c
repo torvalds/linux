@@ -1824,13 +1824,13 @@ static int
 __nfs_lookup_revalidate(struct dentry *dentry, unsigned int flags)
 {
 	if (flags & LOOKUP_RCU) {
-		if (dentry->d_fsdata == NFS_FSDATA_BLOCKED)
+		if (READ_ONCE(dentry->d_flags) & DCACHE_NFSFS_BLOCKED)
 			return -ECHILD;
 	} else {
 		/* Wait for unlink to complete - see unblock_revalidate() */
-		wait_var_event(&dentry->d_fsdata,
-			       smp_load_acquire(&dentry->d_fsdata)
-			       != NFS_FSDATA_BLOCKED);
+		wait_var_event(&dentry->d_flags,
+			       !(smp_load_acquire(&dentry->d_flags) &
+				 DCACHE_NFSFS_BLOCKED));
 	}
 	return 0;
 }
@@ -1845,9 +1845,6 @@ static int nfs_lookup_revalidate(struct inode *dir, const struct qstr *name,
 
 static void block_revalidate(struct dentry *dentry)
 {
-	/* old devname - just in case */
-	kfree(dentry->d_fsdata);
-
 	/* Any new reference that could lead to an open
 	 * will take ->d_lock in lookup_open() -> d_lookup().
 	 * Holding this lock ensures we cannot race with
@@ -1856,12 +1853,15 @@ static void block_revalidate(struct dentry *dentry)
 	 */
 	lockdep_assert_held(&dentry->d_lock);
 
-	dentry->d_fsdata = NFS_FSDATA_BLOCKED;
+	dentry->d_flags |= DCACHE_NFSFS_BLOCKED;
 }
 
 static void unblock_revalidate(struct dentry *dentry)
 {
-	store_release_wake_up(&dentry->d_fsdata, NULL);
+	spin_lock(&dentry->d_lock);
+	store_release_wake_up(&dentry->d_flags,
+			      dentry->d_flags & ~DCACHE_NFSFS_BLOCKED);
+	spin_unlock(&dentry->d_lock);
 }
 
 /*
@@ -2591,13 +2591,13 @@ int nfs_unlink(struct inode *dir, struct dentry *dentry)
 		goto out;
 	}
 	/* We must prevent any concurrent open until the unlink
-	 * completes.  ->d_revalidate will wait for ->d_fsdata
+	 * completes.  ->d_revalidate will wait for DCACHE_NFSFS_BLOCKED
 	 * to clear.  We set it here to ensure no lookup succeeds until
 	 * the unlink is complete on the server.
 	 */
 	error = -ETXTBSY;
 	if (WARN_ON(dentry->d_flags & DCACHE_NFSFS_RENAMED) ||
-	    WARN_ON(dentry->d_fsdata == NFS_FSDATA_BLOCKED)) {
+	    WARN_ON(dentry->d_flags & DCACHE_NFSFS_BLOCKED)) {
 		spin_unlock(&dentry->d_lock);
 		goto out;
 	}
@@ -2786,13 +2786,13 @@ int nfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 	 */
 	if (new_inode && !S_ISDIR(new_inode->i_mode)) {
 		/* We must prevent any concurrent open until the unlink
-		 * completes.  ->d_revalidate will wait for ->d_fsdata
-		 * to clear.  We set it here to ensure no lookup succeeds until
-		 * the unlink is complete on the server.
+		 * completes.  ->d_revalidate will wait for
+		 * DCACHE_NFSFS_BLOCKED to clear.  We set it here to ensure no
+		 * lookup succeeds until the unlink is complete on the server.
 		 */
 		error = -ETXTBSY;
 		if (WARN_ON(new_dentry->d_flags & DCACHE_NFSFS_RENAMED) ||
-		    WARN_ON(new_dentry->d_fsdata == NFS_FSDATA_BLOCKED))
+		    WARN_ON(new_dentry->d_flags & DCACHE_NFSFS_BLOCKED))
 			goto out;
 
 		spin_lock(&new_dentry->d_lock);
