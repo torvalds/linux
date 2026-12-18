@@ -46,10 +46,13 @@ static int ila_output(struct net *net, struct sock *sk, struct sk_buff *skb)
 	if (skb->protocol != htons(ETH_P_IPV6))
 		goto drop;
 
-	if (ilwt->lwt_output)
-		ila_update_ipv6_locator(skb,
-					ila_params_lwtunnel(orig_dst->lwtstate),
-					true);
+	if (ilwt->lwt_output) {
+		err = ila_update_ipv6_locator(skb,
+					      ila_params_lwtunnel(orig_dst->lwtstate),
+					      true);
+		if (unlikely(err))
+			goto drop;
+	}
 
 	if (rt->rt6i_flags & (RTF_GATEWAY | RTF_CACHE)) {
 		/* Already have a next hop address in route, no need for
@@ -109,20 +112,24 @@ static int ila_input(struct sk_buff *skb)
 {
 	struct dst_entry *dst = skb_dst(skb);
 	struct ila_lwt *ilwt = ila_lwt_lwtunnel(dst->lwtstate);
+	int err = -EINVAL;
 
 	if (skb->protocol != htons(ETH_P_IPV6))
 		goto drop;
 
-	if (!ilwt->lwt_output)
-		ila_update_ipv6_locator(skb,
-					ila_params_lwtunnel(dst->lwtstate),
-					false);
+	if (!ilwt->lwt_output) {
+		err = ila_update_ipv6_locator(skb,
+					      ila_params_lwtunnel(dst->lwtstate),
+					      false);
+		if (unlikely(err))
+			goto drop;
+	}
 
 	return dst->lwtstate->orig_input(skb);
 
 drop:
 	kfree_skb(skb);
-	return -EINVAL;
+	return err;
 }
 
 static const struct nla_policy ila_nl_policy[ILA_ATTR_MAX + 1] = {
