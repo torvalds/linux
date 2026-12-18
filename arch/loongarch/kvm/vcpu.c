@@ -373,10 +373,17 @@ static int kvm_handle_exit(struct kvm_run *run, struct kvm_vcpu *vcpu)
 	return RESUME_GUEST;
 }
 
+static inline bool kvm_vcpu_has_pending_interrupts(struct kvm_vcpu *vcpu)
+{
+	unsigned long estat = kvm_read_hw_gcsr(LOONGARCH_CSR_ESTAT);
+
+	return !!vcpu->arch.irq_pending || !!(estat & CSR_ESTAT_IS);
+}
+
 int kvm_arch_vcpu_runnable(struct kvm_vcpu *vcpu)
 {
-	return !!(vcpu->arch.irq_pending) &&
-		vcpu->arch.mp_state.mp_state == KVM_MP_STATE_RUNNABLE;
+	return kvm_vcpu_has_pending_interrupts(vcpu) &&
+		(vcpu->arch.mp_state.mp_state == KVM_MP_STATE_RUNNABLE);
 }
 
 bool kvm_arch_vcpu_in_kernel(struct kvm_vcpu *vcpu)
