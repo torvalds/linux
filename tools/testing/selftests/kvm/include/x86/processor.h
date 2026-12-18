@@ -6,6 +6,14 @@
 #ifndef SELFTEST_KVM_PROCESSOR_H
 #define SELFTEST_KVM_PROCESSOR_H
 
+/*
+ * Explicitly include the system's limit.h and undefine PAGE_SIZE to workaround
+ * an incompatibility where musl defines PAGE_SIZE as a signed integer, whereas
+ * KVM selftests expect it to be a 64-bit unsigned value.
+ */
+#include <limits.h>
+#undef PAGE_SIZE
+
 #include <assert.h>
 #include <stdint.h>
 #include <syscall.h>
@@ -30,6 +38,10 @@ extern struct kvm_mmu guest_mmu;
 
 #ifndef MAX_NR_CPUID_ENTRIES
 #define MAX_NR_CPUID_ENTRIES 100
+#endif
+
+#ifndef NUM_INTERRUPTS
+#define NUM_INTERRUPTS 256
 #endif
 
 #define NONCANONICAL 0xaaaaaaaaaaaaaaaaull
@@ -388,6 +400,11 @@ static inline unsigned int x86_model(unsigned int eax)
 {
 	return ((eax >> 12) & 0xf0) | ((eax >> 4) & 0x0f);
 }
+
+#define VM_SHAPE_SEV		VM_TYPE(KVM_X86_SEV_VM)
+#define VM_SHAPE_SEV_ES		VM_TYPE(KVM_X86_SEV_ES_VM)
+#define VM_SHAPE_SNP		VM_TYPE(KVM_X86_SNP_VM)
+#define VM_SHAPE_TDX		VM_TYPE(KVM_X86_TDX_VM)
 
 #define PHYSICAL_PAGE_MASK      GENMASK_ULL(51, 12)
 
@@ -866,28 +883,28 @@ static inline void read_sse_reg(int reg, sse128_t *data)
 {
 	switch (reg) {
 	case 0:
-		asm("movdqa %%xmm0, %0" : "=m"(*data));
+		asm volatile("movdqa %%xmm0, %0" : "=m"(*data));
 		break;
 	case 1:
-		asm("movdqa %%xmm1, %0" : "=m"(*data));
+		asm volatile("movdqa %%xmm1, %0" : "=m"(*data));
 		break;
 	case 2:
-		asm("movdqa %%xmm2, %0" : "=m"(*data));
+		asm volatile("movdqa %%xmm2, %0" : "=m"(*data));
 		break;
 	case 3:
-		asm("movdqa %%xmm3, %0" : "=m"(*data));
+		asm volatile("movdqa %%xmm3, %0" : "=m"(*data));
 		break;
 	case 4:
-		asm("movdqa %%xmm4, %0" : "=m"(*data));
+		asm volatile("movdqa %%xmm4, %0" : "=m"(*data));
 		break;
 	case 5:
-		asm("movdqa %%xmm5, %0" : "=m"(*data));
+		asm volatile("movdqa %%xmm5, %0" : "=m"(*data));
 		break;
 	case 6:
-		asm("movdqa %%xmm6, %0" : "=m"(*data));
+		asm volatile("movdqa %%xmm6, %0" : "=m"(*data));
 		break;
 	case 7:
-		asm("movdqa %%xmm7, %0" : "=m"(*data));
+		asm volatile("movdqa %%xmm7, %0" : "=m"(*data));
 		break;
 	default:
 		BUG();
@@ -898,28 +915,28 @@ static inline void write_sse_reg(int reg, const sse128_t *data)
 {
 	switch (reg) {
 	case 0:
-		asm("movdqa %0, %%xmm0" : : "m"(*data));
+		asm volatile("movdqa %0, %%xmm0" : : "m"(*data) : "xmm0");
 		break;
 	case 1:
-		asm("movdqa %0, %%xmm1" : : "m"(*data));
+		asm volatile("movdqa %0, %%xmm1" : : "m"(*data) : "xmm1");
 		break;
 	case 2:
-		asm("movdqa %0, %%xmm2" : : "m"(*data));
+		asm volatile("movdqa %0, %%xmm2" : : "m"(*data) : "xmm2");
 		break;
 	case 3:
-		asm("movdqa %0, %%xmm3" : : "m"(*data));
+		asm volatile("movdqa %0, %%xmm3" : : "m"(*data) : "xmm3");
 		break;
 	case 4:
-		asm("movdqa %0, %%xmm4" : : "m"(*data));
+		asm volatile("movdqa %0, %%xmm4" : : "m"(*data) : "xmm4");
 		break;
 	case 5:
-		asm("movdqa %0, %%xmm5" : : "m"(*data));
+		asm volatile("movdqa %0, %%xmm5" : : "m"(*data) : "xmm5");
 		break;
 	case 6:
-		asm("movdqa %0, %%xmm6" : : "m"(*data));
+		asm volatile("movdqa %0, %%xmm6" : : "m"(*data) : "xmm6");
 		break;
 	case 7:
-		asm("movdqa %0, %%xmm7" : : "m"(*data));
+		asm volatile("movdqa %0, %%xmm7" : : "m"(*data) : "xmm7");
 		break;
 	default:
 		BUG();
@@ -1029,6 +1046,8 @@ static inline void vcpu_xcrs_set(struct kvm_vcpu *vcpu, struct kvm_xcrs *xcrs)
 	vcpu_ioctl(vcpu, KVM_SET_XCRS, xcrs);
 }
 
+const struct kvm_cpuid_entry2 *__get_cpuid_entry(const struct kvm_cpuid2 *cpuid,
+						 u32 function, u32 index);
 const struct kvm_cpuid_entry2 *get_cpuid_entry(const struct kvm_cpuid2 *cpuid,
 					       u32 function, u32 index);
 const struct kvm_cpuid2 *kvm_get_supported_cpuid(void);
@@ -1665,5 +1684,36 @@ u64 *tdp_get_pte(struct kvm_vm *vm, u64 l2_gpa);
 #define EPT_VIOLATION_GVA_TRANSLATED	BIT(8)
 
 bool sys_clocksource_is_based_on_tsc(void);
+
+static inline u16 kvm_get_default_idt_limit(void)
+{
+	return NUM_INTERRUPTS * sizeof(struct idt_entry) - 1;
+}
+
+static inline u16 kvm_get_default_gdt_limit(void)
+{
+	return getpagesize() - 1;
+}
+
+static inline u64 kvm_get_default_cr0(void)
+{
+	return X86_CR0_PE | X86_CR0_NE | X86_CR0_PG;
+}
+
+static inline u64 kvm_get_default_cr4(int pgtable_levels)
+{
+	u64 cr4 = X86_CR4_PAE | X86_CR4_OSFXSR;
+
+	if (kvm_cpu_has(X86_FEATURE_XSAVE))
+		cr4 |= X86_CR4_OSXSAVE;
+	if (pgtable_levels == 5)
+		cr4 |= X86_CR4_LA57;
+	return cr4;
+}
+
+static inline u64 kvm_get_default_efer(void)
+{
+	return EFER_LME | EFER_LMA | EFER_NX;
+}
 
 #endif /* SELFTEST_KVM_PROCESSOR_H */
