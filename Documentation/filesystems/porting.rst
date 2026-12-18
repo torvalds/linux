@@ -1564,3 +1564,24 @@ mark the filesystem clean in that state.
 ->d_time is gone. Filesystems that kept a timestamp or a verifier for
 ->d_revalidate() in it now keep it in ->d_fsdata or in what ->d_fsdata points
 to.
+
+---
+
+**mandatory**
+
+->d_lockref is gone. A dentry uses a spinlock ->d_lock and an atomic reference
+count. The reference count must not be accessed directly. Use d_count() to read
+it, dget_not_dead() instead of lockref_get_not_dead() and d_dead() instead of
+lockref_is_dead().
+
+References are now taken and dropped without ->d_lock. A dentry still can't die
+while ->d_lock is held so dget_dlock() is as valid as it was.
+
+A filesystem performing an operation on the dentry that is only safe if no one
+else got a reference in the meantime, e.g., unhashing the dentry so that a
+lookup can't find it, must use d_lock_users() and d_unlock_users().
+d_lock_users() returns the count.
+
+Until d_unlock_users() is called a task that doesn't hold a reference can't get
+one without ->d_lock. The dput() that drops the last reference takes ->d_lock
+before it looks at the dentry again. The count itself keeps changing.
