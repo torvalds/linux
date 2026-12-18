@@ -405,7 +405,7 @@ static inline bool dget_alias_ilocked(struct dentry *dentry)
 		return dget_not_dead(dentry);
 	// NORCU dentries with zero refcount MUST NOT be grabbed
 	spin_lock(&dentry->d_lock);
-	if (dentry->d_lockref.count > 0) {
+	if (d_count(dentry)) {
 		dget_dlock(dentry);
 		spin_unlock(&dentry->d_lock);
 		return true;

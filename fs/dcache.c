@@ -723,7 +723,7 @@ void d_detach_cursor(struct dentry *cursor)
 		return;
 	d_del_child(parent, cursor);
 	INIT_HLIST_NODE(&cursor->d_sib);
-	WARN_ON(!parent->d_lockref.count);
+	WARN_ON(!d_count(parent));
 }
 
 static inline void dentry_unlist(struct dentry *dentry)
@@ -1004,7 +1004,7 @@ static noinline bool fast_dput_slowpath(struct dentry *dentry, int ret)
 	spin_lock(&dentry->d_lock);
 	rcu_read_unlock();
 	if (ret < 0) {
-		if (WARN_ON_ONCE(lockref_is_dead_or_zero(&dentry->d_lockref))) {
+		if (WARN_ON_ONCE(!d_count(dentry))) {
 			spin_unlock(&dentry->d_lock);
 			return true;
 		}
@@ -1221,7 +1221,7 @@ repeat:
 		goto repeat;
 	}
 	rcu_read_unlock();
-	BUG_ON(!ret->d_lockref.count);
+	BUG_ON(!d_count(ret));
 	dget_dlock(ret);
 	spin_unlock(&ret->d_lock);
 	return ret;
@@ -1409,7 +1409,7 @@ static enum lru_status dentry_lru_isolate(struct list_head *item,
 	 * counts, just remove them from the LRU. Otherwise give them
 	 * another pass through the LRU.
 	 */
-	if (dentry->d_lockref.count) {
+	if (d_count(dentry)) {
 		d_lru_isolate(lru, dentry);
 		spin_unlock(&dentry->d_lock);
 		return LRU_REMOVED;
@@ -1749,7 +1749,7 @@ static enum d_walk_ret select_collect(void *_data, struct dentry *dentry)
 	if (data->start == dentry)
 		goto out;
 
-	if (lockref_is_dead_or_zero(&dentry->d_lockref)) {
+	if (!d_count(dentry)) {
 		__move_to_shrink_list(dentry, &data->dispose);
 		data->found++;
 	}
@@ -1781,7 +1781,7 @@ static enum d_walk_ret select_collect2(void *_data, struct dentry *dentry)
 	if (data->start == dentry)
 		goto out;
 
-	if (lockref_is_dead_or_zero(&dentry->d_lockref)) {
+	if (!d_count(dentry)) {
 		if (!__move_to_shrink_list(dentry, &data->dispose)) {
 			/*
 			 * We need an enter RCU read-side critical area that
@@ -1880,7 +1880,7 @@ static enum d_walk_ret umount_check(void *_data, struct dentry *dentry)
 		return D_WALK_CONTINUE;
 
 	/* root with refcount 1 is fine */
-	if (dentry == _data && dentry->d_lockref.count == 1)
+	if (dentry == _data && d_count(dentry) == 1)
 		return D_WALK_CONTINUE;
 
 	WARN(1, "BUG: Dentry %p{i=%llx,n=%pd} "
@@ -1906,7 +1906,7 @@ static void do_one_tree(struct dentry *dentry)
 	 * An idle one stays until dentry_unlist() so that umount can wait for
 	 * a racing eviction, see lock_for_kill().
 	 */
-	if (unlikely(dentry->d_lockref.count > 1 &&
+	if (unlikely(d_count(dentry) > 1 &&
 		     !hlist_unhashed(&dentry->d_sib)))
 		unlink_secondary_root(dentry);
 	spin_unlock(&dentry->d_lock);
@@ -2936,7 +2936,7 @@ void d_delete(struct dentry * dentry)
 	/*
 	 * Are we the only user?
 	 */
-	if (dentry->d_lockref.count == 1) {
+	if (d_count(dentry) == 1) {
 		if (d_delete_drop(dentry))
 			__d_drop(dentry);
 		dentry->d_flags &= ~(DCACHE_CANT_MOUNT | DCACHE_UNCOVERED);
@@ -3446,7 +3446,7 @@ static void __d_move(struct dentry *dentry, struct dentry *target,
 		d_del_child(old_parent, dentry);
 	d_add_child(dentry->d_parent, dentry);
 	/* Whoever moves the last child out of a directory has it pinned. */
-	WARN_ON(!old_parent->d_lockref.count);
+	WARN_ON(!d_count(old_parent));
 	__d_rehash(dentry);
 	fsnotify_update_flags(dentry);
 	fscrypt_handle_d_move(dentry);
