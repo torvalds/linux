@@ -8,6 +8,7 @@
 
 #include <linux/cpu.h>
 #include <linux/acpi.h>
+#include <linux/math64.h>
 #include <asm/msr.h>
 #include <asm/tsc.h>
 #include "internal.h"
@@ -22,6 +23,21 @@ struct lpit_residency_info {
 static struct lpit_residency_info residency_info_mem;
 static struct lpit_residency_info residency_info_ffh;
 
+static u64 lpit_residency_us(u64 count, u64 frequency)
+{
+	u64 rem, sec;
+
+	/*
+	 * Multiplying the full counter by 1000000 overflows u64 once it exceeds
+	 * about 1.8e13 ticks (about 3.2 hours at 1.6 GHz), so convert whole
+	 * seconds and the remainder separately. The remainder is below the
+	 * frequency, so its scaled quotient is below 1000000 and cannot
+	 * overflow.
+	 */
+	sec = div64_u64_rem(count, frequency, &rem);
+	return sec * 1000000ULL + mul_u64_u64_div_u64(rem, 1000000ULL, frequency);
+}
+
 static int lpit_read_residency_counter_us(u64 *counter, bool io_mem)
 {
 	int err;
@@ -35,7 +51,7 @@ static int lpit_read_residency_counter_us(u64 *counter, bool io_mem)
 		if (error)
 			return error;
 
-		*counter = div64_u64(count * 1000000ULL, residency_info_mem.frequency);
+		*counter = lpit_residency_us(count, residency_info_mem.frequency);
 		return 0;
 	}
 
@@ -47,7 +63,7 @@ static int lpit_read_residency_counter_us(u64 *counter, bool io_mem)
 
 		*counter &= mask;
 		*counter >>= residency_info_ffh.gaddr.bit_offset;
-		*counter = div64_u64(*counter * 1000000ULL, residency_info_ffh.frequency);
+		*counter = lpit_residency_us(*counter, residency_info_ffh.frequency);
 		return 0;
 	}
 
