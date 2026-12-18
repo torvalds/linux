@@ -5843,7 +5843,7 @@ void *ntfs_attr_readall(struct ntfs_inode *ni, const __le32 type,
 
 	bmp_vi = ntfs_attr_iget(VFS_I(ni), type, name, name_len);
 	if (IS_ERR(bmp_vi)) {
-		ret = ERR_PTR(PTR_ERR(bmp_vi));
+		ret = ERR_CAST(bmp_vi);
 		ntfs_debug("ntfs_attr_iget failed");
 		goto err_exit;
 	}
