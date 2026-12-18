@@ -8,3 +8,4 @@ nsfs_rbind_loop_test
 overmount_ns_file_test
 unheld_umount_test
 detach_mounts_test
+fs_removal_test

@@ -6095,8 +6095,18 @@ static int btrfs_dentry_delete(const struct dentry *dentry)
 static struct dentry *btrfs_lookup(struct inode *dir, struct dentry *dentry,
 				   unsigned int flags)
 {
-	struct inode *inode = btrfs_lookup_dentry(dir, dentry);
+	struct inode *inode;
 
+	/*
+	 * The subvolume is deleted and d_invalidate() has detached the mounts
+	 * on the names below it. Don't hand out what those mounts covered, and
+	 * don't make a name that is still on disk look free with a negative
+	 * dentry either. Fail like a lookup in the dead root of the subvolume.
+	 */
+	if (btrfs_root_refs(&BTRFS_I(dir)->root->root_item) == 0)
+		return ERR_PTR(-ENOENT);
+
+	inode = btrfs_lookup_dentry(dir, dentry);
 	if (inode == ERR_PTR(-ENOENT))
 		inode = NULL;
 	return d_splice_alias(inode, dentry);
