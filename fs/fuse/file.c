@@ -2439,6 +2439,9 @@ static vm_fault_t fuse_page_mkwrite(struct vm_fault *vmf)
 	struct folio *folio = page_folio(vmf->page);
 	struct inode *inode = file_inode(vmf->vma->vm_file);
 
+	if (fuse_is_bad(inode))
+		return VM_FAULT_SIGBUS;
+
 	file_update_time(vmf->vma->vm_file);
 	folio_lock(folio);
 	if (folio->mapping != inode->i_mapping) {
