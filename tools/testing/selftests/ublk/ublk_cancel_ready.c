@@ -236,8 +236,8 @@ static void cleanup(void)
 /* race_async_fetch sets IOSQE_ASYNC on the io commands */
 static int io_cmd_sqe_flags;
 
-static void queue_io_cmd(struct io_uring *ring, __u32 op, int q, int tag,
-			 int res)
+static struct io_uring_sqe *queue_io_cmd(struct io_uring *ring, __u32 op,
+					 int q, int tag, int res)
 {
 	struct io_uring_sqe *sqe = get_sqe(ring);
 	struct ublksrv_io_cmd *cmd = (struct ublksrv_io_cmd *)sqe->cmd;
@@ -252,6 +252,7 @@ static void queue_io_cmd(struct io_uring *ring, __u32 op, int q, int tag,
 	cmd->result = res;
 	cmd->addr = (__u64)(uintptr_t)bufs[q][tag];
 	io_uring_sqe_set_data64(sqe, (q << 16) | tag);
+	return sqe;
 }
 
 struct async_arg {
@@ -911,6 +912,458 @@ static int test_recovery(void)
 	return ret;
 }
 
+/*
+ * QUIESCE_DEV has to wait until the server owns no request before it
+ * cancels the io commands: a command which the server sends afterwards
+ * has no request to complete it and nothing to cancel it, so the server
+ * never gets all its commands back and can't close /dev/ublkcN.
+ *
+ * quiesce_get_data	a request waits for UBLK_IO_NEED_GET_DATA
+ * quiesce_held_buf	a committed request keeps its registered buffer
+ * quiesce_all_busy	every tag of the queue is owned by the server
+ *	QUIESCE_DEV with a short timeout fails with -EBUSY and changes
+ *	nothing: no command is aborted and the I/O completes. Once the
+ *	server is done, QUIESCE_DEV aborts every command.
+ * quiesce_server_exit	the server goes away while QUIESCE_DEV waits with no
+ *			timeout: the wait ends and the device gets QUIESCED
+ * quiesce_killed	the caller of QUIESCE_DEV is killed during the wait: the
+ *			wait ends and nothing is changed
+ */
+struct qtest {
+	struct io_uring ring;	/* the server's io commands */
+	struct io_uring writes;	/* block I/O to /dev/ublkbN */
+	int bfd, nr_writes;
+	void *wbuf;
+	bool ring_live, writes_live, zc;
+};
+
+static struct io_uring_sqe *q_io_cmd(struct qtest *t, __u32 op, int tag,
+				     int res, __u64 addr)
+{
+	struct io_uring_sqe *sqe = queue_io_cmd(&t->ring, op, 0, tag, res);
+
+	((struct ublksrv_io_cmd *)sqe->cmd)->addr = addr;
+	return sqe;
+}
+
+static __u64 q_buf_addr(struct qtest *t, int tag)
+{
+	/* zero copy: no buffer address, and buffer index 0 for the others */
+	return t->zc ? 0 : (__u64)(uintptr_t)bufs[0][tag];
+}
+
+/*
+ * Only the writes of the test are held back. Anything else, like the reads
+ * of udev probing the new disk, is completed at once.
+ */
+static bool q_serve_other(struct qtest *t, int tag, int res)
+{
+	const struct ublksrv_io_desc *iod = &iods[0][tag];
+
+	if (res != UBLK_IO_RES_OK || ublksrv_get_op(iod) == UBLK_IO_OP_WRITE)
+		return false;
+	q_io_cmd(t, UBLK_U_IO_COMMIT_AND_FETCH_REQ, tag, iod->nr_sectors << 9,
+		 q_buf_addr(t, tag));
+	io_uring_submit(&t->ring);
+	return true;
+}
+
+/* the next completed io command: its tag, and its result in @res */
+static int __q_wait_cmd(struct qtest *t, int *res, int timeout_ms)
+{
+	struct __kernel_timespec ts = {
+		.tv_sec = timeout_ms / 1000,
+		.tv_nsec = (timeout_ms % 1000) * 1000000LL,
+	};
+	struct io_uring_cqe *cqe;
+	int tag;
+
+	do {
+		if (io_uring_wait_cqe_timeout(&t->ring, &cqe, &ts))
+			return -1;
+		tag = cqe->user_data & 0xffff;
+		*res = cqe->res;
+		io_uring_cqe_seen(&t->ring, cqe);
+	} while (q_serve_other(t, tag, *res));
+	return tag;
+}
+
+static int q_wait_cmd(struct qtest *t, int *res)
+{
+	int tag = __q_wait_cmd(t, res, 3000);
+
+	if (tag < 0)
+		fprintf(stderr, "no io command completed\n");
+	return tag;
+}
+
+static int q_setup(struct qtest *t, __u64 flags, int nr_writes)
+{
+	char path[64];
+	int res;
+
+	memset(t, 0, sizeof(*t));
+	t->bfd = -1;
+	t->zc = flags & UBLK_F_SUPPORT_ZERO_COPY;
+	if (add_dev(1, UBLK_F_QUIESCE | UBLK_F_USER_RECOVERY |
+		    UBLK_F_USER_RECOVERY_REISSUE | flags))
+		return KSFT_SKIP;
+	if (io_uring_queue_init(DEPTH * 2, &t->ring, 0))
+		return KSFT_FAIL;
+	t->ring_live = true;
+	if (t->zc && io_uring_register_buffers_sparse(&t->ring, 1))
+		return KSFT_FAIL;
+	for (int tag = 0; tag < DEPTH; tag++)
+		q_io_cmd(t, UBLK_U_IO_FETCH_REQ, tag, 0, q_buf_addr(t, tag));
+	if (io_uring_submit(&t->ring) != DEPTH || start_dev())
+		return KSFT_FAIL;
+
+	snprintf(path, sizeof(path), "/dev/ublkb%d", dev_id);
+	for (int i = 0; i < 100 && t->bfd < 0; i++) {
+		t->bfd = open(path, O_RDWR | O_DIRECT);
+		if (t->bfd < 0)
+			usleep(50000);
+	}
+	if (t->bfd < 0 || posix_memalign(&t->wbuf, 4096, DEPTH * 4096) ||
+	    io_uring_queue_init(DEPTH, &t->writes, 0))
+		return KSFT_FAIL;
+	t->writes_live = true;
+	memset(t->wbuf, 0, DEPTH * 4096);
+
+	/* let the probing of the new disk pass */
+	while (__q_wait_cmd(t, &res, 500) >= 0)
+		;
+
+	/* 1MB apart, so that the writes are not merged */
+	t->nr_writes = nr_writes;
+	for (int i = 0; i < nr_writes; i++)
+		io_uring_prep_write(get_sqe(&t->writes), t->bfd,
+				    t->wbuf + i * 4096, 4096, (__u64)i << 20);
+	if (io_uring_submit(&t->writes) != nr_writes)
+		return KSFT_FAIL;
+	return KSFT_PASS;
+}
+
+static int q_expect_cmd(struct qtest *t, int want)
+{
+	int res, tag = q_wait_cmd(t, &res);
+
+	if (tag >= 0 && res != want) {
+		fprintf(stderr, "io command of tag %d: %d, expected %d\n",
+			tag, res, want);
+		return -1;
+	}
+	return tag;
+}
+
+/* all writes have to complete in full within @timeout_ms */
+static int q_writes_done(struct qtest *t, int timeout_ms)
+{
+	struct __kernel_timespec ts = {
+		.tv_sec = timeout_ms / 1000,
+		.tv_nsec = (timeout_ms % 1000) * 1000000LL,
+	};
+	struct io_uring_cqe *cqe;
+
+	while (t->nr_writes) {
+		if (io_uring_wait_cqe_timeout(&t->writes, &cqe, &ts))
+			return KSFT_FAIL;
+		if (cqe->res != 4096) {
+			fprintf(stderr, "write: %d\n", cqe->res);
+			return KSFT_FAIL;
+		}
+		io_uring_cqe_seen(&t->writes, cqe);
+		t->nr_writes--;
+	}
+	return KSFT_PASS;
+}
+
+/* a failed QUIESCE_DEV must not have aborted or completed anything */
+static int q_nothing_changed(struct qtest *t)
+{
+	struct io_uring_cqe *cqe;
+	int res, tag = __q_wait_cmd(t, &res, 0);
+
+	if (tag >= 0) {
+		fprintf(stderr, "failed QUIESCE_DEV completed io command of tag %d: %d\n",
+			tag, res);
+		return KSFT_FAIL;
+	}
+	if (io_uring_peek_cqe(&t->writes, &cqe) != -EAGAIN) {
+		fprintf(stderr, "write completed early: %d\n", cqe->res);
+		return KSFT_FAIL;
+	}
+	return expect_err("state after failed QUIESCE_DEV", dev_state(),
+			  UBLK_S_DEV_LIVE);
+}
+
+static void q_server_exit(struct qtest *t)
+{
+	if (t->ring_live)
+		io_uring_queue_exit(&t->ring);
+	t->ring_live = false;
+	close_cdev();
+}
+
+static int q_wait_state(int want)
+{
+	int state = -1;
+
+	for (int i = 0; i < 50 && state != want; i++) {
+		usleep(100000);
+		state = dev_state();
+	}
+	return expect_err("device state", state, want);
+}
+
+/*
+ * The server owns nothing now: QUIESCE_DEV has to succeed and abort every
+ * command, so the server can go and the device gets QUIESCED. QUIESCE_DEV
+ * on the quiesced device changes nothing.
+ */
+static int q_quiesce_all(struct qtest *t)
+{
+	int aborted, res, ret = -EBUSY;
+
+	/* -EBUSY: a request which isn't from the test came in, serve it */
+	for (int i = 0; i < 5 && ret == -EBUSY; i++) {
+		ret = ublk_ctrl_quiesce_dev(ctrl(), 1000);
+		if (ret == -EBUSY && __q_wait_cmd(t, &res, 0) >= 0)
+			break;
+	}
+	ret = expect_err("QUIESCE_DEV", ret, 0);
+	if (ret)
+		return ret;
+	aborted = reap_aborts(&t->ring, DEPTH);
+	printf("%d/%d commands aborted\n", aborted, DEPTH);
+	if (aborted != DEPTH)
+		return KSFT_FAIL;
+	q_server_exit(t);
+	ret = q_wait_state(UBLK_S_DEV_QUIESCED);
+	for (int i = 0; i < 2 && !ret; i++)
+		ret = expect_err("QUIESCE_DEV when quiesced",
+				 ublk_ctrl_quiesce_dev(ctrl(), 2000), 0);
+	return ret;
+}
+
+static void q_teardown(struct qtest *t)
+{
+	/*
+	 * The server first: STOP_DEV waits for the requests it owns. Then
+	 * STOP_DEV, which fails the writes parked for recovery: closing
+	 * their ring waits for them. And DEL_DEV waits until the block
+	 * device is closed.
+	 */
+	q_server_exit(t);
+	if (dev_id >= 0)
+		ublk_ctrl_stop_dev(ctrl());
+	if (t->writes_live)
+		io_uring_queue_exit(&t->writes);
+	if (t->bfd >= 0)
+		close(t->bfd);
+	cleanup();
+	free(t->wbuf);
+}
+
+static int __test_quiesce_get_data(struct qtest *t)
+{
+	int tag, ret = q_setup(t, UBLK_F_NEED_GET_DATA, 1);
+
+	if (ret)
+		return ret;
+	tag = q_expect_cmd(t, UBLK_IO_RES_NEED_GET_DATA);
+	if (tag < 0)
+		return KSFT_FAIL;
+
+	ret = expect_err("QUIESCE_DEV, request waits for NEED_GET_DATA",
+			 ublk_ctrl_quiesce_dev(ctrl(), 300), -EBUSY) ?:
+		q_nothing_changed(t);
+	if (ret)
+		return ret;
+
+	q_io_cmd(t, UBLK_U_IO_NEED_GET_DATA, tag, 0, q_buf_addr(t, tag));
+	io_uring_submit(&t->ring);
+	if (q_expect_cmd(t, UBLK_IO_RES_OK) != tag)
+		return KSFT_FAIL;
+	q_io_cmd(t, UBLK_U_IO_COMMIT_AND_FETCH_REQ, tag, 4096,
+		 q_buf_addr(t, tag));
+	io_uring_submit(&t->ring);
+	return q_writes_done(t, 3000) ?: q_quiesce_all(t);
+}
+
+static int __test_quiesce_held_buf(struct qtest *t)
+{
+	int tag, ret = q_setup(t, UBLK_F_SUPPORT_ZERO_COPY, 1);
+
+	if (ret)
+		return ret;
+	tag = q_expect_cmd(t, UBLK_IO_RES_OK);
+	if (tag < 0)
+		return KSFT_FAIL;
+
+	q_io_cmd(t, UBLK_U_IO_REGISTER_IO_BUF, tag, 0, 0);
+	io_uring_submit(&t->ring);
+	if (q_expect_cmd(t, 0) != tag)
+		return KSFT_FAIL;
+	/* committed, but the registered buffer keeps the request alive */
+	q_io_cmd(t, UBLK_U_IO_COMMIT_AND_FETCH_REQ, tag, 4096, 0);
+	io_uring_submit(&t->ring);
+
+	ret = expect_err("QUIESCE_DEV, committed request holds its buffer",
+			 ublk_ctrl_quiesce_dev(ctrl(), 300), -EBUSY) ?:
+		q_nothing_changed(t);
+	if (ret)
+		return ret;
+
+	if (io_uring_unregister_buffers(&t->ring))
+		return KSFT_FAIL;
+	return q_writes_done(t, 3000) ?: q_quiesce_all(t);
+}
+
+static int __test_quiesce_all_busy(struct qtest *t)
+{
+	int tags[DEPTH], ret = q_setup(t, 0, DEPTH);
+
+	if (ret)
+		return ret;
+	for (int i = 0; i < DEPTH; i++) {
+		tags[i] = q_expect_cmd(t, UBLK_IO_RES_OK);
+		if (tags[i] < 0)
+			return KSFT_FAIL;
+	}
+
+	ret = expect_err("QUIESCE_DEV, every tag is busy",
+			 ublk_ctrl_quiesce_dev(ctrl(), 300), -EBUSY) ?:
+		q_nothing_changed(t);
+	if (ret)
+		return ret;
+
+	for (int i = 0; i < DEPTH; i++)
+		q_io_cmd(t, UBLK_U_IO_COMMIT_AND_FETCH_REQ, tags[i], 4096,
+			 q_buf_addr(t, tags[i]));
+	io_uring_submit(&t->ring);
+	return q_writes_done(t, 3000) ?: q_quiesce_all(t);
+}
+
+struct quiesce_arg {
+	pthread_barrier_t go;
+	int ret;
+	bool done;
+};
+
+/* QUIESCE_DEV with no timeout: returns when the server is done, or gone */
+static void *quiesce_fn(void *data)
+{
+	struct quiesce_arg *a = data;
+
+	ctrl();
+	pthread_barrier_wait(&a->go);
+	a->ret = ublk_ctrl_quiesce_dev(ctrl(), 0);
+	__atomic_store_n(&a->done, true, __ATOMIC_RELEASE);
+	ctrl_put();
+	return NULL;
+}
+
+/* start QUIESCE_DEV in a thread, and check that it does wait */
+static int quiesce_start(struct quiesce_arg *a, pthread_t *thread)
+{
+	memset(a, 0, sizeof(*a));
+	pthread_barrier_init(&a->go, NULL, 2);
+	pthread_create(thread, NULL, quiesce_fn, a);
+	pthread_barrier_wait(&a->go);
+	usleep(300000);
+	if (__atomic_load_n(&a->done, __ATOMIC_ACQUIRE)) {
+		fprintf(stderr, "QUIESCE_DEV did not wait for the request: %d\n",
+			a->ret);
+		pthread_join(*thread, NULL);
+		return KSFT_FAIL;
+	}
+	return KSFT_PASS;
+}
+
+static int __test_quiesce_server_exit(struct qtest *t)
+{
+	struct quiesce_arg a;
+	pthread_t thread;
+	int ret = q_setup(t, 0, 1);
+
+	if (ret)
+		return ret;
+	if (q_expect_cmd(t, UBLK_IO_RES_OK) < 0)
+		return KSFT_FAIL;
+	ret = quiesce_start(&a, &thread);
+	if (ret)
+		return ret;
+
+	/* the server goes away with the request: its release aborts it */
+	q_server_exit(t);
+	pthread_join(thread, NULL);
+	return expect_err("QUIESCE_DEV, server exited", a.ret, 0) ?:
+		q_wait_state(UBLK_S_DEV_QUIESCED);
+}
+
+static int __test_quiesce_killed(struct qtest *t)
+{
+	int tag, res, status, ret = q_setup(t, 0, 1);
+	pid_t pid;
+
+	if (ret)
+		return ret;
+	tag = q_expect_cmd(t, UBLK_IO_RES_OK);
+	if (tag < 0)
+		return KSFT_FAIL;
+
+	pid = fork();
+	if (pid < 0)
+		return KSFT_FAIL;
+	if (!pid) {
+		/* the parent's control ring is not for us */
+		ctrl_dev = NULL;
+		_exit(ublk_ctrl_quiesce_dev(ctrl(), 0) ? 1 : 0);
+	}
+	usleep(300000);
+	if (waitpid(pid, &status, WNOHANG)) {
+		fprintf(stderr, "QUIESCE_DEV did not wait for the request\n");
+		return KSFT_FAIL;
+	}
+	kill(pid, SIGKILL);
+	waitpid(pid, &status, 0);
+
+	ret = q_nothing_changed(t);
+	if (ret)
+		return ret;
+	q_io_cmd(t, UBLK_U_IO_COMMIT_AND_FETCH_REQ, tag, 4096,
+		 q_buf_addr(t, tag));
+	io_uring_submit(&t->ring);
+	ret = q_writes_done(t, 3000);
+	if (ret)
+		return ret;
+	/* a QUIESCE_DEV which is still waiting would cancel the commands now */
+	tag = __q_wait_cmd(t, &res, 500);
+	if (tag >= 0) {
+		fprintf(stderr, "killed QUIESCE_DEV completed io command of tag %d: %d\n",
+			tag, res);
+		return KSFT_FAIL;
+	}
+	return q_quiesce_all(t);
+}
+
+#define QUIESCE_TEST(name)					\
+static int test_##name(void)					\
+{								\
+	struct qtest t;						\
+	int ret = __test_##name(&t);				\
+								\
+	q_teardown(&t);						\
+	return ret;						\
+}
+
+QUIESCE_TEST(quiesce_get_data)
+QUIESCE_TEST(quiesce_held_buf)
+QUIESCE_TEST(quiesce_all_busy)
+QUIESCE_TEST(quiesce_server_exit)
+QUIESCE_TEST(quiesce_killed)
+
 static const struct {
 	const char *name;
 	int (*fn)(void);
@@ -924,6 +1377,11 @@ static const struct {
 	{ "race_async_fetch",	test_race_async_fetch },
 	{ "stop_attached",	test_stop_attached },
 	{ "stop_live_restart",	test_stop_live_restart },
+	{ "quiesce_get_data",	test_quiesce_get_data },
+	{ "quiesce_held_buf",	test_quiesce_held_buf },
+	{ "quiesce_all_busy",	test_quiesce_all_busy },
+	{ "quiesce_server_exit", test_quiesce_server_exit },
+	{ "quiesce_killed",	test_quiesce_killed },
 };
 
 int main(int argc, char **argv)
