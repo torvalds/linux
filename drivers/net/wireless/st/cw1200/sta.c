@@ -23,6 +23,7 @@
 #endif
 
 static void cw1200_do_join(struct cw1200_common *priv);
+static void __cw1200_do_unjoin(struct cw1200_common *priv);
 static void cw1200_do_unjoin(struct cw1200_common *priv);
 
 static int cw1200_upload_beacon(struct cw1200_common *priv);
@@ -1170,7 +1171,7 @@ static void cw1200_join_complete(struct cw1200_common *priv)
 	if (priv->join_complete_status) {
 		priv->join_status = CW1200_JOIN_STATUS_PASSIVE;
 		cw1200_update_listening(priv, priv->listening);
-		cw1200_do_unjoin(priv);
+		__cw1200_do_unjoin(priv);
 		ieee80211_connection_loss(priv->vif);
 	} else {
 		if (priv->mode == NL80211_IFTYPE_ADHOC)
@@ -1375,15 +1376,14 @@ void cw1200_join_timeout(struct work_struct *work)
 		wsm_unlock_tx(priv);
 }
 
-static void cw1200_do_unjoin(struct cw1200_common *priv)
+static void __cw1200_do_unjoin(struct cw1200_common *priv)
 {
 	struct wsm_reset reset = {
 		.reset_statistics = true,
 	};
 
-	cancel_delayed_work_sync(&priv->join_timeout);
+	lockdep_assert_held(&priv->conf_mutex);
 
-	mutex_lock(&priv->conf_mutex);
 	priv->join_pending = false;
 
 	if (atomic_read(&priv->scan.in_progress)) {
@@ -1391,16 +1391,16 @@ static void cw1200_do_unjoin(struct cw1200_common *priv)
 			wiphy_dbg(priv->hw->wiphy, "Delayed unjoin is already scheduled.\n");
 		else
 			priv->delayed_unjoin = true;
-		goto done;
+		return;
 	}
 
 	priv->delayed_link_loss = false;
 
 	if (!priv->join_status)
-		goto done;
+		return;
 
 	if (priv->join_status == CW1200_JOIN_STATUS_AP)
-		goto done;
+		return;
 
 	cancel_work_sync(&priv->update_filtering_work);
 	cancel_work_sync(&priv->set_beacon_wakeup_period_work);
@@ -1431,8 +1431,14 @@ static void cw1200_do_unjoin(struct cw1200_common *priv)
 	       sizeof(priv->firmware_ps_mode));
 
 	pr_debug("[STA] Unjoin completed.\n");
+}
 
-done:
+static void cw1200_do_unjoin(struct cw1200_common *priv)
+{
+	cancel_delayed_work_sync(&priv->join_timeout);
+
+	mutex_lock(&priv->conf_mutex);
+	__cw1200_do_unjoin(priv);
 	mutex_unlock(&priv->conf_mutex);
 }
 
