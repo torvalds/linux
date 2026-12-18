@@ -702,8 +702,8 @@ static void ionic_flush_qs(struct ionic_ibdev *dev)
 
 	list_for_each_entry_safe(qp, qp_tmp, &flush_list, ibkill_flush_ent) {
 		ionic_flush_qp(dev, qp);
-		kref_put(&qp->qp_kref, ionic_qp_complete);
 		list_del(&qp->ibkill_flush_ent);
+		kref_put(&qp->qp_kref, ionic_qp_complete);
 	}
 
 	/* Notify completions */
@@ -716,8 +716,8 @@ static void ionic_flush_qs(struct ionic_ibdev *dev)
 
 	list_for_each_entry_safe(cq, cq_tmp, &flush_list, ibkill_flush_ent) {
 		ionic_notify_flush_cq(cq);
-		kref_put(&cq->cq_kref, ionic_cq_complete);
 		list_del(&cq->ibkill_flush_ent);
+		kref_put(&cq->cq_kref, ionic_cq_complete);
 	}
 }
 
