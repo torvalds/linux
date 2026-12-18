@@ -20,6 +20,7 @@
 #include <uapi/linux/btf.h>
 #include <linux/ctype.h>
 #include <linux/filter.h>
+#include <linux/sched/isolation.h>
 #include <linux/sched/signal.h>
 #include <linux/skbuff.h>
 #include <linux/static_call.h>
@@ -1245,6 +1246,8 @@ DEFINE_PER_CPU(bool, bpf_pred_dirty);
 
 static DEFINE_MUTEX(pack_mutex);
 static LIST_HEAD(pack_list);
+/* Never freed, since a new cBPF pack interrupts all CPUs; for systems with nohz_full= CPUs */
+static struct bpf_prog_pack *first_cbpf_pack;
 
 /*
  * Held by the readers of dirty_map. The map is cleaned before the flush,
@@ -1375,6 +1378,8 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 	pos = 0;
 	if (unpriv_cbpf) {
 		pack->unpriv_cbpf = true;
+		if (housekeeping_enabled(HK_TYPE_KERNEL_NOISE) && !first_cbpf_pack)
+			first_cbpf_pack = pack;
 		/* Any CPU could have run eBPF or a module at these addresses */
 		for_each_possible_cpu(cpu)
 			WRITE_ONCE(per_cpu(bpf_pred_dirty, cpu), true);
@@ -1439,7 +1444,8 @@ void bpf_prog_pack_free(void *ptr, u32 size)
 
 	bitmap_clear(pack->bitmap, pos, nbits);
 
-	if (bitmap_find_next_zero_area(pack->bitmap, BPF_PROG_CHUNK_COUNT, 0,
+	if (pack != first_cbpf_pack &&
+	    bitmap_find_next_zero_area(pack->bitmap, BPF_PROG_CHUNK_COUNT, 0,
 				       BPF_PROG_CHUNK_COUNT, 0) == 0) {
 		list_del(&pack->list);
 		bpf_jit_free_exec(pack->ptr);
