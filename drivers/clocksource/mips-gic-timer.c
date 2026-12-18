@@ -283,10 +283,7 @@ static void gic_clocksource_promote(struct work_struct *work)
 		return;
 
 	WRITE_ONCE(gic_use_local_counter, true);
-
-#ifdef CONFIG_GENERIC_GETTIMEOFDAY
 	gic_clocksource.vdso_clock_mode = VDSO_CLOCKMODE_GIC;
-#endif
 
 	if (mips_cm_revision() >= CM_REV_CM3 || !IS_ENABLED(CONFIG_CPU_FREQ)) {
 		sched_clock_register(mips_cm_is64 ?
