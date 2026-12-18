@@ -743,6 +743,12 @@ static netdev_tx_t hix5hd2_net_xmit(struct sk_buff *skb, struct net_device *dev)
 	u32 cmd;
 	int ret;
 
+#if (MAX_SKB_FRAGS > SG_MAX_SKB_FRAGS)
+	if (skb_shinfo(skb)->nr_frags > SG_MAX_SKB_FRAGS)
+		if (skb_linearize(skb))
+			goto drop;
+#endif
+
 	/* software write pointer */
 	pos = dma_cnt(readl_relaxed(priv->base + TX_BQ_WR_ADDR));
 	if (unlikely(priv->tx_skb[pos])) {
@@ -759,20 +765,14 @@ static netdev_tx_t hix5hd2_net_xmit(struct sk_buff *skb, struct net_device *dev)
 
 	if (skb_shinfo(skb)->nr_frags) {
 		ret = hix5hd2_fill_sg_desc(priv, skb, pos);
-		if (unlikely(ret)) {
-			dev_kfree_skb_any(skb);
-			dev->stats.tx_dropped++;
-			return NETDEV_TX_OK;
-		}
+		if (unlikely(ret))
+			goto drop;
 		addr = priv->tx_ring.phys_addr + pos * sizeof(struct sg_desc);
 	} else {
 		addr = dma_map_single(priv->dev, skb->data, skb->len,
 				      DMA_TO_DEVICE);
-		if (unlikely(dma_mapping_error(priv->dev, addr))) {
-			dev_kfree_skb_any(skb);
-			dev->stats.tx_dropped++;
-			return NETDEV_TX_OK;
-		}
+		if (unlikely(dma_mapping_error(priv->dev, addr)))
+			goto drop;
 	}
 	desc->buff_addr = cpu_to_le32(addr);
 
@@ -789,6 +789,11 @@ static netdev_tx_t hix5hd2_net_xmit(struct sk_buff *skb, struct net_device *dev)
 	dev->stats.tx_bytes += skb->len;
 	netdev_sent_queue(dev, skb->len);
 
+	return NETDEV_TX_OK;
+
+drop:
+	dev_kfree_skb_any(skb);
+	dev->stats.tx_dropped++;
 	return NETDEV_TX_OK;
 }
 
