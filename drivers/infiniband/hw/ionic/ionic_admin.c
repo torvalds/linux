@@ -763,7 +763,7 @@ static void ionic_kill_ibdev(struct ionic_ibdev *dev, bool fatal_path)
 	atomic_set(&dev->admin_state, IONIC_ADMIN_KILLED);
 }
 
-void ionic_kill_rdma_admin(struct ionic_ibdev *dev, bool fatal_path)
+static void __ionic_kill_rdma_admin(struct ionic_ibdev *dev, bool fatal_path)
 {
 	enum ionic_admin_state old_state;
 	unsigned long irqflags = 0;
@@ -810,12 +810,18 @@ void ionic_kill_rdma_admin(struct ionic_ibdev *dev, bool fatal_path)
 	ionic_kill_ibdev(dev, fatal_path);
 }
 
+void ionic_kill_rdma_admin(struct ionic_ibdev *dev, bool fatal_path)
+{
+	__ionic_kill_rdma_admin(dev, fatal_path);
+	cancel_work_sync(&dev->reset_work);
+}
+
 static void ionic_reset_work(struct work_struct *ws)
 {
 	struct ionic_ibdev *dev =
 		container_of(ws, struct ionic_ibdev, reset_work);
 
-	ionic_kill_rdma_admin(dev, true);
+	__ionic_kill_rdma_admin(dev, true);
 }
 
 static bool ionic_next_eqe(struct ionic_eq *eq, struct ionic_v1_eqe *eqe)
