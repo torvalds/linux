@@ -403,10 +403,10 @@ static void bnxt_xdp_apply_cfg(struct bnxt *bp, int tx_xdp)
 
 static int bnxt_xdp_set(struct bnxt *bp, struct bpf_prog *prog)
 {
+	int old_tx_xdp, old_tx_per_tc, old_rx;
 	struct net_device *dev = bp->dev;
 	int tx_xdp = 0, rc, tc;
 	struct bpf_prog *old;
-	int old_tx_xdp;
 
 	netdev_assert_locked(dev);
 
@@ -440,6 +440,8 @@ static int bnxt_xdp_set(struct bnxt *bp, struct bpf_prog *prog)
 		bnxt_close_nic(bp, true, false);
 
 	old_tx_xdp = bp->tx_nr_rings_xdp;
+	old_tx_per_tc = bp->tx_nr_rings_per_tc;
+	old_rx = bp->rx_nr_rings;
 	old = xchg(&bp->xdp_prog, prog);
 	bnxt_xdp_apply_cfg(bp, tx_xdp);
 
@@ -448,6 +450,8 @@ static int bnxt_xdp_set(struct bnxt *bp, struct bpf_prog *prog)
 		/* a detach cannot be undone, only an attach */
 		if (rc && prog) {
 			WRITE_ONCE(bp->xdp_prog, old);
+			bp->rx_nr_rings = old_rx;
+			bp->tx_nr_rings_per_tc = old_tx_per_tc;
 			bnxt_xdp_apply_cfg(bp, old_tx_xdp);
 			return rc;
 		}
