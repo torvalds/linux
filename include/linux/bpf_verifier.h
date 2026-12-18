@@ -2616,8 +2616,8 @@ static inline int bpf_get_spi(s32 off)
  * frame may reach that deep. Only a JIT that lays out such frames may go
  * beyond MAX_BPF_STACK, the interpreter's frame size, and only one whose
  * tail calls let the target set up its own frame: without subprogram
- * tail calls, do_misc_fixups() gives every program with tail calls a
- * MAX_BPF_STACK frame, which a deeper frame would overrun.
+ * tail calls, bpf_prog_jit_compile() gives every program with tail calls a
+ * frame of fixed size, which a deeper frame would overrun.
  */
 static inline u32 bpf_prog_stack_limit(const struct bpf_prog *prog)
 {

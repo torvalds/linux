@@ -3106,7 +3106,9 @@ static bool bpf_prog_select_interpreter(struct bpf_prog *fp)
 {
 	bool select_interpreter = false;
 #ifndef CONFIG_BPF_JIT_ALWAYS_ON
-	u32 stack_depth = max_t(u32, fp->aux->stack_depth, 1);
+	/* The target of a tail call runs in the frame of the caller */
+	u32 min_depth = fp->aux->tail_call_reachable ? MAX_BPF_STACK : 1;
+	u32 stack_depth = max(fp->aux->stack_depth, min_depth);
 	u32 idx = (round_up(stack_depth, 32) / 32) - 1;
 
 	/* may_goto may cause stack size > 512, leading to idx out-of-bounds.
@@ -3184,6 +3186,14 @@ static struct bpf_prog *bpf_prog_jit_compile(struct bpf_verifier_env *env, struc
 {
 #ifdef CONFIG_BPF_JIT
 	struct bpf_prog *orig_prog;
+
+	/*
+	 * A JIT without subprog tail calls can run the target in the frame of
+	 * the caller. On top of MAX_BPF_STACK the target needs 8 bytes for
+	 * may_goto and 24 bytes for inlined bpf_loop().
+	 */
+	if (prog->aux->tail_call_reachable && !bpf_jit_supports_subprog_tailcalls())
+		prog->aux->stack_depth = MAX_BPF_STACK + 32;
 
 	prog->aux->uses_arena_insns = bpf_prog_has_arena_insns(prog);
 	if (!bpf_prog_need_blind(prog))
