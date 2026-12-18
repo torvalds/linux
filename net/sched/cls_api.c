@@ -1520,6 +1520,7 @@ int tcf_block_get_ext(struct tcf_block **p_block, struct Qdisc *q,
 			NL_SET_ERR_MSG(extack, "block dev insert failed");
 			goto err_dev_insert;
 		}
+		ei->dev_ifindex = dev->ifindex;
 	}
 
 	*p_block = block;
@@ -1565,12 +1566,10 @@ EXPORT_SYMBOL(tcf_block_get);
 void tcf_block_put_ext(struct tcf_block *block, struct Qdisc *q,
 		       struct tcf_block_ext_info *ei)
 {
-	struct net_device *dev = qdisc_dev(q);
-
 	if (!block)
 		return;
 	if (tcf_block_tracks_dev(block, ei))
-		xa_erase(&block->ports, dev->ifindex);
+		xa_erase(&block->ports, ei->dev_ifindex);
 	tcf_chain0_head_change_cb_del(block, ei);
 	tcf_block_owner_del(block, q, ei->binder_type);
 
