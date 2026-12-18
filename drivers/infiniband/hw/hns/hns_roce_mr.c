@@ -318,8 +318,10 @@ struct ib_mr *hns_roce_rereg_user_mr(struct ib_mr *ibmr, int flags, u64 start,
 
 	ret = hns_roce_destroy_hw_ctx(hr_dev, HNS_ROCE_CMD_DESTROY_MPT,
 				      mtpt_idx);
-	if (ret)
-		ibdev_warn_ratelimited(ib_dev, "failed to destroy MPT, ret = %d.\n", ret);
+	if (ret) {
+		ibdev_err_ratelimited(ib_dev, "failed to destroy MPT, ret = %d.\n", ret);
+		goto free_cmd_mbox;
+	}
 
 	mr->enabled = 0;
 	mr->iova = virt_addr;
