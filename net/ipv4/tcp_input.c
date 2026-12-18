@@ -5590,6 +5590,11 @@ end:
 		if (tcp_is_sack(tp))
 			tcp_grow_window(sk, skb, false);
 		skb_condense(skb);
+		/* Covered skbs were freed after our reservation, and
+		 * sk_mem_reclaim() might have consumed it.
+		 * Make sure sk->sk_forward_alloc can not become negative.
+		 */
+		sk_forced_mem_schedule(sk, skb->truesize);
 		skb_set_owner_r(skb, sk);
 	}
 	/* Net growth: coalescing can charge nothing, and covered skbs
