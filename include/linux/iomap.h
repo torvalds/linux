@@ -602,8 +602,6 @@ struct iomap_writepage_ctx {
 	void			*wb_ctx;	/* pending writeback context */
 };
 
-struct iomap_ioend *iomap_init_ioend(struct inode *inode, struct bio *bio,
-		loff_t file_offset, u16 ioend_flags);
 struct iomap_ioend *iomap_split_ioend(struct iomap_ioend *ioend,
 		unsigned int max_len, bool is_append);
 void iomap_finish_ioends(struct iomap_ioend *ioend, int error);
@@ -627,6 +625,16 @@ void iomap_bounce_read(struct iomap_ioend *orig_ioend, unsigned int minsize,
 		void (*submit_ioend)(struct iomap_ioend *ioend));
 void iomap_bounce_read_end_io(struct iomap_ioend *ioend, struct bio *orig_bio,
 		int error);
+
+/*
+ * Initialize the ioend for the bio before submitting.  The file system
+ * needs to provide a bio_set with enough room for an ioend.
+ */
+#ifdef CONFIG_BLOCK
+#define IOMAP_SUBMIT_F_IOEND		(1U << 0)
+#else
+#define IOMAP_SUBMIT_F_IOEND		0
+#endif
 
 struct iomap_read_folio_ctx {
 	const struct iomap_read_ops *ops;
@@ -662,6 +670,11 @@ struct iomap_read_ops {
 	 * can be allocated from the provided bio_set.
 	 */
 	struct bio_set *bio_set;
+
+	/*
+	 * Optional, for IOMAP_SUBMIT_F_* flags.
+	 */
+	unsigned int submit_flags;
 };
 
 /*
@@ -685,6 +698,11 @@ struct iomap_dio_ops {
 	 * iomap_dio_bio_end_io.
 	 */
 	struct bio_set *bio_set;
+
+	/*
+	 * Optional, for IOMAP_SUBMIT_F_* flags.
+	 */
+	unsigned int submit_flags;
 };
 
 /*

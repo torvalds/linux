@@ -29,4 +29,9 @@ static inline bool iomap_bio_has_room(const struct iomap *iomap,
 u32 iomap_finish_ioend_buffered_read(struct iomap_ioend *ioend);
 u32 iomap_finish_ioend_direct(struct iomap_ioend *ioend);
 
+void iomap_read_submit(const struct iomap_iter *iter,
+		struct iomap_read_folio_ctx *ctx);
+struct iomap_ioend *iomap_init_ioend(struct inode *inode, struct bio *bio,
+		loff_t file_offset, u16 ioend_flags);
+
 #endif /* _IOMAP_INTERNAL_H */
