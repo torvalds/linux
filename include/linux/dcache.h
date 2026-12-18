@@ -391,10 +391,10 @@ static inline bool dget_not_dead(struct dentry *dentry)
 /* dentry->d_inode->i_lock must be held by caller */
 static inline bool dget_alias_ilocked(struct dentry *dentry)
 {
-	if (likely(!(READ_ONCE(dentry->d_flags) & DCACHE_NORCU))) {
-		lockref_get(&dentry->d_lockref);
-		return true;
-	}
+	// ->i_lock keeps an alias from being killed but it may not have any
+	// references.
+	if (likely(!(READ_ONCE(dentry->d_flags) & DCACHE_NORCU)))
+		return dget_not_dead(dentry);
 	// NORCU dentries with zero refcount MUST NOT be grabbed
 	spin_lock(&dentry->d_lock);
 	if (dentry->d_lockref.count > 0) {

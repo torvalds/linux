@@ -1238,7 +1238,8 @@ static struct dentry * __d_find_dir_alias(struct inode *inode)
 	if (hlist_empty(&inode->i_dentry))
 		return NULL;
 	alias = hlist_entry(inode->i_dentry.first, struct dentry, d_alias);
-	lockref_get(&alias->d_lockref);
+	if (!dget_alias_ilocked(alias))
+		return NULL;
 	return alias;
 }
 
