@@ -1307,9 +1307,9 @@ void ionic_destroy_rdma_admin(struct ionic_ibdev *dev)
 
 			cancel_work_sync(&aq->work);
 
-			__ionic_destroy_rdma_adminq(dev, aq);
 			if (vcq)
 				ionic_destroy_rdma_admincq(dev, vcq);
+			__ionic_destroy_rdma_adminq(dev, aq);
 		}
 
 		kfree(dev->aq_vec);
