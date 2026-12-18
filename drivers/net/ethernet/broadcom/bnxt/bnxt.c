@@ -8362,7 +8362,7 @@ static void bnxt_check_rss_tbl_lost(struct bnxt *bp, int old_rx, int new_rx)
 
 static int bnxt_get_avail_msix(struct bnxt *bp, int num);
 
-static int __bnxt_reserve_rings(struct bnxt *bp)
+static int __bnxt_reserve_rings(struct bnxt *bp, bool irq_re_init)
 {
 	struct bnxt_en_dev *edev = bp->edev[BNXT_AUXDEV_RDMA];
 	struct bnxt_hw_rings hwr = {0};
@@ -8375,7 +8375,7 @@ static int __bnxt_reserve_rings(struct bnxt *bp)
 	if (!bnxt_need_reserve_rings(bp))
 		return 0;
 
-	if (BNXT_NEW_RM(bp) && !bnxt_ulp_registered(edev)) {
+	if (BNXT_NEW_RM(bp) && !bnxt_ulp_registered(edev) && irq_re_init) {
 		ulp_msix = bnxt_get_avail_msix(bp, bp->ulp_num_msix_want);
 		if (!ulp_msix)
 			bnxt_set_ulp_stat_ctxs(bp, 0);
@@ -8471,9 +8471,11 @@ static int __bnxt_reserve_rings(struct bnxt *bp)
 		struct bnxt_hw_resc *hw_resc;
 
 		hw_resc = &bp->hw_resc;
-		resv_msix = hw_resc->resv_irqs - bp->cp_nr_rings;
-		ulp_msix = min_t(int, resv_msix, ulp_msix);
-		bnxt_set_ulp_msix_num(bp, ulp_msix);
+		if (irq_re_init) {
+			resv_msix = hw_resc->resv_irqs - bp->cp_nr_rings;
+			ulp_msix = min_t(int, resv_msix, ulp_msix);
+			bnxt_set_ulp_msix_num(bp, ulp_msix);
+		}
 		resv_ctx = hw_resc->resv_stat_ctxs  - bp->cp_nr_rings;
 		ulp_ctxs = min(resv_ctx, bnxt_get_ulp_stat_ctxs(bp));
 		bnxt_set_ulp_stat_ctxs(bp, ulp_ctxs);
@@ -11999,7 +12001,7 @@ int bnxt_reserve_rings(struct bnxt *bp, bool irq_re_init)
 			irq_cleared = true;
 		}
 	}
-	rc = __bnxt_reserve_rings(bp);
+	rc = __bnxt_reserve_rings(bp, irq_re_init);
 	if (irq_cleared) {
 		if (!rc)
 			rc = bnxt_init_int_mode(bp);
@@ -17301,7 +17303,7 @@ static int bnxt_set_dflt_rings(struct bnxt *bp, bool sh)
 		bnxt_set_dflt_ulp_stat_ctxs(bp);
 	}
 
-	rc = __bnxt_reserve_rings(bp);
+	rc = __bnxt_reserve_rings(bp, true);
 	if (rc && rc != -ECOMM)
 		netdev_warn(bp->dev, "Unable to reserve tx rings\n");
 
@@ -17311,7 +17313,7 @@ static int bnxt_set_dflt_rings(struct bnxt *bp, bool sh)
 
 	/* Rings may have been trimmed, re-reserve the trimmed rings. */
 	if (bnxt_need_reserve_rings(bp)) {
-		rc = __bnxt_reserve_rings(bp);
+		rc = __bnxt_reserve_rings(bp, true);
 		if (rc && rc != -ECOMM)
 			netdev_warn(bp->dev, "2nd rings reservation failed.\n");
 		bnxt_adj_tx_rings(bp);
