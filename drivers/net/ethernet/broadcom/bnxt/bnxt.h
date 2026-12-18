@@ -2501,8 +2501,9 @@ struct bnxt {
 	 pci_channel_offline((bp)->pdev))
 
 	struct bnxt_irq	*irq_tbl;
-	/* Protects irq_tbl and the vector number entries.  Writers hold
-	 * netdev_lock and irq_tbl_lock during run-time.  Readers hold either.
+	/* Protects irq_tbl, the vector number entries, and irq_tbl_size.
+	 * Writers hold netdev_lock and irq_tbl_lock during run-time.  Readers
+	 * hold either.
 	 */
 	struct mutex	irq_tbl_lock;
 
@@ -2515,6 +2516,7 @@ struct bnxt {
 	 */
 	unsigned long		*ring_affinity_set;
 	int			max_irqs;
+	int			irq_tbl_size;
 	int			total_irqs;
 	int			ulp_num_msix_want;
 	u8			mac_addr[ETH_ALEN];

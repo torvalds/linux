@@ -11730,6 +11730,9 @@ static int bnxt_change_msix(struct bnxt *bp, int total)
 
 	mutex_lock(&bp->irq_tbl_lock);
 
+	if (!bp->irq_tbl || total > bp->irq_tbl_size)
+		goto msix_done;
+
 	/* add MSIX to the end if needed */
 	for (i = bp->total_irqs; i < total; i++) {
 		map = pci_msix_alloc_irq_at(bp->pdev, i, NULL);
@@ -11886,7 +11889,7 @@ static int bnxt_init_int_mode(struct bnxt *bp)
 
 	tbl_size = total_vecs;
 	if (pci_msix_can_alloc_dyn(bp->pdev))
-		tbl_size = max;
+		tbl_size = bp->max_irqs;
 	irq_tbl = kzalloc_objs(*bp->irq_tbl, tbl_size);
 	if (!irq_tbl) {
 		rc = -ENOMEM;
@@ -11910,12 +11913,17 @@ static int bnxt_init_int_mode(struct bnxt *bp)
 
 	mutex_lock(&bp->irq_tbl_lock);
 	bp->irq_tbl = irq_tbl;
+	bp->irq_tbl_size = tbl_size;
 	mutex_unlock(&bp->irq_tbl_lock);
 	return 0;
 
 msix_setup_exit:
 	netdev_err(bp->dev, "bnxt_init_int_mode err: %x\n", rc);
 	kfree(irq_tbl);
+	mutex_lock(&bp->irq_tbl_lock);
+	bp->total_irqs = 0;
+	bp->irq_tbl_size = 0;
+	mutex_unlock(&bp->irq_tbl_lock);
 	pci_free_irq_vectors(bp->pdev);
 	return rc;
 }
@@ -11927,6 +11935,8 @@ static void bnxt_clear_int_mode(struct bnxt *bp)
 
 	kfree(bp->irq_tbl);
 	bp->irq_tbl = NULL;
+	bp->total_irqs = 0;
+	bp->irq_tbl_size = 0;
 	mutex_unlock(&bp->irq_tbl_lock);
 }
 
@@ -11969,8 +11979,9 @@ int bnxt_reserve_rings(struct bnxt *bp, bool irq_re_init)
 
 	if (irq_re_init && BNXT_NEW_RM(bp) && irqs_required != bp->total_irqs) {
 		irq_change = true;
-		if (!pci_msix_can_alloc_dyn(bp->pdev)) {
-			bnxt_ulp_irq_stop(bp);
+		if (!pci_msix_can_alloc_dyn(bp->pdev) || !bp->irq_tbl) {
+			if (bp->irq_tbl)
+				bnxt_ulp_irq_stop(bp);
 			bnxt_clear_int_mode(bp);
 			irq_cleared = true;
 		}
@@ -13173,7 +13184,9 @@ static int bnxt_hwrm_if_change(struct bnxt *bp, bool up)
 				set_bit(BNXT_STATE_ABORT_ERR, &bp->state);
 				return rc;
 			}
-			/* IRQ will be initialized later in bnxt_request_irq()*/
+			/* IRQ will be initialized later in bnxt_request_irq()
+			 * or bnxt_reserve_rings().
+			 */
 			bnxt_clear_int_mode(bp);
 		}
 		rc = bnxt_cancel_reservations(bp, fw_reset);
@@ -15385,7 +15398,7 @@ int bnxt_check_rings(struct bnxt *bp, int tx, int rx, bool sh, int tcs,
 			hwr.cp += bnxt_get_ulp_msix_num(bp);
 			hwr.cp = min_t(int, hwr.cp, bnxt_get_max_func_irqs(bp));
 		}
-		if (hwr.cp > bp->total_irqs) {
+		if (bp->irq_tbl && hwr.cp > bp->total_irqs) {
 			int old_total = bp->total_irqs;
 			int total_msix = bnxt_change_msix(bp, hwr.cp);
 
@@ -18115,7 +18128,7 @@ static void bnxt_io_resume(struct pci_dev *pdev)
 			err = bnxt_open(netdev);
 		} else {
 			err = bnxt_reserve_rings(bp, true);
-			if (!err)
+			if (!err && !bp->irq_tbl)
 				err = bnxt_init_int_mode(bp);
 		}
 	}
