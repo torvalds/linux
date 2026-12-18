@@ -3019,9 +3019,8 @@ check_calls:
 			continue;
 #endif
 		ip = chain->ips[j];
-		if (ip < PERF_CONTEXT_MAX)
-                       ++nr_entries;
-		else if (callchain_param.order != ORDER_CALLEE) {
+		if (ip >= PERF_CONTEXT_MAX &&
+		    callchain_param.order != ORDER_CALLEE) {
 			err = find_prev_cpumode(chain, thread, cursor, parent,
 						root_al, &cpumode, j, symbols);
 			if (err)
@@ -3054,6 +3053,8 @@ check_calls:
 						false, NULL, NULL, 0, symbols);
 				if (err)
 					return (err < 0) ? err : 0;
+				if (++nr_entries >= max_stack)
+					break;
 			}
 		}
 
@@ -3063,6 +3064,9 @@ check_calls:
 
 		if (err)
 			return (err < 0) ? err : 0;
+
+		if (ip < PERF_CONTEXT_MAX)
+			++nr_entries;
 	}
 
 	return 0;
