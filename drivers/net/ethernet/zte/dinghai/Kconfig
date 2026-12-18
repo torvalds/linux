@@ -22,6 +22,7 @@ if DINGHAI
 
 config DINGHAI_PF
     tristate "ZTE DingHai PF (Physical Function) driver"
+    depends on PCI_MSI
     help
       This driver supports ZTE DingHai PCI Express Ethernet
       adapters (PF).
