@@ -2879,17 +2879,20 @@ static void ublk_cancel_cmd(struct ublk_queue *ubq, u16 tag,
 		return;
 
 	/*
-	 * Don't try to cancel this command if the request is started for
+	 * Don't try to cancel this command if the request is in flight for
 	 * avoiding race between io_uring_cmd_done() and
 	 * io_uring_cmd_complete_in_task().
 	 *
-	 * Either the started request will be aborted via __ublk_abort_rq(),
-	 * then this uring_cmd is canceled next time, or it will be done in
+	 * Either the request will be aborted via __ublk_abort_rq(), then
+	 * this uring_cmd is canceled next time, or it will be done in
 	 * task work function ublk_dispatch_req() because io_uring guarantees
 	 * that ublk_dispatch_req() is always called
+	 *
+	 * A completed request isn't in the way: ublk has ended it, and it
+	 * may wait for a post-flush while this command is fetched again.
 	 */
 	req = blk_mq_tag_to_rq(ub->tag_set.tags[ubq->q_id], tag);
-	if (req && blk_mq_request_started(req) && req->tag == tag)
+	if (req && blk_mq_rq_state(req) == MQ_RQ_IN_FLIGHT && req->tag == tag)
 		return;
 
 	ublk_complete_cancelled_cmd(ubq, io, issue_flags);
