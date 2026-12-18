@@ -1536,7 +1536,7 @@ static bool tp_prog_is_valid_access(int off, int size, enum bpf_access_type type
 				    const struct bpf_prog *prog,
 				    struct bpf_insn_access_aux *info)
 {
-	if (off < sizeof(void *) || off >= PERF_MAX_TRACE_SIZE)
+	if (off < (int)sizeof(void *) || off >= PERF_MAX_TRACE_SIZE)
 		return false;
 	if (type != BPF_READ)
 		return false;
