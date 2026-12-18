@@ -145,11 +145,14 @@ TC_INDIRECT_SCOPE int tcf_gate_act(struct sk_buff *skb,
 	}
 
 	if (gact->current_max_octets >= 0) {
-		gact->current_entry_octets += qdisc_pkt_len(skb);
-		if (gact->current_entry_octets > gact->current_max_octets) {
+		u64 octets = gact->current_entry_octets;
+
+		octets += qdisc_pkt_len(skb);
+		if (octets > gact->current_max_octets) {
 			spin_unlock(&gact->tcf_lock);
 			goto overlimit;
 		}
+		gact->current_entry_octets = octets;
 	}
 	spin_unlock(&gact->tcf_lock);
 
