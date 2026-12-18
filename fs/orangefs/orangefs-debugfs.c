@@ -748,6 +748,17 @@ static void debug_mask_to_string(void *mask, int type)
 	memset(debug_string, 0, ORANGEFS_MAX_DEBUG_STRING_LEN);
 
 	/*
+	 * cdm_array is installed by ORANGEFS_DEV_CLIENT_STRING.
+	 * ORANGEFS_DEV_DEBUG accepts CLIENT_MASK before that. A client
+	 * that does so would make check_amalgam_keyword() index a NULL
+	 * table. There is nothing to match yet.
+	 */
+	if (type && !cdm_array) {
+		strscpy(client_debug_string, "none");
+		goto out;
+	}
+
+	/*
 	 * Some keywords, like "all" or "verbose", are amalgams of
 	 * numerous other keywords. Make a special check for those
 	 * before grinding through the whole mask only to find out
