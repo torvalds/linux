@@ -2203,7 +2203,7 @@ static struct fuse_conn *fuse_get_conn_for_passthrough(struct file *file)
 	if (IS_ERR(fud))
 		return ERR_CAST(fud);
 
-	if (!smp_load_acquire(&fud->chan->initialized))
+	if (!smp_load_acquire(&fud->chan->initialized) || !READ_ONCE(fud->chan->connected))
 		return ERR_PTR(-ENOTCONN);
 
 	return fud->chan->conn;
