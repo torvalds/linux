@@ -263,9 +263,9 @@ static void update_mqd(struct mqd_manager *mm, void *mqd,
 	if (mm->dev->kfd->cwsr_enabled)
 		m->cp_hqd_ctx_save_control = 0;
 	if (minfo) {
-		if (minfo->update_flag == UPDATE_FLAG_PERFCOUNT_ENABLE)
+		if (minfo->update_flag & UPDATE_FLAG_PERFCOUNT_ENABLE)
 			m->compute_perfcount_enable = 1;
-		else if (minfo->update_flag == UPDATE_FLAG_PERFCOUNT_DISABLE)
+		else if (minfo->update_flag & UPDATE_FLAG_PERFCOUNT_DISABLE)
 			m->compute_perfcount_enable = 0;
 	}
 
