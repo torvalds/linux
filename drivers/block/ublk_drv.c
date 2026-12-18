@@ -5488,6 +5488,7 @@ static int ublk_ctrl_quiesce_dev(struct ublk_device *ub,
 {
 	/* zero means wait forever */
 	u64 timeout_ms = header->data[0];
+	struct file *file = NULL;
 	struct gendisk *disk;
 	int ret = -ENODEV;
 
@@ -5516,15 +5517,23 @@ static int ublk_ctrl_quiesce_dev(struct ublk_device *ub,
 	if (!timeout_ms)
 		timeout_ms = UINT_MAX;
 	ret = ublk_wait_for_idle_io(ub, timeout_ms);
+	/* no release, so no new ublk server, until the cancel is done */
+	if (!ret)
+		file = ublk_get_ch_file(ub);
 
 put_disk:
 	ublk_put_disk(disk);
 unlock:
 	mutex_unlock(&ub->mutex);
 
-	/* Cancel pending uring_cmd */
-	if (!ret)
+	/*
+	 * Cancel pending uring_cmd, without ub->mutex: see ublk_stop_dev().
+	 * No ublk char device means no server, and nothing to cancel.
+	 */
+	if (file) {
 		ublk_cancel_dev(ub);
+		fput(file);
+	}
 	return ret;
 }
 
