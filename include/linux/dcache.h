@@ -71,12 +71,12 @@ extern const struct qstr dotdot_name;
  * large memory footprint increase).
  */
 #ifdef CONFIG_64BIT
-# define DNAME_INLINE_WORDS 5 /* 192 bytes */
+# define DNAME_INLINE_WORDS 6 /* 192 bytes */
 #else
 # ifdef CONFIG_SMP
-#  define DNAME_INLINE_WORDS 9 /* 128 bytes */
+#  define DNAME_INLINE_WORDS 10 /* 128 bytes */
 # else
-#  define DNAME_INLINE_WORDS 11 /* 128 bytes */
+#  define DNAME_INLINE_WORDS 12 /* 128 bytes */
 # endif
 #endif
 
@@ -104,12 +104,11 @@ struct dentry {
 	struct inode *d_inode;		/* Where the name belongs to - NULL is
 					 * negative */
 	union shortname_store d_shortname;
-	/* --- cacheline 1 boundary (64 bytes) was 32 bytes ago --- */
+	/* --- cacheline 1 boundary (64 bytes) was 40 bytes ago --- */
 
 	/* Ref lookup also touches following */
 	const struct dentry_operations *d_op;
 	struct super_block *d_sb;	/* The root of the dentry tree */
-	unsigned long d_time;		/* used by d_revalidate */
 	void *d_fsdata;			/* fs-specific data */
 	/* --- cacheline 2 boundary (128 bytes) --- */
 	struct lockref d_lockref;	/* per-dentry lock and refcount

@@ -1556,3 +1556,11 @@ the block device is still flushed, so the filesystem decides what its
 writeback still writes. Without a journal refusing only the inodes while
 the data and the bitmaps go out loses data. A remount to read-only must not
 mark the filesystem clean in that state.
+
+---
+
+**mandatory**
+
+->d_time is gone. Filesystems that kept a timestamp or a verifier for
+->d_revalidate() in it now keep it in ->d_fsdata or in what ->d_fsdata points
+to.
