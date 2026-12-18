@@ -994,6 +994,37 @@ void d_mark_dontcache(struct inode *inode)
 EXPORT_SYMBOL(d_mark_dontcache);
 
 /*
+ * The part of fast_dput() that needs ->d_lock. @ret is what
+ * lockref_put_return() returned. If it is negative the lockless decrement
+ * failed and we decrement under ->d_lock. The caller holds rcu_read_lock() and
+ * we drop it. Returns what fast_dput() returns.
+ */
+static noinline bool fast_dput_slowpath(struct dentry *dentry, int ret)
+{
+	spin_lock(&dentry->d_lock);
+	rcu_read_unlock();
+	if (ret < 0) {
+		if (WARN_ON_ONCE(lockref_is_dead_or_zero(&dentry->d_lockref))) {
+			spin_unlock(&dentry->d_lock);
+			return true;
+		}
+		dentry->d_lockref.count--;
+	}
+
+	/*
+	 * Did somebody else grab a reference to it in the meantime, and
+	 * we're no longer the last user after all? Alternatively, somebody
+	 * else could have killed it and marked it dead. Either way, we
+	 * don't need to do anything else.
+	 */
+	if (dentry->d_lockref.count || retain_dentry(dentry, true)) {
+		spin_unlock(&dentry->d_lock);
+		return true;
+	}
+	return false;
+}
+
+/*
  * Try to do a lockless dput(), and return whether that was successful.
  *
  * If unsuccessful, we return false, having already taken the dentry lock.
@@ -1017,16 +1048,8 @@ static inline bool fast_dput(struct dentry *dentry)
 	 * by somebody else, the fast path has failed. We will need to
 	 * get the lock, and then check the count again.
 	 */
-	if (unlikely(ret < 0)) {
-		spin_lock(&dentry->d_lock);
-		rcu_read_unlock();
-		if (WARN_ON_ONCE(lockref_is_dead_or_zero(&dentry->d_lockref))) {
-			spin_unlock(&dentry->d_lock);
-			return true;
-		}
-		dentry->d_lockref.count--;
-		goto locked;
-	}
+	if (unlikely(ret < 0))
+		return fast_dput_slowpath(dentry, ret);
 
 	/*
 	 * If we weren't the last ref, we're done.
@@ -1052,21 +1075,7 @@ static inline bool fast_dput(struct dentry *dentry)
 	 * Get the lock, then.  We've already decremented the refcount to 0,
 	 * but we'll need to re-check the situation after getting the lock.
 	 */
-	spin_lock(&dentry->d_lock);
-	rcu_read_unlock();
-
-	/*
-	 * Did somebody else grab a reference to it in the meantime, and
-	 * we're no longer the last user after all? Alternatively, somebody
-	 * else could have killed it and marked it dead. Either way, we
-	 * don't need to do anything else.
-	 */
-locked:
-	if (dentry->d_lockref.count || retain_dentry(dentry, true)) {
-		spin_unlock(&dentry->d_lock);
-		return true;
-	}
-	return false;
+	return fast_dput_slowpath(dentry, ret);
 }
 
 static void finish_dput(struct dentry *dentry)
@@ -1108,7 +1117,7 @@ static void finish_dput(struct dentry *dentry)
  */
 void dput(struct dentry *dentry)
 {
-	if (!dentry)
+	if (unlikely(!dentry))
 		return;
 	might_sleep();
 	if (likely(fast_dput(dentry)))
