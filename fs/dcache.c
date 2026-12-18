@@ -697,7 +697,7 @@ static void unlink_secondary_root(struct dentry *dentry)
 static inline void d_add_child(struct dentry *parent, struct dentry *child)
 {
 	if (hlist_empty(&parent->d_children))
-		parent->d_lockref.count++;
+		dget_dlock(parent);
 	hlist_add_head(&child->d_sib, &parent->d_children);
 }
 
@@ -1222,7 +1222,7 @@ repeat:
 	}
 	rcu_read_unlock();
 	BUG_ON(!ret->d_lockref.count);
-	ret->d_lockref.count++;
+	dget_dlock(ret);
 	spin_unlock(&ret->d_lock);
 	return ret;
 }
@@ -2865,8 +2865,7 @@ struct dentry *__d_lookup(const struct dentry *parent, const struct qstr *name)
 		if (!d_same_name(dentry, parent, name))
 			goto next;
 
-		dentry->d_lockref.count++;
-		found = dentry;
+		found = dget_dlock(dentry);
 		spin_unlock(&dentry->d_lock);
 		break;
 next:
