@@ -1954,10 +1954,10 @@ out_fb_release:
 void via_fb_pci_remove(struct pci_dev *pdev)
 {
 	DEBUG_MSG(KERN_INFO "via_pci_remove!\n");
-	fb_dealloc_cmap(&viafbinfo->cmap);
 	unregister_framebuffer(viafbinfo);
 	if (viafb_dual_fb)
 		unregister_framebuffer(viafbinfo1);
+	fb_dealloc_cmap(&viafbinfo->cmap);
 	viafb_remove_proc(viaparinfo->shared);
 	i2c_bus_free(viaparinfo->shared);
 	framebuffer_release(viafbinfo);
