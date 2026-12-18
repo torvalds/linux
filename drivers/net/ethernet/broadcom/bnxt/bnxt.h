@@ -2501,6 +2501,11 @@ struct bnxt {
 	 pci_channel_offline((bp)->pdev))
 
 	struct bnxt_irq	*irq_tbl;
+	/* Protects irq_tbl and the vector number entries.  Writers hold
+	 * netdev_lock and irq_tbl_lock during run-time.  Readers hold either.
+	 */
+	struct mutex	irq_tbl_lock;
+
 	/* IRQ affinity, indexed by completion ring. Kept across IRQ
 	 * reallocation, the MSI-X vector index is not stable.
 	 */

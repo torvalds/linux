@@ -11728,11 +11728,13 @@ static int bnxt_change_msix(struct bnxt *bp, int total)
 	struct msi_map map;
 	int i;
 
+	mutex_lock(&bp->irq_tbl_lock);
+
 	/* add MSIX to the end if needed */
 	for (i = bp->total_irqs; i < total; i++) {
 		map = pci_msix_alloc_irq_at(bp->pdev, i, NULL);
 		if (map.index < 0)
-			return bp->total_irqs;
+			goto msix_done;
 		bp->irq_tbl[i].vector = map.virq;
 		bp->total_irqs++;
 	}
@@ -11745,6 +11747,8 @@ static int bnxt_change_msix(struct bnxt *bp, int total)
 		bp->irq_tbl[i - 1].vector = 0;
 		bp->total_irqs--;
 	}
+msix_done:
+	mutex_unlock(&bp->irq_tbl_lock);
 	return bp->total_irqs;
 }
 
@@ -11849,6 +11853,17 @@ static int bnxt_get_num_msix(struct bnxt *bp)
 static int bnxt_init_int_mode(struct bnxt *bp)
 {
 	int i, total_vecs, max, rc, min = 1, ulp_msix, tx_cp, tbl_size;
+	struct bnxt_irq *irq_tbl = NULL;
+
+	if (bp->irq_tbl) {
+		netdev_err(bp->dev, "%s: IRQ table already valid\n", __func__);
+		mutex_lock(&bp->irq_tbl_lock);
+		kfree(bp->irq_tbl);
+		bp->irq_tbl = NULL;
+		mutex_unlock(&bp->irq_tbl_lock);
+		rc = -EINVAL;
+		goto msix_setup_exit;
+	}
 
 	total_vecs = bnxt_get_num_msix(bp);
 	max = bnxt_get_max_func_irqs(bp);
@@ -11872,14 +11887,14 @@ static int bnxt_init_int_mode(struct bnxt *bp)
 	tbl_size = total_vecs;
 	if (pci_msix_can_alloc_dyn(bp->pdev))
 		tbl_size = max;
-	bp->irq_tbl = kzalloc_objs(*bp->irq_tbl, tbl_size);
-	if (!bp->irq_tbl) {
+	irq_tbl = kzalloc_objs(*bp->irq_tbl, tbl_size);
+	if (!irq_tbl) {
 		rc = -ENOMEM;
 		goto msix_setup_exit;
 	}
 
 	for (i = 0; i < total_vecs; i++)
-		bp->irq_tbl[i].vector = pci_irq_vector(bp->pdev, i);
+		irq_tbl[i].vector = pci_irq_vector(bp->pdev, i);
 
 	bp->total_irqs = total_vecs;
 	/* Trim rings based upon num of vectors allocated */
@@ -11893,22 +11908,26 @@ static int bnxt_init_int_mode(struct bnxt *bp)
 			  max_t(int, tx_cp, bp->rx_nr_rings) :
 			  tx_cp + bp->rx_nr_rings;
 
+	mutex_lock(&bp->irq_tbl_lock);
+	bp->irq_tbl = irq_tbl;
+	mutex_unlock(&bp->irq_tbl_lock);
 	return 0;
 
 msix_setup_exit:
 	netdev_err(bp->dev, "bnxt_init_int_mode err: %x\n", rc);
-	kfree(bp->irq_tbl);
-	bp->irq_tbl = NULL;
+	kfree(irq_tbl);
 	pci_free_irq_vectors(bp->pdev);
 	return rc;
 }
 
 static void bnxt_clear_int_mode(struct bnxt *bp)
 {
+	mutex_lock(&bp->irq_tbl_lock);
 	pci_free_irq_vectors(bp->pdev);
 
 	kfree(bp->irq_tbl);
 	bp->irq_tbl = NULL;
+	mutex_unlock(&bp->irq_tbl_lock);
 }
 
 int bnxt_reserve_rings(struct bnxt *bp, bool irq_re_init)
@@ -17539,6 +17558,7 @@ static int bnxt_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 	mutex_init(&bp->hwrm_cmd_lock);
 	mutex_init(&bp->link_lock);
+	mutex_init(&bp->irq_tbl_lock);
 
 	rc = bnxt_fw_init_one_p1(bp);
 	if (rc)
