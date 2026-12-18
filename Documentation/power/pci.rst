@@ -1069,8 +1069,8 @@ to decrement the device's runtime PM usage counter in its probe callback
 function.  If it doesn't do that, the counter will always be different from
 zero for the device and it will never be runtime-suspended.  The simplest
 way to do that is by calling pm_runtime_put_noidle(), but if the driver
-wants to schedule an autosuspend right away, for example, it may call
-pm_runtime_put_autosuspend() instead for this purpose.  Generally, it
+wants to schedule an (auto)suspend right away, for example, it may call
+pm_runtime_put() instead for this purpose.  Generally, it
 just needs to call a function that decrements the devices usage counter
 from its probe routine to make runtime PM work for the device.
 

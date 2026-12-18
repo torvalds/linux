@@ -338,7 +338,6 @@ It is safe to execute the following helper functions from interrupt context:
 - pm_runtime_put_noidle()
 - pm_runtime_put()
 - pm_runtime_put_autosuspend()
-- __pm_runtime_put_autosuspend()
 - pm_runtime_enable()
 - pm_suspend_ignore_children()
 - pm_runtime_set_active()
@@ -406,8 +405,9 @@ probe. This can happen with systems such as the network device layer.
 It may be desirable to suspend the device once ->probe() has finished.
 Therefore the driver core uses the asynchronous pm_request_idle() to submit a
 request to execute the subsystem-level idle callback for the device at that
-time.  A driver that makes use of the runtime autosuspend feature may want to
-update the last busy mark before returning from ->probe().
+time.  Because pm_request_idle() updates the last busy mark automatically,
+drivers using autosuspend do not need to update it before returning from
+->probe().
 
 Moreover, the driver core prevents runtime PM callbacks from racing with the bus
 notifier callback in __device_release_driver(), which is necessary because the
@@ -430,7 +430,8 @@ in ->probe(). Usually this means calling pm_runtime_disable() etc.
 Alternatively, drivers can use devm_pm_runtime_enable() during probe, which
 automatically takes care of calling pm_runtime_disable() upon driver detachment.
 Any pm_runtime_use_autosuspend() calls in a driver will be automatically undone
-on driver exit.
+on driver exit. See also the Examples in `Section 10`_ for some effective
+strategies for driver teardown.
 
 The user space can effectively disallow the driver of the device to power manage
 it at run time by changing the value of its /sys/devices/.../power/control
@@ -627,19 +628,35 @@ registration the length should be controlled by user space, using the
 /sys/devices/.../power/autosuspend_delay_ms attribute.
 
 In order to use autosuspend, subsystems or drivers must call
-pm_runtime_use_autosuspend() (preferably before registering the device), and
-thereafter they should use the various \*_autosuspend() helper functions
-instead of the non-autosuspend counterparts::
+pm_runtime_use_autosuspend() (preferably before registering the device).
 
-	Instead of: pm_runtime_suspend    use: pm_runtime_autosuspend;
-	Instead of: pm_schedule_suspend   use: pm_request_autosuspend;
-	Instead of: pm_runtime_put        use: pm_runtime_put_autosuspend;
-	Instead of: pm_runtime_put_sync   use: pm_runtime_put_sync_autosuspend.
+Historically, the runtime PM documentation has also recommended using
+autosuspend-suffixed versions of many helper functions.  These are largely
+obsolete, as they behave nearly identically to their non-suffixed counterparts.
+Avoid using them in new code:
 
-Drivers may also continue to use the non-autosuspend helper functions; they
-will behave normally, which means sometimes taking the autosuspend delay into
-account (see pm_runtime_idle()). The autosuspend variants of the functions also
-call pm_runtime_mark_last_busy().
+=======================================  ============================================
+Preferred                                Deprecated
+=======================================  ============================================
+pm_runtime_put()                         pm_runtime_put_autosuspend()
+pm_runtime_put_sync()                    pm_runtime_put_sync_autosuspend()
+PM_RUNTIME_ACQUIRE()                     PM_RUNTIME_ACQUIRE_AUTOSUSPEND()
+PM_RUNTIME_ACQUIRE_IF_ENABLED()          PM_RUNTIME_ACQUIRE_IF_ENABLED_AUTOSUSPEND()
+``pm_runtime_active`` guard              ``pm_runtime_active_auto`` guard
+``pm_runtime_active_try`` guard          ``pm_runtime_active_auto_try`` guard
+``pm_runtime_active_try_enabled`` guard  ``pm_runtime_active_auto_try_enabled`` guard
+=======================================  ============================================
+
+There are a few exceptions still, where, for example, pm_runtime_suspend()
+ignores the autosuspend delay, so prefer pm_runtime_autosuspend() when using
+autosuspend:
+
+=======================================  ============================================
+Non-autosuspend                          Autosuspend
+=======================================  ============================================
+pm_runtime_suspend()                     pm_runtime_autosuspend()
+pm_schedule_suspend()                    pm_request_autosuspend()
+=======================================  ============================================
 
 Under some circumstances a driver or subsystem may want to prevent a device
 from autosuspending immediately, even though the usage counter is zero and the
@@ -655,7 +672,9 @@ The implementation is well suited for asynchronous use in interrupt contexts.
 However such use inevitably involves races, because the PM core can't
 synchronize ->runtime_suspend() callbacks with the arrival of I/O requests.
 This synchronization must be handled by the driver, using its private lock.
-Here is a schematic pseudo-code example::
+Here is a schematic pseudo-code example:
+
+.. code-block:: c
 
 	foo_read_or_write(struct foo_priv *foo, void *data)
 	{
@@ -672,7 +691,7 @@ Here is a schematic pseudo-code example::
 	{
 		lock(&foo->private_lock);
 		if (--foo->num_pending_requests == 0)
-			pm_runtime_put_autosuspend(&foo->dev);
+			pm_runtime_put(&foo->dev);
 		else
 			foo_process_next_request(foo);
 		unlock(&foo->private_lock);
@@ -702,7 +721,6 @@ Here is a schematic pseudo-code example::
 		lock(&foo->private_lock);
 		/* ... resume the device ... */
 		foo->is_suspended = 0;
-		pm_runtime_mark_last_busy(&foo->dev);
 		if (foo->num_pending_requests > 0)
 			foo_process_next_request(foo);
 		unlock(&foo->private_lock);
@@ -721,3 +739,529 @@ pm_runtime_autosuspend_expiration() from within the ->runtime_suspend()
 callback while holding its private lock.  If the function returns a nonzero
 value then the delay has not yet expired and the callback should return
 -EAGAIN.
+
+.. _Section 10:
+
+10. Example Driver Patterns
+===========================
+
+The runtime PM API is large and complex, but most device drivers follow a small
+set of canonical patterns when interacting with runtime PM. This section
+illustrates standard patterns for device probing, performing I/O, and handling
+interrupts.
+
+Probe and Initialization
+------------------------
+
+There are at least two general strategies regarding how to initialize a device
+in a driver that wants to use runtime PM: one in which the driver fully brings
+the device to an operational state before enabling runtime PM, and one in which
+the driver does not. We explore example driver patterns for those two approaches
+in the following two examples, and then explore an example with devres-based
+resource teardown and with autosuspend.
+
+Enabling a Fully Operational Device
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In this approach, a driver expects to find its device initially in a
+non-operational state, and it intends to bring the device into an operational
+state before enabling runtime PM. Such a device may initially be powered on to
+some extent (e.g., by a PM domain, which is powered on by the PM core), but it
+may still require device-specific initialization (e.g., clocks, regulators,
+device-specific programming) to become fully operational. Such a driver's
+probe() routine should perform any device-specific initialization, mark the
+device **active**, and then enable runtime PM. On probe() errors and in
+remove(), the driver should perform all these steps in reverse.
+
+.. code-block:: c
+
+	static int foo_initialize(struct platform_device *pdev)
+	{
+		/*
+		 * Perform device-specific initialization, to bring the device
+		 * into an operational state. For example, enable clocks, bring
+		 * device out of reset, etc.
+		 *
+		 * In some cases, one may choose to share this code with the
+		 * driver's .runtime_resume() implementation.
+		 */
+
+		[...]
+
+		return 0;
+	}
+
+	static int foo_teardown(struct platform_device *pdev)
+	{
+		/*
+		 * Perform device-specific teardown/power-down.
+		 *
+		 * In some cases, one may choose to share this code with the
+		 * driver's .runtime_suspend() implementation.
+		 */
+
+		[...]
+
+		return 0;
+	}
+
+	static int foo_probe(struct platform_device *pdev)
+	{
+		struct device *dev = &pdev->dev;
+		struct foo_priv *priv;
+		int ret;
+
+		priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+		if (!priv)
+			return -ENOMEM;
+
+		platform_set_drvdata(pdev, priv);
+
+		/* Acquire regulators, clocks, GPIOs, and register map... */
+		[...]
+
+		ret = foo_initialize(pdev);
+		if (ret)
+			return ret;
+
+		/*
+		 * The code above left hardware powered on and operational, so
+		 * tell the PM core that the device is active before enabling
+		 * runtime PM.
+		 */
+		pm_runtime_set_active(dev);
+
+		/* After this point, the device may suspend. */
+		pm_runtime_enable(dev);
+
+		/*
+		 * Perform remaining driver setup (e.g. register interrupts,
+		 * device nodes). If any step fails after enabling runtime PM,
+		 * we must unwind the PM initialization process.
+		 */
+		ret = foo_register_device(priv);
+		if (ret)
+			goto err_pm_disable;
+
+		/*
+		 * Upon successful return from ->probe(), the driver core
+		 * automatically executes pm_request_idle(dev), allowing the
+		 * device to suspend asynchronously if its usage counter is zero.
+		 */
+		return 0;
+
+	err_pm_disable:
+		/*
+		 * Ensure the device is active, so we tear it down from a
+		 * consistent state.
+		 */
+		pm_runtime_get_sync(dev);
+
+		/* Tear down in reverse order of initialization. */
+		pm_runtime_disable(dev);
+		pm_runtime_set_suspended(dev);
+		foo_teardown(pdev);
+
+		/* Drop the reference we acquired a few lines above. */
+		pm_runtime_put_noidle(dev);
+
+		return ret;
+	}
+
+	static void foo_remove(struct platform_device *pdev)
+	{
+		struct device *dev = &pdev->dev;
+		struct foo_priv *priv = platform_get_drvdata(pdev);
+
+		foo_unregister_device(priv);
+
+		/*
+		 * Ensure the device is active, so we tear it down from a
+		 * consistent state.
+		 */
+		pm_runtime_get_sync(dev);
+
+		pm_runtime_disable(dev);
+		pm_runtime_set_suspended(dev);
+		foo_teardown(pdev);
+
+		/* Drop the reference we acquired a few lines above. */
+		pm_runtime_put_noidle(dev);
+	}
+
+Drivers using this pattern should ensure that hardware is left back at its
+initial state upon driver remove() or probe() error. This generally means
+unwinding any resource acquisition and undoing any programming sequences in
+reverse of the order performed in probe(). However, runtime PM has additional
+state to consider -- the device may potentially be either **active** or
+**suspended** during teardown, even if the device is otherwise currently unused.
+Consider, for example, if user space configured
+``/sys/devices/.../power/control`` to ``on``, or if the device has not yet
+idled.
+
+Thus, ``foo_remove()`` and ``err_pm_disable`` first ensure the device is active,
+and then disable runtime PM and tear down the device to its initial probe()
+state.
+
+Note that for some devices (e.g., devices with an ACPI PM domain),
+foo_initialize() and foo_teardown() may be minimal or even empty, as the PM
+domain performed the power-on work. Such drivers may still follow this general
+pattern, but also may be even simpler in some cases.
+
+Also note that device-managed helpers such as devm_pm_runtime_enable() and
+devm_pm_runtime_set_active_enabled() exist, but they only call
+pm_runtime_disable() upon driver unbind; they do not take care of device quiesce
+and power-off. See the `Autosuspend and Device-Managed Probe`_ section below for
+how to encapsulate complete teardown in a custom devm action.
+
+Enabling a Device in a Non-Operational State
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+As an alternative approach, some drivers prefer to keep hardware powered off or
+in a low power non-operational state until actually needed, avoiding duplicate
+power sequencing logic between ->probe() and ->runtime_resume(), and potentially
+even avoiding unneeded power transitions during probe(). Because the initial
+runtime PM status of a device is suspended by default, the driver can enable
+runtime PM directly and rely on pm_runtime_resume_and_get() to trigger the
+->runtime_resume() callback when the driver needs to access hardware:
+
+.. code-block:: c
+
+	static int foo_runtime_suspend(struct device *dev)
+	{
+		struct foo_priv *priv = dev_get_drvdata(dev);
+
+		clk_disable_unprepare(priv->clk);
+		regulator_disable(priv->supply);
+
+		return 0;
+	}
+
+	static int foo_runtime_resume(struct device *dev)
+	{
+		struct foo_priv *priv = dev_get_drvdata(dev);
+		int ret;
+
+		ret = regulator_enable(priv->supply);
+		if (ret)
+			return ret;
+
+		ret = clk_prepare_enable(priv->clk);
+		if (ret) {
+			regulator_disable(priv->supply);
+			return ret;
+		}
+
+		return 0;
+	}
+
+	static int foo_probe(struct platform_device *pdev)
+	{
+		struct device *dev = &pdev->dev;
+		struct foo_priv *priv;
+		int ret;
+
+		priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+		if (!priv)
+			return -ENOMEM;
+
+		platform_set_drvdata(pdev, priv);
+
+		/* Acquire regulators, clocks, GPIOs, and register map... */
+		[...]
+
+		/*
+		 * Hardware starts in a non-operational state. The default
+		 * status is RPM_SUSPENDED, so no need for:
+		 * pm_runtime_set_suspended(dev);
+		 */
+
+		pm_runtime_enable(dev);
+
+		/*
+		 * Optional: power on the device via ->runtime_resume() to
+		 * verify device ID or perform initial hardware configuration.
+		 */
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0)
+			goto err_pm_disable;
+
+		ret = foo_verify_hardware_id(priv);
+		if (ret) {
+			pm_runtime_put_sync(dev);
+			goto err_pm_disable;
+		}
+
+		/*
+		 * Drop the usage counter, allowing ->runtime_suspend() to
+		 * power off the device until an I/O request arrives.
+		 */
+		pm_runtime_put(dev);
+
+		return 0;
+
+	err_pm_disable:
+		pm_runtime_disable(dev);
+		if (!pm_runtime_status_suspended(dev)) {
+			foo_runtime_suspend(dev);
+			pm_runtime_set_suspended(dev);
+		}
+		return ret;
+	}
+
+	static void foo_remove(struct platform_device *pdev)
+	{
+		struct device *dev = &pdev->dev;
+
+		pm_runtime_disable(dev);
+		if (!pm_runtime_status_suspended(dev)) {
+			foo_runtime_suspend(dev);
+			pm_runtime_set_suspended(dev);
+		}
+	}
+
+Similar to the previous example, drivers using this pattern also must exercise
+care when handling probe() errors or performing unbind/remove(), to ensure they
+clean up resources that they manage with runtime suspend/resume, and generally
+leave the device in the same state it was when the driver first probed. And
+again, one must consider that the device can be either **active** or
+**suspended** while unwinding. Typically, this may mean explicitly suspending
+the device if not already suspended.
+
+Note that this pattern requires ``CONFIG_PM``. When ``CONFIG_PM`` is disabled,
+pm_runtime_resume_and_get() returns 0 without calling ->runtime_resume(),
+leaving hardware unpowered. Drivers using this pattern should typically depend
+on ``CONFIG_PM``.
+
+Autosuspend and Device-Managed Probe
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If the driver wants to use autosuspend, it should first configure the
+autosuspend delay and enable autosuspend before enabling runtime PM.
+
+Additionally, drivers can use device-managed (``devm_*``) helpers to clean up
+resources on probe failure or driver unbind. This provides an alternative to
+writing complicated ``goto``-based error paths, with similar teardown code in
+remove(). Note that drivers must still exercise care to avoid assuming a
+particular runtime PM status in these cases; a device may be either **active**
+or **suspended**, and so ``devm``-based teardown code must be written
+accordingly.
+
+.. code-block:: c
+
+	static int foo_runtime_suspend(struct device *dev)
+	{
+		return foo_teardown(to_platform_device(dev));
+	}
+
+	static int foo_runtime_resume(struct device *dev)
+	{
+		return foo_initialize(to_platform_device(dev));
+	}
+
+	/* Tear-down action, for error handling or driver unbind. */
+	static void foo_poweroff_action(void *data)
+	{
+		struct device *dev = data;
+
+		/* Runtime PM is already disabled by this point. */
+
+		if (!pm_runtime_status_suspended(dev)) {
+			/*
+			 * Power device back off, in case device was left active.
+			 * e.g., leverage .runtime_suspend() routine:
+			 */
+			foo_runtime_suspend(dev);
+
+			pm_runtime_set_suspended(dev);
+		}
+	}
+
+	static int foo_probe(struct platform_device *pdev)
+	{
+		struct device *dev = &pdev->dev;
+		struct foo_priv *priv;
+		int ret;
+
+		priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+		if (!priv)
+			return -ENOMEM;
+
+		platform_set_drvdata(pdev, priv);
+
+		/* Acquire regulators, clocks, GPIOs, and register map... */
+		[...]
+
+		/* Power on and initialize hardware registers... */
+		ret = foo_initialize(pdev);
+		if (ret)
+			return ret;
+
+		pm_runtime_set_active(dev);
+
+		/*
+		 * Guarantee hardware is powered off upon unbind or probe error.
+		 * Register this action before devm_pm_runtime_enable() to
+		 * ensure runtime PM status is frozen by the time we tear down
+		 * here.
+		 */
+		ret = devm_add_action_or_reset(dev, foo_poweroff_action, dev);
+		if (ret)
+			return ret;
+
+		/* Set autosuspend delay (e.g., 2000 ms) and enable autosuspend. */
+		pm_runtime_set_autosuspend_delay(dev, 2000);
+		pm_runtime_use_autosuspend(dev);
+
+		/*
+		 * devm_pm_runtime_enable() ensures that pm_runtime_disable()
+		 * and pm_runtime_dont_use_autosuspend() are called upon driver
+		 * unbind.
+		 */
+		ret = devm_pm_runtime_enable(dev);
+		if (ret)
+			return ret;
+
+		return 0;
+	}
+
+Key points:
+
+* **Guaranteed Power-off on Detach**: Again similar to the previous examples, we
+  must exercise care in case the device was still active during probe failure or
+  driver unbind. In this case, we encapsulate the teardown using device-managed
+  actions.
+* **LIFO Teardown Ordering**: Because ``devm`` releases resources in reverse
+  order of registration (LIFO), registering foo_poweroff_action() before
+  devm_pm_runtime_enable() ensures that runtime PM is disabled first, and the
+  device is suspended *before* devm disables any clocks or regulators acquired
+  earlier in ->probe().
+* **Omission of ->remove()**: If all other resources in the driver are managed
+  with ``devm`` helpers, this eliminates both manual ``goto``-based unwinding in
+  ->probe() and the need for an explicit ->remove() callback.
+* **Initialization vs suspend/resume symmetry**: This example exploits the fact
+  that device-state initialization/teardown is often similar or identical to
+  runtime_resume()/runtime_suspend(), making it easier to perform appropriate
+  teardown in ``devm_`` teardown. If this is not the case, this becomes more
+  complicated, and ``devm_`` may not be the right approach to use.
+
+Performing I/O Operations
+-------------------------
+
+Before accessing hardware registers or initiating I/O transfers, drivers must
+ensure the device is active by calling pm_runtime_resume_and_get() or similar.
+
+Basic I/O
+~~~~~~~~~
+
+Work completion is signaled with pm_runtime_put(), which updates the
+last-access timestamp, drops the usage counter, and asynchronously requests an
+idle check and suspension (respecting any configured autosuspend delay) once
+the counter reaches zero.  It works for both autosuspend and non-autosuspend
+devices:
+
+.. code-block:: c
+
+	int foo_do_transfer(struct foo_priv *priv, void *buf, size_t count)
+	{
+		int ret;
+
+		ret = pm_runtime_resume_and_get(priv->dev);
+		if (ret < 0)
+			return ret;
+
+		/* Access hardware registers or perform data transfer... */
+		ret = foo_hardware_transfer(priv, buf, count);
+
+		/*
+		 * Update last_busy, drop usage counter, and request
+		 * asynchronous (auto)suspend if the counter reaches zero.
+		 */
+		pm_runtime_put(priv->dev);
+
+		return ret;
+	}
+
+Synchronous Completion
+~~~~~~~~~~~~~~~~~~~~~~
+
+When immediate suspension is desired -- such as before unregistering a device or
+during shutdown -- synchronous put helpers can be used instead of their
+asynchronous counterparts. Which helper to use depends on whether autosuspend is
+configured:
+
+* For non-autosuspend devices, use pm_runtime_put_sync().
+* For devices that use autosuspend, use pm_runtime_put_sync_suspend(), which
+  ignores any configured autosuspend delay and forces immediate suspension.
+
+However, note several important caveats when relying on synchronous runtime
+PM helpers for power-down:
+
+* **Parents and Suppliers**: While the target device itself is suspended
+  synchronously, the PM core handles idle notifications for parents and
+  device link suppliers asynchronously. As a result, parent devices or
+  power domain suppliers are not guaranteed to be powered off when the
+  function returns.
+* **User Policy ("Forbidden")**: Runtime PM helpers respect system policy.
+  If user space has set ``/sys/devices/.../power/control`` to ``on``
+  (pm_runtime_forbid()), the PM core holds an extra reference on the
+  device, meaning dropping the driver's usage counter will not trigger a
+  suspend.
+
+Because of these constraints, synchronous put helpers may not be suitable when a
+driver functionally requires hardware to be powered off synchronously (for
+example, to perform a hardware reset or power cycle). Such requirements may
+necessitate other methods, such as disabling runtime PM with
+pm_runtime_disable() and explicitly executing the hardware power-down sequence.
+
+Interrupt Handling with Conditional Get
+---------------------------------------
+
+Interrupt handlers (especially in atomic or hardirq context) cannot typically
+invoke pm_runtime_resume_and_get(), because runtime-resume may sleep. Moreover,
+if an interrupt arrives while the device is suspended or transitioning to low
+power (e.g., on a shared interrupt line or spurious wakeups), attempting to read
+hardware registers could trigger a bus fault or system hang.
+
+To handle this safely, drivers can conditionally acquire a runtime PM reference
+using pm_runtime_get_if_in_use() or pm_runtime_get_if_active():
+
+.. code-block:: c
+
+	static irqreturn_t foo_irq_handler(int irq, void *dev_id)
+	{
+		struct foo_priv *priv = dev_id;
+		irqreturn_t ret = IRQ_NONE;
+
+		/*
+		 * Check if the device is active before reading hardware
+		 * registers. If the device is suspended, this interrupt
+		 * cannot belong to us (or was already serviced).
+		 *
+		 * Note that this also will drop interrupts while runtime PM is
+		 * disabled.
+		 */
+		if (pm_runtime_get_if_active(priv->dev) <= 0)
+			return IRQ_NONE;
+
+		/* Hardware is active and usage count is incremented */
+		if (foo_has_pending_irq(priv)) {
+			foo_service_irq(priv);
+			ret = IRQ_HANDLED;
+		}
+
+		/*
+		 * Release the reference acquired by pm_runtime_get_if_active().
+		 * pm_runtime_put() updates last_busy and respects autosuspend
+		 * when enabled.
+		 */
+		pm_runtime_put(priv->dev);
+
+		return ret;
+	}
+
+Both pm_runtime_get_if_in_use() and pm_runtime_get_if_active() are safe to use
+from an interrupt routine. One example where a device might be active but not
+"in use" is if autosuspend is used. A device will stay active for a while with
+no users. If interrupts should still be serviced for a device in this state,
+pm_runtime_get_if_active() should be used.
