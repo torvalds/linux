@@ -3862,7 +3862,7 @@ br_multicast_leave_group(struct net_bridge_mcast *brmctx,
 	for (p = mlock_dereference(mp->ports, brmctx->br);
 	     p != NULL;
 	     p = mlock_dereference(p->next, brmctx->br)) {
-		if (p->key.port != pmctx->port)
+		if (!br_port_group_equal(p, pmctx->port, src))
 			continue;
 
 		if (!hlist_unhashed(&p->mglist) &&
