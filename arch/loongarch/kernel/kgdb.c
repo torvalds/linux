@@ -298,10 +298,15 @@ static int get_step_address(struct pt_regs *regs, unsigned long *next_addr)
 	char cj_val;
 	unsigned int si, si_l, si_h, rd, rj, cj;
 	unsigned long pc = instruction_pointer(regs);
-	union loongarch_instruction *ip = (union loongarch_instruction *)pc;
+	union loongarch_instruction insn, *ip = &insn;
 
 	if (pc & 3) {
 		pr_warn("%s: invalid pc 0x%lx\n", __func__, pc);
+		return -EINVAL;
+	}
+
+	if (larch_insn_read((void *)pc, &insn.word)) {
+		pr_warn_ratelimited("%s: failed to read pc 0x%lx\n", __func__, pc);
 		return -EINVAL;
 	}
 
