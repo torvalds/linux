@@ -361,7 +361,7 @@ static int xpcs_read_fault_c73(struct dw_xpcs *xpcs,
 
 static void xpcs_link_up_usxgmii(struct dw_xpcs *xpcs, int speed)
 {
-	int ret, speed_sel;
+	int ret, speed_sel, val;
 
 	switch (speed) {
 	case SPEED_10:
@@ -398,6 +398,16 @@ static void xpcs_link_up_usxgmii(struct dw_xpcs *xpcs, int speed)
 
 	ret = xpcs_modify_vpcs(xpcs, MDIO_CTRL1, DW_USXGMII_RST,
 			       DW_USXGMII_RST);
+	if (ret < 0)
+		goto out;
+
+	ret = read_poll_timeout(xpcs_read_vpcs, val,
+				val < 0 || !(val & DW_USXGMII_RST),
+				1000, 100000, true, xpcs, MDIO_CTRL1);
+	if (val < 0) {
+		ret = val;
+		goto out;
+	}
 	if (ret < 0)
 		goto out;
 
