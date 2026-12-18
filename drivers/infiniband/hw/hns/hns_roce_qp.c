@@ -806,6 +806,10 @@ static int alloc_qp_buf(struct hns_roce_dev *hr_dev, struct hns_roce_qp *hr_qp,
 		ibdev_err(ibdev, "failed to split WQE buf, ret = %d.\n", ret);
 		goto err_inline;
 	}
+
+	if (hr_qp->config & HNS_ROCE_RQ_INLINE_FLAGS)
+		buf_attr.user_access |= IB_ACCESS_LOCAL_WRITE;
+
 	ret = hns_roce_mtr_create(hr_dev, &hr_qp->mtr, &buf_attr,
 				  PAGE_SHIFT + hr_dev->caps.mtt_ba_pg_sz,
 				  udata, addr, false);
