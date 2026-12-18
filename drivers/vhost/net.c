@@ -820,11 +820,15 @@ static void handle_tx_copy(struct vhost_net *net, struct socket *sock)
 			err = vhost_net_build_xdp(nvq, &msg.msg_iter);
 			if (!err) {
 				goto done;
-			} else if (unlikely(err != -ENOSPC)) {
+			} else if (err == -ENOMEM) {
 				vhost_tx_batch(net, nvq, sock, &msg);
 				vhost_discard_vq_desc(vq, 1, ndesc);
 				vhost_net_enable_vq(net, vq);
 				break;
+			} else if (err != -ENOSPC) {
+				/* Bad packet: drop it, as sendmsg() would. */
+				pr_debug("Fail to build XDP buff: err %d\n", err);
+				goto done;
 			}
 
 			if (nvq->batched_xdp) {
