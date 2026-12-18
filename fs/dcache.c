@@ -489,16 +489,13 @@ static bool inode_notify_dead(struct inode *inode)
 }
 
 /*
- * Release the dentry's inode, using the filesystem
- * d_iput() operation if defined.
+ * Turn the dentry negative. The caller must hold ->d_lock and ->i_lock and
+ * has to call dentry_iput() after it has dropped them. Returns true if
+ * dentry_iput() has to call fsnotify_inoderemove().
  */
-static void dentry_unlink_inode(struct dentry * dentry)
-	__releases(dentry->d_lock)
-	__releases(dentry->d_inode->i_lock)
+static inline bool __dentry_unlink_inode(struct dentry *dentry,
+					 struct inode *inode)
 {
-	struct inode *inode = dentry->d_inode;
-	bool notify_dead;
-
 	raw_write_seqcount_begin(&dentry->d_seq);
 	__d_clear_type_and_inode(dentry);
 	__hlist_del(&dentry->d_alias);
@@ -508,15 +505,40 @@ static void dentry_unlink_inode(struct dentry * dentry)
 	 */
 	dentry->waiters = NULL;
 	raw_write_seqcount_end(&dentry->d_seq);
-	notify_dead = inode_notify_dead(inode);
-	spin_unlock(&dentry->d_lock);
-	spin_unlock(&inode->i_lock);
+	return inode_notify_dead(inode);
+}
+
+/*
+ * Release the inode of a dentry that __dentry_unlink_inode() has turned
+ * negative, using the filesystem d_iput() operation if defined.
+ * @notify_dead is what __dentry_unlink_inode() returned.
+ */
+static void dentry_iput(struct dentry *dentry, struct inode *inode,
+			bool notify_dead)
+{
 	if (notify_dead)
 		fsnotify_inoderemove(inode);
 	if (dentry->d_op && dentry->d_op->d_iput)
 		dentry->d_op->d_iput(dentry, inode);
 	else
 		iput(inode);
+}
+
+/*
+ * Release the dentry's inode, using the filesystem
+ * d_iput() operation if defined.
+ */
+static void dentry_unlink_inode(struct dentry *dentry)
+	__releases(dentry->d_lock)
+	__releases(dentry->d_inode->i_lock)
+{
+	struct inode *inode = dentry->d_inode;
+	bool notify_dead;
+
+	notify_dead = __dentry_unlink_inode(dentry, inode);
+	spin_unlock(&dentry->d_lock);
+	spin_unlock(&inode->i_lock);
+	dentry_iput(dentry, inode, notify_dead);
 }
 
 /*
