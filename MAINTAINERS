@@ -6772,7 +6772,7 @@ F:	tools/testing/selftests/filesystems/configfs/
 CONFIGFS [RUST]
 M:	Andreas Hindborg <a.hindborg@kernel.org>
 S:	Supported
-T:	git git://git.kernel.org/pub/scm/linux/kernel/git/a.hindborg/linux.git configfs-next
+T:	git git://git.kernel.org/pub/scm/linux/kernel/git/a.hindborg/configfs.git configfs-next
 F:	rust/kernel/configfs.rs
 F:	samples/rust/rust_configfs.rs
 
