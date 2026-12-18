@@ -932,27 +932,35 @@ static int get_mountpoint(struct dentry *dentry, struct pinned_mountpoint *m)
 
 	rwsem_assert_held_write(&namespace_sem);
 
-	if (d_mountpoint(dentry)) {
-		/* might be worth a WARN_ON() */
-		if (d_unlinked(dentry))
-			return -ENOENT;
+	mp = kmalloc_obj(struct mountpoint);
+	if (!mp)
+		return -ENOMEM;
+
+	/*
+	 * Exactly one processes may set d_mounted. A dentry that is a
+	 * mountpoint already goes through the same checks. The mounts left
+	 * on the root of a bind-mount keep DCACHE_MOUNTED on a name that
+	 * d_invalidate() took, or on one below it. And d_set_mounted()
+	 * clears DCACHE_UNCOVERED so the next d_invalidate() doesn't skip
+	 * what is mounted here.
+	 */
+	ret = d_set_mounted(dentry);
+	if (ret == -EBUSY) {
 		read_seqlock_excl(&mount_lock);
 		found = lookup_mountpoint(dentry, m);
 		read_sequnlock_excl(&mount_lock);
 		if (found)
 			return 0;
+
+		/*
+		 * The final mntput() of an unmounted tree dropped the last
+		 * cover without namespace_sem. DCACHE_MOUNTED is gone with
+		 * it and only we can set it again.
+		 */
+		ret = d_set_mounted(dentry);
+		if (WARN_ON_ONCE(ret == -EBUSY))
+			return -ENOENT;
 	}
-
-	mp = kmalloc_obj(struct mountpoint);
-	if (!mp)
-		return -ENOMEM;
-
-	/* Exactly one processes may set d_mounted */
-	ret = d_set_mounted(dentry);
-
-	/* Only we set DCACHE_MOUNTED and namespace_sem is held. */
-	if (WARN_ON_ONCE(ret == -EBUSY))
-		return -ENOENT;
 
 	/* The dentry is not available as a mountpoint? */
 	if (ret)
@@ -980,6 +988,9 @@ static void maybe_free_mountpoint(struct mountpoint *mp, struct list_head *list)
 		struct dentry *dentry = mp->m_dentry;
 		spin_lock(&dentry->d_lock);
 		dentry->d_flags &= ~DCACHE_MOUNTED;
+		/* the mark is for a name that is gone, see __d_rehash() */
+		if (!d_unhashed(dentry) && !cant_mount(dentry))
+			dentry->d_flags &= ~DCACHE_UNCOVERED;
 		spin_unlock(&dentry->d_lock);
 		dput_to_list(dentry, list);
 		hlist_del(&mp->m_hash);
@@ -2127,12 +2138,15 @@ static int do_umount(struct mount *mnt, int flags)
  * A cover on the root of its parent dies with the parent like an fd
  * would for regular mounts.
  *
+ * Only the mounts reached through the name go. The ones on the root of
+ * their parent and their covers stay with the parent, whether the name
+ * was removed or d_invalidate() took it.
+ *
  * The caller may hold dentry->d_inode->i_rwsem.
  */
 void __detach_mounts(struct dentry *dentry)
 {
 	struct pinned_mountpoint mp = {};
-	bool removed = cant_mount(dentry);
 	struct hlist_node *node, *n;
 	struct mnt_cover *cover;
 	struct mount *mnt;
@@ -2145,20 +2159,19 @@ void __detach_mounts(struct dentry *dentry)
 
 	/*
 	 * The name goes first, what covered it goes second. A walk that
-	 * found a removed name before won't find the mounts anymore and
+	 * found the name before won't find the mounts anymore and
 	 * DCACHE_UNCOVERED makes it fail instead of stepping onto what
 	 * they covered.
 	 */
 	spin_lock(&dentry->d_lock);
-	if (removed)
-		dentry->d_flags |= DCACHE_UNCOVERED;
+	dentry->d_flags |= DCACHE_UNCOVERED;
 	__d_drop(dentry);
 	spin_unlock(&dentry->d_lock);
 	event++;
 	/* the mounts after the pin still need a look */
 	while ((node = mp.node.next)) {
 		mnt = hlist_entry(node, struct mount, mnt_mp_list);
-		if (removed && !reached_by_name(mnt)) {
+		if (!reached_by_name(mnt)) {
 			/* it stays, move the pin past it */
 			hlist_del(&mp.node);
 			hlist_add_behind(&mp.node, node);
@@ -2169,7 +2182,7 @@ void __detach_mounts(struct dentry *dentry)
 	}
 	hlist_for_each_entry_safe(cover, n, &mp.mp->m_covers, pin) {
 		/* same rule as for the mounts above */
-		if (removed && cover->root)
+		if (cover->root)
 			continue;
 		drop_cover(cover, &ex_mountpoints);
 	}
