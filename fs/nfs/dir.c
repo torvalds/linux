@@ -2850,7 +2850,7 @@ int nfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 	if (flags)
 		return -EINVAL;
 
-	dfprintk(VFS, "NFS: rename(%pd2 -> %pd2, ct=%d)\n",
+	dfprintk(VFS, "NFS: rename(%pd2 -> %pd2, ct=%lu)\n",
 		 old_dentry, new_dentry,
 		 d_count(new_dentry));
 

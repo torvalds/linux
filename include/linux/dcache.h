@@ -309,9 +309,17 @@ extern struct dentry *d_ancestor(struct dentry *, struct dentry *);
 
 extern struct dentry *d_lookup(const struct dentry *, const struct qstr *);
 
-static inline unsigned d_count(const struct dentry *dentry)
+/**
+ * d_count - number of references to a dentry
+ * @dentry: dentry to look at
+ *
+ * Return: the number of references to @dentry, zero if it is dead.
+ */
+static inline unsigned long d_count(const struct dentry *dentry)
 {
-	return dentry->d_lockref.count;
+	int count = dentry->d_lockref.count;
+
+	return count > 0 ? count : 0;
 }
 
 ino_t d_parent_ino(struct dentry *dentry);

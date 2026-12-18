@@ -379,7 +379,7 @@ static int orangefs_rename(const struct mnt_idmap *idmap,
 		return -EINVAL;
 
 	gossip_debug(GOSSIP_NAME_DEBUG,
-		     "orangefs_rename: called (%pd2 => %pd2) ct=%d\n",
+		     "orangefs_rename: called (%pd2 => %pd2) ct=%lu\n",
 		     old_dentry, new_dentry, d_count(new_dentry));
 
 	memset(&iattr, 0, sizeof iattr);

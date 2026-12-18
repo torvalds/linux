@@ -481,7 +481,7 @@ nfs_sillyrename(struct inode *dir, struct dentry *dentry)
 	struct rpc_task *task;
 	int            error = -EBUSY;
 
-	dfprintk(VFS, "NFS: silly-rename(%pd2, ct=%d)\n",
+	dfprintk(VFS, "NFS: silly-rename(%pd2, ct=%lu)\n",
 		dentry, d_count(dentry));
 	nfs_inc_stats(dir, NFSIOS_SILLYRENAME);
 

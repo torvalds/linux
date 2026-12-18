@@ -427,7 +427,7 @@ static void configfs_remove_dir(struct dentry *d)
 			d_drop(d);
 	}
 
-	pr_debug(" o %pd removing done (%d)\n", d, d_count(d));
+	pr_debug(" o %pd removing done (%lu)\n", d, d_count(d));
 
 	dput(parent);
 }
