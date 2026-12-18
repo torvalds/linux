@@ -808,6 +808,24 @@ static inline void nfs_iput_and_deactive(struct inode *inode)
 }
 
 /*
+ * ->d_fsdata of a root dentry is its devname. nfs_path() starts from it.
+ * Call with ->d_lock held.
+ */
+static inline const char *nfs_dentry_devname(const struct dentry *dentry)
+{
+	return dentry->d_fsdata;
+}
+
+static inline bool nfs_dentry_set_devname(struct dentry *dentry, char *devname)
+{
+	if (!IS_ROOT(dentry) || dentry->d_fsdata ||
+	    (dentry->d_flags & DCACHE_NFSFS_RENAMED))
+		return false;
+	dentry->d_fsdata = devname;
+	return true;
+}
+
+/*
  * Determine the device name as a string
  */
 static inline char *nfs_devname(struct dentry *dentry,
