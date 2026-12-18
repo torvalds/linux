@@ -1637,7 +1637,9 @@ int d_set_mounted(struct dentry *dentry)
 		spin_unlock(&p->d_lock);
 	}
 	spin_lock(&dentry->d_lock);
-	if (!d_unlinked(dentry) && !cant_mount(dentry)) {
+	/* a pseudo dentry is freed without an RCU delay, no walk may find it */
+	if (!d_unlinked(dentry) && !cant_mount(dentry) &&
+	    !(dentry->d_flags & DCACHE_NORCU)) {
 		ret = -EBUSY;
 		if (!d_mountpoint(dentry)) {
 			dentry->d_flags |= DCACHE_MOUNTED;
