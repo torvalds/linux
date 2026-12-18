@@ -381,6 +381,7 @@ struct ome {
 
 /* Function prototypes */
 int pamu_domain_init(void);
+void pamu_domain_exit(void);
 int pamu_enable_liodn(int liodn);
 int pamu_disable_liodn(int liodn);
 int pamu_config_ppaace(int liodn, u32 omi, uint32_t stashid, int prot);

@@ -157,6 +157,8 @@ bool amd_iommu_irq_remap __read_mostly;
 enum protection_domain_mode amd_iommu_pgtable = PD_MODE_V1;
 /* Virtual address size */
 u8 amd_iommu_hpt_vasize;
+/* Physical address size */
+u8 amd_iommu_pasize __ro_after_init;
 /* Guest page table level */
 int amd_iommu_gpt_level = PAGE_MODE_4_LEVEL;
 
@@ -480,6 +482,9 @@ static void iommu_disable(struct amd_iommu *iommu)
 	/* Disable IOMMU GA_LOG */
 	iommu_feature_disable(iommu, CONTROL_GALOG_EN);
 	iommu_feature_disable(iommu, CONTROL_GAINT_EN);
+
+	/* Disable IOMMU GAPPI */
+	iommu_feature_disable(iommu, CONTROL_GAPPI_EN);
 
 	/* Disable IOMMU PPR logging */
 	iommu_feature_disable(iommu, CONTROL_PPRLOG_EN);
@@ -1801,6 +1806,7 @@ static struct amd_iommu_pci_seg *__init alloc_pci_segment(u16 id,
 
 	pci_seg->id = id;
 	init_llist_head(&pci_seg->dev_data_list);
+	spin_lock_init(&pci_seg->dte_lock);
 	INIT_LIST_HEAD(&pci_seg->unity_map);
 	list_add_tail(&pci_seg->list, &amd_iommu_pci_seg_list);
 
@@ -1850,17 +1856,35 @@ static void __init free_pci_segments(void)
 	}
 }
 
-static void __init free_sysfs(struct amd_iommu *iommu)
+/*
+ * Unregistering an IOMMU releases the devices behind it and clearing a
+ * DTE queues an invalidation and waits for it to complete. The IOMMUs
+ * must still accept commands.
+ */
+static void __init unregister_iommus(void)
 {
-	if (iommu->iommu.dev) {
+	struct amd_iommu *iommu;
+
+	for_each_iommu(iommu) {
+		if (!iommu->iommu.dev)
+			continue;
+
 		iommu_device_unregister(&iommu->iommu);
 		iommu_device_sysfs_remove(&iommu->iommu);
 	}
 }
 
+static void iommu_free_intcapxt_irq(struct amd_iommu *iommu, int *irq);
+
 static void __init free_iommu_one(struct amd_iommu *iommu)
 {
-	free_sysfs(iommu);
+	/*
+	 * Masking an INTCAPXT IRQ writes its MMIO register, so free the
+	 * IRQs before unmapping the IOMMU registers.
+	 */
+	iommu_free_intcapxt_irq(iommu, &iommu->evt_irq);
+	iommu_free_intcapxt_irq(iommu, &iommu->ppr_irq);
+	iommu_free_intcapxt_irq(iommu, &iommu->ga_irq);
 	free_iommu_buffers(iommu);
 	amd_iommu_free_ppr_log(iommu);
 	free_ga_log(iommu);
@@ -1954,6 +1978,7 @@ static int __init init_iommu_one(struct amd_iommu *iommu, struct ivhd_header *h,
 	iommu->pci_seg = pci_seg;
 
 	raw_spin_lock_init(&iommu->lock);
+	mutex_init(&iommu->ppr_lock);
 	iommu->cmd_sem_val = 0;
 
 	/* Add IOMMU to internal data structures */
@@ -2430,6 +2455,16 @@ static int __init amd_iommu_init_pci(void)
 	}
 
 	/*
+	 * iommu_init_pci() populates amd_iommu_efr from the IOMMU, so check
+	 * PASID support only after it runs.
+	 */
+	if (amd_iommu_pasid_supported()) {
+		ret = amd_iommu_sva_fault_pgd_alloc();
+		if (ret)
+			goto out;
+	}
+
+	/*
 	 * Order is important here to make sure any unity map requirements are
 	 * fulfilled. The unity mappings are created and written to the device
 	 * table during the iommu_init_pci() call.
@@ -2598,6 +2633,33 @@ static const struct irq_domain_ops intcapxt_domain_ops = {
 
 
 static struct irq_domain *iommu_irqdomain;
+static int iommu_intcapxt_irqs;
+
+static void iommu_remove_intcapxt_domain(void)
+{
+	struct fwnode_handle *fn;
+
+	if (!iommu_irqdomain || iommu_intcapxt_irqs)
+		return;
+
+	fn = iommu_irqdomain->fwnode;
+	irq_domain_remove(iommu_irqdomain);
+	iommu_irqdomain = NULL;
+	/* irq_domain_remove() does not free an irqchip fwnode. */
+	irq_domain_free_fwnode(fn);
+}
+
+static void iommu_free_intcapxt_irq(struct amd_iommu *iommu, int *irq)
+{
+	if (!irq || *irq <= 0)
+		return;
+
+	free_irq(*irq, iommu);
+	irq_domain_free_irqs(*irq, 1);
+	*irq = 0;
+	iommu_intcapxt_irqs--;
+	iommu_remove_intcapxt_domain();
+}
 
 static struct irq_domain *iommu_get_irqdomain(void)
 {
@@ -2639,7 +2701,7 @@ static int __iommu_setup_intcapxt(struct amd_iommu *iommu, const char *devname,
 
 	irq = irq_domain_alloc_irqs(domain, 1, node, &info);
 	if (irq < 0) {
-		irq_domain_remove(domain);
+		iommu_remove_intcapxt_domain();
 		return irq;
 	}
 
@@ -2647,11 +2709,12 @@ static int __iommu_setup_intcapxt(struct amd_iommu *iommu, const char *devname,
 				   iommu);
 	if (ret) {
 		irq_domain_free_irqs(irq, 1);
-		irq_domain_remove(domain);
+		iommu_remove_intcapxt_domain();
 		return ret;
 	}
 
-	return 0;
+	iommu_intcapxt_irqs++;
+	return irq;
 }
 
 static int iommu_setup_intcapxt(struct amd_iommu *iommu)
@@ -2663,16 +2726,18 @@ static int iommu_setup_intcapxt(struct amd_iommu *iommu)
 	ret = __iommu_setup_intcapxt(iommu, iommu->evt_irq_name,
 				     MMIO_INTCAPXT_EVT_OFFSET,
 				     amd_iommu_int_thread_evtlog);
-	if (ret)
-		return ret;
+	if (ret < 0)
+		goto err;
+	iommu->evt_irq = ret;
 
 	snprintf(iommu->ppr_irq_name, sizeof(iommu->ppr_irq_name),
 		 "AMD-Vi%d-PPR", iommu->index);
 	ret = __iommu_setup_intcapxt(iommu, iommu->ppr_irq_name,
 				     MMIO_INTCAPXT_PPR_OFFSET,
 				     amd_iommu_int_thread_pprlog);
-	if (ret)
-		return ret;
+	if (ret < 0)
+		goto err;
+	iommu->ppr_irq = ret;
 
 #ifdef CONFIG_IRQ_REMAP
 	snprintf(iommu->ga_irq_name, sizeof(iommu->ga_irq_name),
@@ -2680,8 +2745,17 @@ static int iommu_setup_intcapxt(struct amd_iommu *iommu)
 	ret = __iommu_setup_intcapxt(iommu, iommu->ga_irq_name,
 				     MMIO_INTCAPXT_GALOG_OFFSET,
 				     amd_iommu_int_thread_galog);
+	if (ret < 0)
+		goto err;
+	iommu->ga_irq = ret;
 #endif
 
+	return 0;
+
+err:
+	iommu_free_intcapxt_irq(iommu, &iommu->ga_irq);
+	iommu_free_intcapxt_irq(iommu, &iommu->ppr_irq);
+	iommu_free_intcapxt_irq(iommu, &iommu->evt_irq);
 	return ret;
 }
 
@@ -2692,15 +2766,21 @@ static int iommu_init_irq(struct amd_iommu *iommu)
 	if (iommu->int_enabled)
 		goto enable_faults;
 
-	if (amd_iommu_xt_mode == IRQ_REMAP_X2APIC_MODE)
+	if (amd_iommu_xt_mode == IRQ_REMAP_X2APIC_MODE) {
 		ret = iommu_setup_intcapxt(iommu);
-	else if (iommu->dev->msi_cap)
+	} else if (iommu->dev->msi_cap) {
 		ret = iommu_setup_msi(iommu);
-	else
-		ret = -ENODEV;
+	} else {
+		pr_err("IOMMU%d: x2APIC is unavailable and the IOMMU has no MSI capability\n",
+		       iommu->index);
+		return -ENODEV;
+	}
 
-	if (ret)
+	if (ret) {
+		pr_err("IOMMU%d: failed to enable interrupts (%d)\n",
+		       iommu->index, ret);
 		return ret;
+	}
 
 	iommu->int_enabled = true;
 enable_faults:
@@ -3066,6 +3146,20 @@ static void early_enable_iommus(void)
 
 		for_each_iommu(iommu) {
 			iommu_disable_command_buffer(iommu);
+
+			/*
+			 * SNP reuses the previous kernel's completion
+			 * semaphore. wait_on_sem() returns once the stored
+			 * value is at least the target. A completion wait
+			 * fetched before CmdBufEn was cleared can still
+			 * store a later value, and the old command buffer
+			 * holds at most CMD_BUFFER_ENTRIES such commands.
+			 * Continue past that range. A new page reads as
+			 * zero, so this only skips those entries.
+			 */
+			iommu->cmd_sem_val = READ_ONCE(*iommu->cmd_sem) +
+					     CMD_BUFFER_ENTRIES;
+
 			iommu_disable_event_buffer(iommu);
 			iommu_disable_irtcachedis(iommu);
 			iommu_enable_command_buffer(iommu);
@@ -3200,6 +3294,8 @@ static struct syscore amd_iommu_syscore = {
 static void __init free_iommu_resources(void)
 {
 	free_iommu_all();
+	amd_iommu_sva_fault_pgd_free();
+	amd_iommu_pdom_id_destroy();
 	free_pci_segments();
 }
 
@@ -3208,6 +3304,14 @@ static bool __init check_sb_ioapic(int devid)
 	u8 bus = PCI_BUS_NUM(devid);
 	u8 devfn = devid & 0xff;
 	u16 val;
+
+	/*
+	 * A virtual IOAPIC may use a source ID with no corresponding PCI
+	 * function. Skip the PCI class check in guests and accept the source
+	 * ID from IVRS.
+	 */
+	if (boot_cpu_has(X86_FEATURE_HYPERVISOR))
+		return true;
 
 	val = read_pci_config_16(bus, PCI_SLOT(devfn), PCI_FUNC(devfn),
 				 PCI_CLASS_DEVICE);
@@ -3294,13 +3398,63 @@ out:
 
 static void __init free_dma_resources(void)
 {
-	amd_iommu_pdom_id_destroy();
 	free_unity_maps();
 }
 
 static void __init ivinfo_init(void *ivrs)
 {
 	amd_iommu_ivinfo = *((u32 *)(ivrs + IOMMU_IVINFO_OFFSET));
+}
+
+static void __init init_pgtable_params(void)
+{
+	u8 pasize, vasize, efr_hats;
+
+	pasize = FIELD_GET(IOMMU_IVINFO_PASIZE, amd_iommu_ivinfo);
+	if (!pasize)
+		pasize = 52;
+	amd_iommu_pasize = min_t(u8, pasize, 52);
+
+	vasize = FIELD_GET(IOMMU_IVINFO_VASIZE, amd_iommu_ivinfo);
+	if (!vasize)
+		vasize = 64;
+
+	/* 5 level guest page table */
+	if (cpu_feature_enabled(X86_FEATURE_LA57) &&
+	    FIELD_GET(FEATURE_GATS, amd_iommu_efr) == GUEST_PGTABLE_5_LEVEL)
+		amd_iommu_gpt_level = PAGE_MODE_5_LEVEL;
+
+	efr_hats = FIELD_GET(FEATURE_HATS, amd_iommu_efr);
+	if (efr_hats != 0x3) {
+		/*
+		 * efr[HATS] bits specify the maximum host translation level
+		 * supported, with LEVEL 4 being initial max level.
+		 */
+		amd_iommu_hpt_vasize = min_t(unsigned int, vasize,
+					 (efr_hats + PAGE_MODE_4_LEVEL - 1) * 9 + 21);
+	} else {
+		pr_warn_once(FW_BUG "Disable host address translation due to invalid translation level (%#x).\n",
+			     efr_hats);
+		amd_iommu_hatdis = true;
+	}
+
+	if (amd_iommu_pgtable == PD_MODE_V2) {
+		if (!amd_iommu_v2_pgtbl_supported()) {
+			pr_warn("Cannot enable v2 page table for DMA-API. Fallback to v1.\n");
+			amd_iommu_pgtable = PD_MODE_V1;
+		}
+	}
+
+	if (amd_iommu_hatdis) {
+		/*
+		 * Host (v1) page table is not available. Attempt to use
+		 * Guest (v2) page table.
+		 */
+		if (amd_iommu_v2_pgtbl_supported())
+			amd_iommu_pgtable = PD_MODE_V2;
+		else
+			amd_iommu_pgtable = PD_MODE_NONE;
+	}
 }
 
 /*
@@ -3335,7 +3489,6 @@ static int __init early_amd_iommu_init(void)
 	struct acpi_table_header *ivrs_base;
 	int ret;
 	acpi_status status;
-	u8 efr_hats, max_vasize;
 
 	status = acpi_get_table("IVRS", 0, &ivrs_base);
 	if (status == AE_NOT_FOUND)
@@ -3362,10 +3515,6 @@ static int __init early_amd_iommu_init(void)
 
 	ivinfo_init(ivrs_base);
 
-	max_vasize = FIELD_GET(IOMMU_IVINFO_VASIZE, amd_iommu_ivinfo);
-	if (!max_vasize)
-		max_vasize = 64;
-
 	amd_iommu_target_ivhd_type = get_highest_supported_ivhd_type(ivrs_base);
 	DUMP_printk("Using IVHD type %#x\n", amd_iommu_target_ivhd_type);
 
@@ -3377,42 +3526,7 @@ static int __init early_amd_iommu_init(void)
 	if (ret)
 		goto out;
 
-	/* 5 level guest page table */
-	if (cpu_feature_enabled(X86_FEATURE_LA57) &&
-	    FIELD_GET(FEATURE_GATS, amd_iommu_efr) == GUEST_PGTABLE_5_LEVEL)
-		amd_iommu_gpt_level = PAGE_MODE_5_LEVEL;
-
-	efr_hats = FIELD_GET(FEATURE_HATS, amd_iommu_efr);
-	if (efr_hats != 0x3) {
-		/*
-		 * efr[HATS] bits specify the maximum host translation level
-		 * supported, with LEVEL 4 being initial max level.
-		 */
-		amd_iommu_hpt_vasize = min_t(unsigned int, max_vasize,
-					 (efr_hats + PAGE_MODE_4_LEVEL - 1) * 9 + 21);
-	} else {
-		pr_warn_once(FW_BUG "Disable host address translation due to invalid translation level (%#x).\n",
-			     efr_hats);
-		amd_iommu_hatdis = true;
-	}
-
-	if (amd_iommu_pgtable == PD_MODE_V2) {
-		if (!amd_iommu_v2_pgtbl_supported()) {
-			pr_warn("Cannot enable v2 page table for DMA-API. Fallback to v1.\n");
-			amd_iommu_pgtable = PD_MODE_V1;
-		}
-	}
-
-	if (amd_iommu_hatdis) {
-		/*
-		 * Host (v1) page table is not available. Attempt to use
-		 * Guest (v2) page table.
-		 */
-		if (amd_iommu_v2_pgtbl_supported())
-			amd_iommu_pgtable = PD_MODE_V2;
-		else
-			amd_iommu_pgtable = PD_MODE_NONE;
-	}
+	init_pgtable_params();
 
 	/* Disable any previously enabled IOMMUs */
 	if (!is_kdump_kernel())
@@ -3658,6 +3772,7 @@ static int __init state_next(void)
 	if (ret) {
 		free_dma_resources();
 		if (!irq_remapping_enabled) {
+			unregister_iommus();
 			disable_iommus();
 			free_iommu_resources();
 		} else {
@@ -4193,33 +4308,6 @@ static int iommu_page_make_shared(void *page)
 	/* Cbit maybe set in the paddr */
 	pfn = __sme_clr(paddr) >> PAGE_SHIFT;
 
-	if (!(pfn % PTRS_PER_PMD)) {
-		int ret, level;
-		bool assigned;
-
-		ret = snp_lookup_rmpentry(pfn, &assigned, &level);
-		if (ret) {
-			pr_warn("IOMMU PFN %lx RMP lookup failed, ret %d\n", pfn, ret);
-			return ret;
-		}
-
-		if (!assigned) {
-			pr_warn("IOMMU PFN %lx not assigned in RMP table\n", pfn);
-			return -EINVAL;
-		}
-
-		if (level > PG_LEVEL_4K) {
-			ret = psmash(pfn);
-			if (!ret)
-				goto done;
-
-			pr_warn("PSMASH failed for IOMMU PFN %lx huge RMP entry, ret: %d, level: %d\n",
-				pfn, ret, level);
-			return ret;
-		}
-	}
-
-done:
 	return rmp_make_shared(pfn, PG_LEVEL_4K);
 }
 
@@ -4240,6 +4328,19 @@ static int iommu_make_shared(void *va, size_t size)
 	return 0;
 }
 
+/* Check whether the log base address register at @offset points to @buf */
+static bool iommu_log_buffer_in_use(struct amd_iommu *iommu, void *buf, u32 offset)
+{
+	u64 base;
+
+	if (!buf)
+		return false;
+
+	base = readq(iommu->mmio_base + offset) & PM_ADDR_MASK;
+
+	return base == (iommu_virt_to_phys(buf) & PM_ADDR_MASK);
+}
+
 int amd_iommu_snp_disable(void)
 {
 	struct amd_iommu *iommu;
@@ -4248,14 +4349,26 @@ int amd_iommu_snp_disable(void)
 	if (!amd_iommu_snp_en)
 		return 0;
 
+	/*
+	 * The SNP firmware takes ownership of the IOMMU logs whose locations are
+	 * programmed into the IOMMU when SNP is initialized, and those base
+	 * address registers are locked while SNP is enabled in the IOMMU. A log
+	 * is allocated but not necessarily programmed (e.g. the PPR log when it
+	 * is not used), so only reclaim a log if its base address register
+	 * points to it.
+	 */
 	for_each_iommu(iommu) {
-		ret = iommu_make_shared(iommu->evt_buf, amd_iommu_evtlog_size);
-		if (ret)
-			return ret;
+		if (iommu_log_buffer_in_use(iommu, iommu->evt_buf, MMIO_EVT_BUF_OFFSET)) {
+			ret = iommu_make_shared(iommu->evt_buf, amd_iommu_evtlog_size);
+			if (ret)
+				return ret;
+		}
 
-		ret = iommu_make_shared(iommu->ppr_log, amd_iommu_pprlog_size);
-		if (ret)
-			return ret;
+		if (iommu_log_buffer_in_use(iommu, iommu->ppr_log, MMIO_PPR_LOG_OFFSET)) {
+			ret = iommu_make_shared(iommu->ppr_log, amd_iommu_pprlog_size);
+			if (ret)
+				return ret;
+		}
 
 		ret = iommu_make_shared((void *)iommu->cmd_sem, PAGE_SIZE);
 		if (ret)

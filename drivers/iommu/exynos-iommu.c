@@ -844,10 +844,14 @@ static int exynos_sysmmu_probe(struct platform_device *pdev)
 
 	ret = iommu_device_register(&data->iommu, &exynos_iommu_ops, dev);
 	if (ret)
-		goto err_dma_set_mask;
+		goto err_iommu_register;
 
 	return 0;
 
+err_iommu_register:
+	pm_runtime_disable(dev);
+	if (dma_dev == &pdev->dev)
+		dma_dev = NULL;
 err_dma_set_mask:
 	iommu_device_sysfs_remove(&data->iommu);
 	return ret;
@@ -958,7 +962,7 @@ static struct iommu_domain *exynos_iommu_domain_alloc_paging(struct device *dev)
 	domain->domain.pgsize_bitmap = SECT_SIZE | LPAGE_SIZE | SPAGE_SIZE;
 
 	domain->domain.geometry.aperture_start = 0;
-	domain->domain.geometry.aperture_end   = ~0UL;
+	domain->domain.geometry.aperture_end   = (sysmmu_iova_t)~0;
 	domain->domain.geometry.force_aperture = true;
 
 	return &domain->domain;
@@ -1182,6 +1186,8 @@ static int lv1set_section(struct exynos_iommu_domain *domain,
 			return -EADDRINUSE;
 		}
 
+		dma_unmap_single(dma_dev, lv2table_base(sent), LV2TABLE_SIZE,
+				 DMA_TO_DEVICE);
 		kmem_cache_free(lv2table_kmem_cache, page_entry(sent, 0));
 		*pgcnt = 0;
 	}

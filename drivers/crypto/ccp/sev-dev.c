@@ -2280,12 +2280,13 @@ static int __sev_snp_shutdown_locked(int *error, bool panic)
 		 * firmware now transitions these pages to Reclaim state and hypervisor
 		 * needs to transition these pages to shared state. SNP Firmware
 		 * version 1.53 and above are needed for kexec boot.
+		 *
+		 * The firmware is already shut down, so complete the cleanup
+		 * below even if this fails.
 		 */
 		ret = amd_iommu_snp_disable();
-		if (ret) {
+		if (ret)
 			dev_err(sev->dev, "SNP IOMMU shutdown failed\n");
-			return ret;
-		}
 	}
 
 	snp_leak_hv_fixed_pages();
