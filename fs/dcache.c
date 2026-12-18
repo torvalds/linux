@@ -1099,8 +1099,8 @@ EXPORT_SYMBOL(d_mark_dontcache);
 
 /*
  * The part of fast_dput() that may need ->d_lock. @count is what our
- * decrement left. The caller holds rcu_read_lock() and we drop it.
- * Returns what fast_dput() returns.
+ * decrement left. The caller has disabled preemption and we enable it
+ * again. Returns what fast_dput() returns.
  */
 static noinline bool fast_dput_slowpath(struct dentry *dentry, long count)
 {
@@ -1110,7 +1110,7 @@ static noinline bool fast_dput_slowpath(struct dentry *dentry, long count)
 	 */
 	if (unlikely(count < 0 && count >= D_COUNT_DEAD_MIN)) {
 		atomic_long_inc(&dentry->__d_count);
-		rcu_read_unlock();
+		preempt_enable();
 		WARN_ON_ONCE(1);
 		return true;
 	}
@@ -1123,10 +1123,17 @@ static noinline bool fast_dput_slowpath(struct dentry *dentry, long count)
 	 * increment becomes a reference.
 	 */
 	if (count & ~D_COUNT_NEED_LOCK) {
-		rcu_read_unlock();
+		preempt_enable();
 		return true;
 	}
 
+	/*
+	 * ->d_lock is a sleeping lock on PREEMPT_RT so we have to enable
+	 * preemption before we take it. Take rcu_read_lock() to keep the
+	 * dentry from being freed until we hold ->d_lock.
+	 */
+	rcu_read_lock();
+	preempt_enable();
 	spin_lock(&dentry->d_lock);
 	rcu_read_unlock();
 
@@ -1152,16 +1159,17 @@ static noinline bool fast_dput_slowpath(struct dentry *dentry, long count)
  * that it can still get a reference until lock_for_kill() has set
  * D_COUNT_NEED_LOCK.
  */
-static inline bool fast_dput(struct dentry *dentry)
+static __always_inline bool fast_dput(struct dentry *dentry)
 {
 	long count;
 
 	/*
-	 * Drop the reference.
-	 * RCU read lock held so that dentry is guaranteed to stay around
-	 * even if the refcount goes down to zero.
+	 * Drop the reference with preemption disabled. No RCU grace
+	 * period can end until we enable it again so the dentry stays
+	 * around even if the count goes down to zero. A NORCU dentry is
+	 * only freed by the task that dropped the last reference.
 	 */
-	rcu_read_lock();
+	preempt_disable();
 	count = atomic_long_dec_return_release(&dentry->__d_count);
 
 	/*
@@ -1176,7 +1184,7 @@ static inline bool fast_dput(struct dentry *dentry)
 	 * If we weren't the last ref, we're done.
 	 */
 	if (count) {
-		rcu_read_unlock();
+		preempt_enable();
 		return true;
 	}
 
@@ -1194,7 +1202,7 @@ static inline bool fast_dput(struct dentry *dentry)
 	 * to do.
 	 */
 	if (retain_dentry(dentry, false)) {
-		rcu_read_unlock();
+		preempt_enable();
 		return true;
 	}
 
