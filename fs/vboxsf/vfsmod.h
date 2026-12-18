@@ -74,6 +74,22 @@ struct vboxsf_dir_buf {
 	struct list_head head;
 };
 
+/*
+ * ->d_fsdata stores the time in jiffies at which the attributes of the
+ * dentry's inode were last retrieved from the host. See the ttl mount
+ * option.
+ */
+static inline unsigned long vboxsf_dentry_time(const struct dentry *dentry)
+{
+	return (unsigned long)dentry->d_fsdata;
+}
+
+static inline void vboxsf_dentry_set_time(struct dentry *dentry,
+					  unsigned long time)
+{
+	dentry->d_fsdata = (void *)time;
+}
+
 /* globals */
 extern const struct inode_operations vboxsf_dir_iops;
 extern const struct inode_operations vboxsf_lnk_iops;
