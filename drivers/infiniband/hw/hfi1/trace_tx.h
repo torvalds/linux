@@ -985,11 +985,6 @@ DEFINE_EVENT(/* queued */
 	TP_ARGS(txq)
 );
 
-DEFINE_EVENT(/* xmit_stopped */
-	hfi1_ipoib_txq_template, hfi1_txq_xmit_stopped,
-	TP_PROTO(struct hfi1_ipoib_txq *txq),
-	TP_ARGS(txq)
-);
 
 DEFINE_EVENT(/* xmit_unstopped */
 	hfi1_ipoib_txq_template, hfi1_txq_xmit_unstopped,
