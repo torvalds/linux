@@ -1238,6 +1238,9 @@ DEFINE_STATIC_CALL_NULL(bpf_arch_pred_flush, bpf_arch_pred_flush);
  */
 DEFINE_STATIC_KEY_FALSE(bpf_pred_flush_enabled);
 
+/* This CPU may have predictions into unprivileged cBPF packs */
+DEFINE_PER_CPU(bool, bpf_pred_dirty);
+
 #define BPF_PROG_SIZE_TO_NBITS(size)	(round_up(size, BPF_PROG_CHUNK_SIZE) / BPF_PROG_CHUNK_SIZE)
 
 static DEFINE_MUTEX(pack_mutex);
@@ -1310,6 +1313,7 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 	bool flush = false;
 	unsigned long pos;
 	void *ptr = NULL;
+	int cpu;
 
 	/* Flush only for unprivileged cBPF as it may contain a crafted gadget */
 	unpriv_cbpf = was_classic && static_branch_unlikely(&bpf_pred_flush_enabled) &&
@@ -1369,8 +1373,12 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 		goto out;
 
 	pos = 0;
-	if (unpriv_cbpf)
+	if (unpriv_cbpf) {
 		pack->unpriv_cbpf = true;
+		/* Any CPU could have run eBPF or a module at these addresses */
+		for_each_possible_cpu(cpu)
+			WRITE_ONCE(per_cpu(bpf_pred_dirty, cpu), true);
+	}
 
 found_free_area:
 	if (unpriv_cbpf) {

@@ -1721,6 +1721,7 @@ typedef void (*bpf_jit_fill_hole_t)(void *area, unsigned int size);
 void bpf_arch_pred_flush(void);
 DECLARE_STATIC_CALL(bpf_arch_pred_flush, bpf_arch_pred_flush);
 DECLARE_STATIC_KEY_FALSE(bpf_pred_flush_enabled);
+DECLARE_PER_CPU(bool, bpf_pred_dirty);
 
 void bpf_jit_fill_hole_with_zero(void *area, unsigned int size);
 

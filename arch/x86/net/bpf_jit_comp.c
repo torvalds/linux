@@ -4452,6 +4452,12 @@ emit_jmp:
 			    !ns_capable_noaudit(&init_user_ns, CAP_SYS_ADMIN)) {
 				if (emit_spectre_bhb_barrier(&prog, ip, bpf_prog))
 					return -EINVAL;
+				if (static_branch_unlikely(&bpf_pred_flush_enabled)) {
+					/* mov byte ptr gs:[bpf_pred_dirty], 1 */
+					EMIT4_off32(0x65, 0xC6, 0x04, 0x25,
+						    (u32)(unsigned long)&bpf_pred_dirty);
+					EMIT1(1);
+				}
 			}
 			if (r11_off && !bpf_prog->aux->may_goto_in_reg)
 				emit_ldx(&prog, BPF_DW, X86_REG_R11, BPF_REG_FP, r11_off);
