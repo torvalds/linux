@@ -202,6 +202,10 @@ static u8 nvmet_auth_reply(struct nvmet_req *req, void *d, u32 tl)
 			 __func__, ctrl->cntlid, req->sq->qid);
 		return NVME_AUTH_DHCHAP_FAILURE_FAILED;
 	}
+	if (data->cvalid && req->sq->dhchap_c1 &&
+	    !crypto_memneq(data->rval + data->hl, req->sq->dhchap_c1,
+			   data->hl))
+		return NVME_AUTH_DHCHAP_FAILURE_FAILED;
 	req->sq->dhchap_s2 = le32_to_cpu(data->seqnum);
 	if (data->cvalid) {
 		req->sq->dhchap_c2 = kmemdup(data->rval + data->hl, data->hl,

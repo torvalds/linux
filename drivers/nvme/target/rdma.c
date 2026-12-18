@@ -77,6 +77,7 @@ struct nvmet_rdma_rsp {
 
 	struct list_head	wait_list;
 	int			tag;
+	enum dma_data_direction dma_dir;
 };
 
 enum nvmet_rdma_queue_state {
@@ -114,6 +115,7 @@ struct nvmet_rdma_queue {
 	int			send_queue_size;
 
 	struct list_head	queue_list;
+	bool			listen_any;
 };
 
 struct nvmet_rdma_port {
@@ -631,15 +633,17 @@ static int nvmet_rdma_rw_ctx_init(struct nvmet_rdma_rsp *rsp, u64 addr, u32 key,
 	struct nvmet_req *req = &rsp->req;
 	int ret;
 
+	rsp->dma_dir = nvmet_data_dir(req);
+
 	if (req->metadata_len)
 		ret = rdma_rw_ctx_signature_init(&rsp->rw, cm_id->qp,
 			cm_id->port_num, req->sg, req->sg_cnt,
 			req->metadata_sg, req->metadata_sg_cnt, sig_attrs,
-			addr, key, nvmet_data_dir(req));
+			addr, key, rsp->dma_dir);
 	else
 		ret = rdma_rw_ctx_init(&rsp->rw, cm_id->qp, cm_id->port_num,
 				       req->sg, req->sg_cnt, 0, addr, key,
-				       nvmet_data_dir(req));
+				       rsp->dma_dir);
 
 	return ret;
 }
@@ -653,10 +657,10 @@ static void nvmet_rdma_rw_ctx_destroy(struct nvmet_rdma_rsp *rsp)
 		rdma_rw_ctx_destroy_signature(&rsp->rw, cm_id->qp,
 			cm_id->port_num, req->sg, req->sg_cnt,
 			req->metadata_sg, req->metadata_sg_cnt,
-			nvmet_data_dir(req));
+			rsp->dma_dir);
 	else
 		rdma_rw_ctx_destroy(&rsp->rw, cm_id->qp, cm_id->port_num,
-				    req->sg, req->sg_cnt, nvmet_data_dir(req));
+				    req->sg, req->sg_cnt, rsp->dma_dir);
 }
 
 static void nvmet_rdma_free_rsp_resources(struct nvmet_rdma_rsp *rsp)
@@ -877,6 +881,8 @@ static u16 nvmet_rdma_map_sgl_inline(struct nvmet_rdma_rsp *rsp)
 	/* no data command? */
 	if (!len)
 		return 0;
+	if (!rsp->queue->host_qid)
+		return NVME_SC_SGL_INVALID_OFFSET | NVME_STATUS_DNR;
 
 	nvmet_rdma_use_inline_sg(rsp, len, off);
 	rsp->flags |= NVMET_RDMA_REQ_INLINE_DATA;
@@ -1495,6 +1501,8 @@ nvmet_rdma_alloc_queue(struct nvmet_rdma_device *ndev,
 	queue->dev = ndev;
 	queue->cm_id = cm_id;
 	queue->port = port->nport;
+	/* Discovery requests can outlive the listening RDMA port. */
+	queue->listen_any = inet_addr_is_any(&port->addr);
 
 	spin_lock_init(&queue->state_lock);
 	queue->state = NVMET_RDMA_Q_CONNECTING;
@@ -2050,14 +2058,13 @@ static void nvmet_rdma_remove_port(struct nvmet_port *nport)
 static void nvmet_rdma_disc_port_addr(struct nvmet_req *req,
 		struct nvmet_port *nport, char *traddr)
 {
-	struct nvmet_rdma_port *port = nport->priv;
-	struct rdma_cm_id *cm_id = port->cm_id;
+	struct nvmet_rdma_rsp *rsp =
+		container_of(req, struct nvmet_rdma_rsp, req);
+	struct nvmet_rdma_queue *queue = rsp->queue;
 
-	if (inet_addr_is_any(&cm_id->route.addr.src_addr)) {
-		struct nvmet_rdma_rsp *rsp =
-			container_of(req, struct nvmet_rdma_rsp, req);
-		struct rdma_cm_id *req_cm_id = rsp->queue->cm_id;
-		struct sockaddr *addr = (void *)&req_cm_id->route.addr.src_addr;
+	if (queue->listen_any) {
+		struct sockaddr *addr =
+			(void *)&queue->cm_id->route.addr.src_addr;
 
 		sprintf(traddr, "%pISc", addr);
 	} else {
