@@ -222,12 +222,12 @@ static inline void __sysreg_save_el2_return_state(struct kvm_cpu_context *ctxt)
 	if (!has_vhe() && ctxt->__hyp_running_vcpu)
 		ctxt->regs.pstate	= read_sysreg_el2(SYS_SPSR);
 
-	if (!cpus_have_final_cap(ARM64_HAS_RAS_EXTN))
+	if (!(ctxt_has_ras(ctxt) && ctxt_is_guest(ctxt)))
 		return;
 
 	if (!vserror_state_is_nested(ctxt_to_vcpu(ctxt)))
 		ctxt_sys_reg(ctxt, DISR_EL1) = read_sysreg_s(SYS_VDISR_EL2);
-	else if (ctxt_has_ras(ctxt))
+	else
 		ctxt_sys_reg(ctxt, VDISR_EL2) = read_sysreg_s(SYS_VDISR_EL2);
 }
 
@@ -375,15 +375,16 @@ static inline void __sysreg_restore_el2_return_state(struct kvm_cpu_context *ctx
 	write_sysreg_el2(ctxt->regs.pc,			SYS_ELR);
 	write_sysreg_el2(pstate,			SYS_SPSR);
 
-	if (!cpus_have_final_cap(ARM64_HAS_RAS_EXTN))
+	if (!cpus_have_final_cap(ARM64_HAS_RAS_EXTN) ||
+	    !ctxt_is_guest(ctxt))
 		return;
 
-	if (!vserror_state_is_nested(ctxt_to_vcpu(ctxt)))
-		vdisr = ctxt_sys_reg(ctxt, DISR_EL1);
-	else if (ctxt_has_ras(ctxt))
-		vdisr = ctxt_sys_reg(ctxt, VDISR_EL2);
-	else
+	if (!ctxt_has_ras(ctxt))
 		vdisr = 0;
+	else if (!vserror_state_is_nested(ctxt_to_vcpu(ctxt)))
+		vdisr = ctxt_sys_reg(ctxt, DISR_EL1);
+	else
+		vdisr = ctxt_sys_reg(ctxt, VDISR_EL2);
 
 	write_sysreg_s(vdisr, SYS_VDISR_EL2);
 }
