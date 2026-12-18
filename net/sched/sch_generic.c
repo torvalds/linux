@@ -576,7 +576,7 @@ static void dev_watchdog(struct timer_list *t)
 			unsigned long trans_start;
 			unsigned long oldest_start = jiffies;
 
-			for (i = 0; i < dev->num_tx_queues; i++) {
+			for (i = 0; i < dev->real_num_tx_queues; i++) {
 				struct netdev_queue *txq;
 
 				txq = netdev_get_tx_queue(dev, i);
