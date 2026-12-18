@@ -3882,7 +3882,7 @@ void trace_event_update_all(struct trace_eval_map **map, int len, struct module 
 		/* If not updated yet, update field for sanitizing. */
 		if (!updated)
 			update_event_fields(call, NULL, 0);
-		cond_resched();
+		cond_resched_tasks_rcu_qs();
 	}
 	up_write(&trace_event_sem);
 	mutex_unlock(&event_mutex);
