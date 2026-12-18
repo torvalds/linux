@@ -831,6 +831,21 @@ static void mpnic_rx_csum(u64 rcd, struct sk_buff *skb,
 	}
 }
 
+static void mpnic_rx_hash(u64 rcd, struct sk_buff *skb)
+{
+	unsigned int pkt_type = FIELD_GET(MPNIC_RCD_META_PKT_TYPE, rcd);
+	struct mpnic_net *mpn = netdev_priv(skb->dev);
+	enum pkt_hash_types type = PKT_HASH_TYPE_NONE;
+
+	if (unlikely(!(skb->dev->features & NETIF_F_RXHASH)))
+		return;
+
+	if (READ_ONCE(mpn->rss_l4_hash_mask) & BIT(pkt_type))
+		type = PKT_HASH_TYPE_L4;
+
+	skb_set_hash(skb, FIELD_GET(MPNIC_RCD_META_RSS_HASH, rcd), type);
+}
+
 static int mpnic_clean_rcq(struct mpnic_napi_vector *nv,
 			   struct mpnic_q_triad *qt, int budget)
 {
@@ -879,6 +894,7 @@ static int mpnic_clean_rcq(struct mpnic_napi_vector *nv,
 			if (likely(skb)) {
 				mpnic_rx_csum(rcd, skb, &csum_complete,
 					      &csum_unnecessary, &csum_none);
+				mpnic_rx_hash(rcd, skb);
 				napi_gro_receive(&nv->napi, skb);
 			} else {
 				mpnic_put_pkt_buff(&state->pkt, true);

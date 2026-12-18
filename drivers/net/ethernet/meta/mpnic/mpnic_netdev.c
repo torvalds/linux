@@ -141,6 +141,8 @@ static int mpnic_open(struct net_device *netdev)
 	mpnic_enable(mpn);
 	mpnic_fill(mpn);
 
+	mpnic_rss_write(mpn);
+
 	netif_addr_lock_bh(netdev);
 	__mpnic_set_rx_mode(mpn->mpd, &netdev->uc, &netdev->mc);
 	netif_addr_unlock_bh(netdev);
@@ -415,6 +417,7 @@ struct net_device *mpnic_netdev_alloc(struct mpnic_dev *mpd)
 	mpd->netdev = netdev;
 
 	netdev->netdev_ops = &mpnic_netdev_ops;
+	mpnic_set_ethtool_ops(netdev);
 	netdev->stat_ops = &mpnic_stat_ops;
 	netdev->request_ops_lock = true;
 	netdev->priv_flags |= IFF_UNICAST_FLT;
@@ -438,6 +441,8 @@ struct net_device *mpnic_netdev_alloc(struct mpnic_dev *mpd)
 	mpn->num_rx_queues = queues;
 	mpn->num_napi = queues;
 
+	mpnic_rss_init(mpn);
+
 	netdev->gso_partial_features =
 		NETIF_F_GSO_GRE |
 		NETIF_F_GSO_GRE_CSUM |
@@ -448,6 +453,7 @@ struct net_device *mpnic_netdev_alloc(struct mpnic_dev *mpd)
 	netdev->features |=
 		netdev->gso_partial_features |
 		NETIF_F_GSO_IPXIP6 |
+		NETIF_F_RXHASH |
 		NETIF_F_SG |
 		NETIF_F_HW_CSUM |
 		NETIF_F_RXCSUM |
