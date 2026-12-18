@@ -819,21 +819,66 @@ static inline void nfs_iput_and_deactive(struct inode *inode)
 #define NFS_VERF_INC		4UL
 
 /*
- * ->d_fsdata of a root dentry is its devname. nfs_path() starts from it.
- * Call with ->d_lock held.
+ * ->d_fsdata of an nfs dentry holds either the verifier or a pointer with
+ * NFS_FSDATA_PTR set in it. A verifier never has that bit set because
+ * directories bump their cookie in steps of NFS_VERF_INC. Pointers from the
+ * allocator don't have it either.
+ *
+ * A root dentry points to its devname. nfs_path() puts it at the beginning of
+ * the path. The first verifier replaces it once the dentry has been spliced
+ * into a tree. A sillyrenamed dentry points to its unlink data and keeps the
+ * verifier in nfs_unlinkdata::verf in the meantime. NFS_VERF_NONE is a pointer
+ * to nothing.
+ *
+ * ->d_fsdata only changes with ->d_lock held. The verifier may be read without
+ * it, see nfs_dentry_verifier().
  */
+#define NFS_FSDATA_PTR		2UL
+
+/*
+ * What nfs_dentry_verifier() returns for a dentry that has a pointer in
+ * ->d_fsdata and no verifier. It doesn't match the cookie of any directory.
+ * Stored in ->d_fsdata it is a pointer to nothing.
+ */
+#define NFS_VERF_NONE		NFS_FSDATA_PTR
+
+static inline bool nfs_fsdata_is_ptr(const void *fsdata)
+{
+	return (unsigned long)fsdata & NFS_FSDATA_PTR;
+}
+
+static inline void *nfs_fsdata_to_ptr(const void *fsdata)
+{
+	return (void *)((unsigned long)fsdata & ~NFS_FSDATA_PTR);
+}
+
+static inline void *nfs_ptr_to_fsdata(const void *ptr)
+{
+	return (void *)((unsigned long)ptr | NFS_FSDATA_PTR);
+}
+
+/* Call with ->d_lock held. */
 static inline const char *nfs_dentry_devname(const struct dentry *dentry)
 {
-	return dentry->d_fsdata;
+	if (!nfs_fsdata_is_ptr(dentry->d_fsdata) ||
+	    (dentry->d_flags & DCACHE_NFSFS_RENAMED))
+		return NULL;
+	return nfs_fsdata_to_ptr(dentry->d_fsdata);
 }
 
 static inline bool nfs_dentry_set_devname(struct dentry *dentry, char *devname)
 {
-	if (!IS_ROOT(dentry) || dentry->d_fsdata ||
-	    (dentry->d_flags & DCACHE_NFSFS_RENAMED))
+	if (!IS_ROOT(dentry) || nfs_fsdata_is_ptr(dentry->d_fsdata))
 		return false;
-	dentry->d_fsdata = devname;
+	WRITE_ONCE(dentry->d_fsdata, nfs_ptr_to_fsdata(devname));
 	return true;
+}
+
+/* Call with ->d_lock held and DCACHE_NFSFS_RENAMED set. */
+static inline struct nfs_unlinkdata *
+nfs_dentry_unlinkdata(const struct dentry *dentry)
+{
+	return nfs_fsdata_to_ptr(dentry->d_fsdata);
 }
 
 /*
