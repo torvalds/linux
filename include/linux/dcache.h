@@ -372,6 +372,22 @@ static inline struct dentry *dget(struct dentry *dentry)
 	return dentry;
 }
 
+/**
+ * dget_not_dead - get a reference to a dentry unless it is dead
+ * @dentry: dentry to get a reference to
+ *
+ * Take a reference to a dentry that the caller doesn't hold a reference to,
+ * e.g., a dentry that was found in the hash or through a stashed pointer
+ * under rcu_read_lock(). Such a dentry may not have any references and it
+ * may be killed concurrently.
+ *
+ * Return: true if a reference was taken, false if @dentry is dead.
+ */
+static inline bool dget_not_dead(struct dentry *dentry)
+{
+	return lockref_get_not_dead(&dentry->d_lockref);
+}
+
 /* dentry->d_inode->i_lock must be held by caller */
 static inline bool dget_alias_ilocked(struct dentry *dentry)
 {

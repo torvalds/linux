@@ -3049,7 +3049,7 @@ retry:
 	rcu_read_lock();
 	dentry = __d_lookup_rcu(parent, name, &d_seq);
 	if (unlikely(dentry)) {
-		if (!lockref_get_not_dead(&dentry->d_lockref)) {
+		if (!dget_not_dead(dentry)) {
 			rcu_read_unlock();
 			goto retry;
 		}

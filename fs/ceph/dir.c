@@ -166,7 +166,7 @@ __dcache_find_get_entry(struct dentry *parent, u64 idx,
 	else
 		dentry = NULL;
 	spin_unlock(&parent->d_lock);
-	if (dentry && !lockref_get_not_dead(&dentry->d_lockref))
+	if (dentry && !dget_not_dead(dentry))
 		dentry = NULL;
 	rcu_read_unlock();
 	return dentry ? : ERR_PTR(-EAGAIN);
