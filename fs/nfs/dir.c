@@ -1425,6 +1425,9 @@ static void nfs_set_verifier_locked(struct dentry *dentry, unsigned long verf)
 	struct inode *inode = d_inode(dentry);
 	struct inode *dir = d_inode_rcu(dentry->d_parent);
 
+	/* A root dentry has no parent directory and thus no verifier. */
+	if (IS_ROOT(dentry))
+		return;
 	if (!dir || !nfs_verify_change_attribute(dir, verf))
 		return;
 	if (NFS_PROTO(dir)->have_delegation(dir, FMODE_READ, 0) ||
