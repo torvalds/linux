@@ -333,6 +333,8 @@ static const struct x86_cpu_id ss_smi_ids[] = {
  */
 static int __init speedstep_init(void)
 {
+	int ret;
+
 	if (!x86_match_cpu(ss_smi_ids))
 		return -ENODEV;
 
@@ -352,15 +354,23 @@ static int __init speedstep_init(void)
 	}
 
 	/* activate speedstep support */
-	if (speedstep_activate()) {
-		pci_dev_put(speedstep_chipset_dev);
-		return -EINVAL;
-	}
+	ret = speedstep_activate();
+	if (ret)
+		goto err_put;
 
-	if (speedstep_find_register())
-		return -ENODEV;
+	ret = speedstep_find_register();
+	if (ret)
+		goto err_put;
 
-	return cpufreq_register_driver(&speedstep_driver);
+	ret = cpufreq_register_driver(&speedstep_driver);
+	if (ret)
+		goto err_put;
+
+	return 0;
+
+err_put:
+	pci_dev_put(speedstep_chipset_dev);
+	return ret;
 }
 
 

@@ -459,8 +459,10 @@ static int __init cpufreq_gx_init(void)
 	pr_debug("geode suspend modulation available.\n");
 
 	params = kzalloc_obj(*params);
-	if (params == NULL)
-		return -ENOMEM;
+	if (params == NULL) {
+		ret = -ENOMEM;
+		goto err_put_pci;
+	}
 
 	params->cs55x0 = gx_pci;
 	gx_params = params;
@@ -474,12 +476,16 @@ static int __init cpufreq_gx_init(void)
 			&(params->off_duration));
 
 	ret = cpufreq_register_driver(&gx_suspmod_driver);
-	if (ret) {
-		kfree(params);
-		return ret;                   /* register error! */
-	}
+	if (ret)
+		goto err_free_params;               /* register error! */
 
 	return 0;
+
+err_free_params:
+	kfree(params);
+err_put_pci:
+	pci_dev_put(gx_pci);
+	return ret;
 }
 
 static void __exit cpufreq_gx_exit(void)

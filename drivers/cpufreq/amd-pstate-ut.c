@@ -311,13 +311,13 @@ static int amd_pstate_ut_epp(u32 index)
 		EPP_INDEX_BALANCE_PERFORMANCE,
 		EPP_INDEX_PERFORMANCE,
 	};
+	char *orig_epp __free(cleanup_page) = NULL;
 	char *buf __free(cleanup_page) = NULL;
 	struct cpufreq_policy *policy = NULL;
-	unsigned long orig_dynamic_epp = 0;
 	enum amd_pstate_mode orig_mode;
 	struct amd_cpudata *cpudata;
 	unsigned long orig_policy;
-	int ret, cpu = 0;
+	int ret = 0, cpu = 0;
 	u16 epp;
 	int i;
 
@@ -325,14 +325,36 @@ static int amd_pstate_ut_epp(u32 index)
 	if (!policy)
 		return -ENODEV;
 
+	/* Prevent any changes. */
+	down_read(&policy->rwsem);
+
 	orig_mode = amd_pstate_get_status();
 	if (policy->driver_data) {
 		cpudata = policy->driver_data;
-		orig_dynamic_epp = cpudata->dynamic_epp;
-	}
 
+		if (orig_mode == AMD_PSTATE_ACTIVE) {
+			orig_epp = (char *)__get_free_page(GFP_KERNEL);
+			if (!orig_epp) {
+				ret = -ENOMEM;
+				goto early_fail;
+			}
+
+			ret = show_energy_performance_preference(policy, orig_epp);
+			if (ret < 0)
+				goto early_fail;
+
+			if (cpudata->dynamic_epp)
+				strreplace(orig_epp, '(', '\0');
+		}
+	}
+early_fail:
 	/* Drop reference before potential driver change. */
+	up_read(&policy->rwsem);
 	cpufreq_cpu_put(policy);
+
+	if (ret < 0)
+		return ret;
+
 	policy = NULL;
 
 	buf = (char *)__get_free_page(GFP_KERNEL);
@@ -392,26 +414,11 @@ static int amd_pstate_ut_epp(u32 index)
 		strreplace(buf, '\n', '\0');
 		/*
 		 * "dynamic" mode reports the EPP as "dynamic(profile:X)"
-		 * Trim at "(" and just compare tie the epp string.
+		 * Trim at "(" and just compare the EPP string.
 		 */
 		strreplace(buf, '(', '\0');
 
 		if (strcmp(buf, energy_perf_strings[epp_modes[i]])) {
-			u8 epp = FIELD_GET(AMD_CPPC_EPP_PERF_MASK, cpudata->cppc_req_cached);
-
-			/*
-			 * The preference read back may legitimately differ from the one
-			 * written: some platforms (e.g. Zen6) program the same raw EPP
-			 * value for more than one named preference, so show() reports the
-			 * first name that matches that value.
-			 *
-			 * If strings mismatch, confirm the CPU is programmed with the correct
-			 * EPP value for the mode. This verifies hardware programming while
-			 * tolerating such aliasing in driver.
-			 */
-			if (epp == amd_pstate_cpu_epp_values(cpudata->cpu_type)[epp_modes[i]])
-				continue;
-
 			pr_err("String EPP value mismatch: %s != %s\n",
 			       buf, energy_perf_strings[epp_modes[i]]);
 			ret = -EINVAL;
@@ -424,17 +431,11 @@ static int amd_pstate_ut_epp(u32 index)
 out:
 	if (policy) {
 		cpudata->policy = orig_policy;
-		/*
-		 * If the driver had enabled dynamic_epp to begin with,
-		 * restore it here before dropping policy reference.
-		 */
-		if (orig_dynamic_epp) {
-			const char * const dynamic_string = energy_perf_strings[epp_modes[0]];
-			int ret2;
-
-			ret2 = store_energy_performance_preference(policy,
-								  dynamic_string,
-								  strlen(dynamic_string));
+		/* Restore the original EPP */
+		if (orig_epp) {
+			int ret2 = store_energy_performance_preference(policy,
+								       orig_epp,
+								       strlen(orig_epp));
 			if (!ret && (ret2 < 0))
 				ret = ret2;
 		}

@@ -118,7 +118,7 @@ static_assert(ARRAY_SIZE(epp_values) == TOPO_CPU_TYPE_LOW_POWER + 1,
  * Non-hybrid systems use TOPO_CPU_TYPE_ANY; hybrid systems use the CPU's
  * actual type (PERFORMANCE/EFFICIENCY/LOW_POWER).
  */
-u8 *amd_pstate_cpu_epp_values(enum x86_topology_cpu_type cpu_type)
+static inline u8 *amd_pstate_cpu_epp_values(enum x86_topology_cpu_type cpu_type)
 {
 	switch (cpu_type) {
 	case TOPO_CPU_TYPE_PERFORMANCE:
@@ -129,7 +129,6 @@ u8 *amd_pstate_cpu_epp_values(enum x86_topology_cpu_type cpu_type)
 		return epp_values[TOPO_CPU_TYPE_ANY];
 	}
 }
-EXPORT_SYMBOL_FOR_PSTATE_UT(amd_pstate_cpu_epp_values);
 
 /**
  * struct amd_pstate_epp_values - EPP values for the four named preferences
@@ -238,7 +237,8 @@ static inline int get_mode_idx_from_str(const char *str, size_t size)
 	int i;
 
 	for (i = 0; i < AMD_PSTATE_MAX; i++) {
-		if (!strncmp(str, amd_pstate_mode_string[i], size))
+		if (size == strlen(amd_pstate_mode_string[i]) &&
+		    !strncmp(str, amd_pstate_mode_string[i], size))
 			return i;
 	}
 	return -EINVAL;
@@ -278,7 +278,7 @@ static int shmem_get_epp(struct amd_cpudata *cpudata)
 		return ret;
 	}
 
-	return FIELD_GET(AMD_CPPC_EPP_PERF_MASK, epp);
+	return (u8)epp;
 }
 
 static int msr_update_perf(struct cpufreq_policy *policy, u8 min_perf,
@@ -737,12 +737,18 @@ static void amd_pstate_update_min_max_limit(struct cpufreq_policy *policy)
 {
 	struct amd_cpudata *cpudata = policy->driver_data;
 	union perf_cached perf = READ_ONCE(cpudata->perf);
+	/*
+	 * This can run without policy->rwsem held; snapshot the limits so
+	 * the programmed perf values and the cached frequencies agree.
+	 */
+	unsigned int policy_max = READ_ONCE(policy->max);
+	unsigned int policy_min = READ_ONCE(policy->min);
 
-	if (policy->max >= READ_ONCE(cpudata->max_freq))
+	if (policy_max >= READ_ONCE(cpudata->max_freq))
 		perf.max_limit_perf = perf.highest_perf;
 	else
-		perf.max_limit_perf = freq_to_perf(perf, cpudata->nominal_freq, policy->max);
-	WRITE_ONCE(cpudata->max_limit_freq, policy->max);
+		perf.max_limit_perf = freq_to_perf(perf, cpudata->nominal_freq, policy_max);
+	WRITE_ONCE(cpudata->max_limit_freq, policy_max);
 
 	if (cpudata->policy == CPUFREQ_POLICY_PERFORMANCE) {
 		u8 min_limit_perf = perf.bios_min_perf ?: perf.nominal_perf;
@@ -769,10 +775,10 @@ static void amd_pstate_update_min_max_limit(struct cpufreq_policy *policy)
 		min_limit_freq = perf_to_freq(perf, cpudata->nominal_freq, min_limit_perf);
 		perf.min_limit_perf = min_limit_perf;
 
-		WRITE_ONCE(cpudata->min_limit_freq, min(min_limit_freq, cpudata->max_limit_freq));
+		WRITE_ONCE(cpudata->min_limit_freq, min(min_limit_freq, policy_max));
 	} else {
-		perf.min_limit_perf = freq_to_perf(perf, cpudata->nominal_freq, policy->min);
-		WRITE_ONCE(cpudata->min_limit_freq, policy->min);
+		perf.min_limit_perf = freq_to_perf(perf, cpudata->nominal_freq, policy_min);
+		WRITE_ONCE(cpudata->min_limit_freq, policy_min);
 	}
 
 	WRITE_ONCE(cpudata->perf, perf);
@@ -866,8 +872,7 @@ static void amd_pstate_adjust_perf(struct cpufreq_policy *policy,
 		min_perf = perf.min_limit_perf;
 
 	max_perf = perf.max_limit_perf;
-	if (max_perf < min_perf)
-		max_perf = min_perf;
+	min_perf = min(min_perf, max_perf);
 
 	amd_pstate_update(policy, min_perf, des_perf, max_perf, true,
 			policy->governor->flags);
@@ -1057,13 +1062,11 @@ static int amd_pstate_init_freq(struct amd_cpudata *cpudata)
 	nominal_freq *= 1000;
 
 	if (quirks && quirks->lowest_freq) {
-		min_freq = quirks->lowest_freq;
+		min_freq = quirks->lowest_freq * 1000;
 		perf.lowest_perf = freq_to_perf(perf, nominal_freq, min_freq);
 		WRITE_ONCE(cpudata->perf, perf);
 	} else
-		min_freq = cppc_perf.lowest_freq;
-
-	min_freq *= 1000;
+		min_freq = cppc_perf.lowest_freq * 1000;
 
 	WRITE_ONCE(cpudata->nominal_freq, nominal_freq);
 
@@ -1474,6 +1477,7 @@ ssize_t store_energy_performance_preference(struct cpufreq_policy *policy,
 {
 	struct amd_cpudata *cpudata = policy->driver_data;
 	u8 *values = amd_pstate_cpu_epp_values(cpudata->cpu_type);
+	u8 epp_index = EPP_INDEX_MAX;
 	ssize_t ret;
 	bool raw_epp = false;
 	u8 epp;
@@ -1497,20 +1501,22 @@ ssize_t store_energy_performance_preference(struct cpufreq_policy *policy,
 			 * Nothing to do.
 			 */
 			if (cpudata->dynamic_epp)
-				return count;
+				goto success;
 
 			cpudata->current_profile = PLATFORM_PROFILE_BALANCED;
 			ret = amd_pstate_set_dynamic_epp(policy);
 			if (ret)
 				return ret;
 
-			return count;
+			goto success;
 		}
 
-		if (ret)
+		if (ret) {
 			epp = values[ret];
-		else
+			epp_index = ret;
+		} else {
 			epp = cpudata->epp_default_dc;
+		}
 	}
 
 	if (epp > 0 && epp != values[EPP_INDEX_PERFORMANCE] &&
@@ -1531,6 +1537,8 @@ ssize_t store_energy_performance_preference(struct cpufreq_policy *policy,
 		return ret;
 
 	cpudata->raw_epp = raw_epp;
+success:
+	cpudata->epp_index = epp_index;
 
 	return count;
 }
@@ -1547,6 +1555,11 @@ ssize_t show_energy_performance_preference(struct cpufreq_policy *policy, char *
 
 	if (!cpudata->dynamic_epp && cpudata->raw_epp)
 		return sysfs_emit(buf, "%u\n", epp);
+
+	/* Several named preferences may share the same numeric EPP value. */
+	if (cpudata->epp_index != EPP_INDEX_MAX)
+		return sysfs_emit(buf, "%s\n",
+				  energy_perf_strings[cpudata->epp_index]);
 
 	/*
 	 * Map the cached EPP value back to a named preference. Skip the
@@ -2029,6 +2042,7 @@ static int amd_pstate_epp_cpu_init(struct cpufreq_policy *policy)
 		policy->policy = CPUFREQ_POLICY_PERFORMANCE;
 		cpudata->epp_default_ac = cpudata->epp_default_dc = default_epp;
 		cpudata->current_profile = PLATFORM_PROFILE_PERFORMANCE;
+		cpudata->epp_index = EPP_INDEX_PERFORMANCE;
 	} else {
 		u8 *values = amd_pstate_cpu_epp_values(cpudata->cpu_type);
 
@@ -2036,6 +2050,7 @@ static int amd_pstate_epp_cpu_init(struct cpufreq_policy *policy)
 		cpudata->epp_default_ac = values[EPP_INDEX_PERFORMANCE];
 		cpudata->epp_default_dc = values[EPP_INDEX_BALANCE_PERFORMANCE];
 		cpudata->current_profile = PLATFORM_PROFILE_BALANCED;
+		cpudata->epp_index = EPP_INDEX_BALANCE_PERFORMANCE;
 	}
 
 	ret = amd_pstate_set_epp(policy, cpudata->epp_default_dc);
@@ -2212,6 +2227,7 @@ static int amd_pstate_resume(struct cpufreq_policy *policy)
 	int ret;
 
 	/* Set CPPC_REQ to last sane value until the governor updates it */
+	cur_perf = clamp(cur_perf, perf.min_limit_perf, perf.max_limit_perf);
 	ret = amd_pstate_update_perf(policy, perf.min_limit_perf, cur_perf, perf.max_limit_perf,
 				     0U, false);
 	if (ret)
@@ -2478,6 +2494,9 @@ static int __init amd_pstate_param(char *str)
 
 static int __init amd_prefcore_param(char *str)
 {
+	if (!str)
+		return -EINVAL;
+
 	if (!strcmp(str, "disable"))
 		amd_pstate_prefcore = false;
 
