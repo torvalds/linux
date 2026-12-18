@@ -337,6 +337,52 @@ static inline bool d_dead(const struct dentry *dentry)
 	return lockref_is_dead(&dentry->d_lockref);
 }
 
+/*
+ * The caller must hold ->d_lock and must call d_clear_need_lock()
+ * before it drops it.
+ */
+static inline unsigned long d_set_need_lock(struct dentry *dentry)
+{
+	lockdep_assert_held(&dentry->d_lock);
+	return d_count(dentry);
+}
+
+static inline void d_clear_need_lock(struct dentry *dentry)
+{
+	lockdep_assert_held(&dentry->d_lock);
+}
+
+/**
+ * d_lock_users - take ->d_lock and make new users of a dentry wait for it
+ * @dentry: dentry to lock
+ *
+ * Use this instead of spin_lock() if the caller looks at the reference count
+ * and then changes @dentry in a way that is only safe if no one else gets a
+ * reference in the meantime, e.g., d_delete() turning a dentry negative.
+ *
+ * The count is a lockref so no one else takes or drops a reference until
+ * d_unlock_users() drops ->d_lock.
+ *
+ * Return: the number of references to @dentry, zero if it is dead.
+ */
+static inline unsigned long d_lock_users(struct dentry *dentry)
+	__acquires(&dentry->d_lock)
+{
+	spin_lock(&dentry->d_lock);
+	return d_set_need_lock(dentry);
+}
+
+/**
+ * d_unlock_users - drop ->d_lock of a dentry
+ * @dentry: dentry that was locked with d_lock_users()
+ */
+static inline void d_unlock_users(struct dentry *dentry)
+	__releases(&dentry->d_lock)
+{
+	d_clear_need_lock(dentry);
+	spin_unlock(&dentry->d_lock);
+}
+
 ino_t d_parent_ino(struct dentry *dentry);
 
 /*
