@@ -152,7 +152,7 @@ void __cw1200_cqm_bssloss_sm(struct cw1200_common *priv,
 	int tx = 0;
 
 	priv->delayed_link_loss = 0;
-	cancel_work_sync(&priv->bss_params_work);
+	cancel_work(&priv->bss_params_work);
 
 	pr_debug("[STA] CQM BSSLOSS_SM: state: %d init %d good %d bad: %d txlock: %d uj: %d\n",
 		 priv->bss_loss_state,
@@ -174,7 +174,7 @@ void __cw1200_cqm_bssloss_sm(struct cw1200_common *priv,
 		if (!priv->vif->p2p && !atomic_read(&priv->tx_lock))
 			tx = 1;
 	} else if (good) {
-		cancel_delayed_work_sync(&priv->bss_loss_work);
+		cancel_delayed_work(&priv->bss_loss_work);
 		priv->bss_loss_state = 0;
 		queue_work(priv->workqueue, &priv->bss_params_work);
 	} else if (bad) {
@@ -182,7 +182,7 @@ void __cw1200_cqm_bssloss_sm(struct cw1200_common *priv,
 		if (priv->bss_loss_state < 3)
 			tx = 1;
 	} else {
-		cancel_delayed_work_sync(&priv->bss_loss_work);
+		cancel_delayed_work(&priv->bss_loss_work);
 		priv->bss_loss_state = 0;
 	}
 
