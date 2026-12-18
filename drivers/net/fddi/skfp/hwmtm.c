@@ -1439,9 +1439,8 @@ void hwm_rx_frag(struct s_smc *smc, char far *virt, u_long phys, int len,
  *		mac_drv_clear_rx_queue is called by the OS-specific module
  *		after it has issued a card_stop.
  *		In this case, the frames in the receive queue are obsolete and
- *		should be removed. For removing mac_drv_clear_rx_queue
- *		calls dma_master for each RxD and mac_drv_clear_rxd for each
- *		receive buffer.
+ *		should be removed. mac_drv_clear_rxd() unmaps and frees
+ *		the receive buffers.
  *
  * NOTE:	calling sequence card_stop:
  *		CLI_FBI(), card_stop(),
@@ -1455,10 +1454,8 @@ void hwm_rx_frag(struct s_smc *smc, char far *virt, u_long phys, int len,
 void mac_drv_clear_rx_queue(struct s_smc *smc)
 {
 	struct s_smt_fp_rxd volatile *r ;
-	struct s_smt_fp_rxd volatile *next_rxd ;
 	struct s_smt_rx_queue *queue ;
 	int frag_count ;
-	int i ;
 
 	if (smc->hw.hw_state != STOPPED) {
 		SK_BREAK() ;
@@ -1469,9 +1466,6 @@ void mac_drv_clear_rx_queue(struct s_smc *smc)
 	queue = smc->hw.fp.rx[QUEUE_R1] ;
 	DB_RX(5, "clear_rx_queue");
 
-	/*
-	 * dma_complete and mac_drv_clear_rxd for all RxDs / receive buffers
-	 */
 	r = queue->rx_curr_get ;
 	while (queue->rx_used) {
 		DRV_BUF_FLUSH(r,DDI_DMA_SYNC_FORCPU) ;
@@ -1491,18 +1485,12 @@ void mac_drv_clear_rx_queue(struct s_smc *smc)
 			frag_count++ ;
 		}
 		DB_RX(5, "STF bit found");
-		next_rxd = r ;
-
-		for (r=queue->rx_curr_get,i=frag_count; i ; r=r->rxd_next,i--){
-			DB_RX(5, "dma_complete for RxD %p", r);
-			dma_complete(smc,(union s_fp_descr volatile *)r,DMA_WR);
-		}
 
 		DB_RX(5, "mac_drv_clear_rxd: RxD %p frag_count %d",
 		      queue->rx_curr_get, frag_count);
 		mac_drv_clear_rxd(smc,queue->rx_curr_get,frag_count) ;
 
-		queue->rx_curr_get = next_rxd ;
+		queue->rx_curr_get = r;
 		queue->rx_used -= frag_count ;
 		queue->rx_free += frag_count ;
 	}
