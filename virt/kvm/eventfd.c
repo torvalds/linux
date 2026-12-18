@@ -248,7 +248,7 @@ irqfd_wakeup(wait_queue_entry_t *wait, unsigned mode, int sync, void *key)
 		/*
 		 * Taking irqfds.lock is safe here, as KVM holds a reference to
 		 * the eventfd when registering the irqfd, i.e. this path can't
-		 * be reached while kvm_irqfd_add() is running.
+		 * be reached while kvm_irqfd_register() is running.
 		 */
 		spin_lock_irqsave(&kvm->irqfds.lock, iflags);
 
@@ -470,7 +470,7 @@ kvm_irqfd_assign(struct kvm *kvm, struct kvm_irqfd *args)
 
 	/*
 	 * Register the irqfd with the eventfd by polling on the eventfd, and
-	 * simultaneously and the irqfd to KVM's list.  If there was en event
+	 * simultaneously add the irqfd to KVM's list.  If there was an event
 	 * pending on the eventfd prior to registering, manually trigger IRQ
 	 * injection.
 	 */
@@ -743,6 +743,7 @@ struct _ioeventfd {
 	struct kvm_io_device dev;
 	u8                   bus_idx;
 	bool                 wildcard;
+	void         __user *post_addr;
 };
 
 static inline struct _ioeventfd *
@@ -759,11 +760,32 @@ ioeventfd_release(struct _ioeventfd *p)
 	kfree(p);
 }
 
+#define ioeventfd_get_val(__ptr, __len, __unsupported_len)	\
+({								\
+	u64 __val;						\
+								\
+	switch (__len) {						\
+	case 1:							\
+		__val = get_unaligned((u8 *)__ptr);		\
+		break;						\
+	case 2:							\
+		__val = get_unaligned((u16 *)__ptr);		\
+		break;						\
+	case 4:							\
+		__val = get_unaligned((u32 *)__ptr);		\
+		break;						\
+	case 8:							\
+		__val = get_unaligned((u64 *)__ptr);		\
+		break;						\
+	default:						\
+		goto __unsupported_len;				\
+	}							\
+	__val;							\
+})
+
 static bool
 ioeventfd_in_range(struct _ioeventfd *p, gpa_t addr, int len, const void *val)
 {
-	u64 _val;
-
 	if (addr != p->addr)
 		/* address must be precise for a hit */
 		return false;
@@ -781,24 +803,10 @@ ioeventfd_in_range(struct _ioeventfd *p, gpa_t addr, int len, const void *val)
 		return true;
 
 	/* otherwise, we have to actually compare the data */
-	switch (len) {
-	case 1:
-		_val = get_unaligned((u8 *)val);
-		break;
-	case 2:
-		_val = get_unaligned((u16 *)val);
-		break;
-	case 4:
-		_val = get_unaligned((u32 *)val);
-		break;
-	case 8:
-		_val = get_unaligned((u64 *)val);
-		break;
-	default:
-		return false;
-	}
+	return ioeventfd_get_val(val, len, unsupported_len) == p->datamatch;
 
-	return _val == p->datamatch;
+unsupported_len:
+	return false;
 }
 
 /* MMIO/PIO writes trigger an event if the addr/val match */
@@ -811,8 +819,37 @@ ioeventfd_write(struct kvm_vcpu *vcpu, struct kvm_io_device *this, gpa_t addr,
 	if (!ioeventfd_in_range(p, addr, len, val))
 		return -EOPNOTSUPP;
 
+	if (p->post_addr) {
+		u64 _val = ioeventfd_get_val(val, len, unsupported_len);
+		int r;
+
+		switch (len) {
+		case 1:
+			r = put_user(_val, (u8 __user *)p->post_addr);
+			break;
+		case 2:
+			r = put_user(_val, (u16 __user *)p->post_addr);
+			break;
+		case 4:
+			r = put_user(_val, (u32 __user *)p->post_addr);
+			break;
+		case 8:
+			r = put_user(_val, (u64 __user *)p->post_addr);
+			break;
+		default:
+			WARN_ON_ONCE(1);
+			r = 0;
+			goto unsupported_len;
+		}
+		if (r)
+			return r;
+	}
+
 	eventfd_signal(p->eventfd);
 	return 0;
+
+unsupported_len:
+	return -EOPNOTSUPP;
 }
 
 /*
@@ -872,6 +909,19 @@ static int kvm_assign_ioeventfd_idx(struct kvm *kvm,
 	if (IS_ERR(eventfd))
 		return PTR_ERR(eventfd);
 
+	/*
+	 * Disallow posting to virtual address 0 so that KVM can treat
+	 * a NULL user pointer as "no posted write".
+	 */
+	if ((args->flags & KVM_IOEVENTFD_FLAG_POST_WRITE) &&
+	    (!args->len || !u64_to_user_ptr(args->post_addr) ||
+	     args->post_addr != untagged_addr(args->post_addr) ||
+	     !access_ok(u64_to_user_ptr(args->post_addr), args->len) ||
+	     !IS_ALIGNED(args->post_addr, args->len))) {
+		ret = -EINVAL;
+		goto fail;
+	}
+
 	p = kzalloc_obj(*p, GFP_KERNEL_ACCOUNT);
 	if (!p) {
 		ret = -ENOMEM;
@@ -889,6 +939,9 @@ static int kvm_assign_ioeventfd_idx(struct kvm *kvm,
 		p->datamatch = args->datamatch;
 	else
 		p->wildcard = true;
+
+	if (args->flags & KVM_IOEVENTFD_FLAG_POST_WRITE)
+		p->post_addr = u64_to_user_ptr(args->post_addr);
 
 	mutex_lock(&kvm->slots_lock);
 
@@ -941,6 +994,11 @@ kvm_deassign_ioeventfd_idx(struct kvm *kvm, enum kvm_bus bus_idx,
 	mutex_lock(&kvm->slots_lock);
 
 	list_for_each_entry(p, &kvm->ioeventfds, list) {
+		/*
+		 * No need to match post_addr, ioeventfd_check_collision
+		 * prevents duplicate registrations that only differ by
+		 * post_addr.
+		 */
 		if (p->bus_idx != bus_idx ||
 		    p->eventfd != eventfd  ||
 		    p->addr != args->addr  ||
