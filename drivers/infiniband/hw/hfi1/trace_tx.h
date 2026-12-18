@@ -428,6 +428,7 @@ TRACE_EVENT(hfi1_sdma_progress,
 );
 #endif
 
+#ifdef CONFIG_HFI1_DEBUG_SDMA_ORDER
 DECLARE_EVENT_CLASS(hfi1_sdma_sn,
 		    TP_PROTO(struct sdma_engine *sde, u64 sn),
 		    TP_ARGS(sde, sn),
@@ -458,6 +459,7 @@ DEFINE_EVENT(hfi1_sdma_sn, hfi1_sdma_in_sn,
 	     TP_PROTO(struct sdma_engine *sde, u64 sn),
 	     TP_ARGS(sde, sn)
 );
+#endif /* CONFIG_HFI1_DEBUG_SDMA_ORDER */
 
 #define USDMA_HDR_FORMAT \
 	"[%s:%u:%u:%u] PBC=(0x%x 0x%x) LRH=(0x%x 0x%x) BTH=(0x%x 0x%x 0x%x) KDETH=(0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x) TIDVal=0x%x"
