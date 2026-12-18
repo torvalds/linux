@@ -445,6 +445,15 @@ static inline void __d_clear_type_and_inode(struct dentry *dentry)
 		this_cpu_inc(nr_dentry_negative);
 }
 
+/*
+ * An idle dentry has no references and isn't dead. It sits on the LRU or is
+ * about to be put there or to be killed.
+ */
+static inline bool d_idle(const struct dentry *dentry)
+{
+	return !dentry->d_lockref.count;
+}
+
 #define DENTRY_WARN_ONCE(condition, dentry) \
 	WARN_ONCE((condition), "dentry=%p d_flags=0x%x\n", (dentry), (dentry)->d_flags)
 #define D_FLAG_VERIFY(dentry, x) \
@@ -453,7 +462,7 @@ static inline void __d_clear_type_and_inode(struct dentry *dentry)
 static void dentry_free(struct dentry *dentry)
 {
 	DENTRY_WARN_ONCE(d_really_is_positive(dentry), dentry);
-	DENTRY_WARN_ONCE(!lockref_is_dead(&dentry->d_lockref), dentry);
+	DENTRY_WARN_ONCE(!d_dead(dentry), dentry);
 	D_FLAG_VERIFY(dentry, 0);
 	if (unlikely(dname_external(dentry))) {
 		struct external_name *p = external_name(dentry);
@@ -798,7 +807,7 @@ static bool lock_for_kill(struct dentry *dentry)
 {
 	struct inode *inode = dentry->d_inode;
 
-	if (unlikely(dentry->d_lockref.count)) {
+	if (unlikely(!d_idle(dentry))) {
 		spin_unlock(&dentry->d_lock);
 		return false;
 	}
@@ -822,7 +831,7 @@ static bool lock_for_kill(struct dentry *dentry)
 		inode = dentry->d_inode;
 	} while (inode);
 	rcu_read_unlock();
-	if (likely(!dentry->d_lockref.count))
+	if (likely(d_idle(dentry)))
 		return true;
 	if (inode)
 		spin_unlock(&inode->i_lock);
@@ -916,7 +925,7 @@ static struct dentry *dentry_kill(struct dentry *dentry)
 	spin_unlock(&dentry->d_lock);
 	if (likely(can_free))
 		dentry_free(dentry);
-	if (parent && parent->d_lockref.count) {
+	if (parent && !d_idle(parent)) {
 		spin_unlock(&parent->d_lock);
 		return NULL;
 	}
@@ -1017,7 +1026,7 @@ static noinline bool fast_dput_slowpath(struct dentry *dentry, int ret)
 	 * else could have killed it and marked it dead. Either way, we
 	 * don't need to do anything else.
 	 */
-	if (dentry->d_lockref.count || retain_dentry(dentry, true)) {
+	if (!d_idle(dentry) || retain_dentry(dentry, true)) {
 		spin_unlock(&dentry->d_lock);
 		return true;
 	}
@@ -1156,7 +1165,7 @@ EXPORT_SYMBOL(d_make_discardable);
 bool __move_to_shrink_list(struct dentry *dentry, struct list_head *list)
 __must_hold(&dentry->d_lock)
 {
-	if (likely(!dentry->d_lockref.count &&
+	if (likely(d_idle(dentry) &&
 	    !(dentry->d_flags & DCACHE_SHRINK_LIST))) {
 		if (dentry->d_flags & DCACHE_LRU_LIST)
 			d_lru_del(dentry);
@@ -1852,7 +1861,7 @@ static void shrink_dcache_tree(struct dentry *parent, bool for_umount)
 			spin_lock(&v->d_lock);
 			rcu_read_unlock();
 
-			if (unlikely(lockref_is_dead(&v->d_lockref))) {
+			if (unlikely(d_dead(v))) {
 				// It's doomed; if it isn't dead yet, notify us
 				// once it becomes invisible to d_walk().
 				need_wait = d_add_waiter(v, &wait);
@@ -1938,7 +1947,7 @@ void shrink_dcache_for_umount(struct super_block *sb)
 		spin_unlock(&sb->s_roots_lock);
 		spin_lock(&dentry->d_lock);
 		rcu_read_unlock();
-		if (unlikely(lockref_is_dead(&dentry->d_lockref))) {
+		if (unlikely(d_dead(dentry))) {
 			struct completion_list wait;
 			bool need_wait = d_add_waiter(dentry, &wait);
 
@@ -3092,7 +3101,7 @@ retry:
 		spin_lock(&dentry->d_lock);
 		rcu_read_unlock();
 		/* now we can try to grab a reference */
-		if (unlikely(lockref_is_dead(&dentry->d_lockref))) {
+		if (unlikely(d_dead(dentry))) {
 			spin_unlock(&dentry->d_lock);
 			goto retry;
 		}
