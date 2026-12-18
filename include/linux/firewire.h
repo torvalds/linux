@@ -364,7 +364,8 @@ union fw_transaction_callback {
  *
  * The contents of @request are opaque to the callback. The callback is responsible for calling
  * fw_send_response() for @request, except for FCP registers, for which the core handles the
- * response.
+ * response. The callback implementation is also responsible for ensuring safe operation during
+ * memory reclaim, applying appropriate memory allocation constraints if necessary.
  *
  * Context: Process context.
  */

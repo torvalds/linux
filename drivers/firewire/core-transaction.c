@@ -935,7 +935,11 @@ __must_not_hold(&card->split_timeout.lock)
 		return NULL;
 	}
 
+	// Allow the SCSI over IEEE 1394 (SBP-2) driver to complete outstanding transactions
+	// safely during memory reclaim.
+	int flags = memalloc_noio_save();
 	request = kzalloc_flex(*request, data, DIV_ROUND_UP(length, sizeof(u32)));
+	memalloc_noio_restore(flags);
 	if (!request)
 		return NULL;
 	kref_init(&request->kref);
