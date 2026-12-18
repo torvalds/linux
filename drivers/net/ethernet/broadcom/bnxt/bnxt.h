@@ -2489,6 +2489,7 @@ struct bnxt {
 #define BNXT_STATE_FW_ACTIVATE_RESET	14
 #define BNXT_STATE_HALF_OPEN		15	/* For offline ethtool tests */
 #define BNXT_STATE_DMA_STOPPED		16
+#define BNXT_STATE_RSS_TBL_PENDING	17	/* bnxt_set_rxfh() in progress */
 
 #define BNXT_NO_FW_ACCESS(bp)					\
 	(test_bit(BNXT_STATE_FW_FATAL_COND, &(bp)->state) ||	\

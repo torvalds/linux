@@ -8146,19 +8146,18 @@ static int bnxt_get_total_rss_ctxs(struct bnxt *bp, struct bnxt_hw_rings *hwr)
 	return 1;
 }
 
-/* Check if a default RSS map needs to be setup.  This function is only
- * used on older firmware that does not require reserving RX rings.
+/* Rebuild the default RSS indirection table if it is not user configured.
+ * Keep a new user table that bnxt_set_rxfh() is applying unless it no
+ * longer fits the RX rings.
  */
-static void bnxt_check_rss_tbl_no_rmgr(struct bnxt *bp)
+static void bnxt_reset_dflt_rss_tbl(struct bnxt *bp)
 {
-	struct bnxt_hw_resc *hw_resc = &bp->hw_resc;
-
-	/* The RSS map is valid for RX rings set to resv_rx_rings */
-	if (hw_resc->resv_rx_rings != bp->rx_nr_rings) {
-		hw_resc->resv_rx_rings = bp->rx_nr_rings;
-		if (!netif_is_rxfh_configured(bp->dev))
-			bnxt_set_dflt_rss_indir_tbl(bp, NULL);
-	}
+	if (netif_is_rxfh_configured(bp->dev))
+		return;
+	if (test_bit(BNXT_STATE_RSS_TBL_PENDING, &bp->state) &&
+	    bnxt_get_max_rss_ring(bp) < bp->rx_nr_rings)
+		return;
+	bnxt_set_dflt_rss_indir_tbl(bp, NULL);
 }
 
 static int bnxt_get_total_vnics(struct bnxt *bp, int rx_rings)
@@ -8194,14 +8193,6 @@ static bool bnxt_need_reserve_rings(struct bnxt *bp)
 	struct bnxt_hw_rings hwr;
 
 	bnxt_get_total_resources(bp, &hwr);
-
-	/* Old firmware does not need RX ring reservations but we still
-	 * need to setup a default RSS map when needed.  With new firmware
-	 * we go through RX ring reservations first and then set up the
-	 * RSS map for the successfully reserved RX rings when needed.
-	 */
-	if (!BNXT_NEW_RM(bp))
-		bnxt_check_rss_tbl_no_rmgr(bp);
 
 	if (hw_resc->resv_tx_rings != hwr.tx && bp->hwrm_spec_code >= 0x10601)
 		return true;
@@ -8271,14 +8262,15 @@ static int __bnxt_reserve_rings(struct bnxt *bp, bool irq_re_init)
 {
 	struct bnxt_en_dev *edev = bp->edev[BNXT_AUXDEV_RDMA];
 	struct bnxt_hw_rings hwr = {0};
-	int rx_rings, old_rx_rings, rc;
 	int cp = bp->cp_nr_rings;
+	int rx_rings, tx_cp, rc;
 	int ulp_msix = 0;
 	bool sh = false;
-	int tx_cp;
 
-	if (!bnxt_need_reserve_rings(bp))
+	if (!bnxt_need_reserve_rings(bp)) {
+		bnxt_reset_dflt_rss_tbl(bp);
 		return 0;
+	}
 
 	if (BNXT_NEW_RM(bp) && !bnxt_ulp_registered(edev) && irq_re_init) {
 		ulp_msix = bnxt_get_avail_msix(bp, bp->ulp_num_msix_want);
@@ -8308,7 +8300,6 @@ static int __bnxt_reserve_rings(struct bnxt *bp, bool irq_re_init)
 	hwr.grp = bp->rx_nr_rings;
 	hwr.rss_ctx = bnxt_get_total_rss_ctxs(bp, &hwr);
 	hwr.stat = bnxt_get_func_stat_ctxs(bp);
-	old_rx_rings = bp->hw_resc.resv_rx_rings;
 
 	rc = bnxt_hwrm_reserve_rings(bp, &hwr);
 	if (rc)
@@ -8367,9 +8358,7 @@ static int __bnxt_reserve_rings(struct bnxt *bp, bool irq_re_init)
 	if (!bnxt_rings_ok(bp, &hwr))
 		return -ENOMEM;
 
-	if (old_rx_rings != bp->hw_resc.resv_rx_rings &&
-	    !netif_is_rxfh_configured(bp->dev))
-		bnxt_set_dflt_rss_indir_tbl(bp, NULL);
+	bnxt_reset_dflt_rss_tbl(bp);
 
 	if (!bnxt_ulp_registered(edev) && BNXT_NEW_RM(bp)) {
 		int resv_msix, resv_ctx, ulp_ctxs;
@@ -11825,6 +11814,8 @@ int bnxt_reserve_rings(struct bnxt *bp, bool irq_re_init)
 	int rc;
 
 	if (!bnxt_need_reserve_rings(bp)) {
+		bnxt_reset_dflt_rss_tbl(bp);
+
 		/* FW may already hold the reservation from an earlier
 		 * reservation that was not followed by growing the dynamic
 		 * MSI-X vectors, e.g. because the allocation failed.

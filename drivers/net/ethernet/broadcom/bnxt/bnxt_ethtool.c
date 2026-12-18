@@ -2078,8 +2078,14 @@ static int bnxt_set_rxfh(struct net_device *dev,
 	bnxt_modify_rss(bp, NULL, NULL, rxfh);
 
 	if (netif_running(bp->dev)) {
+		/* The ethtool core marks the table as user configured only
+		 * after we return, so don't let the reopen rebuild it.
+		 */
+		if (rxfh->indir)
+			set_bit(BNXT_STATE_RSS_TBL_PENDING, &bp->state);
 		bnxt_close_nic(bp, false, false);
 		rc = bnxt_open_nic(bp, false, false);
+		clear_bit(BNXT_STATE_RSS_TBL_PENDING, &bp->state);
 	}
 	return rc;
 }
