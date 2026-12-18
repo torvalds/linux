@@ -2086,7 +2086,7 @@ static int skb_to_sg_fd(struct dpaa_priv *priv,
 
 sgt_map_failed:
 sg_map_failed:
-	for (j = 0; j < i; j++)
+	for (j = 0; j <= i; j++)
 		dma_unmap_page(priv->tx_dma_dev, qm_sg_addr(&sgt[j]),
 			       qm_sg_entry_get_len(&sgt[j]), dma_dir);
 sg0_map_failed:
