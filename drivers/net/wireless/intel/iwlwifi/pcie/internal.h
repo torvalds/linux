@@ -29,7 +29,8 @@ void iwl_trans_pcie_write8(struct iwl_trans *trans, u32 ofs, u8 val);
 void iwl_trans_pcie_write32(struct iwl_trans *trans, u32 ofs, u32 val);
 u32 iwl_trans_pcie_read32(struct iwl_trans *trans, u32 ofs);
 u32 iwl_trans_pcie_read_prph(struct iwl_trans *trans, u32 reg);
-void iwl_pcie_write_prph_no_grab(struct iwl_trans *trans, u32 addr, u32 val);
+void iwl_pcie_write_prph_no_grab(struct iwl_trans *trans, u32 addr, u32 val)
+	__must_hold(iwl_nic_access);
 
 /* bus-specific transport operations table */
 extern const struct iwl_trans_ops iwl_trans_pcie_ops;
@@ -144,9 +145,8 @@ struct iwl_rx_completion_desc_bz {
  * @rb_stts: driver's pointer to receive buffer status
  * @rb_stts_dma: bus address of receive buffer status
  * @lock: per-queue lock
+ * @incomplete_split_rb: next RB is a continuation of an invalid split RB
  * @queue: actual rx queue. Not used for multi-rx queue.
- * @next_rb_is_fragment: indicates that the previous RB that we handled set
- *	the fragmented flag, so the next one is still another fragment
  * @napi: NAPI struct for this queue
  * @queue_size: size of this queue
  *
@@ -166,7 +166,7 @@ struct iwl_rxq {
 	u32 queue_size;
 	struct list_head rx_free;
 	struct list_head rx_used;
-	bool need_update, next_rb_is_fragment;
+	bool need_update, incomplete_split_rb;
 	void *rb_stts;
 	dma_addr_t rb_stts_dma;
 	spinlock_t lock;
@@ -518,6 +518,15 @@ struct iwl_trans_pcie {
 	struct iwl_dram_regions pnvm_data;
 	struct iwl_dram_regions reduced_tables_data;
 
+	/**
+	 * @fseq: allocated FSEQ image sections, if applicable
+	 */
+	struct iwl_dram_data *fseq;
+	/**
+	 * @fseq_count: number of allocated FSEQ image sections
+	 */
+	int fseq_count;
+
 	struct iwl_txq *txq_memory;
 
 	/* PCI bus related data */
@@ -621,7 +630,8 @@ void iwl_trans_pcie_free(struct iwl_trans *trans);
 void iwl_trans_pcie_free_pnvm_dram_regions(struct iwl_dram_regions *dram_regions,
 					   struct device *dev);
 
-bool _iwl_trans_pcie_grab_nic_access(struct iwl_trans *trans, bool silent);
+bool _iwl_trans_pcie_grab_nic_access(struct iwl_trans *trans, bool silent)
+	__cond_acquires(true, &IWL_TRANS_GET_PCIE_TRANS(trans)->reg_lock);
 
 void iwl_trans_pcie_check_product_reset_status(struct pci_dev *pdev);
 void iwl_trans_pcie_check_product_reset_mode(struct pci_dev *pdev);
@@ -826,9 +836,13 @@ void iwl_txq_gen2_tfd_unmap(struct iwl_trans *trans,
 			    struct iwl_cmd_meta *meta,
 			    struct iwl_tfh_tfd *tfd);
 
-int iwl_txq_dyn_alloc(struct iwl_trans *trans, u32 flags,
-		      u32 sta_mask, u8 tid,
-		      int size, unsigned int timeout);
+int iwl_txq_dyn_alloc(struct iwl_trans *trans, int size,
+		      unsigned int timeout,
+		      int (*add_txq_cmd)(struct iwl_op_mode *op_mode,
+					 const struct iwl_txq_alloc_info *info,
+					 struct iwl_txq_alloc_result *result,
+					 void *data),
+		      void *data);
 
 int iwl_txq_gen2_tx(struct iwl_trans *trans, struct sk_buff *skb,
 		    struct iwl_device_tx_cmd *dev_cmd, int txq_id);
@@ -1149,7 +1163,8 @@ void iwl_trans_pcie_op_mode_leave(struct iwl_trans *trans);
 int iwl_trans_pcie_read_mem(struct iwl_trans *trans, u32 addr,
 			    void *buf, int dwords);
 int iwl_trans_pcie_read_mem_no_grab(struct iwl_trans *trans, u32 addr,
-				    void *buf, u32 dwords);
+				    void *buf, u32 dwords)
+	__must_hold(iwl_nic_access);
 int iwl_trans_pcie_sw_reset(struct iwl_trans *trans, bool retake_ownership);
 void iwl_trans_pcie_fw_reset_handshake(struct iwl_trans *trans);
 struct iwl_trans_dump_data *
@@ -1165,9 +1180,12 @@ void iwl_trans_pcie_set_bits_mask(struct iwl_trans *trans, u32 reg,
 				  u32 mask, u32 value);
 int iwl_trans_pcie_read_config32(struct iwl_trans *trans, u32 ofs,
 				 u32 *val);
-bool iwl_trans_pcie_grab_nic_access(struct iwl_trans *trans);
-void iwl_trans_pcie_resched_with_nic_access(struct iwl_trans *trans);
-void iwl_trans_pcie_release_nic_access(struct iwl_trans *trans);
+bool iwl_trans_pcie_grab_nic_access(struct iwl_trans *trans)
+	__cond_acquires(true, &IWL_TRANS_GET_PCIE_TRANS(trans)->reg_lock);
+void iwl_trans_pcie_resched_with_nic_access(struct iwl_trans *trans)
+	__must_hold(&IWL_TRANS_GET_PCIE_TRANS(trans)->reg_lock);
+void iwl_trans_pcie_release_nic_access(struct iwl_trans *trans)
+	__releases(&IWL_TRANS_GET_PCIE_TRANS(trans)->reg_lock);
 void iwl_pcie_alloc_fw_monitor(struct iwl_trans *trans, u8 max_power);
 int _iwl_pci_probe(struct pci_dev *pdev, const struct pci_device_id *ent,
 		   const struct iwl_mac_cfg *mac_cfg,

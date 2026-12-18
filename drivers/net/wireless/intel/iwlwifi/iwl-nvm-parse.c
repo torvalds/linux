@@ -497,6 +497,7 @@ static void iwl_init_vht_hw_capab(struct iwl_trans *trans,
 	 * split up A-MSDUs and the real limit that was set applies.
 	 * Note that EHT doesn't honour this (HE copies the VHT value),
 	 * but EHT is also entirely disabled for fips_enabled.
+	 * Note that the fips limit can be removed if split RB is enabled.
 	 */
 	switch (iwlwifi_mod_params.amsdu_size) {
 	case IWL_AMSDU_DEF:
@@ -708,7 +709,8 @@ static const struct ieee80211_sband_iftype_data iwl_iftype_cap[] = {
 			/* Note: asymmetry is fixed later */
 			.phy.cap = cpu_to_le32(IEEE80211_UHR_PHY_CAP_ELR_RX |
 					       IEEE80211_UHR_PHY_CAP_ELR_TX |
-					       IEEE80211_UHR_PHY_CAP_2XLDPC_RX),
+					       IEEE80211_UHR_PHY_CAP_2XLDPC_RX |
+					       IEEE80211_UHR_PHY_CAP_2XLDPC_TX),
 			.mac.mac_cap = {
 				[0] = IEEE80211_UHR_MAC_CAP0_NPCA_SUPP |
 				      IEEE80211_UHR_MAC_CAP0_DPS_SUPP,
@@ -819,7 +821,8 @@ static const struct ieee80211_sband_iftype_data iwl_iftype_cap[] = {
 			/* Note: asymmetry is fixed later */
 			.phy.cap = cpu_to_le32(IEEE80211_UHR_PHY_CAP_ELR_RX |
 					       IEEE80211_UHR_PHY_CAP_ELR_TX |
-					       IEEE80211_UHR_PHY_CAP_2XLDPC_RX),
+					       IEEE80211_UHR_PHY_CAP_2XLDPC_RX |
+					       IEEE80211_UHR_PHY_CAP_2XLDPC_TX),
 		},
 	},
 };
@@ -1365,11 +1368,14 @@ static void iwl_set_hw_address_family_8000(struct iwl_trans *trans,
 	}
 
 	if (nvm_hw) {
+		/* FIXME: is the no-grab correct? */
+		disable_context_analysis();
 		/* read the mac address from WFMP registers */
 		__le32 mac_addr0 = cpu_to_le32(iwl_trans_read_prph_no_grab(trans,
 									   WFMP_MAC_ADDR_0));
 		__le32 mac_addr1 = cpu_to_le32(iwl_trans_read_prph_no_grab(trans,
 									   WFMP_MAC_ADDR_1));
+		enable_context_analysis();
 
 		iwl_flip_hw_address(mac_addr0, mac_addr1, data->hw_addr);
 

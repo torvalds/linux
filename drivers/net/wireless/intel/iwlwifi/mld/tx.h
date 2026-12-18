@@ -55,6 +55,8 @@ iwl_mld_txq_from_mac80211(struct ieee80211_txq *txq)
 void iwl_mld_add_txqs_wk(struct wiphy *wiphy, struct wiphy_work *wk);
 void iwl_mld_remove_txq(struct iwl_mld *mld, struct ieee80211_txq *txq);
 void iwl_mld_add_txq_list(struct iwl_mld *mld);
+int iwl_mld_alloc_fw_txq(struct iwl_mld *mld, u32 sta_mask,
+			 u8 tid, int size, unsigned int timeout);
 void
 iwl_mld_free_txq(struct iwl_mld *mld, u32 fw_sta_mask, u32 tid, u32 queue_id);
 void iwl_mld_tx_from_txq(struct iwl_mld *mld, struct ieee80211_txq *txq);
@@ -85,8 +87,8 @@ void iwl_mld_tx_skb(struct iwl_mld *mld, struct sk_buff *skb,
  * schedules @wk to refresh gp2 in process context and adds @delta_us to the
  * host clock to timestamp queued frames.
  *
- * A zero @valid_until leaves frames unstamped, including on older firmware
- * without TX_CMD v12. A deadline that wraps to zero is published as one.
+ * A zero @valid_until leaves frames unstamped. A deadline that wraps to zero
+ * is published as one.
  * Failed refreshes clear @valid_until, leaving @delta_us for old readers, and
  * schedule a retry with %IWL_MLD_TX_GP2_RETRY_PERIOD rounded for timer
  * coalescing, even without further TX traffic. Old readers may retry sooner.

@@ -5125,11 +5125,12 @@ static bool ieee80211_invoke_fast_rx(struct ieee80211_rx_data *rx,
 			return false;
 
 		/* Don't handle these here since they require special code.
-		 * Accept AARP and IPX even though they should come with a
-		 * bridge-tunnel header - but if we get them this way then
-		 * there's little point in discarding them.
+		 * AARP and IPX behind an RFC 1042 header are 802.3 frames
+		 * with LLC/SNAP (IEEE 802.1H): the slow path keeps the header.
 		 */
 		if (unlikely(payload->proto == cpu_to_be16(ETH_P_TDLS) ||
+			     payload->proto == cpu_to_be16(ETH_P_AARP) ||
+			     payload->proto == cpu_to_be16(ETH_P_IPX) ||
 			     payload->proto == fast_rx->control_port_protocol))
 			return false;
 	}

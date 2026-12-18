@@ -534,19 +534,36 @@ struct iwl_rx_baid_cfg_cmd_modify_v2 {
 } __packed; /* RX_BAID_ALLOCATION_MODIFY_CMD_API_S_VER_2 */
 
 /**
+ * enum iwl_rx_baid_modify_flags - BAID modification flags
+ * @IWL_RX_BAID_MODIFY_RESET_SN: reset SN/NSSN to zero on this BA session,
+ *	after flushing as with %IWL_RX_BAID_MODIFY_FLUSH_REORDER, and send
+ *	another %BAR_FRAME_RELEASE notification with NSSN 0 so the (empty)
+ *	reorder buffers restart at zero as well
+ * @IWL_RX_BAID_MODIFY_FLUSH_REORDER: flush reorder buffer (fill all holes)
+ *	and send %BAR_FRAME_RELEASE notification with the new NSSN to the host
+ * @IWL_RX_BAID_MODIFY_BA_WIN_SIZE: update BA window size, only together
+ *	with %IWL_RX_BAID_MODIFY_RESET_SN or %IWL_RX_BAID_MODIFY_FLUSH_REORDER
+ */
+enum iwl_rx_baid_modify_flags {
+	IWL_RX_BAID_MODIFY_RESET_SN		= BIT(0),
+	IWL_RX_BAID_MODIFY_FLUSH_REORDER	= BIT(1),
+	IWL_RX_BAID_MODIFY_BA_WIN_SIZE		= BIT(2),
+};
+
+/**
  * struct iwl_rx_baid_cfg_cmd_modify - BAID modification data
  * @old_sta_id_mask: old station ID mask
  * @new_sta_id_mask: new station ID mask
  * @tid: TID of the BAID
- * @reserved: reserved
+ * @flags: flags, see &enum iwl_rx_baid_modify_flags
  * @win_size: RX BA session window size to apply to the modified BAID,
- *	0 means keep the current one
+ *	when %IWL_RX_BAID_MODIFY_BA_WIN_SIZE is set
  */
 struct iwl_rx_baid_cfg_cmd_modify {
 	__le32 old_sta_id_mask;
 	__le32 new_sta_id_mask;
 	u8 tid;
-	u8 reserved;
+	u8 flags;
 	__le16 win_size;
 } __packed; /* RX_BAID_ALLOCATION_MODIFY_CMD_API_S_VER_3 */
 
@@ -676,7 +693,13 @@ struct iwl_scd_queue_cfg_cmd {
  * @IWL_SEC_KEY_FLAG_MFP: MFP is in used for this key
  * @IWL_SEC_KEY_FLAG_MCAST_KEY: this is a multicast key
  * @IWL_SEC_KEY_FLAG_SPP_AMSDU: SPP A-MSDU should be used
+ * @IWL_SEC_KEY_FLAG_CTRL_FRAME: key is used for CIP
  * @IWL_SEC_KEY_FLAG_ASSOC_ENC: use this key for (Re)Assoc Req/Resp encryption
+ * @IWL_SEC_KEY_FLAG_SMD_CONT_PN: (add only, version 2) continue the PN of the
+ *	existing key with the same key ID (SMD transition), in this case the
+ *	station mask must have both old and new station (but the old isn't
+ *	actually persisted), the key will be copied and the old one must be
+ *	removed later
  */
 enum iwl_sec_key_flags {
 	IWL_SEC_KEY_FLAG_CIPHER_MASK	= 0x07,
@@ -689,7 +712,9 @@ enum iwl_sec_key_flags {
 	IWL_SEC_KEY_FLAG_MFP		= 0x20,
 	IWL_SEC_KEY_FLAG_MCAST_KEY	= 0x40,
 	IWL_SEC_KEY_FLAG_SPP_AMSDU	= 0x80,
+	IWL_SEC_KEY_FLAG_CTRL_FRAME	= 0x100,
 	IWL_SEC_KEY_FLAG_ASSOC_ENC	= 0x200,
+	IWL_SEC_KEY_FLAG_SMD_CONT_PN	= 0x800,
 };
 
 #define IWL_SEC_WEP_KEY_OFFSET	3
@@ -726,19 +751,19 @@ struct iwl_sec_key_cmd {
 			u8 tkip_mic_tx_key[8];
 			__le64 rx_seq;
 			__le64 tx_seq;
-		} __packed add; /* SEC_KEY_ADD_CMD_API_S_VER_1 */
+		} __packed add; /* SEC_KEY_ADD_CMD_API_S_VER_1, _VER_2 */
 		struct {
 			__le32 old_sta_mask;
 			__le32 new_sta_mask;
 			__le32 key_id;
 			__le32 key_flags;
-		} __packed modify; /* SEC_KEY_MODIFY_CMD_API_S_VER_1 */
+		} __packed modify; /* SEC_KEY_MODIFY_CMD_API_S_VER_1, _VER_2 */
 		struct {
 			__le32 sta_mask;
 			__le32 key_id;
 			__le32 key_flags;
-		} __packed remove; /* SEC_KEY_REMOVE_CMD_API_S_VER_1 */
-	} __packed u; /* SEC_KEY_OPERATION_API_U_VER_1 */
-} __packed; /* SEC_KEY_CMD_API_S_VER_1 */
+		} __packed remove; /* SEC_KEY_REMOVE_CMD_API_S_VER_1, _VER_2 */
+	} __packed u; /* SEC_KEY_OPERATION_API_U_VER_1, _VER_2 */
+} __packed; /* SEC_KEY_CMD_API_S_VER_1, _VER_2 */
 
 #endif /* __iwl_fw_api_datapath_h__ */

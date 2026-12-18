@@ -2155,13 +2155,13 @@ static void iwl_mvm_parse_wowlan_info_notif(struct iwl_mvm *mvm,
 	iwl_mvm_convert_bigtk(status, data->bigtk);
 	status->replay_ctr = le64_to_cpu(data->replay_ctr);
 	status->pattern_number = le16_to_cpu(data->pattern_number);
-	status->tid_offloaded_tx = data->tid_offloaded_tx;
 	if (IWL_FW_CHECK(mvm,
 			 data->tid_offloaded_tx >=
 			 ARRAY_SIZE(status->qos_seq_ctr),
 			 "tid_offloaded_tx is out of bound %d\n",
 			 data->tid_offloaded_tx))
 		data->tid_offloaded_tx = 0;
+	status->tid_offloaded_tx = data->tid_offloaded_tx;
 	status->qos_seq_ctr[data->tid_offloaded_tx] =
 		le16_to_cpu(data->qos_seq_ctr);
 	status->wakeup_reasons = le32_to_cpu(data->wakeup_reasons);
@@ -2386,6 +2386,7 @@ out_free_resp:
 static bool iwl_mvm_query_wakeup_reasons(struct iwl_mvm *mvm,
 					 struct ieee80211_vif *vif,
 					 struct iwl_wowlan_status_data *status)
+	__releases(&mvm->mutex)
 {
 	int i;
 	bool keep = false;
@@ -2617,6 +2618,7 @@ struct iwl_d3_data {
 static void iwl_mvm_query_netdetect_reasons(struct iwl_mvm *mvm,
 					    struct ieee80211_vif *vif,
 					    struct iwl_d3_data *d3_data)
+	__releases(&mvm->mutex)
 {
 	struct cfg80211_wowlan_nd_info *net_detect = NULL;
 	struct cfg80211_wowlan_wakeup wakeup = {
@@ -2779,6 +2781,7 @@ static bool
 iwl_mvm_choose_query_wakeup_reasons(struct iwl_mvm *mvm,
 				    struct ieee80211_vif *vif,
 				    struct iwl_d3_data *d3_data)
+	__releases(&mvm->mutex)
 {
 	lockdep_assert_held(&mvm->mutex);
 

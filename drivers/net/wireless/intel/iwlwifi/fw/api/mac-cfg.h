@@ -83,6 +83,10 @@ enum iwl_mac_conf_subcmd_ids {
 	 */
 	NAN_PEER_CMD = 0x14,
 	/**
+	 * @UHR_OMP_STATUS_NOTIF: &struct iwl_uhr_omp_status_notif
+	 */
+	UHR_OMP_STATUS_NOTIF = 0xf1,
+	/**
 	 * @NAN_ULW_ATTR_NOTIF: &struct iwl_nan_ulw_attr_notif
 	 */
 	NAN_ULW_ATTR_NOTIF = 0xf2,
@@ -1144,6 +1148,38 @@ struct iwl_esr_trans_fail_notif {
 	__le32 err_code;
 } __packed; /* ESR_TRANSITION_FAILED_NTFY_API_S_VER_1 */
 
+/**
+ * enum iwl_uhr_omp_status - UHR OMP status
+ *
+ * @IWL_UHR_OMP_STATUS_SUCCESS: the mode was enabled/disabled
+ * @IWL_UHR_OMP_STATUS_ERR_TX_FAILED: failed to TX the OMP request frame
+ * @IWL_UHR_OMP_STATUS_ERR_TX_TIMEOUT: timeout on the OMP request frame
+ * @IWL_UHR_OMP_STATUS_ERR_BEACONS_NOT_HEARD: beacons were not heard
+ */
+enum iwl_uhr_omp_status {
+	IWL_UHR_OMP_STATUS_SUCCESS,
+	IWL_UHR_OMP_STATUS_ERR_TX_FAILED,
+	IWL_UHR_OMP_STATUS_ERR_TX_TIMEOUT,
+	IWL_UHR_OMP_STATUS_ERR_BEACONS_NOT_HEARD,
+};
+
+/**
+ * struct iwl_uhr_omp_status_notif - UHR OMP status
+ *
+ * @link_id: FW link ID of the affected link
+ *	(Note for EMLSR: on activation the pre-existing link,
+ *	on deactivation the remaining link)
+ * @mode_id: the mode, see &enum ieee80211_uhr_mode_change_mode_id
+ * @enable: whether the mode was enabled or disabled
+ * @status: see &enum iwl_uhr_omp_status
+ */
+struct iwl_uhr_omp_status_notif {
+	__le32 link_id;
+	__le32 mode_id;
+	__le32 enable;
+	__le32 status;
+} __packed; /* UHR_OMP_STATUS_NTFY_API_S_VER_1 */
+
 /*
  * enum iwl_twt_operation_type: TWT operation in a TWT action frame
  *
@@ -1305,25 +1341,6 @@ struct iwl_nan_config_cmd {
 	__le32 nan_vendor_elems_len;
 	u8 beacon_data[];
 } __packed; /*  NAN_CONFIG_CMD_API_S_VER_1, NAN_CONFIG_CMD_API_S_VER_2 */
-
-/**
- * struct iwl_nan_schedule_cmd_v1 - NAN schedule command
- * @channels: per channel information
- * @channels.availability_map: bitmap of slots this channel is advertising
- *	availability on, will be ULW'ed out if no link/inactive link is
- *	referenced by the link ID below
- * @channels.channel_entry: NAN channel entry descriptor
- * @channels.link_id: FW link ID, or %0xFF for unset
- * @channels.reserved: (reserved)
- */
-struct iwl_nan_schedule_cmd_v1 {
-	struct {
-		__le32 availability_map;
-		u8 channel_entry[6];
-		u8 link_id;
-		u8 reserved;
-	} __packed channels[NUM_PHY_CTX];
-} __packed; /* NAN_SCHEDULE_CMD_API_S_VER_1 */
 
 #define IWL_MAX_AVAILABILITY_ATTR_LEN 54
 

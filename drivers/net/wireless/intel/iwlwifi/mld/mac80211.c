@@ -263,6 +263,7 @@ static void iwl_mac_hw_set_flags(struct iwl_mld *mld)
 	ieee80211_hw_set(hw, SINGLE_SCAN_ON_ALL_BANDS);
 	ieee80211_hw_set(hw, SUPPORTS_AMSDU_IN_AMPDU);
 	ieee80211_hw_set(hw, TDLS_WIDER_BW);
+	ieee80211_hw_set(hw, PER_STA_AP_GTK);
 }
 
 static void iwl_mld_hw_set_nan(struct iwl_mld *mld)
@@ -302,6 +303,17 @@ static void iwl_mld_hw_set_nan(struct iwl_mld *mld)
 	hw->wiphy->nan_capa.phy.ht = mld->nvm_data->nan_phy_capa.ht;
 	hw->wiphy->nan_capa.phy.vht = mld->nvm_data->nan_phy_capa.vht;
 	hw->wiphy->nan_capa.phy.he = mld->nvm_data->nan_phy_capa.he;
+}
+
+static bool iwl_mld_is_cip_supported(struct iwl_mld *mld)
+{
+	if (CSR_HW_RFID_TYPE(mld->trans->info.hw_rf_id) != IWL_CFG_RF_TYPE_PE)
+		return false;
+
+	/*
+	 * D3 rekey support for the CIGTK wasn't tested yet.
+	 */
+	return false;
 }
 
 static void iwl_mac_hw_set_wiphy(struct iwl_mld *mld)
@@ -432,6 +444,11 @@ static void iwl_mac_hw_set_wiphy(struct iwl_mld *mld)
 	mld->ext_capab[0].ext_mld_capa_and_ops =
 		IEEE80211_UHR_ML_EXT_MLD_CAPA_ML_PM;
 
+	if (iwl_mld_is_cip_supported(mld)) {
+		/* The hardware does not need any delays */
+		mld->ext_capab[0].cip_supported = true;
+		mld->ext_capab[0].cip_capabilities = 0;
+	}
 }
 
 static void iwl_mac_hw_set_misc(struct iwl_mld *mld)
@@ -667,23 +684,17 @@ int iwl_mld_mac80211_add_interface(struct ieee80211_hw *hw,
 		return ret;
 
 	if (vif->type == NL80211_IFTYPE_NAN_DATA) {
+		struct iwl_mld_vif *mld_vif = iwl_mld_vif_from_mac80211(vif);
+		struct iwl_mld_int_sta *sta = &mld_vif->nan.mcast_data_sta;
+
 		if (WARN_ON(!mld->nan_device_vif)) {
 			ret = -EINVAL;
 			goto err;
 		}
 
-		if (iwl_mld_nan_use_nan_stations(mld)) {
-			struct iwl_mld_vif *mld_vif =
-				iwl_mld_vif_from_mac80211(vif);
-			struct iwl_mld_int_sta *sta =
-				&mld_vif->nan.mcast_data_sta;
-
-			ret = iwl_mld_add_nan_mcast_data_sta(mld,
-							     vif->addr,
-							     sta);
-			if (ret)
-				goto err;
-		}
+		ret = iwl_mld_add_nan_mcast_data_sta(mld, vif->addr, sta);
+		if (ret)
+			goto err;
 
 		return 0;
 	}
@@ -758,7 +769,7 @@ void iwl_mld_mac80211_remove_interface(struct ieee80211_hw *hw,
 		mld->nan_device_vif = NULL;
 	} else if (vif->type != NL80211_IFTYPE_NAN_DATA) {
 		iwl_mld_remove_link(mld, &vif->bss_conf);
-	} else if (iwl_mld_nan_use_nan_stations(mld)) {
+	} else {
 		struct iwl_mld_vif *mld_vif = iwl_mld_vif_from_mac80211(vif);
 		struct iwl_mld_int_sta *sta = &mld_vif->nan.mcast_data_sta;
 
@@ -1124,6 +1135,116 @@ static bool iwl_mld_can_activate_link(struct iwl_mld *mld,
 	return link_sta && link_sta->in_fw;
 }
 
+static void iwl_mld_check_he_obss_narrow_bw_ru_iter(struct wiphy *wiphy,
+						    struct cfg80211_bss *bss,
+						    void *_data)
+{
+	bool *tolerated = _data;
+	const struct cfg80211_bss_ies *ies;
+	const struct element *elem;
+
+	rcu_read_lock();
+	ies = rcu_dereference(bss->ies);
+	elem = cfg80211_find_elem(WLAN_EID_EXT_CAPABILITY, ies->data,
+				  ies->len);
+
+	if (!elem || elem->datalen < 11 ||
+	    !(elem->data[10] &
+	      WLAN_EXT_CAPA10_OBSS_NARROW_BW_RU_TOLERANCE_SUPPORT)) {
+		*tolerated = false;
+	}
+	rcu_read_unlock();
+}
+
+static void
+iwl_mld_check_he_obss_narrow_bw_ru(struct iwl_mld *mld,
+				   struct ieee80211_bss_conf *link_conf)
+{
+	struct iwl_mld_link *mld_link =
+		iwl_mld_link_from_mac80211(link_conf);
+	bool tolerated = true;
+
+	if (WARN_ON(!mld_link))
+		return;
+
+	if (WARN_ON_ONCE(!link_conf->chanreq.oper.chan))
+		return;
+
+	if (!(link_conf->chanreq.oper.chan->flags & IEEE80211_CHAN_RADAR))
+		tolerated = true;
+	else
+		cfg80211_bss_iter(mld->wiphy, &link_conf->chanreq.oper,
+				  iwl_mld_check_he_obss_narrow_bw_ru_iter,
+				  &tolerated);
+
+	if (mld_link->he_ru_2mhz_block == !tolerated)
+		return;
+
+	/* If there is at least one AP on radar channel that cannot
+	 * tolerate 26-tone RU UL OFDMA transmissions using HE TB PPDU.
+	 */
+	mld_link->he_ru_2mhz_block = !tolerated;
+
+	iwl_mld_change_link_in_fw(mld, link_conf,
+				  LINK_CONTEXT_MODIFY_HE_PARAMS);
+}
+
+static void iwl_mld_link_set_2mhz_block(struct iwl_mld *mld,
+					struct ieee80211_vif *vif)
+{
+	struct ieee80211_bss_conf *link_conf;
+	unsigned int link_id;
+
+	for_each_vif_active_link(vif, link_conf, link_id)
+		iwl_mld_check_he_obss_narrow_bw_ru(mld, link_conf);
+}
+
+#ifdef CONFIG_IWLWIFI_DEBUGFS
+static void iwl_mld_reconfig_sniffer(struct iwl_mld *mld)
+{
+	struct iwl_he_monitor_cmd he_mon_cmd = {};
+	int ret;
+
+	if (!mld->monitor.cur_aid &&
+	    is_zero_ether_addr(mld->monitor.cur_bssid))
+		return;
+
+	he_mon_cmd.aid = mld->monitor.cur_aid;
+	memcpy(he_mon_cmd.bssid, mld->monitor.cur_bssid, ETH_ALEN);
+
+	ret = iwl_mld_send_cmd_pdu(mld,
+				   WIDE_ID(DATA_PATH_GROUP,
+					   HE_AIR_SNIFFER_CONFIG_CMD),
+				   &he_mon_cmd);
+	if (ret)
+		IWL_ERR(mld, "failed to reconfigure sniffer (%d)\n", ret);
+}
+#else
+static void iwl_mld_reconfig_sniffer(struct iwl_mld *mld)
+{
+}
+#endif
+
+static int iwl_mld_setup_monitor_link(struct iwl_mld *mld,
+				     struct ieee80211_vif *vif,
+				     struct ieee80211_bss_conf *link)
+{
+	int ret;
+
+	ret = iwl_mld_add_mon_sta(mld, vif, link);
+	if (ret)
+		return ret;
+
+	mld->monitor.p80 =
+		iwl_mld_chandef_get_primary_80(&vif->bss_conf.chanreq.oper);
+
+	/* the FW needs the monitor link to be activated for this */
+	if (mld->fw_status.in_hw_restart)
+		iwl_mld_reconfig_sniffer(mld);
+
+	return 0;
+}
+
 static
 int iwl_mld_assign_vif_chanctx(struct ieee80211_hw *hw,
 			       struct ieee80211_vif *vif,
@@ -1218,16 +1339,15 @@ int iwl_mld_assign_vif_chanctx(struct ieee80211_hw *hw,
 			goto err;
 	}
 
-	if (vif->type == NL80211_IFTYPE_STATION)
+	if (vif->type == NL80211_IFTYPE_STATION) {
 		iwl_mld_send_ap_tx_power_constraint_cmd(mld, vif, link);
+		iwl_mld_check_he_obss_narrow_bw_ru(mld, link);
+	}
 
 	if (vif->type == NL80211_IFTYPE_MONITOR) {
-		ret = iwl_mld_add_mon_sta(mld, vif, link);
+		ret = iwl_mld_setup_monitor_link(mld, vif, link);
 		if (ret)
 			goto deactivate_link;
-
-		mld->monitor.p80 =
-			iwl_mld_chandef_get_primary_80(&vif->bss_conf.chanreq.oper);
 	}
 
 	return 0;
@@ -1446,6 +1566,9 @@ void iwl_mld_mac80211_vif_cfg_changed(struct ieee80211_hw *hw,
 		return;
 
 	if (changes & BSS_CHANGED_ASSOC) {
+		if (vif->cfg.assoc)
+			iwl_mld_link_set_2mhz_block(mld, vif);
+
 		ret = iwl_mld_mac_fw_action(mld, vif, FW_CTXT_ACTION_MODIFY);
 		if (ret)
 			IWL_ERR(mld, "failed to update context\n");
@@ -1693,73 +1816,6 @@ int iwl_mld_tdls_sta_count(struct iwl_mld *mld)
 	return count;
 }
 
-static void iwl_mld_check_he_obss_narrow_bw_ru_iter(struct wiphy *wiphy,
-						    struct cfg80211_bss *bss,
-						    void *_data)
-{
-	bool *tolerated = _data;
-	const struct cfg80211_bss_ies *ies;
-	const struct element *elem;
-
-	rcu_read_lock();
-	ies = rcu_dereference(bss->ies);
-	elem = cfg80211_find_elem(WLAN_EID_EXT_CAPABILITY, ies->data,
-				  ies->len);
-
-	if (!elem || elem->datalen < 11 ||
-	    !(elem->data[10] &
-	      WLAN_EXT_CAPA10_OBSS_NARROW_BW_RU_TOLERANCE_SUPPORT)) {
-		*tolerated = false;
-	}
-	rcu_read_unlock();
-}
-
-static void
-iwl_mld_check_he_obss_narrow_bw_ru(struct iwl_mld *mld,
-				   struct iwl_mld_link *mld_link,
-				   struct ieee80211_bss_conf *link_conf)
-{
-	bool tolerated = true;
-
-	if (WARN_ON_ONCE(!link_conf->chanreq.oper.chan))
-		return;
-
-	if (!(link_conf->chanreq.oper.chan->flags & IEEE80211_CHAN_RADAR)) {
-		mld_link->he_ru_2mhz_block = false;
-		return;
-	}
-
-	cfg80211_bss_iter(mld->wiphy, &link_conf->chanreq.oper,
-			  iwl_mld_check_he_obss_narrow_bw_ru_iter, &tolerated);
-
-	/* If there is at least one AP on radar channel that cannot
-	 * tolerate 26-tone RU UL OFDMA transmissions using HE TB PPDU.
-	 */
-	mld_link->he_ru_2mhz_block = !tolerated;
-}
-
-static void iwl_mld_link_set_2mhz_block(struct iwl_mld *mld,
-					struct ieee80211_vif *vif,
-					struct ieee80211_sta *sta)
-{
-	struct ieee80211_link_sta *link_sta;
-	unsigned int link_id;
-
-	for_each_sta_active_link(sta, link_sta, link_id) {
-		struct ieee80211_bss_conf *link_conf =
-			link_conf_dereference_protected(vif, link_id);
-		struct iwl_mld_link *mld_link =
-			iwl_mld_link_from_mac80211(link_conf);
-
-		if (WARN_ON(!link_conf || !mld_link))
-			continue;
-
-		if (link_sta->he_cap.has_he)
-			iwl_mld_check_he_obss_narrow_bw_ru(mld, mld_link,
-							   link_conf);
-	}
-}
-
 static int iwl_mld_move_sta_state_up(struct iwl_mld *mld,
 				     struct ieee80211_vif *vif,
 				     struct ieee80211_sta *sta,
@@ -1821,9 +1877,6 @@ static int iwl_mld_move_sta_state_up(struct iwl_mld *mld,
 	} else if (old_state == IEEE80211_STA_AUTH &&
 		   new_state == IEEE80211_STA_ASSOC) {
 		ret = iwl_mld_update_all_link_stations(mld, sta);
-
-		if (vif->type == NL80211_IFTYPE_STATION)
-			iwl_mld_link_set_2mhz_block(mld, vif, sta);
 
 		if (sta->tdls) {
 			/*
@@ -2105,15 +2158,8 @@ static void iwl_mld_sta_rc_update(struct ieee80211_hw *hw,
 
 	if (changed & (IEEE80211_RC_BW_CHANGED |
 		       IEEE80211_RC_SUPP_RATES_CHANGED |
-		       IEEE80211_RC_NSS_CHANGED)) {
-		struct ieee80211_bss_conf *link =
-			link_conf_dereference_check(vif, link_sta->link_id);
-
-		if (WARN_ON(!link))
-			return;
-
-		iwl_mld_config_tlc_link(mld, vif, link, link_sta);
-	}
+		       IEEE80211_RC_NSS_CHANGED))
+		iwl_mld_config_tlc_link(mld, vif, link_sta->link_conf, link_sta);
 }
 
 #ifdef CONFIG_PM_SLEEP
@@ -2210,6 +2256,21 @@ static int iwl_mld_set_key_add(struct iwl_mld *mld,
 
 	/* Will be set to 0 if added successfully */
 	key->hw_key_idx = STA_KEY_IDX_INVALID;
+
+	/*
+	 * In AP mode (i.e. when there is no STA and the key is used for TX),
+	 * simply do not install CIGTK but claim we did. Currently the FW will
+	 * never generate frames that would be protected with the CIGTK, so the
+	 * key does not need to be installed. However, these keys require HW
+	 * crypto so we must return success to mac80211.
+	 *
+	 * Note that if we start to install it, we will also need to update the
+	 * bcast/mcast stations to set the correct CIP MIC delays when stations
+	 * join/leave.
+	 */
+	if (!sta && !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE) &&
+	    (key->flags & IEEE80211_KEY_FLAG_CIP))
+		return 0;
 
 	switch (key->cipher) {
 	case WLAN_CIPHER_SUITE_WEP40:
@@ -2323,19 +2384,8 @@ static int iwl_mld_mac80211_set_key(struct ieee80211_hw *hw,
 				    struct ieee80211_sta *sta,
 				    struct ieee80211_key_conf *key)
 {
-	struct iwl_mld_vif *mld_vif = iwl_mld_vif_from_mac80211(vif);
 	struct iwl_mld *mld = IWL_MAC80211_GET_MLD(hw);
 	int ret;
-
-	/*
-	 * FW always needs the AP STA for client mode.
-	 * Note that during removal this could already
-	 * be NULL (mac80211 removes keys after STAs)
-	 * but then we'll already have removed the key
-	 * and set hw_key_idx = STA_KEY_IDX_INVALID.
-	 */
-	if (!sta && vif->type == NL80211_IFTYPE_STATION)
-		sta = mld_vif->ap_sta;
 
 	switch (cmd) {
 	case SET_KEY:
@@ -2563,6 +2613,7 @@ static void iwl_mld_sta_pre_rcu_remove(struct ieee80211_hw *hw,
 	 * on further RCU synchronisation after the sta_state()
 	 * callback deleted the station.
 	 */
+
 	for_each_mld_link_sta(mld_sta, mld_link_sta, link_id)
 		RCU_INIT_POINTER(mld->fw_id_to_link_sta[mld_link_sta->fw_id],
 				 NULL);
@@ -2775,11 +2826,7 @@ remove_added_links:
 		iwl_mld_remove_link(mld, link_conf);
 	}
 
-	if (WARN_ON(!iwl_mld_error_before_recovery(mld)))
-		return err;
-
-	/* reconfig will fix us anyway */
-	return 0;
+	return err;
 }
 
 static int iwl_mld_change_sta_links(struct ieee80211_hw *hw,
