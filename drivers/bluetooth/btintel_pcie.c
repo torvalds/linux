@@ -5015,18 +5015,21 @@ static int btintel_pcie_setup(struct hci_dev *hdev)
 	struct btintel_pcie_data *data = hci_get_drvdata(hdev);
 	struct btintel_pcie_dev_recovery *rec;
 	int err, fw_dl_retry = 0;
-	bool pldr_retry, fips_crc_failed, reset_queued;
+	bool pldr_retry, fips_crc_failed, reset_queued, wifi_pldr;
 	unsigned long flags;
 
-	/* Either a reset is queued, or the PLDR gate is closed before any
-	 * async requester can queue one; queue_reset() tests both under the
-	 * same lock. A queued reset reprobes the device and consumes the TOP
-	 * reset intent kept in rec->flags, so leave it for the reprobed
-	 * instance and keep the gate as it is.
+	/* Either a reset is queued, or the gates are closed before any async
+	 * requester can queue one; queue_reset() tests them under the same
+	 * lock. setup() runs again on this instance after an open failed
+	 * without a reprobe, so close SETUP_DONE as well. A queued reset
+	 * reprobes the device and consumes the TOP reset intent kept in
+	 * rec->flags, so leave it for the reprobed instance and keep the
+	 * gates as they are.
 	 */
 	spin_lock_irqsave(&data->reset_gate_lock, flags);
 	reset_queued = test_bit(BTINTEL_PCIE_RECOVERY_IN_PROGRESS, &data->flags);
 	if (!reset_queued) {
+		clear_bit(BTINTEL_PCIE_SETUP_DONE, &data->flags);
 		clear_bit(BTINTEL_PCIE_SETUP_FAILED, &data->flags);
 		pldr_retry = test_and_clear_bit(BTINTEL_PCIE_PLDR_RETRY,
 						&data->flags);
@@ -5129,13 +5132,24 @@ static int btintel_pcie_setup(struct hci_dev *hdev)
 			set_bit(BTINTEL_PCIE_FATAL_ERR_POST_SETUP_PENDING, &data->flags);
 		clear_bit(BTINTEL_PCIE_TOP_RESET, &data->flags);
 		btintel_clear_flag(hdev, INTEL_TOP_RESET);
-		set_bit(BTINTEL_PCIE_SETUP_DONE, &data->flags);
 		smp_mb__after_atomic(); /* Pairs with GP1 handler */
+		/* Publish SETUP_DONE under the gate lock, and only if no WiFi
+		 * request is pending. The GP1 handler sets the request before
+		 * queue_reset() tests SETUP_DONE under this lock, so exactly
+		 * one of them queues the PLDR, and SETUP_DONE is never seen
+		 * set by a reset that this setup() then undoes. Look the
+		 * record up under the lock as well, so one the GP1 handler
+		 * created after a failed lookup here is found.
+		 */
+		spin_lock_irqsave(&data->reset_gate_lock, flags);
 		if (!rec)
 			rec = btintel_pcie_get_recovery(data->pdev, &hdev->dev);
-		if (rec && test_bit(BTINTEL_PCIE_REC_WIFI_PLDR_PENDING,
-				    &rec->flags)) {
-			clear_bit(BTINTEL_PCIE_SETUP_DONE, &data->flags);
+		wifi_pldr = rec && test_bit(BTINTEL_PCIE_REC_WIFI_PLDR_PENDING,
+					    &rec->flags);
+		if (!wifi_pldr)
+			set_bit(BTINTEL_PCIE_SETUP_DONE, &data->flags);
+		spin_unlock_irqrestore(&data->reset_gate_lock, flags);
+		if (wifi_pldr) {
 			if (btintel_pcie_queue_reset(data,
 						     BTINTEL_PCIE_IOSF_PRR_PLDR,
 						     false) ||
@@ -5740,7 +5754,8 @@ static bool btintel_pcie_queue_reset(struct btintel_pcie_data *data,
 
 	spin_lock_irqsave(&data->reset_gate_lock, flags);
 	/* Test the gate first so the bit is never set just to be cleared */
-	if (gated && !btintel_pcie_retry_gate_open(data, type)) {
+	if (gated && !test_bit(BTINTEL_PCIE_SETUP_DONE, &data->flags) &&
+	    !btintel_pcie_retry_gate_open(data, type)) {
 		spin_unlock_irqrestore(&data->reset_gate_lock, flags);
 		return false;
 	}
@@ -5783,23 +5798,16 @@ static bool btintel_pcie_queue_reset(struct btintel_pcie_data *data,
 static bool btintel_pcie_request_reset(struct btintel_pcie_data *data,
 				       enum btintel_pcie_reset_type type)
 {
-	bool setup_done;
-
 	/* Any failure during or after a TOP silent reset falls back to PLDR */
 	if (test_bit(BTINTEL_PCIE_TOP_RESET, &data->flags) ||
 	    test_bit(BTINTEL_PCIE_PLDR_RETRY, &data->flags))
 		type = BTINTEL_PCIE_IOSF_PRR_PLDR;
 
-	setup_done = test_bit(BTINTEL_PCIE_SETUP_DONE, &data->flags);
-
 	/* Allow resets after setup completes, retries of a failed PLDR, or a
-	 * PLDR after a failed setup.
+	 * PLDR after a failed setup. setup() changes SETUP_DONE under the
+	 * gate lock, so queue_reset() decides under that lock.
 	 */
-	if (!setup_done && !btintel_pcie_retry_gate_open(data, type))
-		return false;
-
-	/* Only a requester admitted by the retry gate must test it again */
-	return btintel_pcie_queue_reset(data, type, !setup_done);
+	return btintel_pcie_queue_reset(data, type, true);
 }
 
 static void btintel_pcie_hci_reset(struct hci_dev *hdev)
