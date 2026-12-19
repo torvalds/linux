@@ -57,42 +57,36 @@
 void t7xx_fsm_notifier_register(struct t7xx_modem *md, struct t7xx_fsm_notifier *notifier)
 {
 	struct t7xx_fsm_ctl *ctl = md->fsm_ctl;
-	unsigned long flags;
 
-	spin_lock_irqsave(&ctl->notifier_lock, flags);
+	mutex_lock(&ctl->notifier_lock);
 	list_add_tail(&notifier->entry, &ctl->notifier_list);
-	spin_unlock_irqrestore(&ctl->notifier_lock, flags);
+	mutex_unlock(&ctl->notifier_lock);
 }
 
 void t7xx_fsm_notifier_unregister(struct t7xx_modem *md, struct t7xx_fsm_notifier *notifier)
 {
 	struct t7xx_fsm_notifier *notifier_cur, *notifier_next;
 	struct t7xx_fsm_ctl *ctl = md->fsm_ctl;
-	unsigned long flags;
 
-	spin_lock_irqsave(&ctl->notifier_lock, flags);
+	mutex_lock(&ctl->notifier_lock);
 	list_for_each_entry_safe(notifier_cur, notifier_next, &ctl->notifier_list, entry) {
 		if (notifier_cur == notifier)
 			list_del(&notifier->entry);
 	}
-	spin_unlock_irqrestore(&ctl->notifier_lock, flags);
+	mutex_unlock(&ctl->notifier_lock);
 }
 
 static void fsm_state_notify(struct t7xx_modem *md, enum md_state state)
 {
 	struct t7xx_fsm_ctl *ctl = md->fsm_ctl;
 	struct t7xx_fsm_notifier *notifier;
-	unsigned long flags;
 
-	spin_lock_irqsave(&ctl->notifier_lock, flags);
+	mutex_lock(&ctl->notifier_lock);
 	list_for_each_entry(notifier, &ctl->notifier_list, entry) {
-		spin_unlock_irqrestore(&ctl->notifier_lock, flags);
 		if (notifier->notifier_fn)
 			notifier->notifier_fn(state, notifier->data);
-
-		spin_lock_irqsave(&ctl->notifier_lock, flags);
 	}
-	spin_unlock_irqrestore(&ctl->notifier_lock, flags);
+	mutex_unlock(&ctl->notifier_lock);
 }
 
 void t7xx_fsm_broadcast_state(struct t7xx_fsm_ctl *ctl, enum md_state state)
@@ -628,7 +622,7 @@ int t7xx_fsm_init(struct t7xx_modem *md)
 	spin_lock_init(&ctl->event_lock);
 	spin_lock_init(&ctl->command_lock);
 	ctl->exp_flg = false;
-	spin_lock_init(&ctl->notifier_lock);
+	mutex_init(&ctl->notifier_lock);
 
 	ctl->fsm_thread = kthread_run(fsm_main_thread, ctl, "t7xx_fsm");
 	return PTR_ERR_OR_ZERO(ctl->fsm_thread);

@@ -18,6 +18,7 @@
 #define __T7XX_MONITOR_H__
 
 #include <linux/bits.h>
+#include <linux/mutex.h>
 #include <linux/sched.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
@@ -94,7 +95,7 @@ struct t7xx_fsm_ctl {
 	spinlock_t		command_lock;		/* Protects command queue */
 	struct task_struct	*fsm_thread;
 	bool			exp_flg;
-	spinlock_t		notifier_lock;		/* Protects notifier list */
+	struct mutex		notifier_lock;		/* Protects list and callbacks */
 	struct list_head	notifier_list;
 	u32			status;			/* Device boot stage */
 };
