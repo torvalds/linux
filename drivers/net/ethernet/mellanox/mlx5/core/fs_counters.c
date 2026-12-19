@@ -605,6 +605,7 @@ void mlx5_fc_local_get(struct mlx5_fc *counter)
 
 	refcount_inc(&counter->fc_local_refcount);
 }
+EXPORT_SYMBOL(mlx5_fc_local_get);
 
 void mlx5_fc_local_put(struct mlx5_fc *counter)
 {
