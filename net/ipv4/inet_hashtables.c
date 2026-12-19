@@ -1234,6 +1234,7 @@ error:
 	if (sk_hashed(sk)) {
 		spinlock_t *lock = inet_ehash_lockp(hinfo, sk->sk_hash);
 
+		inet_csk(sk)->unhashed_state = sk->sk_state;
 		sock_prot_inuse_add(net, sk->sk_prot, -1);
 
 		spin_lock(lock);

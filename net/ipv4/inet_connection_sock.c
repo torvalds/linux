@@ -1374,6 +1374,10 @@ int inet_csk_listen_start(struct sock *sk)
 	sk->sk_ack_backlog = 0;
 	inet_csk_delack_init(sk);
 
+	if (unlikely(icsk->unhashed_state &&
+		     icsk->unhashed_state != TCP_LISTEN))
+		return -EINVAL;
+
 	/* There is race window here: we announce ourselves listening,
 	 * but this transition is still not validated by get_port().
 	 * This socket enters to hash table only after validation is
