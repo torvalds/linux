@@ -89,6 +89,7 @@ struct bnxt_re_qp {
 	struct bnxt_re_dev	*rdev;
 	spinlock_t		sq_lock;	/* protect sq */
 	spinlock_t		rq_lock;	/* protect rq */
+	struct mutex		modify_lock;	/* serialise modify_qp */
 	struct bnxt_qplib_qp	qplib_qp;
 	struct ib_umem		*sumem;
 	struct ib_umem		*rumem;
@@ -99,6 +100,7 @@ struct bnxt_re_qp {
 	struct bnxt_re_cq	*rcq;
 	struct dentry		*dentry;
 	struct bnxt_re_dbr_obj *dbr_obj; /* doorbell region */
+	struct work_struct	hw_stall_work;
 };
 
 struct bnxt_re_cq {
