@@ -2816,8 +2816,6 @@ int dsa_user_create(struct dsa_port *port)
 	port->user = user_dev;
 	dsa_user_setup_tagger(user_dev);
 
-	netif_carrier_off(user_dev);
-
 	ret = dsa_user_phy_setup(user_dev);
 	if (ret) {
 		netdev_err(user_dev,
