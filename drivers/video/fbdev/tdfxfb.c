@@ -348,7 +348,7 @@ static u32 tdfx_pll_to_khz(u32 pll)
 		(((pll >> 2) & 0x3f) + 2)) >> (pll & 3);
 }
 
-/* Layout of the "OEM config" table in voodoo 3 BIOS */
+/* Layout of the "OEM config" table in Banshee and Voodoo 3 BIOS */
 struct tdfx_bios_cfg {
 	__le32 pciinit0;	/* 0x00 */
 	__le32 miscinit0;	/* 0x04 */
@@ -372,8 +372,9 @@ static bool tdfxfb_get_bios_cfg(struct pci_dev *pdev,
 	u8 *image;
 	u32 khz;
 
-	/* This only works for the Voodoo 3 for now */
-	if (pdev->device != PCI_DEVICE_ID_3DFX_VOODOO3)
+	/* This only works for the Banshee and the Voodoo 3 for now */
+	if (pdev->device != PCI_DEVICE_ID_3DFX_BANSHEE &&
+	    pdev->device != PCI_DEVICE_ID_3DFX_VOODOO3)
 		return false;
 
 	rom = pci_map_rom(pdev, &romsize);
