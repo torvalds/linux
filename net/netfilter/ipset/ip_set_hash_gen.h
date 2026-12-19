@@ -130,7 +130,6 @@ static const union nf_inet_addr zeromask = {};
 #undef mtype_data_reset_flags
 #undef mtype_data_netmask
 #undef mtype_data_list
-#undef mtype_data_next
 #undef mtype_elem
 
 #undef mtype_key_equal
@@ -204,7 +203,6 @@ static const union nf_inet_addr zeromask = {};
 #define mtype_data_reset_flags	IPSET_TOKEN(MTYPE, _data_reset_flags)
 #define mtype_data_netmask	IPSET_TOKEN(MTYPE, _data_netmask)
 #define mtype_data_list		IPSET_TOKEN(MTYPE, _data_list)
-#define mtype_data_next		IPSET_TOKEN(MTYPE, _data_next)
 #define mtype_elem		IPSET_TOKEN(MTYPE, _elem)
 
 #define mtype_rht_elem		IPSET_TOKEN(MTYPE, _rht_elem)
@@ -1338,8 +1336,6 @@ mtype_add(struct ip_set *set, void *value, const struct ip_set_ext *ext,
 	if (ret == 0 && old)
 		mtype_add_replace_old(set, h, d, ext, e, old);
 
-	if (0)  /* to be removed */
-		mtype_data_next(&h->next, d);
 out_rcu_unlock:
 	/* IPSET_ERR values cannot be used with ERR_PTR: IS_ERR_VALUE
 	 * returns false for them, so translate those here.
@@ -2025,9 +2021,12 @@ IPSET_TOKEN(HTYPE, _create)(struct net *net, struct ip_set *set,
 	if (tb[IPSET_ATTR_HASHSIZE]) {
 		/* Not used anymore, just for backwards compat, old hash
 		 * implementation used to -ENOMEM on too large hashsize.
+		 * Limit to 2^30 so that the size reported back via
+		 * mtype_head() (a power of two) is never above INT_MAX and
+		 * can always be fed back to create.
 		 */
 		hashsize = ip_set_get_h32(tb[IPSET_ATTR_HASHSIZE]);
-		if (hashsize > INT_MAX)
+		if (hashsize > (1U << 30))
 			return -ENOMEM;
 		if (hashsize < IPSET_MIMINAL_HASHSIZE)
 			hashsize = IPSET_MIMINAL_HASHSIZE;

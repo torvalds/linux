@@ -162,9 +162,6 @@ struct flow_offload_tuple {
 	union {
 		struct {
 			u32		ifidx;
-		};
-		struct {
-			u32		ifidx;
 			u8		h_source[ETH_ALEN];
 			u8		h_dest[ETH_ALEN];
 		} out;
@@ -186,7 +183,6 @@ enum nf_flow_flags {
 	NF_FLOW_TEARDOWN,
 	NF_FLOW_PENDING,
 	NF_FLOW_HW,
-	NF_FLOW_HW_DYING,
 	NF_FLOW_HW_DEAD,
 	NF_FLOW_HW_BIDIRECTIONAL,
 	NF_FLOW_HW_ESTABLISHED,
