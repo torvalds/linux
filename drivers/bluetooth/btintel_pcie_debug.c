@@ -395,12 +395,18 @@ static int btintel_pcie_yoyo_parse_buf_alloc(struct btintel_pcie_yoyo_ctx *ctx,
 		return -EINVAL;
 	}
 
+	/* req_buf_size is the total split over max_num_frags fragments, each
+	 * at least 32 KiB. min_buf_size is the size of the single fragment the
+	 * allocation falls back to, so it is never split and must itself fit
+	 * within the request.
+	 */
 	if (!max_num_frags || max_num_frags > BTINTEL_PCIE_MAX_BUF_FRAGS ||
 	    min_buf_size < BTINTEL_PCIE_MIN_BUF_SIZE ||
 	    min_buf_size > BTINTEL_PCIE_MAX_BUF_SIZE ||
 	    req_buf_size > BTINTEL_PCIE_MAX_BUF_SIZE ||
 	    req_buf_size % max_num_frags ||
-	    req_buf_size / max_num_frags < min_buf_size) {
+	    req_buf_size / max_num_frags < BTINTEL_PCIE_MIN_BUF_SIZE ||
+	    req_buf_size < min_buf_size) {
 		BT_WARN("YoYo: buf allocation id=%u req size=%u max frags=%u min size=%u",
 			alloc_id, req_buf_size, max_num_frags, min_buf_size);
 		return -EINVAL;

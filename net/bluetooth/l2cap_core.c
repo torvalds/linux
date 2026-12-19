@@ -713,6 +713,12 @@ void l2cap_chan_del(struct l2cap_chan *chan, int err)
 
 	chan->ops->teardown(chan, err);
 
+	/* Free any SDU that was incomplete when the channel was closed. */
+	kfree_skb(chan->sdu);
+	chan->sdu = NULL;
+	chan->sdu_last_frag = NULL;
+	chan->sdu_len = 0;
+
 	if (!test_and_set_bit(FLAG_DEL, &chan->flags)) {
 		/* Delete from channel list */
 		list_del(&chan->list);
@@ -7549,6 +7555,12 @@ static int l2cap_ecred_data_rcv(struct l2cap_chan *chan, struct sk_buff *skb)
 		l2cap_send_disconn_req(chan, ECONNRESET);
 		err = -EINVAL;
 		goto failed;
+	}
+
+	/* Empty continuation frames cannot advance an SDU. */
+	if (!skb->len) {
+		kfree_skb(skb);
+		return 0;
 	}
 
 	append_skb_frag(chan->sdu, skb, &chan->sdu_last_frag);

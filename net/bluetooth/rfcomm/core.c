@@ -793,6 +793,9 @@ static struct rfcomm_session *rfcomm_session_get(bdaddr_t *src, bdaddr_t *dst)
 	struct rfcomm_session *s, *n;
 	struct l2cap_chan *chan;
 	list_for_each_entry_safe(s, n, &session_list, list) {
+		if (s->state == BT_LISTEN)
+			continue;
+
 		chan = l2cap_pi(s->sock->sk)->chan;
 
 		if ((!bacmp(src, BDADDR_ANY) || !bacmp(&chan->src, src)) &&
