@@ -19,6 +19,7 @@
 #include <linux/if_arp.h>
 #include <net/net_namespace.h>
 #include <net/netlink.h>
+#include <net/sock.h>
 #include <net/dst.h>
 #include <net/pkt_sched.h>
 #include <net/pkt_cls.h>
@@ -296,6 +297,17 @@ static int tcf_mirred_to_dev(struct sk_buff *skb, struct tcf_mirred *m,
 		if (!skb_to_send)
 			goto err_cant_do;
 	}
+
+	/* The reinsert (dont_clone) path is always at tc ingress, and
+	 * forwarding can queue the original skb past the current RCU section:
+	 * dev_queue_xmit() for an egress target, or netif_receive_skb() for an
+	 * ingress target, which can defer it (e.g. enqueue_to_backlog()). A
+	 * socket prefetched via bpf_sk_assign() at ingress may be an
+	 * RCU-borrowed listener held without a refcount, so orphan it before
+	 * forwarding, as skb_do_redirect() does. A clone never carries a socket.
+	 */
+	if (skb_to_send == skb && skb_sk_is_prefetched(skb_to_send))
+		skb_orphan(skb_to_send);
 
 	/* All mirred/redirected skbs should clear previous ct info */
 	nf_reset_ct(skb_to_send);
