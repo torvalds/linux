@@ -612,8 +612,11 @@ static void ice_eswitch_detach(struct ice_pf *pf, struct ice_repr *repr)
 		/* since all port representors are destroyed, there is
 		 * no point in keeping the nodes
 		 */
+		rtnl_lock();
 		ice_devlink_rate_clear_tx_topology(ice_get_main_vsi(pf));
 		devl_rate_nodes_destroy(devlink);
+		pf->eswitch.rate_tree_exported = false;
+		rtnl_unlock();
 	} else {
 		ice_eswitch_start_reprs(pf);
 	}

@@ -9,6 +9,7 @@
 #include "ice_fltr.h"
 #include "ice_lib.h"
 #include "ice_dcb_lib.h"
+#include "devlink/devlink.h"
 #include <net/dcbnl.h>
 #include <net/libeth/rx.h>
 
@@ -1805,6 +1806,13 @@ static int ice_set_priv_flags(struct net_device *netdev, u32 flags)
 				clear_bit(ICE_FLAG_FW_LLDP_AGENT, pf->flags);
 				dev_err(dev, "QoS in L3 DSCP mode, FW Agent not allowed to start\n");
 				ret = -EOPNOTSUPP;
+				goto ethtool_exit;
+			}
+
+			if (!pf->hw.port_info->is_custom_tx_enabled)
+				ret = ice_tear_down_devlink_rate_tree(pf);
+			if (ret) {
+				clear_bit(ICE_FLAG_FW_LLDP_AGENT, pf->flags);
 				goto ethtool_exit;
 			}
 
