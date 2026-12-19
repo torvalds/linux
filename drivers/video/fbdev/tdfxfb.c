@@ -416,6 +416,19 @@ out:
 }
 
 /*
+ * Bits that are latched from the board's strapping resistors at power
+ * on. The BIOS config table doesn't hold them, so booting must not
+ * clear them: do_lfb_size() works out the memory size from the DRAM ones.
+ */
+#define DRAMINIT0_STRAPS	(DRAMINIT0_SGRAM_NUM | DRAMINIT0_SGRAM_TYPE_MASK)
+#define DRAMINIT1_STRAPS	DRAMINIT1_MEM_SDRAM
+
+static u32 tdfx_keep_straps(u32 val, u32 cur, u32 straps)
+{
+	return (val & ~straps) | (cur & straps);
+}
+
+/*
  * Try to work out if the card was booted or not, just checks if
  * one of the dram config registers matches what is in the config
  * table if there is one.
@@ -437,8 +450,11 @@ static int tdfxfb_hw_init(struct fb_info *info, struct pci_dev *pdev)
 	if (!have_cfg)
 		return 0;
 
+	draminit0 = tdfx_inl(par, DRAMINIT0);
+
 	/* Card is, probably, already configured. */
-	if (tdfx_inl(par, DRAMINIT0) == le32_to_cpu(cfg.draminit0))
+	if ((draminit0 & ~DRAMINIT0_STRAPS) ==
+	    (le32_to_cpu(cfg.draminit0) & ~DRAMINIT0_STRAPS))
 		return 0;
 
 	dev_info(&pdev->dev,
@@ -446,9 +462,14 @@ static int tdfxfb_hw_init(struct fb_info *info, struct pci_dev *pdev)
 
 	mempll = le32_to_cpu(cfg.pllctrl1);
 	gfxpll = le32_to_cpu(cfg.pllctrl2);
-	draminit0 = le32_to_cpu(cfg.draminit0);
-	draminit1 = le32_to_cpu(cfg.draminit1);
-	miscinit1 = le32_to_cpu(cfg.miscinit1);
+	draminit0 = tdfx_keep_straps(le32_to_cpu(cfg.draminit0), draminit0,
+				     DRAMINIT0_STRAPS);
+	draminit1 = tdfx_keep_straps(le32_to_cpu(cfg.draminit1),
+				     tdfx_inl(par, DRAMINIT1),
+				     DRAMINIT1_STRAPS);
+	miscinit1 = tdfx_keep_straps(le32_to_cpu(cfg.miscinit1),
+				     tdfx_inl(par, MISCINIT1),
+				     MISCINIT1_PCI_STRAPS);
 	dram_mode = le32_to_cpu(cfg.sgrammode);
 	tdfx_outl(par, PCIINIT0, le32_to_cpu(cfg.pciinit0));
 	tdfx_outl(par, AGPINIT, le32_to_cpu(cfg.agpinit0));
