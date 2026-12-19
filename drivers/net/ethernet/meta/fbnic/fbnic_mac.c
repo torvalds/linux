@@ -755,6 +755,10 @@ fbnic_pcs_rsfec_stat_rd32(struct fbnic_dev *fbd, u32 reg, bool reset,
 	pcs_rsfec_stat = rd32(fbd, reg) & 0xffff;
 	pcs_rsfec_stat |= rd32(fbd, reg + 1) << 16;
 
+	/* A failed read disables CSR access and returns all ones */
+	if (!fbnic_present(fbd))
+		return;
+
 	/* RFSEC registers clear themselves upon being read so there is no
 	 * need to store the old_reg_value.
 	 */
