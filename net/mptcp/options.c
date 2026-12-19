@@ -24,13 +24,18 @@ static void mptcp_parse_option(const struct sk_buff *skb,
 			       const unsigned char *ptr, int opsize,
 			       struct mptcp_options_received *mp_opt)
 {
-	u8 subtype = *ptr >> 4;
 	int expected_opsize;
 	u16 subopt;
+	u8 subtype;
 	u8 version;
 	u8 flags;
 	u8 i;
 
+	/* too short to contain the subtype */
+	if (opsize < 3)
+		return;
+
+	subtype = *ptr >> 4;
 	switch (subtype) {
 	case MPTCPOPT_MP_CAPABLE:
 		/* strict size checking */
@@ -176,6 +181,9 @@ static void mptcp_parse_option(const struct sk_buff *skb,
 					    OPTION_MPTCP_PRIO |
 					    OPTION_MPTCP_FASTCLOSE |
 					    OPTION_MPTCP_FAIL)) != 0)
+			break;
+
+		if (opsize < TCPOLEN_MPTCP_DSS_BASE)
 			break;
 
 		pr_debug("DSS\n");
@@ -886,9 +894,11 @@ int mptcp_established_options(struct sock *sk, struct sk_buff *skb,
 	opts->suboptions = 0;
 
 	/* Force later mptcp_write_options(), but do not use any actual
-	 * option space.
+	 * option space, except for an infinite mapping still to be sent.
 	 */
-	if (unlikely(__mptcp_check_fallback(msk) && !mptcp_check_infinite_map(skb)))
+	if (unlikely(__mptcp_check_fallback(msk) &&
+		     !mptcp_check_infinite_map(skb) &&
+		     (skb || !subflow->send_infinite_map)))
 		return 0;
 
 	if (unlikely(skb && TCP_SKB_CB(skb)->tcp_flags & TCPHDR_RST)) {
