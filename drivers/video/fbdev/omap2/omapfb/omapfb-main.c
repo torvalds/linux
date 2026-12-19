@@ -1119,9 +1119,6 @@ static int omapfb_mmap(struct fb_info *fbi, struct vm_area_struct *vma)
 	if (r)
 		goto error;
 
-	/* vm_ops.open won't be called for mmap itself. */
-	atomic_inc(&rg->map_count);
-
 	omapfb_put_mem_region(rg);
 
 	return 0;
