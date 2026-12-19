@@ -1366,6 +1366,12 @@ int udp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 	} else {
 		if (sk->sk_state != TCP_ESTABLISHED)
 			return -EDESTADDRREQ;
+		/* An IPv6 socket only gets here to append to an IPv4 cork
+		 * that another thread has since flushed. Its cached route
+		 * can be an IPv6 one, which IPv4 code must not use or replace.
+		 */
+		if (unlikely(sk->sk_family == AF_INET6))
+			return -EINVAL;
 		daddr = inet->inet_daddr;
 		dport = inet->inet_dport;
 		/* Open fast path for connected socket.
