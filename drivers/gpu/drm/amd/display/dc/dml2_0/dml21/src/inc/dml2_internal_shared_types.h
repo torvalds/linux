@@ -163,6 +163,7 @@ struct dml2_clock_granularity_adjuster {
 	double dispclk_dppclk_vco_speed_mhz;
 	double dispclk_ramp_margin_percent;
 	double max_dispclk_mhz;
+	double max_adjusted_dispclk_mhz;
 	void (*initialize)(const struct dml2_cga_initialize_in_out *in_out);
 	double (*adjust_dispclk_mhz)(const struct dml2_clock_granularity_adjuster *adjuster, double dispclk_mhz);
 	void (*adjust_dppclks_mhz)(const struct dml2_clock_granularity_adjuster *adjuster, unsigned int count,
@@ -437,6 +438,12 @@ struct dml2_pstate_per_method_common_meta {
 	double period_us;
 };
 
+struct dml2_pstate_drr_meta {
+	int programming_delay_otg_vlines;
+	int stretched_vtotal;
+	struct dml2_pstate_per_method_common_meta common;
+};
+
 struct dml2_pstate_meta {
 	bool valid;
 	double otg_vline_time_us;
@@ -461,6 +468,7 @@ struct dml2_pstate_meta {
 		double reserved_vblank_required_us;
 		int max_vactive_det_fill_delay_otg_vlines;
 		int reserved_blank_required_vlines;
+		int vstartup_lines;
 		struct dml2_pstate_per_method_common_meta common;
 	} method_vactive;
 	struct {
@@ -480,11 +488,8 @@ struct dml2_pstate_meta {
 		int pmfw_throttle_delay_otg_vlines; // PMFW time it takes to throttle other clients + assert DF P-State allow
 		struct dml2_pstate_per_method_common_meta common;
 	} method_alternate;
-	struct {
-		int programming_delay_otg_vlines;
-		int stretched_vtotal;
-		struct dml2_pstate_per_method_common_meta common;
-	} method_drr;
+	struct dml2_pstate_drr_meta method_drr;
+	struct dml2_pstate_drr_meta method_drr_with_alt;
 };
 
 /* mask of synchronized timings by stream index */

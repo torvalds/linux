@@ -781,6 +781,20 @@ static enum link_result hdmi_frl_perform_link_training(struct ddc_service *ddc_s
 	return result;
 }
 
+/* disable_link_output is a no-op while in FLT_no_timeout mode, so if the FRL
+ * rate changed since the no_timeout training, cycle the link off here so that
+ * the subsequent PHY setup properly applies the new link rate.
+ */
+void hdmi_frl_cycle_link_on_no_timeout_rate_change(struct dc_link *link)
+{
+	if (!link->frl_flags.no_timeout ||
+			link->frl_flags.no_timeout_frl_link_rate == link->frl_link_settings.frl_link_rate)
+		return;
+
+	link->hpo_frl_link_enc->funcs->disable_link_encoder(link->hpo_frl_link_enc);
+	link->link_enc->funcs->disable_output(link->link_enc, SIGNAL_TYPE_HDMI_FRL);
+}
+
 enum link_result hdmi_frl_perform_link_training_with_retries(
 	struct dc_link *link)
 {
@@ -836,14 +850,7 @@ enum link_result hdmi_frl_perform_link_training_with_fallback(
 
 		msleep(200);
 
-		/* If we're in a NO_TIMEOUT state and link rate changes, cycle the link on/off
-		 * so that the new link rate is properly applied */
-		if (link->frl_flags.no_timeout) {
-			if (link->frl_flags.no_timeout_frl_link_rate != link->frl_link_settings.frl_link_rate) {
-				link->hpo_frl_link_enc->funcs->disable_link_encoder(link->hpo_frl_link_enc);
-				link->link_enc->funcs->disable_output(link->link_enc, SIGNAL_TYPE_HDMI_FRL);
-			}
-		}
+		hdmi_frl_cycle_link_on_no_timeout_rate_change(link);
 
 		link->ctx->dc->hwss.setup_hdmi_frl_link(link, 0,
 				frl_phy_clock_source_id);
@@ -1107,6 +1114,8 @@ void hdmi_frl_set_preferred_link_settings(struct dc *dc,
 
 		/* Find proper clock source in HDMI FRL mode for phy used for DCCG */
 		frl_phy_clock_source_id = hdmi_frl_find_matching_phypll(link);
+
+		hdmi_frl_cycle_link_on_no_timeout_rate_change(link);
 
 		dc->hwss.setup_hdmi_frl_link(link,
 				(pipe->stream_res.hpo_frl_stream_enc->id - ENGINE_ID_HPO_0),

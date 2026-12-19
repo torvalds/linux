@@ -1336,6 +1336,86 @@ static void dm_test_process_dmub_aux_transfer_sync_copies_data(struct kunit *tes
 }
 
 /**
+ * dm_test_process_dmub_aux_transfer_sync_write_status - Test AUX write status reply
+ * @test: The KUnit test context
+ *
+ * A write-status-update retry still points payload->data at the caller's write
+ * buffer, with payload->length zeroed. Only the partial-write status byte may
+ * be copied there, however long a reply the sink sends.
+ */
+static void dm_test_process_dmub_aux_transfer_sync_write_status(struct kunit *test)
+{
+	struct amdgpu_device *adev;
+	struct dc_context *ctx;
+	struct dc_context *dc_ctx;
+	struct dc *dc;
+	struct dc_link *link;
+	struct ddc_service *ddc;
+	struct aux_payload *payload;
+	struct dmub_notification *notify;
+	enum aux_return_code_type result = AUX_RET_ERROR_UNKNOWN;
+	u8 data[16] = { 0 };
+	u8 reply = 0;
+	int ret;
+	int i;
+
+	adev = kunit_kzalloc(test, sizeof(*adev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, adev);
+
+	ctx = kunit_kzalloc(test, sizeof(*ctx), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ctx);
+
+	dc_ctx = kunit_kzalloc(test, sizeof(*dc_ctx), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dc_ctx);
+
+	dc = kunit_kzalloc(test, sizeof(*dc), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dc);
+
+	link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, link);
+
+	ddc = kunit_kzalloc(test, sizeof(*ddc), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ddc);
+
+	payload = kunit_kzalloc(test, sizeof(*payload), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, payload);
+
+	notify = kunit_kzalloc(test, sizeof(*notify), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, notify);
+
+	link->ddc = ddc;
+	dc->ctx = dc_ctx;
+	dc->link_count = 1;
+	dc->links[0] = link;
+	dc_ctx->dc = dc;
+	dc_ctx->driver_context = adev;
+	dc_ctx->dmub_srv = NULL;
+	ctx->dc = dc;
+	ctx->driver_context = adev;
+	spin_lock_init(&adev->dm.dmub_lock);
+	adev->dm.dmub_notify = notify;
+	mutex_init(&adev->dm.dpia_aux_lock);
+	init_completion(&adev->dm.dmub_aux_transfer_done);
+	complete(&adev->dm.dmub_aux_transfer_done);
+	payload->data = data;
+	payload->reply = &reply;
+	payload->length = 0;
+	payload->i2c_over_aux = true;
+	payload->write_status_update = true;
+	notify->result = AUX_RET_SUCCESS;
+	notify->aux_reply.length = sizeof(notify->aux_reply.data);
+	memset(notify->aux_reply.data, 0x5A, sizeof(notify->aux_reply.data));
+
+	ret = amdgpu_dm_process_dmub_aux_transfer_sync(ctx, 0, payload, &result);
+
+	KUNIT_EXPECT_EQ(test, ret, 1);
+	KUNIT_EXPECT_EQ(test, result, AUX_RET_SUCCESS);
+	KUNIT_EXPECT_EQ(test, data[0], 0x5A);
+	for (i = 1; i < ARRAY_SIZE(data); i++)
+		KUNIT_EXPECT_EQ(test, data[i], 0);
+}
+
+/**
  * dm_test_process_dmub_aux_transfer_sync_zero_length - Test AUX reply with no data
  * @test: The KUnit test context
  *
@@ -2253,6 +2333,7 @@ static struct kunit_case amdgpu_dm_dmub_tests[] = {
 	KUNIT_CASE(dm_test_process_dmub_aux_transfer_sync_engine_acquire),
 	KUNIT_CASE(dm_test_process_dmub_aux_transfer_sync_protocol_error),
 	KUNIT_CASE(dm_test_process_dmub_aux_transfer_sync_copies_data),
+	KUNIT_CASE(dm_test_process_dmub_aux_transfer_sync_write_status),
 	KUNIT_CASE(dm_test_process_dmub_aux_transfer_sync_zero_length),
 	KUNIT_CASE_SLOW(dm_test_process_dmub_aux_transfer_sync_timeout),
 	/* amdgpu_dm_process_dmub_set_config_sync() */

@@ -31,9 +31,10 @@
 void dcn20_log_color_state(struct dc *dc,
 			   struct dc_log_buffer_ctx *log_ctx);
 bool dcn20_set_blend_lut(
-	struct dpp *dpp, struct dc_plane_state *plane_state);
+	struct dpp *dpp, const struct dc_transfer_func *blend_func);
 bool dcn20_set_shaper_3dlut(
-	struct dpp *dpp, struct dc_plane_state *plane_state);
+	struct dpp *dpp, const struct dc_transfer_func *shaper_func,
+	const struct dc_3dlut *lut3d_func);
 void dcn20_program_front_end_for_ctx(
 		struct dc *dc,
 		struct dc_state *context);

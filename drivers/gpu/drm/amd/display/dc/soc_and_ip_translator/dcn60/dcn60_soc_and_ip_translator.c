@@ -78,6 +78,8 @@ static void dcn60_update_soc_bb_with_values_from_dmub(struct dml2_soc_bb *soc_bb
 	if (dmub_bb_params->alternate_dram_carveout_size_mb > 0)
 		soc_bb->power_management_parameters.alternate_dram_carveout_size_mb =
 				dmub_bb_params->alternate_dram_carveout_size_mb;
+	if (dmub_bb_params->max_lsdma_bandwidth_kbps > 0)
+		soc_bb->max_lsdma_bandwidth_kbps = dmub_bb_params->max_lsdma_bandwidth_kbps;
 
 	/* populate alt-channel info */
 	for (i = 0; i < 2; i++) {

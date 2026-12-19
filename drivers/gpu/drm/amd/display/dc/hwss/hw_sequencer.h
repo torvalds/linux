@@ -101,16 +101,58 @@ struct update_plane_addr_params {
 };
 
 struct set_input_transfer_func_params {
-	struct dc *dc;
+	struct dce_hwseq *hws;
 	struct dpp *dpp;
 	struct hubp *hubp;
 	struct hubp *primary_hubp;
 	struct mpc *mpc;
 	struct rmcm *rmcm;
+	/* Borrowed res_pool->rmcm array, valid for the driver lifetime */
+	struct rmcm **rmcm_pool;
+	int rmcm_count;
 	int mpcc_id;
-	struct dc_stream_state *stream;
 	struct input_pixel_processor *ipp;
-	struct dc_plane_state *plane_state;
+	enum surface_pixel_format format;
+	enum dc_scaling_linearity scaling_linearity;
+	bool always_use_regamma;
+	bool blend_enable;
+	bool shaper_enable;
+	bool lut3d_enable;
+	bool lut3d_dma_enable;
+	bool rmcm_enable;
+	/* Borrowed from the plane state, must stay valid until the step executes */
+	const struct dc_transfer_func *in_transfer_func;
+	const struct dc_gamma *gamma_correction;
+	const struct dc_plane_cm *cm;
+};
+
+/* Arguments of the set_mcm_luts hook, built from set_input_transfer_func_params. */
+struct set_mcm_luts_params {
+	struct dpp *dpp;
+	struct hubp *hubp;
+	struct hubp *primary_hubp;
+	struct mpc *mpc;
+	int mpcc_id;
+	bool blend_enable;
+	bool shaper_enable;
+	bool lut3d_enable;
+	bool lut3d_dma_enable;
+	bool rmcm_enable;
+	const struct dc_plane_cm *cm;
+};
+
+/* Arguments of the set_rmcm_luts hook, built from set_input_transfer_func_params. */
+struct set_rmcm_luts_params {
+	struct dpp *dpp;
+	struct hubp *hubp;
+	struct rmcm *rmcm;
+	struct rmcm **rmcm_pool;
+	int rmcm_count;
+	int mpcc_id;
+	bool shaper_enable;
+	bool lut3d_enable;
+	bool lut3d_dma_enable;
+	const struct dc_plane_cm *cm;
 };
 
 struct program_gamut_remap_params {
@@ -267,6 +309,25 @@ struct hubbub_init_crb_params {
 	struct hubbub *hubbub;
 };
 
+struct hubbub_init_params {
+	struct hubbub *hubbub;
+};
+
+struct hubbub_global_timer_enable_params {
+	struct hubbub *hubbub;
+	bool enable;
+	uint32_t refdiv;
+};
+
+struct mpc_init_params {
+	struct mpc *mpc;
+};
+
+struct fpga_set_clk_params {
+	struct dc_context *ctx;
+	int freq_khz;
+};
+
 struct hubbub_set_request_limit_params {
 	struct hubbub *hubbub;
 	unsigned int num_chans;
@@ -353,6 +414,27 @@ struct tg_disable_crtc_params {
 
 struct tg_wait_odm_doublebuffer_pending_clear_params {
 	struct timing_generator *tg;
+};
+
+struct tg_enable_reset_trigger_params {
+	struct timing_generator *tg;
+	int source_tg_inst;
+};
+
+struct tg_wait_for_reset_trigger_params {
+	struct timing_generator *tg;
+	unsigned int frames;
+	bool continue_on_error;
+};
+
+struct tg_disable_reset_trigger_params {
+	struct timing_generator *tg;
+};
+
+struct opp_program_dpg_dimensions_params {
+	struct output_pixel_processor *opp;
+	uint32_t width;
+	uint32_t height;
 };
 
 struct tg_program_stereo_params {
@@ -1154,10 +1236,34 @@ struct hubp_mem_program_viewport_params {
 	const struct rect *viewport_c;
 };
 
-struct cursor_lock_params {
-	struct dc *dc;
-	struct pipe_ctx *pipe_ctx;
+struct tg_delay_cursor_until_vupdate_params {
+	struct timing_generator *tg;
+	uint32_t h_total;
+	uint32_t v_total;
+	uint32_t pix_clk_100hz;
+	uint32_t vupdate_start;
+	uint32_t vupdate_end;
+};
+
+struct mpc_cursor_lock_params {
+	struct mpc *mpc;
+	int opp_inst;
 	bool lock;
+};
+
+struct dmub_hw_lock_mgr_cmd_params {
+	struct dc_dmub_srv *dmub_srv;
+	bool lock;
+	union dmub_hw_lock_flags hw_locks;
+	struct dmub_hw_lock_inst_flags inst_flags;
+};
+
+struct cursor_lock_sequence_params {
+	bool delay_until_vupdate;
+	struct tg_delay_cursor_until_vupdate_params delay;
+	bool use_dmub_inbox1;
+	struct dmub_hw_lock_mgr_cmd_params dmub_lock;
+	struct mpc_cursor_lock_params mpc_lock;
 };
 
 struct setup_periodic_interrupt_params {
@@ -1336,8 +1442,8 @@ struct link_set_dpms_off_params {
 	struct pipe_ctx *pipe_ctx;
 };
 
-struct disable_audio_stream_params {
-	struct pipe_ctx *pipe_ctx;
+struct audio_az_disable_params {
+	struct audio *audio;
 };
 
 struct clk_mgr_set_max_memclk_params {
@@ -1391,11 +1497,6 @@ struct hubbub_program_compbuf_segments_params {
 	struct hubbub *hubbub;
 	unsigned int compbuf_size;
 	bool safe_to_lower;
-};
-
-struct prepare_bandwidth_params {
-	struct dc *dc;
-	struct dc_state *context;
 };
 
 struct link_set_dpms_on_params {
@@ -1536,7 +1637,9 @@ union block_sequence_params {
 	struct dpp_set_scaler_params dpp_set_scaler_params;
 	struct hubp_mem_program_viewport_params hubp_mem_program_viewport_params;
 	struct abort_cursor_offload_update_params abort_cursor_offload_update_params;
-	struct cursor_lock_params cursor_lock_params;
+	struct tg_delay_cursor_until_vupdate_params tg_delay_cursor_until_vupdate_params;
+	struct mpc_cursor_lock_params mpc_cursor_lock_params;
+	struct dmub_hw_lock_mgr_cmd_params dmub_hw_lock_mgr_cmd_params;
 	struct setup_periodic_interrupt_params setup_periodic_interrupt_params;
 	struct send_cursor_info_to_dmu_params send_cursor_info_to_dmu_params;
 	struct set_cursor_attribute_params set_cursor_attribute_params;
@@ -1566,8 +1669,7 @@ union block_sequence_params {
 	struct link_reduce_mst_payload_params link_reduce_mst_payload_params;
 	struct dp_set_test_pattern_params dp_set_test_pattern_params;
 	struct link_set_dpms_off_params link_set_dpms_off_params;
-	struct disable_audio_stream_params disable_audio_stream_params;
-	struct prepare_bandwidth_params prepare_bandwidth_params;
+	struct audio_az_disable_params audio_az_disable_params;
 	struct link_set_dpms_on_params link_set_dpms_on_params;
 	struct clk_mgr_set_max_memclk_params clk_mgr_set_max_memclk_params;
 	struct clk_mgr_update_clocks_params clk_mgr_update_clocks_params;
@@ -1600,6 +1702,10 @@ union block_sequence_params {
 			dccg_set_root_clock_gating_params;
 	struct hubbub_init_watermarks_params hubbub_init_watermarks_params;
 	struct hubbub_init_crb_params hubbub_init_crb_params;
+	struct hubbub_init_params hubbub_init_params;
+	struct hubbub_global_timer_enable_params hubbub_global_timer_enable_params;
+	struct mpc_init_params mpc_init_params;
+	struct fpga_set_clk_params fpga_set_clk_params;
 	struct hubbub_set_request_limit_params hubbub_set_request_limit_params;
 	struct clk_mgr_initialize_min_clocks_params
 			clk_mgr_initialize_min_clocks_params;
@@ -1619,6 +1725,12 @@ union block_sequence_params {
 	struct tg_disable_crtc_params tg_disable_crtc_params;
 	struct tg_wait_odm_doublebuffer_pending_clear_params
 			tg_wait_odm_doublebuffer_pending_clear_params;
+	struct tg_enable_reset_trigger_params tg_enable_reset_trigger_params;
+	struct tg_wait_for_reset_trigger_params
+			tg_wait_for_reset_trigger_params;
+	struct tg_disable_reset_trigger_params tg_disable_reset_trigger_params;
+	struct opp_program_dpg_dimensions_params
+			opp_program_dpg_dimensions_params;
 	struct tg_program_stereo_params tg_program_stereo_params;
 	struct opp_program_stereo_params opp_program_stereo_params;
 	struct opp_wait_for_blank_complete_params
@@ -1774,7 +1886,6 @@ enum block_sequence_func {
 	DPP_SET_SCALER,
 	HUBP_MEM_PROGRAM_VIEWPORT,
 	ABORT_CURSOR_OFFLOAD_UPDATE,
-	HWSS_CURSOR_LOCK,
 	HWSS_BEGIN_CURSOR_OFFLOAD_UPDATE,
 	HWSS_COMMIT_CURSOR_OFFLOAD_UPDATE,
 	HWSS_UPDATE_CURSOR_OFFLOAD_PIPE,
@@ -1803,8 +1914,7 @@ enum block_sequence_func {
 	DP_TRACE_SOURCE_SEQUENCE,
 	DP_SET_TEST_PATTERN,
 	LINK_SET_DPMS_OFF,
-	DISABLE_AUDIO_STREAM,
-	PREPARE_BANDWIDTH,
+	AUDIO_AZ_DISABLE,
 	LINK_SET_DPMS_ON,
 	CLK_MGR_SET_MAX_MEMCLK,
 	CLK_MGR_UPDATE_CLOCKS,
@@ -1903,6 +2013,19 @@ enum block_sequence_func {
 	PMFW_SEND_MESSAGE_AND_WAIT,
 	DMUB_SEND_DMCUB_CMD2,
 	PANEL_CNTL_STORE_BACKLIGHT_LEVEL,
+	TG_DELAY_CURSOR_UNTIL_VUPDATE,
+	MPC_CURSOR_LOCK,
+	DMUB_HW_LOCK_MGR_CMD,
+	HUBBUB_INIT,
+	HUBBUB_GLOBAL_TIMER_ENABLE,
+	MPC_INIT,
+	FPGA_SET_DTBCLK,
+	FPGA_SET_DPREFCLK,
+	FPGA_SET_REFCLK,
+	TG_ENABLE_RESET_TRIGGER,
+	TG_WAIT_FOR_RESET_TRIGGER,
+	TG_DISABLE_RESET_TRIGGER,
+	OPP_PROGRAM_DPG_DIMENSIONS,
 	/* This must be the last value in this enum, add new ones above */
 	HWSS_BLOCK_SEQUENCE_FUNC_COUNT
 };
@@ -1973,6 +2096,9 @@ struct hw_sequencer_funcs {
 	bool (*build_pipe_control_lock_sequence)(struct dc *dc,
 			struct pipe_ctx *pipe, bool lock,
 			struct pipe_control_lock_params *params);
+	bool (*build_cursor_lock_sequence)(struct dc *dc,
+			struct pipe_ctx *pipe, bool lock,
+			struct cursor_lock_sequence_params *params);
 	void (*tg_lock)(struct tg_lock_params *params);
 	void (*interdependent_update_lock)(struct dc *dc,
 			struct dc_state *context, bool lock);
@@ -2471,7 +2597,7 @@ void hwss_dp_set_test_pattern(union block_sequence_params *params);
 
 void hwss_link_set_dpms_off(union block_sequence_params *params);
 
-void hwss_prepare_bandwidth(struct dc *dc, union block_sequence_params *params);
+void hwss_audio_az_disable(union block_sequence_params *params);
 
 void hwss_link_set_dpms_on(union block_sequence_params *params);
 
@@ -2682,7 +2808,11 @@ void hwss_hubp_set_blank(union block_sequence_params *params);
 
 void hwss_phantom_hubp_post_enable(union block_sequence_params *params);
 
-void hwss_cursor_lock(union block_sequence_params *params);
+void hwss_tg_delay_cursor_until_vupdate(union block_sequence_params *params);
+
+void hwss_mpc_cursor_lock(union block_sequence_params *params);
+
+void hwss_dmub_hw_lock_mgr_cmd(union block_sequence_params *params);
 
 void hwss_begin_cursor_offload_update(struct dc *dc, union block_sequence_params *params);
 
@@ -2694,11 +2824,15 @@ void hwss_abort_cursor_offload_update(struct dc *dc, union block_sequence_params
 
 void hwss_setup_periodic_interrupt(struct dc *dc, struct pipe_ctx *pipe_ctx);
 
-void hwss_disable_audio_stream(struct dc *dc, union block_sequence_params *params);
-
 void hwss_hubp_wait_for_dcc_meta_prop(struct dc *dc, struct pipe_ctx *top_pipe_to_program);
 
 void hwss_set_input_transfer_func(struct dc *dc, struct pipe_ctx *pipe_ctx);
+
+void hwss_resolve_set_input_transfer_func_params(struct dc *dc,
+		struct pipe_ctx *pipe_ctx,
+		struct set_input_transfer_func_params *params);
+
+void hwss_dpp_set_input_transfer_func(union block_sequence_params *params);
 
 void hwss_add_optc_pipe_control_lock(struct block_sequence_state *seq_state,
 		struct dc *dc, struct pipe_ctx *pipe_ctx, bool lock);
@@ -2716,7 +2850,7 @@ void hwss_add_hubp_update_plane_addr(struct block_sequence_state *seq_state,
 		struct dc *dc, struct pipe_ctx *pipe_ctx);
 
 void hwss_add_dpp_set_input_transfer_func(struct block_sequence_state *seq_state,
-		struct dc *dc, struct pipe_ctx *pipe_ctx);
+		const struct set_input_transfer_func_params *params);
 
 void hwss_add_dpp_program_gamut_remap(struct block_sequence_state *seq_state,
 		struct pipe_ctx *pipe_ctx);
@@ -3238,6 +3372,15 @@ void hwss_add_cursor_lock(struct block_sequence_state *seq_state,
 		struct pipe_ctx *pipe_ctx,
 		bool lock);
 
+void hwss_add_tg_delay_cursor_until_vupdate(struct block_sequence_state *seq_state,
+		const struct tg_delay_cursor_until_vupdate_params *params);
+
+void hwss_add_mpc_cursor_lock(struct block_sequence_state *seq_state,
+		const struct mpc_cursor_lock_params *params);
+
+void hwss_add_dmub_hw_lock_mgr_cmd(struct block_sequence_state *seq_state,
+		const struct dmub_hw_lock_mgr_cmd_params *params);
+
 void hwss_add_send_update_cursor_info_to_dmu(struct block_sequence_state *seq_state,
 		struct pipe_ctx *pipe_ctx);
 
@@ -3335,12 +3478,8 @@ void hwss_add_dp_set_test_pattern(struct block_sequence_state *seq_state,
 void hwss_add_link_set_dpms_off(struct block_sequence_state *seq_state,
 		struct pipe_ctx *pipe_ctx);
 
-void hwss_add_disable_audio_stream(struct block_sequence_state *seq_state,
-		struct pipe_ctx *pipe_ctx);
-
-void hwss_add_prepare_bandwidth(struct block_sequence_state *seq_state,
-		struct dc *dc,
-		struct dc_state *context);
+bool hwss_add_audio_az_disable(struct block_sequence_state *seq_state,
+		struct audio *audio);
 
 void hwss_add_link_set_dpms_on(struct block_sequence_state *seq_state,
 		struct dc_state *state,

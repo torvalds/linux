@@ -13,6 +13,11 @@
  * Each value names a measurable quantity as an abstraction. DC resolves it to
  * whatever HW measurement block fulfills it. DM never selects the HW block.
  *
+ * DC_PROBE_AVG_MEM_BW supports a one-shot stream window with
+ * DC_PROBE_SCOPE_STREAM, allowing DM to exclude vblank from the average.
+ * The stream selects the timing window, while bandwidth covers the memory
+ * subsystem. Without a window, the average covers one whole frame.
+ *
  * DC_PROBE_URGENT_ASSERTION_COUNT and DC_PROBE_URGENT_REQUEST_COUNT are
  * measured continuously with DC_PROBE_MEASURING, or as a one shot with
  * DC_PROBE_MEASURED, which can be scoped to one frame or to a window of one
@@ -51,9 +56,11 @@ enum dc_probe_target_state {
 
 /**
  * enum dc_probe_scope_type - What the probe is scoped to.
- * @DC_PROBE_SCOPE_GLOBAL: whole memory subsystem, no stream/plane selector.
+ * @DC_PROBE_SCOPE_GLOBAL: whole memory subsystem, no stream/plane selector. It
+ *   is only valid for a continuous measurement and for a release.
  * @DC_PROBE_SCOPE_STREAM: lines of one stream, selected by u.stream of
- *   struct dc_probe_scope.
+ *   struct dc_probe_scope. A one-shot measurement needs it, because the frame
+ *   edges of the stream time the measurement.
  *
  * Per-stream/plane scoping must select targets by stable id, not object
  * pointer — dc_state copy semantics would dangle a raw pointer when the
@@ -77,6 +84,9 @@ enum dc_probe_scope_type {
  *   wrap. Arming the counter takes a few lines. A window the position has
  *   already left when the counter is armed is missed, and its status is not
  *   valid, so a window needs to be longer than the arm latency.
+ * @disallow_pstate: disallow P-state while a one-shot probe measures. The memory
+ *   bandwidth and latency probes support it, on an ASIC whose hubbub can force
+ *   the P-state change control.
  *
  * The lines and the target state select what is measured:
  *
@@ -98,6 +108,7 @@ struct dc_probe_scope {
 			uint32_t end_line;
 		} stream;
 	} u;
+	bool disallow_pstate;
 };
 
 /**

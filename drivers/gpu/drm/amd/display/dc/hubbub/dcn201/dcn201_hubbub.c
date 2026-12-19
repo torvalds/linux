@@ -87,6 +87,7 @@ static const struct hubbub_funcs hubbub201_funcs = {
 	.get_dchub_ref_freq = hubbub2_get_dchub_ref_freq,
 	.program_watermarks = hubbub201_program_watermarks,
 	.hubbub_read_state = hubbub2_read_state,
+	.global_timer_enable = dcn10_hubbub_global_timer_enable,
 };
 
 void hubbub201_construct(struct dcn20_hubbub *hubbub,

@@ -411,7 +411,13 @@ union MESAPI__REMOVE_QUEUE {
 			uint32_t preempt_legacy_gfx_queue : 1;
 			uint32_t unmap_legacy_queue	  : 1;
 			uint32_t remove_queue_after_reset : 1;
-			uint32_t reserved		  : 27;
+			/*
+			 * Remove all queues of the process identified by pasid,
+			 * doorbell_offset/gang_context_addr/gang_context_array_index
+			 * are ignored
+			 */
+			uint32_t remove_all_process_queues : 1;
+			uint32_t reserved		  : 26;
 		};
 		struct MES_API_STATUS		api_status;
 
@@ -424,6 +430,8 @@ union MESAPI__REMOVE_QUEUE {
 		enum MES_QUEUE_TYPE		queue_type;
 		uint64_t			timestamp;
 		uint32_t			gang_context_array_index;
+		/* Only valid when remove_all_process_queues is set */
+		uint32_t			pasid;
 	};
 
 	uint32_t max_dwords_in_api[API_FRAME_SIZE_IN_DWORDS];

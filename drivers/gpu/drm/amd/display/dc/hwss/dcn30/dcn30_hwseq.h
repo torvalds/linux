@@ -57,7 +57,7 @@ void dcn30_log_color_state(struct dc *dc,
 			   struct dc_log_buffer_ctx *log_ctx);
 
 bool dcn30_set_blend_lut(struct dpp *dpp,
-		struct dc_plane_state *plane_state);
+		const struct dc_transfer_func *blend_func);
 
 bool dcn30_set_input_transfer_func(struct set_input_transfer_func_params *params);
 

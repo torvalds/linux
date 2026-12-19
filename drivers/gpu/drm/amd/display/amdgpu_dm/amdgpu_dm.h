@@ -910,6 +910,7 @@ struct amdgpu_dm_connector {
 	struct dc_sink *dc_em_sink;
 
 	/* DM only */
+	bool manage_secondary_link;
 	struct drm_dp_mst_topology_mgr mst_mgr;
 	struct amdgpu_dm_dp_aux dm_dp_aux;
 	struct drm_dp_mst_port *mst_output_port;

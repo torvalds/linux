@@ -48,10 +48,7 @@ void dcn32_cab_for_ss_control(struct dc *dc, bool enable);
 
 void dcn32_commit_subvp_config(struct dc *dc, struct dc_state *context);
 
-bool dcn32_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
-				struct hubp *primary_hubp, struct mpc *mpc, int mpcc_id,
-				struct dc_stream_state *stream,
-				struct dc_plane_state *plane_state);
+bool dcn32_set_mcm_luts(const struct set_mcm_luts_params *params);
 
 bool dcn32_set_input_transfer_func(struct set_input_transfer_func_params *params);
 

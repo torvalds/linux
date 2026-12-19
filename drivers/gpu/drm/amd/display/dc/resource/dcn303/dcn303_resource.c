@@ -1243,6 +1243,7 @@ static struct resource_funcs dcn303_res_pool_funcs = {
 		.patch_unknown_plane_state = dcn20_patch_unknown_plane_state,
 		.get_panel_config_defaults = dcn303_get_panel_config_defaults,
 		.get_vstartup_for_pipe = dcn10_get_vstartup_for_pipe,
+		.get_adaptive_sync_sdp_line_num = dcn10_get_adaptive_sync_sdp_line_num,
 		.get_default_tiling_info = dcn10_get_default_tiling_info
 };
 

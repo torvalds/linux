@@ -767,24 +767,24 @@ static void hubbub60_perfmon_reset(struct hubbub *hubbub)
  * Starts measuring memory latencies (maximum, minimum, and average) in
  * nanoseconds using performance counters.
  *
- * This function configures and enables performance monitoring counters 4, 5,
+ * This function configures and enables performance monitoring counters 0, 5,
  * 6, and 7 to track memory latency within the hubbub hardware block. The
  * function sets up:
  *
- * Counter 4: Counts the number of memory latency samples
+ * Counter 0: Counts the number of memory latency samples using event 78
  * (PERFCOUNTER_INC_MODE = 0x3 for positive edge counting)
  * Counter 5: Accumulates total latency cycles for average calculation
  * (PERFCOUNTER_INC_MODE = 0x2 for LSB level counting)
  * Counter 6: Tracks maximum latency values (PERFCOUNTER_COUNTED_VALUE_TYPE =
- * 0x1, event 74 for frame_window_refclk)
+ * 0x1, event 79 for request-tracker latency)
  * Counter 7: Tracks minimum latency values (PERFCOUNTER_COUNTED_VALUE_TYPE =
- * 0x2, event 74 for frame_window_refclk)
+ * 0x2, event 79 for request-tracker latency)
  *
  * Configuration details:
  * - Uses Data Fabric latency source (LATENCY_SOURCE_SEL = 0x2)
  * - Monitors all request types (UTM_FILTER_SEL = 0)
- * - Event 79 for memory latency monitoring (counters 4, 5)
- * - Event 74 for frame_window_refclk timing (counters 6, 7)
+ * - Event 78 for the memory latency sample count (counter 0)
+ * - Event 79 for memory latency monitoring (counters 5, 6, 7)
  * - Counters 6 and 7 use independent state mode with restart enabled
  * - All counters run on refclk cycles for consistent timing measurement
  *
@@ -804,10 +804,10 @@ static void hubbub60_perfmon_start_measuring_memory_latencies(
 			LATENCY_SOURCE_SEL, 0x2,
 			UTM_FILTER_SEL, 0);
 
-	/* program counter 4 to count until duration  */
+	/* program counter 0 to count memory latency samples */
 	REG_SET_8(DC_PERFMON5_PERFCOUNTER_CNTL, 0,
-			PERFCOUNTER_CNTL_SEL, 0x4,
-			PERFCOUNTER_EVENT_SEL, 79,
+			PERFCOUNTER_CNTL_SEL, 0x0,
+			PERFCOUNTER_EVENT_SEL, 78,
 			PERFCOUNTER_CVALUE_SEL, 0x0,
 			PERFCOUNTER_INC_MODE, 0x3,
 			PERFCOUNTER_HW_CNTL_SEL, 0x0,
@@ -815,7 +815,7 @@ static void hubbub60_perfmon_start_measuring_memory_latencies(
 			PERFCOUNTER_RESTART_EN, 0x0,
 			PERFCOUNTER_ACTIVE, 0x1);
 	REG_SET_4(DC_PERFMON5_PERFCOUNTER_CNTL2, 0,
-			PERFCOUNTER_CNTL2_SEL, 0x4,
+			PERFCOUNTER_CNTL2_SEL, 0x0,
 			PERFCOUNTER_COUNTED_VALUE_TYPE, 0x0,
 			PERFCOUNTER_HW_STOP1_SEL, 0x0,
 			PERFCOUNTER_HW_STOP2_SEL, 0x0);
@@ -839,7 +839,7 @@ static void hubbub60_perfmon_start_measuring_memory_latencies(
 	/* program counter 6 to measure max latency */
 	REG_SET_8(DC_PERFMON5_PERFCOUNTER_CNTL, 0,
 			PERFCOUNTER_CNTL_SEL, 0x6,
-			PERFCOUNTER_EVENT_SEL, 74,
+			PERFCOUNTER_EVENT_SEL, 79,
 			PERFCOUNTER_CVALUE_SEL, 0x0,
 			PERFCOUNTER_INC_MODE, 0x2,
 			PERFCOUNTER_HW_CNTL_SEL, 0x0,
@@ -855,7 +855,7 @@ static void hubbub60_perfmon_start_measuring_memory_latencies(
 	/* program counter 7 to measure min latency */
 	REG_SET_8(DC_PERFMON5_PERFCOUNTER_CNTL, 0,
 			PERFCOUNTER_CNTL_SEL, 0x7,
-			PERFCOUNTER_EVENT_SEL, 74,
+			PERFCOUNTER_EVENT_SEL, 79,
 			PERFCOUNTER_CVALUE_SEL, 0x0,
 			PERFCOUNTER_INC_MODE, 0x2,
 			PERFCOUNTER_HW_CNTL_SEL, 0x0,
@@ -913,15 +913,15 @@ static uint32_t hubbub60_perfmon_get_memory_latencies_ns(
 		uint32_t *avg_latency_ns)
 {
 	struct dcn20_hubbub *hubbub2 = TO_DCN20_HUBBUB(hubbub);
-	uint32_t count4 = 0, count5 = 0, count6 = 0, count7 = 0;
+	uint32_t count0 = 0, count5 = 0, count6 = 0, count7 = 0;
 	struct fixed31_32 temp;
 
 	ASSERT(refclk_mhz != 0);
 	if (refclk_mhz == 0)
 		return 0;
 
-	REG_SET(DC_PERFMON5_PERFMON_HI, 0, PERFMON_READ_SEL, 0x4);
-	REG_GET(DC_PERFMON5_PERFMON_LOW, PERFMON_LOW, &count4);
+	REG_SET(DC_PERFMON5_PERFMON_HI, 0, PERFMON_READ_SEL, 0x0);
+	REG_GET(DC_PERFMON5_PERFMON_LOW, PERFMON_LOW, &count0);
 
 	REG_SET(DC_PERFMON5_PERFMON_HI, 0, PERFMON_READ_SEL, 0x5);
 	REG_GET(DC_PERFMON5_PERFMON_LOW, PERFMON_LOW, &count5);
@@ -932,8 +932,8 @@ static uint32_t hubbub60_perfmon_get_memory_latencies_ns(
 	REG_SET(DC_PERFMON5_PERFMON_HI, 0, PERFMON_READ_SEL, 0x7);
 	REG_GET(DC_PERFMON5_PERFMON_LOW, PERFMON_LOW, &count7);
 
-	if (avg_latency_ns && count4) {
-		temp = dc_fixpt_from_fraction(count5, count4);
+	if (avg_latency_ns && count0) {
+		temp = dc_fixpt_from_fraction(count5, count0);
 		temp = dc_fixpt_div_int(temp, refclk_mhz);
 		*avg_latency_ns = dc_fixpt_ceil(dc_fixpt_mul_int(temp, 1000));
 	}
@@ -948,7 +948,7 @@ static uint32_t hubbub60_perfmon_get_memory_latencies_ns(
 		*min_latency_ns = dc_fixpt_ceil(dc_fixpt_mul_int(temp, 1000));
 	}
 
-	return count4;
+	return count0;
 }
 
 /**
@@ -2060,6 +2060,7 @@ static const struct hubbub_funcs hubbub60_funcs = {
 			hubbub60_reset_display_qos_profile,
 	},
 	.set_sdpif_port_control = hubbub60_set_sdpif_port_control,
+	.global_timer_enable = dcn10_hubbub_global_timer_enable,
 };
 
 void hubbub60_construct(struct dcn20_hubbub *hubbub2,

@@ -2485,6 +2485,11 @@ static void dcn5_ms_get_stream_support_info(const struct dml2_display_cfg *displ
 	DML_LOG_VERBOSE("DML::%s: vblank_reserved_time_us = %u\n", __func__, out->vblank_reserved_time_us);
 }
 
+static double dcn5_ms_subtract_dcn_overhead_percent(double clk, const struct dml2_utm_soc_bb *utm_soc_bb)
+{
+	return clk / (1.0 + utm_soc_bb->dcn_downspread_percent / 100.0);
+}
+
 static void dcn5_ms_setup_mode_lib_constants(struct dml2_core_calcs_mode_support_ex *in_out_params)
 {
 	struct dml2_core_internal_display_mode_lib *mode_lib = in_out_params->mode_lib;
@@ -2503,9 +2508,9 @@ static void dcn5_ms_setup_mode_lib_constants(struct dml2_core_calcs_mode_support
 			sizeof(struct dml2_core_internal_mode_support));
 	mode_lib->ms.use_legacy_dsc_delay_formula = mode_lib->ip.use_legacy_dsc_delay_formula;
 	mode_lib->ms.num_active_planes = display_cfg->num_planes;
-	mode_lib->ms.max_dispclk_freq_mhz = (double) utm_soc_bb->max_dispclk_khz / 1000;
-	mode_lib->ms.max_dscclk_freq_mhz = (double) utm_soc_bb->max_dscclk_khz / 1000;
-	mode_lib->ms.max_dppclk_freq_mhz = (double) utm_soc_bb->max_dppclk_khz / 1000;
+	mode_lib->ms.max_dispclk_freq_mhz = dcn5_ms_subtract_dcn_overhead_percent((double) utm_soc_bb->max_dispclk_khz / 1000, utm_soc_bb);
+	mode_lib->ms.max_dscclk_freq_mhz = dcn5_ms_subtract_dcn_overhead_percent((double) utm_soc_bb->max_dscclk_khz / 1000, utm_soc_bb);
+	mode_lib->ms.max_dppclk_freq_mhz = dcn5_ms_subtract_dcn_overhead_percent((double) utm_soc_bb->max_dppclk_khz / 1000, utm_soc_bb);
 
 	DML_LOG_VERBOSE("DML::%s: --- START --- \n", __func__);
 	DML_LOG_VERBOSE("DML::%s: num_active_planes = %u\n", __func__,

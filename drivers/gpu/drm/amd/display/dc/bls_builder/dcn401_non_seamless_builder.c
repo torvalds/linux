@@ -15,8 +15,8 @@
  * enables every new stream, each with no plane. A kept stream keeps its
  * OTG, and the commit runs the seamless update's front end for it when its
  * pipes or planes change. Planes are added later by
- * DCN_DECL_SEAMLESS_UPDATE. Each stream is in ODM bypass, 2:1 or 3:1, with
- * one OPP head and at most one DPP pipe per slice.
+ * DCN_DECL_SEAMLESS_UPDATE. Each stream is in ODM bypass, 2:1, 3:1 or 4:1,
+ * with one OPP head per slice and one or two DPP pipes per OPP head.
  *
  * The sequence follows legacy_commit_state_hw on dcn401: the same leaf
  * calls in the same order, including the calls DC1 repeats. Everything is
@@ -241,7 +241,19 @@ static const struct dcn401_commit_step stream_off[] = {
 	  .meta.link_enc_connect_dig_be_to_fe.connect = false },
 	{ .func = DCCG_DISABLE_SYMCLK_SE },
 	{ .func = DIO_LINK_ENC_DISABLE_OUTPUT },
+};
 
+static const struct dcn401_commit_step optc_dsc_off[] = {
+	{ .func = TG_SET_DSC_CONFIG, .meta.skip_if.no_dsc = true },
+};
+
+static const struct dcn401_commit_step dsc_off[] = {
+	{ .func = DSC_DISCONNECT, .meta.skip_if.no_dsc = true },
+	{ .func = DSC_DISABLE, .meta.skip_if.no_dsc = true },
+	{ .func = DCCG_SET_REF_DSCCLK, .meta.skip_if.no_dsc = true },
+};
+
+static const struct dcn401_commit_step otg_off[] = {
 	{ .func = TG_DISABLE_CRTC },
 	{ .func = TG_ENABLE_OPTC_CLOCK,
 	  .meta.tg_enable_optc_clock.enable = false },
@@ -270,8 +282,7 @@ static const struct dcn401_commit_step stream_timing[] = {
 
 	{ .func = OPP_PROGRAM_FMT },
 	{ .func = OPP_SET_DYN_EXPANSION },
-	{ .func = DCCG_SET_PIXEL_RATE_DIV,
-	  .meta.dccg_set_pixel_rate_div.k1 = PIXEL_RATE_DIV_BY_4 },
+	{ .func = DCCG_SET_PIXEL_RATE_DIV },
 	{ .func = OPTC_SET_ODM_COMBINE },
 	{ .func = DCCG_SET_DTBCLK_P_SRC,
 	  .meta.dccg_set_dtbclk_p_src.src = DPREFCLK },
@@ -302,17 +313,54 @@ static const struct dcn401_commit_step crtc[] = {
 	{ .func = TG_SET_STATIC_SCREEN_CONTROL },
 
 	{ .func = TG_SET_OUT_MUX },
+};
+
+static const struct dcn401_commit_step dsc[] = {
+	{ .func = DCCG_SET_DTO_DSCCLK, .meta.skip_if.no_dsc = true },
+	{ .func = DSC_SET_CONFIG, .meta.skip_if.no_dsc = true },
+	{ .func = DSC_ENABLE, .meta.skip_if.no_dsc = true },
+};
+
+static const struct dcn401_commit_step optc_dsc[] = {
+	{ .func = TG_SET_DSC_CONFIG, .meta.tg_set_dsc_config.enable = true,
+	  .meta.skip_if.no_dsc = true },
+};
+
+static const struct dcn401_commit_step output[] = {
 	{ .func = DIO_LINK_ENC_ENABLE_DP_OUTPUT },
 	{ .func = DCCG_ENABLE_SYMCLK_SE },
-	/* dcn401_enable_stream divides by one unless the signal is HDMI or DVI. */
-	{ .func = DCCG_SET_PIXEL_RATE_DIV,
-	  .meta.dccg_set_pixel_rate_div.k1 = PIXEL_RATE_DIV_BY_1 },
+	{ .func = DCCG_SET_PIXEL_RATE_DIV },
 	{ .func = DIO_LINK_ENC_CONNECT_DIG_BE_TO_FE,
 	  .meta.link_enc_connect_dig_be_to_fe.connect = true },
 	{ .func = TG_SET_EARLY_CONTROL },
 
 	{ .func = BIOS_SET_SCRATCH_CRITICAL_STATE,
 	  .meta.bios_set_scratch_critical_state.state = false },
+};
+
+/*
+ * Net effect: dc_trigger_sync after apply_ctx_to_hw and again after
+ * optimize_bandwidth, which is dcn10_enable_timing_synchronization for
+ * each new OTG master that resets to another OTG master with the same
+ * timing. Each table runs for every such OTG master before the next
+ * table, as DC1 runs each loop for every pipe of the group. The wait
+ * returns at once on an OTG that has already reset, so each OTG master
+ * can wait. The DPG height that DC1 raises around the reset is a
+ * workaround, which the workaround manager adds.
+ */
+static const struct dcn401_commit_step sync_trigger_on[] = {
+	{ .func = TG_ENABLE_RESET_TRIGGER,
+	  .meta.skip_if.no_timing_sync_source = true },
+};
+
+static const struct dcn401_commit_step sync_wait[] = {
+	{ .func = TG_WAIT_FOR_RESET_TRIGGER,
+	  .meta.skip_if.no_timing_sync_source = true },
+};
+
+static const struct dcn401_commit_step sync_trigger_off[] = {
+	{ .func = TG_DISABLE_RESET_TRIGGER,
+	  .meta.skip_if.no_timing_sync_source = true },
 };
 
 /*
@@ -365,31 +413,6 @@ static const struct dcn401_commit_step postamble[] = {
 	  .meta.clk_mgr_update_clocks_for_state.safe_to_lower = true },
 };
 
-/* Bounds on what build adds for one stream in either state. */
-static_assert(ARRAY_SIZE(prepare_bandwidth) +
-		ARRAY_SIZE(lock) +
-		DCN401_MAX_OPP_HEADS * ARRAY_SIZE(blank) +
-		DCN401_MAX_DPP_PIPES * ARRAY_SIZE(dcn401_disconnect) +
-		ARRAY_SIZE(unlock) +
-		DCN401_MAX_DPP_PIPES * ARRAY_SIZE(dcn401_power_down) +
-		ARRAY_SIZE(stream_off) +
-		ARRAY_SIZE(postamble) <=
-		DC2_BLS_MAX_STEPS,
-		"dcn401 commit stream-off head exceeds DC2_BLS_MAX_STEPS");
-static_assert(ARRAY_SIZE(prepare_bandwidth) +
-		ARRAY_SIZE(stream_timing) +
-		ARRAY_SIZE(opp_clock) +
-		ARRAY_SIZE(crtc) +
-		ARRAY_SIZE(front_end_lock) +
-		ARRAY_SIZE(front_end) +
-		DCN401_MAX_OPP_HEADS * (
-		ARRAY_SIZE(odm) +
-		2 * ARRAY_SIZE(blank) +
-		ARRAY_SIZE(front_end_odm)) +
-		ARRAY_SIZE(postamble) <=
-		DC2_BLS_MAX_STEPS,
-		"dcn401 commit enable head exceeds DC2_BLS_MAX_STEPS");
-
 static const struct dcn401_sub_sequence bls_head[] = {
 	{ .flags = DCN401_NEW_STATE,
 	  .steps = prepare_bandwidth,
@@ -412,6 +435,15 @@ static const struct dcn401_sub_sequence bls_head[] = {
 	{ .flags = DCN401_CURRENT_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
 	  .steps = stream_off,
 	  .count = ARRAY_SIZE(stream_off) },
+	{ .flags = DCN401_CURRENT_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
+	  .steps = optc_dsc_off,
+	  .count = ARRAY_SIZE(optc_dsc_off) },
+	{ .flags = DCN401_CURRENT_STATE | DCN401_PER_STREAM_PER_OPP_HEAD,
+	  .steps = dsc_off,
+	  .count = ARRAY_SIZE(dsc_off) },
+	{ .flags = DCN401_CURRENT_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
+	  .steps = otg_off,
+	  .count = ARRAY_SIZE(otg_off) },
 	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
 	  .steps = stream_timing,
 	  .count = ARRAY_SIZE(stream_timing) },
@@ -427,12 +459,42 @@ static const struct dcn401_sub_sequence bls_head[] = {
 	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
 	  .steps = crtc,
 	  .count = ARRAY_SIZE(crtc) },
+	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OPP_HEAD,
+	  .steps = dsc,
+	  .count = ARRAY_SIZE(dsc) },
+	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
+	  .steps = optc_dsc,
+	  .count = ARRAY_SIZE(optc_dsc) },
+	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
+	  .steps = output,
+	  .count = ARRAY_SIZE(output) },
+};
+
+static const struct dcn401_sub_sequence bls_sync[] = {
+	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
+	  .steps = sync_trigger_on,
+	  .count = ARRAY_SIZE(sync_trigger_on) },
+	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
+	  .steps = sync_wait,
+	  .count = ARRAY_SIZE(sync_wait) },
+	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
+	  .steps = sync_trigger_off,
+	  .count = ARRAY_SIZE(sync_trigger_off) },
+};
+
+static const struct dcn401_sub_sequence bls_front_end[] = {
 	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
 	  .steps = front_end_lock,
 	  .count = ARRAY_SIZE(front_end_lock) },
 	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OPP_HEAD,
 	  .steps = front_end_odm,
 	  .count = ARRAY_SIZE(front_end_odm) },
+	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OPP_HEAD,
+	  .steps = dsc,
+	  .count = ARRAY_SIZE(dsc) },
+	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OTG_MASTER,
+	  .steps = optc_dsc,
+	  .count = ARRAY_SIZE(optc_dsc) },
 	{ .flags = DCN401_NEW_STATE | DCN401_PER_STREAM_PER_OPP_HEAD,
 	  .steps = blank,
 	  .count = ARRAY_SIZE(blank) },
@@ -465,6 +527,8 @@ static enum bls_builder_result dcn401_build_non_seamless_commit(
 
 	dcn401_init_and_unpack_params(params, &state_args, &head);
 	DCN401_ADD_SUB_SEQUENCES(&head, &state_args, bls_head);
+	DCN401_ADD_SUB_SEQUENCES(&head, &state_args, bls_sync);
+	DCN401_ADD_SUB_SEQUENCES(&head, &state_args, bls_front_end);
 	for (i = 0; i < state_args.new_state->stream_count; i++) {
 		state_args.stream = state_args.new_state->streams[i];
 		if (!dcn401_stream_kept(params->dc, params->current_state,
@@ -478,6 +542,7 @@ static enum bls_builder_result dcn401_build_non_seamless_commit(
 	state_args.stream = NULL;
 	state_args.stream_unchanged = false;
 	DCN401_ADD_SUB_SEQUENCES(&head, &state_args, bls_postamble);
+	DCN401_ADD_SUB_SEQUENCES(&head, &state_args, bls_sync);
 
 	return BLS_BUILD_SUCCESS;
 }

@@ -2017,10 +2017,13 @@ static int gfx_v12_1_xcc_wait_for_rlc_autoload_complete(struct amdgpu_device *ad
 
 static int gfx_v12_1_wait_for_rlc_autoload_complete(struct amdgpu_device *adev)
 {
-	int xcc_id;
+	int xcc_id, r;
 
-	for (xcc_id = 0; xcc_id < NUM_XCC(adev->gfx.xcc_mask); xcc_id++)
-		gfx_v12_1_xcc_wait_for_rlc_autoload_complete(adev, xcc_id);
+	for (xcc_id = 0; xcc_id < NUM_XCC(adev->gfx.xcc_mask); xcc_id++) {
+		r = gfx_v12_1_xcc_wait_for_rlc_autoload_complete(adev, xcc_id);
+		if (r)
+			return r;
+	}
 
 	return 0;
 }
@@ -2169,8 +2172,8 @@ static int gfx_v12_1_xcc_cp_compute_load_microcode_rs64(struct amdgpu_device *ad
 		WREG32_SOC15(GC, GET_INST(GC, xcc_id), regCP_CPC_IC_BASE_HI,
 				upper_32_bits(adev->gfx.mec.mec_fw_gpu_addr));
 	}
-	mutex_unlock(&adev->srbm_mutex);
 	soc_v1_0_grbm_select(adev, 0, 0, 0, 0, GET_INST(GC, xcc_id));
+	mutex_unlock(&adev->srbm_mutex);
 
 	/* Trigger an invalidation of the L1 instruction caches */
 	tmp = RREG32_SOC15(GC, GET_INST(GC, xcc_id), regCP_MEC_DC_OP_CNTL);

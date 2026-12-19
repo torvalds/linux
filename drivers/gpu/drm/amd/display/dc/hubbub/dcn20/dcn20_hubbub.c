@@ -677,6 +677,7 @@ static const struct hubbub_funcs hubbub2_funcs = {
 	.is_allow_self_refresh_enabled = hubbub1_is_allow_self_refresh_enabled,
 	.allow_self_refresh_control = hubbub1_allow_self_refresh_control,
 	.hubbub_read_state = hubbub2_read_state,
+	.global_timer_enable = dcn10_hubbub_global_timer_enable,
 };
 
 void hubbub2_construct(struct dcn20_hubbub *hubbub,

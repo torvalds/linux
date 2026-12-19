@@ -31,6 +31,7 @@ void hdmi_frl_LTS_clear_Update_flag(struct ddc_service *ddc_service);
 void hdmi_frl_poll_start(struct ddc_service *ddc_service);
 void hdmi_frl_LTS_clear_Link_Setting(struct ddc_service *ddc_service);
 void hdmi_frl_retrieve_link_cap(struct dc_link *link, struct dc_sink *sink);
+void hdmi_frl_cycle_link_on_no_timeout_rate_change(struct dc_link *link);
 enum link_result hdmi_frl_perform_link_training_with_retries(
 	struct dc_link *link);
 enum link_result hdmi_frl_perform_link_training_with_fallback(

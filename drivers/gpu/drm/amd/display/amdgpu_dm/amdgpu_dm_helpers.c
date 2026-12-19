@@ -104,6 +104,7 @@ STATIC_IFN_KUNIT void apply_edid_quirks(struct dc_link *link, struct edid *edid,
 	struct amdgpu_dm_connector *aconnector = link->priv;
 	struct drm_device *dev = aconnector->base.dev;
 	uint32_t panel_id = edid_extract_panel_id(edid);
+	aconnector->manage_secondary_link = false;
 
 	switch (panel_id) {
 	/* Workaround for monitors that need a delay after detecting the link */
@@ -144,6 +145,11 @@ STATIC_IFN_KUNIT void apply_edid_quirks(struct dc_link *link, struct edid *edid,
 	case drm_edid_encode_panel_id('D', 'E', 'L', 0x4147):
 		drm_dbg_driver(dev, "Skip PHY SSC reduction on panel id %X\n", panel_id);
 		link->wa_flags.skip_phy_ssc_reduction = true;
+		break;
+	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE22):
+	case drm_edid_encode_panel_id('A', 'P', 'P', 0xAE2E):
+		edid_caps->panel_patch.disable_fec = true;
+		aconnector->manage_secondary_link = true;
 		break;
 	/*
 	 * Workaround for Apple Studio Display which exposes a 2x1 tiled panel
@@ -374,6 +380,12 @@ STATIC_IFN_KUNIT void dm_helpers_construct_old_payload(
 	u8 allocated_time_slots;
 
 	*old_payload = *new_payload;
+
+	if (new_payload->vc_start_slot < 0) {
+		old_payload->time_slots = 0;
+		old_payload->pbn = 0;
+		return;
+	}
 
 	/* Set correct time_slots/PBN of old payload.
 	 * other fields (delete & dsc_enabled) in
@@ -937,12 +949,12 @@ EXPORT_IF_KUNIT(apply_synaptics_fifo_reset_wa);
 /* MST Dock */
 static const uint8_t SYNAPTICS_DEVICE_ID[] = "SYNA";
 
-STATIC_IFN_KUNIT uint8_t write_dsc_enable_synaptics_non_virtual_dpcd_mst(
+STATIC_IFN_KUNIT bool write_dsc_enable_synaptics_non_virtual_dpcd_mst(
 		struct drm_dp_aux *aux,
 		const struct dc_stream_state *stream,
 		bool enable)
 {
-	uint8_t ret = 0;
+	ssize_t ret = 0;
 
 	drm_dbg_dp(aux->drm_dev,
 		   "MST_DSC Configure DSC to non-virtual dpcd synaptics\n");
@@ -971,7 +983,7 @@ STATIC_IFN_KUNIT uint8_t write_dsc_enable_synaptics_non_virtual_dpcd_mst(
 		}
 	}
 
-	return ret;
+	return ret > 0;
 }
 EXPORT_IF_KUNIT(write_dsc_enable_synaptics_non_virtual_dpcd_mst);
 
@@ -990,7 +1002,7 @@ bool dm_helpers_dp_write_dsc_enable(
 	struct drm_dp_mst_port *port;
 	uint8_t enable_dsc = enable ? DSC_DECODING : DSC_DISABLE;
 	uint8_t enable_passthrough = enable ? DSC_PASSTHROUGH : DSC_DISABLE;
-	uint8_t ret = 0;
+	ssize_t ret = 0;
 
 	if (stream->signal == SIGNAL_TYPE_DISPLAY_PORT_MST) {
 		if (!aconnector->dsc_aux)
@@ -1010,14 +1022,14 @@ bool dm_helpers_dp_write_dsc_enable(
 							DP_DSC_ENABLE,
 							&enable_passthrough, 1);
 				drm_dbg_dp(dev,
-					   "MST_DSC Sent DSC pass-through enable to virtual dpcd port, ret = %u\n",
+					   "MST_DSC Sent DSC pass-through enable to virtual dpcd port, ret = %zd\n",
 					   ret);
 			}
 
 			ret = drm_dp_dpcd_write(aconnector->dsc_aux,
 						DP_DSC_ENABLE, &enable_dsc, 1);
 			drm_dbg_dp(dev,
-				   "MST_DSC Sent DSC decoding enable to %s port, ret = %u\n",
+				   "MST_DSC Sent DSC decoding enable to %s port, ret = %zd\n",
 				   (port->passthrough_aux) ? "remote RX" :
 				   "virtual dpcd",
 				   ret);
@@ -1025,7 +1037,7 @@ bool dm_helpers_dp_write_dsc_enable(
 			ret = drm_dp_dpcd_write(aconnector->dsc_aux,
 						DP_DSC_ENABLE, &enable_dsc, 1);
 			drm_dbg_dp(dev,
-				   "MST_DSC Sent DSC decoding disable to %s port, ret = %u\n",
+				   "MST_DSC Sent DSC decoding disable to %s port, ret = %zd\n",
 				   (port->passthrough_aux) ? "remote RX" :
 				   "virtual dpcd",
 				   ret);
@@ -1035,7 +1047,7 @@ bool dm_helpers_dp_write_dsc_enable(
 							DP_DSC_ENABLE,
 							&enable_passthrough, 1);
 				drm_dbg_dp(dev,
-					   "MST_DSC Sent DSC pass-through disable to virtual dpcd port, ret = %u\n",
+					   "MST_DSC Sent DSC pass-through disable to virtual dpcd port, ret = %zd\n",
 					   ret);
 			}
 		}
@@ -1060,7 +1072,7 @@ bool dm_helpers_dp_write_dsc_enable(
 		}
 	}
 
-	return ret;
+	return ret > 0;
 }
 EXPORT_IF_KUNIT(dm_helpers_dp_write_dsc_enable);
 
@@ -1400,6 +1412,7 @@ enum dc_edid_status dm_helpers_read_local_edid(
 	if (link->aux_mode) {
 		union test_request test_request = {0};
 		union test_response test_response = {0};
+		uint32_t edid_len = sink->dc_edid.length;
 
 		dm_helpers_dp_read_dpcd(ctx,
 					link,
@@ -1407,7 +1420,7 @@ enum dc_edid_status dm_helpers_read_local_edid(
 					&test_request.raw,
 					sizeof(union test_request));
 
-		if (!test_request.bits.EDID_READ)
+		if (!test_request.bits.EDID_READ || !edid_len)
 			return edid_status;
 
 		test_response.bits.EDID_CHECKSUM_WRITE = 1;
@@ -1415,7 +1428,7 @@ enum dc_edid_status dm_helpers_read_local_edid(
 		dm_helpers_dp_write_dpcd(ctx,
 					link,
 					DP_TEST_EDID_CHECKSUM,
-					&sink->dc_edid.raw_edid[sink->dc_edid.length-1],
+					&sink->dc_edid.raw_edid[edid_len - 1],
 					1);
 
 		dm_helpers_dp_write_dpcd(ctx,

@@ -16,6 +16,7 @@ struct dc2 {
 	struct dc dc;
 	enum dc2_selection selection;
 	enum dc2_init_method init_method;
+	enum dc2_commit_method commit_method;
 	/* Resolved by hardware init; later builds take it as dmub_abi. */
 	struct dmub_abi dmub_abi;
 	bool dmub_abi_resolved;

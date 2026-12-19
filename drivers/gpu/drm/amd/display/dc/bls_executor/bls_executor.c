@@ -23,6 +23,7 @@
 #include "link_service.h"
 #include "dc_bios_types.h"
 #include "gpio_service_interface.h"
+#include "dm_helpers.h"
 #include "hwss/hw_sequencer_private.h"
 #include "bls_executor/bls_executor.h"
 #include "dmub_messenger/dmub_messenger.h"
@@ -44,6 +45,7 @@ static noinline_for_stack bool dc2_bls_step_supported(const struct dc2 *dc2,
 	struct hubp *hubp;
 	struct dpp *dpp;
 	struct mpc *mpc;
+	const struct display_stream_compressor *dsc;
 
 	switch (step->func) {
 	case LEGACY_CLK_MGR_INIT_CLOCKS:
@@ -117,7 +119,7 @@ static noinline_for_stack bool dc2_bls_step_supported(const struct dc2 *dc2,
 	case HPO_SET_HW_CONTROL: {
 		struct dce_hwseq *hws = step->params.hwseq_reg_control_params.hws;
 
-		return hws && hws->funcs.init_hpo_hw_control;
+		return hws && hws->funcs.setup_hpo_hw_control;
 	}
 	case PG_SET_PLANE_POWER_GATING: {
 		struct dce_hwseq *hws = step->params.hwseq_reg_control_params.hws;
@@ -283,6 +285,22 @@ static noinline_for_stack bool dc2_bls_step_supported(const struct dc2 *dc2,
 
 		return hubbub && hubbub->funcs && hubbub->funcs->init_crb;
 	}
+	case HUBBUB_INIT: {
+		struct hubbub *hubbub = step->params.hubbub_init_params.hubbub;
+
+		return hubbub && hubbub->funcs && hubbub->funcs->dchubbub_init;
+	}
+	case HUBBUB_GLOBAL_TIMER_ENABLE: {
+		struct hubbub *hubbub =
+				step->params.hubbub_global_timer_enable_params.hubbub;
+
+		return hubbub && hubbub->funcs && hubbub->funcs->global_timer_enable;
+	}
+	case MPC_INIT: {
+		struct mpc *init_mpc = step->params.mpc_init_params.mpc;
+
+		return init_mpc && init_mpc->funcs && init_mpc->funcs->mpc_init;
+	}
 	case HUBBUB_SET_REQUEST_LIMIT: {
 		struct hubbub *hubbub =
 				step->params.hubbub_set_request_limit_params.hubbub;
@@ -340,6 +358,21 @@ static noinline_for_stack bool dc2_bls_step_supported(const struct dc2 *dc2,
 		tg = step->params.tg_wait_odm_doublebuffer_pending_clear_params.tg;
 		return tg && tg->funcs &&
 				tg->funcs->wait_odm_doublebuffer_pending_clear;
+	case TG_ENABLE_RESET_TRIGGER:
+		tg = step->params.tg_enable_reset_trigger_params.tg;
+		return tg && tg->funcs && tg->funcs->enable_reset_trigger;
+	case TG_WAIT_FOR_RESET_TRIGGER:
+		tg = step->params.tg_wait_for_reset_trigger_params.tg;
+		return tg && tg->funcs && tg->funcs->is_counter_moving &&
+				tg->funcs->did_triggered_reset_occur &&
+				tg->funcs->wait_for_state;
+	case TG_DISABLE_RESET_TRIGGER:
+		tg = step->params.tg_disable_reset_trigger_params.tg;
+		return tg && tg->funcs && tg->funcs->disable_reset_trigger;
+	case OPP_PROGRAM_DPG_DIMENSIONS:
+		opp = step->params.opp_program_dpg_dimensions_params.opp;
+		return opp && opp->funcs &&
+				opp->funcs->opp_program_dpg_dimensions;
 	case TG_PROGRAM_STEREO:
 		tg = step->params.tg_program_stereo_params.tg;
 		return tg && tg->funcs && tg->funcs->program_stereo &&
@@ -422,6 +455,28 @@ static noinline_for_stack bool dc2_bls_step_supported(const struct dc2 *dc2,
 	case DCCG_SET_DTBCLK_P_SRC:
 		dccg = step->params.dccg_set_dtbclk_p_src_params.dccg;
 		return dccg && dccg->funcs && dccg->funcs->set_dtbclk_p_src;
+	case DCCG_SET_DTO_DSCCLK:
+		dccg = step->params.dccg_set_dto_dscclk_params.dccg;
+		return dccg && dccg->funcs && dccg->funcs->set_dto_dscclk;
+	case DCCG_SET_REF_DSCCLK:
+		dccg = step->params.dccg_set_ref_dscclk_params.dccg;
+		return dccg && dccg->funcs && dccg->funcs->set_ref_dscclk &&
+				step->params.dccg_set_ref_dscclk_params.dsc;
+	case DSC_SET_CONFIG:
+		dsc = step->params.dsc_set_config_params.dsc;
+		return dsc && dsc->funcs && dsc->funcs->dsc_set_config;
+	case DSC_ENABLE:
+		dsc = step->params.dsc_enable_params.dsc;
+		return dsc && dsc->funcs && dsc->funcs->dsc_enable;
+	case DSC_DISCONNECT:
+		dsc = step->params.dsc_disconnect_params.dsc;
+		return dsc && dsc->funcs && dsc->funcs->dsc_disconnect;
+	case DSC_DISABLE:
+		dsc = step->params.dsc_disable_params.dsc;
+		return dsc && dsc->funcs && dsc->funcs->dsc_disable;
+	case TG_SET_DSC_CONFIG:
+		tg = step->params.tg_set_dsc_config_params.tg;
+		return tg && tg->funcs && tg->funcs->set_dsc_config;
 	case CLK_SRC_PROGRAM_PIX_CLK: {
 		const struct clk_src_program_pix_clk_params *p =
 				&step->params.clk_src_program_pix_clk_params;
@@ -749,6 +804,24 @@ static noinline_for_stack bool dc2_bls_wait_for_blank_complete(
 	return w->opp->funcs->dpg_is_blanked(w->opp);
 }
 
+static noinline_for_stack bool dc2_bls_wait_for_reset_trigger(
+		const struct tg_wait_for_reset_trigger_params *w)
+{
+	struct timing_generator *tg = w->tg;
+	unsigned int i;
+
+	for (i = 0; i < w->frames; i++) {
+		if (!tg->funcs->is_counter_moving(tg))
+			return false;
+		if (tg->funcs->did_triggered_reset_occur(tg))
+			return true;
+		tg->funcs->wait_for_state(tg, CRTC_STATE_VACTIVE);
+		tg->funcs->wait_for_state(tg, CRTC_STATE_VBLANK);
+	}
+
+	return false;
+}
+
 static noinline_for_stack void dc2_bls_wait_for_all_pending_updates(
 		const struct tg_wait_for_all_pending_updates_params *w)
 {
@@ -909,7 +982,7 @@ enum dc2_bls_exec_result dc2_bls_execute(
 			struct dce_hwseq *hws =
 					entry->params.hwseq_reg_control_params.hws;
 
-			hws->funcs.init_hpo_hw_control(hws,
+			hws->funcs.setup_hpo_hw_control(hws,
 					entry->params.hwseq_reg_control_params
 					.enable);
 			break;
@@ -1150,6 +1223,27 @@ enum dc2_bls_exec_result dc2_bls_execute(
 			hubbub->funcs->init_crb(hubbub);
 			break;
 		}
+		case HUBBUB_INIT: {
+			struct hubbub *hubbub =
+					entry->params.hubbub_init_params.hubbub;
+
+			hubbub->funcs->dchubbub_init(hubbub);
+			break;
+		}
+		case HUBBUB_GLOBAL_TIMER_ENABLE: {
+			const struct hubbub_global_timer_enable_params *p =
+					&entry->params.hubbub_global_timer_enable_params;
+
+			p->hubbub->funcs->global_timer_enable(p->hubbub, p->enable,
+					p->refdiv);
+			break;
+		}
+		case MPC_INIT: {
+			struct mpc *init_mpc = entry->params.mpc_init_params.mpc;
+
+			init_mpc->funcs->mpc_init(init_mpc);
+			break;
+		}
 		case HUBBUB_SET_REQUEST_LIMIT: {
 			const struct hubbub_set_request_limit_params *p =
 					&entry->params.hubbub_set_request_limit_params;
@@ -1238,6 +1332,32 @@ enum dc2_bls_exec_result dc2_bls_execute(
 					.tg_wait_odm_doublebuffer_pending_clear_params.tg;
 			tg->funcs->wait_odm_doublebuffer_pending_clear(tg);
 			break;
+		case TG_ENABLE_RESET_TRIGGER:
+			tg = entry->params.tg_enable_reset_trigger_params.tg;
+			tg->funcs->enable_reset_trigger(tg, entry->params
+					.tg_enable_reset_trigger_params.source_tg_inst);
+			break;
+		case TG_WAIT_FOR_RESET_TRIGGER:
+			if (dc2_bls_wait_for_reset_trigger(&entry->params
+					.tg_wait_for_reset_trigger_params))
+				break;
+			if (!entry->params.tg_wait_for_reset_trigger_params
+					.continue_on_error)
+				return DC2_BLS_EXEC_ERROR;
+			result = DC2_BLS_EXEC_CONTINUED_ON_ERROR;
+			break;
+		case TG_DISABLE_RESET_TRIGGER:
+			tg = entry->params.tg_disable_reset_trigger_params.tg;
+			tg->funcs->disable_reset_trigger(tg);
+			break;
+		case OPP_PROGRAM_DPG_DIMENSIONS: {
+			const struct opp_program_dpg_dimensions_params *p =
+					&entry->params.opp_program_dpg_dimensions_params;
+
+			p->opp->funcs->opp_program_dpg_dimensions(p->opp,
+					p->width, p->height);
+			break;
+		}
 		case TG_PROGRAM_STEREO: {
 			const struct tg_program_stereo_params *p =
 					&entry->params.tg_program_stereo_params;
@@ -1405,6 +1525,57 @@ enum dc2_bls_exec_result dc2_bls_execute(
 
 			p->dccg->funcs->set_dtbclk_p_src(p->dccg, p->src,
 					p->otg_inst);
+			break;
+		}
+		case DCCG_SET_DTO_DSCCLK: {
+			const struct dccg_set_dto_dscclk_params *p =
+					&entry->params.dccg_set_dto_dscclk_params;
+
+			p->dccg->funcs->set_dto_dscclk(p->dccg, p->inst,
+					p->num_slices_h);
+			break;
+		}
+		case DCCG_SET_REF_DSCCLK: {
+			const struct dccg_set_ref_dscclk_params *p =
+					&entry->params.dccg_set_ref_dscclk_params;
+
+			p->dccg->funcs->set_ref_dscclk(p->dccg, p->dsc->inst);
+			break;
+		}
+		case DSC_SET_CONFIG: {
+			struct display_stream_compressor *dsc =
+					entry->params.dsc_set_config_params.dsc;
+
+			dsc->funcs->dsc_set_config(dsc);
+			break;
+		}
+		case DSC_ENABLE: {
+			const struct dsc_enable_params *p =
+					&entry->params.dsc_enable_params;
+
+			p->dsc->funcs->dsc_enable(p->dsc, p->opp_inst);
+			break;
+		}
+		case DSC_DISCONNECT: {
+			struct display_stream_compressor *dsc =
+					entry->params.dsc_disconnect_params.dsc;
+
+			dsc->funcs->dsc_disconnect(dsc);
+			break;
+		}
+		case DSC_DISABLE: {
+			struct display_stream_compressor *dsc =
+					entry->params.dsc_disable_params.dsc;
+
+			dsc->funcs->dsc_disable(dsc);
+			break;
+		}
+		case TG_SET_DSC_CONFIG: {
+			const struct tg_set_dsc_config_params *p =
+					&entry->params.tg_set_dsc_config_params;
+
+			p->tg->funcs->set_dsc_config(p->tg, p->dsc_mode,
+					p->bytes_per_pixel, p->slice_width);
 			break;
 		}
 		case CLK_SRC_PROGRAM_PIX_CLK: {

@@ -156,6 +156,9 @@ bool dml2_core_dcn6_funcs_initialize(struct dml2_core_initialize_in_out *in_out)
 		patch_ip_params_with_ip_caps(&core->clean_me_up.mode_lib.ip, in_out->ip_caps);
 
 		core->clean_me_up.mode_lib.ip.imall_supported = false;
+
+		if (in_out->project_id == dml2_project_dcn6x_soc_var_a)
+			core->clean_me_up.mode_lib.ip.alt_channel_supported = true;
 	}
 
 	memcpy(&core->clean_me_up.mode_lib.ip_caps, in_out->ip_caps, sizeof(struct dml2_ip_capabilities));

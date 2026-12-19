@@ -116,6 +116,52 @@ void hwss_dmub_fams2_update_config(union block_sequence_params *params)
 	dc_dmub_srv_fams2_update_config(p->dmub_srv, &p->data);
 }
 
+/*
+ * Resolve everything DPP_SET_INPUT_TRANSFER_FUNC needs from the pipe and plane,
+ * so the hwseq implementation never reads dc, stream or plane state.
+ */
+void hwss_resolve_set_input_transfer_func_params(struct dc *dc,
+		struct pipe_ctx *pipe_ctx,
+		struct set_input_transfer_func_params *params)
+{
+	struct pipe_ctx *primary_dpp_pipe = resource_get_primary_dpp_pipe(pipe_ctx);
+	const struct dc_plane_state *plane_state = pipe_ctx->plane_state;
+
+	*params = (struct set_input_transfer_func_params) {
+		.hws = dc->hwseq,
+		.dpp = pipe_ctx->plane_res.dpp,
+		.hubp = pipe_ctx->plane_res.hubp,
+		.primary_hubp = primary_dpp_pipe ?
+			primary_dpp_pipe->plane_res.hubp : pipe_ctx->plane_res.hubp,
+		.mpc = dc->res_pool->mpc,
+		.rmcm = pipe_ctx->plane_res.rmcm,
+		.mpcc_id = pipe_ctx->plane_res.mpcc_inst,
+		.ipp = pipe_ctx->plane_res.ipp,
+		.always_use_regamma = dc->debug.always_use_regamma,
+	};
+
+	if (dc->res_pool->res_cap) {
+		int rmcm_count = dc->res_pool->res_cap->num_rmcm;
+
+		params->rmcm_pool = dc->res_pool->rmcm;
+		params->rmcm_count = rmcm_count < MAX_RMCM_INST ? rmcm_count : MAX_RMCM_INST;
+	}
+
+	if (!plane_state)
+		return;
+
+	params->format = plane_state->format;
+	params->scaling_linearity = plane_state->scaling_linearity;
+	params->blend_enable = plane_state->cm.flags.bits.blend_enable != 0;
+	params->shaper_enable = plane_state->cm.flags.bits.shaper_enable != 0;
+	params->lut3d_enable = plane_state->cm.flags.bits.lut3d_enable != 0;
+	params->lut3d_dma_enable = plane_state->cm.flags.bits.lut3d_dma_enable != 0;
+	params->rmcm_enable = plane_state->cm.flags.bits.rmcm_enable != 0;
+	params->in_transfer_func = &plane_state->in_transfer_func;
+	params->gamma_correction = &plane_state->gamma_correction;
+	params->cm = &plane_state->cm;
+}
+
 #define MAX_NUM_MCACHE 8
 
 /* used as index in array of black_color_format */
@@ -1387,20 +1433,10 @@ void hwss_build_fast_sequence(struct dc *dc,
 				if (enable_cursor_offload && dc->hwss.begin_cursor_offload_update) {
 					hwss_add_begin_cursor_offload_update(&seq_state, dc, current_pipe);
 				} else {
-					block_sequence[*num_steps].params.cursor_lock_params.dc = dc;
-					block_sequence[*num_steps].params.cursor_lock_params.pipe_ctx = current_pipe;
-					block_sequence[*num_steps].params.cursor_lock_params.lock = true;
-					block_sequence[*num_steps].func = HWSS_CURSOR_LOCK;
-					(*num_steps)++;
-
-					if (current_pipe->next_odm_pipe) {
-						block_sequence[*num_steps].params.cursor_lock_params.dc = dc;
-						block_sequence[*num_steps].params.cursor_lock_params.pipe_ctx =
-							current_pipe->next_odm_pipe;
-						block_sequence[*num_steps].params.cursor_lock_params.lock = true;
-						block_sequence[*num_steps].func = HWSS_CURSOR_LOCK;
-						(*num_steps)++;
-					}
+					hwss_add_cursor_lock(&seq_state, dc, current_pipe, true);
+					if (current_pipe->next_odm_pipe)
+						hwss_add_cursor_lock(&seq_state, dc,
+								current_pipe->next_odm_pipe, true);
 				}
 			}
 
@@ -1435,20 +1471,10 @@ void hwss_build_fast_sequence(struct dc *dc,
 			if (enable_cursor_offload && dc->hwss.commit_cursor_offload_update) {
 				hwss_add_commit_cursor_offload_update(&seq_state, dc, cursor_pipe_to_program);
 			} else {
-				block_sequence[*num_steps].params.cursor_lock_params.dc = dc;
-				block_sequence[*num_steps].params.cursor_lock_params.pipe_ctx = cursor_pipe_to_program;
-				block_sequence[*num_steps].params.cursor_lock_params.lock = false;
-				block_sequence[*num_steps].func = HWSS_CURSOR_LOCK;
-				(*num_steps)++;
-
-				if (cursor_pipe_to_program->next_odm_pipe) {
-					block_sequence[*num_steps].params.cursor_lock_params.dc = dc;
-					block_sequence[*num_steps].params.cursor_lock_params.pipe_ctx =
-						cursor_pipe_to_program->next_odm_pipe;
-					block_sequence[*num_steps].params.cursor_lock_params.lock = false;
-					block_sequence[*num_steps].func = HWSS_CURSOR_LOCK;
-					(*num_steps)++;
-				}
+				hwss_add_cursor_lock(&seq_state, dc, cursor_pipe_to_program, false);
+				if (cursor_pipe_to_program->next_odm_pipe)
+					hwss_add_cursor_lock(&seq_state, dc,
+							cursor_pipe_to_program->next_odm_pipe, false);
 			}
 		}
 	}
@@ -1477,11 +1503,7 @@ void hwss_build_fast_sequence(struct dc *dc,
 				if (enable_cursor_offload && dc->hwss.begin_cursor_offload_update) {
 					hwss_add_begin_cursor_offload_update(&seq_state, dc, current_pipe);
 				} else {
-					block_sequence[*num_steps].params.cursor_lock_params.dc = dc;
-					block_sequence[*num_steps].params.cursor_lock_params.pipe_ctx = current_pipe;
-					block_sequence[*num_steps].params.cursor_lock_params.lock = true;
-					block_sequence[*num_steps].func = HWSS_CURSOR_LOCK;
-					(*num_steps)++;
+					hwss_add_cursor_lock(&seq_state, dc, current_pipe, true);
 				}
 			}
 
@@ -1510,11 +1532,7 @@ void hwss_build_fast_sequence(struct dc *dc,
 			if (enable_cursor_offload && dc->hwss.commit_cursor_offload_update) {
 				hwss_add_commit_cursor_offload_update(&seq_state, dc, cursor_pipe_to_program);
 			} else {
-				block_sequence[*num_steps].params.cursor_lock_params.dc = dc;
-				block_sequence[*num_steps].params.cursor_lock_params.pipe_ctx = cursor_pipe_to_program;
-				block_sequence[*num_steps].params.cursor_lock_params.lock = false;
-				block_sequence[*num_steps].func = HWSS_CURSOR_LOCK;
-				(*num_steps)++;
+				hwss_add_cursor_lock(&seq_state, dc, cursor_pipe_to_program, false);
 			}
 		}
 	}
@@ -1569,26 +1587,12 @@ void hwss_build_fast_sequence(struct dc *dc,
 					block_sequence[*num_steps].func = HUBP_ENABLE_3DLUT_FL;
 					(*num_steps)++;
 				}
-				if (hws->funcs.set_input_transfer_func && current_mpc_pipe->plane_state->update_bits.gamma_change) {
-					struct pipe_ctx *primary_dpp_pipe =
-						resource_get_primary_dpp_pipe(current_mpc_pipe);
+				if (current_mpc_pipe->plane_state->update_bits.gamma_change) {
+					struct set_input_transfer_func_params itf_params;
 
-					block_sequence[*num_steps].params.set_input_transfer_func_params =
-						(struct set_input_transfer_func_params) {
-						.dc = dc,
-						.dpp = current_mpc_pipe->plane_res.dpp,
-						.hubp = current_mpc_pipe->plane_res.hubp,
-						.primary_hubp = primary_dpp_pipe ?
-							primary_dpp_pipe->plane_res.hubp : current_mpc_pipe->plane_res.hubp,
-						.ipp = current_mpc_pipe->plane_res.ipp,
-						.mpc = dc->res_pool->mpc,
-						.rmcm = current_mpc_pipe->plane_res.rmcm,
-						.mpcc_id = current_mpc_pipe->plane_res.mpcc_inst,
-						.stream = current_mpc_pipe->stream,
-						.plane_state = current_mpc_pipe->plane_state,
-					};
-					block_sequence[*num_steps].func = DPP_SET_INPUT_TRANSFER_FUNC;
-					(*num_steps)++;
+					hwss_resolve_set_input_transfer_func_params(dc, current_mpc_pipe,
+							&itf_params);
+					hwss_add_dpp_set_input_transfer_func(&seq_state, &itf_params);
 				}
 
 				if (current_mpc_pipe->plane_state->update_bits.hdr_mult) {
@@ -1765,7 +1769,7 @@ void hwss_execute_sequence(struct dc *dc,
 					params->update_plane_addr_params.dcc);
 			break;
 		case DPP_SET_INPUT_TRANSFER_FUNC:
-			hws->funcs.set_input_transfer_func(&params->set_input_transfer_func_params);
+			hwss_dpp_set_input_transfer_func(params);
 			break;
 		case DPP_PROGRAM_GAMUT_REMAP:
 			if (dc->hwss.program_gamut_remap)
@@ -2152,9 +2156,6 @@ void hwss_execute_sequence(struct dc *dc,
 		case HUBP_MEM_PROGRAM_VIEWPORT:
 			hwss_hubp_mem_program_viewport(params);
 			break;
-		case HWSS_CURSOR_LOCK:
-			hwss_cursor_lock(params);
-			break;
 		case HWSS_BEGIN_CURSOR_OFFLOAD_UPDATE:
 			hwss_begin_cursor_offload_update(dc, params);
 			break;
@@ -2239,11 +2240,8 @@ void hwss_execute_sequence(struct dc *dc,
 		case LINK_SET_DPMS_OFF:
 			hwss_link_set_dpms_off(params);
 			break;
-		case DISABLE_AUDIO_STREAM:
-			hwss_disable_audio_stream(dc, params);
-			break;
-		case PREPARE_BANDWIDTH:
-			hwss_prepare_bandwidth(dc, params);
+		case AUDIO_AZ_DISABLE:
+			hwss_audio_az_disable(params);
 			break;
 		case LINK_SET_DPMS_ON:
 			hwss_link_set_dpms_on(params);
@@ -2265,6 +2263,15 @@ void hwss_execute_sequence(struct dc *dc,
 			break;
 		case DMUB_FAMS2_UPDATE_CONFIG:
 			hwss_dmub_fams2_update_config(params);
+			break;
+		case TG_DELAY_CURSOR_UNTIL_VUPDATE:
+			hwss_tg_delay_cursor_until_vupdate(params);
+			break;
+		case MPC_CURSOR_LOCK:
+			hwss_mpc_cursor_lock(params);
+			break;
+		case DMUB_HW_LOCK_MGR_CMD:
+			hwss_dmub_hw_lock_mgr_cmd(params);
 			break;
 		default:
 			ASSERT(false);
@@ -2413,27 +2420,18 @@ void hwss_add_hubp_update_plane_addr(struct block_sequence_state *seq_state,
 /*
  * Helper function to add DPP set input transfer function to block sequence
  */
-void hwss_add_dpp_set_input_transfer_func(struct block_sequence_state *seq_state, struct dc *dc,
-	struct pipe_ctx *pipe_ctx)
+void hwss_add_dpp_set_input_transfer_func(struct block_sequence_state *seq_state,
+		const struct set_input_transfer_func_params *params)
 {
-	if (*seq_state->num_steps < MAX_HWSS_BLOCK_SEQUENCE_SIZE) {
-		struct pipe_ctx *primary_dpp_pipe = resource_get_primary_dpp_pipe(pipe_ctx);
+	if (!seq_state || !seq_state->steps || !seq_state->num_steps || !params || !params->hws ||
+			!params->hws->funcs.set_input_transfer_func)
+		return;
 
-		seq_state->steps[*seq_state->num_steps].params.set_input_transfer_func_params =
-			(struct set_input_transfer_func_params) {
-			.dc = dc,
-			.dpp = pipe_ctx->plane_res.dpp,
-			.hubp = pipe_ctx->plane_res.hubp,
-			.primary_hubp = primary_dpp_pipe ?
-				primary_dpp_pipe->plane_res.hubp : pipe_ctx->plane_res.hubp,
-			.ipp = pipe_ctx->plane_res.ipp,
-			.mpc = dc->res_pool->mpc,
-			.rmcm = pipe_ctx->plane_res.rmcm,
-			.mpcc_id = pipe_ctx->plane_res.mpcc_inst,
-			.plane_state = pipe_ctx->plane_state,
-			.stream = pipe_ctx->stream,
-		};
-		seq_state->steps[*seq_state->num_steps].func = DPP_SET_INPUT_TRANSFER_FUNC;
+	if (*seq_state->num_steps < MAX_HWSS_BLOCK_SEQUENCE_SIZE) {
+		struct block_sequence *step = &seq_state->steps[*seq_state->num_steps];
+
+		step->params.set_input_transfer_func_params = *params;
+		step->func = DPP_SET_INPUT_TRANSFER_FUNC;
 		(*seq_state->num_steps)++;
 	}
 }
@@ -4554,14 +4552,72 @@ void hwss_hubp_mem_program_viewport(union block_sequence_params *params)
 		hubp->funcs->mem_program_viewport(hubp, viewport, viewport_c);
 }
 
-void hwss_cursor_lock(union block_sequence_params *params)
+/**
+ * hwss_tg_delay_cursor_until_vupdate() - Delay cursor update if too close to VUPDATE.
+ *
+ * Software keepout workaround to prevent cursor update locking from stalling
+ * out cursor updates indefinitely or from old values from being retained in
+ * the case where the viewport changes in the same frame as the cursor.
+ *
+ * The idea is to calculate the remaining time from VPOS to VUPDATE. If it's
+ * too close to VUPDATE, then stall out until VUPDATE finishes.
+ *
+ * TODO: Optimize cursor programming to be once per frame before VUPDATE
+ *       to avoid the need for this workaround.
+ *
+ * @params: TG, stream timing and VUPDATE window captured when building
+ */
+void hwss_tg_delay_cursor_until_vupdate(union block_sequence_params *params)
 {
-	struct dc *dc = params->cursor_lock_params.dc;
-	struct pipe_ctx *pipe_ctx = params->cursor_lock_params.pipe_ctx;
-	bool lock = params->cursor_lock_params.lock;
+	const struct tg_delay_cursor_until_vupdate_params *p =
+			&params->tg_delay_cursor_until_vupdate_params;
+	struct crtc_position position;
+	uint32_t vupdate_end = p->vupdate_end;
+	unsigned int lines_to_vupdate, us_to_vupdate, vpos;
+	unsigned int us_per_line, us_vupdate;
 
-	if (dc && dc->hwss.cursor_lock)
-		dc->hwss.cursor_lock(dc, pipe_ctx, lock);
+	p->tg->funcs->get_position(p->tg, &position);
+	vpos = position.vertical_count;
+
+	if (vpos <= p->vupdate_start) {
+		/* VPOS is in VACTIVE or back porch. */
+		lines_to_vupdate = p->vupdate_start - vpos;
+	} else {
+		lines_to_vupdate = p->v_total - vpos + p->vupdate_start;
+	}
+
+	/* Calculate time until VUPDATE in microseconds. */
+	us_per_line = p->h_total * 10000u / p->pix_clk_100hz;
+	us_to_vupdate = lines_to_vupdate * us_per_line;
+
+	/* Stall out until the cursor update completes. */
+	if (vupdate_end < p->vupdate_start)
+		vupdate_end += p->v_total;
+
+	/* Position is in the range of vupdate start and end*/
+	if (lines_to_vupdate > p->v_total - vupdate_end + p->vupdate_start)
+		us_to_vupdate = 0;
+
+	/* 70 us is a conservative estimate of cursor update time*/
+	if (us_to_vupdate > 70)
+		return;
+
+	us_vupdate = (vupdate_end - p->vupdate_start + 1) * us_per_line;
+	udelay(us_to_vupdate + us_vupdate);
+}
+
+void hwss_mpc_cursor_lock(union block_sequence_params *params)
+{
+	struct mpc_cursor_lock_params *p = &params->mpc_cursor_lock_params;
+
+	p->mpc->funcs->cursor_lock(p->mpc, p->opp_inst, p->lock);
+}
+
+void hwss_dmub_hw_lock_mgr_cmd(union block_sequence_params *params)
+{
+	struct dmub_hw_lock_mgr_cmd_params *p = &params->dmub_hw_lock_mgr_cmd_params;
+
+	dmub_hw_lock_mgr_cmd(p->dmub_srv, p->lock, &p->hw_locks, &p->inst_flags);
 }
 
 void hwss_begin_cursor_offload_update(struct dc *dc, union block_sequence_params *params)
@@ -4896,39 +4952,29 @@ void hwss_link_set_dpms_off(union block_sequence_params *params)
 		pipe_ctx->stream->link->dc->link_srv->set_dpms_off(pipe_ctx);
 }
 
-void hwss_disable_audio_stream(struct dc *dc, union block_sequence_params *params)
+void hwss_audio_az_disable(union block_sequence_params *params)
 {
-	if (dc->hwss.disable_audio_stream)
-		dc->hwss.disable_audio_stream(
-			params->disable_audio_stream_params.pipe_ctx);
+	struct audio *audio = params->audio_az_disable_params.audio;
+
+	if (audio && audio->funcs && audio->funcs->az_disable)
+		audio->funcs->az_disable(audio);
 }
 
 void hwss_set_input_transfer_func(struct dc *dc, struct pipe_ctx *pipe_ctx)
 {
 	if (dc->hwseq->funcs.set_input_transfer_func) {
-		struct pipe_ctx *primary_dpp_pipe = resource_get_primary_dpp_pipe(pipe_ctx);
+		struct set_input_transfer_func_params params;
 
-		dc->hwseq->funcs.set_input_transfer_func(&(struct set_input_transfer_func_params) {
-			.dc = dc,
-			.dpp = pipe_ctx->plane_res.dpp,
-			.hubp = pipe_ctx->plane_res.hubp,
-			.primary_hubp = primary_dpp_pipe ?
-				primary_dpp_pipe->plane_res.hubp : pipe_ctx->plane_res.hubp,
-			.ipp = pipe_ctx->plane_res.ipp,
-			.mpc = dc->res_pool->mpc,
-			.rmcm = pipe_ctx->plane_res.rmcm,
-			.mpcc_id = pipe_ctx->plane_res.mpcc_inst,
-			.plane_state = pipe_ctx->plane_state,
-			.stream = pipe_ctx->stream,
-		});
+		hwss_resolve_set_input_transfer_func_params(dc, pipe_ctx, &params);
+		dc->hwseq->funcs.set_input_transfer_func(&params);
 	}
 }
 
-void hwss_prepare_bandwidth(struct dc *dc, union block_sequence_params *params)
+void hwss_dpp_set_input_transfer_func(union block_sequence_params *params)
 {
-	if (dc && dc->hwss.prepare_bandwidth)
-		dc->hwss.prepare_bandwidth(dc,
-			params->prepare_bandwidth_params.context);
+	struct set_input_transfer_func_params *itf_params = &params->set_input_transfer_func_params;
+
+	itf_params->hws->funcs.set_input_transfer_func(itf_params);
 }
 
 void hwss_link_set_dpms_on(union block_sequence_params *params)
@@ -6389,15 +6435,57 @@ void hwss_add_cursor_lock(struct block_sequence_state *seq_state,
 		struct pipe_ctx *pipe_ctx,
 		bool lock)
 {
+	struct cursor_lock_sequence_params params = { 0 };
+
 	/* cursor lock is per MPCC tree, so only need to lock one pipe per stream */
 	if (!pipe_ctx || pipe_ctx->top_pipe)
 		return;
 
+	if (!dc->hwss.build_cursor_lock_sequence) {
+		/* DCE binds cursor_lock to hwss_pipe_control_lock. */
+		if (dc->hwss.cursor_lock)
+			hwss_add_optc_pipe_control_lock(seq_state, dc, pipe_ctx, lock);
+		return;
+	}
+
+	if (!dc->hwss.build_cursor_lock_sequence(dc, pipe_ctx, lock, &params))
+		return;
+
+	if (params.delay_until_vupdate)
+		hwss_add_tg_delay_cursor_until_vupdate(seq_state, &params.delay);
+
+	if (params.use_dmub_inbox1)
+		hwss_add_dmub_hw_lock_mgr_cmd(seq_state, &params.dmub_lock);
+	else
+		hwss_add_mpc_cursor_lock(seq_state, &params.mpc_lock);
+}
+
+void hwss_add_tg_delay_cursor_until_vupdate(struct block_sequence_state *seq_state,
+		const struct tg_delay_cursor_until_vupdate_params *params)
+{
 	if (*seq_state->num_steps < MAX_HWSS_BLOCK_SEQUENCE_SIZE) {
-		seq_state->steps[*seq_state->num_steps].func = HWSS_CURSOR_LOCK;
-		seq_state->steps[*seq_state->num_steps].params.cursor_lock_params.dc = dc;
-		seq_state->steps[*seq_state->num_steps].params.cursor_lock_params.pipe_ctx = pipe_ctx;
-		seq_state->steps[*seq_state->num_steps].params.cursor_lock_params.lock = lock;
+		seq_state->steps[*seq_state->num_steps].func = TG_DELAY_CURSOR_UNTIL_VUPDATE;
+		seq_state->steps[*seq_state->num_steps].params.tg_delay_cursor_until_vupdate_params = *params;
+		(*seq_state->num_steps)++;
+	}
+}
+
+void hwss_add_mpc_cursor_lock(struct block_sequence_state *seq_state,
+		const struct mpc_cursor_lock_params *params)
+{
+	if (*seq_state->num_steps < MAX_HWSS_BLOCK_SEQUENCE_SIZE) {
+		seq_state->steps[*seq_state->num_steps].func = MPC_CURSOR_LOCK;
+		seq_state->steps[*seq_state->num_steps].params.mpc_cursor_lock_params = *params;
+		(*seq_state->num_steps)++;
+	}
+}
+
+void hwss_add_dmub_hw_lock_mgr_cmd(struct block_sequence_state *seq_state,
+		const struct dmub_hw_lock_mgr_cmd_params *params)
+{
+	if (*seq_state->num_steps < MAX_HWSS_BLOCK_SEQUENCE_SIZE) {
+		seq_state->steps[*seq_state->num_steps].func = DMUB_HW_LOCK_MGR_CMD;
+		seq_state->steps[*seq_state->num_steps].params.dmub_hw_lock_mgr_cmd_params = *params;
 		(*seq_state->num_steps)++;
 	}
 }
@@ -7038,15 +7126,23 @@ void hwss_add_link_set_dpms_off(struct block_sequence_state *seq_state,
 	}
 }
 
-void hwss_add_disable_audio_stream(struct block_sequence_state *seq_state,
-		struct pipe_ctx *pipe_ctx)
+bool hwss_add_audio_az_disable(struct block_sequence_state *seq_state,
+		struct audio *audio)
 {
-	if (*seq_state->num_steps < MAX_HWSS_BLOCK_SEQUENCE_SIZE) {
-		seq_state->steps[*seq_state->num_steps].func = DISABLE_AUDIO_STREAM;
-		seq_state->steps[*seq_state->num_steps].params.disable_audio_stream_params.pipe_ctx = pipe_ctx;
-		(*seq_state->num_steps)++;
-	}
+	if (!seq_state || !seq_state->steps || !seq_state->num_steps ||
+	    !audio || !audio->funcs || !audio->funcs->az_disable)
+		return false;
+
+	if (*seq_state->num_steps >= MAX_HWSS_BLOCK_SEQUENCE_SIZE)
+		return false;
+
+	seq_state->steps[*seq_state->num_steps].func = AUDIO_AZ_DISABLE;
+	seq_state->steps[*seq_state->num_steps].params.audio_az_disable_params.audio = audio;
+	(*seq_state->num_steps)++;
+
+	return true;
 }
+
 void hwss_add_hubbub_program_compbuf_segments(struct block_sequence_state *seq_state,
 		struct hubbub *hubbub,
 		unsigned int compbuf_size,
@@ -7057,18 +7153,6 @@ void hwss_add_hubbub_program_compbuf_segments(struct block_sequence_state *seq_s
 		seq_state->steps[*seq_state->num_steps].params.hubbub_program_compbuf_segments_params.hubbub = hubbub;
 		seq_state->steps[*seq_state->num_steps].params.hubbub_program_compbuf_segments_params.compbuf_size = compbuf_size;
 		seq_state->steps[*seq_state->num_steps].params.hubbub_program_compbuf_segments_params.safe_to_lower = safe_to_lower;
-		(*seq_state->num_steps)++;
-	}
-}
-
-void hwss_add_prepare_bandwidth(struct block_sequence_state *seq_state,
-		struct dc *dc,
-		struct dc_state *context)
-{
-	if (*seq_state->num_steps < MAX_HWSS_BLOCK_SEQUENCE_SIZE) {
-		seq_state->steps[*seq_state->num_steps].func = PREPARE_BANDWIDTH;
-		seq_state->steps[*seq_state->num_steps].params.prepare_bandwidth_params.dc = dc;
-		seq_state->steps[*seq_state->num_steps].params.prepare_bandwidth_params.context = context;
 		(*seq_state->num_steps)++;
 	}
 }

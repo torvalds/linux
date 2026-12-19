@@ -12,6 +12,7 @@
 #include "bls_builder/bls_builder.h"
 #include "bls_executor/bls_executor.h"
 #include "workaround_manager/workaround_manager.h"
+#include "core2/dc_core2.h"
 #include "core2/dc_core2_init.h"
 #include "core2/dc_core2_legacy_init.h"
 #include "dc_api_dispatch/api_shim.h"
@@ -45,7 +46,8 @@ static void core2_resolve_dmub_abi(struct dc *dc,
 
 	dc2->dmub_abi = initialization->dmub_abi;
 	dc2->dmub_abi_resolved = true;
-	dc->ctx->dmub_srv->dmub->feature_caps = initialization->dmub_abi.feature_caps;
+	if (dc->ctx->dmub_srv && dc->ctx->dmub_srv->dmub)
+		dc->ctx->dmub_srv->dmub->feature_caps = initialization->dmub_abi.feature_caps;
 	dc->caps.dmub_caps.psr = initialization->dmub_abi.feature_caps.psr;
 	dc->caps.dmub_caps.mclk_sw = initialization->dmub_abi.feature_caps.fw_assisted_mclk_switch_ver > 0;
 	dc->caps.dmub_caps.fams_ver = initialization->dmub_abi.feature_caps.fw_assisted_mclk_switch_ver;
@@ -235,38 +237,20 @@ static void core2_update_bw_bounding_box(struct dc *dc,
 		dc->res_pool->funcs->update_bw_bounding_box(dc, dc->clk_mgr->bw_params);
 }
 
-/* Build, apply workarounds, execute, and let the builder read the replies. */
-static bool core2_run_init_stage(struct dc *dc,
-		const struct bls_builder *builder,
-		const struct workaround_manager *wam,
-		struct bls_builder_declarative_params *params)
+static void core2_init_pipe_state(struct dc *dc)
 {
-	struct workaround_context wa_ctx = {0};
-	struct block_sequence_state sequence;
-	enum dc2_bls_exec_result exec_result;
+	const struct resource_pool *pool = dc->res_pool;
 
-	if (builder->build.declarative(params) != BLS_BUILD_SUCCESS)
-		return false;
+	for (unsigned int index = 0; index < pool->pipe_count; index++) {
+		struct hubp *hubp = pool->hubps[index];
+		struct dpp *dpp = pool->dpps[index];
+		struct output_pixel_processor *opp = pool->opps[index];
 
-	sequence.steps = params->head_sequence;
-	sequence.num_steps = &params->head_num_steps;
-	wa_ctx.current_state = dc->current_state;
-	wa_ctx.builder_name = builder->name;
-	wa_ctx.dcn_version = dc->ctx->dce_version;
-	wa_ctx.bug_wa = &dc->work_arounds;
-	wa_ctx.debug = &dc->debug;
-	if (workaround_manager_apply(wam, &sequence, &wa_ctx) != WAM_OK ||
-			params->head_num_steps > DC2_BLS_MAX_STEPS)
-		return false;
-
-	exec_result = dc2_bls_execute(TO_DC2(dc), params->head_sequence,
-			params->head_num_steps);
-	if (exec_result != DC2_BLS_EXEC_OK &&
-			exec_result != DC2_BLS_EXEC_CONTINUED_ON_ERROR)
-		return false;
-
-	builder->postprocess(params);
-	return true;
+		hubp->mpcc_id = dpp->inst;
+		hubp->opp_id = OPP_ID_INVALID;
+		hubp->power_gated = true;
+		opp->mpc_tree_params.opp_id = opp->inst;
+	}
 }
 
 static void core2_run_wrapped_hardware_init(struct dc *dc)
@@ -277,8 +261,9 @@ static void core2_run_wrapped_hardware_init(struct dc *dc)
 	struct bls_builder_initialization *initialization;
 	const struct bls_builder_initialization_output *output;
 	const struct bls_builder *builder;
+	enum bls_builder_result build_result;
 	bool dchub_ref_freq_changed;
-	unsigned int stage;
+	unsigned int stage = 0;
 
 	builder = TO_DC2(dc)->builders[DCN_DECL_INITIALIZATION];
 	if (!builder || builder->kind != BLS_BUILDER_DECLARATIVE ||
@@ -301,11 +286,19 @@ static void core2_run_wrapped_hardware_init(struct dc *dc)
 	out_targets.DCN_DECL_INITIALIZATION = initialization;
 	params->out_targets = &out_targets;
 
-	/* Builders emit empty sequences for stages past their last one. */
-	for (stage = 0; stage < BLS_BUILDER_INIT_MAX_STAGE_COUNT; stage++) {
-		if (!core2_run_init_stage(dc, builder, wam, params))
+	do {
+		if (stage++ >= BLS_BUILDER_INIT_MAX_STAGE_COUNT)
 			goto out;
-	}
+		build_result = builder->build.declarative(params);
+		if (build_result != BLS_BUILD_SUCCESS &&
+				build_result != BLS_BUILD_MORE_STAGES)
+			goto out;
+		if (!core2_run_sequence(dc, builder, wam, NULL,
+				params->head_sequence, &params->head_num_steps))
+			goto out;
+		if (builder->postprocess)
+			builder->postprocess(params);
+	} while (build_result == BLS_BUILD_MORE_STAGES);
 
 	dc->current_state->bls_builder_initialization = *initialization;
 	output = &dc->current_state->bls_builder_initialization.output;
@@ -318,7 +311,7 @@ static void core2_run_wrapped_hardware_init(struct dc *dc)
 	core2_resolve_dmub_abi(dc, output);
 	core2_resolve_clocks(dc, output);
 	core2_update_bw_bounding_box(dc, dchub_ref_freq_changed);
-
+	core2_init_pipe_state(dc);
 out:
 	kvfree(params);
 	kvfree(initialization);
@@ -330,8 +323,10 @@ void core2_hardware_init(struct dc *dc)
 		return;
 
 	core2_detect_edp_presence(dc);
+
 	if (TO_DC2(dc)->init_method == DC2_INIT_METHOD_WRAPPED)
 		core2_run_wrapped_hardware_init(dc);
 	else
 		core2_run_legacy_hardware_init(dc, dc2_workaround_manager_get());
+
 }

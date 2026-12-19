@@ -5405,14 +5405,16 @@ EXPORT_IF_KUNIT(set_multisync_trigger_params);
 STATIC_IFN_KUNIT void set_master_stream(struct dc_stream_state *stream_set[],
 					int stream_count)
 {
-	int j, highest_rfr = 0, master_stream = 0;
+	int j, master_stream = 0;
+	u64 highest_rfr = 0;
 
 	for (j = 0;  j < stream_count; j++) {
 		if (stream_set[j] && stream_set[j]->triggered_crtc_reset.enabled) {
-			int refresh_rate = 0;
+			u64 refresh_rate;
 
-			refresh_rate = (stream_set[j]->timing.pix_clk_100hz*100)/
-				(stream_set[j]->timing.h_total*stream_set[j]->timing.v_total);
+			refresh_rate = div64_u64((u64)stream_set[j]->timing.pix_clk_100hz * 100,
+						 (u64)stream_set[j]->timing.h_total *
+						 stream_set[j]->timing.v_total);
 			if (refresh_rate > highest_rfr) {
 				highest_rfr = refresh_rate;
 				master_stream = j;

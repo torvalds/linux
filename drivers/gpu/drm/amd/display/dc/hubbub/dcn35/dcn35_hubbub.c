@@ -643,7 +643,8 @@ static const struct hubbub_funcs hubbub35_funcs = {
 	.force_usr_retraining_allow = hubbub32_force_usr_retraining_allow,
 	.dchubbub_init = hubbub35_init,
 	.hubbub_read_reg_state = hubbub3_read_reg_state,
-	.dchvm_init = dcn35_dchvm_init
+	.dchvm_init = dcn35_dchvm_init,
+	.global_timer_enable = dcn10_hubbub_global_timer_enable,
 };
 
 void hubbub35_construct(struct dcn20_hubbub *hubbub2,

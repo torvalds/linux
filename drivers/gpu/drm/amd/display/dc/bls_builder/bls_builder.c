@@ -6,7 +6,7 @@
 #include "dm_services.h"
 #include "bls_builder/bls_builder_internal.h"
 
-const struct bls_builder *dcn401_bls_builder_create(
+static const struct bls_builder *dcn401_bls_builder_create(
 		enum bls_builder_name name)
 {
 	switch (name) {

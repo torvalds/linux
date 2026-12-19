@@ -331,6 +331,9 @@ void dcn6_dpp_reset(struct dpp *dpp_base)
 		}
 	}
 
+	/* DPP is not powergated, so force disable cursor */
+	REG_UPDATE(CURSOR0_CONTROL, CUR0_ENABLE, 0);
+
 	dpp_reset(dpp_base);
 }
 

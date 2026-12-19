@@ -1783,6 +1783,7 @@ static struct resource_funcs dcn321_res_pool_funcs = {
 	.build_pipe_pix_clk_params = dcn20_build_pipe_pix_clk_params,
 	.calculate_mall_ways_from_bytes = dcn32_calculate_mall_ways_from_bytes,
 	.get_vstartup_for_pipe = dcn10_get_vstartup_for_pipe,
+	.get_adaptive_sync_sdp_line_num = dcn10_get_adaptive_sync_sdp_line_num,
 	.get_max_hw_cursor_size = dcn32_get_max_hw_cursor_size,
 	.get_default_tiling_info = dcn10_get_default_tiling_info,
 };

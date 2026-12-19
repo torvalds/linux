@@ -5408,6 +5408,10 @@ enum dmub_cmd_smart_power_oled_type {
 	 * Get current MaxCLL value if SMART POWER OLED is enabled.
 	 */
 	DMUB_CMD__SMART_POWER_OLED_GETMAXCLL = 2,
+	/**
+	 * Pause/resume SMART_POWER_OLED HDR SDP updates while driver programs VPG.
+	 */
+	DMUB_CMD__SMART_POWER_OLED_PAUSE = 3,
 };
 
 /**
@@ -5420,6 +5424,23 @@ struct dmub_rb_cmd_smart_power_oled_enable {
 	struct dmub_cmd_header header;
 
 	struct dmub_rb_cmd_smart_power_oled_enable_data data;
+};
+
+/**
+ * Data passed from driver to FW in a DMUB_CMD__SMART_POWER_OLED_PAUSE command.
+ */
+struct dmub_rb_cmd_smart_power_oled_pause_data {
+	uint8_t panel_inst; /**< Panel instance */
+	uint8_t pause; /**< 1: pause, 0: resume */
+	uint8_t pad[2];
+};
+
+/**
+ * Definition of a DMUB_CMD__SMART_POWER_OLED_PAUSE command.
+ */
+struct dmub_rb_cmd_smart_power_oled_pause {
+	struct dmub_cmd_header header; /**< Command header */
+	struct dmub_rb_cmd_smart_power_oled_pause_data data;
 };
 
 struct dmub_cmd_smart_power_oled_getmaxcll_input {
@@ -8300,6 +8321,10 @@ union dmub_rb_cmd {
 	 * Definition of a DMUB_CMD__DMUB_CMD__SMART_POWER_OLED_GETMAXCLL command.
 	 */
 	struct dmub_rb_cmd_smart_power_oled_getmaxcll smart_power_oled_getmaxcll;
+	/**
+	 * Definition of a DMUB_CMD__SMART_POWER_OLED_PAUSE command.
+	 */
+	struct dmub_rb_cmd_smart_power_oled_pause smart_power_oled_pause;
 	/*
 	 * Definition of a DMUB_CMD__REPLAY_COPY_SETTINGS command.
 	 */

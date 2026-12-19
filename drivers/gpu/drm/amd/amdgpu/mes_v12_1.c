@@ -154,6 +154,20 @@ static const char *mes_v12_1_get_misc_op_string(union MESAPI__MISC *x_pkt)
 	return op_str;
 }
 
+static u32 mes_v12_1_hws_halt_point(union MESAPI__MISC *x_pkt)
+{
+	switch (x_pkt->header.opcode) {
+	case MES_SCH_API_REMOVE_QUEUE:
+		return AMDGPU_HWS_HALT_REMOVE_QUEUE;
+	case MES_SCH_API_SUSPEND:
+		return AMDGPU_HWS_HALT_MES_SUSPEND;
+	case MES_SCH_API_RESET:
+		return AMDGPU_HWS_HALT_QUEUE_RESET;
+	default:
+		return AMDGPU_HWS_HALT_MES_OTHER;
+	}
+}
+
 static int mes_v12_1_submit_pkt_and_poll_completion(struct amdgpu_mes *mes,
 					    int xcc_id, int pipe, void *pkt,
 					    int size, int api_status_off)
@@ -251,8 +265,7 @@ static int mes_v12_1_submit_pkt_and_poll_completion(struct amdgpu_mes *mes,
 				"MES(%d, %d) failed to respond to msg=%d fence_wait_ret=%ld status=0x%x\n",
 				xcc_id, pipe, x_pkt->header.opcode, r, *status_ptr);
 
-		while (halt_if_hws_hang)
-			schedule();
+		amdgpu_hws_hang_halt(mes_v12_1_hws_halt_point(x_pkt));
 
 		r = -ETIMEDOUT;
 		goto error_wb_free;
@@ -363,10 +376,15 @@ static int mes_v12_1_remove_hw_queue(struct amdgpu_mes *mes,
 	mes_remove_queue_pkt.header.opcode = MES_SCH_API_REMOVE_QUEUE;
 	mes_remove_queue_pkt.header.dwsize = API_FRAME_SIZE_IN_DWORDS;
 
-	mes_remove_queue_pkt.doorbell_offset = input->doorbell_offset;
-	mes_remove_queue_pkt.gang_context_addr = input->gang_context_addr;
-	mes_remove_queue_pkt.queue_type =
-		convert_to_mes_queue_type(input->queue_type);
+	if (input->remove_all_process_queues) {
+		mes_remove_queue_pkt.remove_all_process_queues = 1;
+		mes_remove_queue_pkt.pasid = input->pasid;
+	} else {
+		mes_remove_queue_pkt.doorbell_offset = input->doorbell_offset;
+		mes_remove_queue_pkt.gang_context_addr = input->gang_context_addr;
+		mes_remove_queue_pkt.queue_type =
+			convert_to_mes_queue_type(input->queue_type);
+	}
 
 	return mes_v12_1_submit_pkt_and_poll_completion(mes,
 			xcc_id, AMDGPU_MES_SCHED_PIPE,
@@ -642,6 +660,8 @@ static int mes_v12_1_misc_op(struct amdgpu_mes *mes,
 			MESAPI_MISC__CHANGE_CONFIG_OPTION_LIMIT_SINGLE_PROCESS;
 		misc_pkt.change_config.option.bits.limit_single_process =
 			input->change_config.option.limit_single_process;
+		/* The scheduler pipe is the one that enforces this. */
+		pipe = AMDGPU_MES_SCHED_PIPE;
 		break;
 	case MES_MISC_OP_SETUP_MES_DBGEXT:
 		/* The log buffer attaches to the pipe that receives this packet. */

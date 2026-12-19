@@ -766,6 +766,10 @@ void dcn10_log_hw_state(struct dc *dc,
 		struct hpo_frl_link_encoder *hpo_frl_link_enc = dc->links[i]->hpo_frl_link_enc;
 		bool printed_header = false;
 
+		/* An unused encoder can have its DTBCLK_P stopped; do not read it. */
+		if (!dc->current_state->res_ctx.is_hpo_frl_stream_enc_acquired[i])
+			continue;
+
 		hpo_frl_stream_enc->funcs->read_state(hpo_frl_stream_enc, &hpo_se_state);
 		if (hpo_se_state.stream_enc_enabled)
 			hpo_frl_link_enc->funcs->read_state(hpo_frl_link_enc, &hpo_le_state);
@@ -802,6 +806,9 @@ void dcn10_log_hw_state(struct dc *dc,
 			for (i = 0; i < pool->hpo_dp_stream_enc_count; i++) {
 				struct hpo_dp_stream_encoder_state hpo_dp_se_state = {0};
 				struct hpo_dp_stream_encoder *hpo_dp_stream_enc = pool->hpo_dp_stream_enc[i];
+
+				if (!dc->current_state->res_ctx.is_hpo_dp_stream_enc_acquired[i])
+					continue;
 
 				if (hpo_dp_stream_enc && hpo_dp_stream_enc->funcs->read_state) {
 					hpo_dp_stream_enc->funcs->read_state(hpo_dp_stream_enc, &hpo_dp_se_state);
@@ -2119,19 +2126,16 @@ void dcn10_update_plane_addr(const struct dc *dc, struct pipe_ctx *pipe_ctx)
 bool dcn10_set_input_transfer_func(struct set_input_transfer_func_params *params)
 {
 	struct dpp *dpp = params->dpp;
-	struct dc_plane_state *plane_state = params->plane_state;
-	const struct dc_transfer_func *tf = NULL;
+	const struct dc_transfer_func *tf = params->in_transfer_func;
 	bool result = true;
 
-	if (dpp == NULL)
+	if (dpp == NULL || tf == NULL)
 		return false;
 
-	tf = &plane_state->in_transfer_func;
-
-	if (!dpp->ctx->dc->debug.always_use_regamma
-		&& !plane_state->gamma_correction.is_identity
-			&& dce_use_lut(plane_state->format))
-		dpp->funcs->dpp_program_input_lut(dpp, &plane_state->gamma_correction);
+	if (!params->always_use_regamma
+		&& !params->gamma_correction->is_identity
+			&& dce_use_lut(params->format))
+		dpp->funcs->dpp_program_input_lut(dpp, params->gamma_correction);
 
 	if (tf->type == TF_TYPE_PREDEFINED) {
 		switch (tf->tf) {
@@ -2251,96 +2255,60 @@ void dcn10_tg_lock(struct tg_lock_params *params)
 		hws->funcs.verify_allow_pstate_change_high(params->dc);
 }
 
-/**
- * delay_cursor_until_vupdate() - Delay cursor update if too close to VUPDATE.
- *
- * Software keepout workaround to prevent cursor update locking from stalling
- * out cursor updates indefinitely or from old values from being retained in
- * the case where the viewport changes in the same frame as the cursor.
- *
- * The idea is to calculate the remaining time from VPOS to VUPDATE. If it's
- * too close to VUPDATE, then stall out until VUPDATE finishes.
- *
- * TODO: Optimize cursor programming to be once per frame before VUPDATE
- *       to avoid the need for this workaround.
- *
- * @dc: Current DC state
- * @pipe_ctx: Pipe_ctx pointer for delayed cursor update
- *
- * Return: void
- */
-static void delay_cursor_until_vupdate(struct dc *dc, struct pipe_ctx *pipe_ctx)
+bool dcn10_build_cursor_lock_sequence(struct dc *dc, struct pipe_ctx *pipe, bool lock,
+		struct cursor_lock_sequence_params *params)
 {
-	struct dc_stream_state *stream = pipe_ctx->stream;
-	struct crtc_position position;
-	uint32_t vupdate_start, vupdate_end;
-	unsigned int lines_to_vupdate, us_to_vupdate, vpos;
-	unsigned int us_per_line, us_vupdate;
+	/* cursor lock is per MPCC tree, so only need to lock one pipe per stream */
+	if (!pipe || pipe->top_pipe)
+		return false;
 
-	if (!dc->hwss.calc_vupdate_position || !dc->hwss.get_position)
-		return;
-
-	if (!pipe_ctx->stream_res.stream_enc || !pipe_ctx->stream_res.tg)
-		return;
-
-	dc->hwss.calc_vupdate_position(dc, pipe_ctx, &vupdate_start,
-				       &vupdate_end);
-
-	dc->hwss.get_position(&pipe_ctx, 1, &position);
-	vpos = position.vertical_count;
-
-	if (vpos <= vupdate_start) {
-		/* VPOS is in VACTIVE or back porch. */
-		lines_to_vupdate = vupdate_start - vpos;
-	} else {
-		lines_to_vupdate = stream->timing.v_total - vpos + vupdate_start;
+	/* Prevent cursor lock from stalling out cursor updates. */
+	if (lock && dc->hwss.calc_vupdate_position && dc->hwss.get_position &&
+			pipe->stream_res.stream_enc && pipe->stream_res.tg) {
+		params->delay_until_vupdate = true;
+		params->delay.tg = pipe->stream_res.tg;
+		params->delay.h_total = pipe->stream->timing.h_total;
+		params->delay.v_total = pipe->stream->timing.v_total;
+		params->delay.pix_clk_100hz = pipe->stream->timing.pix_clk_100hz;
+		dc->hwss.calc_vupdate_position(dc, pipe, &params->delay.vupdate_start,
+				&params->delay.vupdate_end);
 	}
 
-	/* Calculate time until VUPDATE in microseconds. */
-	us_per_line =
-		stream->timing.h_total * 10000u / stream->timing.pix_clk_100hz;
-	us_to_vupdate = lines_to_vupdate * us_per_line;
+	if (pipe->stream && should_use_dmub_inbox1_lock(dc, pipe->stream->link)) {
+		params->use_dmub_inbox1 = true;
+		params->dmub_lock.dmub_srv = dc->ctx->dmub_srv;
+		params->dmub_lock.lock = lock;
+		params->dmub_lock.hw_locks.bits.lock_cursor = 1;
+		params->dmub_lock.inst_flags.opp_inst = (uint8_t)pipe->stream_res.opp->inst;
+	} else {
+		params->mpc_lock.mpc = dc->res_pool->mpc;
+		params->mpc_lock.opp_inst = pipe->stream_res.opp->inst;
+		params->mpc_lock.lock = lock;
+	}
 
-	/* Stall out until the cursor update completes. */
-	if (vupdate_end < vupdate_start)
-		vupdate_end += stream->timing.v_total;
-
-	/* Position is in the range of vupdate start and end*/
-	if (lines_to_vupdate > stream->timing.v_total - vupdate_end + vupdate_start)
-		us_to_vupdate = 0;
-
-	/* 70 us is a conservative estimate of cursor update time*/
-	if (us_to_vupdate > 70)
-		return;
-
-	us_vupdate = (vupdate_end - vupdate_start + 1) * us_per_line;
-	udelay(us_to_vupdate + us_vupdate);
+	return true;
 }
 
 void dcn10_cursor_lock(struct dc *dc, struct pipe_ctx *pipe, bool lock)
 {
-	/* cursor lock is per MPCC tree, so only need to lock one pipe per stream */
-	if (!pipe || pipe->top_pipe)
+	struct cursor_lock_sequence_params sequence = { 0 };
+	union block_sequence_params params;
+
+	if (!dcn10_build_cursor_lock_sequence(dc, pipe, lock, &sequence))
 		return;
 
-	/* Prevent cursor lock from stalling out cursor updates. */
-	if (lock)
-		delay_cursor_until_vupdate(dc, pipe);
+	if (sequence.delay_until_vupdate) {
+		params.tg_delay_cursor_until_vupdate_params = sequence.delay;
+		hwss_tg_delay_cursor_until_vupdate(&params);
+	}
 
-	if (pipe->stream && should_use_dmub_inbox1_lock(dc, pipe->stream->link)) {
-		union dmub_hw_lock_flags hw_locks = { 0 };
-		struct dmub_hw_lock_inst_flags inst_flags = { 0 };
-
-		hw_locks.bits.lock_cursor = 1;
-		inst_flags.opp_inst = (uint8_t)pipe->stream_res.opp->inst;
-
-		dmub_hw_lock_mgr_cmd(dc->ctx->dmub_srv,
-					lock,
-					&hw_locks,
-					&inst_flags);
-	} else
-		dc->res_pool->mpc->funcs->cursor_lock(dc->res_pool->mpc,
-				pipe->stream_res.opp->inst, lock);
+	if (sequence.use_dmub_inbox1) {
+		params.dmub_hw_lock_mgr_cmd_params = sequence.dmub_lock;
+		hwss_dmub_hw_lock_mgr_cmd(&params);
+	} else {
+		params.mpc_cursor_lock_params = sequence.mpc_lock;
+		hwss_mpc_cursor_lock(&params);
+	}
 }
 
 static bool wait_for_reset_trigger_to_occur(

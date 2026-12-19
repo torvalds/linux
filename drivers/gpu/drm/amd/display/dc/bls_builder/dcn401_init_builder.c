@@ -19,7 +19,6 @@ enum dcn401_init_builder_stages {
 	DCN401_INIT_BUILDER_STAGE1,
 	DCN401_INIT_BUILDER_STAGE2,
 	DCN401_INIT_BUILDER_DONE,
-	DCN401_INIT_BUILDER_STAGE_COUNT,
 };
 
 static_assert(DCN401_INIT_BUILDER_DONE <= BLS_BUILDER_INIT_MAX_STAGE_COUNT,
@@ -507,11 +506,18 @@ static enum bls_builder_result dcn401_build_initialization(struct bls_builder_de
 	params->head_num_steps = 0;
 	params->tail_num_steps = 0;
 
-	if (initialization->stage >= DCN401_INIT_BUILDER_DONE)
+	switch (initialization->stage) {
+	case DCN401_INIT_BUILDER_STAGE1: {
+		enum bls_builder_result result = dcn401_build_stage1(params);
+
+		/* Stage 2 reads the DPM level counts stage 1 returns. */
+		return result == BLS_BUILD_SUCCESS ? BLS_BUILD_MORE_STAGES : result;
+	}
+	case DCN401_INIT_BUILDER_STAGE2:
+		return dcn401_build_stage2(params);
+	default:
 		return BLS_BUILD_SUCCESS;
-	if (initialization->stage == DCN401_INIT_BUILDER_STAGE1)
-		return dcn401_build_stage1(params);
-	return dcn401_build_stage2(params);
+	}
 }
 
 const struct bls_builder *dcn401_initialization_builder(void)

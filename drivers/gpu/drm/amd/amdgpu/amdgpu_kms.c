@@ -335,6 +335,10 @@ static int amdgpu_firmware_info(struct drm_amdgpu_info_firmware *fw_info,
 		fw_info->ver = adev->sdma.instance[query_fw->index].fw_version;
 		fw_info->feature = adev->sdma.instance[query_fw->index].feature_version;
 		break;
+	case AMDGPU_INFO_FW_LSDMA:
+		fw_info->ver = adev->lsdma.fw_version;
+		fw_info->feature = adev->lsdma.feature_version;
+		break;
 	case AMDGPU_INFO_FW_SOS:
 		fw_info->ver = adev->psp.sos.fw_version;
 		fw_info->feature = adev->psp.sos.feature_version;
@@ -2013,6 +2017,16 @@ static int amdgpu_debugfs_firmware_info_show(struct seq_file *m, void *unused)
 			return ret;
 		seq_printf(m, "SDMA%d feature version: %u, firmware version: 0x%08x\n",
 			   i, fw_info.feature, fw_info.ver);
+	}
+
+	/* LSDMA */
+	if (adev->lsdma.fw) {
+		query_fw.fw_type = AMDGPU_INFO_FW_LSDMA;
+		ret = amdgpu_firmware_info(&fw_info, &query_fw, adev);
+		if (ret)
+			return ret;
+		seq_printf(m, "LSDMA feature version: %u, firmware version: 0x%08x\n",
+			   fw_info.feature, fw_info.ver);
 	}
 
 	/* VCN */

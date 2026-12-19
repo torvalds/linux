@@ -1476,6 +1476,8 @@ static void dm_mst_test_add_mst_connector_inherits_props(struct kunit *test)
 	KUNIT_EXPECT_PTR_EQ(test, connector->colorspace_property,
 			    ctx.master->base.colorspace_property);
 	KUNIT_EXPECT_TRUE(test, dm_mst_test_has_prop(connector, connector->max_bpc_property));
+	KUNIT_EXPECT_TRUE(test,
+			  dm_mst_test_has_prop(connector, connector->vrr_capable_property));
 	KUNIT_EXPECT_TRUE(test, dm_mst_test_has_prop(connector, connector->colorspace_property));
 
 	dm_dp_mst_connector_destroy(connector);
@@ -3719,6 +3721,11 @@ static enum dp_link_encoding dm_mst_test_mst_encoding_format(const struct dc_lin
 	return DP_8b_10b_ENCODING;
 }
 
+static enum dp_link_encoding dm_mst_test_mst_encoding_format_128b132b(const struct dc_link *link)
+{
+	return DP_128b_132b_ENCODING;
+}
+
 struct dm_mst_test_dsc_link_ctx {
 	struct drm_modeset_acquire_ctx acquire_ctx;
 	struct amdgpu_dm_connector *aconnector;
@@ -4042,6 +4049,59 @@ static void dm_mst_test_dsc_link_bpp_between_limits(struct kunit *test)
 	KUNIT_EXPECT_LT(test, vars[0].bpp_x16, 16 * 16);
 }
 
+/**
+ * dm_mst_test_dsc_link_full_128b132b_link - all 64 slots taken leaves no share
+ * @test: KUnit test context
+ *
+ * A 128b/132b link has 64 time slots. At 160 MHz the maximum compression PBN
+ * is 191, which needs exactly 64 slots of 3 PBN, so nothing is free and the
+ * optimisation loop must leave the stream at the policy minimum rather than
+ * take PBN away from it.
+ */
+static void dm_mst_test_dsc_link_full_128b132b_link(struct kunit *test)
+{
+	struct dsc_mst_fairness_vars vars[MAX_PIPES] = {};
+	struct dm_mst_test_dsc_link_ctx *ctx;
+
+	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 64);
+	ctx->aconnector->dc_link->dc->link_srv->mst_decide_link_encoding_format =
+		dm_mst_test_mst_encoding_format_128b132b;
+	ctx->mst_state->pbn_div.full = dfixed_const(3);
+	ctx->stream->timing.pix_clk_100hz = 1600000;
+
+	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_TRUE(test, vars[0].dsc_enabled);
+	KUNIT_EXPECT_EQ(test, vars[0].pbn, 191);
+	KUNIT_EXPECT_GE(test, vars[0].bpp_x16, 8 * 16);
+	KUNIT_EXPECT_EQ(test, ctx->stream->timing.dsc_cfg.bits_per_pixel, vars[0].bpp_x16);
+}
+
+/**
+ * dm_mst_test_dsc_link_fractional_pbn_div - slots are counted like DRM does
+ * @test: KUnit test context
+ *
+ * UHBR rates give a fractional PBN per time slot. The 178 PBN maximum
+ * compression allocation takes 62 slots of 2.875 PBN, leaving two free on a
+ * 64 slot link. Counting slots with the divider truncated to 2 would claim 89
+ * are in use and shrink the stream instead of growing it.
+ */
+static void dm_mst_test_dsc_link_fractional_pbn_div(struct kunit *test)
+{
+	struct dsc_mst_fairness_vars vars[MAX_PIPES] = {};
+	struct dm_mst_test_dsc_link_ctx *ctx;
+
+	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 64);
+	ctx->aconnector->dc_link->dc->link_srv->mst_decide_link_encoding_format =
+		dm_mst_test_mst_encoding_format_128b132b;
+	ctx->mst_state->pbn_div.full = dfixed_const(23) / 8;
+
+	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_TRUE(test, vars[0].dsc_enabled);
+	KUNIT_EXPECT_GT(test, vars[0].pbn, 178);
+	KUNIT_EXPECT_GT(test, vars[0].bpp_x16, 8 * 16);
+	KUNIT_EXPECT_EQ(test, ctx->stream->timing.dsc_cfg.bits_per_pixel, vars[0].bpp_x16);
+}
+
 static struct kunit_case dm_mst_types_test_cases[] = {
 	/* needs_dsc_aux_workaround tests */
 	KUNIT_CASE(dm_mst_test_needs_dsc_aux_workaround_match),
@@ -4188,6 +4248,8 @@ static struct kunit_case dm_mst_types_test_cases[] = {
 	KUNIT_CASE(dm_mst_test_dsc_link_bpp_overwrite),
 	KUNIT_CASE(dm_mst_test_dsc_link_compression_disabled),
 	KUNIT_CASE(dm_mst_test_dsc_link_bpp_between_limits),
+	KUNIT_CASE(dm_mst_test_dsc_link_full_128b132b_link),
+	KUNIT_CASE(dm_mst_test_dsc_link_fractional_pbn_div),
 	{}
 };
 

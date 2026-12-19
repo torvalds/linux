@@ -666,10 +666,7 @@ int amdgpu_gmc_allocate_vm_inv_eng(struct amdgpu_device *adev)
 		ring = adev->rings[i];
 		vmhub = ring->vm_hub;
 
-		if (ring == &adev->mes.ring[0] ||
-		    ring == &adev->mes.ring[1] ||
-		    ring == &adev->umsch_mm.ring ||
-		    ring == &adev->cper.ring_buf)
+		if (ring->no_scheduler)
 			continue;
 
 		/* Skip if the ring is a shared ring */

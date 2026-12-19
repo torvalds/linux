@@ -116,11 +116,11 @@ struct dcn401_commit_step_meta {
 			enum streamclk_source src;
 		} dccg_set_dtbclk_p_src;
 		struct {
-			enum pixel_rate_div k1;
-		} dccg_set_pixel_rate_div;
-		struct {
 			bool connect;
 		} link_enc_connect_dig_be_to_fe;
+		struct {
+			bool enable;
+		} tg_set_dsc_config;
 		struct {
 			bool enable;
 		} dc_ip_request_cntl;
@@ -136,6 +136,9 @@ struct dcn401_commit_step_meta {
 		bool no_manual_trigger;
 		/* The OPP MPC tree has no plane yet. */
 		bool opp_tree_empty;
+		bool no_dsc;
+		/* The OTG master of the pipe has no OTG to reset to. */
+		bool no_timing_sync_source;
 		struct dcn401_pipe_deltas pipe_deltas;
 		/*
 		 * Skip only when each delta named in pipe_deltas is true. Clear,

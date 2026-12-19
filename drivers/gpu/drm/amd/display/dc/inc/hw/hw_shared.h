@@ -45,6 +45,8 @@
 #define MAX_PIPES 6
 #define MAX_PHANTOM_PIPES (MAX_PIPES / 2)
 
+#define MAX_RMCM_INST 2
+
 #define MAX_DPIA 6
 #define MAX_CONNECTOR 6
 #define MAX_VIRTUAL_LINKS 4

@@ -2000,213 +2000,217 @@ static const uint16_t easf_filter_6tap_64p_ratio_1_00_s1_12[198] = {
 0x0064, 0x3dd4, 0x09c8, 0x09c8, 0x3dd4, 0x0064,
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_v_bf3_mode_lookup[] = {
-	{3, 10, 0x0000},
-	{4, 10, 0x0000},
-	{5, 10, 0x0000},
-	{6, 10, 0x0000},
-	{7, 10, 0x0000},
-	{8, 10, 0x0000},
-	{9, 10, 0x0000},
-	{1, 1, 0x0000},
-	{-1, -1, 0x0002},
+#define EASF_SCALE_RATIO(num, denom) \
+	((((long long)(num) << FIXED31_32_BITS_PER_FRACTIONAL_PART) + \
+	  (denom) / 2) / (denom))
+
+static const struct scale_ratio_to_reg_value_lookup easf_v_bf3_mode_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x0000},
+	{EASF_SCALE_RATIO(4, 10), 0x0000},
+	{EASF_SCALE_RATIO(5, 10), 0x0000},
+	{EASF_SCALE_RATIO(6, 10), 0x0000},
+	{EASF_SCALE_RATIO(7, 10), 0x0000},
+	{EASF_SCALE_RATIO(8, 10), 0x0000},
+	{EASF_SCALE_RATIO(9, 10), 0x0000},
+	{EASF_SCALE_RATIO(1, 1), 0x0000},
+	{-1, 0x0002},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_h_bf3_mode_lookup[] = {
-	{3, 10, 0x0000},
-	{4, 10, 0x0000},
-	{5, 10, 0x0000},
-	{6, 10, 0x0000},
-	{7, 10, 0x0000},
-	{8, 10, 0x0000},
-	{9, 10, 0x0000},
-	{1, 1, 0x0000},
-	{-1, -1, 0x0002},
+static const struct scale_ratio_to_reg_value_lookup easf_h_bf3_mode_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x0000},
+	{EASF_SCALE_RATIO(4, 10), 0x0000},
+	{EASF_SCALE_RATIO(5, 10), 0x0000},
+	{EASF_SCALE_RATIO(6, 10), 0x0000},
+	{EASF_SCALE_RATIO(7, 10), 0x0000},
+	{EASF_SCALE_RATIO(8, 10), 0x0000},
+	{EASF_SCALE_RATIO(9, 10), 0x0000},
+	{EASF_SCALE_RATIO(1, 1), 0x0000},
+	{-1, 0x0002},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_reducer_gain6_6tap_lookup[] = {
-	{3, 10, 0x4100},
-	{4, 10, 0x4100},
-	{5, 10, 0x4100},
-	{6, 10, 0x4100},
-	{7, 10, 0x4100},
-	{8, 10, 0x4100},
-	{9, 10, 0x4100},
-	{1, 1, 0x4100},
-	{-1, -1, 0x4100},
+static const struct scale_ratio_to_reg_value_lookup easf_reducer_gain6_6tap_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x4100},
+	{EASF_SCALE_RATIO(4, 10), 0x4100},
+	{EASF_SCALE_RATIO(5, 10), 0x4100},
+	{EASF_SCALE_RATIO(6, 10), 0x4100},
+	{EASF_SCALE_RATIO(7, 10), 0x4100},
+	{EASF_SCALE_RATIO(8, 10), 0x4100},
+	{EASF_SCALE_RATIO(9, 10), 0x4100},
+	{EASF_SCALE_RATIO(1, 1), 0x4100},
+	{-1, 0x4100},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_reducer_gain4_6tap_lookup[] = {
-	{3, 10, 0x4000},
-	{4, 10, 0x4000},
-	{5, 10, 0x4000},
-	{6, 10, 0x4000},
-	{7, 10, 0x4000},
-	{8, 10, 0x4000},
-	{9, 10, 0x4000},
-	{1, 1, 0x4000},
-	{-1, -1, 0x4000},
+static const struct scale_ratio_to_reg_value_lookup easf_reducer_gain4_6tap_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x4000},
+	{EASF_SCALE_RATIO(4, 10), 0x4000},
+	{EASF_SCALE_RATIO(5, 10), 0x4000},
+	{EASF_SCALE_RATIO(6, 10), 0x4000},
+	{EASF_SCALE_RATIO(7, 10), 0x4000},
+	{EASF_SCALE_RATIO(8, 10), 0x4000},
+	{EASF_SCALE_RATIO(9, 10), 0x4000},
+	{EASF_SCALE_RATIO(1, 1), 0x4000},
+	{-1, 0x4000},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_gain_ring6_6tap_lookup[] = {
-	{3, 10, 0x0000},
-	{4, 10, 0x251F},
-	{5, 10, 0x291F},
-	{6, 10, 0xA51F},
-	{7, 10, 0xA51F},
-	{8, 10, 0xAA66},
-	{9, 10, 0xA51F},
-	{1, 1, 0xA640},
-	{-1, -1, 0xA640},
+static const struct scale_ratio_to_reg_value_lookup easf_gain_ring6_6tap_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x0000},
+	{EASF_SCALE_RATIO(4, 10), 0x251F},
+	{EASF_SCALE_RATIO(5, 10), 0x291F},
+	{EASF_SCALE_RATIO(6, 10), 0xA51F},
+	{EASF_SCALE_RATIO(7, 10), 0xA51F},
+	{EASF_SCALE_RATIO(8, 10), 0xAA66},
+	{EASF_SCALE_RATIO(9, 10), 0xA51F},
+	{EASF_SCALE_RATIO(1, 1), 0xA640},
+	{-1, 0xA640},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_gain_ring4_6tap_lookup[] = {
-	{3, 10, 0x0000},
-	{4, 10, 0x9600},
-	{5, 10, 0xA460},
-	{6, 10, 0xA8E0},
-	{7, 10, 0xAC00},
-	{8, 10, 0xAD20},
-	{9, 10, 0xAFC0},
-	{1, 1, 0xB058},
-	{-1, -1, 0xB058},
+static const struct scale_ratio_to_reg_value_lookup easf_gain_ring4_6tap_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x0000},
+	{EASF_SCALE_RATIO(4, 10), 0x9600},
+	{EASF_SCALE_RATIO(5, 10), 0xA460},
+	{EASF_SCALE_RATIO(6, 10), 0xA8E0},
+	{EASF_SCALE_RATIO(7, 10), 0xAC00},
+	{EASF_SCALE_RATIO(8, 10), 0xAD20},
+	{EASF_SCALE_RATIO(9, 10), 0xAFC0},
+	{EASF_SCALE_RATIO(1, 1), 0xB058},
+	{-1, 0xB058},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_reducer_gain6_4tap_lookup[] = {
-	{3, 10, 0x4100},
-	{4, 10, 0x4100},
-	{5, 10, 0x4100},
-	{6, 10, 0x4100},
-	{7, 10, 0x4100},
-	{8, 10, 0x4100},
-	{9, 10, 0x4100},
-	{1, 1, 0x4100},
-	{-1, -1, 0x4100},
+static const struct scale_ratio_to_reg_value_lookup easf_reducer_gain6_4tap_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x4100},
+	{EASF_SCALE_RATIO(4, 10), 0x4100},
+	{EASF_SCALE_RATIO(5, 10), 0x4100},
+	{EASF_SCALE_RATIO(6, 10), 0x4100},
+	{EASF_SCALE_RATIO(7, 10), 0x4100},
+	{EASF_SCALE_RATIO(8, 10), 0x4100},
+	{EASF_SCALE_RATIO(9, 10), 0x4100},
+	{EASF_SCALE_RATIO(1, 1), 0x4100},
+	{-1, 0x4100},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_reducer_gain4_4tap_lookup[] = {
-	{3, 10, 0x4000},
-	{4, 10, 0x4000},
-	{5, 10, 0x4000},
-	{6, 10, 0x4000},
-	{7, 10, 0x4000},
-	{8, 10, 0x4000},
-	{9, 10, 0x4000},
-	{1, 1, 0x4000},
-	{-1, -1, 0x4000},
+static const struct scale_ratio_to_reg_value_lookup easf_reducer_gain4_4tap_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x4000},
+	{EASF_SCALE_RATIO(4, 10), 0x4000},
+	{EASF_SCALE_RATIO(5, 10), 0x4000},
+	{EASF_SCALE_RATIO(6, 10), 0x4000},
+	{EASF_SCALE_RATIO(7, 10), 0x4000},
+	{EASF_SCALE_RATIO(8, 10), 0x4000},
+	{EASF_SCALE_RATIO(9, 10), 0x4000},
+	{EASF_SCALE_RATIO(1, 1), 0x4000},
+	{-1, 0x4000},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_gain_ring6_4tap_lookup[] = {
-	{3, 10, 0x0000},
-	{4, 10, 0x0000},
-	{5, 10, 0x0000},
-	{6, 10, 0x0000},
-	{7, 10, 0x0000},
-	{8, 10, 0x0000},
-	{9, 10, 0x0000},
-	{1, 1, 0x0000},
-	{-1, -1, 0x0000},
+static const struct scale_ratio_to_reg_value_lookup easf_gain_ring6_4tap_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x0000},
+	{EASF_SCALE_RATIO(4, 10), 0x0000},
+	{EASF_SCALE_RATIO(5, 10), 0x0000},
+	{EASF_SCALE_RATIO(6, 10), 0x0000},
+	{EASF_SCALE_RATIO(7, 10), 0x0000},
+	{EASF_SCALE_RATIO(8, 10), 0x0000},
+	{EASF_SCALE_RATIO(9, 10), 0x0000},
+	{EASF_SCALE_RATIO(1, 1), 0x0000},
+	{-1, 0x0000},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_gain_ring4_4tap_lookup[] = {
-	{3, 10, 0x0000},
-	{4, 10, 0x0000},
-	{5, 10, 0x0000},
-	{6, 10, 0x9900},
-	{7, 10, 0xA100},
-	{8, 10, 0xA8C0},
-	{9, 10, 0xAB20},
-	{1, 1, 0xAC00},
-	{-1, -1, 0xAC00},
+static const struct scale_ratio_to_reg_value_lookup easf_gain_ring4_4tap_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x0000},
+	{EASF_SCALE_RATIO(4, 10), 0x0000},
+	{EASF_SCALE_RATIO(5, 10), 0x0000},
+	{EASF_SCALE_RATIO(6, 10), 0x9900},
+	{EASF_SCALE_RATIO(7, 10), 0xA100},
+	{EASF_SCALE_RATIO(8, 10), 0xA8C0},
+	{EASF_SCALE_RATIO(9, 10), 0xAB20},
+	{EASF_SCALE_RATIO(1, 1), 0xAC00},
+	{-1, 0xAC00},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_3tap_dntilt_uptilt_offset_lookup[] = {
-	{3, 10, 0x0000},
-	{4, 10, 0x0000},
-	{5, 10, 0x0000},
-	{6, 10, 0x0000},
-	{7, 10, 0x0000},
-	{8, 10, 0x4100},
-	{9, 10, 0x9F00},
-	{1, 1, 0xA4C0},
-	{-1, -1, 0xA8D8},
+static const struct scale_ratio_to_reg_value_lookup easf_3tap_dntilt_uptilt_offset_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x0000},
+	{EASF_SCALE_RATIO(4, 10), 0x0000},
+	{EASF_SCALE_RATIO(5, 10), 0x0000},
+	{EASF_SCALE_RATIO(6, 10), 0x0000},
+	{EASF_SCALE_RATIO(7, 10), 0x0000},
+	{EASF_SCALE_RATIO(8, 10), 0x4100},
+	{EASF_SCALE_RATIO(9, 10), 0x9F00},
+	{EASF_SCALE_RATIO(1, 1), 0xA4C0},
+	{-1, 0xA8D8},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_3tap_uptilt_maxval_lookup[] = {
-	{3, 10, 0x0000},
-	{4, 10, 0x0000},
-	{5, 10, 0x0000},
-	{6, 10, 0x0000},
-	{7, 10, 0x0000},
-	{8, 10, 0x4000},
-	{9, 10, 0x24FE},
-	{1, 1, 0x2D64},
-	{-1, -1, 0x3ADB},
+static const struct scale_ratio_to_reg_value_lookup easf_3tap_uptilt_maxval_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x0000},
+	{EASF_SCALE_RATIO(4, 10), 0x0000},
+	{EASF_SCALE_RATIO(5, 10), 0x0000},
+	{EASF_SCALE_RATIO(6, 10), 0x0000},
+	{EASF_SCALE_RATIO(7, 10), 0x0000},
+	{EASF_SCALE_RATIO(8, 10), 0x4000},
+	{EASF_SCALE_RATIO(9, 10), 0x24FE},
+	{EASF_SCALE_RATIO(1, 1), 0x2D64},
+	{-1, 0x3ADB},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_3tap_dntilt_slope_lookup[] = {
-	{3, 10, 0x3800},
-	{4, 10, 0x3800},
-	{5, 10, 0x3800},
-	{6, 10, 0x3800},
-	{7, 10, 0x3800},
-	{8, 10, 0x3886},
-	{9, 10, 0x3940},
-	{1, 1, 0x3A4E},
-	{-1, -1, 0x3B66},
+static const struct scale_ratio_to_reg_value_lookup easf_3tap_dntilt_slope_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x3800},
+	{EASF_SCALE_RATIO(4, 10), 0x3800},
+	{EASF_SCALE_RATIO(5, 10), 0x3800},
+	{EASF_SCALE_RATIO(6, 10), 0x3800},
+	{EASF_SCALE_RATIO(7, 10), 0x3800},
+	{EASF_SCALE_RATIO(8, 10), 0x3886},
+	{EASF_SCALE_RATIO(9, 10), 0x3940},
+	{EASF_SCALE_RATIO(1, 1), 0x3A4E},
+	{-1, 0x3B66},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_3tap_uptilt1_slope_lookup[] = {
-	{3, 10, 0x3800},
-	{4, 10, 0x3800},
-	{5, 10, 0x3800},
-	{6, 10, 0x3800},
-	{7, 10, 0x3800},
-	{8, 10, 0x36F4},
-	{9, 10, 0x359C},
-	{1, 1, 0x3360},
-	{-1, -1, 0x2F20},
+static const struct scale_ratio_to_reg_value_lookup easf_3tap_uptilt1_slope_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x3800},
+	{EASF_SCALE_RATIO(4, 10), 0x3800},
+	{EASF_SCALE_RATIO(5, 10), 0x3800},
+	{EASF_SCALE_RATIO(6, 10), 0x3800},
+	{EASF_SCALE_RATIO(7, 10), 0x3800},
+	{EASF_SCALE_RATIO(8, 10), 0x36F4},
+	{EASF_SCALE_RATIO(9, 10), 0x359C},
+	{EASF_SCALE_RATIO(1, 1), 0x3360},
+	{-1, 0x2F20},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_3tap_uptilt2_slope_lookup[] = {
-	{3, 10, 0x0000},
-	{4, 10, 0x0000},
-	{5, 10, 0x0000},
-	{6, 10, 0x0000},
-	{7, 10, 0x0000},
-	{8, 10, 0x0000},
-	{9, 10, 0x359C},
-	{1, 1, 0x31F0},
-	{-1, -1, 0x1F00},
+static const struct scale_ratio_to_reg_value_lookup easf_3tap_uptilt2_slope_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x0000},
+	{EASF_SCALE_RATIO(4, 10), 0x0000},
+	{EASF_SCALE_RATIO(5, 10), 0x0000},
+	{EASF_SCALE_RATIO(6, 10), 0x0000},
+	{EASF_SCALE_RATIO(7, 10), 0x0000},
+	{EASF_SCALE_RATIO(8, 10), 0x0000},
+	{EASF_SCALE_RATIO(9, 10), 0x359C},
+	{EASF_SCALE_RATIO(1, 1), 0x31F0},
+	{-1, 0x1F00},
 };
 
-static struct scale_ratio_to_reg_value_lookup easf_3tap_uptilt2_offset_lookup[] = {
-	{3, 10, 0x0000},
-	{4, 10, 0x0000},
-	{5, 10, 0x0000},
-	{6, 10, 0x0000},
-	{7, 10, 0x0000},
-	{8, 10, 0x0000},
-	{9, 10, 0x9F00},
-	{1, 1, 0xA400},
-	{-1, -1, 0x9E00},
+static const struct scale_ratio_to_reg_value_lookup easf_3tap_uptilt2_offset_lookup[] = {
+	{EASF_SCALE_RATIO(3, 10), 0x0000},
+	{EASF_SCALE_RATIO(4, 10), 0x0000},
+	{EASF_SCALE_RATIO(5, 10), 0x0000},
+	{EASF_SCALE_RATIO(6, 10), 0x0000},
+	{EASF_SCALE_RATIO(7, 10), 0x0000},
+	{EASF_SCALE_RATIO(8, 10), 0x0000},
+	{EASF_SCALE_RATIO(9, 10), 0x9F00},
+	{EASF_SCALE_RATIO(1, 1), 0xA400},
+	{-1, 0x9E00},
 };
 
 static const uint16_t *spl_get_easf_filter_3tap_64p(struct spl_fixed31_32 ratio)
 {
-	if (ratio.value < spl_fixpt_from_fraction(3, 10).value)
+	if (ratio.value < EASF_SCALE_RATIO(3, 10))
 		return easf_filter_3tap_64p_ratio_0_30_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(4, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(4, 10))
 		return easf_filter_3tap_64p_ratio_0_40_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(5, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(5, 10))
 		return easf_filter_3tap_64p_ratio_0_50_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(6, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(6, 10))
 		return easf_filter_3tap_64p_ratio_0_60_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(7, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(7, 10))
 		return easf_filter_3tap_64p_ratio_0_70_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(8, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(8, 10))
 		return easf_filter_3tap_64p_ratio_0_80_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(9, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(9, 10))
 		return easf_filter_3tap_64p_ratio_0_90_s1_12;
 	else
 		return easf_filter_3tap_64p_ratio_1_00_s1_12;
@@ -2214,19 +2218,19 @@ static const uint16_t *spl_get_easf_filter_3tap_64p(struct spl_fixed31_32 ratio)
 
 static const uint16_t *spl_get_easf_filter_4tap_64p(struct spl_fixed31_32 ratio)
 {
-	if (ratio.value < spl_fixpt_from_fraction(3, 10).value)
+	if (ratio.value < EASF_SCALE_RATIO(3, 10))
 		return easf_filter_4tap_64p_ratio_0_30_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(4, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(4, 10))
 		return easf_filter_4tap_64p_ratio_0_40_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(5, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(5, 10))
 		return easf_filter_4tap_64p_ratio_0_50_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(6, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(6, 10))
 		return easf_filter_4tap_64p_ratio_0_60_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(7, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(7, 10))
 		return easf_filter_4tap_64p_ratio_0_70_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(8, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(8, 10))
 		return easf_filter_4tap_64p_ratio_0_80_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(9, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(9, 10))
 		return easf_filter_4tap_64p_ratio_0_90_s1_12;
 	else
 		return easf_filter_4tap_64p_ratio_1_00_s1_12;
@@ -2234,19 +2238,19 @@ static const uint16_t *spl_get_easf_filter_4tap_64p(struct spl_fixed31_32 ratio)
 
 static const uint16_t *spl_get_easf_filter_6tap_64p(struct spl_fixed31_32 ratio)
 {
-	if (ratio.value < spl_fixpt_from_fraction(3, 10).value)
+	if (ratio.value < EASF_SCALE_RATIO(3, 10))
 		return easf_filter_6tap_64p_ratio_0_30_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(4, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(4, 10))
 		return easf_filter_6tap_64p_ratio_0_40_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(5, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(5, 10))
 		return easf_filter_6tap_64p_ratio_0_50_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(6, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(6, 10))
 		return easf_filter_6tap_64p_ratio_0_60_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(7, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(7, 10))
 		return easf_filter_6tap_64p_ratio_0_70_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(8, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(8, 10))
 		return easf_filter_6tap_64p_ratio_0_80_s1_12;
-	else if (ratio.value < spl_fixpt_from_fraction(9, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(9, 10))
 		return easf_filter_6tap_64p_ratio_0_90_s1_12;
 	else
 		return easf_filter_6tap_64p_ratio_1_00_s1_12;
@@ -2270,19 +2274,19 @@ const uint16_t *SPL_NAMESPACE(spl_dscl_get_easf_filter_coeffs_64p(
 
 static const uint16_t *spl_get_easf_filter_3tap_64p_s1_10(struct spl_fixed31_32 ratio)
 {
-	if (ratio.value < spl_fixpt_from_fraction(3, 10).value)
+	if (ratio.value < EASF_SCALE_RATIO(3, 10))
 		return easf_filter_3tap_64p_ratio_0_30;
-	else if (ratio.value < spl_fixpt_from_fraction(4, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(4, 10))
 		return easf_filter_3tap_64p_ratio_0_40;
-	else if (ratio.value < spl_fixpt_from_fraction(5, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(5, 10))
 		return easf_filter_3tap_64p_ratio_0_50;
-	else if (ratio.value < spl_fixpt_from_fraction(6, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(6, 10))
 		return easf_filter_3tap_64p_ratio_0_60;
-	else if (ratio.value < spl_fixpt_from_fraction(7, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(7, 10))
 		return easf_filter_3tap_64p_ratio_0_70;
-	else if (ratio.value < spl_fixpt_from_fraction(8, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(8, 10))
 		return easf_filter_3tap_64p_ratio_0_80;
-	else if (ratio.value < spl_fixpt_from_fraction(9, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(9, 10))
 		return easf_filter_3tap_64p_ratio_0_90;
 	else
 		return easf_filter_3tap_64p_ratio_1_00;
@@ -2290,19 +2294,19 @@ static const uint16_t *spl_get_easf_filter_3tap_64p_s1_10(struct spl_fixed31_32 
 
 static const uint16_t *spl_get_easf_filter_4tap_64p_s1_10(struct spl_fixed31_32 ratio)
 {
-	if (ratio.value < spl_fixpt_from_fraction(3, 10).value)
+	if (ratio.value < EASF_SCALE_RATIO(3, 10))
 		return easf_filter_4tap_64p_ratio_0_30;
-	else if (ratio.value < spl_fixpt_from_fraction(4, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(4, 10))
 		return easf_filter_4tap_64p_ratio_0_40;
-	else if (ratio.value < spl_fixpt_from_fraction(5, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(5, 10))
 		return easf_filter_4tap_64p_ratio_0_50;
-	else if (ratio.value < spl_fixpt_from_fraction(6, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(6, 10))
 		return easf_filter_4tap_64p_ratio_0_60;
-	else if (ratio.value < spl_fixpt_from_fraction(7, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(7, 10))
 		return easf_filter_4tap_64p_ratio_0_70;
-	else if (ratio.value < spl_fixpt_from_fraction(8, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(8, 10))
 		return easf_filter_4tap_64p_ratio_0_80;
-	else if (ratio.value < spl_fixpt_from_fraction(9, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(9, 10))
 		return easf_filter_4tap_64p_ratio_0_90;
 	else
 		return easf_filter_4tap_64p_ratio_1_00;
@@ -2310,19 +2314,19 @@ static const uint16_t *spl_get_easf_filter_4tap_64p_s1_10(struct spl_fixed31_32 
 
 static const uint16_t *spl_get_easf_filter_6tap_64p_s1_10(struct spl_fixed31_32 ratio)
 {
-	if (ratio.value < spl_fixpt_from_fraction(3, 10).value)
+	if (ratio.value < EASF_SCALE_RATIO(3, 10))
 		return easf_filter_6tap_64p_ratio_0_30;
-	else if (ratio.value < spl_fixpt_from_fraction(4, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(4, 10))
 		return easf_filter_6tap_64p_ratio_0_40;
-	else if (ratio.value < spl_fixpt_from_fraction(5, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(5, 10))
 		return easf_filter_6tap_64p_ratio_0_50;
-	else if (ratio.value < spl_fixpt_from_fraction(6, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(6, 10))
 		return easf_filter_6tap_64p_ratio_0_60;
-	else if (ratio.value < spl_fixpt_from_fraction(7, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(7, 10))
 		return easf_filter_6tap_64p_ratio_0_70;
-	else if (ratio.value < spl_fixpt_from_fraction(8, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(8, 10))
 		return easf_filter_6tap_64p_ratio_0_80;
-	else if (ratio.value < spl_fixpt_from_fraction(9, 10).value)
+	else if (ratio.value < EASF_SCALE_RATIO(9, 10))
 		return easf_filter_6tap_64p_ratio_0_90;
 	else
 		return easf_filter_6tap_64p_ratio_1_00;
@@ -2381,12 +2385,12 @@ void SPL_NAMESPACE(spl_set_filters_data(struct dscl_prog_data *dscl_prog_data,
 }
 
 static uint32_t spl_easf_get_scale_ratio_to_reg_value(struct spl_fixed31_32 ratio,
-	struct scale_ratio_to_reg_value_lookup *lookup_table_base_ptr,
+	const struct scale_ratio_to_reg_value_lookup *lookup_table_base_ptr,
 	unsigned int num_entries)
 {
 	unsigned int count = 0;
 	uint32_t value = 0;
-	struct scale_ratio_to_reg_value_lookup *lookup_table_index_ptr;
+	const struct scale_ratio_to_reg_value_lookup *lookup_table_index_ptr;
 
 	lookup_table_index_ptr = (lookup_table_base_ptr + num_entries - 1);
 	value = lookup_table_index_ptr->reg_value;
@@ -2394,12 +2398,10 @@ static uint32_t spl_easf_get_scale_ratio_to_reg_value(struct spl_fixed31_32 rati
 	while (count < num_entries) {
 
 		lookup_table_index_ptr = (lookup_table_base_ptr + count);
-		if (lookup_table_index_ptr->numer < 0)
+		if (lookup_table_index_ptr->scale_ratio < 0)
 			break;
 
-		if (ratio.value < spl_fixpt_from_fraction(
-			lookup_table_index_ptr->numer,
-			lookup_table_index_ptr->denom).value) {
+		if (ratio.value < lookup_table_index_ptr->scale_ratio) {
 			value = lookup_table_index_ptr->reg_value;
 			break;
 		}

@@ -926,10 +926,12 @@ int amdgpu_dm_process_dmub_aux_transfer_sync(
 		 * During a write-status-update retry the caller zeroes
 		 * payload->length while still expecting the partial-write
 		 * status byte in payload->data (see dce_aux_transfer_with_retries),
-		 * so only clamp to payload->length for regular transfers.
+		 * so copy only that byte there.
 		 */
-		if (!payload->write_status_update)
-			ret = min_t(int, ret, payload->length);
+		if (payload->write_status_update)
+			ret = min_t(uint32_t, ret, 1);
+		else
+			ret = min_t(uint32_t, ret, payload->length);
 
 		memcpy(payload->data, p_notify->aux_reply.data, ret);
 	} else {

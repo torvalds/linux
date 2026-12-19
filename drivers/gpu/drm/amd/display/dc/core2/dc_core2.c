@@ -55,9 +55,10 @@ void core2_destruct(struct dc *dc)
 	(void)dc;
 }
 
-static bool core2_run_commit_sequence(struct dc *dc,
+bool core2_run_sequence(struct dc *dc,
 		const struct bls_builder *builder,
 		const struct workaround_manager *wam,
+		const struct dc_state *target,
 		struct block_sequence *steps, unsigned int *num_steps)
 {
 	struct workaround_context wa_ctx = {0};
@@ -67,6 +68,7 @@ static bool core2_run_commit_sequence(struct dc *dc,
 	sequence.steps = steps;
 	sequence.num_steps = num_steps;
 	wa_ctx.current_state = dc->current_state;
+	wa_ctx.target = target;
 	wa_ctx.builder_name = builder->name;
 	wa_ctx.dcn_version = dc->ctx->dce_version;
 	wa_ctx.bug_wa = &dc->work_arounds;
@@ -109,7 +111,7 @@ static bool core2_query_accelerated_mode(struct dc *dc)
 
 	if (builder->build.declarative(params) != BLS_BUILD_SUCCESS ||
 			params->tail_num_steps ||
-			!core2_run_commit_sequence(dc, builder, wam,
+			!core2_run_sequence(dc, builder, wam, NULL,
 			params->head_sequence, &params->head_num_steps))
 		accelerated_mode = false;
 
@@ -170,6 +172,8 @@ static enum dc_status core2_build_and_run(struct dc *dc,
 	struct bls_builder_declarative_params *params;
 	enum dc_status status = DC_ERROR_UNEXPECTED;
 	struct dc_state_update_flags update_flags;
+	enum bls_builder_result build_result;
+	unsigned int stage = 0;
 
 	/* 256 block-sequence entries; keep them off the kernel stack. */
 	params = kvzalloc(sizeof(*params), GFP_KERNEL);
@@ -184,19 +188,30 @@ static enum dc_status core2_build_and_run(struct dc *dc,
 		goto out;
 	params->update_flags = &update_flags;
 
-	/*
-	 * A tail runs on the vsync after the head, so Core would have to wait
-	 * for that vsync on the stream first. Core has no wait-for-vsync
-	 * imperative yet, so a builder that emits a tail is not supported.
-	 */
-	if (builder->build.declarative(params) != BLS_BUILD_SUCCESS ||
-			params->tail_num_steps) {
-		status = DC_NOT_SUPPORTED;
-		goto out;
-	}
-	if (!core2_run_commit_sequence(dc, builder, wam,
-			params->head_sequence, &params->head_num_steps))
-		goto out;
+	do {
+		if (stage++ >= BLS_BUILDER_INIT_MAX_STAGE_COUNT)
+			goto out;
+
+		build_result = builder->build.declarative(params);
+		/*
+		 * A tail runs on the vsync after the head, so Core would have to wait
+		 * for that vsync on the stream first. Core has no wait-for-vsync
+		 * imperative yet, so a builder that emits a tail is not supported.
+		 */
+		if ((build_result != BLS_BUILD_SUCCESS &&
+				build_result != BLS_BUILD_MORE_STAGES) ||
+				params->tail_num_steps) {
+			status = DC_NOT_SUPPORTED;
+			goto out;
+		}
+		if (!core2_run_sequence(dc, builder, wam, new_state,
+				params->head_sequence, &params->head_num_steps))
+			goto out;
+
+		if (builder->postprocess)
+			builder->postprocess(params);
+	} while (build_result == BLS_BUILD_MORE_STAGES);
+
 	status = DC_OK;
 
 out:

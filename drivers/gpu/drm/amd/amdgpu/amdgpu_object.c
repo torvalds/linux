@@ -294,8 +294,8 @@ int amdgpu_bo_create_reserved(struct amdgpu_device *adev,
 	if (!*bo_ptr) {
 		r = amdgpu_bo_create(adev, &bp, bo_ptr);
 		if (r) {
-			dev_err(adev->dev, "(%d) failed to allocate kernel bo\n",
-				r);
+			dev_err_ratelimited(adev->dev,
+				"(%d) failed to allocate kernel bo\n", r);
 			return r;
 		}
 		free = true;

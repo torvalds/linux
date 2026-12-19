@@ -53,13 +53,11 @@ static void dp_pr_set_static_screen_param(struct dc_link *link)
 {
 	struct dc_static_screen_params params = {0};
 	struct dc *dc = link->ctx->dc;
-	// only support DP sst for now
-	if (!dc_is_dp_sst_signal(link->connector_signal))
-		return;
 
 	for (int i = 0; i < MAX_PIPES; i++) {
 		if (dc->current_state->res_ctx.pipe_ctx[i].stream &&
-			dc->current_state->res_ctx.pipe_ctx[i].stream->link == link) {
+			dc->current_state->res_ctx.pipe_ctx[i].stream->link == link &&
+			dc_is_dp_sst_signal(dc->current_state->res_ctx.pipe_ctx[i].stream->signal)) {
 			struct dc_stream_state *stream = dc->current_state->res_ctx.pipe_ctx[i].stream;
 			unsigned int vsync_rate_hz = (unsigned int)div64_u64(div64_u64(
 														(stream->timing.pix_clk_100hz * (u64)100),
@@ -107,6 +105,9 @@ static bool dp_setup_panel_replay(struct dc_link *link, const struct dc_stream_s
 		(uint8_t *)&(pr_config_2.raw), sizeof(uint8_t));
 
 	if (!(link->replay_settings.config.replay_supported))
+		return false;
+
+	if (!stream || !dc_is_dp_sst_signal(stream->signal))
 		return false;
 
 	dc = link->ctx->dc;
@@ -212,12 +213,10 @@ bool dp_pr_get_pr_panel_inst(const struct dc *dc,
 	if (dc->config.frame_update_cmd_version2 == false)
 		return dc_get_edp_link_panel_inst(dc, link, inst_out);
 
-	if (!dc_is_dp_sst_signal(link->connector_signal)) /* only supoprt DP sst (eDP included) for now */
-		return false;
-
 	for (unsigned int i = 0; i < MAX_PIPES; i++) {
 		if (dc->current_state->res_ctx.pipe_ctx[i].stream &&
-			dc->current_state->res_ctx.pipe_ctx[i].stream->link == link) {
+			dc->current_state->res_ctx.pipe_ctx[i].stream->link == link &&
+			dc_is_dp_sst_signal(dc->current_state->res_ctx.pipe_ctx[i].stream->signal)) {
 			/* *inst_out is equal to otg number */
 			if (dc->current_state->res_ctx.pipe_ctx[i].stream_res.tg)
 				*inst_out = dc->current_state->res_ctx.pipe_ctx[i].stream_res.tg->inst;
@@ -287,9 +286,8 @@ bool dp_pr_copy_settings(struct dc_link *link, struct replay_context *replay_con
 		if (dc->current_state->res_ctx.pipe_ctx[i].stream &&
 			dc->current_state->res_ctx.pipe_ctx[i].stream->link &&
 			dc->current_state->res_ctx.pipe_ctx[i].stream->link == link &&
-			dc_is_dp_sst_signal(dc->current_state->res_ctx.pipe_ctx[i].stream->link->connector_signal)) {
+			dc_is_dp_sst_signal(dc->current_state->res_ctx.pipe_ctx[i].stream->signal)) {
 			pipe_ctx = &dc->current_state->res_ctx.pipe_ctx[i];
-			/* todo: need update for MST */
 			break;
 		}
 	}
@@ -315,7 +313,7 @@ bool dp_pr_copy_settings(struct dc_link *link, struct replay_context *replay_con
 	else
 		cmd.pr_copy_settings.data.otg_inst = 0;
 
-	cmd.pr_copy_settings.data.dpphy_inst = link->link_enc->transmitter;
+	cmd.pr_copy_settings.data.dpphy_inst = link->link_enc ? (uint8_t)link->link_enc->transmitter : 0;
 
 	cmd.pr_copy_settings.data.line_time_in_ns = replay_context->line_time_in_ns;
 	cmd.pr_copy_settings.data.flags.bitfields.fec_enable_status = (link->fec_state == dc_link_fec_enabled);

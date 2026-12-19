@@ -8,8 +8,7 @@
 #include "dc_spl_types.h"
 
 struct scale_ratio_to_reg_value_lookup {
-	int numer;
-	int denom;
+	long long scale_ratio;
 	const uint32_t reg_value;
 };
 

@@ -366,8 +366,10 @@ int amdgpu_mes_suspend(struct amdgpu_device *adev, u32 xcc_id)
 	amdgpu_mes_lock(&adev->mes);
 	r = adev->mes.funcs->suspend_gang(&adev->mes, &input);
 	amdgpu_mes_unlock(&adev->mes);
-	if (r)
+	if (r) {
 		dev_err(adev->dev, "failed to suspend all gangs");
+		amdgpu_hws_hang_halt(AMDGPU_HWS_HALT_MES_SUSPEND);
+	}
 
 	return r;
 }
@@ -964,6 +966,15 @@ bool amdgpu_mes_queue_reset_by_mes_supported(struct amdgpu_device *adev)
 	return (ip_maj == 11 && mes_sched >= 0x8c) ||
 		((ip_maj == 12 && ip_min == 0) && mes_sched >= 0x8d) ||
 		((ip_maj == 12 && ip_min == 1) && mes_sched >= 0x7b);
+}
+
+bool amdgpu_mes_remove_all_process_queues_supported(struct amdgpu_device *adev)
+{
+	u32 ip_maj = IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0));
+	u32 ip_min = IP_VERSION_MIN(amdgpu_ip_version(adev, GC_HWIP, 0));
+	u32 mes_sched = adev->mes.sched_version & AMDGPU_MES_VERSION_MASK;
+
+	return ip_maj == 12 && ip_min == 1 && mes_sched >= 0x87;
 }
 
 /* Fix me -- node_id is used to identify the correct MES instances in the future */

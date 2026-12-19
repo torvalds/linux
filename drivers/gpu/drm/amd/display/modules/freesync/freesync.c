@@ -574,7 +574,7 @@ static bool vrr_settings_require_update(struct core_freesync *core_freesync,
 /* v1/v2 packets hold each rate in one byte; saturate instead of wrapping. */
 static unsigned char vrr_refresh_hz_u8(unsigned int refresh_in_uhz)
 {
-	return min((refresh_in_uhz + 500000) / 1000000, 255U);
+	return (unsigned char)min((refresh_in_uhz + 500000) / 1000000, 255U);
 }
 
 static void build_vrr_infopacket_data_v1(const struct mod_vrr_params *vrr,

@@ -2068,6 +2068,7 @@ static enum dc_status enable_link_hdmi_frl(struct pipe_ctx *pipe_ctx)
 	frl_phy_clock_source_id = hdmi_frl_find_matching_phypll(stream->link);
 
 	FRL_INFO("FRL LINK TRAINING:  LTS:P Start\n");
+	hdmi_frl_cycle_link_on_no_timeout_rate_change(stream->link);
 	/* Setup FRL PHY, enable HDMI character clock and HPO link encoder */
 	core_dc->hwss.setup_hdmi_frl_link(stream->link,
 			(pipe_ctx->stream_res.hpo_frl_stream_enc->id - ENGINE_ID_HPO_0),

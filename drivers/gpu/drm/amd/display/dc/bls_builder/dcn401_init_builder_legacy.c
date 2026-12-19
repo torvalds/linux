@@ -177,7 +177,7 @@ static enum bls_builder_result dcn401_validate_dc1_hwseq(struct dc *dc)
 		return BLS_BUILD_ERROR_RESOURCE_MAPPING;
 	if (!dc->debug.disable_clock_gate && !funcs->dcfclk_gating_control)
 		return BLS_BUILD_ERROR_RESOURCE_MAPPING;
-	if (!funcs->init_hpo_hw_control)
+	if (!funcs->setup_hpo_hw_control)
 		return BLS_BUILD_ERROR_RESOURCE_MAPPING;
 
 	return BLS_BUILD_SUCCESS;

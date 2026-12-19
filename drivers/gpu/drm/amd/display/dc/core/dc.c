@@ -4443,7 +4443,7 @@ static void commit_planes_do_stream_update_sequence(struct dc *dc,
 					hwss_add_link_set_dpms_off(&seq_state, dpms_pipe_ctx);
 					/* for dpms, keep acquired resources*/
 					if (dpms_pipe_ctx->stream_res.audio && !dc->debug.az_endpoint_mute_only)
-						hwss_add_disable_audio_stream(&seq_state, dpms_pipe_ctx);
+						hwss_add_audio_az_disable(&seq_state, dpms_pipe_ctx->stream_res.audio);
 
 					hwss_add_dc_set_optimized_required(&seq_state, true);
 

@@ -13,11 +13,13 @@ struct dc_state;
 struct dc_update_scratch_space;
 
 /*
- * Construction-time Core implementation selection. Zero is LEGACY so existing
- * callers that leave dc uninitialized keep production behavior.
+ * Construction-time Core implementation selection. Zero is DEFAULT, which lets
+ * the ASIC choose; ASICs without a Core2 default resolve to LEGACY, so callers
+ * that leave dc_init_data zeroed keep production behavior.
  */
 enum dc2_selection {
-	DC2_SELECTION_LEGACY = 0,
+	DC2_SELECTION_DEFAULT = 0,
+	DC2_SELECTION_LEGACY,
 	DC2_SELECTION_CORE2,
 };
 
@@ -25,6 +27,12 @@ enum dc2_selection {
 enum dc2_init_method {
 	DC2_INIT_METHOD_LEGACY = 0,
 	DC2_INIT_METHOD_WRAPPED,
+};
+
+/* Temporary: picks the commit_state_hw flow for bring-up testing. */
+enum dc2_commit_method {
+	DC2_COMMIT_METHOD_LEGACY = 0,
+	DC2_COMMIT_METHOD_CORE2,
 };
 
 enum dc2_hw_ownership {

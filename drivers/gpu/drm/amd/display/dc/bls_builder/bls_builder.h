@@ -14,10 +14,11 @@
 #include "bls_builder/bls_builder_legacy_init.h"
 #include "pmfw_messenger/pmfw_messenger.h"
 
-#define DC2_BLS_MAX_STEPS 192
+#define DC2_BLS_MAX_STEPS 256
 
 enum bls_builder_result {
 	BLS_BUILD_SUCCESS,
+	BLS_BUILD_MORE_STAGES,
 	BLS_BUILD_ERROR_UNSUPPORTED_STATE_UPDATE,
 	BLS_BUILD_ERROR_RESOURCE_MAPPING,
 };
@@ -36,6 +37,10 @@ enum bls_builder_kind {
 	BLS_BUILDER_IMPERATIVE,
 };
 
+/*
+ * Core builds and runs a builder at most this many times while it returns
+ * BLS_BUILD_MORE_STAGES; a builder still asking for more after that fails.
+ */
 #define BLS_BUILDER_INIT_MAX_STAGE_COUNT 4
 
 struct bls_builder_dpm {

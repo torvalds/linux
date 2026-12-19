@@ -234,16 +234,16 @@ void dcn30_log_color_state(struct dc *dc,
 }
 
 bool dcn30_set_blend_lut(
-	struct dpp *dpp, struct dc_plane_state *plane_state)
+	struct dpp *dpp, const struct dc_transfer_func *blend_func)
 {
 	bool result = true;
 	const struct pwl_params *blend_lut = NULL;
 
-	if (plane_state->cm.blend_func.type == TF_TYPE_HWPWL)
-		blend_lut = &plane_state->cm.blend_func.pwl;
-	else if (plane_state->cm.blend_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
+	if (blend_func->type == TF_TYPE_HWPWL)
+		blend_lut = &blend_func->pwl;
+	else if (blend_func->type == TF_TYPE_DISTRIBUTED_POINTS) {
 		result = cm3_helper_translate_curve_to_degamma_hw_format(
-				&plane_state->cm.blend_func,
+				blend_func,
 				&dpp->regamma_params);
 		if (!result)
 			return result;
@@ -315,36 +315,36 @@ static bool dcn30_set_mpc_shaper_3dlut(struct dpp *dpp, struct mpc *mpc,
 bool dcn30_set_input_transfer_func(struct set_input_transfer_func_params *params)
 {
 	struct dpp *dpp = params->dpp;
-	struct dce_hwseq *hws = params->dc->hwseq;
-	struct dc_plane_state *plane_state = params->plane_state;
+	struct dce_hwseq *hws = params->hws;
+	const struct dc_transfer_func *in_tf = params->in_transfer_func;
 	enum dc_transfer_func_predefined tf;
 	bool result = true;
 	const struct pwl_params *pwl_params = NULL;
 
-	if (dpp == NULL || plane_state == NULL)
+	if (dpp == NULL || in_tf == NULL)
 		return false;
 
 	tf = TRANSFER_FUNCTION_UNITY;
 
-	if (plane_state->in_transfer_func.type == TF_TYPE_PREDEFINED)
-		tf = plane_state->in_transfer_func.tf;
+	if (in_tf->type == TF_TYPE_PREDEFINED)
+		tf = in_tf->tf;
 
 	dpp->funcs->dpp_set_pre_degam(dpp, tf);
 
-	if (plane_state->in_transfer_func.type == TF_TYPE_HWPWL)
-		pwl_params = &plane_state->in_transfer_func.pwl;
-	else if (plane_state->in_transfer_func.type == TF_TYPE_DISTRIBUTED_POINTS &&
-		cm3_helper_translate_curve_to_degamma_hw_format(&plane_state->in_transfer_func,
+	if (in_tf->type == TF_TYPE_HWPWL)
+		pwl_params = &in_tf->pwl;
+	else if (in_tf->type == TF_TYPE_DISTRIBUTED_POINTS &&
+		cm3_helper_translate_curve_to_degamma_hw_format(in_tf,
 								&dpp->degamma_params))
 		pwl_params = &dpp->degamma_params;
 
 	result = dpp->funcs->dpp_program_gamcor_lut(dpp, pwl_params);
 
 	if (dpp->funcs->dpp_program_blnd_lut)
-		hws->funcs.set_blend_lut(dpp, plane_state);
+		hws->funcs.set_blend_lut(dpp, &params->cm->blend_func);
 	if (dpp->funcs->dpp_program_shaper_lut &&
 			dpp->funcs->dpp_program_3dlut)
-		hws->funcs.set_shaper_3dlut(dpp, plane_state);
+		hws->funcs.set_shaper_3dlut(dpp, &params->cm->shaper_func, &params->cm->lut3d_func);
 
 
 	return result;

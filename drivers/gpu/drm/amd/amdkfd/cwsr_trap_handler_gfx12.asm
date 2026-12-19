@@ -124,6 +124,9 @@ var BARRIER_STATE_SIGNAL_SIZE			= 7
 var BARRIER_STATE_MEMBER_OFFSET			= 4
 var BARRIER_STATE_MEMBER_SIZE			= 7
 var BARRIER_STATE_VALID_OFFSET			= 0
+var BARRIER_STATE_ALLOC_OFFSET			= 24
+var BARRIER_STATE_ALLOC_SIZE			= 3
+var BARRIER_STATE_ALLOC_GRANULARITY		= 2
 
 #if RELAXED_SCHEDULING_IN_TRAP
 var TTMP11_SCHED_MODE_SHIFT			= 26
@@ -1253,6 +1256,12 @@ L_RESTORE_NAMED_BARRIER_LOOP:
 	s_wait_kmcnt	0
 	s_add_u32	s_restore_mem_offset, s_restore_mem_offset, 0x4
 
+	// Check if the current barrier is part of the allocated barriers
+	s_bfe_u32	ttmp6, s_restore_tmp, (BARRIER_STATE_ALLOC_OFFSET | (BARRIER_STATE_ALLOC_SIZE << 0x10))
+	s_lshl_b32	ttmp6, ttmp6, BARRIER_STATE_ALLOC_GRANULARITY
+	s_cmp_gt_u32	m0, ttmp6
+	s_cbranch_scc1	L_SKIP_GROUP_BARRIER_RESTORE
+
 	// Restore named barrier member count.
 	s_bfe_u32	exec_lo, s_restore_tmp, (BARRIER_STATE_MEMBER_OFFSET | (BARRIER_STATE_MEMBER_SIZE << 16))
 	s_lshl_b32	exec_lo, exec_lo, S_BARRIER_INIT_MEMBERCNT_SHIFT
@@ -1323,6 +1332,10 @@ L_SKIP_CLUSTER_BARRIER_RESTORE:
 	// ttmp SR memory offset :
 	// - gfx12:   size(VGPR)+size(SGPR)+0x40
 	// - gfx12.5: size(VGPR)+size(SGPR)-0x40
+#if NUM_NAMED_BARRIERS
+	// ttmp6 (s_restore_size) is clobbered when restoring named barriers.
+	get_wave_size2(s_restore_size)
+#endif
 	get_vgpr_size_bytes(s_restore_ttmps_lo, s_restore_size)
 	s_add_u32	s_restore_ttmps_lo, s_restore_ttmps_lo, (get_sgpr_size_bytes() + TTMP_SR_OFFSET_FROM_HWREG)
 	s_add_u32	s_restore_ttmps_lo, s_restore_ttmps_lo, s_restore_base_addr_lo
@@ -1504,7 +1517,7 @@ end
 
 function restore_barrier_signal_count(barrier_id)
 	// extract the saved signal count from s_restore_tmp
-	s_lshr_b32	s_restore_tmp, s_restore_tmp, BARRIER_STATE_SIGNAL_OFFSET
+	s_bfe_u32	s_restore_tmp, s_restore_tmp, (BARRIER_STATE_SIGNAL_OFFSET | (BARRIER_STATE_SIGNAL_SIZE << 0x10))
 
 	// We need to call s_barrier_signal repeatedly to restore the signal count
 	// of the group/cluster barrier. The member count is already initialized.

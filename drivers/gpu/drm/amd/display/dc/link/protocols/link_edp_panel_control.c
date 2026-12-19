@@ -1063,7 +1063,8 @@ bool edp_setup_freesync_replay(struct dc_link *link, const struct dc_stream_stat
 		replay_config.bits.TIMING_DESYNC_ERROR_VERIFICATION = 0;
 		replay_config.bits.STATE_TRANSITION_ERROR_DETECTION = 1;
 		replay_config.bits.FRAME_SKIPPING_ERROR_DETECTION = 1;
-		replay_config.bits.FRAME_SKIPPING_ENABLE = 1;
+		replay_config.bits.FRAME_SKIPPING_ENABLE =
+			link->replay_settings.config.frame_skip_supported ? 1 : 0;
 		dm_helpers_dp_write_dpcd(link->ctx, link,
 			DP_SINK_PR_ENABLE_AND_CONFIGURATION,
 			(uint8_t *)&(replay_config.raw), sizeof(uint8_t));

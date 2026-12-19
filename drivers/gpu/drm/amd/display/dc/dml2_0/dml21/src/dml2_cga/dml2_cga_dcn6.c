@@ -14,6 +14,29 @@ static double cga_dcn6_add_overhead_percent(double clk, double overhead_percent)
 	return clk * (1 + overhead_percent / 100.0);
 }
 
+static double cga_dcn6_scaled_vco_mhz(const struct dml2_clock_granularity_adjuster *adjuster)
+{
+	return math_floor2(adjuster->dispclk_dppclk_vco_speed_mhz, CLOCK_UNIT_GRANULARITY) *
+			DFS_DIVIDER_RANGE_SCALE_FACTOR;
+}
+
+static unsigned int cga_dcn6_max_dfs_dispclk_khz(const struct dml2_clock_granularity_adjuster *adjuster,
+		unsigned int max_dispclk_khz)
+{
+	unsigned int scaled_vco_khz;
+	unsigned int divider;
+
+	if (adjuster->dispclk_dppclk_vco_speed_mhz == 0.0)
+		return max_dispclk_khz;
+
+	scaled_vco_khz = (unsigned int)(cga_dcn6_scaled_vco_mhz(adjuster) * 1000.0 + 0.5);
+	/* The reported DFS clock is floored to kHz. Find the smallest divider
+	 * for which the exact clock is strictly below max_dispclk_khz + 1.
+	 */
+	divider = scaled_vco_khz / (max_dispclk_khz + 1) + 1;
+	return scaled_vco_khz / divider;
+}
+
 static double cga_dcn6_calculate_refclk_mhz(const struct dml2_clock_granularity_adjuster *adjuster,
 		const double *clks_mhz, unsigned int count)
 {
@@ -40,11 +63,11 @@ static double cga_dcn6_calculate_actual_dispclk_mhz(const struct dml2_clock_gran
 	dispclk_with_downspread_mhz = cga_dcn6_add_overhead_percent(dispclk_mhz, adjuster->dcn_downspread_percent);
 	dispclk_with_ramp_margin_mhz = cga_dcn6_add_overhead_percent(
 			dispclk_with_downspread_mhz, adjuster->dispclk_ramp_margin_percent);
-	if (dispclk_with_downspread_mhz <= adjuster->max_dispclk_mhz &&
-			dispclk_with_ramp_margin_mhz > adjuster->max_dispclk_mhz)
-		/* when dispclk with ramp margin is slightly over max, clamp the ramp margin to the max dispclk */
-		return math_floor2(adjuster->max_dispclk_mhz, CLOCK_UNIT_GRANULARITY);
-	else if (dispclk_with_downspread_mhz > adjuster->max_dispclk_mhz)
+	if (dispclk_with_downspread_mhz <= adjuster->max_adjusted_dispclk_mhz &&
+			dispclk_with_ramp_margin_mhz > adjuster->max_adjusted_dispclk_mhz)
+		/* Clamp optional ramp margin to the highest reachable DFS clock. */
+		return adjuster->max_adjusted_dispclk_mhz;
+	else if (dispclk_with_downspread_mhz > adjuster->max_adjusted_dispclk_mhz)
 		return math_floor2(dispclk_with_downspread_mhz, CLOCK_UNIT_GRANULARITY);
 	else
 		return math_floor2(dispclk_with_ramp_margin_mhz, CLOCK_UNIT_GRANULARITY);
@@ -63,8 +86,7 @@ static double cga_dcn6_adjust_to_dfs_clock_value_mhz(const struct dml2_clock_gra
 		/* There are cases when a clock is not needed */
 		return 0;
 
-	vco_speed_scaled_mhz = math_floor2(adjuster->dispclk_dppclk_vco_speed_mhz, 0.001);
-	vco_speed_scaled_mhz *= DFS_DIVIDER_RANGE_SCALE_FACTOR;
+	vco_speed_scaled_mhz = cga_dcn6_scaled_vco_mhz(adjuster);
 	vco_divider = vco_speed_scaled_mhz / clk_mhz;
 	vco_divider = math_floor(vco_divider);
 	adjusted_clock_mhz = vco_speed_scaled_mhz / vco_divider;
@@ -137,11 +159,16 @@ static double cga_dcn6_adjust_dcfclk_deepsleep_mhz(const struct dml2_clock_granu
 
 static void cga_dcn6_initialize(const struct dml2_cga_initialize_in_out *in_out)
 {
+	const struct dml2_clk_table *dispclk = &in_out->soc_bb->clk_table.dispclk;
+
 	in_out->adjuster->dcn_downspread_percent = in_out->soc_bb->dcn_downspread_percent;
 	in_out->adjuster->dispclk_dppclk_vco_speed_mhz = in_out->soc_bb->dispclk_dppclk_vco_speed_mhz;
 	in_out->adjuster->dispclk_ramp_margin_percent = in_out->ip->dispclk_ramp_margin_percent;
+	in_out->adjuster->max_adjusted_dispclk_mhz =
+		cga_dcn6_max_dfs_dispclk_khz(in_out->adjuster,
+				dispclk->clk_values_khz[dispclk->num_clk_values - 1]) / 1000.0;
 	in_out->adjuster->max_dispclk_mhz =
-		in_out->soc_bb->clk_table.dispclk.clk_values_khz[in_out->soc_bb->clk_table.dispclk.num_clk_values - 1] / 1000.0;
+		in_out->adjuster->max_adjusted_dispclk_mhz / (1.0 + in_out->soc_bb->dcn_downspread_percent / 100.0);
 }
 
 void cga_dcn6_create(struct dml2_clock_granularity_adjuster *adjuster)

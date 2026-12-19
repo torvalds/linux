@@ -10,11 +10,11 @@
 
 unsigned int dcn6_calculate_max_vstartup(
 		bool ptoi_supported,
+		bool alt_channel_supported,
 		unsigned int vblank_nom_default_us,
 		const struct dml2_timing_cfg *timing,
-		enum dml2_uclk_pstate_change_strategy pstate_strategy,
 		double write_back_delay_us,
-		unsigned int svp_lines)
+		double uclk_pstate_latency_us)
 {
 	unsigned int vblank_size = 0;
 	unsigned int max_vstartup_lines = 0;
@@ -31,8 +31,11 @@ unsigned int dcn6_calculate_max_vstartup(
 	else
 		max_vstartup_lines = vblank_size - (unsigned int)math_max2(1.0, math_ceil2(write_back_delay_us / line_time_us, 1.0));
 
-	if (pstate_strategy == dml2_uclk_pstate_change_strategy_force_alternate)
-		max_vstartup_lines = (unsigned int)math_min2(max_vstartup_lines, svp_lines);
+	// alt-channel p-state requires limiting max_vstartup_lines to p-state x2
+	if (alt_channel_supported) {
+		max_vstartup_lines = (unsigned int)math_min2(max_vstartup_lines,
+				math_floor2(uclk_pstate_latency_us * 2.0 / line_time_us, 1.0));
+	}
 
 	max_vstartup_lines = (unsigned int)math_min2(max_vstartup_lines, __DML2_CALCS_MAX_VSTARTUP__);
 
@@ -283,11 +286,17 @@ static unsigned int calculate_ub_copy_size_per_plane_per_dpp(const struct dml2_c
 	return (unsigned int)math_ceil2(copy_width * copy_height * byte_per_pixel, 256);
 }
 
+static bool is_alternate_plane(const struct dml2_display_cfg *display_cfg, unsigned int plane_idx)
+{
+	return display_cfg->plane_descriptors[plane_idx].overrides.uclk_pstate_change_strategy ==
+			dml2_uclk_pstate_change_strategy_force_alternate;
+}
+
 /**
  * *****************************************************************************************************************************
- * calculate_alt_copy_time_us: Calculates a tight upper bound for the copy time over all planes and streams
+ * calculate_alt_copy_time_us: Calculates a tight upper bound for the copy time over all alternate planes and streams
  *
- * This function calculates a tight upper bound for the copy time over all planes and streams. This upper bound is "tight"
+ * This function calculates a tight upper bound for the copy time over all alternate planes and streams. This upper bound is "tight"
  * because it does the calculation assuming SVP0 and SVP1 cannot both overlap with prefetch (which potentially has the "most"
  * amount of bytes to copy per dst line).
  *
@@ -310,7 +319,7 @@ static unsigned int calculate_alt_copy_time_us(const struct dml2_core_calcs_calc
     for (i = 0; i < p->display_cfg->num_streams; i++) {
 		vtotal = p->display_cfg->stream_descriptors[i].timing.v_total;
 		for (j = 0; j < p->display_cfg->num_planes; j++) {
-			if (p->display_cfg->plane_descriptors[j].stream_index != i)
+			if (p->display_cfg->plane_descriptors[j].stream_index != i || !is_alternate_plane(p->display_cfg, j))
 				continue;
 			compute_pre_rec_first_hdl(p, false, i, j, &pre_first_hdl, &rec_first_hdl);
 			rec_hdl_delta = p->recout_hdl_delta[j];
@@ -488,6 +497,8 @@ void dcn6_calculate_alternate_params(struct dml2_core_calcs_calculate_alternate_
 		if (p->svp_req_limit[i] * line_time_us > svp_req_lim_us)
 			svp_req_lim_us = p->svp_req_limit[i] * line_time_us;
 		for (j = 0; j < p->display_cfg->num_planes; j++) {
+			if (!is_alternate_plane(p->display_cfg, j))
+				continue;
 			prefetch_time_us = line_time_us * p->dst_y_prefetch[j];
 			if (prefetch_time_us > max_prefetch_time_us)
 				max_prefetch_time_us = prefetch_time_us;
@@ -501,6 +512,9 @@ void dcn6_calculate_alternate_params(struct dml2_core_calcs_calculate_alternate_
 		p->max_prefetch_in_lines[i] = (unsigned int)math_ceil(max_prefetch_time_us / line_time_us);
 		for (j = 0; j < p->display_cfg->num_planes; j++) {
 			if (p->display_cfg->plane_descriptors[j].stream_index == i) {
+				/* only alternate planes are copied, the others sit in blank through svp0 + svp1 */
+				if (!is_alternate_plane(p->display_cfg, j))
+					continue;
 				calculate_swath_params(p, j, false, &swath_params);
 				p->prefetch_swaths[j] = swath_params.prefetch_swaths;
 				p->total_swaths[j] = swath_params.total_swaths;
@@ -1712,6 +1726,8 @@ void dcn6_calculate_pstate_schedule_windows(
 		int num_active_planes,
 		const unsigned int v_blank_start[DML2_MAX_PLANES],
 		const unsigned int v_blank_end[DML2_MAX_PLANES],
+		const unsigned int v_startup[DML2_MAX_PLANES],
+		const unsigned int v_total[DML2_MAX_PLANES],
 		const double otg_vline_time_us[DML2_MAX_PLANES],
 		const double det_fill_delay_us[DML2_MAX_PLANES],
 		const double reserved_vblank_us[DML2_MAX_PLANES],
@@ -1725,6 +1741,7 @@ void dcn6_calculate_pstate_schedule_windows(
 	int det_fill_delay_otg_vlines;
 	int blackout_otg_vlines;
 	int reserved_vblank_otg_vlines;
+	int unallocated_vblank_otg_vlines;
 
 	/**
 	 * Calculate allow start and end for pstate in vactive:
@@ -1739,10 +1756,13 @@ void dcn6_calculate_pstate_schedule_windows(
 		blackout_otg_vlines = (int)(math_ceil(blackout_us / otg_vline_time_us[k]));
 		det_fill_delay_otg_vlines = (int)(math_ceil(det_fill_delay_us[k] / otg_vline_time_us[k]));
 		reserved_vblank_otg_vlines = (int)(math_ceil(reserved_vblank_us[k] / otg_vline_time_us[k]));
+		unallocated_vblank_otg_vlines = v_total[k] - v_blank_start[k] + v_blank_end[k] - v_startup[k];
 
 		/* for vactive only, make relative to vblank end */
 		allow_start_otg_vlines = det_fill_delay_otg_vlines;
-		allow_end_otg_vlines = v_blank_start[k] - v_blank_end[k] - (blackout_otg_vlines - reserved_vblank_otg_vlines);
+		allow_end_otg_vlines = v_blank_start[k] - v_blank_end[k] +
+				unallocated_vblank_otg_vlines -
+				(blackout_otg_vlines - reserved_vblank_otg_vlines);
 
 		/* Convert them back to time since the start of a frame */
 		allow_start_us[k] = allow_start_otg_vlines * otg_vline_time_us[k];

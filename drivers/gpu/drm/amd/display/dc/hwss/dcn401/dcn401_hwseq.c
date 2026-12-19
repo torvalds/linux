@@ -419,21 +419,21 @@ void dcn401_trigger_3dlut_dma_load(struct pipe_ctx *pipe_ctx)
 	}
 }
 
-bool dcn401_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
-				struct hubp *primary_hubp, struct mpc *mpc, int mpcc_id,
-				struct dc_stream_state *stream,
-				struct dc_plane_state *plane_state)
+bool dcn401_set_mcm_luts(const struct set_mcm_luts_params *params)
 {
-	const struct dc_plane_cm *cm = &plane_state->cm;
+	struct dpp *dpp = params->dpp;
+	struct hubp *hubp = params->hubp;
+	struct hubp *primary_hubp = params->primary_hubp;
+	struct mpc *mpc = params->mpc;
+	int mpcc_id = params->mpcc_id;
+	const struct dc_3dlut_dma *cm_lut3d_dma = &params->cm->lut3d_dma;
+	const struct dc_3dlut *lut3d_func = &params->cm->lut3d_func;
 	union mcm_lut_params m_lut_params;
 	struct dc_3dlut_dma lut3d_dma;
 	bool lut_enable;
 	bool lut_bank_a;
 	bool rval;
 	bool result = true;
-
-	(void)dc;
-	(void)stream;
 
 	/* decide LUT bank based on current in use */
 	mpc->funcs->get_lut_mode(mpc, MCM_LUT_1DLUT, mpcc_id, &lut_enable, &lut_bank_a);
@@ -453,17 +453,17 @@ bool dcn401_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
 	mpc->funcs->set_movable_cm_location(mpc, MPCC_MOVABLE_CM_LOCATION_BEFORE, mpcc_id);
 
 	/* 1D LUT */
-	lut_enable = cm->flags.bits.blend_enable != 0u;
-	if (cm->flags.bits.rmcm_enable)
+	lut_enable = params->blend_enable;
+	if (params->rmcm_enable)
 		lut_enable = false;
 
 	memset(&m_lut_params, 0, sizeof(m_lut_params));
 	if (lut_enable) {
-		if (cm->blend_func.type == TF_TYPE_HWPWL)
-			m_lut_params.pwl = &cm->blend_func.pwl;
-		else if (cm->blend_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
-			rval = cm3_helper_translate_curve_to_hw_format(plane_state->ctx,
-					&cm->blend_func,
+		if (params->cm->blend_func.type == TF_TYPE_HWPWL)
+			m_lut_params.pwl = &params->cm->blend_func.pwl;
+		else if (params->cm->blend_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
+			rval = cm3_helper_translate_curve_to_hw_format(dpp->ctx,
+					&params->cm->blend_func,
 					&dpp->regamma_params,
 					false);
 			m_lut_params.pwl = rval ? &dpp->regamma_params : NULL;
@@ -482,18 +482,18 @@ bool dcn401_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
 		mpc->funcs->populate_lut(mpc, MCM_LUT_1DLUT, &m_lut_params, lut_bank_a, mpcc_id);
 
 	/* Shaper */
-	lut_enable = cm->flags.bits.shaper_enable != 0u;
-	if (cm->flags.bits.rmcm_enable)
+	lut_enable = params->shaper_enable;
+	if (params->rmcm_enable)
 		lut_enable = false;
 
 	if (lut_enable) {
 		memset(&m_lut_params, 0, sizeof(m_lut_params));
-		if (cm->shaper_func.type == TF_TYPE_HWPWL)
-			m_lut_params.pwl = &cm->shaper_func.pwl;
-		else if (cm->shaper_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
+		if (params->cm->shaper_func.type == TF_TYPE_HWPWL)
+			m_lut_params.pwl = &params->cm->shaper_func.pwl;
+		else if (params->cm->shaper_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
 			ASSERT(false);
-			rval = cm3_helper_translate_curve_to_hw_format(plane_state->ctx,
-					&cm->shaper_func,
+			rval = cm3_helper_translate_curve_to_hw_format(dpp->ctx,
+					&params->cm->shaper_func,
 					&dpp->shaper_params,
 					true);
 			m_lut_params.pwl = rval ? &dpp->shaper_params : NULL;
@@ -516,15 +516,16 @@ bool dcn401_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
 	*/
 
 	/* 3DLUT */
-	lut_enable = cm->flags.bits.lut3d_enable != 0u;
-	if (cm->flags.bits.rmcm_enable)
+	lut_enable = params->lut3d_enable;
+	if (params->rmcm_enable)
 		lut_enable = false;
 
-	if (lut_enable && cm->flags.bits.lut3d_dma_enable) {
+	if (lut_enable && params->lut3d_dma_enable) {
 		/* Fast (DMA) Load Mode */
 		/* MPC */
 		if (mpc->funcs->program_lut_mode)
-			mpc->funcs->program_lut_mode(mpc, MCM_LUT_3DLUT, lut_enable, lut_bank_a, cm->lut3d_dma.size, mpcc_id);
+			mpc->funcs->program_lut_mode(mpc, MCM_LUT_3DLUT, lut_enable, lut_bank_a,
+					cm_lut3d_dma->size, mpcc_id);
 
 		/* only supports 12 bit */
 		if (mpc->funcs->program_lut_read_write_control)
@@ -537,13 +538,13 @@ bool dcn401_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
 		if (primary_hubp->inst == hubp->inst) {
 			/* only program if this is the primary dpp pipe for the given plane */
 			if (hubp->funcs->hubp_program_3dlut_fl_config)
-				hubp->funcs->hubp_program_3dlut_fl_config(hubp, &cm->lut3d_dma);
+				hubp->funcs->hubp_program_3dlut_fl_config(hubp, cm_lut3d_dma);
 
 			if (hubp->funcs->hubp_program_3dlut_fl_crossbar)
-				hubp->funcs->hubp_program_3dlut_fl_crossbar(hubp, cm->lut3d_dma.format);
+				hubp->funcs->hubp_program_3dlut_fl_crossbar(hubp, cm_lut3d_dma->format);
 
 			if (hubp->funcs->hubp_program_3dlut_fl_addr)
-				hubp->funcs->hubp_program_3dlut_fl_addr(hubp, &cm->lut3d_dma.addr);
+				hubp->funcs->hubp_program_3dlut_fl_addr(hubp, &cm_lut3d_dma->addr);
 
 			if (hubp->funcs->hubp_enable_3dlut_fl) {
 				hubp->funcs->hubp_enable_3dlut_fl(hubp, true);
@@ -555,9 +556,8 @@ bool dcn401_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
 			}
 		} else {
 			/* re-trigger primary HUBP to load 3DLUT */
-			if (primary_hubp->funcs->hubp_enable_3dlut_fl) {
+			if (primary_hubp->funcs->hubp_enable_3dlut_fl)
 				primary_hubp->funcs->hubp_enable_3dlut_fl(primary_hubp, true);
-			}
 
 			/* clear FL setup on this pipe's HUBP */
 			memset(&lut3d_dma, 0, sizeof(lut3d_dma));
@@ -571,8 +571,8 @@ bool dcn401_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
 		/* Legacy (Host) Load Mode */
 		memset(&m_lut_params, 0, sizeof(m_lut_params));
 
-		if (cm->flags.bits.lut3d_enable && cm->lut3d_func.state.bits.initialized) {
-			m_lut_params.lut3d = &cm->lut3d_func.lut_3d;
+		if (params->lut3d_enable && lut3d_func->state.bits.initialized) {
+			m_lut_params.lut3d = &lut3d_func->lut_3d;
 		} else {
 			lut_enable = false;
 		}
@@ -583,7 +583,7 @@ bool dcn401_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
 					MCM_LUT_3DLUT,
 					lut_enable,
 					lut_bank_a,
-					cm->lut3d_func.lut_3d.use_tetrahedral_9 ? CM_LUT_SIZE_999 : CM_LUT_SIZE_171717,
+					lut3d_func->lut_3d.use_tetrahedral_9 ? CM_LUT_SIZE_999 : CM_LUT_SIZE_171717,
 					mpcc_id);
 
 		if (lut_enable) {
@@ -591,7 +591,7 @@ bool dcn401_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
 				mpc->funcs->program_lut_read_write_control(mpc,
 						MCM_LUT_3DLUT,
 						lut_bank_a,
-						cm->lut3d_func.lut_3d.use_12bits ? 12 : 10,
+						lut3d_func->lut_3d.use_12bits ? 12 : 10,
 						mpcc_id);
 
 			if (mpc->funcs->update_3dlut_fast_load_select)
@@ -2521,8 +2521,10 @@ void dcn401_program_pipe_sequence(
 			pipe_ctx->plane_state->update_bits.gamma_change ||
 			pipe_ctx->plane_state->update_bits.lut_3d ||
 			pipe_ctx->update_flags.bits.enable)) {
+		struct set_input_transfer_func_params itf_params;
 
-		hwss_add_dpp_set_input_transfer_func(seq_state, dc, pipe_ctx);
+		hwss_resolve_set_input_transfer_func_params(dc, pipe_ctx, &itf_params);
+		hwss_add_dpp_set_input_transfer_func(seq_state, &itf_params);
 	}
 
 	/* dcn10_translate_regamma_to_hw_format takes 750us to finish

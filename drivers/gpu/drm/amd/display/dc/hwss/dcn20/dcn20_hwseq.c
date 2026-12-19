@@ -723,7 +723,8 @@ void dcn20_plane_atomic_disable(struct dc *dc, struct pipe_ctx *pipe_ctx)
 
 	/* Clearing 3DLUT fast load writes to HUBP, so it must precede hubp_clk_cntl() below */
 	if (hws->funcs.disable_rmcm_luts)
-		hws->funcs.disable_rmcm_luts(dc, pipe_ctx->plane_res.rmcm, hubp, pipe_ctx->plane_res.mpcc_inst);
+		hws->funcs.disable_rmcm_luts(dc->res_pool->rmcm, dc->res_pool->res_cap->num_rmcm,
+				pipe_ctx->plane_res.rmcm, hubp, pipe_ctx->plane_res.mpcc_inst);
 
 	dc->hwss.wait_for_mpcc_disconnect(dc, dc->res_pool, pipe_ctx);
 
@@ -1088,16 +1089,16 @@ bool dcn20_set_output_transfer_func(struct set_output_transfer_func_params *otf_
 }
 
 bool dcn20_set_blend_lut(
-	struct dpp *dpp, struct dc_plane_state *plane_state)
+	struct dpp *dpp, const struct dc_transfer_func *blend_func)
 {
 	bool result = true;
 	const struct pwl_params *blend_lut = NULL;
 
-	if (plane_state->cm.blend_func.type == TF_TYPE_HWPWL)
-		blend_lut = &plane_state->cm.blend_func.pwl;
-	else if (plane_state->cm.blend_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
-		cm_helper_translate_curve_to_hw_format(plane_state->ctx,
-				&plane_state->cm.blend_func,
+	if (blend_func->type == TF_TYPE_HWPWL)
+		blend_lut = &blend_func->pwl;
+	else if (blend_func->type == TF_TYPE_DISTRIBUTED_POINTS) {
+		cm_helper_translate_curve_to_hw_format(dpp->ctx,
+				blend_func,
 				&dpp->regamma_params, false);
 		blend_lut = &dpp->regamma_params;
 	}
@@ -1107,24 +1108,25 @@ bool dcn20_set_blend_lut(
 }
 
 bool dcn20_set_shaper_3dlut(
-	struct dpp *dpp, struct dc_plane_state *plane_state)
+	struct dpp *dpp, const struct dc_transfer_func *shaper_func,
+	const struct dc_3dlut *lut3d_func)
 {
 	bool result = true;
 	const struct pwl_params *shaper_lut = NULL;
 
-	if (plane_state->cm.shaper_func.type == TF_TYPE_HWPWL)
-		shaper_lut = &plane_state->cm.shaper_func.pwl;
-	else if (plane_state->cm.shaper_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
-		cm_helper_translate_curve_to_hw_format(plane_state->ctx,
-				&plane_state->cm.shaper_func,
+	if (shaper_func->type == TF_TYPE_HWPWL)
+		shaper_lut = &shaper_func->pwl;
+	else if (shaper_func->type == TF_TYPE_DISTRIBUTED_POINTS) {
+		cm_helper_translate_curve_to_hw_format(dpp->ctx,
+				shaper_func,
 				&dpp->shaper_params, true);
 		shaper_lut = &dpp->shaper_params;
 	}
 
 	dpp->funcs->dpp_program_shaper_lut(dpp, shaper_lut);
-	if (plane_state->cm.lut3d_func.state.bits.initialized == 1)
+	if (lut3d_func->state.bits.initialized == 1)
 		result = dpp->funcs->dpp_program_3dlut(dpp,
-								&plane_state->cm.lut3d_func.lut_3d);
+								&lut3d_func->lut_3d);
 	else
 		result = dpp->funcs->dpp_program_3dlut(dpp, NULL);
 
@@ -1134,19 +1136,16 @@ bool dcn20_set_shaper_3dlut(
 bool dcn20_set_input_transfer_func(struct set_input_transfer_func_params *params)
 {
 	struct dpp *dpp = params->dpp;
-	struct dc_plane_state *plane_state = params->plane_state;
-	struct dce_hwseq *hws = params->dc->hwseq;
-	const struct dc_transfer_func *tf = NULL;
+	struct dce_hwseq *hws = params->hws;
+	const struct dc_transfer_func *tf = params->in_transfer_func;
 	bool result = true;
 	bool use_degamma_ram = false;
 
-	if (dpp == NULL || plane_state == NULL)
+	if (dpp == NULL || tf == NULL)
 		return false;
 
-	hws->funcs.set_shaper_3dlut(dpp, plane_state);
-	hws->funcs.set_blend_lut(dpp, plane_state);
-
-	tf = &plane_state->in_transfer_func;
+	hws->funcs.set_shaper_3dlut(dpp, &params->cm->shaper_func, &params->cm->lut3d_func);
+	hws->funcs.set_blend_lut(dpp, &params->cm->blend_func);
 
 	if (tf->type == TF_TYPE_HWPWL || tf->type == TF_TYPE_DISTRIBUTED_POINTS)
 		use_degamma_ram = true;

@@ -4682,28 +4682,47 @@ enum dc_status resource_validate_probe_set(struct dc *dc,
 	for (i = 0; i < probe_count; i++) {
 		const struct dc_probe_state *probe = &probes[i];
 		bool supports_polling = false;
-		bool supports_stream = false;
+		bool supports_window = false;
+		bool supports_disallow_pstate = false;
 
 		switch (probe->type) {
-		/* These global probes support a one-frame measurement and reset. */
-		case DC_PROBE_PEAK_MEM_BW:
-		case DC_PROBE_PEAK_MEM_BW_STRESSED:
-		case DC_PROBE_AVG_MEM_BW:
-		case DC_PROBE_MEM_LATENCY:
+		/* This probe supports a one-frame measurement and reset. */
 		case DC_PROBE_PREFETCH_DATA_SIZE:
 			break;
-		/* The urgent counters additionally support polling, and a stream scope. */
+		/* These also support a one-frame measurement with P-state disallowed. */
+		case DC_PROBE_PEAK_MEM_BW:
+		case DC_PROBE_PEAK_MEM_BW_STRESSED:
+		case DC_PROBE_MEM_LATENCY:
+			supports_disallow_pstate = true;
+			break;
+		/* Average bandwidth also supports a one-shot stream window. */
+		case DC_PROBE_AVG_MEM_BW:
+			supports_window = true;
+			supports_disallow_pstate = true;
+			break;
+		/* The urgent counters additionally support polling, and a stream window. */
 		case DC_PROBE_URGENT_ASSERTION_COUNT:
 		case DC_PROBE_URGENT_REQUEST_COUNT:
 			supports_polling = true;
-			supports_stream = true;
+			supports_window = true;
 			break;
 		default:
 			return DC_NOT_SUPPORTED;
 		}
 
-		if (probe->scope.type != DC_PROBE_SCOPE_GLOBAL
-				&& !(probe->scope.type == DC_PROBE_SCOPE_STREAM && supports_stream))
+		if (probe->scope.type != DC_PROBE_SCOPE_GLOBAL && probe->scope.type != DC_PROBE_SCOPE_STREAM)
+			return DC_NOT_SUPPORTED;
+
+		if (dc_probe_scope_is_windowed(&probe->scope) && !supports_window)
+			return DC_NOT_SUPPORTED;
+
+		/* Only a one-shot measurement ends, so only it has a point to allow P-state again. */
+		if (probe->scope.disallow_pstate
+				&& (!supports_disallow_pstate
+					|| probe->target_state != DC_PROBE_MEASURED
+					|| !dc->res_pool->hubbub
+					|| !dc->res_pool->hubbub->funcs
+					|| !dc->res_pool->hubbub->funcs->force_pstate_change_control))
 			return DC_NOT_SUPPORTED;
 
 		switch (probe->target_state) {
@@ -4718,6 +4737,9 @@ enum dc_status resource_validate_probe_set(struct dc *dc,
 				return DC_NOT_SUPPORTED;
 			break;
 		case DC_PROBE_MEASURED:
+			/* A one-shot measurement is timed by the frame edges of a stream. */
+			if (probe->scope.type != DC_PROBE_SCOPE_STREAM)
+				return DC_NOT_SUPPORTED;
 			/* A window must end on a line. Without lines, one whole frame is measured. */
 			if (dc_probe_scope_is_windowed(&probe->scope) && probe->scope.u.stream.end_line == 0)
 				return DC_NOT_SUPPORTED;
@@ -5451,47 +5473,25 @@ static void set_hfvs_info_packet(
 	*info_packet = stream->hfvsif_infopacket;
 }
 
-static void adaptive_sync_override_dp_info_packets_sdp_line_num(
-		const struct dc_crtc_timing *timing,
-		struct enc_sdp_line_num *sdp_line_num,
-		unsigned int vstartup_start)
-{
-	uint32_t asic_blank_start = 0;
-	uint32_t asic_blank_end   = 0;
-	uint32_t v_update = 0;
-
-	const struct dc_crtc_timing *tg = timing;
-
-	/* blank_start = frame end - front porch */
-	asic_blank_start = tg->v_total - tg->v_front_porch;
-
-	/* blank_end = blank_start - active */
-	asic_blank_end = (asic_blank_start - tg->v_border_bottom -
-						tg->v_addressable - tg->v_border_top);
-
-	if (vstartup_start > asic_blank_end) {
-		v_update = (tg->v_total - (vstartup_start - asic_blank_end));
-		sdp_line_num->adaptive_sync_line_num_valid = true;
-		sdp_line_num->adaptive_sync_line_num = (tg->v_total - v_update - 1);
-	} else {
-		sdp_line_num->adaptive_sync_line_num_valid = false;
-		sdp_line_num->adaptive_sync_line_num = 0;
-	}
-}
-
 static void set_adaptive_sync_info_packet(
 		struct dc_info_packet *info_packet,
 		const struct dc_stream_state *stream,
 		struct encoder_info_frame *info_frame,
 		unsigned int vstartup_start)
 {
+	const struct resource_pool *pool = stream->ctx->dc->res_pool;
+
 	if (!stream->adaptive_sync_infopacket.valid)
 		return;
 
-	adaptive_sync_override_dp_info_packets_sdp_line_num(
-			&stream->timing,
-			&info_frame->sdp_line_num,
-			vstartup_start);
+	/* The SDP line depends on where the ASIC's OTG SOF event fires */
+	if (pool->funcs->get_adaptive_sync_sdp_line_num) {
+		pool->funcs->get_adaptive_sync_sdp_line_num(&stream->timing,
+				vstartup_start, &info_frame->sdp_line_num);
+	} else {
+		info_frame->sdp_line_num.adaptive_sync_line_num_valid = false;
+		info_frame->sdp_line_num.adaptive_sync_line_num = 0;
+	}
 
 	*info_packet = stream->adaptive_sync_infopacket;
 }

@@ -261,11 +261,11 @@ static bool dce110_enable_display_power_gating(
 }
 
 static void dce110_prescale_params(struct ipp_prescale_params *prescale_params,
-		const struct dc_plane_state *plane_state)
+		enum surface_pixel_format format)
 {
 	prescale_params->mode = IPP_PRESCALE_MODE_FIXED_UNSIGNED;
 
-	switch (plane_state->format) {
+	switch (format) {
 	case SURFACE_PIXEL_FORMAT_GRPH_RGB565:
 		prescale_params->scale = 0x2082;
 		break;
@@ -293,22 +293,19 @@ static bool
 dce110_set_input_transfer_func(struct set_input_transfer_func_params *params)
 {
 	struct input_pixel_processor *ipp = params->ipp;
-	struct dc_plane_state *plane_state = params->plane_state;
-	const struct dc_transfer_func *tf = NULL;
+	const struct dc_transfer_func *tf = params->in_transfer_func;
 	struct ipp_prescale_params prescale_params = { 0 };
 	bool result = true;
 
-	if (ipp == NULL)
+	if (ipp == NULL || tf == NULL)
 		return false;
 
-	tf = &plane_state->in_transfer_func;
-
-	dce110_prescale_params(&prescale_params, plane_state);
+	dce110_prescale_params(&prescale_params, params->format);
 	ipp->funcs->ipp_program_prescale(ipp, &prescale_params);
 
-	if (!plane_state->gamma_correction.is_identity &&
-			dce_use_lut(plane_state->format))
-		ipp->funcs->ipp_program_input_lut(ipp, &plane_state->gamma_correction);
+	if (!params->gamma_correction->is_identity &&
+			dce_use_lut(params->format))
+		ipp->funcs->ipp_program_input_lut(ipp, params->gamma_correction);
 
 	if (tf->type == TF_TYPE_PREDEFINED) {
 		switch (tf->tf) {

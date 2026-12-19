@@ -73,6 +73,7 @@ struct dml2_core_ip_params {
 	unsigned int max_num_dp2p0_streams;
 	bool dcc_supported;
 	bool ptoi_supported;
+	bool alt_channel_supported;
 	double writeback_max_hscl_ratio;
 	double writeback_max_vscl_ratio;
 	double writeback_min_hscl_ratio;

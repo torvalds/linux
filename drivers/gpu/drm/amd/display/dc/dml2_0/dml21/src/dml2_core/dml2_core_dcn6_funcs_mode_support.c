@@ -860,7 +860,6 @@ void dcn6_ms_calculate_odm_mode(
 {
 	const struct dml2_display_cfg *display_cfg = ctx->display_cfg;
 	const struct dml2_core_ip_params *ip = ctx->ip;
-	const struct dml2_utm_soc_bb *soc_bb = ctx->soc_bb;
 	struct dml2_core_internal_mode_support *inputs = states;
 	struct dml2_core_internal_mode_support *outputs = states;
 	const struct dml2_stream_parameters *stream;
@@ -880,7 +879,7 @@ void dcn6_ms_calculate_odm_mode(
 				stream->output.output_format,
 				stream->output.output_encoder,
 				stream->overrides.odm_mode,
-				((double) soc_bb->max_dispclk_khz / 1000),
+				ctx->clock_adjuster->max_dispclk_mhz,
 				inputs->RequiresDSC[k], // DSCEnable
 				totalNumberOfActiveDPP,
 				ip->max_num_dpp,
@@ -1176,7 +1175,7 @@ bool dcn6_ms_check_dispclk_and_dppclk_support(
 	struct dml2_core_internal_mode_support *outputs = states;
 
 	DML_LOG_FUNC_ENTER();
-	outputs->support.DISPCLK_DPPCLK_Support = (inputs->RequiredDISPCLK <= ((double) soc_bb->max_dispclk_khz / 1000))
+	outputs->support.DISPCLK_DPPCLK_Support = (inputs->RequiredDISPCLK <= ctx->clock_adjuster->max_adjusted_dispclk_mhz)
 			&& (inputs->GlobalDPPCLK <= ((double) soc_bb->max_dppclk_khz / 1000));
 
 	DML_LOG_DEBUG_BOOL(outputs->support.DISPCLK_DPPCLK_Support);
@@ -2398,6 +2397,7 @@ void dcn6_ms_calculate_max_vstartup(
 	struct dml2_core_internal_mode_support *outputs = states;
 	const struct dml2_display_cfg *display_cfg = ctx->display_cfg;
 	const struct dml2_core_ip_params *ip = ctx->ip;
+	const struct dml2_utm_soc_bb *soc_bb = ctx->soc_bb;
 	unsigned int k, stream_index;
 	const struct dml2_stream_parameters *stream;
 
@@ -2408,11 +2408,11 @@ void dcn6_ms_calculate_max_vstartup(
 		stream = &display_cfg->stream_descriptors[stream_index];
 		outputs->MaximumVStartup[k] = get_calcs(ctx)->calculate_max_vstartup(
 				ip->ptoi_supported,
+				ip->alt_channel_supported,
 				ip->vblank_nom_default_us,
 				&stream->timing,
-				display_cfg->plane_descriptors[k].overrides.uclk_pstate_change_strategy,
 				inputs->WritebackDelayTime[k],
-				inputs->svp0_dst_lines[stream_index] + inputs->svp1_dst_lines[stream_index]);
+				soc_bb->power_management_parameters.dram_clk_change_blackout_us);
 		outputs->MaxVStartupLines[k] = outputs->MaximumVStartup[k];
 	}
 	DML_LOG_VERBOSE("DML::%s: k=%u, MaximumVStartup = %u\n", __func__, k, outputs->MaximumVStartup[k]);
@@ -3846,6 +3846,7 @@ void dcn6_ms_calculate_pstate_schedule_windows(
 	struct dml2_core_calcs_mode_support_locals *dummies = ctx->dummies;
 	unsigned int *v_blank_start = dummies->dummy_integer_array[0];
 	unsigned int *v_blank_end = dummies->dummy_integer_array[1];
+	unsigned int *v_total = dummies->dummy_integer_array[2];
 	double *otg_vline_time_us = dummies->dummy_double_array[0];
 	double *reserved_vblank_us = dummies->dummy_double_array[1];
 	const struct dml2_plane_parameters *plane = NULL;
@@ -3858,6 +3859,7 @@ void dcn6_ms_calculate_pstate_schedule_windows(
 		stream = &display_cfg->stream_descriptors[plane->stream_index];
 		v_blank_start[k] = stream->timing.v_blank_end + stream->timing.v_active;
 		v_blank_end[k] = stream->timing.v_blank_end;
+		v_total[k] = stream->timing.v_total;
 		otg_vline_time_us[k] = (double)stream->timing.h_total / stream->timing.pixel_clock_khz * 1000.0;
 		reserved_vblank_us[k] = plane->overrides.reserved_vblank_time_ns / 1000.0;
 	}
@@ -3868,6 +3870,8 @@ void dcn6_ms_calculate_pstate_schedule_windows(
 			display_cfg->num_planes,
 			v_blank_start,
 			v_blank_end,
+			inputs->MaxVStartupLines,
+			v_total,
 			otg_vline_time_us,
 			inputs->pstate_vactive_det_fill_delay_us[dml2_pstate_type_fclk],
 			reserved_vblank_us,
@@ -3883,6 +3887,8 @@ void dcn6_ms_calculate_pstate_schedule_windows(
 			display_cfg->num_planes,
 			v_blank_start,
 			v_blank_end,
+			inputs->MaxVStartupLines,
+			v_total,
 			otg_vline_time_us,
 			inputs->pstate_vactive_det_fill_delay_us[dml2_pstate_type_ppt],
 			reserved_vblank_us,
@@ -3900,6 +3906,8 @@ void dcn6_ms_calculate_pstate_schedule_windows(
 			display_cfg->num_planes,
 			v_blank_start,
 			v_blank_end,
+			inputs->MaxVStartupLines,
+			v_total,
 			otg_vline_time_us,
 			inputs->pstate_vactive_det_fill_delay_us[dml2_pstate_type_temp_read],
 			reserved_vblank_us,

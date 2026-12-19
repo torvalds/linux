@@ -274,6 +274,37 @@ static void dm_test_apply_edid_quirks_disable_second_tile(struct kunit *test)
 }
 
 /**
+ * dm_test_apply_edid_quirks_manage_secondary_link - Test Apple XDR IDs
+ * @test: The KUnit test context
+ */
+static void dm_test_apply_edid_quirks_manage_secondary_link(struct kunit *test)
+{
+	static const u32 panel_ids[] = {
+		drm_edid_encode_panel_id('A', 'P', 'P', 0xAE22),
+		drm_edid_encode_panel_id('A', 'P', 'P', 0xAE2E),
+	};
+	struct dc_edid_caps edid_caps = {0};
+	struct dc_link *link = dm_test_quirk_link(test);
+	struct amdgpu_dm_connector *aconnector = link->priv;
+	struct edid *unknown_edid;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(panel_ids); i++) {
+		struct edid *edid = dm_test_edid_with_panel_id(test, panel_ids[i]);
+
+		aconnector->manage_secondary_link = false;
+		apply_edid_quirks(link, edid, &edid_caps);
+		KUNIT_EXPECT_TRUE(test, aconnector->manage_secondary_link);
+	}
+
+	aconnector->manage_secondary_link = true;
+	unknown_edid = dm_test_edid_with_panel_id(test,
+						  drm_edid_encode_panel_id('X', 'Y', 'Z', 0));
+	apply_edid_quirks(link, unknown_edid, &edid_caps);
+	KUNIT_EXPECT_FALSE(test, aconnector->manage_secondary_link);
+}
+
+/**
  * dm_test_apply_edid_quirks_force_freesync_min_60 - Test Lenovo G34w-30 FreeSync min quirk
  * @test: The KUnit test context
  */
@@ -4865,6 +4896,7 @@ static struct kunit_case amdgpu_dm_helpers_test_cases[] = {
 	KUNIT_CASE(dm_test_apply_edid_quirks_dpcd_poweroff_delay),
 	KUNIT_CASE(dm_test_apply_edid_quirks_disable_fams),
 	KUNIT_CASE(dm_test_apply_edid_quirks_remove_sink_ext_caps),
+	KUNIT_CASE(dm_test_apply_edid_quirks_manage_secondary_link),
 	KUNIT_CASE(dm_test_apply_edid_quirks_disable_colorimetry),
 	KUNIT_CASE(dm_test_apply_edid_quirks_psr_phy_power_down),
 	KUNIT_CASE(dm_test_apply_edid_quirks_skip_phy_ssc),

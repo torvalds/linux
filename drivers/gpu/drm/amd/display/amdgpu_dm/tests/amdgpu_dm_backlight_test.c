@@ -1381,10 +1381,29 @@ static void dm_test_brightness_to_user_above_max(struct kunit *test)
 
 	get_brightness_range(&caps, &min, &max);
 
-	/* brightness above max → result > max (linear extrapolation) */
+	/* brightness above max → clamped to max */
 	result = convert_brightness_to_user(&caps, max + 1000);
 
-	KUNIT_EXPECT_GT(test, result, max);
+	KUNIT_EXPECT_EQ(test, result, max);
+}
+
+/**
+ * dm_test_brightness_to_user_aux_above_max - Test AUX brightness to user above max
+ * @test: The KUnit test context
+ */
+static void dm_test_brightness_to_user_aux_above_max(struct kunit *test)
+{
+	struct amdgpu_dm_backlight_caps caps = {};
+	unsigned int min, max;
+
+	caps.aux_support = true;
+	caps.aux_min_input_signal = 1;
+	caps.aux_max_input_signal = 512;
+
+	get_brightness_range(&caps, &min, &max);
+
+	/* panel-reported average far above max must not wrap in the u32 result */
+	KUNIT_EXPECT_EQ(test, convert_brightness_to_user(&caps, U32_MAX), max);
 }
 
 /**
@@ -1941,6 +1960,7 @@ static struct kunit_case dm_backlight_test_cases[] = {
 	KUNIT_CASE(dm_test_brightness_to_millipercent_pwm),
 	KUNIT_CASE(dm_test_millipercent_to_user_pwm),
 	KUNIT_CASE(dm_test_brightness_to_user_above_max),
+	KUNIT_CASE(dm_test_brightness_to_user_aux_above_max),
 	KUNIT_CASE(dm_test_brightness_range_zero_signals),
 	/* amdgpu_dm_backlight_fill_props */
 	KUNIT_CASE(dm_test_backlight_fill_props_ac_linear),

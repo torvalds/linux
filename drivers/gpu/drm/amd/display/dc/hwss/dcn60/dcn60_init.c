@@ -44,6 +44,7 @@ static const struct hw_sequencer_funcs dcn60_funcs = {
 	.disable_plane = dcn20_disable_plane,
 	.disable_plane_sequence = dcn401_disable_plane_sequence,
 	.build_pipe_control_lock_sequence = dcn20_build_pipe_control_lock_sequence,
+	.build_cursor_lock_sequence = dcn10_build_cursor_lock_sequence,
 	.tg_lock = dcn20_tg_lock,
 	.interdependent_update_lock = dcn401_interdependent_update_lock,
 	.cursor_lock = dcn10_cursor_lock,

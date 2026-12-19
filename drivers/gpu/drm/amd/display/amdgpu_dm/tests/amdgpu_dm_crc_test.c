@@ -581,7 +581,7 @@ static void dm_test_crtc_set_crc_source_none_no_stream(struct kunit *test)
 
 	ret = amdgpu_dm_crtc_set_crc_source(&acrtc->base, "none");
 
-	KUNIT_EXPECT_EQ(test, ret, -EINVAL);
+	KUNIT_EXPECT_EQ(test, ret, 0);
 	KUNIT_EXPECT_EQ(test, acrtc->dm_irq_params.crc_src,
 			AMDGPU_DM_PIPE_CRC_SOURCE_NONE);
 	KUNIT_EXPECT_EQ(test, dm_state->crc_skip_count, 0);
@@ -618,7 +618,7 @@ static void dm_test_crtc_set_crc_source_none_commit(struct kunit *test)
 
 	ret = amdgpu_dm_crtc_set_crc_source(&acrtc->base, "none");
 
-	KUNIT_EXPECT_EQ(test, ret, -EINVAL);
+	KUNIT_EXPECT_EQ(test, ret, 0);
 	KUNIT_EXPECT_EQ(test, dm_state->crc_skip_count, 0);
 }
 

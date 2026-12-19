@@ -703,6 +703,7 @@ static const struct hubbub_funcs hubbub21_funcs = {
 	.allow_self_refresh_control = hubbub1_allow_self_refresh_control,
 	.apply_DEDCN21_147_wa = hubbub21_apply_DEDCN21_147_wa,
 	.hubbub_read_state = hubbub2_read_state,
+	.global_timer_enable = dcn10_hubbub_global_timer_enable,
 };
 
 void hubbub21_construct(struct dcn20_hubbub *hubbub,

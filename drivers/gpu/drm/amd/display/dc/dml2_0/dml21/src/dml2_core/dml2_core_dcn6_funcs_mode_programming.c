@@ -650,6 +650,18 @@ static uint8_t dml2_swizzle_mode_to_sw_swizzle_mode(enum dml2_swizzle_mode tilin
 	return sw_swizzle_mode;
 }
 
+static bool dcn6_is_alternate_in_use(const struct dml2_display_cfg_programming *programming)
+{
+	unsigned int i;
+
+	for (i = 0; i < programming->display_config.num_streams; i++) {
+		if (programming->stream_programming[i].uclk_pstate_method == dml2_pstate_method_alternate)
+			return true;
+	}
+
+	return false;
+}
+
 static void dcn6_populate_fams2_programming(const struct dml2_core_internal_display_mode_lib *mode_lib,
 		const struct dml2_display_solution *solution,
 		struct dml2_display_cfg_programming *programming,
@@ -662,6 +674,8 @@ static void dcn6_populate_fams2_programming(const struct dml2_core_internal_disp
 	const struct dml2_stream_parameters *stream_descriptor = &disp_cfg->stream_descriptors[main_stream_index];
 	const struct dml2_plane_parameters *plane_descriptor;
 	const struct dml2_pstate_meta *stream_pstate_meta = &uclk_params->stream_pstate_meta[main_stream_index];
+	const struct dml2_pstate_drr_meta *drr_meta = dcn6_is_alternate_in_use(programming) ?
+			&stream_pstate_meta->method_drr_with_alt : &stream_pstate_meta->method_drr;
 
 	struct dmub_fams2_cmd_stream_static_base_state *base_programming = &fams2_base_programming->stream_v1.base;
 	union dmub_fams2_stream_static_sub_state_v2 *sub_programming = &programming->stream_programming[main_stream_index].fams2_sub_params_v2;
@@ -738,13 +752,13 @@ static void dcn6_populate_fams2_programming(const struct dml2_core_internal_disp
 		/* drr */
 		base_programming->type = FAMS2_STREAM_TYPE_DRR;
 		sub_programming->drr.programming_delay_otg_vlines =
-			(uint8_t)stream_pstate_meta->method_drr.programming_delay_otg_vlines;
+			(uint8_t)drr_meta->programming_delay_otg_vlines;
 		sub_programming->drr.nom_stretched_vtotal =
-			(uint16_t)stream_pstate_meta->method_drr.stretched_vtotal;
+			(uint16_t)drr_meta->stretched_vtotal;
 		base_programming->allow_start_otg_vline =
-			(uint16_t)stream_pstate_meta->method_drr.common.allow_start_otg_vline;
+			(uint16_t)drr_meta->common.allow_start_otg_vline;
 		base_programming->allow_end_otg_vline =
-			(uint16_t)stream_pstate_meta->method_drr.common.allow_end_otg_vline;
+			(uint16_t)drr_meta->common.allow_end_otg_vline;
 		/* drr only clamps to vtotal min for single display */
 		base_programming->config.bits.clamp_vtotal_min = disp_cfg->num_streams == 1;
 		sub_programming->drr.only_stretch_if_required = true;
