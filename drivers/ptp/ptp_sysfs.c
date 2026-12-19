@@ -62,7 +62,7 @@ static ssize_t extts_enable_store(struct device *dev,
 
 	if (mutex_lock_interruptible(&ptp->pincfg_mux))
 		return -ERESTARTSYS;
-	err = ops->enable(ops, &req, enable ? 1 : 0);
+	err = ptp_extts_enable(ptp, &req, enable);
 	mutex_unlock(&ptp->pincfg_mux);
 	if (err)
 		goto out;
