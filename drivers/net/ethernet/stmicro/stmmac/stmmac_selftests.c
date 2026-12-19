@@ -621,6 +621,7 @@ static int stmmac_test_hfilt(struct stmmac_priv *priv)
 	if (ret)
 		return ret;
 
+	stmmac_set_rx_mode(priv->dev);
 	attr.dst = gd_addr;
 
 	/* Shall receive packet */
@@ -636,6 +637,7 @@ static int stmmac_test_hfilt(struct stmmac_priv *priv)
 
 cleanup:
 	dev_mc_del(priv->dev, gd_addr);
+	stmmac_set_rx_mode(priv->dev);
 	return ret;
 }
 
@@ -665,6 +667,7 @@ static int stmmac_test_pfilt(struct stmmac_priv *priv)
 	if (ret)
 		return ret;
 
+	stmmac_set_rx_mode(priv->dev);
 	attr.dst = gd_addr;
 
 	/* Shall receive packet */
@@ -680,6 +683,7 @@ static int stmmac_test_pfilt(struct stmmac_priv *priv)
 
 cleanup:
 	dev_uc_del(priv->dev, gd_addr);
+	stmmac_set_rx_mode(priv->dev);
 	return ret;
 }
 
@@ -711,6 +715,7 @@ static int stmmac_test_mcfilt(struct stmmac_priv *priv)
 	if (ret)
 		return ret;
 
+	stmmac_set_rx_mode(priv->dev);
 	attr.dst = uc_addr;
 
 	/* Shall receive packet */
@@ -726,6 +731,7 @@ static int stmmac_test_mcfilt(struct stmmac_priv *priv)
 
 cleanup:
 	dev_uc_del(priv->dev, uc_addr);
+	stmmac_set_rx_mode(priv->dev);
 	return ret;
 }
 
@@ -757,6 +763,7 @@ static int stmmac_test_ucfilt(struct stmmac_priv *priv)
 	if (ret)
 		return ret;
 
+	stmmac_set_rx_mode(priv->dev);
 	attr.dst = mc_addr;
 
 	/* Shall receive packet */
@@ -772,6 +779,7 @@ static int stmmac_test_ucfilt(struct stmmac_priv *priv)
 
 cleanup:
 	dev_mc_del(priv->dev, mc_addr);
+	stmmac_set_rx_mode(priv->dev);
 	return ret;
 }
 
