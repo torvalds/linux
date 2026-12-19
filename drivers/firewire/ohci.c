@@ -3258,6 +3258,7 @@ static void ohci_free_iso_context(struct fw_iso_context *base)
 	int index;
 
 	ohci_stop_iso(base);
+	disable_work_sync(&base->work);
 	context_release(&ctx->context);
 
 	if (base->type != FW_ISO_CONTEXT_RECEIVE_MULTICHANNEL) {

@@ -1,6 +1,6 @@
 What:		video1394 (a.k.a. "OHCI-1394 Video support" for FireWire)
 Date:		May 2010 (scheduled), finally removed in kernel v2.6.37
-Contact:	linux1394-devel@lists.sourceforge.net
+Contact:	linux1394@lists.linux.dev
 Description:
 	/dev/video1394/* were character device files, one for each FireWire
 	controller, which were used for isochronous I/O.  It was added as an

@@ -1,6 +1,6 @@
 What:		raw1394 (a.k.a. "Raw IEEE1394 I/O support" for FireWire)
 Date:		May 2010 (scheduled), finally removed in kernel v2.6.37
-Contact:	linux1394-devel@lists.sourceforge.net
+Contact:	linux1394@lists.linux.dev
 Description:
 	/dev/raw1394 was a character device file that allowed low-level
 	access to FireWire buses.  Its major drawbacks were its inability
