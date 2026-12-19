@@ -457,10 +457,10 @@ static void cdc_ncm_update_rxtx_max(struct usbnet *dev, u32 new_rx, u32 new_tx)
 			dev_kfree_skb_any(ctx->tx_curr_skb);
 			ctx->tx_curr_skb = NULL;
 		}
-		ctx->tx_max = val;
+		WRITE_ONCE(ctx->tx_max, val);
 		netif_tx_unlock_bh(dev->net);
 	} else {
-		ctx->tx_max = val;
+		WRITE_ONCE(ctx->tx_max, val);
 	}
 
 	dev->hard_mtu = ctx->tx_max;
@@ -1242,8 +1242,10 @@ cdc_ncm_fill_tx_frame(struct usbnet *dev, struct sk_buff *skb, __le32 sign)
 
 	/* allocate a new OUT skb */
 	if (!skb_out) {
+		u32 tx_max = READ_ONCE(ctx->tx_max);
+
 		if (ctx->tx_low_mem_val == 0) {
-			ctx->tx_curr_size = ctx->tx_max;
+			ctx->tx_curr_size = tx_max;
 			skb_out = alloc_skb(ctx->tx_curr_size, GFP_ATOMIC);
 			/* If the memory allocation fails we will wait longer
 			 * each time before attempting another full size
@@ -1252,7 +1254,8 @@ cdc_ncm_fill_tx_frame(struct usbnet *dev, struct sk_buff *skb, __le32 sign)
 			 */
 			if (skb_out == NULL) {
 				/* If even the smallest allocation fails, abort. */
-				if (ctx->tx_curr_size == USB_CDC_NCM_NTB_MIN_OUT_SIZE)
+				if (ctx->tx_curr_size <=
+				    USB_CDC_NCM_NTB_MIN_OUT_SIZE)
 					goto alloc_failed;
 				ctx->tx_low_mem_max_cnt = min(ctx->tx_low_mem_max_cnt + 1,
 							      (unsigned)CDC_NCM_LOW_MEM_MAX_CNT);
@@ -1269,6 +1272,10 @@ cdc_ncm_fill_tx_frame(struct usbnet *dev, struct sk_buff *skb, __le32 sign)
 					(u32)USB_CDC_NCM_NTB_MIN_OUT_SIZE);
 			else
 				ctx->tx_curr_size = USB_CDC_NCM_NTB_MIN_OUT_SIZE;
+			ctx->tx_curr_size = min(ctx->tx_curr_size, tx_max);
+			if (ctx->tx_curr_size < tx_max &&
+			    ctx->tx_curr_size % dev->maxpacket == 0)
+				ctx->tx_curr_size++;
 			skb_out = alloc_skb(ctx->tx_curr_size, GFP_ATOMIC);
 
 			/* No allocation possible so we will abort */
