@@ -28,13 +28,19 @@ struct task_struct;
 static inline unsigned long array_index_mask_nospec(unsigned long index,
 						    unsigned long size)
 {
+	unsigned long mask;
+
 	/*
 	 * Always calculate and emit the mask even if the compiler
 	 * thinks the mask is not needed. The compiler does not take
 	 * into account the value of @index under speculation.
 	 */
 	OPTIMIZER_HIDE_VAR(index);
-	return ~(long)(index | (size - 1UL - index)) >> (BITS_PER_LONG - 1);
+	mask = ~(long)(index | (size - 1UL - index)) >> (BITS_PER_LONG - 1);
+
+	/* Knowing it's 0 or ~0, the compiler could turn uses into branches */
+	OPTIMIZER_HIDE_VAR(mask);
+	return mask;
 }
 #endif
 
