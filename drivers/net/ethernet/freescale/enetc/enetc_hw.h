@@ -2,6 +2,7 @@
 /* Copyright 2017-2019 NXP */
 
 #include <linux/bitops.h>
+#include <linux/math64.h>
 
 #define ENETC_MM_VERIFY_SLEEP_US	USEC_PER_MSEC
 #define ENETC_MM_VERIFY_RETRIES		3
@@ -415,6 +416,7 @@ enum enetc_bdr_type {TX, RX};
 #define ENETC_REV_4_1		0X0401
 #define ENETC_REV_4_3		0x0403
 #define ENETC_REV_4_4		0x0404
+#define ENETC_REV_4_6		0x0406
 
 #define ENETC_G_EIPBRR1		0x0bfc
 #define ENETC_G_EPFBLPR(n)	(0xd00 + 4 * (n))
@@ -1049,13 +1051,14 @@ struct enetc_cbd {
 	u8 status_flags;
 };
 
+#define ENETC_CLK_133M		133333333ULL
 #define ENETC_CLK_333M		333000000ULL
 #define ENETC_CLK_400M		400000000ULL
 #define ENETC_CLK_500M		500000000ULL
 
 static inline u32 enetc_cycles_to_usecs(u32 cycles, u64 clk_freq)
 {
-	return (u32)div_u64(cycles * 1000000ULL, clk_freq);
+	return (u32)DIV_ROUND_CLOSEST_ULL(cycles * 1000000ULL, clk_freq);
 }
 
 static inline u32 enetc_usecs_to_cycles(u32 usecs, u64 clk_freq)
