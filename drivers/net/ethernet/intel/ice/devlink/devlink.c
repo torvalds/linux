@@ -705,6 +705,7 @@ void ice_tear_down_devlink_rate_tree(struct ice_pf *pf)
 	}
 	mutex_unlock(&pf->vfs.table_lock);
 
+	ice_devlink_rate_clear_tx_topology(ice_get_main_vsi(pf));
 	devl_rate_nodes_destroy(devlink);
 	devl_unlock(devlink);
 }
@@ -843,7 +844,9 @@ void ice_devlink_rate_clear_tx_topology(struct ice_vsi *vsi)
 	struct ice_port_info *pi = vsi->port_info;
 
 	mutex_lock(&pi->sched_lock);
-	ice_clear_rate_nodes(pi->root->children[0]);
+	/* the Tx scheduler tree is gone during a reset */
+	if (pi->port_state == ICE_SCHED_PORT_STATE_READY)
+		ice_clear_rate_nodes(pi->root->children[0]);
 	mutex_unlock(&pi->sched_lock);
 }
 
@@ -999,11 +1002,14 @@ static int ice_devlink_rate_node_del(struct devlink_rate *rate_node, void *priv,
 	struct ice_sched_node *node, *tc_node;
 	struct ice_port_info *pi;
 
+	if (!extack)
+		return 0;
+
 	pi = ice_get_pi_from_dev_rate(rate_node);
 	tc_node = pi->root->children[0];
 	node = priv;
 
-	if (!rate_node->parent || !node || tc_node == node || !extack)
+	if (!rate_node->parent || !node || tc_node == node)
 		return 0;
 
 	if (!ice_enable_custom_tx(devlink_priv(rate_node->devlink)))
@@ -1152,11 +1158,11 @@ static int ice_devlink_set_parent(struct devlink_rate *devlink_rate,
 	u32 node_teid;
 	int status;
 
-	tc_node = pi->root->children[0];
-	node = priv;
-
 	if (!extack)
 		return 0;
+
+	tc_node = pi->root->children[0];
+	node = priv;
 
 	if (!ice_enable_custom_tx(devlink_priv(devlink_rate->devlink)))
 		return -EBUSY;
