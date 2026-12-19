@@ -480,6 +480,7 @@ static int mctp_register_netdevice(struct net_device *dev,
 				   enum mctp_phys_binding binding)
 {
 	struct mctp_dev *mdev;
+	int rc;
 
 	mdev = mctp_add_dev(dev);
 	if (IS_ERR(mdev))
@@ -488,7 +489,11 @@ static int mctp_register_netdevice(struct net_device *dev,
 	mdev->ops = ops;
 	mdev->binding = binding;
 
-	return register_netdevice(dev);
+	rc = register_netdevice(dev);
+	if (rc)
+		mctp_unregister(dev);
+
+	return rc;
 }
 
 int mctp_register_netdev(struct net_device *dev,
@@ -562,3 +567,7 @@ void __exit mctp_device_exit(void)
 	rtnl_af_unregister(&mctp_af_ops);
 	unregister_netdevice_notifier(&mctp_dev_nb);
 }
+
+#if IS_ENABLED(CONFIG_MCTP_TEST)
+#include "test/device-test.c"
+#endif
