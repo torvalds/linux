@@ -288,6 +288,7 @@ static int sparx5_tc_flower_action_check(struct vcap_control *vctrl,
 	struct flow_rule *rule = flow_cls_offload_flow_rule(fco);
 	struct flow_action_entry *actent, *last_actent = NULL;
 	struct flow_action *act = &rule->action;
+	struct vcap_admin *admin;
 	u64 action_mask = 0;
 	int idx;
 
@@ -314,8 +315,10 @@ static int sparx5_tc_flower_action_check(struct vcap_control *vctrl,
 	 */
 	if (last_actent->id == FLOW_ACTION_GOTO) {
 		/* Check if the destination chain is in one of the VCAPs */
+		admin = vcap_find_admin(vctrl, last_actent->chain_index);
 		if (!vcap_is_next_lookup(vctrl, fco->common.chain_index,
-					 last_actent->chain_index)) {
+					 last_actent->chain_index) ||
+		    (admin && admin->vtype == VCAP_TYPE_LPM)) {
 			NL_SET_ERR_MSG_MOD(fco->common.extack,
 					   "Invalid goto chain");
 			return -EINVAL;
@@ -1569,7 +1572,7 @@ int sparx5_tc_flower(struct net_device *ndev, struct flow_cls_offload *fco,
 	/* Get vcap instance from the chain id */
 	vctrl = port->sparx5->vcap_ctrl;
 	admin = vcap_find_admin(vctrl, fco->common.chain_index);
-	if (!admin) {
+	if (!admin || admin->vtype == VCAP_TYPE_LPM) {
 		NL_SET_ERR_MSG_MOD(fco->common.extack, "Invalid chain");
 		return err;
 	}
