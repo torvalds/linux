@@ -27,6 +27,7 @@
 #include <net/sock.h>
 #include <net/route.h>
 #include <net/tcp_states.h>
+#include <net/transp_v6.h>
 #include <net/netns/hash.h>
 
 #include <linux/refcount.h>
@@ -363,6 +364,13 @@ static inline bool inet_match(const struct net *net, const struct sock *sk,
 	    READ_ONCE(sk->sk_portpair) != ports ||
 	    sk->sk_addrpair != cookie)
 	        return false;
+
+#if IS_ENABLED(CONFIG_IPV6)
+	if (unlikely(sk->sk_rcv_saddr == LOOPBACK4_IPV6) &&
+	    sk->sk_family == AF_INET6 &&
+	    !ipv6_addr_v4mapped(&sk->sk_v6_daddr))
+		return false;
+#endif
 
 	/* READ_ONCE() paired with WRITE_ONCE() in sock_bindtoindex_locked() */
 	return inet_sk_bound_dev_eq(net, READ_ONCE(sk->sk_bound_dev_if), dif,
