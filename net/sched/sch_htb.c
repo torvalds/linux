@@ -1809,6 +1809,11 @@ static int htb_change_class(struct Qdisc *sch, u32 classid,
 	if (!hopt->rate.rate || !hopt->ceil.rate)
 		goto failure;
 
+	if (hopt->quantum > INT_MAX) {
+		NL_SET_ERR_MSG_MOD(extack, "quantum exceeds INT_MAX");
+		goto failure;
+	}
+
 	if (q->offload) {
 		/* Options not supported by the offload. */
 		if (hopt->rate.overhead || hopt->ceil.overhead) {
