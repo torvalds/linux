@@ -54,9 +54,9 @@ void bnge_fill_hw_rss_tbl(struct bnge_net *bn, struct bnge_vnic_info *vnic)
 		else
 			j = bd->rss_indir_tbl[i];
 
-		/* Defensive fallback: custom contexts with stale indices are
-		 * invalidated via ethtool_rxfh_context_lost() during ring
-		 * reduction. Clamp here to prevent out-of-bounds array reads.
+		/* Ring reservation validates additional RSS contexts before
+		 * accepting a different RX ring count. Keep the index within
+		 * the allocated RX ring array here as well.
 		 */
 		if (j >= bd->rx_nr_rings)
 			j = ethtool_rxfh_indir_default(i, bd->rx_nr_rings);
@@ -245,86 +245,40 @@ void bnge_hwrm_realloc_rss_ctx_vnic(struct bnge_net *bn)
 	mutex_unlock(&bn->netdev->ethtool->rss_lock);
 }
 
-void bnge_check_rss_ctxs_lost(struct bnge_dev *bd, u16 new_rx_rings)
+int bnge_check_rss_ctxs_rings(struct bnge_dev *bd, u16 new_rx_rings)
 {
 	struct ethtool_rxfh_context *ctx;
 	unsigned long context;
-	struct bnge_net *bn;
+	u32 tbl_size;
+	int rc = 0;
 
 	if (!bd->netdev)
-		return;
+		return 0;
 
-	bn = netdev_priv(bd->netdev);
+	tbl_size = bnge_cal_nr_rss_ctxs(new_rx_rings) * BNGE_RSS_TABLE_ENTRIES;
 	mutex_lock(&bd->netdev->ethtool->rss_lock);
 	xa_for_each(&bd->netdev->ethtool->rss_ctx, context, ctx) {
-		struct bnge_rss_ctx *rss_ctx = ethtool_rxfh_context_priv(ctx);
 		u32 *indir = ethtool_rxfh_context_indir(ctx);
-		bool lost = false;
 		u32 i;
 
-		if (!ctx->indir_user_size)
-			continue;
-
-		if (bnge_cal_nr_rss_ctxs(bd->rx_nr_rings) !=
-		    bnge_cal_nr_rss_ctxs(new_rx_rings)) {
-			lost = true;
-		} else {
-			for (i = 0; i < ctx->indir_size; i++) {
-				if (indir[i] >= new_rx_rings) {
-					lost = true;
-					break;
-				}
+		/* Hardware programming uses the table size of the active rings. */
+		if (ctx->indir_size != tbl_size) {
+			rc = -ENOSPC;
+			goto out;
+		}
+		for (i = 0; i < ctx->indir_size; i++) {
+			if (indir[i] >= new_rx_rings) {
+				rc = -ENOSPC;
+				goto out;
 			}
 		}
-
-		if (lost) {
-			bnge_del_one_rss_ctx(bn, rss_ctx, true);
-			ethtool_rxfh_context_lost(bd->netdev, rss_ctx->index);
-		}
 	}
+out:
+	if (rc)
+		dev_warn(bd->dev, "RSS context %lu does not fit %u RX rings\n",
+			 context, new_rx_rings);
 	mutex_unlock(&bd->netdev->ethtool->rss_lock);
-}
-
-void bnge_refill_dflt_rss_ctxs(struct bnge_dev *bd)
-{
-	struct ethtool_rxfh_context *ctx;
-	unsigned long context;
-	bool resize = false;
-	u32 tbl_size;
-
-	if (!bd->netdev)
-		return;
-
-	tbl_size = bnge_get_rxfh_indir_size(bd);
-	mutex_lock(&bd->netdev->ethtool->rss_lock);
-	xa_for_each(&bd->netdev->ethtool->rss_ctx, context, ctx) {
-		if (ctx->indir_size != tbl_size) {
-			resize = true;
-			break;
-		}
-	}
-	mutex_unlock(&bd->netdev->ethtool->rss_lock);
-
-	/* bnge_check_rss_ctxs_lost() already dropped every context with a
-	 * user table when the table size changed, even if the table could
-	 * have been folded. Only the default contexts are resized here.
-	 */
-	if (resize) {
-		if (ethtool_rxfh_ctxs_can_resize(bd->netdev, tbl_size)) {
-			dev_warn(bd->dev,
-				 "RSS contexts cannot be resized to %u entries\n",
-				 tbl_size);
-			return;
-		}
-		ethtool_rxfh_ctxs_resize(bd->netdev, tbl_size);
-	}
-
-	mutex_lock(&bd->netdev->ethtool->rss_lock);
-	xa_for_each(&bd->netdev->ethtool->rss_ctx, context, ctx) {
-		if (!ctx->indir_user_size)
-			bnge_set_dflt_rss_indir_tbl(bd, ctx);
-	}
-	mutex_unlock(&bd->netdev->ethtool->rss_lock);
+	return rc;
 }
 
 void bnge_clear_rss_ctxs(struct bnge_net *bn)

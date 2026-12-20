@@ -88,8 +88,7 @@ void bnge_modify_rss(struct bnge_net *bn, struct ethtool_rxfh_context *ctx,
 		     const struct ethtool_rxfh_param *rxfh);
 void bnge_del_one_rss_ctx(struct bnge_net *bn, struct bnge_rss_ctx *rss_ctx,
 			  bool all);
-void bnge_check_rss_ctxs_lost(struct bnge_dev *bd, u16 new_rx_rings);
-void bnge_refill_dflt_rss_ctxs(struct bnge_dev *bd);
+int bnge_check_rss_ctxs_rings(struct bnge_dev *bd, u16 new_rx_rings);
 void bnge_hwrm_realloc_rss_ctx_vnic(struct bnge_net *bn);
 void bnge_clear_rss_ctxs(struct bnge_net *bn);
 void bnge_init_vnic_mem(struct bnge_vnic_info *vnic);

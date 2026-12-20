@@ -401,11 +401,17 @@ int bnge_reserve_rings(struct bnge_dev *bd)
 	if (!bnge_rings_ok(&hwr))
 		return -ENOMEM;
 
+	rx_changed = rx_rings != bd->rx_nr_rings;
+	if (rx_changed) {
+		rc = bnge_check_rss_ctxs_rings(bd, rx_rings);
+		if (rc)
+			return rc;
+	}
+
 	bd->tx_nr_rings = hwr.tx;
 	if (!bd->num_tc)
 		bd->tx_nr_rings_per_tc = bd->tx_nr_rings;
 
-	rx_changed = rx_rings != bd->rx_nr_rings;
 	if (rx_changed) {
 		dev_warn(bd->dev, "RX rings resv reduced to %d than earlier %d requested\n",
 			 rx_rings, bd->rx_nr_rings);
@@ -414,7 +420,6 @@ int bnge_reserve_rings(struct bnge_dev *bd)
 			     (bnge_cal_nr_rss_ctxs(bd->rx_nr_rings) !=
 			      bnge_cal_nr_rss_ctxs(rx_rings) ||
 			      bnge_get_max_rss_ring(bd) >= rx_rings);
-		bnge_check_rss_ctxs_lost(bd, rx_rings);
 	}
 
 	bd->rx_nr_rings = rx_rings;
@@ -424,7 +429,6 @@ int bnge_reserve_rings(struct bnge_dev *bd)
 		if (!bd->netdev || indir_lost ||
 		    !netif_is_rxfh_configured(bd->netdev))
 			bnge_set_dflt_rss_indir_tbl(bd, NULL);
-		bnge_refill_dflt_rss_ctxs(bd);
 	}
 
 	/* Notify only now, so the notification reports the new ring count
