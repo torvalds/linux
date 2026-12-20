@@ -1464,15 +1464,20 @@ static int qdisc_change(struct Qdisc *sch, struct nlattr **tca,
 			NL_SET_ERR_MSG(extack, "Change of blocks is not supported");
 			return -EOPNOTSUPP;
 		}
-		err = sch->ops->change(sch, tca[TCA_OPTIONS], extack);
-		if (err)
-			return err;
 	}
 
 	if (tca[TCA_STAB]) {
 		stab = qdisc_get_stab(tca[TCA_STAB], extack);
 		if (IS_ERR(stab))
 			return PTR_ERR(stab);
+	}
+
+	if (tca[TCA_OPTIONS]) {
+		err = sch->ops->change(sch, tca[TCA_OPTIONS], extack);
+		if (err) {
+			qdisc_put_stab(stab);
+			return err;
+		}
 	}
 
 	ostab = rtnl_dereference(sch->stab);
@@ -2163,9 +2168,11 @@ static int tclass_del_notify(struct net *net,
 		return err;
 	}
 
-	err = rtnetlink_maybe_send(skb, net, portid, RTNLGRP_TC,
-				   n->nlmsg_flags & NLM_F_ECHO);
-	return err;
+	rtnetlink_maybe_send(skb, net, portid, RTNLGRP_TC,
+			     n->nlmsg_flags & NLM_F_ECHO);
+
+	/* The delete is done; the notification is best-effort. */
+	return 0;
 }
 
 #ifdef CONFIG_NET_CLS
@@ -2346,8 +2353,9 @@ static int __tc_ctl_tclass(struct sk_buff *skb, struct nlmsghdr *n,
 			break;
 		case RTM_DELTCLASS:
 			err = tclass_del_notify(net, cops, skb, n, q, cl, extack);
-			/* Unbind the class with flilters with 0 */
-			tc_bind_tclass(q, portid, clid, 0);
+			/* Unbind the filters only once the class is gone */
+			if (!err)
+				tc_bind_tclass(q, portid, clid, 0);
 			goto out;
 		case RTM_GETTCLASS:
 			err = tclass_get_notify(net, skb, n, q, cl, extack);

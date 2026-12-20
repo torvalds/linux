@@ -292,12 +292,13 @@ static int duration_to_length(struct taprio_sched *q, u64 duration)
 }
 
 /* Sets sched->max_sdu[] and sched->max_frm_len[] to the minimum between the
- * q->max_sdu[] requested by the user and the max_sdu dynamically determined by
+ * maximum SDU requested by the user and the max_sdu dynamically determined by
  * the maximum open gate durations at the given link speed.
  */
 static void taprio_update_queue_max_sdu(struct taprio_sched *q,
 					struct sched_gate_list *sched,
-					struct qdisc_size_table *stab)
+					struct qdisc_size_table *stab,
+					const u32 *user_max_sdu)
 {
 	struct net_device *dev = qdisc_dev(q->root);
 	int num_tc = netdev_get_num_tc(dev);
@@ -307,7 +308,7 @@ static void taprio_update_queue_max_sdu(struct taprio_sched *q,
 	int tc;
 
 	for (tc = 0; tc < num_tc; tc++) {
-		max_sdu_from_user = q->max_sdu[tc] ?: U32_MAX;
+		max_sdu_from_user = user_max_sdu[tc] ?: U32_MAX;
 
 		/* TC gate never closes => keep the queueMaxSDU
 		 * selected by the user
@@ -1509,11 +1510,11 @@ static int taprio_dev_notifier(struct notifier_block *nb, unsigned long event,
 		rcu_read_lock();
 		oper = rcu_dereference(q->oper_sched);
 		if (oper)
-			taprio_update_queue_max_sdu(q, oper, stab);
+			taprio_update_queue_max_sdu(q, oper, stab, q->max_sdu);
 
 		admin = rcu_dereference(q->admin_sched);
 		if (admin)
-			taprio_update_queue_max_sdu(q, admin, stab);
+			taprio_update_queue_max_sdu(q, admin, stab, q->max_sdu);
 		rcu_read_unlock();
 
 		break;
@@ -1676,6 +1677,7 @@ static void taprio_cleanup_broken_mqprio(struct taprio_sched *q)
 static int taprio_enable_offload(struct net_device *dev,
 				 struct taprio_sched *q,
 				 struct sched_gate_list *sched,
+				 const u32 *max_sdu, u32 *fp,
 				 struct netlink_ext_ack *extack)
 {
 	const struct net_device_ops *ops = dev->netdev_ops;
@@ -1694,7 +1696,7 @@ static int taprio_enable_offload(struct net_device *dev,
 
 	if (!caps.supports_queue_max_sdu) {
 		for (tc = 0; tc < TC_MAX_QUEUE; tc++) {
-			if (q->max_sdu[tc]) {
+			if (max_sdu[tc]) {
 				NL_SET_ERR_MSG_MOD(extack,
 						   "Device does not handle queueMaxSDU");
 				return -EOPNOTSUPP;
@@ -1713,10 +1715,10 @@ static int taprio_enable_offload(struct net_device *dev,
 	mqprio_qopt_reconstruct(dev, &offload->mqprio.qopt);
 	offload->mqprio.extack = extack;
 	taprio_sched_to_offload(dev, sched, offload, &caps);
-	mqprio_fp_to_offload(q->fp, &offload->mqprio);
+	mqprio_fp_to_offload(fp, &offload->mqprio);
 
 	for (tc = 0; tc < TC_MAX_QUEUE; tc++)
-		offload->max_sdu[tc] = q->max_sdu[tc];
+		offload->max_sdu[tc] = max_sdu[tc];
 
 	err = ops->ndo_setup_tc(dev, TC_SETUP_QDISC_TAPRIO, offload);
 	if (err < 0) {
@@ -1906,23 +1908,16 @@ static int taprio_parse_tc_entry(struct Qdisc *sch,
 }
 
 static int taprio_parse_tc_entries(struct Qdisc *sch,
-				   struct nlattr *opt,
+				   struct nlattr *opt, u32 *max_sdu, u32 *fp,
 				   struct netlink_ext_ack *extack)
 {
 	struct taprio_sched *q = qdisc_priv(sch);
 	struct net_device *dev = qdisc_dev(sch);
-	u32 max_sdu[TC_QOPT_MAX_QUEUE];
 	bool have_preemption = false;
 	unsigned long seen_tcs = 0;
-	u32 fp[TC_QOPT_MAX_QUEUE];
 	struct nlattr *n;
 	int tc, rem;
 	int err = 0;
-
-	for (tc = 0; tc < TC_QOPT_MAX_QUEUE; tc++) {
-		max_sdu[tc] = q->max_sdu[tc];
-		fp[tc] = q->fp[tc];
-	}
 
 	nla_for_each_nested_type(n, TCA_TAPRIO_ATTR_TC_ENTRY, opt, rem) {
 		err = taprio_parse_tc_entry(sch, n, max_sdu, fp, &seen_tcs,
@@ -1931,12 +1926,9 @@ static int taprio_parse_tc_entries(struct Qdisc *sch,
 			return err;
 	}
 
-	for (tc = 0; tc < TC_QOPT_MAX_QUEUE; tc++) {
-		WRITE_ONCE(q->max_sdu[tc], max_sdu[tc]);
-		WRITE_ONCE(q->fp[tc], fp[tc]);
+	for (tc = 0; tc < TC_QOPT_MAX_QUEUE; tc++)
 		if (fp[tc] != TC_FP_EXPRESS)
 			have_preemption = true;
-	}
 
 	if (have_preemption) {
 		if (!FULL_OFFLOAD_IS_ENABLED(q->flags)) {
@@ -1952,7 +1944,7 @@ static int taprio_parse_tc_entries(struct Qdisc *sch,
 		}
 	}
 
-	return err;
+	return 0;
 }
 
 static int taprio_mqprio_cmp(const struct net_device *dev,
@@ -1983,6 +1975,7 @@ static int taprio_change(struct Qdisc *sch, struct nlattr *opt,
 			 struct netlink_ext_ack *extack)
 {
 	struct qdisc_size_table *stab = rtnl_dereference(sch->stab);
+	u32 max_sdu[TC_QOPT_MAX_QUEUE], fp[TC_QOPT_MAX_QUEUE];
 	struct nlattr *tb[TCA_TAPRIO_ATTR_MAX + 1] = { };
 	struct sched_gate_list *oper, *admin, *new_admin;
 	struct taprio_sched *q = qdisc_priv(sch);
@@ -2033,7 +2026,12 @@ static int taprio_change(struct Qdisc *sch, struct nlattr *opt,
 	if (err < 0)
 		return err;
 
-	err = taprio_parse_tc_entries(sch, opt, extack);
+	for (i = 0; i < TC_QOPT_MAX_QUEUE; i++) {
+		max_sdu[i] = q->max_sdu[i];
+		fp[i] = q->fp[i];
+	}
+
+	err = taprio_parse_tc_entries(sch, opt, max_sdu, fp, extack);
 	if (err)
 		return err;
 
@@ -2088,10 +2086,37 @@ static int taprio_change(struct Qdisc *sch, struct nlattr *opt,
 	if (err < 0)
 		goto free_sched;
 
-	taprio_update_queue_max_sdu(q, new_admin, stab);
+	taprio_update_queue_max_sdu(q, new_admin, stab, max_sdu);
+
+	/* The offload below programs the device; reject an attribute that this
+	 * mode cannot apply before it runs, so a failed change never leaves the
+	 * device and the qdisc in different states.
+	 */
+	if (tb[TCA_TAPRIO_ATTR_TXTIME_DELAY] &&
+	    !TXTIME_ASSIST_IS_ENABLED(q->flags)) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "txtime-delay can only be set when txtime-assist mode is enabled");
+		err = -EINVAL;
+		goto free_sched;
+	}
+
+	/* Compute and validate the start time against the pending schedule and
+	 * the qdisc before the offload below programs the device, so no check
+	 * that can reject a change is left between the offload and the commit.
+	 */
+	err = taprio_get_start_time(sch, new_admin, &start);
+	if (err < 0) {
+		NL_SET_ERR_MSG(extack, "Internal error: failed get start time");
+		goto free_sched;
+	}
+
+	err = taprio_validate_start_time(q, new_admin, start, extack);
+	if (err)
+		goto free_sched;
 
 	if (FULL_OFFLOAD_IS_ENABLED(q->flags))
-		err = taprio_enable_offload(dev, q, new_admin, extack);
+		err = taprio_enable_offload(dev, q, new_admin, max_sdu, fp,
+					    extack);
 	else
 		err = taprio_disable_offload(dev, q, extack);
 	if (err)
@@ -2100,16 +2125,9 @@ static int taprio_change(struct Qdisc *sch, struct nlattr *opt,
 	/* Protects against enqueue()/dequeue() */
 	spin_lock_bh(qdisc_lock(sch));
 
-	if (tb[TCA_TAPRIO_ATTR_TXTIME_DELAY]) {
-		if (!TXTIME_ASSIST_IS_ENABLED(q->flags)) {
-			NL_SET_ERR_MSG_MOD(extack, "txtime-delay can only be set when txtime-assist mode is enabled");
-			err = -EINVAL;
-			goto unlock;
-		}
-
+	if (tb[TCA_TAPRIO_ATTR_TXTIME_DELAY])
 		WRITE_ONCE(q->txtime_delay,
 			   nla_get_u32(tb[TCA_TAPRIO_ATTR_TXTIME_DELAY]));
-	}
 
 	if (!TXTIME_ASSIST_IS_ENABLED(q->flags) &&
 	    !FULL_OFFLOAD_IS_ENABLED(q->flags) &&
@@ -2117,15 +2135,10 @@ static int taprio_change(struct Qdisc *sch, struct nlattr *opt,
 		hrtimer_setup(&q->advance_timer, advance_sched, q->clockid, HRTIMER_MODE_ABS);
 	}
 
-	err = taprio_get_start_time(sch, new_admin, &start);
-	if (err < 0) {
-		NL_SET_ERR_MSG(extack, "Internal error: failed get start time");
-		goto unlock;
+	for (i = 0; i < TC_QOPT_MAX_QUEUE; i++) {
+		WRITE_ONCE(q->max_sdu[i], max_sdu[i]);
+		WRITE_ONCE(q->fp[i], fp[i]);
 	}
-
-	err = taprio_validate_start_time(q, new_admin, start, extack);
-	if (err)
-		goto unlock;
 
 	setup_txtime(q, new_admin, start);
 

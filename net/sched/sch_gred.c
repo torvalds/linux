@@ -406,6 +406,7 @@ static inline void gred_destroy_vq(struct gred_sched_data *q)
 }
 
 static int gred_change_table_def(struct Qdisc *sch, struct nlattr *dps,
+				 struct nlattr *limit,
 				 struct netlink_ext_ack *extack)
 {
 	struct gred_sched *table = qdisc_priv(sch);
@@ -437,6 +438,8 @@ static int gred_change_table_def(struct Qdisc *sch, struct nlattr *dps,
 	}
 
 	sch_tree_lock(sch);
+	if (limit)
+		sch->limit = nla_get_u32(limit);
 	table->DPs = sopt->DPs;
 	table->def = sopt->def_DP;
 	red_flags_changed = table->red_flags != sopt->flags;
@@ -468,7 +471,7 @@ static int gred_change_table_def(struct Qdisc *sch, struct nlattr *dps,
 	}
 
 	/*
-	 * Keep the lock until every field the datapath reads (the
+	 * Keep the lock until every field the datapath reads (the limit,
 	 * RIO/WRED mode bits, the per-VQ red_flags and the tab[] slots)
 	 * has been updated: gred_enqueue()/gred_dequeue() read them under
 	 * the same lock, so publishing them after the unlock races with
@@ -658,9 +661,8 @@ static int gred_change(struct Qdisc *sch, struct nlattr *opt,
 		return err;
 
 	if (tb[TCA_GRED_PARMS] == NULL && tb[TCA_GRED_STAB] == NULL) {
-		if (tb[TCA_GRED_LIMIT] != NULL)
-			sch->limit = nla_get_u32(tb[TCA_GRED_LIMIT]);
-		return gred_change_table_def(sch, tb[TCA_GRED_DPS], extack);
+		return gred_change_table_def(sch, tb[TCA_GRED_DPS],
+					     tb[TCA_GRED_LIMIT], extack);
 	}
 
 	if (tb[TCA_GRED_PARMS] == NULL ||
@@ -752,9 +754,7 @@ static int gred_init(struct Qdisc *sch, struct nlattr *opt,
 		return -EINVAL;
 	}
 
-	if (tb[TCA_GRED_LIMIT])
-		sch->limit = nla_get_u32(tb[TCA_GRED_LIMIT]);
-	else
+	if (!tb[TCA_GRED_LIMIT])
 		sch->limit = qdisc_dev(sch)->tx_queue_len
 		             * psched_mtu(qdisc_dev(sch));
 
@@ -764,7 +764,8 @@ static int gred_init(struct Qdisc *sch, struct nlattr *opt,
 			return -ENOMEM;
 	}
 
-	return gred_change_table_def(sch, tb[TCA_GRED_DPS], extack);
+	return gred_change_table_def(sch, tb[TCA_GRED_DPS],
+				     tb[TCA_GRED_LIMIT], extack);
 }
 
 static int gred_dump(struct Qdisc *sch, struct sk_buff *skb)
