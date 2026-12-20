@@ -6,10 +6,12 @@
  */
 
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <linux/landlock.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <time.h>
 
 #include "common.h"
 
@@ -316,6 +318,114 @@ TEST(tsync_interrupt)
 		ASSERT_EQ(0, pthread_join(threads[i], NULL));
 	}
 
+	EXPECT_EQ(0, close(ruleset_fd));
+}
+
+/* How long a sibling in vfork() holds up a TSYNC operation, in ms. */
+#define VFORK_STALL_MS 2000
+
+static long long now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+}
+
+/*
+ * Sleeps in vfork() until the child exits; the child signals @data first.
+ * Closes @data afterwards, so the readers see EOF instead of blocking if
+ * vfork() or the child's write failed.
+ */
+static void *vfork_sibling(void *data)
+{
+	const int *ready_fd = data;
+	const struct timespec stall = {
+		.tv_sec = VFORK_STALL_MS / 1000,
+	};
+	pid_t child;
+
+	child = vfork();
+	if (child == 0) {
+		/* One for the TSYNC caller and one for the reader. */
+		if (write(*ready_fd, "..", 2) != 2)
+			_exit(1);
+		nanosleep(&stall, NULL);
+		_exit(0);
+	}
+	close(*ready_fd);
+	if (child > 0)
+		waitpid(child, NULL, 0);
+	return NULL;
+}
+
+/*
+ * A sibling in vfork() holds up a TSYNC operation until its child exits.
+ * Readers of the process must not have to wait for that.
+ */
+TEST(sibling_in_vfork)
+{
+	const int ruleset_fd = create_ruleset(_metadata);
+	long long start, tsync_ms, read_ms;
+	int ready[2], result[2], status;
+	pthread_t sibling;
+	pid_t reader;
+	char c;
+
+	disable_caps(_metadata);
+
+	ASSERT_EQ(0, prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+	ASSERT_EQ(0, pipe2(ready, O_CLOEXEC));
+	ASSERT_EQ(0, pipe2(result, O_CLOEXEC));
+
+	reader = fork();
+	ASSERT_LE(0, reader);
+	if (reader == 0) {
+		char path[64], buf[4096];
+		int fd;
+
+		close(ready[1]);
+		close(result[0]);
+
+		/* Waits for the vfork() child and for the TSYNC call to start. */
+		if (read(ready[0], &c, 1) != 1)
+			_exit(1);
+		usleep(200 * 1000);
+
+		snprintf(path, sizeof(path), "/proc/%d/stat", getppid());
+		start = now_ms();
+		fd = open(path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0 || read(fd, buf, sizeof(buf)) <= 0)
+			_exit(1);
+		read_ms = now_ms() - start;
+		if (write(result[1], &read_ms, sizeof(read_ms)) !=
+		    sizeof(read_ms))
+			_exit(1);
+		_exit(0);
+	}
+	ASSERT_EQ(0, close(result[1]));
+
+	ASSERT_EQ(0, pthread_create(&sibling, NULL, vfork_sibling, &ready[1]));
+	ASSERT_EQ(1, read(ready[0], &c, 1));
+
+	start = now_ms();
+	EXPECT_EQ(0, landlock_restrict_self(ruleset_fd,
+					    LANDLOCK_RESTRICT_SELF_TSYNC));
+	tsync_ms = now_ms() - start;
+
+	ASSERT_EQ(sizeof(read_ms), read(result[0], &read_ms, sizeof(read_ms)));
+	ASSERT_EQ(reader, waitpid(reader, &status, 0));
+	ASSERT_EQ(1, WIFEXITED(status));
+	ASSERT_EQ(EXIT_SUCCESS, WEXITSTATUS(status));
+	ASSERT_EQ(0, pthread_join(sibling, NULL));
+
+	/* The TSYNC operation waited for the sibling... */
+	EXPECT_LE(VFORK_STALL_MS / 2, tsync_ms);
+	/* ...but reading /proc/<pid>/stat didn't wait for the operation. */
+	EXPECT_GT(VFORK_STALL_MS / 2, read_ms);
+
+	EXPECT_EQ(0, close(ready[0]));
+	EXPECT_EQ(0, close(result[0]));
 	EXPECT_EQ(0, close(ruleset_fd));
 }
 

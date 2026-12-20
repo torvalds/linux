@@ -4,6 +4,9 @@
 #include <linux/limits.h>
 #include <linux/oom.h>
 #include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1683,6 +1686,389 @@ cleanup:
 	return ret;
 }
 
+/*
+ * A vfork() child borrows the mm of the process that created it until it
+ * execs or exits. The three tests below have such a child in a cgroup that
+ * runs out of memory. The oom killer may kill the child but it must not kill
+ * the process the mm belongs to through it.
+ */
+struct vfork_test {
+	int ready[2];
+	const char *child_adj;
+	bool clone_parent;
+	size_t size;
+};
+
+/* Runs as the vfork() child: no more than a vfork() child may do. */
+static int vfork_child_wait(void *arg)
+{
+	struct vfork_test *t = arg;
+	pid_t pid = getpid();
+	int fd;
+
+	fd = open("/proc/self/oom_score_adj", O_WRONLY);
+	if (fd < 0)
+		_exit(1);
+	if (write(fd, t->child_adj, strlen(t->child_adj)) < 0)
+		_exit(1);
+	close(fd);
+
+	if (write(t->ready[1], &pid, sizeof(pid)) != sizeof(pid))
+		_exit(1);
+
+	for (;;)
+		pause();
+	return 0;
+}
+
+/* A process with OOM_SCORE_ADJ_MIN that is stuck in vfork() or clone(). */
+static int vfork_parent_fn(const char *cgroup, void *arg)
+{
+	struct vfork_test *t = arg;
+	size_t stack_size = 64 * 1024;
+	char *stack;
+	pid_t pid;
+
+	if (set_oom_adj_score(getpid(), OOM_SCORE_ADJ_MIN))
+		return -1;
+
+	/* What the child would be scored with if it wasn't skipped. */
+	if (t->size && !alloc_and_populate_anon(t->size))
+		return -1;
+
+	if (t->clone_parent) {
+		stack = malloc(stack_size);
+		if (!stack)
+			return -1;
+		pid = clone(vfork_child_wait, stack + stack_size,
+			    CLONE_VM | CLONE_VFORK | CLONE_PARENT | SIGCHLD, t);
+	} else {
+		pid = vfork();
+		if (pid == 0)
+			vfork_child_wait(t);
+	}
+	if (pid < 0)
+		return -1;
+
+	/*
+	 * The child is gone. If it never told the test its pid the test gets
+	 * to know now. Stay around for the test to look at.
+	 */
+	close(t->ready[1]);
+	if (!t->clone_parent)
+		waitpid(pid, NULL, 0);
+	for (;;)
+		pause();
+	return 0;
+}
+
+static bool task_is_alive(pid_t pid)
+{
+	return waitpid(pid, NULL, WNOHANG) == 0;
+}
+
+/* Wait until @pid is the only process that is left in @cgroup. */
+static int cg_wait_for_last_proc(const char *cgroup, pid_t pid)
+{
+	char expected[32], buf[256];
+	int i;
+
+	snprintf(expected, sizeof(expected), "%d\n", pid);
+	for (i = 0; i < 100; i++) {
+		if (!cg_read(cgroup, "cgroup.procs", buf, sizeof(buf)) &&
+		    !strcmp(buf, expected))
+			return 0;
+		usleep(10000);
+	}
+	return -1;
+}
+
+static void kill_and_reap(pid_t pid)
+{
+	if (pid <= 0)
+		return;
+	kill(pid, SIGKILL);
+	waitpid(pid, NULL, 0);
+}
+
+/*
+ * memory.oom.group: a process with OOM_SCORE_ADJ_MIN in the cgroup has a
+ * vfork() child with oom_score_adj 0. When the cgroup is killed the child
+ * goes and the parent stays.
+ */
+static int test_memcg_oom_group_vfork(const char *root)
+{
+	struct vfork_test t = {
+		.ready		= { -1, -1 },
+		.child_adj	= "0",
+	};
+	pid_t parent = -1, child = -1;
+	int ret = KSFT_FAIL;
+	char *memcg;
+
+	memcg = cg_name(root, "memcg_test_0");
+	if (!memcg)
+		goto cleanup;
+
+	if (cg_create(memcg))
+		goto cleanup;
+
+	if (cg_write(memcg, "memory.max", "50M"))
+		goto cleanup;
+
+	if (cg_write(memcg, "memory.swap.max", "0"))
+		goto cleanup;
+
+	if (cg_write(memcg, "memory.oom.group", "1"))
+		goto cleanup;
+
+	if (pipe(t.ready))
+		goto cleanup;
+
+	parent = cg_run_nowait(memcg, vfork_parent_fn, &t);
+	if (parent < 0)
+		goto cleanup;
+	close(t.ready[1]);
+	t.ready[1] = -1;
+	if (read(t.ready[0], &child, sizeof(child)) != sizeof(child))
+		goto cleanup;
+
+	if (!cg_run(memcg, alloc_anon, (void *)MB(100)))
+		goto cleanup;
+
+	/* Everyone but the parent is gone. */
+	if (cg_wait_for_last_proc(memcg, parent))
+		goto cleanup;
+
+	if (!task_is_alive(parent))
+		goto cleanup;
+
+	ret = KSFT_PASS;
+
+cleanup:
+	kill_and_reap(parent);
+	if (t.ready[0] >= 0)
+		close(t.ready[0]);
+	if (t.ready[1] >= 0)
+		close(t.ready[1]);
+	if (memcg) {
+		cg_killall(memcg);
+		cg_test_proc_killed(memcg);
+		cg_destroy(memcg);
+	}
+	free(memcg);
+
+	return ret;
+}
+
+#ifdef POSIX_SPAWN_SETCGROUP
+/* Spawns a child into the cgroup that sleeps in a file action. */
+static int spawn_into_cgroup(int cgroup_fd, const char *fifo)
+{
+	char *argv[] = { "/dev/null", NULL };
+	posix_spawn_file_actions_t actions;
+	posix_spawnattr_t attr;
+	pid_t pid;
+
+	if (posix_spawn_file_actions_init(&actions) ||
+	    posix_spawn_file_actions_addopen(&actions, 0, fifo, O_RDONLY, 0) ||
+	    posix_spawnattr_init(&attr) ||
+	    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETCGROUP) ||
+	    posix_spawnattr_setcgroup_np(&attr, cgroup_fd))
+		return 2;
+
+	/* Returns when the child has exec'ed, which it can't, or is dead. */
+	if (posix_spawn(&pid, argv[0], &actions, &attr, argv, environ))
+		return 2;
+	return 0;
+}
+
+/*
+ * memory.oom.group: a process outside of the cgroup spawns a child into it
+ * with posix_spawn(), which is clone3() with CLONE_VM, CLONE_VFORK and
+ * CLONE_INTO_CGROUP. When the cgroup is killed the child goes and the
+ * process outside stays. The kill isn't counted in its cgroup.
+ */
+static int test_memcg_oom_group_spawn(const char *root)
+{
+	int ret = KSFT_FAIL, cgroup_fd = -1, status, i;
+	char dir[] = "/tmp/memcg_test.XXXXXX";
+	char *memcg = NULL, *outside = NULL;
+	pid_t spawner = -1;
+	char fifo[64];
+
+	if (!mkdtemp(dir))
+		return KSFT_SKIP;
+	snprintf(fifo, sizeof(fifo), "%s/fifo", dir);
+	if (mkfifo(fifo, 0600)) {
+		rmdir(dir);
+		return KSFT_SKIP;
+	}
+
+	memcg = cg_name(root, "memcg_test_0");
+	outside = cg_name(root, "memcg_test_1");
+	if (!memcg || !outside)
+		goto cleanup;
+
+	if (cg_create(memcg))
+		goto cleanup;
+
+	if (cg_create(outside))
+		goto cleanup;
+
+	if (cg_write(memcg, "memory.max", "50M"))
+		goto cleanup;
+
+	if (cg_write(memcg, "memory.swap.max", "0"))
+		goto cleanup;
+
+	if (cg_write(memcg, "memory.oom.group", "1"))
+		goto cleanup;
+
+	cgroup_fd = open(memcg, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (cgroup_fd < 0)
+		goto cleanup;
+
+	spawner = fork();
+	if (spawner < 0)
+		goto cleanup;
+	if (spawner == 0) {
+		if (cg_enter_current(outside))
+			_exit(1);
+		_exit(spawn_into_cgroup(cgroup_fd, fifo));
+	}
+
+	/* The child shows up in the cgroup, or posix_spawn() failed. */
+	if (cg_wait_for_proc_count(memcg, 1)) {
+		if (waitpid(spawner, &status, WNOHANG) == spawner) {
+			spawner = -1;
+			if (WIFEXITED(status) && WEXITSTATUS(status) == 2)
+				ret = KSFT_SKIP;
+		}
+		goto cleanup;
+	}
+
+	if (!cg_run(memcg, alloc_anon, (void *)MB(100)))
+		goto cleanup;
+
+	if (cg_test_proc_killed(memcg))
+		goto cleanup;
+
+	/* posix_spawn() returns and the process outside exits by itself. */
+	for (i = 0; i < 100; i++) {
+		if (waitpid(spawner, &status, WNOHANG) == spawner)
+			break;
+		usleep(10000);
+	}
+	if (i == 100)
+		goto cleanup;
+	spawner = -1;
+	if (!WIFEXITED(status) || WEXITSTATUS(status))
+		goto cleanup;
+
+	/* The kill of the child is counted where the child was. */
+	if (cg_read_key_long(outside, "memory.events", "oom_kill ") != 0)
+		goto cleanup;
+
+	ret = KSFT_PASS;
+
+cleanup:
+	if (memcg)
+		cg_killall(memcg);
+	kill_and_reap(spawner);
+	if (cgroup_fd >= 0)
+		close(cgroup_fd);
+	if (memcg) {
+		cg_test_proc_killed(memcg);
+		cg_destroy(memcg);
+	}
+	if (outside)
+		cg_destroy(outside);
+	free(memcg);
+	free(outside);
+	unlink(fifo);
+	rmdir(dir);
+
+	return ret;
+}
+#else
+static int test_memcg_oom_group_spawn(const char *root)
+{
+	return KSFT_SKIP;
+}
+#endif
+
+/*
+ * No memory.oom.group. A process with OOM_SCORE_ADJ_MIN and 20M of memory
+ * creates a child with CLONE_VM, CLONE_VFORK and CLONE_PARENT, so the parent
+ * of the child is not the process it borrowed the mm from. The child raises
+ * its oom_score_adj to 1000. The oom killer must not select it as that would
+ * kill the process with OOM_SCORE_ADJ_MIN.
+ */
+static int test_memcg_oom_vfork_clone_parent(const char *root)
+{
+	struct vfork_test t = {
+		.ready		= { -1, -1 },
+		.child_adj	= "1000",
+		.clone_parent	= true,
+		.size		= MB(20),
+	};
+	pid_t parent = -1, child = -1;
+	int ret = KSFT_FAIL;
+	char *memcg;
+
+	memcg = cg_name(root, "memcg_test_0");
+	if (!memcg)
+		goto cleanup;
+
+	if (cg_create(memcg))
+		goto cleanup;
+
+	if (cg_write(memcg, "memory.max", "50M"))
+		goto cleanup;
+
+	if (cg_write(memcg, "memory.swap.max", "0"))
+		goto cleanup;
+
+	if (pipe(t.ready))
+		goto cleanup;
+
+	parent = cg_run_nowait(memcg, vfork_parent_fn, &t);
+	if (parent < 0)
+		goto cleanup;
+	close(t.ready[1]);
+	t.ready[1] = -1;
+	if (read(t.ready[0], &child, sizeof(child)) != sizeof(child))
+		goto cleanup;
+
+	if (!cg_run(memcg, alloc_anon, (void *)MB(100)))
+		goto cleanup;
+
+	/* Whoever was killed before the allocating task has had its signal. */
+	usleep(200000);
+	if (!task_is_alive(parent) || !task_is_alive(child))
+		goto cleanup;
+
+	ret = KSFT_PASS;
+
+cleanup:
+	/* With CLONE_PARENT the child is ours to reap. */
+	kill_and_reap(child);
+	kill_and_reap(parent);
+	if (t.ready[0] >= 0)
+		close(t.ready[0]);
+	if (t.ready[1] >= 0)
+		close(t.ready[1]);
+	if (memcg) {
+		cg_killall(memcg);
+		cg_test_proc_killed(memcg);
+		cg_destroy(memcg);
+	}
+	free(memcg);
+
+	return ret;
+}
+
 static int read_event(int inotify_fd, int expected_event, int expected_wd)
 {
 	struct inotify_event event;
@@ -1816,6 +2202,9 @@ struct memcg_test {
 	T(test_memcg_oom_group_leaf_events),
 	T(test_memcg_oom_group_parent_events),
 	T(test_memcg_oom_group_score_events),
+	T(test_memcg_oom_group_vfork),
+	T(test_memcg_oom_group_spawn),
+	T(test_memcg_oom_vfork_clone_parent),
 	T(test_memcg_inotify_delete_file),
 	T(test_memcg_inotify_delete_dir),
 };

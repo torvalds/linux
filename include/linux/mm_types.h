@@ -1261,6 +1261,16 @@ struct mm_struct {
 		 */
 		atomic_t mm_users;
 
+		/**
+		 * @mm_procs: The number of processes this mm belongs to.
+		 *
+		 * That's every process that runs on it apart from a vfork()
+		 * child which only borrows the mm until it execs or exits. A
+		 * process isn't counted anymore once its last thread has
+		 * started to exit.
+		 */
+		atomic_t mm_procs;
+
 		/* MM CID related storage */
 		struct mm_mm_cid mm_cid;
 

@@ -10,12 +10,15 @@
 #include <linux/completion.h>
 #include <linux/cred.h>
 #include <linux/errno.h>
+#include <linux/hash.h>
+#include <linux/list.h>
 #include <linux/overflow.h>
 #include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/task_work.h>
 #include <uapi/linux/landlock.h>
 
@@ -131,8 +134,13 @@ static void restrict_one_thread(struct tsync_shared_context *ctx)
 	/*
 	 * Wait for signal from calling thread that it's safe to read the
 	 * preparation error now and we are ready to commit (or abort).
+	 *
+	 * A sibling that doesn't get to run its task work holds this up for
+	 * as long as it likes, so don't trip the hung task detector.  There's
+	 * no need to be killable.  A fatal signal interrupts the calling
+	 * thread as well and it releases us right away.
 	 */
-	wait_for_completion(&ctx->ready_to_commit);
+	wait_for_completion_state(&ctx->ready_to_commit, TASK_IDLE);
 
 	/* Abort the commit if any of the other threads had an error. */
 	err = atomic_read(&ctx->preparation_error);
@@ -480,6 +488,129 @@ static void cancel_tsync_works(const struct tsync_works *works,
 }
 
 /*
+ * TSYNC operations in progress, at most one per thread group, hashed by the
+ * signal_struct of the thread group.
+ *
+ * An operation lives on the stack of the thread that runs it.  Other TSYNC
+ * callers of the thread group queue up on it and sleep.  When it ends, it
+ * wakes up the first of them and leaves the others queued on the operation
+ * of that one, which either starts it or takes them along when it queues up
+ * behind an operation that started in the meantime.  The queues are only
+ * touched under the bucket lock, so nothing refers to an operation once it
+ * ended.  An operation that waits for its siblings indefinitely only stalls
+ * other TSYNC callers of its own thread group.
+ */
+#define TSYNC_HASH_BITS 6
+
+static struct tsync_bucket {
+	/* Protects the operations in the bucket and their waiters. */
+	spinlock_t lock;
+	struct hlist_head ops;
+} tsync_buckets[1 << TSYNC_HASH_BITS];
+
+struct tsync_op {
+	struct hlist_node node;
+	const struct signal_struct *signal;
+	struct list_head waiters;
+};
+
+struct tsync_waiter {
+	struct list_head node;
+	struct tsync_op *op;
+	struct completion woken;
+};
+
+static struct tsync_bucket *tsync_bucket(const struct signal_struct *signal)
+{
+	return &tsync_buckets[hash_ptr(signal, TSYNC_HASH_BITS)];
+}
+
+/* Wake up the first of @waiters and leave the others to its operation. */
+static void tsync_wake_next(struct list_head *waiters)
+{
+	struct tsync_waiter *next;
+
+	next = list_first_entry_or_null(waiters, struct tsync_waiter, node);
+	if (!next)
+		return;
+
+	list_del_init(&next->node);
+	list_splice_init(waiters, &next->op->waiters);
+	complete(&next->woken);
+}
+
+/*
+ * Start @op unless an operation of the thread group is in progress, in which
+ * case queue up on that one, followed by the waiters left to @op.  Return
+ * true if we have to wait.
+ */
+static bool tsync_op_queue(struct tsync_op *op, struct tsync_waiter *waiter)
+{
+	struct tsync_bucket *bucket = tsync_bucket(op->signal);
+	struct tsync_op *busy;
+
+	guard(spinlock)(&bucket->lock);
+	hlist_for_each_entry(busy, &bucket->ops, node) {
+		if (busy->signal == op->signal) {
+			list_add_tail(&waiter->node, &busy->waiters);
+			list_splice_tail_init(&op->waiters, &busy->waiters);
+			return true;
+		}
+	}
+
+	hlist_add_head(&op->node, &bucket->ops);
+	return false;
+}
+
+/*
+ * tsync_op_begin - start a TSYNC operation for the current thread group
+ *
+ * Sleep until no other TSYNC operation of the thread group is in progress.
+ * The other operation queues task work for us that we can only run on our
+ * way back to user space, so the sleep has to be interruptible: the
+ * TWA_SIGNAL notification wakes us up, the system call is restarted after
+ * the task work ran, and we come back here to queue up again.
+ *
+ * Return: 0 on success, -ERESTARTNOINTR if a signal or task work is pending.
+ */
+static int tsync_op_begin(struct tsync_op *op)
+{
+	struct tsync_waiter waiter = { .op = op };
+
+	op->signal = current->signal;
+	INIT_LIST_HEAD(&op->waiters);
+	init_completion(&waiter.woken);
+
+	while (tsync_op_queue(op, &waiter)) {
+		if (wait_for_completion_interruptible(&waiter.woken)) {
+			guard(spinlock)(&tsync_bucket(op->signal)->lock);
+			/* If we were woken up, pass the waiters behind us on. */
+			if (list_empty(&waiter.node))
+				tsync_wake_next(&op->waiters);
+			else
+				list_del(&waiter.node);
+			return -ERESTARTNOINTR;
+		}
+	}
+
+	return 0;
+}
+
+/* End the operation and wake up the first waiter. */
+static void tsync_op_end(struct tsync_op *op)
+{
+	guard(spinlock)(&tsync_bucket(op->signal)->lock);
+	hlist_del(&op->node);
+	tsync_wake_next(&op->waiters);
+}
+
+void __init landlock_init_tsync(void)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(tsync_buckets); i++)
+		spin_lock_init(&tsync_buckets[i].lock);
+}
+
+/*
  * restrict_sibling_threads - enables a Landlock policy for all sibling threads
  */
 int landlock_restrict_sibling_threads(const struct cred *old_cred,
@@ -487,6 +618,7 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 				      const u32 restrict_flags)
 {
 	int err;
+	struct tsync_op op;
 	struct tsync_shared_context shared_ctx;
 	struct tsync_works works = {};
 	size_t newly_discovered_threads;
@@ -506,12 +638,12 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 	/*
 	 * Serialize concurrent TSYNC operations to prevent deadlocks when
 	 * multiple threads call landlock_restrict_self() simultaneously.
-	 * If the lock is already held, we gracefully yield by restarting the
-	 * syscall. This allows the current thread to process pending
-	 * task_works before retrying.
+	 * If another operation is in progress, sleep until it is done and
+	 * restart the system call whenever we have to run its task work.
 	 */
-	if (!down_write_trylock(&current->signal->exec_update_lock))
-		return restart_syscall();
+	err = tsync_op_begin(&op);
+	if (err)
+		return err;
 
 	/*
 	 * We schedule a pseudo-signal task_work for each of the calling task's
@@ -629,11 +761,15 @@ int landlock_restrict_sibling_threads(const struct cred *old_cred,
 	/*
 	 * Decrement num_unfinished for current, to undo that we initialized it
 	 * to 1 at the beginning.
+	 *
+	 * The siblings use shared_ctx on our stack, so we can't bail out.  A
+	 * sibling that already dequeued its task work may first run other task
+	 * work for as long as it likes, so don't trip the hung task detector.
 	 */
 	if (atomic_dec_return(&shared_ctx.num_unfinished) > 0)
-		wait_for_completion(&shared_ctx.all_finished);
+		wait_for_completion_state(&shared_ctx.all_finished, TASK_IDLE);
 
 	tsync_works_release(&works);
-	up_write(&current->signal->exec_update_lock);
+	tsync_op_end(&op);
 	return atomic_read(&shared_ctx.preparation_error);
 }

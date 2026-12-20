@@ -21,6 +21,7 @@
 #include "ns.h"
 #include "setup.h"
 #include "task.h"
+#include "tsync.h"
 
 bool landlock_initialized __ro_after_init = false;
 
@@ -73,6 +74,7 @@ static int __init landlock_init(void)
 	landlock_add_ns_hooks();
 	landlock_add_cap_hooks();
 	landlock_init_id();
+	landlock_init_tsync();
 	landlock_initialized = true;
 	pr_info("Up and running.\n");
 	return 0;
