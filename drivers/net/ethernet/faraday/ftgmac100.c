@@ -1471,10 +1471,8 @@ static void ftgmac100_adjust_link(struct net_device *netdev)
 		new_speed = phydev->speed;
 
 	/* Grab pause settings from PHY if configured to do so */
-	if (priv->aneg_pause) {
-		rx_pause = tx_pause = phydev->pause;
-		if (phydev->asym_pause)
-			tx_pause = !rx_pause;
+	if (priv->aneg_pause && new_speed) {
+		phy_get_pause(phydev, &tx_pause, &rx_pause);
 	} else {
 		rx_pause = priv->rx_pause;
 		tx_pause = priv->tx_pause;
