@@ -1038,14 +1038,12 @@ static void pvr2fb_pci_exit(void)
 #ifndef MODULE
 static int __init pvr2fb_setup(char *options)
 {
+	const char *cable_arg = NULL;
+	const char *output_arg = NULL;
 	char *this_opt;
-	char cable_arg[80];
-	char output_arg[80];
 
 	if (!options || !*options)
 		return 0;
-
-	cable_arg[0] = output_arg[0] = 0;
 
 	while ((this_opt = strsep(&options, ","))) {
 		if (!*this_opt)
@@ -1053,9 +1051,9 @@ static int __init pvr2fb_setup(char *options)
 		if (!strcmp(this_opt, "inverse")) {
 			fb_invert_cmaps();
 		} else if (!strncmp(this_opt, "cable:", 6)) {
-			strcpy(cable_arg, this_opt + 6);
+			cable_arg = this_opt[6] ? this_opt + 6 : NULL;
 		} else if (!strncmp(this_opt, "output:", 7)) {
-			strcpy(output_arg, this_opt + 7);
+			output_arg = this_opt[7] ? this_opt + 7 : NULL;
 		} else if (!strncmp(this_opt, "nopan", 5)) {
 			nopan = 1;
 		} else if (!strncmp(this_opt, "nowrap", 6)) {
@@ -1065,9 +1063,9 @@ static int __init pvr2fb_setup(char *options)
 		}
 	}
 
-	if (*cable_arg)
+	if (cable_arg)
 		cable_type = pvr2_get_param_val(cables, cable_arg, 3);
-	if (*output_arg)
+	if (output_arg)
 		video_output = pvr2_get_param_val(outputs, output_arg, 3);
 
 	return 0;
