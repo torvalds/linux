@@ -236,6 +236,8 @@ struct ar9331_sw_port {
 };
 
 struct ar9331_sw_priv {
+	/* last value written to AR9331_SW_REG_PAGE, under sbus->mdio_lock */
+	u32 page;
 	struct device *dev;
 	struct dsa_switch ds;
 	struct dsa_switch_ops ops;
@@ -905,6 +907,28 @@ static int ar9331_mdio_write(void *ctx, u32 reg, u32 val)
 	if (reg == AR9331_SW_REG_PAGE) {
 		ret = __ar9331_mdio_write(sbus, AR9331_SW_MDIO_PHY_MODE_PAGE,
 					  0, val);
+		if (ret < 0)
+			goto error;
+
+		priv->page = val;
+		mutex_unlock(&sbus->mdio_lock);
+
+		return 0;
+	}
+
+	/* Unlike the registers described below, MDIO_CTRL (offset 0x98 of
+	 * page 0) has its trigger bit, BUSY, in the upper half. Write its
+	 * lower half first, or the PHY access starts before the lower half is
+	 * written and a read result is overwritten by it.
+	 */
+	if (priv->page == 0 && reg == AR9331_SW_REG_MDIO_CTRL) {
+		ret = __ar9331_mdio_write(sbus, AR9331_SW_MDIO_PHY_MODE_REG,
+					  reg, val);
+		if (ret < 0)
+			goto error;
+
+		ret = __ar9331_mdio_write(sbus, AR9331_SW_MDIO_PHY_MODE_REG,
+					  reg + 2, val >> 16);
 		if (ret < 0)
 			goto error;
 
