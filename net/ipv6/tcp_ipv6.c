@@ -482,6 +482,14 @@ static int tcp_v6_err(struct sk_buff *skb, struct inet6_skb_parm *opt,
 	}
 
 	bh_lock_sock(sk);
+	if (unlikely(READ_ONCE(inet_csk(sk)->icsk_af_ops)->net_header_len !=
+		     sizeof(struct ipv6hdr))) {
+		bh_unlock_sock(sk);
+		sock_put(sk);
+		__ICMP6_INC_STATS(net, __in6_dev_get(skb->dev),
+				  ICMP6_MIB_INERRORS);
+		return -ENOENT;
+	}
 	if (sock_owned_by_user(sk) && type != ICMPV6_PKT_TOOBIG)
 		__NET_INC_STATS(net, LINUX_MIB_LOCKDROPPEDICMPS);
 
