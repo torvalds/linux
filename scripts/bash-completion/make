@@ -10,6 +10,7 @@ __kbuild_load_default_make_completion()
 
 	for dir in ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
 	        dirs+=("$dir"/bash-completion/completions)
+	        dirs+=("$dir"/bash-completion/completions-core)
 	done
 	IFS=$ifs
 

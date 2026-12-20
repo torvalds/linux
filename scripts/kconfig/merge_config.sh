@@ -295,9 +295,7 @@ make KCONFIG_ALLCONFIG=$TMP_FILE $OUTPUT_ARG $ALLTARGET
 
 # Check all specified config values took effect (might have missed-dependency issues)
 if ! "$AWK" -v prefix="$CONFIG_PREFIX" \
-	-v warnoverride="$WARNOVERRIDE" \
-	-v strict="$STRICT" \
-	-v warnredun="$WARNREDUN" '
+	-v strict="$STRICT" '
 BEGIN {
 	strict_violated = 0
 	cfg_regex = "^" prefix "[a-zA-Z0-9_]+"
@@ -318,7 +316,6 @@ function get_cfg(line) {
 }
 
 function warn_mismatch(cfg, merged, final) {
-	if (warnredun == "true") return
 	if (final == "" && !(merged ~ / is not set$/ || merged ~ /=n$/)) {
 		print "WARNING: Value requested for " cfg " not in final .config"
 		print "Requested value: " merged
