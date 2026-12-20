@@ -113,8 +113,7 @@ char *put_dec(char *end, unsigned long long n)
 	return p;
 }
 
-/* we are called with base 8, 10 or 16, only, thus don't need "G..."  */
-static const char digits[16] = "0123456789ABCDEF"; /* "GHIJKLMNOPQRSTUVWXYZ"; */
+static const char digits[16] __nonstring = "0123456789ABCDEF";
 
 static
 char *number(char *end, unsigned long long num, int base, char locase)
