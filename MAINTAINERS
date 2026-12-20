@@ -1037,7 +1037,7 @@ F:	drivers/thermal/thermal_mmio.c
 
 AMAZON ETHERNET DRIVERS
 M:	Arthur Kiyanovski <akiyano@amazon.com>
-M:	David Arinzon <darinzon@amazon.com>
+R:	ena-linux-upstream-maintainers@amazon.com
 L:	netdev@vger.kernel.org
 S:	Maintained
 F:	Documentation/networking/device_drivers/ethernet/amazon/ena.rst
