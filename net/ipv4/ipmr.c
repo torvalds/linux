@@ -1230,7 +1230,13 @@ static int ipmr_cache_unresolved(struct mr_table *mrt, vifi_t vifi,
 		goto err;
 	}
 
-	if (dev) {
+	if (nl_query) {
+		/* Netlink queries can sit in the queue long after
+		 * the RCU section ends, and no reference is held on
+		 * the device: do not keep a pointer to it.
+		 */
+		skb->dev = NULL;
+	} else if (dev) {
 		skb->dev = dev;
 		skb->skb_iif = dev->ifindex;
 	}

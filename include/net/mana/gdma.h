@@ -783,6 +783,11 @@ enum {
 /* Enforce min 1 usec, 1 frames for Interrupt Moderation */
 #define GDMA_DRV_CAP_FLAG_1_SET_MIN_INTR_MOD_VALUE BIT_ULL(33)
 
+/* Driver never posts an LSO WQE with an MSS of 0 or above the MTU, or for a
+ * packet that isn't IPv4/IPv6; it segments those skbs in software instead.
+ */
+#define GDMA_DRV_CAP_FLAG_1_LSO_MSS_VALIDATION BIT_ULL(36)
+
 /* Capabilities in the PCI-only group below rely on dynamic MSI-X allocation
  * and on the servicing and reset paths reached through
  * mana_schedule_serv_work(). Transports that provide neither leave
@@ -809,7 +814,8 @@ enum {
 	 GDMA_DRV_CAP_FLAG_1_DYN_INTERRUPT_MODERATION | \
 	 GDMA_DRV_CAP_FLAG_1_NON_CONTIGUOUS_BUFFERS | \
 	 GDMA_DRV_CAP_FLAG_1_THROTTLED_EVENT_QUEUE | \
-	 GDMA_DRV_CAP_FLAG_1_SET_MIN_INTR_MOD_VALUE)
+	 GDMA_DRV_CAP_FLAG_1_SET_MIN_INTR_MOD_VALUE | \
+	 GDMA_DRV_CAP_FLAG_1_LSO_MSS_VALIDATION)
 
 #define GDMA_DRV_CAP_FLAGS2 0
 

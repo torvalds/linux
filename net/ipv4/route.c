@@ -3500,6 +3500,12 @@ static int inet_rtm_getroute(struct sk_buff *in_skb, struct nlmsghdr *nlh,
 	if (err < 0)
 		goto errout_rcu;
 
+	/* skb->dev and a possibly not refcounted dst are only
+	 * protected by RCU, do not let them escape to netlink.
+	 */
+	skb->dev = NULL;
+	skb_dst_drop(skb);
+
 	rcu_read_unlock();
 
 	err = rtnl_unicast(skb, net, NETLINK_CB(in_skb).portid);

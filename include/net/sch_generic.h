@@ -1244,7 +1244,7 @@ static inline void qdisc_dequeue_drop(struct Qdisc *q, struct sk_buff *skb,
 	rcu_read_lock();
 	root = qdisc_root_sleeping(q);
 
-	if (root->flags & TCQ_F_DEQUEUE_DROPS) {
+	if ((root->flags & TCQ_F_DEQUEUE_DROPS) && qdisc_is_running(root)) {
 		tcf_set_qdisc_drop_reason(skb, reason);
 		skb->next = root->to_free;
 		root->to_free = skb;

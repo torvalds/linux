@@ -615,8 +615,10 @@ static int dgram_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
 	struct sk_buff *skb;
 	struct ieee802154_mac_cb *cb;
 	struct dgram_sock *ro = dgram_sk(sk);
-	struct ieee802154_addr dst_addr;
+	struct ieee802154_addr dst_addr, src_addr;
 	DECLARE_SOCKADDR(struct sockaddr_ieee802154*, daddr, msg->msg_name);
+	bool connected, bound, want_ack, secen, secen_override, seclevel_override;
+	u8 seclevel;
 	int hlen, tlen;
 	int err;
 
@@ -625,8 +627,20 @@ static int dgram_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
 		return -EOPNOTSUPP;
 	}
 
+	lock_sock(sk);
+	connected = ro->connected;
+	dst_addr = ro->dst_addr;
+	bound = ro->bound;
+	src_addr = ro->src_addr;
+	want_ack = ro->want_ack;
+	secen = ro->secen;
+	secen_override = ro->secen_override;
+	seclevel = ro->seclevel;
+	seclevel_override = ro->seclevel_override;
+	release_sock(sk);
+
 	if (msg->msg_name) {
-		if (ro->connected)
+		if (connected)
 			return -EISCONN;
 		if (msg->msg_namelen < IEEE802154_MIN_NAMELEN)
 			return -EINVAL;
@@ -635,15 +649,14 @@ static int dgram_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
 			return err;
 		ieee802154_addr_from_sa(&dst_addr, &daddr->addr);
 	} else {
-		if (!ro->connected)
+		if (!connected)
 			return -EDESTADDRREQ;
-		dst_addr = ro->dst_addr;
 	}
 
-	if (!ro->bound)
+	if (!bound)
 		dev = dev_getfirstbyhwtype(sock_net(sk), ARPHRD_IEEE802154);
 	else
-		dev = ieee802154_get_dev(sock_net(sk), &ro->src_addr);
+		dev = ieee802154_get_dev(sock_net(sk), &src_addr);
 
 	if (!dev) {
 		pr_debug("no dev\n");
@@ -673,14 +686,14 @@ static int dgram_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
 
 	cb = mac_cb_init(skb);
 	cb->type = IEEE802154_FC_TYPE_DATA;
-	cb->ackreq = ro->want_ack;
-	cb->secen = ro->secen;
-	cb->secen_override = ro->secen_override;
-	cb->seclevel = ro->seclevel;
-	cb->seclevel_override = ro->seclevel_override;
+	cb->ackreq = want_ack;
+	cb->secen = secen;
+	cb->secen_override = secen_override;
+	cb->seclevel = seclevel;
+	cb->seclevel_override = seclevel_override;
 
 	err = wpan_dev_hard_header(skb, dev, &dst_addr,
-				   ro->bound ? &ro->src_addr : NULL, size);
+				   bound ? &src_addr : NULL, size);
 	if (err < 0)
 		goto out_skb;
 

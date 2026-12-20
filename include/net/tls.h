@@ -229,10 +229,8 @@ struct tls_context {
 	/* read-only cache line */
 	struct tls_prot_info prot_info;
 
-	u8 tx_conf:3;
-	u8 rx_conf:3;
-	u8 zerocopy_sendfile:1;
-	u8 rx_no_pad:1;
+	u8 tx_conf;
+	u8 rx_conf;
 	u16 tx_max_payload_len;
 
 	int (*push_pending_record)(struct sock *sk, int flags);
@@ -252,6 +250,8 @@ struct tls_context {
 
 	bool splicing_pages;
 	bool pending_open_record_frags;
+	bool zerocopy_sendfile;
+	bool rx_no_pad;
 
 	struct mutex tx_lock; /* protects partially_sent_* fields and
 			       * per-type TX fields
@@ -511,7 +511,8 @@ static inline bool tls_is_sk_rx_device_offloaded(struct sock *sk)
 	if (!sk_fullsock(sk) ||
 	    smp_load_acquire(&sk->sk_destruct) != tls_device_sk_destruct)
 		return false;
-	return tls_get_ctx(sk)->rx_conf == TLS_HW;
+	/* Pairs with RX mode publication in tls_set_device_offload_rx(). */
+	return smp_load_acquire(&tls_get_ctx(sk)->rx_conf) == TLS_HW;
 }
 #endif
 #endif /* _TLS_OFFLOAD_H */

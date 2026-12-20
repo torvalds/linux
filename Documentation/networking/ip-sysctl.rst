@@ -427,6 +427,8 @@ tcp_min_snd_mss - INTEGER
 	If this ADVMSS option is smaller than tcp_min_snd_mss,
 	it is silently capped to tcp_min_snd_mss.
 
+	Possible values: 48 - 65495
+
 	Default : 48 (at least 8 bytes of payload per segment)
 
 tcp_congestion_control - STRING

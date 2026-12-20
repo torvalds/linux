@@ -556,7 +556,7 @@ static void fq_pie_reset(struct Qdisc *sch)
 		WRITE_ONCE(flow->backlog, 0);
 
 		INIT_LIST_HEAD(&flow->flowchain);
-		pie_vars_init(&flow->vars);
+		pie_vars_reset(&flow->vars);
 	}
 	q->memory_usage = 0;
 }

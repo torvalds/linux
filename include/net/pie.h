@@ -107,6 +107,18 @@ static inline void pie_vars_init(struct pie_vars *vars)
 	WRITE_ONCE(vars->avg_dq_rate, 0);
 }
 
+/* Used from qdisc reset: packets were purged without pie_process_dequeue()
+ * being called, forget the delay and probability they contributed to.
+ */
+static inline void pie_vars_reset(struct pie_vars *vars)
+{
+	WRITE_ONCE(vars->qdelay, 0);
+	vars->qdelay_old = 0;
+	WRITE_ONCE(vars->prob, 0);
+	vars->backlog_old = 0;
+	pie_vars_init(vars);
+}
+
 static inline struct pie_skb_cb *get_pie_cb(const struct sk_buff *skb)
 {
 	qdisc_cb_private_validate(skb, sizeof(struct pie_skb_cb));

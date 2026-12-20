@@ -7183,12 +7183,15 @@ int skb_mpls_pop(struct sk_buff *skb, __be16 next_proto, int mac_len,
 	}
 	skb->protocol = next_proto;
 
-	/* The last label is gone, so the inner header recorded by
-	 * skb_mpls_push() no longer describes this packet. Drop it, or a
-	 * later push keeps the stale offset.
+	/* Clear the inner state when the last label is gone or the recorded
+	 * inner header precedes the current network header. Point it at the
+	 * current network header so consumers cannot reuse a stale offset.
 	 */
-	if (!eth_p_mpls(next_proto))
+	if (!eth_p_mpls(next_proto) ||
+	    skb_inner_network_offset(skb) < mac_len) {
 		skb->inner_protocol = 0;
+		skb->inner_network_header = skb->network_header;
+	}
 
 	return 0;
 }

@@ -597,11 +597,11 @@ netdev_tx_t mana_start_xmit(struct sk_buff *skb, struct net_device *ndev)
 	return __mana_start_xmit(skb, ndev, false);
 }
 
-#if (MAX_SKB_FRAGS + 2 > MANA_MAX_TX_WQE_SGL_ENTRIES)
 static netdev_features_t mana_features_check(struct sk_buff *skb,
 					     struct net_device *ndev,
 					     netdev_features_t features)
 {
+#if (MAX_SKB_FRAGS + 2 > MANA_MAX_TX_WQE_SGL_ENTRIES)
 	if (skb_shinfo(skb)->nr_frags + 2 > MAX_TX_WQE_SGL_ENTRIES) {
 		/* Exceeds HW SGE limit.
 		 * GSO case:
@@ -612,9 +612,28 @@ static netdev_features_t mana_features_check(struct sk_buff *skb,
 		 */
 		features &= ~NETIF_F_GSO_MASK;
 	}
-	return features;
-}
 #endif
+
+	/* The HW stops the SQ if the MSS is larger than its maximum payload
+	 * size. The MTU never exceeds that.
+	 */
+	if (skb_is_gso(skb) &&
+	    skb_shinfo(skb)->gso_size > READ_ONCE(ndev->mtu))
+		features &= ~NETIF_F_GSO_MASK;
+
+	/* __mana_start_xmit() can only offload checksums and segmentation
+	 * for IPv4 and IPv6 skbs. That rules out an skb with a tag that the
+	 * device can't insert, which validate_xmit_vlan() pushes into the
+	 * packet after this.
+	 */
+	if ((skb_vlan_tag_present(skb) &&
+	     !vlan_hw_offload_capable(features, skb->vlan_proto)) ||
+	    (skb->protocol != htons(ETH_P_IP) &&
+	     skb->protocol != htons(ETH_P_IPV6)))
+		features &= ~(NETIF_F_CSUM_MASK | NETIF_F_GSO_MASK);
+
+	return vlan_features_check(skb, features);
+}
 
 static void mana_get_stats64(struct net_device *ndev,
 			     struct rtnl_link_stats64 *st)
@@ -684,19 +703,31 @@ static int mana_get_tx_queue(struct net_device *ndev, struct sk_buff *skb,
 static u16 mana_select_queue(struct net_device *ndev, struct sk_buff *skb,
 			     struct net_device *sb_dev)
 {
+	int num_txq = READ_ONCE(ndev->real_num_tx_queues);
 	int txq;
 
-	if (ndev->real_num_tx_queues == 1)
+	/* Also catches a torn down port reporting no queues at all,
+	 * which would make the modulo below divide by zero.
+	 */
+	if (num_txq < 2)
 		return 0;
 
 	txq = sk_tx_queue_get(skb->sk);
 
-	if (txq < 0 || skb->ooo_okay || txq >= ndev->real_num_tx_queues) {
+	if (txq < 0 || skb->ooo_okay || txq >= num_txq) {
 		if (skb_rx_queue_recorded(skb))
 			txq = skb_get_rx_queue(skb);
 		else
 			txq = mana_get_tx_queue(ndev, skb, txq);
 	}
+
+	/* The queue was recorded by another device, which may
+	 * have many more queues than this port, so wrap it
+	 * into range like skb_tx_hash() does. Also take ethtool
+	 * txq changes into account.
+	 */
+	if (unlikely(txq >= num_txq))
+		txq %= num_txq;
 
 	return txq;
 }
@@ -1136,9 +1167,7 @@ static const struct net_device_ops mana_devops = {
 	.ndo_open		= mana_open,
 	.ndo_stop		= mana_close,
 	.ndo_select_queue	= mana_select_queue,
-#if (MAX_SKB_FRAGS + 2 > MANA_MAX_TX_WQE_SGL_ENTRIES)
 	.ndo_features_check	= mana_features_check,
-#endif
 	.ndo_start_xmit		= mana_start_xmit,
 	.ndo_validate_addr	= eth_validate_addr,
 	.ndo_get_stats64	= mana_get_stats64,

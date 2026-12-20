@@ -258,6 +258,23 @@ static int tcp_v6_connect(struct sock *sk, struct sockaddr_unsized *uaddr,
 		return err;
 	}
 
+	/* A socket that was connected to an IPv4-mapped address and then
+	 * disconnected keeps the mapped (AF_INET) operations: tcp_disconnect()
+	 * does not restore them, and the mapped block above only reverts them
+	 * on the tcp_v4_connect() error path.  Reconnecting to a native IPv6
+	 * address must therefore restore the IPv6 operations, otherwise an
+	 * IPv6 skb is processed by tcp_v4_do_rcv() / tcp_v4_send_reset(),
+	 * confusing IPv6 header bytes for IPv4 options.
+	 * Paired with READ_ONCE() in tcp_(get|set)sockopt().
+	 */
+	WRITE_ONCE(icsk->icsk_af_ops, &ipv6_specific);
+	if (sk_is_mptcp(sk))
+		mptcpv6_handle_mapped(sk, false);
+	sk->sk_backlog_rcv = tcp_v6_do_rcv;
+#if defined(CONFIG_TCP_MD5SIG) || defined(CONFIG_TCP_AO)
+	tp->af_specific = &tcp_sock_ipv6_specific;
+#endif
+
 	if (!ipv6_addr_any(&sk->sk_v6_rcv_saddr))
 		saddr = &sk->sk_v6_rcv_saddr;
 
@@ -1221,6 +1238,7 @@ out:
 static void tcp_v6_reqsk_send_ack(const struct sock *sk, struct sk_buff *skb,
 				  struct request_sock *req)
 {
+	u32 tsval = tcp_rsk_tsval(tcp_rsk(req));
 	struct tcp_key key = {};
 
 #ifdef CONFIG_TCP_AO
@@ -1277,6 +1295,12 @@ static void tcp_v6_reqsk_send_ack(const struct sock *sk, struct sk_buff *skb,
 #endif
 	}
 
+	/* tcp_check_req() accepts a TSecr between the first and the last TSval
+	 * the request socket sent: record the one of this ACK.
+	 */
+	if (inet_rsk(req)->tstamp_ok)
+		WRITE_ONCE(tcp_rsk(req)->snt_tsval_last, tsval);
+
 	/* sk->sk_state == TCP_LISTEN -> for regular TCP_SYN_RECV
 	 * sk->sk_state == TCP_SYN_RECV -> for Fast Open.
 	 */
@@ -1284,7 +1308,7 @@ static void tcp_v6_reqsk_send_ack(const struct sock *sk, struct sk_buff *skb,
 			tcp_rsk(req)->snt_isn + 1 : tcp_sk(sk)->snd_nxt,
 			tcp_rsk(req)->rcv_nxt,
 			tcp_synack_window(req) >> inet_rsk(req)->rcv_wscale,
-			tcp_rsk_tsval(tcp_rsk(req)),
+			tsval,
 			req->ts_recent, sk->sk_bound_dev_if,
 			&key, ipv6_get_dsfield(ipv6_hdr(skb)) & ~INET_ECN_MASK,
 			0,

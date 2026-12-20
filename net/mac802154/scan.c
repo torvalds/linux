@@ -434,8 +434,9 @@ void mac802154_beacon_worker(struct work_struct *work)
 	/* Wait an arbitrary amount of time in case we cannot use the device */
 	if (local->suspended || !ieee802154_sdata_running(sdata)) {
 		rcu_read_unlock();
-		queue_delayed_work(local->mac_wq, &local->beacon_work,
-				   msecs_to_jiffies(1000));
+		if (mac802154_is_beaconing(local))
+			queue_delayed_work(local->mac_wq, &local->beacon_work,
+					   msecs_to_jiffies(1000));
 		netdev_put(sdata->dev, &dev_tracker);
 		return;
 	}
@@ -451,7 +452,8 @@ void mac802154_beacon_worker(struct work_struct *work)
 		dev_err(&sdata->dev->dev,
 			"Beacon could not be transmitted (%d)\n", ret);
 
-	if (interval < IEEE802154_ACTIVE_SCAN_DURATION)
+	if (interval < IEEE802154_ACTIVE_SCAN_DURATION &&
+	    mac802154_is_beaconing(local))
 		queue_delayed_work(local->mac_wq, &local->beacon_work,
 				   local->beacon_interval);
 	netdev_put(sdata->dev, &dev_tracker);

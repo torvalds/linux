@@ -285,7 +285,8 @@ void ieee802154_unregister_hw(struct ieee802154_hw *hw)
 
 	rtnl_unlock();
 
-	cancel_delayed_work_sync(&local->scan_work);
+	disable_delayed_work_sync(&local->scan_work);
+	disable_delayed_work_sync(&local->beacon_work);
 
 	destroy_workqueue(local->mac_wq);
 	destroy_workqueue(local->workqueue);
