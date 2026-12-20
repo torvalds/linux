@@ -632,18 +632,19 @@ __mtk_foe_entry_commit(struct mtk_ppe *ppe, struct mtk_foe_entry *entry,
 					 timestamp);
 	}
 
-	hwe = mtk_foe_get_entry(ppe, hash);
-	memcpy(&hwe->data, &entry->data, eth->soc->foe_entry_size - sizeof(hwe->ib1));
-	wmb();
-	hwe->ib1 = entry->ib1;
-
 	if (ppe->accounting) {
 		if (mtk_is_netsys_v2_or_greater(eth))
 			val = MTK_FOE_IB2_MIB_CNT_V2;
 		else
 			val = MTK_FOE_IB2_MIB_CNT;
-		*mtk_foe_entry_ib2(eth, hwe) |= val;
+		*mtk_foe_entry_ib2(eth, entry) |= val;
 	}
+
+	hwe = mtk_foe_get_entry(ppe, hash);
+	memcpy(&hwe->data, &entry->data, eth->soc->foe_entry_size - sizeof(hwe->ib1));
+	/* the rest of the entry must be visible before ib1 binds it */
+	wmb();
+	hwe->ib1 = entry->ib1;
 
 	dma_wmb();
 
@@ -1098,7 +1099,7 @@ void mtk_ppe_start(struct mtk_ppe *ppe)
 		ppe_m32(ppe, MTK_PPE_MIB_CFG, MTK_PPE_MIB_CFG_RD_CLR,
 			MTK_PPE_MIB_CFG_RD_CLR);
 		ppe_m32(ppe, MTK_PPE_MIB_CACHE_CTL, MTK_PPE_MIB_CACHE_CTL_EN,
-			MTK_PPE_MIB_CFG_RD_CLR);
+			MTK_PPE_MIB_CACHE_CTL_EN);
 	}
 }
 
@@ -1130,6 +1131,17 @@ int mtk_ppe_stop(struct mtk_ppe *ppe)
 
 	if (mtk_ppe_wait_busy(ppe))
 		return -ETIMEDOUT;
+
+	if (ppe->accounting) {
+		/* the counter cache writes its counts back to the table as it
+		 * turns off, and finishes only while the PPE is enabled
+		 */
+		ppe_clear(ppe, MTK_PPE_MIB_CACHE_CTL, MTK_PPE_MIB_CACHE_CTL_EN);
+		if (readl_poll_timeout(ppe->base + MTK_PPE_MIB_CACHE_CTL, val,
+				       !(val & MTK_PPE_MIB_CACHE_CTL_FLUSH),
+				       20, MTK_PPE_WAIT_TIMEOUT_US))
+			dev_err(ppe->dev, "PPE MIB cache flush timed out");
+	}
 
 	/* disable offload engine */
 	ppe_clear(ppe, MTK_PPE_GLO_CFG, MTK_PPE_GLO_CFG_EN);
