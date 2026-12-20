@@ -3306,6 +3306,7 @@ static int lan8814_hwtstamp_set(struct mii_timestamper *mii_ts,
 			  container_of(mii_ts, struct kszphy_ptp_priv, mii_ts);
 	struct lan8814_ptp_rx_ts *rx_ts, *tmp;
 	int txcfg = 0, rxcfg = 0;
+	unsigned long flags;
 	int pkt_ts_enable;
 
 	switch (config->rx_filter) {
@@ -3384,10 +3385,12 @@ static int lan8814_hwtstamp_set(struct mii_timestamper *mii_ts,
 		lan8814_config_ts_intr(ptp_priv->phydev, false);
 
 	/* In case of multiple starts and stops, these needs to be cleared */
+	spin_lock_irqsave(&ptp_priv->rx_ts_lock, flags);
 	list_for_each_entry_safe(rx_ts, tmp, &ptp_priv->rx_ts_list, list) {
 		list_del(&rx_ts->list);
 		kfree(rx_ts);
 	}
+	spin_unlock_irqrestore(&ptp_priv->rx_ts_lock, flags);
 	skb_queue_purge(&ptp_priv->rx_queue);
 	skb_queue_purge(&ptp_priv->tx_queue);
 
