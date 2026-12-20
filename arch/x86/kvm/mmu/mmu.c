@@ -2491,7 +2491,7 @@ static struct kvm_mmu_page *__kvm_mmu_get_shadow_page(struct kvm *kvm,
 	/*
 	 * No need for memory barriers, unlike in kvm_get_mmu_page_hash(), as
 	 * mmu_page_hash must be set prior to creating the first shadow root,
-	 * i.e. reaching this point is fully serialized by slots_arch_lock.
+	 * i.e. reaching this point is fully serialized by slots_lock.
 	 */
 	BUG_ON(!kvm->arch.mmu_page_hash);
 	sp_list = &kvm->arch.mmu_page_hash[kvm_page_table_hashfn(gfn)];
@@ -4146,20 +4146,19 @@ static int kvm_mmu_alloc_page_hash(struct kvm *kvm)
 	return 0;
 }
 
-static int mmu_first_shadow_root_alloc(struct kvm *kvm)
+static int mmu_first_shadow_root_alloc(struct kvm_vcpu *vcpu)
 {
+	struct kvm *kvm = vcpu->kvm;
 	struct kvm_memslots *slots;
 	struct kvm_memory_slot *slot;
 	int r = 0, i, bkt;
 
-	/*
-	 * Check if this is the first shadow root being allocated before
-	 * taking the lock.
-	 */
-	if (kvm_shadow_root_allocated(kvm))
-		return 0;
+	kvm_vcpu_srcu_read_unlock(vcpu);
 
-	mutex_lock(&kvm->slots_arch_lock);
+	lockdep_assert_once(!debug_lockdep_rcu_enabled() ||
+			    !srcu_read_lock_held(&kvm->srcu));
+
+	mutex_lock(&kvm->slots_lock);
 
 	/* Recheck, under the lock, whether this is the first shadow root. */
 	if (kvm_shadow_root_allocated(kvm))
@@ -4207,7 +4206,8 @@ out_success:
 	smp_store_release(&kvm->arch.shadow_root_allocated, true);
 
 out_unlock:
-	mutex_unlock(&kvm->slots_arch_lock);
+	mutex_unlock(&kvm->slots_lock);
+	kvm_vcpu_srcu_read_lock(vcpu);
 	return r;
 }
 
@@ -4219,6 +4219,9 @@ static int mmu_alloc_shadow_roots(struct kvm_vcpu *vcpu)
 	gfn_t root_gfn, root_pgd;
 	int quadrant, i, r;
 	hpa_t root;
+
+	if (KVM_BUG_ON(!kvm_shadow_root_allocated(vcpu->kvm), vcpu->kvm))
+		return -EIO;
 
 	root_pgd = kvm_mmu_get_guest_pgd(vcpu, w);
 	root_gfn = (root_pgd & __PT_BASE_ADDR_MASK) >> PAGE_SHIFT;
@@ -4242,10 +4245,6 @@ static int mmu_alloc_shadow_roots(struct kvm_vcpu *vcpu)
 				pdptrs[i] = 0;
 		}
 	}
-
-	r = mmu_first_shadow_root_alloc(vcpu->kvm);
-	if (r)
-		return r;
 
 	write_lock(&vcpu->kvm->mmu_lock);
 	r = make_mmu_pages_available(vcpu);
@@ -4401,6 +4400,11 @@ err_pml4:
 	free_page((unsigned long)pae_root);
 	return -ENOMEM;
 #endif
+}
+
+int __kvm_mmu_prepare_shadow_root(struct kvm_vcpu *vcpu)
+{
+	return mmu_first_shadow_root_alloc(vcpu);
 }
 
 static bool is_unsync_root(hpa_t root)

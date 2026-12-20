@@ -149,7 +149,7 @@ static int kvm_vgic_addr(struct kvm *kvm, struct kvm_device_attr *attr, bool wri
 	case KVM_VGIC_V3_ADDR_TYPE_REDIST_REGION:
 	{
 		struct vgic_redist_region *rdreg;
-		u8 index;
+		u32 index;
 
 		r = vgic_check_type(kvm, KVM_DEV_TYPE_ARM_VGIC_V3);
 		if (r)

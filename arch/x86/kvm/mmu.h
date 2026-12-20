@@ -354,6 +354,20 @@ static inline bool kvm_memslots_have_rmaps(struct kvm *kvm)
 	return !tdp_mmu_enabled || kvm_shadow_root_allocated(kvm);
 }
 
+int __kvm_mmu_prepare_shadow_root(struct kvm_vcpu *vcpu);
+
+static inline int kvm_mmu_prepare_shadow_root(struct kvm_vcpu *vcpu)
+{
+	if (likely(vcpu->arch.mmu->root.hpa != INVALID_PAGE) ||
+	    vcpu->arch.mmu->root_role.direct)
+		return 0;
+
+	if (kvm_shadow_root_allocated(vcpu->kvm))
+		return 0;
+
+	return __kvm_mmu_prepare_shadow_root(vcpu);
+}
+
 static inline gfn_t gfn_to_index(gfn_t gfn, gfn_t base_gfn, int level)
 {
 	/* KVM_HPAGE_GFN_SHIFT(PG_LEVEL_4K) must be 0. */

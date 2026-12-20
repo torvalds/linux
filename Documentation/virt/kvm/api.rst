@@ -1331,6 +1331,12 @@ See KVM_GET_VCPU_EVENTS for the data structure.
 Calling this ioctl on a vCPU that hasn't been initialized will return
 -ENOEXEC.
 
+Injecting an exception may require the VM and VCPU configuration to be
+finalised, and therefore can fail if the configuration is incomplete.
+This includes marking the VM as dead if the error is not recoverable.
+It is therefore strongly advised to fully perform the VM init before
+calling this ioctl.
+
 4.33 KVM_GET_DEBUGREGS
 ----------------------
 
@@ -6572,7 +6578,17 @@ Accessed, and for s390 it is not applicable.
 
 On arm64, a GPA is interpreted as an IPA, and never interpreted as the IPA
 of a nested guest. Pre-faulting only populates canonical stage-2 page
-tables.
+tables. It requires the VM and VCPU configuration to be finalised, and
+therefore can fail if the configuration is incomplete. This includes marking
+the VM as dead if the error is not recoverable. It is therefore strongly
+advised to fully perform the VM init before calling this ioctl.
+
+It also performs the one-time VM and vCPU initialisation normally
+done on the first KVM_RUN before faulting pages, so VM and vCPU
+configuration must be completed beforehand (and may already be finalised
+even if the ioctl later returns -ENOENT or -EINTR). It can therefore return
+the same errors as the first KVM_RUN, including marking the VM dead (-EIO
+on subsequent ioctls) if vGIC resource mapping fails.
 
 The feature is not supported on arm64 if the protected KVM (pKVM) feature
 is enabled.
