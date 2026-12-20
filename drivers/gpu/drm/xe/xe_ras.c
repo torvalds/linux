@@ -413,6 +413,9 @@ static void process_offline_pages(struct xe_device *xe, u32 cmd, void *req, size
 	size_t rlen;
 	int ret, i;
 
+	if (!xe_ras_get_enable_vram_page_offline(xe))
+		return;
+
 	list_req = req;
 
 	xe_sysctrl_create_command(&command, XE_SYSCTRL_GROUP_GFSP, cmd, req, req_size, resp,
