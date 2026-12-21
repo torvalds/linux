@@ -118,7 +118,6 @@ required:
   - interrupts
   - gpio-controller
   - '#gpio-cells'
-  - gpio-ranges
   - interrupt-controller
   - '#interrupt-cells'
 

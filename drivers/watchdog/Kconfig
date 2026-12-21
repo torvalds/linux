@@ -449,6 +449,17 @@ config SL28CPLD_WATCHDOG
 
 # ARM Architecture
 
+config AAEON_MCU_WATCHDOG
+	tristate "Aaeon MCU Watchdog"
+	depends on MFD_AAEON_MCU
+	select WATCHDOG_CORE
+	help
+	  Say Y here to include support for the watchdog timer of the Aaeon
+	  SRG-IMX8P onboard microcontroller (MCU).
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called aaeon_mcu_wdt.
+
 config AIROHA_WATCHDOG
 	tristate "Airoha EN7581 Watchdog"
 	depends on ARCH_AIROHA || COMPILE_TEST

@@ -4,7 +4,14 @@
 #
 
 config GPIOLIB_LEGACY
-	def_bool y
+	bool "Legacy GPIO interfaces" if COMPILE_TEST
+	help
+	  There are a few legacy platforms that use the traditional GPIO
+	  number based interfaces instead of GPIO descriptors.
+	  Say Y here to enable build testing drivers that are specific
+	  to those platforms.
+
+	  If unsure, say N.
 
 config HAVE_SHARED_GPIOS
 	bool
@@ -299,6 +306,18 @@ config GPIO_CLPS711X
 	select GPIO_GENERIC
 	help
 	  Say yes here to support GPIO on CLPS711X SoCs.
+
+config GPIO_CS75XX
+	tristate "Cortina Systems CS75xx GPIO support"
+	depends on OF
+	select GPIO_GENERIC
+	select GPIOLIB_IRQCHIP
+	help
+	  Say yes here to support the GPIO banks of the Cortina Systems
+	  CS75xx SoCs, including their interrupts.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called gpio-cs75xx.
 
 config GPIO_DAVINCI
 	tristate "TI Davinci/Keystone GPIO support"
@@ -645,14 +664,15 @@ config GPIO_RDA
 
 config GPIO_REALTEK_OTTO
 	tristate "Realtek Otto GPIO support"
-	depends on MACH_REALTEK_RTL || COMPILE_TEST
+	depends on MACH_REALTEK_RTL || ARCH_REALTEK || COMPILE_TEST
 	default MACH_REALTEK_RTL
 	select GPIO_GENERIC
 	select GPIOLIB_IRQCHIP
 	help
 	  The GPIO controller on the Otto MIPS platform supports up to two
 	  banks of 32 GPIOs, with edge triggered interrupts. The 32 GPIOs
-	  are grouped in four 8-bit wide ports.
+	  are grouped in four 8-bit wide ports. The Arm-based RTL9311B has
+	  the same controller.
 
 	  When built as a module, the module will be called realtek_otto_gpio.
 
@@ -1060,7 +1080,7 @@ config GPIO_F7188X
 	help
 	  This option enables support for GPIOs found on Fintek Super-I/O
 	  chips F71869, F71869A, F71882FG, F71889F and F81866.
-	  As well as Nuvoton Super-I/O chip NCT6126D.
+	  As well as Nuvoton Super-I/O chips NCT6126D and NCT5104D.
 
 	  To compile this driver as a module, choose M here: the module will
 	  be called f7188x-gpio.
@@ -1092,6 +1112,28 @@ config GPIO_IT87
 
 	  To compile this driver as a module, choose M here: the module will
 	  be called gpio_it87.
+
+config PC8736x_GPIO
+	tristate "NatSemi PC87365/PC87366 GPIO support"
+	depends on X86_32
+	default SCx200_GPIO
+	select ISA_BUS_API
+	help
+	  Support the GPIO controller in the National Semiconductor
+	  PC87365 and PC87366 Super I/O chips. The GPIO logical device
+	  must already be enabled by the firmware.
+
+	  This driver can also be built as a module called gpio-pc8736x.
+
+config SCx200_GPIO
+	tristate "NatSemi SCx200 GPIO support"
+	depends on SCx200 && HAS_IOPORT
+	help
+	  Support the GPIO controller on National Semiconductor SCx200 and
+	  SC1100 processors. The first bank is exposed to GPIO consumers
+	  such as the Soekris and PC Engines board LED drivers.
+
+	  This driver can also be built as a module called gpio-scx200.
 
 config GPIO_SCH
 	tristate "Intel SCH/TunnelCreek/Centerton/Quark X1000 GPIO"
@@ -1345,6 +1387,15 @@ config GPIO_TS4900
 endmenu
 
 menu "MFD GPIO expanders"
+
+config GPIO_AAEON_MCU
+	tristate "Aaeon MCU GPIO support"
+	depends on MFD_AAEON_MCU
+	help
+	  Select this option to enable GPIO support for the Aaeon SRG-IMX8P
+	  onboard MCU. This driver provides access to GPIO pins and GPO
+	  (General Purpose Output) pins controlled by the microcontroller.
+	  The driver handles both input and output configuration.
 
 config GPIO_ADP5520
 	tristate "GPIO Support for ADP5520 PMIC"
@@ -1864,11 +1915,11 @@ config GPIO_AD7768
 	  called gpio-ad7768.
 
 config GPIO_LTC4283
-	tristate "Analog Devices LTC4283 GPIO support"
+	tristate "Analog Devices LTC4283 and similar devices GPIO support"
 	depends on SENSORS_LTC4283
 	help
 	  If you say yes here you want the GPIO function available in Analog
-	  Devices LTC4283 Negative Voltage Hot Swap Controller.
+	  Devices LTC4283 and similar devices Negative Voltage Hot Swap Controller.
 
 	  This driver can also be built as a module. If so, the module will
 	  be called gpio-ltc4283.
