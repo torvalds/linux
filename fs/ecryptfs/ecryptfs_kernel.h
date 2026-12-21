@@ -22,6 +22,7 @@
 #include <linux/fs.h>
 #include <linux/fs_stack.h>
 #include <linux/hex.h>
+#include <linux/mount.h>
 #include <linux/namei.h>
 #include <linux/scatterlist.h>
 #include <linux/hash.h>
@@ -461,6 +462,20 @@ static inline struct ecryptfs_sb_info *
 ecryptfs_superblock_to_private(struct super_block *sb)
 {
 	return (struct ecryptfs_sb_info *)sb->s_fs_info;
+}
+
+static inline int ecryptfs_want_write(struct dentry *dentry)
+{
+	struct ecryptfs_sb_info *sbi = ecryptfs_superblock_to_private(dentry->d_sb);
+
+	return mnt_want_write(sbi->lower_mnt);
+}
+
+static inline void ecryptfs_drop_write(struct dentry *dentry)
+{
+	struct ecryptfs_sb_info *sbi = ecryptfs_superblock_to_private(dentry->d_sb);
+
+	mnt_drop_write(sbi->lower_mnt);
 }
 
 static inline void
