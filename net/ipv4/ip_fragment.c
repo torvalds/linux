@@ -437,6 +437,7 @@ static int ip_frag_reasm(struct ipq *qp, struct sk_buff *skb,
 
 	iph = ip_hdr(skb);
 	iph->tot_len = htons(len);
+	skb->transport_header = skb->network_header + ip_hdrlen(skb);
 	iph->tos |= ecn;
 
 	/* When we set IP_DF on a refragmented skb we must also force a
