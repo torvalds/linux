@@ -3,7 +3,7 @@
 #define _LINUX_EFI_EMBEDDED_FW_H
 
 #include <linux/list.h>
-#include <linux/mod_devicetable.h>
+#include <linux/device-id/dmi.h>
 
 #define EFI_EMBEDDED_FW_PREFIX_LEN		8
 

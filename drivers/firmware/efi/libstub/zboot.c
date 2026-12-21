@@ -26,17 +26,32 @@ void __weak efi_cache_sync_image(unsigned long image_base,
 	// executable code loaded into memory to be safe for execution.
 }
 
-struct sysfb_display_info *alloc_primary_display(void)
+static
+const struct efi_image_info *zboot_get_image_info(unsigned long image_base)
 {
-	return __alloc_primary_display();
+	extern const u32 efistub_image_info_offset;
+
+	return (void *)image_base + efistub_image_info_offset;
+}
+
+static efi_status_t efi_zboot_remap_image(const struct efi_image_info *image_info,
+					  unsigned long image_base,
+					  unsigned long image_size)
+{
+	unsigned long code_size = efistub_kernel_codesize(image_info);
+
+	efi_cache_sync_image(image_base, code_size);
+
+	return efi_remap_image(image_base, image_size, code_size);
 }
 
 asmlinkage efi_status_t __efiapi
 efi_zboot_entry(efi_handle_t handle, efi_system_table_t *systab)
 {
 	static efi_guid_t loaded_image_guid = LOADED_IMAGE_PROTOCOL_GUID;
+	unsigned long image_base, payload_size, alloc_size;
 	char *cmdline_ptr __free(efi_pool) = NULL;
-	unsigned long image_base, alloc_size;
+	extern const u64 zboot_load_size;
 	efi_loaded_image_t *image;
 	efi_status_t status;
 
@@ -55,9 +70,15 @@ efi_zboot_entry(efi_handle_t handle, efi_system_table_t *systab)
 
 	efi_info("Decompressing Linux Kernel...\n");
 
-	status = efi_zboot_decompress_init(&alloc_size);
+	if (zboot_load_size != (unsigned long)zboot_load_size)
+		return EFI_LOAD_ERROR;
+	alloc_size = zboot_load_size;
+
+	status = efi_zboot_decompress_init(&payload_size);
 	if (status != EFI_SUCCESS)
 		return status;
+	if (payload_size > alloc_size)
+		return EFI_LOAD_ERROR;
 
 	 // If the architecture has a preferred address for the image,
 	 // try that first.
@@ -93,9 +114,17 @@ efi_zboot_entry(efi_handle_t handle, efi_system_table_t *systab)
 	}
 
 	// Decompress the payload into the newly allocated buffer
-	status = efi_zboot_decompress((void *)image_base, alloc_size) ?:
-	         efi_stub_common(handle, image, image_base, cmdline_ptr);
+	status = efi_zboot_decompress((void *)image_base, payload_size);
+	if (status != EFI_SUCCESS)
+		goto error;
 
+	memset((void *)image_base + payload_size, 0, alloc_size - payload_size);
+
+	auto image_info = zboot_get_image_info(image_base);
+	status = efi_zboot_remap_image(image_info, image_base, alloc_size) ?:
+		 efi_stub_common(handle, image, image_info, cmdline_ptr);
+
+error:
 	efi_free(alloc_size, image_base);
 	return status;
 }
