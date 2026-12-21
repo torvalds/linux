@@ -27,9 +27,38 @@
 #include <linux/mutex.h>
 #include <linux/sched/signal.h>
 #include <linux/string.h>
-
-#include <linux/hidraw.h>
 #include <linux/uio.h>
+#include <uapi/linux/hidraw.h>
+
+#include "hidraw.h"
+
+struct hidraw {
+	unsigned int minor;
+	int exist;
+	int open;
+	wait_queue_head_t wait;
+	struct hid_device *hid;
+	struct device *dev;
+	spinlock_t list_lock;
+	struct list_head list;
+	struct rcu_head rcu;
+};
+
+struct hidraw_report {
+	__u8 *value;
+	int len;
+};
+
+struct hidraw_list {
+	struct hidraw_report buffer[HIDRAW_BUFFER_SIZE];
+	int head;
+	int tail;
+	struct fasync_struct *fasync;
+	struct hidraw *hidraw;
+	struct list_head node;
+	struct mutex read_mutex;
+	bool revoked;
+};
 
 static int hidraw_major;
 static struct cdev hidraw_cdev;
@@ -387,7 +416,11 @@ static int hidraw_fasync(int fd, struct file *file, int on)
 {
 	struct hidraw_list *list = file->private_data;
 
-	if (hidraw_is_revoked(list))
+	/*
+	 * Removal (on == 0) must always go through: the VFS calls this on
+	 * close and the fasync_struct is otherwise leaked.
+	 */
+	if (on && hidraw_is_revoked(list))
 		return -ENODEV;
 
 	return fasync_helper(fd, file, on, &list->fasync);
@@ -672,7 +705,6 @@ int hidraw_report_event(struct hid_device *hid, u8 *data, int len)
 	rcu_read_unlock();
 	return ret;
 }
-EXPORT_SYMBOL_GPL(hidraw_report_event);
 
 int hidraw_connect(struct hid_device *hid)
 {
@@ -733,7 +765,6 @@ out:
 	return result;
 
 }
-EXPORT_SYMBOL_GPL(hidraw_connect);
 
 void hidraw_disconnect(struct hid_device *hid)
 {
@@ -760,7 +791,32 @@ void hidraw_disconnect(struct hid_device *hid)
 
 	up_write(&minors_rwsem);
 }
-EXPORT_SYMBOL_GPL(hidraw_disconnect);
+
+/**
+ * hidraw_instance - get hidraw instance minor number for a HID device
+ * @hdev: HID device
+ *
+ * Return: minor number of the hidraw node, or -ENODEV if not connected
+ */
+int hidraw_instance(const struct hid_device *hdev)
+{
+	struct hidraw *hidraw;
+	int minor = -ENODEV;
+
+	/*
+	 * hidraw_disconnect() can clear hdev->hidraw and free the object
+	 * concurrently: load the pointer once and stay in an RCU read-side
+	 * section so it cannot go away under us.
+	 */
+	rcu_read_lock();
+	hidraw = READ_ONCE(hdev->hidraw);
+	if ((hdev->claimed & HID_CLAIMED_HIDRAW) && hidraw)
+		minor = hidraw->minor;
+	rcu_read_unlock();
+
+	return minor;
+}
+EXPORT_SYMBOL_GPL(hidraw_instance);
 
 int __init hidraw_init(void)
 {
