@@ -580,6 +580,19 @@ static const struct mtk_mmc_compatible mt6795_compat = {
 	.support_64g = false,
 };
 
+static const struct mtk_mmc_compatible mt6797_compat = {
+	.clk_div_bits = 12,
+	.recheck_sdio_irq = true,
+	.hs400_tune = false,
+	.pad_tune_reg = MSDC_PAD_TUNE0,
+	.async_fifo = true,
+	.data_tune = true,
+	.busy_check = false,
+	.stop_clk_fix = false,
+	.enhance_rx = false,
+	.support_64g = true,
+};
+
 static const struct mtk_mmc_compatible mt7620_compat = {
 	.clk_div_bits = 8,
 	.recheck_sdio_irq = true,
@@ -713,10 +726,12 @@ static const struct mtk_mmc_compatible mt8196_compat = {
 };
 
 static const struct of_device_id msdc_of_ids[] = {
+	{ .compatible = "airoha,an7581-mmc", .data = &mt7986_compat},
 	{ .compatible = "mediatek,mt2701-mmc", .data = &mt2701_compat},
 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
 	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
+	{ .compatible = "mediatek,mt6797-mmc", .data = &mt6797_compat},
 	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
 	{ .compatible = "mediatek,mt7622-mmc", .data = &mt7622_compat},
 	{ .compatible = "mediatek,mt7986-mmc", .data = &mt7986_compat},
@@ -957,19 +972,53 @@ static int msdc_ungate_clock(struct msdc_host *host)
 	u32 val;
 	int ret;
 
-	clk_prepare_enable(host->h_clk);
-	clk_prepare_enable(host->bus_clk);
-	clk_prepare_enable(host->src_clk);
-	clk_prepare_enable(host->src_clk_cg);
-	clk_prepare_enable(host->crypto_clk);
+	ret = clk_prepare_enable(host->h_clk);
+	if (ret)
+		return ret;
+
+	ret = clk_prepare_enable(host->bus_clk);
+	if (ret)
+		goto err_h_clk;
+
+	ret = clk_prepare_enable(host->src_clk);
+	if (ret)
+		goto err_bus_clk;
+
+	ret = clk_prepare_enable(host->src_clk_cg);
+	if (ret)
+		goto err_src_clk;
+
+	ret = clk_prepare_enable(host->crypto_clk);
+	if (ret)
+		goto err_src_clk_cg;
+
 	ret = clk_bulk_prepare_enable(MSDC_NR_CLOCKS, host->bulk_clks);
 	if (ret) {
 		dev_err(host->dev, "Cannot enable pclk/axi/ahb clock gates\n");
-		return ret;
+		goto err_crypto_clk;
 	}
 
-	return readl_poll_timeout(host->base + MSDC_CFG, val,
-				  (val & MSDC_CFG_CKSTB), 1, 20000);
+	ret = readl_poll_timeout(host->base + MSDC_CFG, val,
+				 (val & MSDC_CFG_CKSTB), 1, 20000);
+	if (ret)
+		goto err_bulk_clks;
+
+	return 0;
+
+err_bulk_clks:
+	clk_bulk_disable_unprepare(MSDC_NR_CLOCKS, host->bulk_clks);
+err_crypto_clk:
+	clk_disable_unprepare(host->crypto_clk);
+err_src_clk_cg:
+	clk_disable_unprepare(host->src_clk_cg);
+err_src_clk:
+	clk_disable_unprepare(host->src_clk);
+err_bus_clk:
+	clk_disable_unprepare(host->bus_clk);
+err_h_clk:
+	clk_disable_unprepare(host->h_clk);
+
+	return ret;
 }
 
 static void msdc_new_tx_setting(struct msdc_host *host)
@@ -3130,7 +3179,8 @@ static int msdc_drv_probe(struct platform_device *pdev)
 	ret = msdc_ungate_clock(host);
 	if (ret) {
 		dev_err(&pdev->dev, "Cannot ungate clocks!\n");
-		goto release_clk;
+		platform_set_drvdata(pdev, NULL);
+		goto release_mem;
 	}
 	msdc_init_hw(host);
 
@@ -3186,7 +3236,6 @@ end:
 	pm_runtime_disable(host->dev);
 release:
 	msdc_deinit_hw(host);
-release_clk:
 	msdc_gate_clock(host);
 	platform_set_drvdata(pdev, NULL);
 release_mem:

@@ -79,8 +79,11 @@
 static void dw_mci_wd_deliver(struct dw_mci *host, unsigned long events)
 {
 	host->wd_events &= ~events;
-	if (!host->wd_events)
+	if (!host->wd_events) {
+		host->wd_states = 0;
+		host->wd_deadline_ns = 0;
 		hrtimer_try_to_cancel(&host->wd_timer);
+	}
 }
 
 /*
@@ -150,8 +153,7 @@ static enum hrtimer_restart dw_mci_watchdog_fn(struct hrtimer *t)
 	}
 
 	if (host->wd_events == DW_MCI_WD_DATA_EVENTS) {
-		dev_warn(host->dev,
-			 "Data timeout, state %d\n", host->state);
+		dev_dbg(host->dev, "Data timeout, state %d\n", host->state);
 		host->data_status = SDMMC_INT_DRTO;
 		set_bit(EVENT_DATA_ERROR, &host->pending_events);
 		set_bit(EVENT_DATA_COMPLETE, &host->pending_events);
@@ -884,8 +886,7 @@ static int dw_mci_edmac_start_dma(struct dw_mci *host,
 	}
 
 	/* Set dw_mci_dmac_complete_dma as callback */
-	desc->callback = dw_mci_dmac_complete_dma;
-	desc->callback_param = (void *)host;
+	dmaengine_desc_set_callback(desc, dw_mci_dmac_complete_dma, NULL, (void *)host);
 	dmaengine_submit(desc);
 
 	/* Flush cache before write */
@@ -1887,15 +1888,20 @@ static void dw_mci_request_end(struct dw_mci *host, struct mmc_request *mrq)
 	__acquires(&host->lock)
 {
 	struct mmc_host	*prev_mmc = host->mmc;
+	unsigned long irqflags;
 
 	WARN_ON(host->cmd || host->data);
 
 	host->mrq = NULL;
 
-	if (host->state == STATE_SENDING_CMD11)
+	if (host->state == STATE_SENDING_CMD11) {
 		host->state = STATE_WAITING_CMD11_DONE;
-	else
+	} else {
+		spin_lock_irqsave(&host->irq_lock, irqflags);
+		dw_mci_wd_deliver(host, ~0UL);
+		spin_unlock_irqrestore(&host->irq_lock, irqflags);
 		host->state = STATE_IDLE;
+	}
 
 	spin_unlock(&host->lock);
 	mmc_request_done(prev_mmc, mrq);
@@ -3410,6 +3416,7 @@ void dw_mci_remove(struct dw_mci *host)
 	/* Stop the work before the timer that it can rearm. */
 	disable_work_sync(&host->bh_work);
 	dw_mci_stop_fault_timer(host);
+	hrtimer_cancel(&host->wd_timer);
 
 	/* disable clock to CIU */
 	mci_writel(host, CLKENA, 0);
@@ -3487,7 +3494,7 @@ int dw_mci_runtime_resume(struct device *dev)
 	mci_writel(host, CTRL, SDMMC_CTRL_INT_ENABLE);
 
 
-	if (host->mmc->pm_flags & MMC_PM_KEEP_POWER)
+	if (host->mmc->ios.power_mode == MMC_POWER_ON)
 		dw_mci_set_ios(host->mmc, &host->mmc->ios);
 
 	/* Force setup bus to guarantee available clock output */

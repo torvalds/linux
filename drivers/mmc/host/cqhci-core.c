@@ -279,6 +279,14 @@ static void __cqhci_enable(struct cqhci_host *cq_host)
 	cqhci_writel(cq_host, upper_32_bits(cq_host->desc_dma_base),
 		     CQHCI_TDLBAU);
 
+	if (cq_host->cit) {
+		u32 ssc1 = cqhci_readl(cq_host, CQHCI_SSC1);
+
+		ssc1 &= ~CQHCI_SSC1_CIT_MASK;
+		ssc1 |= FIELD_PREP(CQHCI_SSC1_CIT_MASK, cq_host->cit);
+		cqhci_writel(cq_host, ssc1, CQHCI_SSC1);
+	}
+
 	cqhci_writel(cq_host, cq_host->rca, CQHCI_SSC2);
 
 	cqhci_set_irqs(cq_host, 0);
@@ -1163,6 +1171,41 @@ struct cqhci_host *cqhci_pltfm_init(struct platform_device *pdev)
 }
 EXPORT_SYMBOL(cqhci_pltfm_init);
 
+static void cqhci_init_cit(struct cqhci_host *cq_host)
+{
+	u32 cap, itcfmul, itcfval;
+	u64 cit;
+
+	if (!cq_host->cit_ns)
+		return;
+
+	cap = cqhci_readl(cq_host, CQHCI_CAP);
+	itcfmul = CQHCI_ITCFMUL(cap);
+	itcfval = CQHCI_ITCFVAL(cap);
+
+	/* ITCFMUL: 0 = 1 kHz, 1 = 10 kHz, ..., 4 = 10 MHz, others reserved */
+	if (itcfmul > 4 || !itcfval) {
+		pr_warn("%s: cqhci: internal timer clock frequency not available (CAP 0x%08x), CIT not set\n",
+			mmc_hostname(cq_host->mmc), cap);
+		return;
+	}
+
+	/*
+	 * ITCF in kHz is int_pow(10, itcfmul) * itcfval, so kHz * ns / 10^6
+	 * gives the number of cycles. Round up so that the idle time is never
+	 * shorter than requested.
+	 */
+	cit = DIV_ROUND_UP_ULL(int_pow(10, itcfmul) * itcfval * cq_host->cit_ns,
+			       USEC_PER_SEC);
+	if (cit > FIELD_MAX(CQHCI_SSC1_CIT_MASK)) {
+		pr_warn("%s: cqhci: CIT %u ns out of range, CIT not set\n",
+			mmc_hostname(cq_host->mmc), cq_host->cit_ns);
+		return;
+	}
+
+	cq_host->cit = cit;
+}
+
 static unsigned int cqhci_ver_major(struct cqhci_host *cq_host)
 {
 	return CQHCI_VER_MAJOR(cqhci_readl(cq_host, CQHCI_VER));
@@ -1206,6 +1249,8 @@ int cqhci_init(struct cqhci_host *cq_host, struct mmc_host *mmc,
 		       mmc_hostname(mmc));
 		goto out_err;
 	}
+
+	cqhci_init_cit(cq_host);
 
 	spin_lock_init(&cq_host->lock);
 

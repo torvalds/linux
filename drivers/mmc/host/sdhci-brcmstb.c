@@ -585,8 +585,10 @@ static int sdhci_brcmstb_probe(struct platform_device *pdev)
 		goto add_host;
 
 	base_clk = devm_clk_get_optional(&pdev->dev, "sdio_freq");
-	if (IS_ERR(base_clk)) {
-		dev_warn(&pdev->dev, "Clock for \"sdio_freq\" not found\n");
+	if (IS_ERR_OR_NULL(base_clk)) {
+		if (IS_ERR(base_clk))
+			dev_warn(&pdev->dev, "Clock for \"sdio_freq\" not found\n");
+		priv->base_freq_hz = 0;
 		goto add_host;
 	}
 

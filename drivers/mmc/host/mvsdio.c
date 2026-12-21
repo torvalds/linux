@@ -725,7 +725,9 @@ static int mvsd_probe(struct platform_device *pdev)
 	if (IS_ERR(host->clk))
 		return dev_err_probe(&pdev->dev, -EINVAL, "no clock associated\n");
 
-	clk_prepare_enable(host->clk);
+	ret = clk_prepare_enable(host->clk);
+	if (ret)
+		return ret;
 
 	mmc->ops = &mvsd_ops;
 

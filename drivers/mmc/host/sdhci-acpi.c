@@ -412,6 +412,7 @@ static int qcom_probe_slot(struct platform_device *pdev, struct acpi_device *ade
 	struct sdhci_acpi_host *c = platform_get_drvdata(pdev);
 	struct sdhci_host *host = c->host;
 	int *irq = sdhci_acpi_priv(c);
+	int ret;
 
 	*irq = -EINVAL;
 
@@ -422,9 +423,13 @@ static int qcom_probe_slot(struct platform_device *pdev, struct acpi_device *ade
 	if (*irq < 0)
 		return 0;
 
-	return request_threaded_irq(*irq, NULL, sdhci_acpi_qcom_handler,
+	ret = request_threaded_irq(*irq, NULL, sdhci_acpi_qcom_handler,
 				    IRQF_ONESHOT | IRQF_TRIGGER_HIGH,
 				    "sdhci_qcom", host);
+	if (ret)
+		*irq = -EINVAL;
+
+	return ret;
 }
 
 static int qcom_free_slot(struct platform_device *pdev)

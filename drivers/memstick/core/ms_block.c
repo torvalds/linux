@@ -740,6 +740,9 @@ static int msb_reset(struct msb_data *msb, bool full)
 
 		msb_invalidate_reg_window(msb);
 
+		/* Allow enough time for the card to fully power off */
+		msleep(MEMSTICK_POWER_OFF_DELAY_MS);
+
 		error = host->set_param(host,
 					MEMSTICK_POWER, MEMSTICK_POWER_ON);
 		if (error)
@@ -775,7 +778,7 @@ static int msb_switch_to_parallel(struct msb_data *msb)
 
 	error = msb_run_state_machine(msb, h_msb_parallel_switch);
 	if (error) {
-		pr_err("Switch to parallel failed");
+		pr_err("Switch to parallel failed\n");
 		msb->regs.param.system &= ~MEMSTICK_SYS_PAM;
 		msb_reset(msb, true);
 		return -EFAULT;
@@ -1275,6 +1278,11 @@ static int msb_read_bad_block_table(struct msb_data *msb, int block_nr)
 			boot_block->entry.disabled_block.start_addr;
 	if (!data_size)
 		return 0;
+
+	if (data_size < 0 || data_size > msb->block_size) {
+		pr_err("Invalid bad block table size: %d\n", data_size);
+		return -EINVAL;
+	}
 
 	page = data_offset / msb->page_size;
 	page_offset = data_offset % msb->page_size;

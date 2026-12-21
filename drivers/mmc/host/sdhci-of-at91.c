@@ -173,8 +173,12 @@ static int sdhci_at91_set_clks_presets(struct device *dev)
 	unsigned int			clk_base, clk_mul;
 	unsigned int			gck_rate, clk_base_rate;
 	unsigned int			preset_div;
+	int				ret;
 
-	clk_prepare_enable(priv->hclock);
+	ret = clk_prepare_enable(priv->hclock);
+	if (ret)
+		return ret;
+
 	caps0 = readl(host->ioaddr + SDHCI_CAPABILITIES);
 	caps1 = readl(host->ioaddr + SDHCI_CAPABILITIES_1);
 
@@ -223,10 +227,21 @@ static int sdhci_at91_set_clks_presets(struct device *dev)
 	writew(SDHCI_AT91_PRESET_COMMON_CONF | preset_div,
 	       host->ioaddr + SDHCI_PRESET_FOR_DDR50);
 
-	clk_prepare_enable(priv->mainck);
-	clk_prepare_enable(priv->gck);
+	ret = clk_prepare_enable(priv->mainck);
+	if (ret)
+		goto err_hclock;
+
+	ret = clk_prepare_enable(priv->gck);
+	if (ret)
+		goto err_mainck;
 
 	return 0;
+
+err_mainck:
+	clk_disable_unprepare(priv->mainck);
+err_hclock:
+	clk_disable_unprepare(priv->hclock);
+	return ret;
 }
 
 static int sdhci_at91_suspend(struct device *dev)
