@@ -274,6 +274,9 @@ static int tx_handler(struct rtase_ring *ring, int budget)
 	dirty_tx = ring->dirty_idx;
 	tx_left = READ_ONCE(ring->cur_idx) - dirty_tx;
 
+	/* Pairs with smp_wmb() in rtase_start_xmit() */
+	smp_rmb();
+
 	while (tx_left > 0) {
 		u32 entry = dirty_tx % RTASE_NUM_DESC;
 		struct rtase_tx_desc *desc = ring->desc +
