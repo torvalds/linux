@@ -131,6 +131,15 @@ int arch_prepare_kprobe(struct kprobe *p)
 	p->ainsn.insn[1] = breakpoint2_insn;
 	p->opcode = *p->addr;
 
+	/*
+	 * While arming the probe will flush the probed instruction, this
+	 * publishes the copied instruction and the single-step breakpoint,
+	 * which is crucial when reusing a slot.
+	 */
+	flush_icache_range((unsigned long)p->ainsn.insn,
+			   (unsigned long)p->ainsn.insn +
+			   (MAX_INSN_SIZE * sizeof(kprobe_opcode_t)));
+
 out:
 	return ret;
 }

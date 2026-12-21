@@ -9,6 +9,7 @@
 #include <linux/string.h>
 
 #include <asm/bootinfo.h>
+#include <asm/bugs.h>
 #include <asm/cpu.h>
 #include <asm/mipsregs.h>
 #include <asm/io.h>

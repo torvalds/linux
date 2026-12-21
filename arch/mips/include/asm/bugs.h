@@ -17,6 +17,7 @@ extern void check_bugs64_early(void);
 
 extern void check_bugs32(void);
 extern void check_bugs64(void);
+extern int sb1250_m3_workaround_needed(void);
 
 static inline int r4k_daddiu_bug(void)
 {

@@ -87,9 +87,9 @@
 		reg = <0x1f000000 0x1000>;
 		native-endian;
 
-		lcd@410 {
+		display {
 			compatible = "mti,malta-lcd";
-			offset = <0x410>;
+			offset = <0x418>;
 		};
 
 		reboot {

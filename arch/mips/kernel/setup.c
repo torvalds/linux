@@ -46,6 +46,7 @@
 #include <asm/smp-ops.h>
 #include <asm/mips-cps.h>
 #include <asm/prom.h>
+#include <asm/r10k-llsc.h>
 #include <asm/fw/fw.h>
 
 #ifdef CONFIG_MIPS_ELF_APPENDED_DTB
@@ -121,8 +122,12 @@ void __init detect_memory_region(phys_addr_t start, phys_addr_t sz_min, phys_add
 
 static int __init rd_start_early(char *p)
 {
-	unsigned long start = memparse(p, &p);
+	unsigned long start;
 
+	if (!p)
+		return -EINVAL;
+
+	start = memparse(p, &p);
 #ifdef CONFIG_64BIT
 	/* Guess if the sign extension was forgotten by bootloader */
 	if (start < XKPHYS)
@@ -136,6 +141,9 @@ early_param("rd_start", rd_start_early);
 
 static int __init rd_size_early(char *p)
 {
+	if (!p)
+		return -EINVAL;
+
 	initrd_end += memparse(p, &p);
 	return 0;
 }
@@ -783,6 +791,7 @@ void __init setup_arch(char **cmdline_p)
 	prefill_possible_map();
 
 	cpu_cache_init();
+	r10k_llsc_init();
 	pagetable_init();
 
 	memblock_dump_all();

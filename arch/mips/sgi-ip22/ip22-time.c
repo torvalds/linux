@@ -93,7 +93,9 @@ __init void plat_time_init(void)
 
 	if (r4k_ticks[0] != r4k_ticks[1]) {
 		printk("warning: timer counts differ, retrying... ");
-		r4k_ticks[2] = dosample();
+		do {
+			r4k_ticks[2] = dosample();
+		} while (!r4k_ticks[2]);
 		if (r4k_ticks[2] == r4k_ticks[0]
 		    || r4k_ticks[2] == r4k_ticks[1])
 			r4k_tick = r4k_ticks[2];

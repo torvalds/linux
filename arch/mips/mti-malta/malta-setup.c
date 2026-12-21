@@ -68,7 +68,7 @@ const char *get_system_type(void)
 	return "MIPS Malta";
 }
 
-#ifdef CONFIG_BLK_DEV_FD
+#if IS_ENABLED(CONFIG_BLK_DEV_FD)
 static void __init fd_activate(void)
 {
 	/*
@@ -227,7 +227,7 @@ void __init plat_mem_setup(void)
 
 	pci_clock_check();
 
-#ifdef CONFIG_BLK_DEV_FD
+#if IS_ENABLED(CONFIG_BLK_DEV_FD)
 	fd_activate();
 #endif
 

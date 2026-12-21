@@ -28,7 +28,7 @@
 unsigned long free_mem_ptr;
 unsigned long free_mem_end_ptr;
 
-void error(char *x)
+static void __noreturn error(char *x)
 {
 	puts("\n\n");
 	puts(x);
@@ -71,7 +71,7 @@ void error(char *x)
 
 const unsigned long __stack_chk_guard = 0x000a0dff;
 
-void __stack_chk_fail(void)
+void __noreturn __stack_chk_fail(void)
 {
 	error("stack-protector: Kernel stack is corrupted\n");
 }

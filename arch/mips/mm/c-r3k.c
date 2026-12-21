@@ -270,7 +270,7 @@ static void r3k_flush_kernel_vmap_range(unsigned long vaddr, int size)
 	BUG();
 }
 
-static void r3k_dma_cache_wback_inv(unsigned long start, unsigned long size)
+static void r3k_flush_dcache_size(unsigned long start, unsigned long size)
 {
 	/* Catch bad driver code */
 	BUG_ON(size == 0);
@@ -299,10 +299,11 @@ void r3k_cache_init(void)
 	__flush_kernel_vmap_range = r3k_flush_kernel_vmap_range;
 
 	flush_data_cache_page = r3k_flush_data_cache_page;
+	flush_dcache_size = r3k_flush_dcache_size;
 
-	_dma_cache_wback_inv = r3k_dma_cache_wback_inv;
-	_dma_cache_wback = r3k_dma_cache_wback_inv;
-	_dma_cache_inv = r3k_dma_cache_wback_inv;
+	_dma_cache_wback_inv = r3k_flush_dcache_size;
+	_dma_cache_wback = r3k_flush_dcache_size;
+	_dma_cache_inv = r3k_flush_dcache_size;
 
 	pr_info("Primary instruction cache %ldkB, linesize %ld bytes.\n",
 		icache_size >> 10, icache_lsize);

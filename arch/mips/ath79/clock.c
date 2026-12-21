@@ -355,7 +355,7 @@ static void __init qca953x_clocks_init(void __iomem *pll_base)
 	unsigned long ahb_rate;
 	u32 pll, out_div, ref_div, nint, frac, clk_ctrl, postdiv;
 	u32 cpu_pll, ddr_pll;
-	u32 bootstrap;
+	u32 bootstrap, dith;
 
 	bootstrap = ath79_reset_rr(QCA953X_RESET_REG_BOOTSTRAP);
 	if (bootstrap &	QCA953X_BOOTSTRAP_REF_CLK_40)
@@ -376,7 +376,22 @@ static void __init qca953x_clocks_init(void __iomem *pll_base)
 	       QCA953X_PLL_CPU_CONFIG_NFRAC_MASK;
 
 	cpu_pll = nint * ref_rate / ref_div;
-	cpu_pll += frac * (ref_rate >> 6) / ref_div;
+
+	/*
+	 * With dithering enabled, the hardware sweeps the fraction between
+	 * MIN and MAX: the one read above is just a sample. Use the mean.
+	 */
+	dith = __raw_readl(pll_base + QCA953X_PLL_CPU_DIT_FRAC_REG);
+	if (dith & QCA953X_PLL_DIT_FRAC_EN) {
+		u32 fmin = (dith >> QCA953X_PLL_CPU_DIT_FRAC_MIN_SHIFT) &
+			   QCA953X_PLL_CPU_DIT_FRAC_MIN_MASK;
+		u32 fmax = (dith >> QCA953X_PLL_CPU_DIT_FRAC_MAX_SHIFT) &
+			   QCA953X_PLL_CPU_DIT_FRAC_MAX_MASK;
+
+		cpu_pll += (fmin + fmax) * (ref_rate >> 6) / (2 * ref_div);
+	} else {
+		cpu_pll += frac * (ref_rate >> 6) / ref_div;
+	}
 	cpu_pll /= (1 << out_div);
 
 	pll = __raw_readl(pll_base + QCA953X_PLL_DDR_CONFIG_REG);

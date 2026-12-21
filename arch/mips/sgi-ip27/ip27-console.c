@@ -23,11 +23,18 @@
 
 static inline struct ioc3_uartregs *console_uart(void)
 {
+	console_t *cons;
 	struct ioc3 *ioc3;
 	nasid_t nasid;
 
 	nasid = (master_nasid == INVALID_NASID) ? get_nasid() : master_nasid;
-	ioc3 = (struct ioc3 *)KL_CONFIG_CH_CONS_INFO(nasid)->memory_base;
+	cons = KL_CONFIG_CH_CONS_INFO(nasid);
+
+	/* An IOC4 UART has the same byte registers as an IOC3 one. */
+	if (system_is_ip35 && cons->uart_base)
+		return (struct ioc3_uartregs *)cons->uart_base;
+
+	ioc3 = (struct ioc3 *)cons->memory_base;
 
 	return &ioc3->sregs.uarta;
 }

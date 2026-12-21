@@ -839,8 +839,17 @@ void tlb_init(void)
 	r4k_tlb_configure();
 
 	if (ntlb) {
-		if (ntlb > 1 && ntlb <= current_cpu_data.tlbsize) {
-			int wired = current_cpu_data.tlbsize - ntlb;
+		int tlbsize = current_cpu_data.tlbsize;
+
+		/* Disabling FTLB will suppress the message. */
+		if (current_cpu_data.tlbsizeftlbways && current_cpu_data.tlbsizeftlbsets) {
+			pr_notice("FTLB is enabled. The 'ntlb' option will only apply to VTLB\n");
+			pr_notice("Consult 'noftlb' to disable FTLB when desired\n");
+			tlbsize = current_cpu_data.tlbsizevtlb;
+		}
+
+		if (ntlb > 1 && ntlb <= tlbsize) {
+			int wired = tlbsize - ntlb;
 			write_c0_wired(wired);
 			write_c0_index(wired-1);
 			printk("Restricting TLB to %d entries\n", ntlb);

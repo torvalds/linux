@@ -27,13 +27,9 @@ void puts(const char *s)
 
 void puthex(unsigned long long val)
 {
+	unsigned long addr = val;
+	int shift;
 
-	unsigned char buf[10];
-	int i;
-	for (i = 7; i >= 0; i--) {
-		buf[i] = "0123456789ABCDEF"[val & 0x0F];
-		val >>= 4;
-	}
-	buf[8] = '\0';
-	puts(buf);
+	for (shift = sizeof(addr) * 8 - 4; shift >= 0; shift -= 4)
+		putc("0123456789ABCDEF"[(addr >> shift) & 0xF]);
 }

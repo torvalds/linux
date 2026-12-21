@@ -18,7 +18,6 @@ extern void puthex(unsigned long long val);
 
 extern char __appended_dtb[];
 
-void error(char *x);
 void decompress_kernel(unsigned long boot_heap_start);
 
 #endif

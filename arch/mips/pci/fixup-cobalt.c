@@ -141,7 +141,7 @@ static void qube_raq_galileo_fixup(struct pci_dev *dev)
 DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_MARVELL, PCI_DEVICE_ID_MARVELL_GT64111,
 	 qube_raq_galileo_fixup);
 
-int cobalt_board_id;
+int cobalt_board_id __ro_after_init;
 
 static void qube_raq_via_board_id_fixup(struct pci_dev *dev)
 {

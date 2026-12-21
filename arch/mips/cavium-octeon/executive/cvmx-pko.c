@@ -208,10 +208,16 @@ void cvmx_pko_initialize_global(void)
 	 */
 	if (OCTEON_IS_MODEL(OCTEON_CN38XX) || OCTEON_IS_MODEL(OCTEON_CN58XX)
 	    || OCTEON_IS_MODEL(OCTEON_CN56XX)
-	    || OCTEON_IS_MODEL(OCTEON_CN52XX)) {
-		int num_interfaces = cvmx_helper_get_number_of_interfaces();
-		int last_port =
-		    cvmx_helper_get_last_ipd_port(num_interfaces - 1);
+	    || OCTEON_IS_MODEL(OCTEON_CN52XX)
+	    || OCTEON_IS_MODEL(OCTEON_CN63XX)
+	    || OCTEON_IS_MODEL(OCTEON_CN66XX)) {
+		/*
+		 * This runs before the interfaces are probed, so their
+		 * port counts are still zero here. The queue numbers come
+		 * from a fixed map, so size the mode from the last PKO
+		 * port: no queue in use lies beyond that port's queues.
+		 */
+		int last_port = CVMX_PKO_NUM_OUTPUT_PORTS - 1;
 		int max_queues =
 		    cvmx_pko_get_base_queue(last_port) +
 		    cvmx_pko_get_num_queues(last_port);
