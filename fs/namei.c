@@ -4938,7 +4938,7 @@ static int do_open(struct nameidata *nd,
 		/*
 		 * A dedicated reference is needed because after the call to
 		 * vfs_open_consume() we no longer own the reference in nd->path.mnt
-		 * while we need to undo write acess below.
+		 * while we need to undo write access below.
 		 */
 		mnt = mntget(nd->path.mnt);
 		do_truncate = true;
@@ -6205,6 +6205,11 @@ int vfs_rename(struct renamedata *rd)
 	}
 	if (error)
 		return error;
+
+	/* The whiteout is a new inode that the caller owns. */
+	if ((flags & RENAME_WHITEOUT) &&
+	    !fsuidgid_has_mapping(old_dir->i_sb, rd->mnt_idmap))
+		return -EOVERFLOW;
 
 	if (!old_dir->i_op->rename)
 		return -EPERM;

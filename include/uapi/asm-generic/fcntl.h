@@ -5,7 +5,7 @@
 #include <linux/types.h>
 
 /*
- * FMODE_EXEC is 0x20
+ * __FMODE_EXEC is 0x20
  * These cannot be used by userspace O_* until internal and external open
  * flags are split.
  * -Eric Paris
@@ -22,7 +22,7 @@
 /* (1 << 2) must not be used -- it collides with flags on alpha, sparc */
 /* (1 << 3) must not be used -- it collides with flags on alpha, mips, parisc, sparc */
 /* (1 << 4) must not be used -- it collides with flags on mips */
-/* (1 << 5) is free */
+/* (1 << 5) must not be used -- it is the kernel-internal __FMODE_EXEC */
 #ifndef O_CREAT
 #define O_CREAT		(1 << 6)	/* not fcntl */
 #endif

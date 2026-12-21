@@ -199,7 +199,7 @@ struct handle_to_path_ctx {
  * @get_parent:     find the parent of a given directory
  * @commit_metadata: commit metadata changes to stable storage
  *
- * Methods for open_by_handle(2) syscall with special kernel file systems:
+ * Methods for open_by_handle_at(2) syscall with special kernel file systems:
  * @permission:     custom permission for opening a file by handle
  * @open:           custom open routine for opening file by handle
  *

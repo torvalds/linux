@@ -332,18 +332,31 @@ int ipc_addid(struct ipc_ids *ids, struct kern_ipc_perm *new, int limit)
  * @ids: ipc identifier set
  * @ops: the actual creation routine to call
  * @params: its parameters
+ * @locked: whether the caller holds ids->rwsem as a writer already
  *
  * This routine is called by sys_msgget, sys_semget() and sys_shmget()
- * when the key is IPC_PRIVATE.
+ * when the key is IPC_PRIVATE, and by ipcget_public() when the key is not
+ * used yet.
+ *
+ * The object gets the caller's euid and egid as its owner and creator.
+ * Like a filesystem does for a new inode (fsuidgid_has_mapping()), only
+ * allow that if they are mapped in the user namespace that owns @ns.
  */
 static int ipcget_new(struct ipc_namespace *ns, struct ipc_ids *ids,
-		const struct ipc_ops *ops, struct ipc_params *params)
+		      const struct ipc_ops *ops, struct ipc_params *params,
+		      bool locked)
 {
 	int err;
 
-	down_write(&ids->rwsem);
+	if (!kuid_has_mapping(ns->user_ns, current_euid()) ||
+	    !kgid_has_mapping(ns->user_ns, current_egid()))
+		return -EOVERFLOW;
+
+	if (!locked)
+		down_write(&ids->rwsem);
 	err = ops->getnew(ns, params);
-	up_write(&ids->rwsem);
+	if (!locked)
+		up_write(&ids->rwsem);
 	return err;
 }
 
@@ -412,7 +425,7 @@ static int ipcget_public(struct ipc_namespace *ns, struct ipc_ids *ids,
 		if (!(flg & IPC_CREAT))
 			err = -ENOENT;
 		else
-			err = ops->getnew(ns, params);
+			err = ipcget_new(ns, ids, ops, params, true);
 	} else {
 		/* ipc object has been locked by ipc_findkey() */
 
@@ -671,22 +684,30 @@ int ipcget(struct ipc_namespace *ns, struct ipc_ids *ids,
 			const struct ipc_ops *ops, struct ipc_params *params)
 {
 	if (params->key == IPC_PRIVATE)
-		return ipcget_new(ns, ids, ops, params);
+		return ipcget_new(ns, ids, ops, params, false);
 	else
 		return ipcget_public(ns, ids, ops, params);
 }
 
 /**
  * ipc_update_perm - update the permissions of an ipc object
+ * @ns:  the ipc namespace of the object.
  * @in:  the permission given as input.
  * @out: the permission of the ipc to set.
+ *
+ * As with chown() on a filesystem, the new owner and group must be mapped
+ * in the user namespace that owns @ns.
  */
-int ipc_update_perm(struct ipc64_perm *in, struct kern_ipc_perm *out)
+int ipc_update_perm(struct ipc_namespace *ns, struct ipc64_perm *in,
+		    struct kern_ipc_perm *out)
 {
 	kuid_t uid = make_kuid(current_user_ns(), in->uid);
 	kgid_t gid = make_kgid(current_user_ns(), in->gid);
 	if (!uid_valid(uid) || !gid_valid(gid))
 		return -EINVAL;
+	if (!kuid_has_mapping(ns->user_ns, uid) ||
+	    !kgid_has_mapping(ns->user_ns, gid))
+		return -EOVERFLOW;
 
 	out->uid = uid;
 	out->gid = gid;

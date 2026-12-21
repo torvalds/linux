@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
+#include <stddef.h>
 #include <sys/stat.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>

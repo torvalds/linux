@@ -1292,14 +1292,14 @@ static bool nfs4_clear_cap_atomic_open_v1(struct nfs_server *server,
 
 static fmode_t _nfs4_ctx_to_accessmode(const struct nfs_open_context *ctx)
 {
-	 return ctx->mode & (FMODE_READ|FMODE_WRITE|FMODE_EXEC);
+	return ctx->mode & (FMODE_READ|FMODE_WRITE|NFS_FMODE_EXEC);
 }
 
 static fmode_t _nfs4_ctx_to_openmode(const struct nfs_open_context *ctx)
 {
 	fmode_t ret = ctx->mode & (FMODE_READ|FMODE_WRITE);
 
-	return (ctx->mode & FMODE_EXEC) ? FMODE_READ | ret : ret;
+	return (ctx->mode & NFS_FMODE_EXEC) ? FMODE_READ | ret : ret;
 }
 
 static u32
@@ -2702,7 +2702,7 @@ static int nfs4_opendata_access(const struct cred *cred,
 		return 0;
 
 	mask = 0;
-	if (fmode & FMODE_EXEC) {
+	if (fmode & NFS_FMODE_EXEC) {
 		/* ONLY check for exec rights */
 		if (S_ISDIR(state->inode->i_mode))
 			mask = NFS4_ACCESS_LOOKUP;

@@ -881,7 +881,7 @@ static int io_rw_init_file(struct io_kiocb *req, fmode_t mode, int rw_type)
 	if (req->flags & REQ_F_HAS_METADATA) {
 		struct io_async_rw *io = req->async_data;
 
-		if (!(file->f_mode & FMODE_HAS_METADATA))
+		if (!(file->f_op->fop_flags & FOP_HAS_METADATA))
 			return -EINVAL;
 
 		/*

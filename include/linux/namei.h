@@ -146,7 +146,6 @@ static inline struct dentry *end_creating_keep(struct dentry *child)
 /**
  * end_removing - finish action started with start_removing
  * @child:  dentry returned by start_removing()
- * @parent: dentry given to start_removing()
  *
  * Unlock and release the child.
  *

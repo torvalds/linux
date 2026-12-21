@@ -441,7 +441,7 @@ static int msgctl_down(struct ipc_namespace *ns, int msqid, int cmd,
 		}
 
 		ipc_lock_object(&msq->q_perm);
-		err = ipc_update_perm(perm, ipcp);
+		err = ipc_update_perm(ns, perm, ipcp);
 		if (err)
 			goto out_unlock0;
 

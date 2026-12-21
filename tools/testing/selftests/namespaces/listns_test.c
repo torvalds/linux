@@ -667,6 +667,17 @@ TEST(listns_error_cases)
 	}
 	req.spare = 0;
 
+	/* Test with invalid spare2 field */
+	req.spare2 = 1;
+	ret = sys_listns(&req, ns_ids, ARRAY_SIZE(ns_ids), 0);
+	if (errno == ENOSYS) {
+		/* listns() not supported, skip this check */
+	} else {
+		ASSERT_LT(ret, 0);
+		ASSERT_EQ(errno, EINVAL);
+	}
+	req.spare2 = 0;
+
 	/* Test with huge nr_ns_ids */
 	ret = sys_listns(&req, ns_ids, 2000000, 0);
 	if (errno == ENOSYS) {

@@ -46,7 +46,10 @@ static inline bool nfs_lookup_is_soft_revalidate(const struct dentry *dentry)
 
 static inline fmode_t flags_to_mode(int flags)
 {
-	fmode_t res = (__force fmode_t)flags & FMODE_EXEC;
+	fmode_t res = 0;
+
+	if (flags & __FMODE_EXEC)
+		res |= NFS_FMODE_EXEC;
 	if ((flags & O_ACCMODE) != O_WRONLY)
 		res |= FMODE_READ;
 	if ((flags & O_ACCMODE) != O_RDONLY)

@@ -43,8 +43,7 @@
 #define show_fs_fmode_flags(x) \
 	__print_flags(x, "|", \
 		__fmode_flag(READ), \
-		__fmode_flag(WRITE), \
-		__fmode_flag(EXEC))
+		__fmode_flag(WRITE))
 
 #ifdef CONFIG_64BIT
 #define show_fs_fcntl_cmd(x) \

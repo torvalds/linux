@@ -103,6 +103,8 @@ struct nfs_open_context {
 	struct rpc_cred __rcu *ll_cred;	/* low-level cred - use to check for expiry */
 	struct nfs4_state *state;
 	fmode_t mode;
+/* Opened by execve(); private to NFS, never set in file->f_mode */
+#define NFS_FMODE_EXEC		((__force fmode_t)__FMODE_EXEC)
 
 	int error;
 	unsigned long flags;

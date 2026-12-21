@@ -179,6 +179,21 @@ xattr_permission(const struct mnt_idmap *idmap, struct inode *inode,
 }
 
 /*
+ * The xattr system calls refuse an empty name, a name above XATTR_NAME_MAX
+ * and a value above XATTR_SIZE_MAX, but an in-kernel caller may pass a name or
+ * a size that it got from another filesystem, such as the lower layer of
+ * overlayfs.
+ */
+static int xattr_check_name_len(const char *name)
+{
+	size_t len = strnlen(name, XATTR_NAME_MAX + 1);
+
+	if (!len || len > XATTR_NAME_MAX)
+		return -ERANGE;
+	return 0;
+}
+
+/*
  * Look for any handler that deals with the specified namespace.
  */
 int
@@ -209,9 +224,16 @@ __vfs_setxattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	       size_t size, int flags)
 {
 	const struct xattr_handler *handler;
+	int error;
 
 	if (is_posix_acl_xattr(name))
 		return -EOPNOTSUPP;
+
+	error = xattr_check_name_len(name);
+	if (error)
+		return error;
+	if (size > XATTR_SIZE_MAX)
+		return -E2BIG;
 
 	handler = xattr_resolve_name(inode, &name);
 	if (IS_ERR(handler))
@@ -408,6 +430,10 @@ vfs_getxattr_alloc(const struct mnt_idmap *idmap, struct dentry *dentry,
 	if (error)
 		return error;
 
+	error = xattr_check_name_len(name);
+	if (error)
+		return error;
+
 	handler = xattr_resolve_name(inode, &name);
 	if (IS_ERR(handler))
 		return PTR_ERR(handler);
@@ -416,6 +442,8 @@ vfs_getxattr_alloc(const struct mnt_idmap *idmap, struct dentry *dentry,
 	error = handler->get(handler, dentry, inode, name, NULL, 0);
 	if (error < 0)
 		return error;
+	if (error > XATTR_SIZE_MAX)
+		return -E2BIG;
 
 	if (!value || (error > xattr_size)) {
 		value = krealloc(*xattr_value, error + 1, flags);
@@ -434,16 +462,24 @@ __vfs_getxattr(struct dentry *dentry, struct inode *inode, const char *name,
 	       void *value, size_t size)
 {
 	const struct xattr_handler *handler;
+	ssize_t ret;
 
 	if (is_posix_acl_xattr(name))
 		return -EOPNOTSUPP;
+
+	ret = xattr_check_name_len(name);
+	if (ret)
+		return ret;
 
 	handler = xattr_resolve_name(inode, &name);
 	if (IS_ERR(handler))
 		return PTR_ERR(handler);
 	if (!handler->get)
 		return -EOPNOTSUPP;
-	return handler->get(handler, dentry, inode, name, value, size);
+	ret = handler->get(handler, dentry, inode, name, value, size);
+	if (ret > XATTR_SIZE_MAX)
+		return -E2BIG;
+	return ret;
 }
 EXPORT_SYMBOL(__vfs_getxattr);
 
@@ -725,7 +761,7 @@ static int path_setxattrat(int dfd, const char __user *pathname,
 
 	CLASS(filename_maybe_null, filename)(pathname, at_flags);
 	if (!filename && dfd >= 0) {
-		CLASS(fd, f)(dfd);
+		CLASS(fd_raw, f)(dfd);
 		if (fd_empty(f))
 			error = -EBADF;
 		else
@@ -779,8 +815,27 @@ SYSCALL_DEFINE5(lsetxattr, const char __user *, pathname,
 SYSCALL_DEFINE5(fsetxattr, int, fd, const char __user *, name,
 		const void __user *,value, size_t, size, int, flags)
 {
-	return path_setxattrat(fd, NULL, AT_EMPTY_PATH, name,
-			       value, size, flags);
+	struct xattr_name kname;
+	struct kernel_xattr_ctx ctx = {
+		.cvalue	= value,
+		.kvalue	= NULL,
+		.size	= size,
+		.kname	= &kname,
+		.flags	= flags,
+	};
+	int error;
+
+	CLASS(fd, f)(fd);
+	if (fd_empty(f))
+		return -EBADF;
+
+	error = setxattr_copy(name, &ctx);
+	if (error)
+		return error;
+
+	error = file_setxattr(fd_file(f), &ctx);
+	kvfree(ctx.kvalue);
+	return error;
 }
 
 /*
@@ -865,7 +920,7 @@ static ssize_t path_getxattrat(int dfd, const char __user *pathname,
 
 	CLASS(filename_maybe_null, filename)(pathname, at_flags);
 	if (!filename && dfd >= 0) {
-		CLASS(fd, f)(dfd);
+		CLASS(fd_raw, f)(dfd);
 		if (fd_empty(f))
 			return -EBADF;
 		return file_getxattr(fd_file(f), &ctx);
@@ -918,7 +973,24 @@ SYSCALL_DEFINE4(lgetxattr, const char __user *, pathname,
 SYSCALL_DEFINE4(fgetxattr, int, fd, const char __user *, name,
 		void __user *, value, size_t, size)
 {
-	return path_getxattrat(fd, NULL, AT_EMPTY_PATH, name, value, size);
+	struct xattr_name kname;
+	struct kernel_xattr_ctx ctx = {
+		.value    = value,
+		.size     = size,
+		.kname    = &kname,
+		.flags    = 0,
+	};
+	ssize_t error;
+
+	CLASS(fd, f)(fd);
+	if (fd_empty(f))
+		return -EBADF;
+
+	error = import_xattr_name(&kname, name);
+	if (error)
+		return error;
+
+	return file_getxattr(fd_file(f), &ctx);
 }
 
 /*
@@ -990,8 +1062,8 @@ static ssize_t path_listxattrat(int dfd, const char __user *pathname,
 		return -EINVAL;
 
 	CLASS(filename_maybe_null, filename)(pathname, at_flags);
-	if (!filename) {
-		CLASS(fd, f)(dfd);
+	if (!filename && dfd >= 0) {
+		CLASS(fd_raw, f)(dfd);
 		if (fd_empty(f))
 			return -EBADF;
 		return file_listxattr(fd_file(f), list, size);
@@ -1022,7 +1094,11 @@ SYSCALL_DEFINE3(llistxattr, const char __user *, pathname, char __user *, list,
 
 SYSCALL_DEFINE3(flistxattr, int, fd, char __user *, list, size_t, size)
 {
-	return path_listxattrat(fd, NULL, AT_EMPTY_PATH, list, size);
+	CLASS(fd, f)(fd);
+	if (fd_empty(f))
+		return -EBADF;
+
+	return file_listxattr(fd_file(f), list, size);
 }
 
 /*
@@ -1087,8 +1163,8 @@ static int path_removexattrat(int dfd, const char __user *pathname,
 		return error;
 
 	CLASS(filename_maybe_null, filename)(pathname, at_flags);
-	if (!filename) {
-		CLASS(fd, f)(dfd);
+	if (!filename && dfd >= 0) {
+		CLASS(fd_raw, f)(dfd);
 		if (fd_empty(f))
 			return -EBADF;
 		return file_removexattr(fd_file(f), &kname);
@@ -1117,7 +1193,18 @@ SYSCALL_DEFINE2(lremovexattr, const char __user *, pathname,
 
 SYSCALL_DEFINE2(fremovexattr, int, fd, const char __user *, name)
 {
-	return path_removexattrat(fd, NULL, AT_EMPTY_PATH, name);
+	struct xattr_name kname;
+	int error;
+
+	CLASS(fd, f)(fd);
+	if (fd_empty(f))
+		return -EBADF;
+
+	error = import_xattr_name(&kname, name);
+	if (error)
+		return error;
+
+	return file_removexattr(fd_file(f), &kname);
 }
 
 int xattr_list_one(char **buffer, ssize_t *remaining_size, const char *name)
@@ -1313,6 +1400,22 @@ static const struct rhashtable_params simple_xattr_params = {
 	.automatic_shrinking = true,
 };
 
+/*
+ * rhashtable_insert_fast() fails with -EBUSY if it races with a resize of
+ * the table. That's transient so just try again.
+ */
+static int simple_xattr_insert(struct rhashtable *ht, struct simple_xattr *xattr)
+{
+	int err;
+
+	for (;;) {
+		err = rhashtable_insert_fast(ht, &xattr->hash_node, simple_xattr_params);
+		if (err != -EBUSY)
+			return err;
+		cond_resched();
+	}
+}
+
 /**
  * simple_xattr_get - get an xattr object
  * @cache: anchor for the hash table
@@ -1485,9 +1588,7 @@ struct simple_xattr *simple_xattr_set(struct simple_xattr_cache *cache, struct l
 		 * new value simply insert it.
 		 */
 		if (new_xattr) {
-			err = rhashtable_insert_fast(ht,
-						     &new_xattr->hash_node,
-						     simple_xattr_params);
+			err = simple_xattr_insert(ht, new_xattr);
 			if (err)
 				return ERR_PTR(err);
 
@@ -1511,6 +1612,17 @@ static inline void simple_xattr_limits_dec(struct simple_xattr_limits *limits,
 	atomic_dec(&limits->nr_xattrs);
 }
 
+static inline int simple_xattr_limits_inc_size(struct simple_xattr_limits *limits,
+					       size_t size)
+{
+	if (atomic_add_return(size, &limits->xattr_size) <=
+	    SIMPLE_XATTR_MAX_SIZE)
+		return 0;
+
+	atomic_sub(size, &limits->xattr_size);
+	return -ENOSPC;
+}
+
 static inline int simple_xattr_limits_inc(struct simple_xattr_limits *limits,
 					  size_t size)
 {
@@ -1519,11 +1631,11 @@ static inline int simple_xattr_limits_inc(struct simple_xattr_limits *limits,
 		return -ENOSPC;
 	}
 
-	if (atomic_add_return(size, &limits->xattr_size) <= SIMPLE_XATTR_MAX_SIZE)
-		return 0;
-
-	simple_xattr_limits_dec(limits, size);
-	return -ENOSPC;
+	if (simple_xattr_limits_inc_size(limits, size)) {
+		atomic_dec(&limits->nr_xattrs);
+		return -ENOSPC;
+	}
+	return 0;
 }
 
 /**
@@ -1537,8 +1649,9 @@ static inline int simple_xattr_limits_inc(struct simple_xattr_limits *limits,
  * @flags: XATTR_CREATE, XATTR_REPLACE, or 0
  *
  * Like simple_xattr_set(), but enforces per-inode count and total value size
- * limits for user.* xattrs. Uses speculative pre-increment of the atomic
- * counters to avoid races without requiring external locks.
+ * limits for user.* xattrs. New attributes are charged before insertion;
+ * replacements reserve only any increase in value size. As with
+ * simple_xattr_set(), callers must serialize writes to @xattrs.
  *
  * Return: On success zero is returned. On failure a negative error code is
  * returned.
@@ -1549,22 +1662,49 @@ int simple_xattr_set_limited(struct simple_xattr_cache *cache, struct list_head 
 			     size_t size, int flags)
 {
 	struct simple_xattr *old_xattr;
-	int ret;
+	size_t reserved_size = 0;
+	bool reserved_count = false;
+	int old_size, ret;
 
 	if (value) {
-		ret = simple_xattr_limits_inc(limits, size);
-		if (ret)
-			return ret;
+		old_size = simple_xattr_get(cache, xattrs, name, NULL, 0);
+		if (old_size >= 0) {
+			if (flags & XATTR_CREATE)
+				return -EEXIST;
+
+			if (size > old_size) {
+				reserved_size = size - old_size;
+				ret = simple_xattr_limits_inc_size(limits, reserved_size);
+				if (ret)
+					return ret;
+			}
+		} else {
+			if (old_size != -ENODATA)
+				return old_size;
+			if (flags & XATTR_REPLACE)
+				return -ENODATA;
+
+			ret = simple_xattr_limits_inc(limits, size);
+			if (ret)
+				return ret;
+			reserved_size = size;
+			reserved_count = true;
+		}
 	}
 
 	old_xattr = simple_xattr_set(cache, xattrs, name, value, size, flags);
 	if (IS_ERR(old_xattr)) {
-		if (value)
+		if (reserved_count)
 			simple_xattr_limits_dec(limits, size);
+		else if (reserved_size)
+			atomic_sub(reserved_size, &limits->xattr_size);
 		return PTR_ERR(old_xattr);
 	}
 	if (old_xattr) {
-		simple_xattr_limits_dec(limits, old_xattr->size);
+		if (!value)
+			simple_xattr_limits_dec(limits, old_xattr->size);
+		else if (size < old_xattr->size)
+			atomic_sub(old_xattr->size - size, &limits->xattr_size);
 		simple_xattr_free_rcu(old_xattr);
 	}
 	return 0;
@@ -1673,7 +1813,7 @@ int simple_xattr_add(struct simple_xattr_cache *cache, struct list_head *xattrs,
 		return PTR_ERR(ht);
 
 	new_xattr->parent = xattrs;
-	err = rhashtable_insert_fast(ht, &new_xattr->hash_node, simple_xattr_params);
+	err = simple_xattr_insert(ht, new_xattr);
 	if (err)
 		return err;
 

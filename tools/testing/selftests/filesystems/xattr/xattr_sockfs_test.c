@@ -232,6 +232,7 @@ TEST_F(xattr_sockfs, buffer_too_small)
 TEST_F(xattr_sockfs, max_nr_xattrs)
 {
 	char name[32];
+	char value[16];
 	int i, ret;
 
 	for (i = 0; i < SIMPLE_XATTR_MAX_NR; i++) {
@@ -249,6 +250,29 @@ TEST_F(xattr_sockfs, max_nr_xattrs)
 		TH_LOG("Expected ENOSPC for xattr %d, got %s",
 		       SIMPLE_XATTR_MAX_NR + 1, strerror(errno));
 	}
+
+	ret = fsetxattr(self->sockfd, "user.test000", "replacement",
+			strlen("replacement"), 0);
+	ASSERT_EQ(ret, 0) {
+		TH_LOG("replacement at xattr count limit failed: %s",
+		       strerror(errno));
+	}
+
+	ret = fsetxattr(self->sockfd, "user.test000", "replaced",
+			strlen("replaced"), XATTR_REPLACE);
+	ASSERT_EQ(ret, 0) {
+		TH_LOG("XATTR_REPLACE at xattr count limit failed: %s",
+		       strerror(errno));
+	}
+
+	ret = fgetxattr(self->sockfd, "user.test000", value, sizeof(value));
+	ASSERT_EQ(ret, (int)strlen("replaced"));
+	value[ret] = '\0';
+	ASSERT_STREQ(value, "replaced");
+
+	ret = fsetxattr(self->sockfd, "user.overflow", "v", 1, 0);
+	ASSERT_EQ(ret, -1);
+	ASSERT_EQ(errno, ENOSPC);
 }
 
 /*
@@ -286,6 +310,26 @@ TEST_F(xattr_sockfs, max_xattr_size)
 		TH_LOG("Expected ENOSPC when exceeding size limit, got %s",
 		       strerror(errno));
 	}
+
+	ret = fsetxattr(self->sockfd, "user.big1", "B", 1, 0);
+	ASSERT_EQ(ret, 0) {
+		TH_LOG("shrinking an xattr at the size limit failed: %s",
+		       strerror(errno));
+	}
+
+	value = malloc(XATTR_SIZE_MAX);
+	ASSERT_NE(value, NULL);
+	memset(value, 'C', XATTR_SIZE_MAX);
+	ret = fsetxattr(self->sockfd, "user.big1", value, XATTR_SIZE_MAX,
+			XATTR_REPLACE);
+	free(value);
+	ASSERT_EQ(ret, 0) {
+		TH_LOG("growing an xattr to the size limit failed: %s",
+		       strerror(errno));
+	}
+
+	ret = fgetxattr(self->sockfd, "user.big1", NULL, 0);
+	ASSERT_EQ(ret, XATTR_SIZE_MAX);
 }
 
 /*

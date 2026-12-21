@@ -47,11 +47,19 @@
  */
 #define CLONE_NEWTIME	0x00000080	/* New time namespace */
 
-/*
- * unshare flags share the bit space with clone flags but only apply to the
- * unshare syscall:
- */
-#define UNSHARE_EMPTY_MNTNS 0x00100000 /* Unshare an empty mount namespace. */
+/* Flags for the unshare() syscall.  */
+#define UNSHARE_NEWTIME		0x00000080  /* New time namespace for children */
+#define UNSHARE_FS		0x00000200  /* Reverse effect of CLONE_FS */
+#define UNSHARE_FILES		0x00000400  /* Reverse effect of CLONE_FILES */
+#define UNSHARE_NEWNS		0x00020000  /* New mount namespace group */
+#define UNSHARE_SYSVSEM		0x00040000  /* Reverse effect of CLONE_SYSVSEM */
+#define UNSHARE_EMPTY_MNTNS	0x00100000  /* Unshare an empty mount namespace */
+#define UNSHARE_NEWCGROUP	0x02000000  /* New cgroup namespace */
+#define UNSHARE_NEWUTS		0x04000000  /* New utsname namespace */
+#define UNSHARE_NEWIPC		0x08000000  /* New ipc namespace */
+#define UNSHARE_NEWUSER		0x10000000  /* New user namespace */
+#define UNSHARE_NEWPID		0x20000000  /* New pid namespace */
+#define UNSHARE_NEWNET		0x40000000  /* New network namespace */
 
 #ifndef __ASSEMBLER__
 /**

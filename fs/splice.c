@@ -1240,6 +1240,9 @@ ssize_t splice_file_to_pipe(struct file *in,
 {
 	ssize_t ret;
 
+	if (!len)
+		return 0;
+
 	pipe_lock(opipe);
 	ret = wait_for_space(opipe, flags);
 	if (!ret)

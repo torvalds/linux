@@ -437,7 +437,7 @@ static int copy_ns_id_req(const struct ns_id_req __user *req,
 	ret = copy_struct_from_user(kreq, sizeof(*kreq), req, usize);
 	if (ret)
 		return ret;
-	if (kreq->spare != 0)
+	if (kreq->spare != 0 || kreq->spare2 != 0)
 		return -EINVAL;
 	if (kreq->ns_type & ~NS_ALL)
 		return -EOPNOTSUPP;
