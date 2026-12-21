@@ -2048,10 +2048,10 @@ retry_std_delete:
 	 * close.
 	 */
 	if (!sillyrename && server->vals->protocol_id > SMB10_PROT_ID) {
-		spin_lock(&dentry->d_lock);
-		if (d_count(dentry) > 1)
+		/* An open that isn't counted here sees DCACHE_PRIVATE. */
+		if (d_lock_users(dentry) > 1)
 			sillyrename = true;
-		spin_unlock(&dentry->d_lock);
+		d_unlock_users(dentry);
 	}
 
 	if (sillyrename)
