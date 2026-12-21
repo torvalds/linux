@@ -6,3 +6,4 @@ rcutree.kthread_prio=2
 threadirqs
 rcutree.use_softirq=0
 rcutorture.preempt_duration=10
+rcutorture.fwd_progress=0
