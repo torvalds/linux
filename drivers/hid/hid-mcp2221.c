@@ -649,10 +649,11 @@ static int mcp_gpio_read_sram(struct mcp2221 *mcp)
 {
 	int ret;
 
+	mutex_lock(&mcp->lock);
+
 	memset(mcp->txbuf, 0, 64);
 	mcp->txbuf[0] = MCP2221_GET_SRAM_SETTINGS;
 
-	mutex_lock(&mcp->lock);
 	ret = mcp_send_data_req_status(mcp, mcp->txbuf, 64);
 	mutex_unlock(&mcp->lock);
 
@@ -688,6 +689,8 @@ static int mcp2221_check_gpio_pinfunc(struct mcp2221 *mcp)
 	if (!needgpiofix)
 		return 0;
 
+	mutex_lock(&mcp->lock);
+
 	/*
 	 * Set all bytes to 0, so Bit 7 is not set. The chip
 	 * only changes content of a register when bit 7 is set.
@@ -712,7 +715,6 @@ static int mcp2221_check_gpio_pinfunc(struct mcp2221 *mcp)
 		}
 	}
 
-	mutex_lock(&mcp->lock);
 	ret = mcp_send_data_req_status(mcp, mcp->txbuf, 64);
 	mutex_unlock(&mcp->lock);
 
@@ -725,11 +727,12 @@ static int mcp_gpio_get(struct gpio_chip *gc,
 	int ret;
 	struct mcp2221 *mcp = gpiochip_get_data(gc);
 
+	mutex_lock(&mcp->lock);
+
 	mcp->txbuf[0] = MCP2221_GPIO_GET;
 
 	mcp->gp_idx = offsetof(struct mcp_get_gpio, gpio[offset]);
 
-	mutex_lock(&mcp->lock);
 	ret = mcp_send_data_req_status(mcp, mcp->txbuf, 1);
 	mutex_unlock(&mcp->lock);
 
@@ -741,6 +744,8 @@ static int mcp_gpio_set(struct gpio_chip *gc, unsigned int offset, int value)
 	struct mcp2221 *mcp = gpiochip_get_data(gc);
 	int ret;
 
+	mutex_lock(&mcp->lock);
+
 	memset(mcp->txbuf, 0, 18);
 	mcp->txbuf[0] = MCP2221_GPIO_SET;
 
@@ -749,7 +754,6 @@ static int mcp_gpio_set(struct gpio_chip *gc, unsigned int offset, int value)
 	mcp->txbuf[mcp->gp_idx - 1] = 1;
 	mcp->txbuf[mcp->gp_idx] = !!value;
 
-	mutex_lock(&mcp->lock);
 	ret = mcp_send_data_req_status(mcp, mcp->txbuf, 18);
 	mutex_unlock(&mcp->lock);
 
@@ -807,19 +811,22 @@ static int mcp_gpio_get_direction(struct gpio_chip *gc,
 {
 	int ret;
 	struct mcp2221 *mcp = gpiochip_get_data(gc);
+	u8 direction;
+
+	mutex_lock(&mcp->lock);
 
 	mcp->txbuf[0] = MCP2221_GPIO_GET;
 
 	mcp->gp_idx = offsetof(struct mcp_get_gpio, gpio[offset]);
 
-	mutex_lock(&mcp->lock);
 	ret = mcp_send_data_req_status(mcp, mcp->txbuf, 1);
+	direction = mcp->gpio_dir;
 	mutex_unlock(&mcp->lock);
 
-	if (ret)
+	if (ret < 0)
 		return ret;
 
-	if (mcp->gpio_dir == MCP2221_DIR_IN)
+	if (direction == MCP2221_DIR_IN)
 		return GPIO_LINE_DIRECTION_IN;
 
 	return GPIO_LINE_DIRECTION_OUT;
