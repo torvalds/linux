@@ -519,9 +519,11 @@ out_unlock:
  *	kernfs_get_open_node - get or create kernfs_open_node
  *	@kn: target kernfs_node
  *	@of: kernfs_open_file for this instance of open
+ *	@new_on: kernfs_open_node allocated by the caller, or %NULL
  *
  *	If @kn->attr.open exists, increment its reference count; otherwise,
- *	create one.  @of is chained to the files list.
+ *	create one, from @new_on if given.  @of is chained to the files list.
+ *	@new_on is consumed.
  *
  *	Locking:
  *	Kernel thread context (may sleep).
@@ -530,18 +532,11 @@ out_unlock:
  *	%0 on success, -errno on failure.
  */
 static int kernfs_get_open_node(struct kernfs_node *kn,
-				struct kernfs_open_file *of)
+				struct kernfs_open_file *of,
+				struct kernfs_open_node *new_on)
 {
-	struct kernfs_open_node *on, *new_on = NULL;
+	struct kernfs_open_node *on;
 	struct mutex *mutex;
-
-	/*
-	 * Peek without the mutex: if nothing has this open, we will need a
-	 * node and can allocate before taking a mutex shared by every node
-	 * hashing to it.
-	 */
-	if (!rcu_access_pointer(kn->attr.open))
-		new_on = kzalloc_obj(*new_on);
 
 	mutex = kernfs_open_file_mutex_lock(kn);
 	on = kernfs_deref_open_node_locked(kn);
@@ -551,7 +546,7 @@ static int kernfs_get_open_node(struct kernfs_node *kn,
 		on = new_on;
 		new_on = NULL;
 		if (!on) {
-			/* the peek raced; rare, so allocate here */
+			/* the caller's peek raced; rare, so allocate here */
 			on = kzalloc_obj(*on);
 			if (!on) {
 				mutex_unlock(mutex);
@@ -625,13 +620,52 @@ static int kernfs_fop_open(struct inode *inode, struct file *file)
 {
 	struct kernfs_node *kn = inode->i_private;
 	struct kernfs_root *root = kernfs_root(kn);
+	struct kernfs_open_node *new_on = NULL;
 	const struct kernfs_ops *ops;
 	struct kernfs_open_file *of;
-	bool has_read, has_write, has_mmap;
-	int error = -EACCES;
+	bool has_read, has_write, has_mmap, no_splice_write;
+	int error;
 
+	/*
+	 * Allocate before taking the active reference.  Removing @kn waits
+	 * for active references, often with a global lock held (cgroup rmdir
+	 * holds cgroup_mutex), and the seq_file is charged to the opener's
+	 * memory cgroup, so allocating can wait for reclaim.  Only the
+	 * prealloc buffer, which needs @ops, and ->open() allocate under the
+	 * active reference.
+	 */
+	of = kzalloc_obj(struct kernfs_open_file);
+	if (!of)
+		return -ENOMEM;
+
+	/*
+	 * Always instantiate seq_file even if read access doesn't use
+	 * seq_file or is not requested.  This unifies private data access
+	 * and readable regular files are the vast majority anyway.
+	 * kn->flags tells whether there is ->seq_show, without @ops.  Other
+	 * bits of it can change meanwhile, hence READ_ONCE().
+	 */
+	if (READ_ONCE(kn->flags) & KERNFS_HAS_SEQ_SHOW)
+		error = seq_open(file, &kernfs_seq_ops);
+	else
+		error = seq_open(file, NULL);
+	if (error)
+		goto err_free;
+
+	of->seq_file = file->private_data;
+	of->seq_file->private = of;
+
+	/* seq_file clears PWRITE unconditionally, restore it if WRITE */
+	if (file->f_mode & FMODE_WRITE)
+		file->f_mode |= FMODE_PWRITE;
+
+	/* if nothing has @kn open, we will need a new open node too */
+	if (!rcu_access_pointer(kn->attr.open))
+		new_on = kzalloc_obj(*new_on);
+
+	error = -ENODEV;
 	if (!kernfs_get_active(kn))
-		return -ENODEV;
+		goto err_seq_release;
 
 	ops = kernfs_ops(kn);
 
@@ -640,21 +674,23 @@ static int kernfs_fop_open(struct inode *inode, struct file *file)
 	has_mmap = ops->mmap;
 
 	/* see the flag definition for details */
+	error = -EACCES;
 	if (root->flags & KERNFS_ROOT_EXTRA_OPEN_PERM_CHECK) {
 		if ((file->f_mode & FMODE_WRITE) &&
 		    (!(inode->i_mode & S_IWUGO) || !has_write))
-			goto err_out;
+			goto err_put_active;
 
 		if ((file->f_mode & FMODE_READ) &&
 		    (!(inode->i_mode & S_IRUGO) || !has_read))
-			goto err_out;
+			goto err_put_active;
 	}
 
-	/* allocate a kernfs_open_file for the file */
-	error = -ENOMEM;
-	of = kzalloc_obj(struct kernfs_open_file);
-	if (!of)
-		goto err_out;
+	/*
+	 * Splice callbacks need this before the iter paths acquire an active
+	 * reference, so cache it while @kn is active.
+	 */
+	of->no_splice = ops->no_splice;
+	no_splice_write = of->no_splice && (file->f_mode & FMODE_WRITE);
 
 	/*
 	 * The following is done to give a different lockdep key to
@@ -673,10 +709,18 @@ static int kernfs_fop_open(struct inode *inode, struct file *file)
 	 * lookup helpers for arbitrary paths and readonly files can be read by
 	 * overlayfs from vfs helpers when sysfs is a lower layer of overalyfs.
 	 *
-	 * All three cases look the same.  They're supposed to
+	 * Writable opens of ->no_splice files get a fourth key.  Their
+	 * ->write() may wait for userspace through a pipe, so splice, which
+	 * takes @of->mutex under a pipe mutex, is refused for all opens of
+	 * such files.  Readonly opens keep the readonly key, because the
+	 * fourth key would bring back the overlayfs case above for them.
+	 *
+	 * All four cases look the same.  They're supposed to
 	 * look that way and give @of->mutex different static lockdep keys.
 	 */
 	if (has_mmap)
+		mutex_init(&of->mutex);
+	else if (no_splice_write)
 		mutex_init(&of->mutex);
 	else if (file->f_mode & FMODE_WRITE)
 		mutex_init(&of->mutex);
@@ -699,39 +743,31 @@ static int kernfs_fop_open(struct inode *inode, struct file *file)
 	 * ->read must be used instead.
 	 */
 	if (ops->prealloc && ops->seq_show)
-		goto err_free;
+		goto err_put_active;
 	if (ops->prealloc) {
 		int len = of->atomic_write_len ?: PAGE_SIZE;
 		of->prealloc_buf = kmalloc(len + 1, GFP_KERNEL);
 		error = -ENOMEM;
 		if (!of->prealloc_buf)
-			goto err_free;
+			goto err_put_active;
 		mutex_init(&of->prealloc_mutex);
 	}
 
 	/*
-	 * Always instantiate seq_file even if read access doesn't use
-	 * seq_file or is not requested.  This unifies private data access
-	 * and readable regular files are the vast majority anyway.
+	 * seq_read_iter() takes @of->mutex under the seq_file lock, whose key
+	 * is shared with seq_files that can be spliced. Separate it too.
 	 */
-	if (ops->seq_show)
-		error = seq_open(file, &kernfs_seq_ops);
-	else
-		error = seq_open(file, NULL);
-	if (error)
-		goto err_free;
+	if (no_splice_write) {
+		static struct lock_class_key seq_no_splice_key;
 
-	of->seq_file = file->private_data;
-	of->seq_file->private = of;
-
-	/* seq_file clears PWRITE unconditionally, restore it if WRITE */
-	if (file->f_mode & FMODE_WRITE)
-		file->f_mode |= FMODE_PWRITE;
+		lockdep_set_class(&of->seq_file->lock, &seq_no_splice_key);
+	}
 
 	/* make sure we have open node struct */
-	error = kernfs_get_open_node(kn, of);
+	error = kernfs_get_open_node(kn, of, new_on);
+	new_on = NULL;
 	if (error)
-		goto err_seq_release;
+		goto err_put_active;
 
 	if (ops->open) {
 		/* nobody has access to @of yet, skip @of->mutex */
@@ -746,13 +782,14 @@ static int kernfs_fop_open(struct inode *inode, struct file *file)
 
 err_put_node:
 	kernfs_unlink_open_file(kn, of, true);
+err_put_active:
+	kernfs_put_active(kn);
 err_seq_release:
+	kfree(new_on);
 	seq_release(inode, file);
 err_free:
 	kfree(of->prealloc_buf);
 	kfree(of);
-err_out:
-	kernfs_put_active(kn);
 	return error;
 }
 
@@ -894,6 +931,24 @@ static __poll_t kernfs_fop_poll(struct file *filp, poll_table *wait)
 
 	kernfs_put_active_of(of);
 	return ret;
+}
+
+static ssize_t kernfs_fop_splice_read(struct file *in, loff_t *ppos,
+				      struct pipe_inode_info *pipe, size_t len,
+				      unsigned int flags)
+{
+	if (kernfs_of(in)->no_splice)
+		return -EINVAL;
+	return copy_splice_read(in, ppos, pipe, len, flags);
+}
+
+static ssize_t kernfs_fop_splice_write(struct pipe_inode_info *pipe,
+				       struct file *out, loff_t *ppos,
+				       size_t len, unsigned int flags)
+{
+	if (kernfs_of(out)->no_splice)
+		return -EINVAL;
+	return iter_file_splice_write(pipe, out, ppos, len, flags);
 }
 
 static loff_t kernfs_fop_llseek(struct file *file, loff_t offset, int whence)
@@ -1042,8 +1097,8 @@ const struct file_operations kernfs_file_fops = {
 	.release	= kernfs_fop_release,
 	.poll		= kernfs_fop_poll,
 	.fsync		= noop_fsync,
-	.splice_read	= copy_splice_read,
-	.splice_write	= iter_file_splice_write,
+	.splice_read	= kernfs_fop_splice_read,
+	.splice_write	= kernfs_fop_splice_write,
 };
 
 /**

@@ -24,6 +24,22 @@ static const struct inode_operations kernfs_iops = {
 	.listxattr	= kernfs_iop_listxattr,
 };
 
+/* Copy the times of @attrs.  Writers hold ia_time_lock. */
+static void kernfs_iattrs_get_times(struct kernfs_iattrs *attrs,
+				    struct timespec64 *atime,
+				    struct timespec64 *mtime,
+				    struct timespec64 *ctime)
+{
+	unsigned int seq;
+
+	do {
+		seq = read_seqbegin(&attrs->ia_time_lock);
+		*atime = attrs->ia_atime;
+		*mtime = attrs->ia_mtime;
+		*ctime = attrs->ia_ctime;
+	} while (read_seqretry(&attrs->ia_time_lock, seq));
+}
+
 static struct kernfs_iattrs *__kernfs_iattrs(struct kernfs_node *kn, bool alloc)
 {
 	struct kernfs_iattrs *ret __free(kfree) = NULL;
@@ -41,16 +57,28 @@ static struct kernfs_iattrs *__kernfs_iattrs(struct kernfs_node *kn, bool alloc)
 	/* assign default attributes */
 	ret->ia_uid = GLOBAL_ROOT_UID;
 	ret->ia_gid = GLOBAL_ROOT_GID;
+	seqlock_init(&ret->ia_time_lock);
+
+	simple_xattr_limits_init(&ret->xattr_limits);
+
+	/*
+	 * Publish with ia_time_lock held and set the times after.  An entry
+	 * added or removed while @kn had no iattrs is then covered, and a
+	 * writer that finds the new iattrs waits instead of being
+	 * overwritten.
+	 */
+	write_seqlock(&ret->ia_time_lock);
+
+	/* If someone raced us, recognize it. */
+	if (!try_cmpxchg(&kn->iattr, &attr, ret)) {
+		write_sequnlock(&ret->ia_time_lock);
+		return READ_ONCE(kn->iattr);
+	}
 
 	ktime_get_real_ts64(&ret->ia_atime);
 	ret->ia_mtime = ret->ia_atime;
 	ret->ia_ctime = ret->ia_atime;
-
-	simple_xattr_limits_init(&ret->xattr_limits);
-
-	/* If someone raced us, recognize it. */
-	if (!try_cmpxchg(&kn->iattr, &attr, ret))
-		return READ_ONCE(kn->iattr);
+	write_sequnlock(&ret->ia_time_lock);
 
 	return no_free_ptr(ret);
 }
@@ -78,12 +106,16 @@ int __kernfs_setattr(struct kernfs_node *kn, const struct iattr *iattr)
 		attrs->ia_uid = iattr->ia_uid;
 	if (ia_valid & ATTR_GID)
 		attrs->ia_gid = iattr->ia_gid;
-	if (ia_valid & ATTR_ATIME)
-		attrs->ia_atime = iattr->ia_atime;
-	if (ia_valid & ATTR_MTIME)
-		attrs->ia_mtime = iattr->ia_mtime;
-	if (ia_valid & ATTR_CTIME)
-		attrs->ia_ctime = iattr->ia_ctime;
+	if (ia_valid & (ATTR_ATIME | ATTR_MTIME | ATTR_CTIME)) {
+		write_seqlock(&attrs->ia_time_lock);
+		if (ia_valid & ATTR_ATIME)
+			attrs->ia_atime = iattr->ia_atime;
+		if (ia_valid & ATTR_MTIME)
+			attrs->ia_mtime = iattr->ia_mtime;
+		if (ia_valid & ATTR_CTIME)
+			attrs->ia_ctime = iattr->ia_ctime;
+		write_sequnlock(&attrs->ia_time_lock);
+	}
 	if (ia_valid & ATTR_MODE)
 		kn->mode = iattr->ia_mode;
 	return 0;
@@ -107,6 +139,44 @@ int kernfs_setattr(struct kernfs_node *kn, const struct iattr *iattr)
 	return ret;
 }
 
+static void kernfs_refresh_inode(struct kernfs_node *kn, struct inode *inode);
+
+/* Redo what notify_change() decided by the inode as it was cached. */
+static int kernfs_setattr_refresh(struct kernfs_node *kn, struct inode *inode,
+				  struct iattr *iattr)
+{
+	unsigned int ia_valid = iattr->ia_valid;
+
+	kernfs_refresh_inode(kn, inode);
+
+	/*
+	 * ATTR_KILL_SUID without ATTR_FORCE is a chown, which picked
+	 * ATTR_KILL_SGID by the cached inode too.
+	 */
+	if ((ia_valid & (ATTR_KILL_SUID | ATTR_FORCE)) == ATTR_KILL_SUID) {
+		ia_valid &= ~ATTR_KILL_SGID;
+		ia_valid |= setattr_should_drop_sgid(&nop_mnt_idmap, inode);
+	}
+
+	if (ia_valid & (ATTR_KILL_SUID | ATTR_KILL_SGID)) {
+		iattr->ia_mode = inode->i_mode;
+		if (ia_valid & ATTR_KILL_SUID)
+			iattr->ia_mode &= ~S_ISUID;
+		if (ia_valid & ATTR_KILL_SGID)
+			iattr->ia_mode &= ~S_ISGID;
+
+		iattr->ia_valid &= ~ATTR_MODE;
+		if (iattr->ia_mode != inode->i_mode)
+			iattr->ia_valid |= ATTR_MODE;
+	}
+
+	/* may_setattr() would take kernfs_iattr_rwsem again */
+	if ((ia_valid & ATTR_TOUCH) &&
+	    !inode_owner_or_capable(&nop_mnt_idmap, inode))
+		return generic_permission(&nop_mnt_idmap, inode, MAY_WRITE);
+	return 0;
+}
+
 int kernfs_iop_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		       struct iattr *iattr)
 {
@@ -120,6 +190,10 @@ int kernfs_iop_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 
 	root = kernfs_root(kn);
 	down_write(&root->kernfs_iattr_rwsem);
+	error = kernfs_setattr_refresh(kn, inode, iattr);
+	if (error)
+		goto out;
+
 	error = setattr_prepare(&nop_mnt_idmap, dentry, iattr);
 	if (error)
 		goto out;
@@ -157,9 +231,45 @@ static inline void set_inode_attr(struct inode *inode,
 {
 	inode->i_uid = attrs->ia_uid;
 	inode->i_gid = attrs->ia_gid;
-	inode_set_atime_to_ts(inode, attrs->ia_atime);
-	inode_set_mtime_to_ts(inode, attrs->ia_mtime);
-	inode_set_ctime_to_ts(inode, attrs->ia_ctime);
+}
+
+/**
+ * kernfs_dir_update_times - set a directory's ctime and mtime to now
+ * @kn: the directory, kept alive by the caller
+ *
+ * Call after adding or removing an entry, with kernfs_rwsem held for
+ * writing.  Does nothing if @kn has no iattrs yet.
+ */
+void kernfs_dir_update_times(struct kernfs_node *kn)
+{
+	struct kernfs_iattrs *attrs = kernfs_iattrs_noalloc(kn);
+
+	lockdep_assert_held_write(&kernfs_root(kn)->kernfs_rwsem);
+
+	if (!attrs)
+		return;
+
+	/* Read the clock under the lock, so updates store times in order. */
+	write_seqlock(&attrs->ia_time_lock);
+	ktime_get_real_ts64(&attrs->ia_ctime);
+	attrs->ia_mtime = attrs->ia_ctime;
+	write_sequnlock(&attrs->ia_time_lock);
+}
+
+/*
+ * Get a directory's link count: its subdirectories plus two, or 0 once
+ * its removal has started.  Return false for other nodes.
+ */
+static bool kernfs_dir_nlink(struct kernfs_node *kn, unsigned int *nlink)
+{
+	/* KERNFS_REMOVING can be set concurrently; read the flags once. */
+	unsigned short flags = READ_ONCE(kn->flags);
+
+	if ((flags & KERNFS_TYPE_MASK) != KERNFS_DIR)
+		return false;
+	*nlink = (flags & KERNFS_REMOVING) ? 0 :
+		 READ_ONCE(kn->dir.subdirs) + 2;
+	return true;
 }
 
 static void kernfs_refresh_inode(struct kernfs_node *kn, struct inode *inode)
@@ -174,9 +284,6 @@ static void kernfs_refresh_inode(struct kernfs_node *kn, struct inode *inode)
 		 * persistent copy in kernfs_node.
 		 */
 		set_inode_attr(inode, attrs);
-
-	if (kernfs_type(kn) == KERNFS_DIR && !(kn->flags & KERNFS_REMOVING))
-		set_nlink(inode, kn->dir.subdirs + 2);
 }
 
 int kernfs_iop_getattr(const struct mnt_idmap *idmap,
@@ -186,10 +293,23 @@ int kernfs_iop_getattr(const struct mnt_idmap *idmap,
 	struct inode *inode = d_inode(path->dentry);
 	struct kernfs_node *kn = inode->i_private;
 	struct kernfs_root *root = kernfs_root(kn);
+	struct kernfs_iattrs *attrs;
+	unsigned int nlink;
 
 	down_read(&root->kernfs_iattr_rwsem);
 	kernfs_refresh_inode(kn, inode);
 	generic_fillattr(&nop_mnt_idmap, request_mask, inode, stat);
+
+	/*
+	 * The inode's times and link count are not kept up to date.
+	 * Report them from the node.
+	 */
+	attrs = kernfs_iattrs_noalloc(kn);
+	if (attrs)
+		kernfs_iattrs_get_times(attrs, &stat->atime, &stat->mtime,
+					&stat->ctime);
+	if (kernfs_dir_nlink(kn, &nlink))
+		stat->nlink = nlink;
 	up_read(&root->kernfs_iattr_rwsem);
 
 	return 0;
@@ -197,6 +317,8 @@ int kernfs_iop_getattr(const struct mnt_idmap *idmap,
 
 static void kernfs_init_inode(struct kernfs_node *kn, struct inode *inode)
 {
+	unsigned int nlink;
+
 	kernfs_get(kn);
 	inode->i_private = kn;
 	inode->i_mapping->a_ops = &ram_aops;
@@ -204,11 +326,20 @@ static void kernfs_init_inode(struct kernfs_node *kn, struct inode *inode)
 	inode->i_generation = kernfs_gen(kn);
 
 	set_default_inode_attr(inode, kn->mode);
-	kernfs_refresh_inode(kn, inode);
+	scoped_guard(rwsem_read, &kernfs_root(kn)->kernfs_iattr_rwsem)
+		kernfs_refresh_inode(kn, inode);
 
 	/* initialize inode according to type */
 	switch (kernfs_type(kn)) {
 	case KERNFS_DIR:
+		/*
+		 * The link count is set only here; getattr reports it from
+		 * the node.  Holding kernfs_rwsem keeps this from racing
+		 * with __kernfs_remove() clearing it.
+		 */
+		lockdep_assert_held(&kernfs_root(kn)->kernfs_rwsem);
+		if (kernfs_dir_nlink(kn, &nlink))
+			set_nlink(inode, nlink);
 		inode->i_op = &kernfs_dir_iops;
 		inode->i_fop = &kernfs_dir_fops;
 		if (kn->flags & KERNFS_EMPTY_DIR)
@@ -238,7 +369,8 @@ static void kernfs_init_inode(struct kernfs_node *kn, struct inode *inode)
  *	locked.
  *
  *	Locking:
- *	Kernel thread context (may sleep).
+ *	Kernel thread context (may sleep).  Not for directories: kernfs
+ *	sets up their inodes itself, with kernfs_rwsem held.
  *
  *	Return:
  *	Pointer to allocated inode on success, %NULL on failure.
@@ -267,6 +399,9 @@ static int kernfs_inode_test(struct inode *inode, void *data)
  * The caller holds kernfs_rwsem for reading, so @kn cannot be removed
  * while the inode is inserted and __kernfs_remove() always finds it to
  * clear its i_nlink.  @inode is consumed.
+ *
+ * The caller allocates @inode before taking kernfs_rwsem, because the
+ * allocation can block in reclaim and hold up other users of the lock.
  *
  * Returns the inode now attached to @kn, which is @inode unless one was
  * already hashed for it (e.g. by a file handle decode), or NULL if @kn
