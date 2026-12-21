@@ -102,10 +102,8 @@ static phys_addr_t limit_cmdline __initdata;
 
 static int __init early_cma(char *p)
 {
-	if (!p) {
-		pr_err("Config string not provided\n");
+	if (!p || !*p)
 		return -EINVAL;
-	}
 
 	size_cmdline = memparse(p, &p);
 	if (*p != '@')
@@ -144,6 +142,9 @@ static int __init early_numa_cma(char *p)
 	phys_addr_t size;
 	char *s = p;
 
+	if (!p || !*p)
+		return -EINVAL;
+
 	while (*s) {
 		if (sscanf(s, "%lu%n", &node, &count) != 1)
 			break;
@@ -172,6 +173,9 @@ early_param("numa_cma", early_numa_cma);
 
 static int __init early_cma_pernuma(char *p)
 {
+	if (!p || !*p)
+		return -EINVAL;
+
 	pernuma_size_bytes = memparse(p, &p);
 	numa_cma_configured = true;
 	return 0;
@@ -402,22 +406,20 @@ static struct page *cma_alloc_aligned(struct cma *cma, size_t size, gfp_t gfp)
  * @dev:   Pointer to device for which the allocation is performed.
  * @size:  Requested allocation size.
  * @gfp:   Allocation flags.
+ * @nid:   NUMA node to allocate the memory on.
  *
  * tries to use device specific contiguous memory area if available, or it
- * tries to use per-numa cma, if the allocation fails, it will fallback to
- * try default global one.
+ * tries to use per-numa cma of @nid, if the allocation fails, it will fallback
+ * to try default global one.
  *
  * Note that it bypass one-page size of allocations from the per-numa and
  * global area as the addresses within one page are always contiguous, so
  * there is no need to waste CMA pages for that kind; it also helps reduce
  * fragmentations.
  */
-struct page *dma_alloc_contiguous(struct device *dev, size_t size, gfp_t gfp)
+struct page *dma_alloc_contiguous(struct device *dev, size_t size, gfp_t gfp,
+				  int nid)
 {
-#ifdef CONFIG_DMA_NUMA_CMA
-	int nid = dev_to_node(dev);
-#endif
-
 	/* CMA can be used only in the context which permits sleeping */
 	if (!gfpflags_allow_blocking(gfp))
 		return NULL;
