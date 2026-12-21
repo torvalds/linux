@@ -159,7 +159,6 @@ static int xen_blkif_alloc_rings(struct xen_blkif *blkif,
 		init_waitqueue_head(&ring->pending_free_wq);
 		init_waitqueue_head(&ring->shutdown_wq);
 		ring->blkif = blkif;
-		ring->st_print = jiffies;
 		ring->active = true;
 	}
 
@@ -353,6 +352,18 @@ static int xen_blkif_disconnect(struct xen_blkif *blkif)
 	 */
 	write_lock(&blkif->rings_lock);
 
+	for (r = 0; r < blkif->nr_rings; r++) {
+		struct xen_blkif_ring *ring = &blkif->rings[r];
+
+		blkif->st.rd_req += ring->st.rd_req;
+		blkif->st.wr_req += ring->st.wr_req;
+		blkif->st.oo_req += ring->st.oo_req;
+		blkif->st.f_req += ring->st.f_req;
+		blkif->st.ds_req += ring->st.ds_req;
+		blkif->st.rd_sect += ring->st.rd_sect;
+		blkif->st.wr_sect += ring->st.wr_sect;
+	}
+
 	rings = blkif->rings;
 	blkif->rings = NULL;
 	blkif->nr_rings = 0;
@@ -406,16 +417,17 @@ void xen_blkif_interface_fini(void)
 		struct backend_info *be = dev_get_drvdata(&dev->dev);	\
 		struct xen_blkif *blkif = be->blkif;			\
 		unsigned int i;						\
-		unsigned long long result = 0;				\
+		unsigned long long result;				\
 									\
 		read_lock(&blkif->rings_lock);				\
-		if (!blkif->rings)				\
+		result = blkif->st.name;				\
+		if (!blkif->rings)					\
 			goto out;					\
 									\
-		for (i = 0; i < blkif->nr_rings; i++) {		\
+		for (i = 0; i < blkif->nr_rings; i++) {			\
 			struct xen_blkif_ring *ring = &blkif->rings[i];	\
 									\
-			result += ring->st_##name;			\
+			result += ring->st.name;			\
 		}							\
 									\
 out:									\

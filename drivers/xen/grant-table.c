@@ -1696,7 +1696,7 @@ int gnttab_init(void)
 
 	if (gnttab_setup() < 0) {
 		ret = -ENODEV;
-		goto ini_nomem;
+		goto free_gnttab;
 	}
 
 	gnttab_size = nr_grant_frames * gnttab_interface->grefs_per_grant_frame;
@@ -1706,6 +1706,9 @@ int gnttab_init(void)
 
 	printk("Grant table initialized\n");
 	return 0;
+
+ free_gnttab:
+	arch_gnttab_free();
 
  ini_nomem:
 	for (i--; i >= 0; i--)

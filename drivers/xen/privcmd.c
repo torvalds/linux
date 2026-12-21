@@ -1750,7 +1750,7 @@ static int __init privcmd_init(void)
 	err = misc_register(&privcmd_dev);
 	if (err != 0) {
 		pr_err("Could not register Xen privcmd device\n");
-		return err;
+		goto err_privcmd;
 	}
 
 	err = misc_register(&xen_privcmdbuf_dev);
@@ -1771,6 +1771,9 @@ err_irqfd:
 	misc_deregister(&xen_privcmdbuf_dev);
 err_privcmdbuf:
 	misc_deregister(&privcmd_dev);
+err_privcmd:
+	if (!xen_initial_domain())
+		unregister_xenstore_notifier(&xenstore_notifier);
 	return err;
 }
 

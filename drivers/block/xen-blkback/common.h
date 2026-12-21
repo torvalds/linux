@@ -248,6 +248,17 @@ struct persistent_gnt {
 	struct list_head remove_node;
 };
 
+/* Statistic data. */
+struct xen_blkif_stat {
+	unsigned long long	rd_req;
+	unsigned long long	wr_req;
+	unsigned long long	oo_req;
+	unsigned long long	f_req;
+	unsigned long long	ds_req;
+	unsigned long long	rd_sect;
+	unsigned long long	wr_sect;
+};
+
 /* Per-ring information. */
 struct xen_blkif_ring {
 	/* Physical parameters of the comms window. */
@@ -277,14 +288,7 @@ struct xen_blkif_ring {
 	unsigned long           next_lru;
 
 	/* Statistics. */
-	unsigned long		st_print;
-	unsigned long long	st_rd_req;
-	unsigned long long	st_wr_req;
-	unsigned long long	st_oo_req;
-	unsigned long long	st_f_req;
-	unsigned long long	st_ds_req;
-	unsigned long long	st_rd_sect;
-	unsigned long long	st_wr_sect;
+	struct xen_blkif_stat	st;
 
 	/* Used by the kworker that offload work from the persistent purge. */
 	struct list_head	persistent_purge_list;
@@ -323,6 +327,9 @@ struct xen_blkif {
 	unsigned int		nr_rings;
 
 	unsigned long		buffer_squeeze_end;
+
+	/* Persistent statistics across reconnect, protected by rings_lock. */
+	struct xen_blkif_stat	st;
 };
 
 struct seg_buf {

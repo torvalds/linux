@@ -693,8 +693,11 @@ int pvcalls_front_recvmsg(struct socket *sock, struct msghdr *msg, size_t len,
 		len = XEN_FLEX_RING_SIZE(PVCALLS_RING_ORDER);
 
 	while (!(flags & MSG_DONTWAIT) && !pvcalls_front_read_todo(map)) {
-		wait_event_interruptible(map->active.inflight_conn_req,
-					 pvcalls_front_read_todo(map));
+		if (wait_event_interruptible(map->active.inflight_conn_req,
+					     pvcalls_front_read_todo(map))) {
+			ret = -EINTR;
+			goto out;
+		}
 	}
 	ret = __read_ring(map->active.ring, &map->active.data,
 			  &msg->msg_iter, len, flags);
@@ -706,6 +709,7 @@ int pvcalls_front_recvmsg(struct socket *sock, struct msghdr *msg, size_t len,
 	if (ret == -ENOTCONN)
 		ret = 0;
 
+out:
 	mutex_unlock(&map->active.in_mutex);
 	pvcalls_exit_sock(sock);
 	return ret;
@@ -1200,7 +1204,7 @@ static void pvcalls_front_remove(struct xenbus_device *dev)
 	}
 	if (bedata->ref != -1)
 		gnttab_end_foreign_access(bedata->ref, NULL);
-	kfree(bedata->ring.sring);
+	free_page((unsigned long)bedata->ring.sring);
 	kfree(bedata);
 	xenbus_switch_state(dev, XenbusStateClosed);
 }

@@ -36,7 +36,7 @@
 #include <linux/uio.h>
 #include <xen/xenbus.h>
 
-#define XEN_BUS_ID_SIZE			20
+#define XEN_BUS_ID_SIZE			32
 
 struct xen_bus_type {
 	char *root;
