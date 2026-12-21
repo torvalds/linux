@@ -1031,9 +1031,6 @@ static int apparmor_task_kill(struct task_struct *target, struct kernel_siginfo 
 	tc = get_task_cred(target);
 	tl = aa_get_newest_cred_label(tc);
 	if (cred) {
-		/*
-		 * Dealing with USB IO specific behavior
-		 */
 		cl = aa_get_newest_cred_label(cred);
 		error = aa_may_signal(cred, cl, tc, tl, sig);
 		aa_put_label(cl);
@@ -1046,6 +1043,13 @@ static int apparmor_task_kill(struct task_struct *target, struct kernel_siginfo 
 	put_cred(tc);
 
 	return error;
+}
+
+static int apparmor_file_send_sigiotask(struct task_struct *target,
+					struct fown_struct *fown, int sig)
+{
+	lockdep_assert_held(&fown->lock);
+	return apparmor_task_kill(target, NULL, sig ? sig : SIGIO, fown->cred);
 }
 
 static int apparmor_userns_create(const struct cred *cred)
@@ -1810,6 +1814,7 @@ static struct security_hook_list apparmor_hooks[] __ro_after_init = {
 	LSM_HOOK_INIT(file_permission, apparmor_file_permission),
 	LSM_HOOK_INIT(file_alloc_security, apparmor_file_alloc_security),
 	LSM_HOOK_INIT(file_free_security, apparmor_file_free_security),
+	LSM_HOOK_INIT(file_send_sigiotask, apparmor_file_send_sigiotask),
 	LSM_HOOK_INIT(mmap_file, apparmor_mmap_file),
 	LSM_HOOK_INIT(file_mprotect, apparmor_file_mprotect),
 	LSM_HOOK_INIT(file_lock, apparmor_file_lock),
