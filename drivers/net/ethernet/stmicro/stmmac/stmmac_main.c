@@ -4199,6 +4199,13 @@ stmmac_setup_dma_desc(struct stmmac_priv *priv, unsigned int mtu)
 
 		if (bfsize < BUF_SIZE_16KiB)
 			bfsize = stmmac_set_bfsize(len);
+
+		/* Enhanced descriptors in chain mode only use buffer1,
+		 * which is capped at BUF_SIZE_8KiB.
+		 */
+		if (!dwmac_is_xmac(priv->plat->core_type) &&
+		    priv->descriptor_mode == STMMAC_CHAIN_MODE)
+			bfsize = min(bfsize, BUF_SIZE_8KiB);
 	}
 
 	dma_conf->dma_buf_sz = bfsize;
