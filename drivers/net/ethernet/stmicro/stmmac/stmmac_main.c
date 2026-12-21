@@ -4188,13 +4188,18 @@ stmmac_setup_dma_desc(struct stmmac_priv *priv, unsigned int mtu)
 
 	len = mtu + ETH_HLEN + 2 * VLAN_HLEN + ETH_FCS_LEN;
 
-	/* Returns 0 or BUF_SIZE_16KiB if len > 8KiB and dwmac4 or ring mode */
-	bfsize = stmmac_set_16kib_bfsize(priv, len);
-	if (bfsize < 0)
-		bfsize = 0;
+	if (!dwmac_is_xmac(priv->plat->core_type) && !priv->plat->enh_desc) {
+		bfsize = len > DEFAULT_BUFSIZE ? NDESC_RX_BUF_MAX :
+						 DEFAULT_BUFSIZE;
+	} else {
+		/* Returns 0 or BUF_SIZE_16KiB if len > 8KiB and dwmac4 or ring mode */
+		bfsize = stmmac_set_16kib_bfsize(priv, len);
+		if (bfsize < 0)
+			bfsize = 0;
 
-	if (bfsize < BUF_SIZE_16KiB)
-		bfsize = stmmac_set_bfsize(len);
+		if (bfsize < BUF_SIZE_16KiB)
+			bfsize = stmmac_set_bfsize(len);
+	}
 
 	dma_conf->dma_buf_sz = bfsize;
 	/* Chose the tx/rx size from the already defined one in the
