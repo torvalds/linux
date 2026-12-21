@@ -259,9 +259,9 @@ static struct iomap_folio_state *ifs_alloc(struct inode *inode,
 		return ifs;
 
 	if (flags & IOMAP_NOWAIT)
-		gfp = GFP_NOWAIT;
+		gfp = GFP_NOWAIT | __GFP_RECLAIMABLE;
 	else
-		gfp = GFP_NOFS | __GFP_NOFAIL;
+		gfp = GFP_NOFS | __GFP_NOFAIL | __GFP_RECLAIMABLE;
 
 	/*
 	 * ifs->state tracks two sets of state flags when the
@@ -554,6 +554,19 @@ static void iomap_read_end(struct folio *folio, size_t bytes_submitted)
 	}
 }
 
+void iomap_read_submit(const struct iomap_iter *iter,
+		struct iomap_read_folio_ctx *ctx)
+{
+	if (ctx->read_ctx && ctx->ops->submit_read) {
+		if (ctx->ops->submit_flags & IOMAP_SUBMIT_F_IOEND) {
+			iomap_init_ioend(iter->inode, ctx->read_ctx,
+					ctx->read_ctx_file_offset,
+					iomap_ioend_flags(&iter->iomap));
+		}
+		ctx->ops->submit_read(iter, ctx);
+	}
+}
+
 static int iomap_read_folio_iter(struct iomap_iter *iter,
 		struct iomap_read_folio_ctx *ctx, size_t *bytes_submitted)
 {
@@ -675,8 +688,7 @@ void iomap_read_folio(iomap_iter_next_fn next, struct iomap_read_folio_ctx *ctx,
 	while ((ret = iomap_iter(&iter, next)) > 0) {
 		iter.status = iomap_read_folio_iter(&iter, ctx,
 				&bytes_submitted);
-		if (ctx->read_ctx && ctx->ops->submit_read)
-			ctx->ops->submit_read(&iter, ctx);
+		iomap_read_submit(&iter, ctx);
 	}
 
 	if (ctx->cur_folio)
@@ -751,8 +763,7 @@ void iomap_readahead(iomap_iter_next_fn next, struct iomap_read_folio_ctx *ctx,
 	while (iomap_iter(&iter, next) > 0) {
 		iter.status = iomap_readahead_iter(&iter, ctx,
 					&cur_bytes_submitted);
-		if (ctx->read_ctx && ctx->ops->submit_read)
-			ctx->ops->submit_read(&iter, ctx);
+		iomap_read_submit(&iter, ctx);
 	}
 
 	if (ctx->cur_folio)

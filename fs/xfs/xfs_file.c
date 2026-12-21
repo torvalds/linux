@@ -180,14 +180,59 @@ xfs_dio_read_bounce_submit_io(
 	struct bio		*bio,
 	loff_t			file_offset)
 {
-	xfs_ioend_submit_read(iter->inode, bio, file_offset,
-			iomap_ioend_flags(&iter->iomap) | IOMAP_IOEND_DIRECT);
+	xfs_ioend_submit_read(iter->inode, bio);
 }
 
 static const struct iomap_dio_ops xfs_dio_read_bounce_ops = {
 	.submit_io	= xfs_dio_read_bounce_submit_io,
 	.bio_set	= &iomap_ioend_bioset,
+	.submit_flags	= IOMAP_SUBMIT_F_IOEND,
 };
+
+static int
+xfs_read_simple_begin(
+	struct kiocb		*iocb,
+	loff_t			length,
+	struct iomap		*iomap)
+{
+	struct xfs_inode	*ip = XFS_I(file_inode(iocb->ki_filp));
+	struct xfs_mount	*mp = ip->i_mount;
+	xfs_fileoff_t		offset_fsb = XFS_B_TO_FSBT(mp, iocb->ki_pos);
+	struct xfs_bmbt_irec	imap;
+	struct xfs_iext_cursor	icur;
+
+	if (xfs_is_shutdown(mp))
+		return -EIO;
+
+	if (iocb->ki_flags & IOCB_NOWAIT) {
+		if (xfs_need_iread_extents(&ip->i_df))
+			return -EAGAIN;
+		if (!xfs_ilock_nowait(ip, XFS_ILOCK_SHARED))
+			return -EAGAIN;
+	} else {
+		if (xfs_need_iread_extents(&ip->i_df))
+			return -ENOTBLK;
+		xfs_ilock(ip, XFS_ILOCK_SHARED);
+	}
+
+	/* Hole, unwritten or dealloc? Pass. */
+	if (!xfs_iext_lookup_extent(ip, &ip->i_df, offset_fsb, &icur, &imap) ||
+	    imap.br_startoff > offset_fsb ||
+	    imap.br_state == XFS_EXT_UNWRITTEN ||
+	    isnullstartblock(imap.br_startblock)) {
+		xfs_iunlock(ip, XFS_ILOCK_SHARED);
+		return -ENOTBLK;
+	}
+	xfs_iunlock(ip, XFS_ILOCK_SHARED);
+
+	iomap->flags = 0;
+	iomap->type = IOMAP_MAPPED;
+	iomap->addr = BBTOB(xfs_fsb_to_db(ip, imap.br_startblock));
+	iomap->offset = XFS_FSB_TO_B(mp, imap.br_startoff);
+	iomap->length = XFS_FSB_TO_B(mp, imap.br_blockcount);
+	iomap->bdev = xfs_inode_buftarg(ip)->bt_bdev;
+	return 0;
+}
 
 STATIC ssize_t
 xfs_file_dio_read(
@@ -211,7 +256,7 @@ xfs_file_dio_read(
 		ret = iomap_dio_rw(iocb, to, xfs_read_iomap_next,
 				&xfs_dio_read_bounce_ops, 0, NULL, 0);
 	} else {
-		ret = iomap_dio_read_simple(iocb, to, xfs_read_iomap_begin);
+		ret = iomap_dio_read_simple(iocb, to, xfs_read_simple_begin);
 		if (ret == -ENOTBLK)
 			ret = iomap_dio_rw(iocb, to, xfs_read_iomap_next, NULL,
 					0, NULL, 0);
@@ -667,7 +712,6 @@ xfs_dio_zoned_submit_io(
 	struct xfs_mount	*mp = XFS_I(iter->inode)->i_mount;
 	struct xfs_zone_alloc_ctx *ac = iter->private;
 	xfs_filblks_t		count_fsb;
-	struct iomap_ioend	*ioend;
 
 	count_fsb = XFS_B_TO_FSB(mp, bio->bi_iter.bi_size);
 	if (count_fsb > ac->reserved_blocks) {
@@ -681,15 +725,14 @@ xfs_dio_zoned_submit_io(
 	ac->reserved_blocks -= count_fsb;
 
 	bio->bi_end_io = xfs_end_bio;
-	ioend = iomap_init_ioend(iter->inode, bio, file_offset,
-			iomap_ioend_flags(&iter->iomap) | IOMAP_IOEND_DIRECT);
-	xfs_zone_alloc_and_submit(ioend, &ac->open_zone);
+	xfs_zone_alloc_and_submit(iomap_ioend_from_bio(bio), &ac->open_zone);
 }
 
 static const struct iomap_dio_ops xfs_dio_zoned_write_ops = {
 	.bio_set	= &iomap_ioend_bioset,
 	.submit_io	= xfs_dio_zoned_submit_io,
 	.end_io		= xfs_zoned_dio_write_end_io,
+	.submit_flags	= IOMAP_SUBMIT_F_IOEND,
 };
 
 /*

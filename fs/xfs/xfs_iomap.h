@@ -66,10 +66,6 @@ xfs_aligned_fsb_count(
 	return count_fsb;
 }
 
-int xfs_read_iomap_begin(struct inode *inode, loff_t offset,
-		loff_t length, unsigned flags, struct iomap *iomap,
-		struct iomap *srcmap);
-
 DECLARE_IOMAP_ITER_NEXT(xfs_buffered_write_iomap_next);
 DECLARE_IOMAP_ITER_NEXT(xfs_direct_write_iomap_next);
 DECLARE_IOMAP_ITER_NEXT(xfs_zoned_direct_write_iomap_next);
