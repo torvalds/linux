@@ -114,6 +114,7 @@ struct percpu_struct {
 	unsigned long console_data_log_pa;
 	unsigned long console_data_log_length;
 	unsigned long bcache_info;
+	unsigned long cycle_freq;	/* HWRPB revision > 12 */
 };
 
 struct procdesc_struct {
