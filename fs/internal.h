@@ -235,6 +235,8 @@ extern struct dentry *__d_lookup(const struct dentry *, const struct qstr *);
 extern struct dentry *__d_lookup_rcu(const struct dentry *parent,
 				const struct qstr *name, unsigned *seq);
 
+void d_detach_cursor(struct dentry *cursor);
+
 /*
  * pipe.c
  */

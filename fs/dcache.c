@@ -685,6 +685,47 @@ static void unlink_secondary_root(struct dentry *dentry)
 	spin_unlock(&dentry->d_sb->s_roots_lock);
 }
 
+/*
+ * A dentry doesn't hold a reference on its parent.  Instead a parent
+ * holds one reference for as long as ->d_children isn't empty.  Cursors
+ * on the list count like any other child.  So a dentry that is on the
+ * list can rely on its parent staying around and the refcount of the
+ * parent doesn't grow with the number of its children.
+ *
+ * All of the helpers below need @parent->d_lock.
+ */
+static inline void d_add_child(struct dentry *parent, struct dentry *child)
+{
+	if (hlist_empty(&parent->d_children))
+		parent->d_lockref.count++;
+	hlist_add_head(&child->d_sib, &parent->d_children);
+}
+
+static inline void d_del_child(struct dentry *parent, struct dentry *child)
+{
+	__hlist_del(&child->d_sib);
+	if (hlist_empty(&parent->d_children))
+		parent->d_lockref.count--;
+}
+
+/**
+ * d_detach_cursor - take a cursor off the list of children of its parent
+ * @cursor: the cursor, may be off the list already
+ *
+ * The cursor may have been the last child so the caller must hold a
+ * reference on the parent in addition to its ->d_lock.
+ */
+void d_detach_cursor(struct dentry *cursor)
+{
+	struct dentry *parent = cursor->d_parent;
+
+	if (hlist_unhashed(&cursor->d_sib))
+		return;
+	d_del_child(parent, cursor);
+	INIT_HLIST_NODE(&cursor->d_sib);
+	WARN_ON(!parent->d_lockref.count);
+}
+
 static inline void dentry_unlist(struct dentry *dentry)
 {
 	struct dentry *next;
@@ -700,7 +741,7 @@ static inline void dentry_unlist(struct dentry *dentry)
 		unlink_secondary_root(dentry); // secondary root goes away
 		return;
 	}
-	__hlist_del(&dentry->d_sib);
+	d_del_child(dentry->d_parent, dentry);
 	/*
 	 * Cursors can move around the list of children.  While we'd been
 	 * a normal list member, it didn't matter - ->d_sib.next would've
@@ -818,9 +859,10 @@ static bool lock_for_kill(struct dentry *dentry)
  * return %NULL.
  *
  * Once @dentry is detached from the filesystem objects, we complete
- * detaching it from dentry tree. The parent, if any, gets locked
- * and its refcount is decremented; dentry is carefully removed from
- * the tree (see dentry_unlist() for details) and marked killed
+ * detaching it from dentry tree. The parent, if any, gets locked;
+ * dentry is carefully removed from the tree (see dentry_unlist() for
+ * details), which drops the reference the parent holds for having
+ * children if that was the last one, and marked killed
  * (%DCACHE_DENTRY_KILLED set in ->d_flags).  At that point it's just
  * an inert chunk of memory, accessible only via RCU references
  * and possibly via a shrink list.  If it is not on any shrink lists,
@@ -874,7 +916,7 @@ static struct dentry *dentry_kill(struct dentry *dentry)
 	spin_unlock(&dentry->d_lock);
 	if (likely(can_free))
 		dentry_free(dentry);
-	if (parent && --parent->d_lockref.count) {
+	if (parent && parent->d_lockref.count) {
 		spin_unlock(&parent->d_lock);
 		return NULL;
 	}
@@ -1947,27 +1989,9 @@ void d_invalidate(struct dentry *dentry)
 }
 EXPORT_SYMBOL(d_invalidate);
 
-/**
- * __d_alloc - allocate a dcache entry
- * @sb: filesystem it will belong to
- * @name: qstr of the name
- *
- * Allocates a dentry. It returns %NULL if there is insufficient memory
- * available. On a success the dentry is returned. The name passed in is
- * copied and the copy passed in may be reused after this call.
- */
- 
-static struct dentry *__d_alloc(struct super_block *sb, const struct qstr *name)
+static void __d_init(struct dentry *dentry, struct super_block *sb,
+		     const struct qstr *name, char *dname)
 {
-	struct dentry *dentry;
-	char *dname;
-	int err;
-
-	dentry = kmem_cache_alloc_lru(dentry_cache, &sb->s_dentry_lru,
-				      GFP_KERNEL);
-	if (!dentry)
-		return NULL;
-
 	/*
 	 * We guarantee that the inline name is always NUL-terminated.
 	 * This way the memcpy() done by the name switching in rename
@@ -1975,27 +1999,6 @@ static struct dentry *__d_alloc(struct super_block *sb, const struct qstr *name)
 	 * be overwriting an internal NUL character
 	 */
 	dentry->d_shortname.string[DNAME_INLINE_LEN-1] = 0;
-
-	/* Racy __d_lookup_rcu() walk may read past the NUL; harmless */
-	kmsan_unpoison_memory(dentry->d_shortname.string, DNAME_INLINE_LEN);
-
-	if (unlikely(!name)) {
-		name = &slash_name;
-		dname = dentry->d_shortname.string;
-	} else if (name->len > DNAME_INLINE_LEN-1) {
-		struct external_name *p;
-
-		p = kmalloc_flex(*p, name, name->len + 1,
-				 GFP_KERNEL_ACCOUNT | __GFP_RECLAIMABLE);
-		if (!p) {
-			kmem_cache_free(dentry_cache, dentry); 
-			return NULL;
-		}
-		atomic_set(&p->count, 1);
-		dname = p->name;
-	} else  {
-		dname = dentry->d_shortname.string;
-	}	
 
 	dentry->__d_name.len = name->len;
 	dentry->__d_name.hash = name->hash;
@@ -2022,6 +2025,50 @@ static struct dentry *__d_alloc(struct super_block *sb, const struct qstr *name)
 
 	lockdep_init_map(&dentry->dep_map, "DCACHE_PAR_LOOKUP",
 			 &sb->s_type->d_lookup_key, 0);
+}
+
+/**
+ * __d_alloc - allocate a dcache entry
+ * @sb: filesystem it will belong to
+ * @name: qstr of the name
+ *
+ * Allocates a dentry. It returns %NULL if there is insufficient memory
+ * available. On a success the dentry is returned. The name passed in is
+ * copied and the copy passed in may be reused after this call.
+ */
+static struct dentry *__d_alloc(struct super_block *sb, const struct qstr *name)
+{
+	struct dentry *dentry;
+	char *dname;
+	int err;
+
+	dentry = kmem_cache_alloc_lru(dentry_cache, &sb->s_dentry_lru,
+				      GFP_KERNEL);
+	if (!dentry)
+		return NULL;
+
+	/* Racy __d_lookup_rcu() walk may read past the NUL; harmless */
+	kmsan_unpoison_memory(dentry->d_shortname.string, DNAME_INLINE_LEN);
+
+	if (unlikely(!name)) {
+		name = &slash_name;
+		dname = dentry->d_shortname.string;
+	} else if (name->len > DNAME_INLINE_LEN-1) {
+		struct external_name *p;
+
+		p = kmalloc_flex(*p, name, name->len + 1,
+				 GFP_KERNEL_ACCOUNT | __GFP_RECLAIMABLE);
+		if (!p) {
+			kmem_cache_free(dentry_cache, dentry);
+			return NULL;
+		}
+		atomic_set(&p->count, 1);
+		dname = p->name;
+	} else  {
+		dname = dentry->d_shortname.string;
+	}
+
+	__d_init(dentry, sb, name, dname);
 
 	if (dentry->d_op && dentry->d_op->d_init) {
 		err = dentry->d_op->d_init(dentry);
@@ -2037,6 +2084,58 @@ static struct dentry *__d_alloc(struct super_block *sb, const struct qstr *name)
 
 	return dentry;
 }
+
+/**
+ * d_init_cursor - initialise an on-stack dentry cursor
+ * @cursor: the dentry to be initialised
+ * @parent: dentry of parent where cursor will be used.
+ *
+ * A DCACHE_DENTRY_CURSOR is initialised for use in marking
+ * a place in the d_children/d_sib list.  While sb-related
+ * fields are filled in, they should never be used.
+ * The filesystem's ->d_init() is not called so the cursor must
+ * never see a final dput() which would call ->d_release().
+ */
+static void d_init_cursor(struct dentry *cursor, struct dentry *parent)
+{
+	__d_init(cursor, parent->d_sb, &slash_name,
+		 cursor->d_shortname.string);
+	cursor->d_parent = parent;
+	cursor->d_flags |= DCACHE_DENTRY_CURSOR | DCACHE_NORCU;
+}
+
+/**
+ * d_next_sibling_sched - return next sibling, but schedule() first
+ * @child:  current child
+ *
+ * This behaves like d_next_sibling(), but drops the parent d_lock
+ * and calls cond_resched() to avoid any soft-lockup.  A cursor
+ * is inserted as place holder.
+ *
+ * Caller must hold the parents d_lock, and must hold a counted
+ * reference on the parent.
+ *
+ * @child should not be a cursor, else two threads could potentially
+ * live-lock, each only stepping over each others cursors.
+ *
+ * Returns: the next sibling, or %NULL if there is none.
+ */
+struct dentry *d_next_sibling_sched(struct dentry *child)
+__must_hold(&child->d_parent->d_lock)
+{
+	struct dentry cursor;
+
+	d_init_cursor(&cursor, child->d_parent);
+	hlist_add_behind(&cursor.d_sib, &child->d_sib);
+	spin_unlock(&cursor.d_parent->d_lock);
+	cond_resched();
+	spin_lock(&cursor.d_parent->d_lock);
+	child = d_next_sibling(&cursor);
+	d_detach_cursor(&cursor);
+	WARN_ON(d_count(&cursor) != 1);
+	return child;
+}
+EXPORT_SYMBOL(d_next_sibling_sched);
 
 /**
  * d_alloc - allocate a dcache entry
@@ -2057,8 +2156,8 @@ struct dentry *d_alloc(struct dentry * parent, const struct qstr *name)
 	 * don't need child lock because it is not subject
 	 * to concurrency here
 	 */
-	dentry->d_parent = dget_dlock(parent);
-	hlist_add_head(&dentry->d_sib, &parent->d_children);
+	dentry->d_parent = parent;
+	d_add_child(parent, dentry);
 	spin_unlock(&parent->d_lock);
 
 	return dentry;
@@ -2105,8 +2204,8 @@ struct dentry *d_duplicate(struct dentry *dentry)
 	new->d_flags |= DCACHE_PAR_LOOKUP;
 	lock_map_acquire_try(&new->dep_map);
 	spin_lock(&parent->d_lock);
-	new->d_parent = dget_dlock(parent);
-	hlist_add_head(&new->d_sib, &parent->d_children);
+	new->d_parent = parent;
+	d_add_child(parent, new);
 	if (parent->d_flags & DCACHE_DISCONNECTED)
 		new->d_flags |= DCACHE_DISCONNECTED;
 	spin_unlock(&parent->d_lock);
@@ -2129,7 +2228,7 @@ struct dentry *d_alloc_cursor(struct dentry * parent)
 	struct dentry *dentry = d_alloc_anon(parent->d_sb);
 	if (dentry) {
 		dentry->d_flags |= DCACHE_DENTRY_CURSOR | DCACHE_NORCU;
-		dentry->d_parent = dget(parent);
+		dentry->d_parent = parent;
 	}
 	return dentry;
 }
@@ -2906,8 +3005,8 @@ struct dentry *__d_alloc_parallel(struct dentry *parent,
 
 	new->d_flags |= DCACHE_PAR_LOOKUP;
 	spin_lock(&parent->d_lock);
-	new->d_parent = dget_dlock(parent);
-	hlist_add_head(&new->d_sib, &parent->d_children);
+	new->d_parent = parent;
+	d_add_child(parent, new);
 	if (parent->d_flags & DCACHE_DISCONNECTED)
 		new->d_flags |= DCACHE_DISCONNECTED;
 	spin_unlock(&parent->d_lock);
@@ -3302,21 +3401,20 @@ static void __d_move(struct dentry *dentry, struct dentry *target,
 	if (!exchange) {
 		copy_name(dentry, target);
 		target->d_hash.pprev = NULL;
-		dentry->d_parent->d_lockref.count++;
-		if (dentry != old_parent) /* wasn't IS_ROOT */
-			WARN_ON(!--old_parent->d_lockref.count);
 	} else {
 		target->d_parent = old_parent;
 		swap_names(dentry, target);
 		if (!hlist_unhashed(&target->d_sib))
-			__hlist_del(&target->d_sib);
-		hlist_add_head(&target->d_sib, &target->d_parent->d_children);
+			d_del_child(dentry->d_parent, target);
+		d_add_child(old_parent, target);
 		__d_rehash(target);
 		fsnotify_update_flags(target);
 	}
-	if (!hlist_unhashed(&dentry->d_sib))
-		__hlist_del(&dentry->d_sib);
-	hlist_add_head(&dentry->d_sib, &dentry->d_parent->d_children);
+	if (dentry != old_parent) /* wasn't IS_ROOT */
+		d_del_child(old_parent, dentry);
+	d_add_child(dentry->d_parent, dentry);
+	/* Whoever moves the last child out of a directory has it pinned. */
+	WARN_ON(!old_parent->d_lockref.count);
 	__d_rehash(dentry);
 	fsnotify_update_flags(dentry);
 	fscrypt_handle_d_move(dentry);

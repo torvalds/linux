@@ -567,6 +567,7 @@ struct fsnotify_mark_connector {
 #define FSNOTIFY_CONN_FLAG_IS_WATCHED	0x01
 #define FSNOTIFY_CONN_FLAG_HAS_IREF	0x02
 #define FSNOTIFY_CONN_FLAG_DESTROYING	0x04
+#define FSNOTIFY_CONN_FLAG_UPDATE_CHILDREN	0x08
 	unsigned short flags;	/* flags [lock] */
 	union {
 		/* Object pointer [lock] */
@@ -717,7 +718,9 @@ static inline void fsnotify_update_flags(struct dentry *dentry)
 	 * by d_lock. If inotify_inode_watched changes after we have taken
 	 * d_lock, the following fsnotify_set_children_dentry_flags call will
 	 * find our entry, so it will spin until we complete here, and update
-	 * us with the new state.
+	 * us with the new state. That call may drop d_lock of the parent
+	 * and miss a dentry that is instantiated or moved in the meantime.
+	 * Such a dentry comes through here after the state has changed.
 	 */
 	if (fsnotify_inode_watches_children(dentry->d_parent->d_inode))
 		dentry->d_flags |= DCACHE_FSNOTIFY_PARENT_WATCHED;
@@ -888,6 +891,11 @@ static inline __u32 fsnotify_calc_mask(struct fsnotify_mark *mark)
 extern __u32 fsnotify_conn_mask(struct fsnotify_mark_connector *conn);
 /* Calculate mask of events for a list of marks */
 extern void fsnotify_recalc_mask(struct fsnotify_mark_connector *conn);
+/* Recalculate mask and update children dentry flags if needed */
+extern void fsnotify_recalc_mask_and_update_children(
+					struct fsnotify_mark_connector *conn);
+extern void fsnotify_conn_set_children_dentry_flags(
+					struct fsnotify_mark_connector *conn);
 extern void fsnotify_init_mark(struct fsnotify_mark *mark,
 			       struct fsnotify_group *group);
 /* Find mark belonging to given group in the list of marks */

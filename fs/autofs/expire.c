@@ -7,6 +7,28 @@
 
 #include "autofs_i.h"
 
+static inline bool dentry_busy(struct dentry *d, int expected)
+{
+	/*
+	 * The dentry is not locked so both ->d_children and d_count()
+	 * could change asychronously, possibly resulting in a false
+	 * negative.  This is of no consequence as a negative results in
+	 * should_expire() finding a dentry, and autofs_expire_indirect()
+	 * requires that should_expire() find the same dentry twice in
+	 * a row.  Even if both attempts race the same way, the worst case
+	 * is that a mount is expired early and has to be remounted.
+	 */
+
+	/* a ref is always held on 'd' */
+	expected += 1;
+	/* DCACHE_PERSISTENT is always set */
+	expected += 1;
+	if (!hlist_empty(&d->d_children))
+		/* expect children to be counted */
+		expected += 1;
+	return data_race(d_count(d) > expected);
+}
+
 /* Check if a dentry can be expired */
 static inline int autofs_can_expire(struct dentry *dentry,
 				    unsigned long timeout, unsigned int how)
@@ -207,16 +229,8 @@ static int autofs_tree_busy(struct vfsmount *mnt,
 				return 1;
 			}
 		} else {
-			struct autofs_info *ino = autofs_dentry_ino(p);
-			unsigned int ino_count = READ_ONCE(ino->count);
-
-			/* allow for dget above and top is already dgot */
-			if (p == top)
-				ino_count += 2;
-			else
-				ino_count++;
-
-			if (d_count(p) > ino_count) {
+			/* an extra reference is held on "top" */
+			if (dentry_busy(p, p == top)) {
 				top_ino->last_used = jiffies;
 				dput(p);
 				return 1;
@@ -320,7 +334,6 @@ static struct dentry *should_expire(struct dentry *dentry,
 				    unsigned int how)
 {
 	struct autofs_info *ino = autofs_dentry_ino(dentry);
-	unsigned int ino_count;
 
 	/* No point expiring a pending mount */
 	if (ino->flags & AUTOFS_INF_PENDING)
@@ -374,9 +387,7 @@ static struct dentry *should_expire(struct dentry *dentry,
 	if (!(how & AUTOFS_EXP_LEAVES)) {
 		/* Not a forced expire? */
 		if (!(how & AUTOFS_EXP_FORCED)) {
-			/* ref-walk currently on this dentry? */
-			ino_count = READ_ONCE(ino->count) + 1;
-			if (d_count(dentry) > ino_count)
+			if (dentry_busy(dentry, 0))
 				return NULL;
 		}
 
@@ -391,9 +402,7 @@ static struct dentry *should_expire(struct dentry *dentry,
 
 		/* Not a forced expire? */
 		if (!(how & AUTOFS_EXP_FORCED)) {
-			/* ref-walk currently on this dentry? */
-			ino_count = READ_ONCE(ino->count) + 1;
-			if (d_count(dentry) > ino_count)
+			if (dentry_busy(dentry, 0))
 				return NULL;
 		}
 
