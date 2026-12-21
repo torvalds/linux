@@ -4199,9 +4199,9 @@ void clear_counters(PER_THREAD_PARAMS)
 	memset(&c->perf_counter[0], 0, sizeof(c->perf_counter));
 	memset(&p->perf_counter[0], 0, sizeof(p->perf_counter));
 
-	memset(&t->pmt_counter[0], 0, ARRAY_SIZE(t->pmt_counter));
-	memset(&c->pmt_counter[0], 0, ARRAY_SIZE(c->pmt_counter));
-	memset(&p->pmt_counter[0], 0, ARRAY_SIZE(p->pmt_counter));
+	memset(&t->pmt_counter[0], 0, sizeof(t->pmt_counter));
+	memset(&c->pmt_counter[0], 0, sizeof(c->pmt_counter));
+	memset(&p->pmt_counter[0], 0, sizeof(p->pmt_counter));
 }
 
 void rapl_counter_accumulate(struct rapl_counter *dst, const struct rapl_counter *src)
