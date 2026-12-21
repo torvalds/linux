@@ -905,13 +905,22 @@ struct sched_ext_ops {
 	 * all changes since the last delivery. Direction (set vs cleared) isn't
 	 * encoded. Query current state with scx_bpf_sub_caps().
 	 *
-	 * Delivered asynchronously after the change is recorded, and may run
-	 * before it takes effect on any given cpu. Use it to track which caps
-	 * the sub-sched holds and propagate to its own children, not to decide
-	 * if a task can run on a cpu now. sub_ecaps_updated() reports that per
-	 * cpu, once it is in effect.
+	 * Delivered synchronously from the parent's scx_bpf_sub_grant() or an
+	 * ancestor's scx_bpf_sub_revoke() after the shard lock is released. It
+	 * inherits whatever locking context that caller holds (e.g. an rq
+	 * lock, or unlocked from an unlocked caller), and may run before the
+	 * change takes effect on any given cpu. If a delivery for the shard is
+	 * already in flight, concurrent updates fold into its buffer and the
+	 * in-flight caller delivers them from its own context, possibly after
+	 * the racing kfunc returns. Any update before the child's ops are ready
+	 * is delivered unlocked by scx_sub_seed_caps().
 	 *
-	 * May call scx_bpf_sub_grant() / scx_bpf_sub_revoke() on children.
+	 * Use this only to track held caps and propagate grants and revokes to
+	 * children via scx_bpf_sub_grant() / scx_bpf_sub_revoke(). Do not act
+	 * on caps here (e.g. deciding if a task can run on a cpu or calling
+	 * rq-lock-sensitive kfuncs such as scx_bpf_cidperf_set()). Acting on
+	 * caps belongs in ops.sub_ecaps_updated(), which runs with the cid's
+	 * rq lock held once the change is in effect on the cpu.
 	 */
 	void (*sub_caps_updated)(const struct scx_cmask *cmask, u64 caps);
 
@@ -1667,8 +1676,12 @@ enum scx_cap_flags {
  * delivery is in flight per shard. Further changes fold into the same buffer
  * and ship as the next callback, so a shard's callbacks fire in order.
  *
- * (3) leads to deferred delivery. Events accumulate during grant/revoke and are
- * delivered after the shard lock is released.
+ * (3) leads to delivering outside the shard lock. Events accumulate under the
+ * shard lock and are delivered synchronously after it is released, before
+ * grant/revoke returns. If a delivery for the shard is already in flight, a
+ * racing grant/revoke only folds into the buffer and returns. The in-flight
+ * caller then delivers it from its own context, possibly after the racing call
+ * returns.
  */
 struct scx_caps_updated {
 	raw_spinlock_t		lock;
@@ -1872,6 +1885,7 @@ enum scx_wake_flags {
 	SCX_WAKE_FORK		= WF_FORK,
 	SCX_WAKE_TTWU		= WF_TTWU,
 	SCX_WAKE_SYNC		= WF_SYNC,
+	SCX_WAKE_CURRENT_CPU	= WF_CURRENT_CPU,
 };
 
 enum scx_enq_flags {
@@ -2771,14 +2785,14 @@ static inline struct scx_sched *scx_parent(struct scx_sched *sch) { return NULL;
 #endif	/* CONFIG_EXT_SUB_SCHED */
 
 /**
- * scx_exec_sched - Find the sched running @sch's tasks on @cpu
+ * scx_exec_sched - Find the sched hosting @sch's tasks on @cpu
  * @sch: sched owning the tasks
  * @cpu: cpu of interest
  *
- * A bypassing sched's tasks are run by its nearest ancestor that isn't
- * bypassing. Return @sch if it isn't bypassing on @cpu, otherwise that
- * ancestor, or the root if every ancestor is bypassing. Hold @cpu's rq lock for
- * a stable answer.
+ * A bypassing sched's tasks are hosted on the bypass DSQs of its nearest
+ * ancestor that isn't bypassing. Return @sch if it isn't bypassing on @cpu,
+ * otherwise that ancestor, or the root if every ancestor is bypassing. Hold
+ * @cpu's rq lock for a stable answer.
  */
 static inline struct scx_sched *scx_exec_sched(struct scx_sched *sch, s32 cpu)
 {

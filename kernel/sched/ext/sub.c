@@ -967,7 +967,7 @@ bool scx_task_reenq_on_cap_revoke(struct rq *rq, struct task_struct *p)
 	if (is_migration_disabled(p) || p == scx_rescuee(rq))
 		return false;
 
-	/* check caps against the sched running a bypassed task */
+	/* check caps against the sched hosting a bypassed task */
 	missing = scx_missing_caps(scx_exec_sched(scx_task_sched(p), cpu), cpu,
 				   scx_caps_for_task(p));
 	if (likely(!missing))
@@ -2875,6 +2875,12 @@ static s32 sub_cap_preamble(u64 cgroup_id, u64 caps, const struct bpf_prog_aux *
  * All-or-nothing keeps the caller-visible result binary per cid, so the denied
  * mask is one mask to interpret rather than a per-cap matrix.
  *
+ * Resulting ops.sub_caps_updated() callbacks run synchronously after the shard
+ * locks are released, inheriting the caller's locking context. If a delivery
+ * for the shard is already in flight, the update folds into it and is
+ * delivered by that caller instead. Updates made before the child's ops are
+ * ready are delivered unlocked by scx_sub_seed_caps().
+ *
  * Return 0 on full success, -EPERM if any cid was refused, -ENODEV if the child
  * is gone or being disabled, or a negative errno on other failures.
  */
@@ -3008,6 +3014,12 @@ out:
  * Clear @caps bits on @cmask__arena from the child named by @cgroup_id and all
  * its descendants. The origin parent's pshard lock is held across the subtree
  * walk so a concurrent grant from the origin parent observes the revoked state.
+ *
+ * Resulting ops.sub_caps_updated() callbacks run synchronously after the shard
+ * locks are released, inheriting the caller's locking context. If a delivery
+ * for a descendant's shard is already in flight, the update folds into it and
+ * is delivered by that caller instead. Updates made before a descendant's ops
+ * are ready are delivered unlocked by scx_sub_seed_caps().
  */
 __bpf_kfunc void scx_bpf_sub_revoke(u64 cgroup_id, u64 caps,
 				    const struct scx_cmask *cmask__arena,
