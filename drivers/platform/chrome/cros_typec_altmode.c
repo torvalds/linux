@@ -41,18 +41,33 @@ static void cros_typec_altmode_work(struct work_struct *work)
 {
 	struct cros_typec_altmode_data *data =
 		container_of(work, struct cros_typec_altmode_data, work);
+	u32 header;
+	u32 vdo_data[VDO_MAX_OBJECTS] = { 0 };
+	u8 vdo_size;
+	bool has_vdo;
 
 	mutex_lock(&data->lock);
+	header = data->header;
+	vdo_size = data->vdo_size;
+	has_vdo = data->vdo_data && vdo_size > 1;
+	if (has_vdo) {
+		size_t nr_vdos = min_t(size_t, vdo_size - 1,
+				       ARRAY_SIZE(vdo_data));
 
-	if (typec_altmode_vdm(data->alt, data->header, data->vdo_data,
-			      data->vdo_size))
-		dev_err(&data->alt->dev, "VDM 0x%x failed\n", data->header);
-
+		memcpy(vdo_data, data->vdo_data, nr_vdos * sizeof(u32));
+		vdo_size = nr_vdos + 1;
+	}
 	data->header = 0;
 	data->vdo_data = NULL;
 	data->vdo_size = 0;
-
 	mutex_unlock(&data->lock);
+
+	if (!header)
+		return;
+
+	if (typec_altmode_vdm(data->alt, header, has_vdo ? vdo_data : NULL,
+			      vdo_size))
+		dev_err(&data->alt->dev, "VDM 0x%x failed\n", header);
 }
 
 static int cros_typec_altmode_enter(struct typec_altmode *alt, u32 *vdo)

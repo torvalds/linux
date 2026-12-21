@@ -412,6 +412,7 @@ static long cros_ec_chardev_ioctl(struct file *filp, unsigned int cmd,
 }
 
 static const struct file_operations chardev_fops = {
+	.owner		= THIS_MODULE,
 	.open		= cros_ec_chardev_open,
 	.poll		= cros_ec_chardev_poll,
 	.read		= cros_ec_chardev_read,
