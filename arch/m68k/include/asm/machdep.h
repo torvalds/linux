@@ -15,7 +15,7 @@ struct buffer_head;
 extern void (*mach_sched_init) (void);
 /* machine dependent irq functions */
 extern void (*mach_init_IRQ) (void);
-extern void (*mach_get_model) (char *model);
+extern void (*mach_get_model)(char *model, size_t model_size);
 extern void (*mach_get_hardware_list) (struct seq_file *m);
 /* machine dependent timer functions */
 extern int (*mach_hwclk)(int, struct rtc_time*);

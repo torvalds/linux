@@ -13,13 +13,12 @@
 
 struct virt_booter_data virt_bi_data;
 
-static void virt_get_model(char *str)
+static void virt_get_model(char *str, size_t str_size)
 {
-	/* str is 80 characters long */
-	sprintf(str, "QEMU Virtual M68K Machine (%u.%u.%u)",
-		(u8)(virt_bi_data.qemu_version >> 24),
-		(u8)(virt_bi_data.qemu_version >> 16),
-		(u8)(virt_bi_data.qemu_version >> 8));
+	snprintf(str, str_size, "QEMU Virtual M68K Machine (%u.%u.%u)",
+		 (u8)(virt_bi_data.qemu_version >> 24),
+		 (u8)(virt_bi_data.qemu_version >> 16),
+		 (u8)(virt_bi_data.qemu_version >> 8));
 }
 static void virt_reset(void)
 {

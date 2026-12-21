@@ -33,7 +33,7 @@ static void dn_dummy_reset(void);
 static void dn_heartbeat(int on);
 #endif
 static irqreturn_t dn_timer_int(int irq,void *);
-static void dn_get_model(char *model);
+static void dn_get_model(char *model, size_t model_size);
 static const char *apollo_models[] = {
 	[APOLLO_DN3000-APOLLO_DN3000] = "DN3000 (Otter)",
 	[APOLLO_DN3010-APOLLO_DN3000] = "DN3010 (Otter)",
@@ -214,11 +214,13 @@ static void dn_dummy_reset(void)
 
 }
 
-static void dn_get_model(char *model)
+static void dn_get_model(char *model, size_t model_size)
 {
-    strcpy(model, "Apollo ");
-    if (apollo_model >= APOLLO_DN3000 && apollo_model <= APOLLO_DN4500)
-        strcat(model, apollo_models[apollo_model - APOLLO_DN3000]);
+	if (apollo_model >= APOLLO_DN3000 && apollo_model <= APOLLO_DN4500)
+		snprintf(model, model_size, "Apollo %s",
+			 apollo_models[apollo_model - APOLLO_DN3000]);
+	else
+		strscpy(model, "Apollo", model_size);
 }
 
 #ifdef CONFIG_HEARTBEAT

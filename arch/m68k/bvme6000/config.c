@@ -34,7 +34,7 @@
 #include <asm/bvme6000hw.h>
 #include <asm/config.h>
 
-static void bvme6000_get_model(char *model);
+static void bvme6000_get_model(char *model, size_t model_size);
 extern void bvme6000_sched_init(void);
 extern int bvme6000_hwclk (int, struct rtc_time *);
 extern void bvme6000_reset (void);
@@ -65,9 +65,9 @@ void bvme6000_reset(void)
 		;
 }
 
-static void bvme6000_get_model(char *model)
+static void bvme6000_get_model(char *model, size_t model_size)
 {
-    sprintf(model, "BVME%d000", m68k_cputype == CPU_68060 ? 6 : 4);
+	strscpy(model, m68k_cputype == CPU_68060 ? "BVME6000" : "BVME4000", model_size);
 }
 
 /*

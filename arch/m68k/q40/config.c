@@ -33,7 +33,7 @@
 
 #include "q40.h"
 
-static void q40_get_model(char *model);
+static void q40_get_model(char *model, size_t model_size);
 
 static int q40_hwclk(int, struct rtc_time *);
 static int q40_get_rtc_pll(struct rtc_pll_info *pll);
@@ -119,9 +119,9 @@ static void q40_halt(void)
 		;
 }
 
-static void q40_get_model(char *model)
+static void q40_get_model(char *model, size_t model_size)
 {
-	sprintf(model, "Q40");
+	strscpy(model, "Q40", model_size);
 }
 
 static unsigned int serports[] =

@@ -103,12 +103,12 @@ zImage compressed: vmlinux.gz
 vmlinux.gz: vmlinux
 
 ifndef CONFIG_KGDB
-	cp vmlinux vmlinux.tmp
-	$(STRIP) vmlinux.tmp
-	$(KGZIP) -9c vmlinux.tmp >vmlinux.gz
-	rm vmlinux.tmp
+	cp $< $(tmp-target).tmp
+	$(STRIP) $(tmp-target).tmp
+	$(KGZIP) -9c $(tmp-target).tmp >$@
+	rm $(tmp-target).tmp
 else
-	$(KGZIP) -9c vmlinux >vmlinux.gz
+	$(KGZIP) -9c $< >$@
 endif
 
 bzImage: vmlinux.bz2
@@ -116,12 +116,12 @@ bzImage: vmlinux.bz2
 vmlinux.bz2: vmlinux
 
 ifndef CONFIG_KGDB
-	cp vmlinux vmlinux.tmp
-	$(STRIP) vmlinux.tmp
-	$(KBZIP2) -1c vmlinux.tmp >vmlinux.bz2
-	rm vmlinux.tmp
+	cp $< $(tmp-target).tmp
+	$(STRIP) $(tmp-target).tmp
+	$(KBZIP2) -1c $(tmp-target).tmp >$@
+	rm $(tmp-target).tmp
 else
-	$(KBZIP2) -1c vmlinux >vmlinux.bz2
+	$(KBZIP2) -1c $< >$@
 endif
 
 CLEAN_FILES += vmlinux.gz vmlinux.bz2

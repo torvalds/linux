@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 
 #include <linux/linkage.h>
+#include <linux/types.h>
 
 struct rtc_time;
 
@@ -8,7 +9,7 @@ struct rtc_time;
 asmlinkage void sun3_init(void);
 
 /* idprom.c */
-void sun3_get_model(char *model);
+void sun3_get_model(char *model, size_t model_size);
 
 /* intersil.c */
 int sun3_hwclk(int set, struct rtc_time *t);

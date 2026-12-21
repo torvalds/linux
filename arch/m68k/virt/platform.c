@@ -41,9 +41,6 @@ static int __init virt_platform_init(void)
 	if (!MACH_IS_VIRT)
 		return -ENODEV;
 
-	/* We need this to have DMA'able memory provided to goldfish-tty */
-	min_low_pfn = 0;
-
 	pdev1 = platform_device_register_simple("goldfish_tty",
 						PLATFORM_DEVID_NONE,
 						goldfish_tty_res,

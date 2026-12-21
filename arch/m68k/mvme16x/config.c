@@ -40,7 +40,7 @@
 
 extern t_bdid mvme_bdid;
 
-static void mvme16x_get_model(char *model);
+static void mvme16x_get_model(char *model, size_t model_size);
 extern void mvme16x_sched_init(void);
 extern void mvme16x_reset (void);
 
@@ -66,17 +66,12 @@ void mvme16x_reset(void)
 	*(volatile char *)0xfff40107 = 0x80;
 }
 
-static void mvme16x_get_model(char *model)
+static void mvme16x_get_model(char *model, size_t model_size)
 {
-    p_bdid p = &mvme_bdid;
-    char suf[4];
+	p_bdid p = &mvme_bdid;
 
-    suf[1] = p->brdsuffix[0];
-    suf[2] = p->brdsuffix[1];
-    suf[3] = '\0';
-    suf[0] = suf[1] ? '-' : '\0';
-
-    sprintf(model, "Motorola MVME%x%s", be16_to_cpu(p->brdno), suf);
+	snprintf(model, model_size, "Motorola MVME%x%s%.2s",
+		 be16_to_cpu(p->brdno), *p->brdsuffix ? "-" : "", p->brdsuffix);
 }
 
 
@@ -279,7 +274,7 @@ void __init config_mvme16x(void)
     if (vme_brdtype == 0)
 	vme_brdtype = brdno;
 
-    mvme16x_get_model(id);
+    mvme16x_get_model(id, sizeof(id));
     pr_info("BRD_ID: %s   BUG %x.%x %02x/%02x/%02x\n", id, p->rev >> 4,
 	    p->rev & 0xf, p->yr, p->mth, p->day);
     if (brdno == 0x0162 || brdno == 0x172)

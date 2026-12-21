@@ -52,20 +52,24 @@ static inline void syscall_get_arguments(struct task_struct *task,
 					 struct pt_regs *regs,
 					 unsigned long *args)
 {
-	args[0] = regs->orig_d0;
-	args++;
-
-	memcpy(args, &regs->d1, 5 * sizeof(args[0]));
+	args[0] = regs->d1;
+	args[1] = regs->d2;
+	args[2] = regs->d3;
+	args[3] = regs->d4;
+	args[4] = regs->d5;
+	args[5] = regs->a0;
 }
 
 static inline void syscall_set_arguments(struct task_struct *task,
 					 struct pt_regs *regs,
 					 unsigned long *args)
 {
-	regs->orig_d0 = args[0];
-	args++;
-
-	memcpy(&regs->d1, args, 5 * sizeof(args[0]));
+	regs->d1 = args[0];
+	regs->d2 = args[1];
+	regs->d3 = args[2];
+	regs->d4 = args[3];
+	regs->d5 = args[4];
+	regs->a0 = args[5];
 }
 
 static inline int syscall_get_arch(struct task_struct *task)

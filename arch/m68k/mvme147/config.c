@@ -35,7 +35,7 @@
 
 #include "mvme147.h"
 
-static void mvme147_get_model(char *model);
+static void mvme147_get_model(char *model, size_t model_size);
 static void __init mvme147_sched_init(void);
 extern void mvme147_reset (void);
 
@@ -58,9 +58,9 @@ void mvme147_reset(void)
 		;
 }
 
-static void mvme147_get_model(char *model)
+static void mvme147_get_model(char *model, size_t model_size)
 {
-	sprintf(model, "Motorola MVME147");
+	strscpy(model, "Motorola MVME147", model_size);
 }
 
 /*

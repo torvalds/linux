@@ -34,6 +34,7 @@
 #include <linux/platform_device.h>
 #include <linux/usb/isp116x.h>
 #include <linux/module.h>
+#include <linux/string.h>
 #include <net/ethoc.h>
 
 #include <asm/bootinfo.h>
@@ -47,6 +48,7 @@
 #include <asm/hwtest.h>
 #include <asm/io.h>
 #include <asm/config.h>
+#include <asm/m68060.h>
 
 #include "atari.h"
 
@@ -69,7 +71,7 @@ int atari_rtc_year_offset;
 
 /* local function prototypes */
 static void atari_reset(void);
-static void atari_get_model(char *model);
+static void atari_get_model(char *model, size_t model_size);
 static void atari_get_hardware_list(struct seq_file *m);
 #ifdef CONFIG_HEARTBEAT
 static void atari_heartbeat(int on);
@@ -149,8 +151,11 @@ static int __init atari_switches_setup(char *str)
 	if (!MACH_IS_ATARI)
 		return 0;
 
+	if (!str)
+		return -EINVAL;
+
 	/* copy string to local array, strsep works destructively... */
-	strcpy(switches, str);
+	strscpy(switches, str);
 	atari_switches = 0;
 
 	/* parse the options */
@@ -512,11 +517,7 @@ static void atari_reset(void)
 		unsigned long jmp_addr040 = virt_to_phys(&&jmp_addr_label040);
 		if (CPU_IS_060) {
 			/* 68060: clear PCR to turn off superscalar operation */
-			asm volatile ("\n"
-				"	.chip 68060\n"
-				"	movec %0,%%pcr\n"
-				"	.chip 68k"
-				: : "d" (0));
+			m68060_set_pcr(0);
 		}
 
 		asm volatile ("\n"
@@ -565,39 +566,31 @@ static void atari_reset(void)
 }
 
 
-static void atari_get_model(char *model)
+static void atari_get_model(char *model, size_t model_size)
 {
-	strcpy(model, "Atari ");
+	const char *name;
+
 	switch (atari_mch_cookie >> 16) {
 	case ATARI_MCH_ST:
-		if (ATARIHW_PRESENT(MSTE_CLK))
-			strcat(model, "Mega ST");
-		else
-			strcat(model, "ST");
+		name = ATARIHW_PRESENT(MSTE_CLK) ? "Mega ST" : "ST";
 		break;
 	case ATARI_MCH_STE:
-		if (MACH_IS_MSTE)
-			strcat(model, "Mega STE");
-		else
-			strcat(model, "STE");
+		name = MACH_IS_MSTE ? "Mega STE" : "STE";
 		break;
 	case ATARI_MCH_TT:
-		if (MACH_IS_MEDUSA)
-			/* Medusa has TT _MCH cookie */
-			strcat(model, "Medusa");
-		else
-			strcat(model, "TT");
+		/* Medusa has TT _MCH cookie */
+		name = MACH_IS_MEDUSA ? "Medusa" : "TT";
 		break;
 	case ATARI_MCH_FALCON:
-		strcat(model, "Falcon");
-		if (MACH_IS_AB40)
-			strcat(model, " (with Afterburner040)");
+		name = MACH_IS_AB40 ? "Falcon (with Afterburner040)" : "Falcon";
 		break;
 	default:
-		sprintf(model + strlen(model), "(unknown mach cookie 0x%lx)",
-			atari_mch_cookie);
-		break;
+		snprintf(model, model_size, "Atari (unknown mach cookie 0x%lx)",
+			 atari_mch_cookie);
+		return;
 	}
+
+	snprintf(model, model_size, "Atari %s", name);
 }
 
 

@@ -85,13 +85,13 @@ static void __init display_system_type(unsigned char machtype)
 	prom_halt();
 }
 
-void sun3_get_model(char *model)
+void sun3_get_model(char *model, size_t model_size)
 {
 	register int i;
 
 	for (i = 0; i < NUM_SUN_MACHINES; i++) {
 		if(Sun_Machines[i].id_machtype == idprom->id_machtype) {
-		        strcpy(model, Sun_Machines[i].name);
+			strscpy(model, Sun_Machines[i].name, model_size);
 			return;
 		}
 	}

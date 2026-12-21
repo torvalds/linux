@@ -104,9 +104,9 @@ static void hp300_pulse(int x)
 }
 #endif
 
-static void hp300_get_model(char *model)
+static void hp300_get_model(char *model, size_t model_size)
 {
-	strcpy(model, hp300_model_name);
+	strscpy(model, hp300_model_name, model_size);
 }
 
 #define RTCBASE			0xf0420000

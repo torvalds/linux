@@ -56,7 +56,7 @@ struct mac_booter_data mac_bi_data;
 /* The phys. video addr. - might be bogus on some machines */
 static unsigned long mac_orig_videoaddr;
 
-static void mac_get_model(char *str);
+static void mac_get_model(char *str, size_t str_size);
 static void mac_identify(void);
 static void mac_report_hardware(void);
 
@@ -864,10 +864,9 @@ static void __init mac_report_hardware(void)
 	pr_info("Apple Macintosh %s\n", macintosh_config->name);
 }
 
-static void mac_get_model(char *str)
+static void mac_get_model(char *str, size_t str_size)
 {
-	strcpy(str, "Macintosh ");
-	strcat(str, macintosh_config->name);
+	snprintf(str, str_size, "Macintosh %s", macintosh_config->name);
 }
 
 static const struct resource mac_scsi_iifx_rsrc[] __initconst = {
