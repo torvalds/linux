@@ -141,7 +141,6 @@ ssize_t cpu_show_spectre_v2(struct device *dev, struct device_attribute *attr,
 
 		return sysfs_emit(buf, "Mitigation: %s%s\n", v2_str, bhb_str);
 	case SPECTRE_VULNERABLE:
-		fallthrough;
 	default:
 		return sysfs_emit(buf, "Vulnerable\n");
 	}
@@ -189,7 +188,6 @@ static enum mitigation_state spectre_v2_get_cpu_fw_mitigation_state(void)
 	case SMCCC_ARCH_WORKAROUND_RET_UNAFFECTED:
 		return SPECTRE_UNAFFECTED;
 	default:
-		fallthrough;
 	case SMCCC_RET_NOT_SUPPORTED:
 		return SPECTRE_VULNERABLE;
 	}
@@ -443,7 +441,6 @@ ssize_t cpu_show_spec_store_bypass(struct device *dev,
 	case SPECTRE_MITIGATED:
 		return sysfs_emit(buf, "Mitigation: Speculative Store Bypass disabled via prctl\n");
 	case SPECTRE_VULNERABLE:
-		fallthrough;
 	default:
 		return sysfs_emit(buf, "Vulnerable\n");
 	}
@@ -489,11 +486,9 @@ static enum mitigation_state spectre_v4_get_cpu_fw_mitigation_state(void)
 	case SMCCC_RET_SUCCESS:
 		return SPECTRE_MITIGATED;
 	case SMCCC_ARCH_WORKAROUND_RET_UNAFFECTED:
-		fallthrough;
 	case SMCCC_RET_NOT_REQUIRED:
 		return SPECTRE_UNAFFECTED;
 	default:
-		fallthrough;
 	case SMCCC_RET_NOT_SUPPORTED:
 		return SPECTRE_VULNERABLE;
 	}
@@ -777,7 +772,6 @@ static int ssbd_prctl_get(struct task_struct *task)
 		/* Mitigations are disabled, so we're vulnerable. */
 		fallthrough;
 	case SPECTRE_VULNERABLE:
-		fallthrough;
 	default:
 		return PR_SPEC_ENABLE;
 	}
@@ -941,7 +935,6 @@ static enum mitigation_state spectre_bhb_get_cpu_fw_mitigation_state(void)
 	case SMCCC_ARCH_WORKAROUND_RET_UNAFFECTED:
 		return SPECTRE_UNAFFECTED;
 	default:
-		fallthrough;
 	case SMCCC_RET_NOT_SUPPORTED:
 		return SPECTRE_VULNERABLE;
 	}

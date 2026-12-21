@@ -721,7 +721,7 @@ int iort_pmsi_get_msi_info(struct device *dev, u32 *dev_id, phys_addr_t *pa)
 	if (pa) {
 		int ret;
 
-		its = (struct acpi_iort_its_group *)node->node_data;
+		its = (struct acpi_iort_its_group *)parent->node_data;
 		ret = iort_find_its_base(its->identifiers[0], pa);
 		if (ret)
 			return ret;

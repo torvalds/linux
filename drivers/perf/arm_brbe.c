@@ -187,9 +187,16 @@ static u16 brbinf_get_cycles(u64 brbinf)
 	if (!exp)
 		return mant;
 
+	/*
+	 * Bit layout: [ 1 : M (8 bits) : (exp - 1) zero bits ].
+	 * It takes exp + 8 bits, so exp > 8 exceeds U16_MAX.
+	 */
+	if (exp > 8)
+		return U16_MAX;
+
 	cycles = (mant | 0x100) << (exp - 1);
 
-	return min(cycles, U16_MAX);
+	return cycles;
 }
 
 static int brbinf_get_type(u64 brbinf)

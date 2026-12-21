@@ -780,12 +780,23 @@ static int qcom_l3_cache_pmu_probe(struct platform_device *pdev)
 	ret = perf_pmu_register(&l3pmu->pmu, name, -1);
 	if (ret < 0) {
 		dev_err(&pdev->dev, "Failed to register L3 cache PMU (%d)\n", ret);
+		cpuhp_state_remove_instance_nocalls(CPUHP_AP_PERF_ARM_QCOM_L3_ONLINE,
+						    &l3pmu->node);
 		return ret;
 	}
 
+	platform_set_drvdata(pdev, l3pmu);
 	dev_info(&pdev->dev, "Registered %s, type: %d\n", name, l3pmu->pmu.type);
 
 	return 0;
+}
+
+static void qcom_l3_cache_pmu_remove(struct platform_device *pdev)
+{
+	struct l3cache_pmu *l3pmu = platform_get_drvdata(pdev);
+
+	cpuhp_state_remove_instance_nocalls(CPUHP_AP_PERF_ARM_QCOM_L3_ONLINE, &l3pmu->node);
+	perf_pmu_unregister(&l3pmu->pmu);
 }
 
 static const struct acpi_device_id qcom_l3_cache_pmu_acpi_match[] = {
@@ -801,6 +812,7 @@ static struct platform_driver qcom_l3_cache_pmu_driver = {
 		.suppress_bind_attrs = true,
 	},
 	.probe = qcom_l3_cache_pmu_probe,
+	.remove = qcom_l3_cache_pmu_remove,
 };
 
 static int __init register_qcom_l3_cache_pmu_driver(void)

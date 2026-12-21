@@ -2358,7 +2358,7 @@ int kvm_handle_guest_sea(struct kvm_vcpu *vcpu)
 	 * within KVM. apei_claim_sea() expects to be called with IRQs enabled.
 	 */
 	lockdep_assert_irqs_enabled();
-	if (apei_claim_sea(NULL) == 0)
+	if (apei_claim_sea() == 0)
 		return 1;
 
 	if (host_owns_sea(vcpu, esr) ||

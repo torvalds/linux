@@ -406,7 +406,8 @@ struct arm_cmn_nodeid {
 
 static int arm_cmn_xyidbits(const struct arm_cmn *cmn)
 {
-	return fls((cmn->mesh_x - 1) | (cmn->mesh_y - 1));
+	/* Node IDs never use fewer than 2 bits per XP coordinate */
+	return fls((cmn->mesh_x - 1) | (cmn->mesh_y - 1) | 2);
 }
 
 static struct arm_cmn_nodeid arm_cmn_nid(const struct arm_cmn_node *dn)
@@ -2773,6 +2774,11 @@ static int arm_cmn_discover(struct arm_cmn *cmn, unsigned int rgn_offset)
 		}
 	}
 
+	if (cmn->num_dtcs == 0) {
+		dev_err(cmn->dev, "No DTCs found! Has firmware failed to program device isolation registers?\n");
+		return -ENODEV;
+	}
+
 	/* Correct for any nodes we added or skipped */
 	cmn->num_dns = dn - cmn->dns;
 
@@ -2781,6 +2787,9 @@ static int arm_cmn_discover(struct arm_cmn *cmn, unsigned int rgn_offset)
 	dn = devm_krealloc(cmn->dev, cmn->dns, sz, GFP_KERNEL);
 	if (dn)
 		cmn->dns = dn;
+
+	/* Zero the sentinel to terminate node iteration */
+	memset(&cmn->dns[cmn->num_dns], 0, sizeof(*cmn->dns));
 
 	sz = (void *)dtm - (void *)cmn->dtms;
 	dtm = devm_krealloc(cmn->dev, cmn->dtms, sz, GFP_KERNEL);

@@ -884,7 +884,7 @@ u32 arch_timer_get_rate(void)
 	return arch_timer_rate;
 }
 
-bool arch_timer_evtstrm_available(void)
+bool noinstr arch_timer_evtstrm_available(void)
 {
 	/*
 	 * We might get called from a preemptible context. This is fine
@@ -945,6 +945,16 @@ static void __init arch_counter_register(void)
 			 &cyclecounter, start_count);
 
 	sched_clock_register(scr, width, arch_timer_rate);
+}
+
+bool read_sched_clock_is_arch_counter(const struct clock_read_data *crd)
+{
+	u64 (*rd)(void) = crd->read_sched_clock;
+
+	return (rd == raw_counter_get_cntvct_stable	||
+		rd == raw_counter_get_cntpct_stable	||
+		rd == arch_counter_get_cntvct		||
+		rd == arch_counter_get_cntpct);
 }
 
 static void arch_timer_stop(struct clock_event_device *clk)

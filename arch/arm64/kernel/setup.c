@@ -308,10 +308,14 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 * threads, and we want to unmask SError as soon as possible after
 	 * initializing earlycon so that we can report any SErrors immediately.
 	 *
-	 * IRQ and FIQ will be unmasked after the root irqchip has been
-	 * detected and initialized.
+	 * Note, that exception state can depend on supported CPU features, yet
+	 * those are discovered later on during primary CPU boot.
+	 *
+	 * IRQ and FIQ (and any form of supported NMI) will be unmasked after
+	 * the root irqchip has been detected and initialized.
 	 */
-	local_daif_restore(DAIF_PROCCTX_NOIRQ);
+	write_sysreg(DAIF_PROCCTX_NOIRQ, daif);
+	trace_hardirqs_off();
 
 	/*
 	 * TTBR0 is only used for the identity mapping at this stage. Make it

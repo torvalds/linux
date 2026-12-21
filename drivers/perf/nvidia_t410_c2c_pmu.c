@@ -48,7 +48,7 @@
 #define C2C_IN_RD_REQ_CNTR          0x87c
 #define C2C_IN_WR_CUM_OUTS_CNTR     0x884
 #define C2C_IN_WR_REQ_CNTR          0x88c
-#define C2C_OUT_STATUS              0x890
+#define C2C_OUT_STATUS              0x894
 #define C2C_OUT_RD_CUM_OUTS_CNTR    0x898
 #define C2C_OUT_RD_REQ_CNTR         0x8a0
 #define C2C_OUT_WR_CUM_OUTS_CNTR    0x8a8

@@ -384,24 +384,18 @@ void __iomem *acpi_os_ioremap(acpi_physical_address phys, acpi_size size)
  * Claim Synchronous External Aborts as a firmware first notification.
  *
  * Used by KVM and the arch do_sea handler.
- * @regs may be NULL when called from process context.
  */
-int apei_claim_sea(struct pt_regs *regs)
+int apei_claim_sea(void)
 {
 	int err = -ENOENT;
-	bool return_to_irqs_enabled;
 	unsigned long current_flags;
 
 	if (!IS_ENABLED(CONFIG_ACPI_APEI_GHES))
 		return err;
 
+	lockdep_assert_irqs_enabled();
+
 	current_flags = local_daif_save_flags();
-
-	/* current_flags isn't useful here as daif doesn't tell us about pNMI */
-	return_to_irqs_enabled = !irqs_disabled_flags(arch_local_save_flags());
-
-	if (regs)
-		return_to_irqs_enabled = !regs_irqs_disabled(regs);
 
 	/*
 	 * SEA can interrupt SError, mask it and describe this as an NMI so
@@ -413,19 +407,13 @@ int apei_claim_sea(struct pt_regs *regs)
 	nmi_exit();
 
 	/*
-	 * APEI NMI-like notifications are deferred to irq_work. Unless
-	 * we interrupted irqs-masked code, we can do that now.
+	 * APEI NMI-like notifications are deferred to irq_work.
 	 */
 	if (!err) {
-		if (return_to_irqs_enabled) {
-			local_daif_restore(DAIF_PROCCTX_NOIRQ);
-			__irq_enter();
-			irq_work_run();
-			__irq_exit();
-		} else {
-			pr_warn_ratelimited("APEI work queued but not completed\n");
-			err = -EINPROGRESS;
-		}
+		local_daif_restore(DAIF_PROCCTX_NOIRQ);
+		__irq_enter();
+		irq_work_run();
+		__irq_exit();
 	}
 
 	local_daif_restore(current_flags);
