@@ -3718,8 +3718,10 @@ int proc_pid_readdir(struct file *file, struct dir_context *ctx)
 	struct pid_namespace *pid_ns = proc_pid_ns(file_inode(file)->i_sb);
 	loff_t pos = ctx->pos;
 
-	if (pos >= PID_MAX_LIMIT + TGID_OFFSET)
+	if (pos >= PID_MAX_LIMIT + TGID_OFFSET) {
+		ctx->eof = true;
 		return 0;
+	}
 
 	if (pos == TGID_OFFSET - 2) {
 		if (!dir_emit(ctx, "self", 4, self_inum, DT_LNK))
@@ -3750,6 +3752,7 @@ int proc_pid_readdir(struct file *file, struct dir_context *ctx)
 		}
 	}
 	ctx->pos = PID_MAX_LIMIT + TGID_OFFSET;
+	ctx->eof = true;
 	return 0;
 }
 

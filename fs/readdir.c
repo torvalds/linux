@@ -21,6 +21,10 @@
 #include <linux/unistd.h>
 #include <linux/compat.h>
 #include <linux/uaccess.h>
+#include <linux/sizes.h>
+#include <linux/unaligned.h>
+
+#include <asm/word-at-a-time.h>
 
 #define dirent_size(dirent, len) offsetof(typeof(*(dirent)), d_name[len])
 
@@ -72,56 +76,134 @@ int wrap_directory_iterator(struct file *file,
 EXPORT_SYMBOL(wrap_directory_iterator);
 
 /*
- * Note the "unsafe_put_user()" semantics: we goto a
- * label for errors.
+ * Where a directory that was read to its end is parked, 0 if it isn't.
+ *
+ * Most directories never get anywhere near INT_MAX and are parked there with
+ * FOP_DIR_EOF. ext4 and btrfs positions use 63 bits for a caller that can take
+ * them, such a caller is parked at LLONG_MAX with FOP_DIR_EOF64. A caller that
+ * has to fit the position into 32 bits can't, see dir_pos_is_32bit(). The
+ * directory's ->llseek() has to accept the position.
  */
-#define unsafe_copy_dirent_name(_dst, _src, _len, label) do {	\
-	char __user *dst = (_dst);				\
-	const char *src = (_src);				\
-	size_t len = (_len);					\
-	unsafe_put_user(0, dst+len, label);			\
-	unsafe_copy_to_user(dst, src, len, label);		\
-} while (0)
+loff_t dir_eof_pos(const struct file *file)
+{
+	fop_flags_t flags = file->f_op->fop_flags;
 
+	if ((flags & FOP_DIR_EOF64) && !dir_pos_is_32bit(file))
+		return LLONG_MAX;
+	if (flags & FOP_DIR_EOF)
+		return INT_MAX;
+	return 0;
+}
+EXPORT_SYMBOL(dir_eof_pos);
 
-int iterate_dir(struct file *file, struct dir_context *ctx)
+/* Whether @file can be read, once for a whole call. */
+static int iterate_dir_permission(struct file *file)
+{
+	int res;
+
+	if (!file->f_op->iterate_shared)
+		return -ENOTDIR;
+
+	res = security_file_permission(file, MAY_READ);
+	if (res)
+		return res;
+
+	return fsnotify_file_perm(file, MAY_READ);
+}
+
+/* One pass over the directory. */
+static int iterate_dir_pass(struct file *file, struct dir_context *ctx)
 {
 	struct inode *inode = file_inode(file);
 	/* never an entry, never removed: nothing for the lock to keep still */
 	bool locked = !(file->f_op->fop_flags & FOP_IMMUTABLE);
-	int res = -ENOTDIR;
-
-	if (!file->f_op->iterate_shared)
-		goto out;
-
-	res = security_file_permission(file, MAY_READ);
-	if (res)
-		goto out;
-
-	res = fsnotify_file_perm(file, MAY_READ);
-	if (res)
-		goto out;
+	int res;
 
 	if (locked) {
 		res = down_read_killable(&inode->i_rwsem);
 		if (res)
-			goto out;
+			return res;
 	}
 
 	res = -ENOENT;
 	if (!IS_DEADDIR(inode)) {
 		ctx->pos = file->f_pos;
+		ctx->eof = false;
 		res = file->f_op->iterate_shared(file, ctx);
+		if (res >= 0 && ctx->eof) {
+			loff_t eof = dir_eof_pos(file);
+
+			/* Never back, a directory can end past it. */
+			if (eof && ctx->pos <= eof)
+				ctx->pos = eof;
+		}
 		file->f_pos = ctx->pos;
-		fsnotify_access(file);
-		file_accessed(file);
 	}
 	if (locked)
 		inode_unlock_shared(inode);
-out:
+	return res;
+}
+
+/* Once for a whole call, unless the directory went away. */
+static void iterate_dir_accessed(struct file *file)
+{
+	if (IS_DEADDIR(file_inode(file)))
+		return;
+	fsnotify_access(file);
+	file_accessed(file);
+}
+
+int iterate_dir(struct file *file, struct dir_context *ctx)
+{
+	int res = iterate_dir_permission(file);
+
+	if (res)
+		return res;
+	res = iterate_dir_pass(file, ctx);
+	iterate_dir_accessed(file);
 	return res;
 }
 EXPORT_SYMBOL(iterate_dir);
+
+/*
+ * Names are short and there is one per entry. Copy them inline and look for
+ * a '/' on the way, so that a name is only walked once.
+ */
+static __always_inline bool copy_dirent_name(char *dst, const char *src,
+					     unsigned int len)
+{
+	const struct word_at_a_time constants = WORD_AT_A_TIME_CONSTANTS;
+	unsigned long word, bits, slash = 0;
+
+	while (len >= sizeof(unsigned long)) {
+		word = get_unaligned((const unsigned long *)src);
+		put_unaligned(word, (unsigned long *)dst);
+		slash |= has_zero(word ^ REPEAT_BYTE('/'), &bits, &constants);
+		dst += sizeof(unsigned long);
+		src += sizeof(unsigned long);
+		len -= sizeof(unsigned long);
+	}
+	/* The bytes above a short word are zero and so not a '/'. */
+	if (len & sizeof(u32)) {
+		word = get_unaligned((const u32 *)src);
+		put_unaligned(word, (u32 *)dst);
+		slash |= has_zero(word ^ REPEAT_BYTE('/'), &bits, &constants);
+		dst += sizeof(u32);
+		src += sizeof(u32);
+	}
+	if (len & sizeof(u16)) {
+		word = get_unaligned((const u16 *)src);
+		put_unaligned(word, (u16 *)dst);
+		slash |= has_zero(word ^ REPEAT_BYTE('/'), &bits, &constants);
+		dst += sizeof(u16);
+		src += sizeof(u16);
+	}
+	if (len & sizeof(u8)) {
+		*dst = *src;
+		slash |= *src == '/';
+	}
+	return !slash;
+}
 
 /*
  * POSIX says that a dirent name cannot contain NULL or a '/'.
@@ -151,12 +233,13 @@ EXPORT_SYMBOL(iterate_dir);
  * Note the PATH_MAX check - it's arbitrary but the real
  * kernel limit on a possible path component, not NAME_MAX,
  * which is the technical standard limit.
+ *
+ * The length is checked before anything is written. The '/' is
+ * looked for by copy_dirent_name() while it copies the name.
  */
-static int verify_dirent_name(const char *name, int len)
+static int verify_dirent_namelen(int len)
 {
 	if (len <= 0 || len >= PATH_MAX)
-		return -EIO;
-	if (memchr(name, '/', len))
 		return -EIO;
 	return 0;
 }
@@ -181,7 +264,7 @@ struct old_linux_dirent {
 
 struct readdir_callback {
 	struct dir_context ctx;
-	struct old_linux_dirent __user * dirent;
+	struct old_linux_dirent *dirent;
 	int result;
 };
 
@@ -190,12 +273,12 @@ static bool fillonedir(struct dir_context *ctx, const char *name, int namlen,
 {
 	struct readdir_callback *buf =
 		container_of(ctx, struct readdir_callback, ctx);
-	struct old_linux_dirent __user * dirent;
+	struct old_linux_dirent *dirent;
 	unsigned long d_ino;
 
 	if (buf->result)
 		return false;
-	buf->result = verify_dirent_name(name, namlen);
+	buf->result = verify_dirent_namelen(namlen);
 	if (buf->result)
 		return false;
 	d_ino = ino;
@@ -203,42 +286,154 @@ static bool fillonedir(struct dir_context *ctx, const char *name, int namlen,
 		buf->result = -EOVERFLOW;
 		return false;
 	}
-	buf->result++;
 	dirent = buf->dirent;
-	scoped_user_write_access_size(dirent, dirent_size(dirent, namlen + 1), efault) {
-		unsafe_put_user(d_ino, &dirent->d_ino, efault);
-		unsafe_put_user(offset, &dirent->d_offset, efault);
-		unsafe_put_user(namlen, &dirent->d_namlen, efault);
-		unsafe_copy_dirent_name(dirent->d_name, name, namlen, efault);
+	*dirent = (struct old_linux_dirent) {
+		.d_ino = d_ino,
+		.d_offset = offset,
+		.d_namlen = namlen,
+	};
+	if (unlikely(!copy_dirent_name(dirent->d_name, name, namlen))) {
+		buf->result = -EIO;
+		return false;
 	}
+	dirent->d_name[namlen] = 0;
+	buf->result++;
 	return true;
-efault:
-	buf->result = -EFAULT;
-	return false;
 }
 
 SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 		struct old_linux_dirent __user *, dirent, unsigned int, count)
 {
-	int error;
 	CLASS(fd_pos, f)(fd);
-	struct readdir_callback buf = {
-		.ctx.actor = fillonedir,
-		.ctx.count = 1, /* Hint to fs: just one entry. */
-		.dirent = dirent
-	};
 
 	if (fd_empty(f))
 		return -EBADF;
 
-	error = iterate_dir(fd_file(f), &buf.ctx);
-	if (buf.result)
-		error = buf.result;
+	/* verify_dirent_namelen() limits the name to PATH_MAX - 1 */
+	struct old_linux_dirent *kbuf __free(kfree) =
+		kmalloc(dirent_size(kbuf, PATH_MAX), GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
 
-	return error;
+	struct readdir_callback buf = {
+		.ctx.actor = fillonedir,
+		.ctx.count = 1, /* Hint to fs: just one entry. */
+		.ctx.atomic = true,
+		.dirent = kbuf,
+	};
+
+	int error = iterate_dir(fd_file(f), &buf.ctx);
+	if (buf.result < 0)
+		return buf.result;
+	/* No entry, even if ->iterate_shared() returned > 0 */
+	if (!buf.result)
+		return min(error, 0);
+
+	if (copy_to_user(dirent, kbuf, dirent_size(kbuf, kbuf->d_namlen + 1)))
+		return -EFAULT;
+	return 1;
 }
 
 #endif /* __ARCH_WANT_OLD_READDIR */
+
+/* The entry with the longest name has to fit. */
+#define GETDENTS_BUFSIZE	SZ_8K
+static_assert(GETDENTS_BUFSIZE >=
+	      ALIGN(sizeof(struct linux_dirent64) + PATH_MAX, sizeof(u64)));
+
+/* What a call of the getdents family collects its entries in. */
+struct getdents_buf {
+	struct dir_context ctx;
+	void *curr;	/* where the next entry goes */
+	void *prev;	/* the last entry, @curr if there is none */
+	int need;	/* size of the entry that didn't fit anymore */
+	int error;
+};
+
+/*
+ * getdents(), getdents64() and the compat getdents() only differ in the
+ * layout of their entries: @actor writes one into the kernel buffer and
+ * @set_off sets the offset in the last one.
+ */
+static int do_getdents(unsigned int fd, void __user *dirent, unsigned int count,
+		       filldir_t actor, void (*set_off)(void *last, loff_t off))
+{
+	CLASS(fd_pos, f)(fd);
+	void *kbuf __free(kfree) = NULL;
+	struct getdents_buf buf = {
+		.ctx.actor = actor,
+		.ctx.atomic = true,
+	};
+	int len, left, size, copied = 0, error;
+	loff_t eof;
+
+	if (fd_empty(f))
+		return -EBADF;
+
+	/* Read to its end and nobody has moved it since. */
+	eof = dir_eof_pos(fd_file(f));
+	if (eof && fd_file(f)->f_pos == eof)
+		return IS_DEADDIR(file_inode(fd_file(f))) ? -ENOENT : 0;
+
+	/* Checked and reported once for the call, not for every pass. */
+	error = iterate_dir_permission(fd_file(f));
+	if (error)
+		return error;
+
+	left = min_t(unsigned int, count, INT_MAX);
+	/* Most directories fit into 4k. */
+	size = min(left, SZ_4K);
+	kbuf = kmalloc(size, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
+	do {
+		/* A larger directory or entry, go on with 8k. */
+		if (buf.need && size < GETDENTS_BUFSIZE) {
+			size = GETDENTS_BUFSIZE;
+			kfree(kbuf);
+			kbuf = kmalloc(size, GFP_KERNEL);
+			if (!kbuf) {
+				error = -ENOMEM;
+				break;
+			}
+		}
+
+		buf.curr = kbuf;
+		buf.prev = kbuf;
+		buf.need = 0;
+		buf.error = 0;
+		buf.ctx.count = min(left, size);
+		buf.ctx.total = left;
+
+		error = iterate_dir_pass(fd_file(f), &buf.ctx);
+		if (error >= 0)
+			error = buf.error;
+		len = buf.curr - kbuf;
+		if (len) {
+			set_off(buf.prev, buf.ctx.pos);
+			/* These entries are gone, don't report the ones before. */
+			if (copy_to_user(dirent + copied, kbuf, len)) {
+				copied = 0;
+				error = -EFAULT;
+				break;
+			}
+			copied += len;
+			left -= len;
+		}
+		/*
+		 * Go on if @kbuf was full and the caller has room for the entry.
+		 * A signal ends the call once it has something to return.
+		 */
+	} while (buf.need && buf.need <= left &&
+		 !(copied && signal_pending(current)));
+
+	iterate_dir_accessed(fd_file(f));
+	/* The filesystem may have kept something for the next pass. */
+	if (buf.ctx.done)
+		buf.ctx.done(&buf.ctx);
+	return copied ?: error;
+}
 
 /*
  * New, all-improved, singing, dancing, iBCS2-compliant getdents()
@@ -251,170 +446,126 @@ struct linux_dirent {
 	char		d_name[];
 };
 
-struct getdents_callback {
-	struct dir_context ctx;
-	struct linux_dirent __user * current_dir;
-	int prev_reclen;
-	int error;
-};
-
 static bool filldir(struct dir_context *ctx, const char *name, int namlen,
 		   loff_t offset, u64 ino, unsigned int d_type)
 {
-	struct linux_dirent __user *dirent, *prev;
-	struct getdents_callback *buf =
-		container_of(ctx, struct getdents_callback, ctx);
+	struct linux_dirent *dirent, *prev;
+	struct getdents_buf *buf = container_of(ctx, struct getdents_buf, ctx);
 	unsigned long d_ino;
 	int reclen = ALIGN(dirent_size(dirent, namlen + 2), sizeof(long));
-	int prev_reclen;
-	unsigned int flags = d_type;
 
-	BUILD_BUG_ON(FILLDIR_FLAG_NOINTR & S_DT_MASK);
-	d_type &= S_DT_MASK;
-
-	buf->error = verify_dirent_name(name, namlen);
+	buf->error = verify_dirent_namelen(namlen);
 	if (unlikely(buf->error))
 		return false;
 	buf->error = -EINVAL;	/* only used if we fail.. */
-	if (reclen > ctx->count)
+	if (reclen > ctx->count) {
+		buf->need = reclen;
 		return false;
+	}
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
 		buf->error = -EOVERFLOW;
 		return false;
 	}
-	prev_reclen = buf->prev_reclen;
-	if (!(flags & FILLDIR_FLAG_NOINTR) && prev_reclen && signal_pending(current))
-		return false;
-	dirent = buf->current_dir;
-	prev = (void __user *) dirent - prev_reclen;
-	scoped_user_write_access_size(prev, reclen + prev_reclen, efault) {
-		/* This might be 'dirent->d_off', but if so it will get overwritten */
-		unsafe_put_user(offset, &prev->d_off, efault);
-		unsafe_put_user(d_ino, &dirent->d_ino, efault);
-		unsafe_put_user(reclen, &dirent->d_reclen, efault);
-		unsafe_put_user(d_type, (char __user *)dirent + reclen - 1, efault);
-		unsafe_copy_dirent_name(dirent->d_name, name, namlen, efault);
-	}
 
-	buf->current_dir = (void __user *)dirent + reclen;
-	buf->prev_reclen = reclen;
+	dirent = buf->curr;
+	prev = buf->prev;
+
+	/* This might be 'dirent->d_off', but if so it will get overwritten */
+	prev->d_off = offset;
+
+	// Clear the padding
+	void *end = (void *)dirent + reclen;
+	memset(end - sizeof(long), 0, sizeof(long));
+
+	*dirent = (struct linux_dirent) {
+		.d_ino = d_ino,
+		.d_reclen = reclen,
+	};
+	if (unlikely(!copy_dirent_name(dirent->d_name, name, namlen))) {
+		buf->error = -EIO;
+		return false;
+	}
+	// d_type is the last byte, so the NUL can be before the cleared word
+	dirent->d_name[namlen] = 0;
+	*(char *)(end - 1) = d_type;
+
+	// Update for the next entry
+	buf->curr = end;
+	buf->prev = dirent;
 	ctx->count -= reclen;
 	return true;
-efault:
-	buf->error = -EFAULT;
-	return false;
+}
+
+static void filldir_set_off(void *last, loff_t off)
+{
+	struct linux_dirent *dirent = last;
+
+	dirent->d_off = off;
 }
 
 SYSCALL_DEFINE3(getdents, unsigned int, fd,
 		struct linux_dirent __user *, dirent, unsigned int, count)
 {
-	CLASS(fd_pos, f)(fd);
-	struct getdents_callback buf = {
-		.ctx.actor = filldir,
-		.ctx.count = count,
-		.ctx.dt_flags_mask = FILLDIR_FLAG_NOINTR,
-		.current_dir = dirent
-	};
-	int error;
-
-	if (fd_empty(f))
-		return -EBADF;
-
-	error = iterate_dir(fd_file(f), &buf.ctx);
-	if (error >= 0)
-		error = buf.error;
-	if (buf.prev_reclen) {
-		struct linux_dirent __user * lastdirent;
-		lastdirent = (void __user *)buf.current_dir - buf.prev_reclen;
-
-		if (put_user(buf.ctx.pos, &lastdirent->d_off))
-			error = -EFAULT;
-		else
-			error = count - buf.ctx.count;
-	}
-	return error;
+	return do_getdents(fd, dirent, count, filldir, filldir_set_off);
 }
-
-struct getdents_callback64 {
-	struct dir_context ctx;
-	struct linux_dirent64 __user * current_dir;
-	int prev_reclen;
-	int error;
-};
 
 static bool filldir64(struct dir_context *ctx, const char *name, int namlen,
 		     loff_t offset, u64 ino, unsigned int d_type)
 {
-	struct linux_dirent64 __user *dirent, *prev;
-	struct getdents_callback64 *buf =
-		container_of(ctx, struct getdents_callback64, ctx);
+	struct linux_dirent64 *dirent, *prev;
+	struct getdents_buf *buf = container_of(ctx, struct getdents_buf, ctx);
 	int reclen = ALIGN(dirent_size(dirent, namlen + 1), sizeof(u64));
-	int prev_reclen;
-	unsigned int flags = d_type;
 
-	BUILD_BUG_ON(FILLDIR_FLAG_NOINTR & S_DT_MASK);
-	d_type &= S_DT_MASK;
-
-	buf->error = verify_dirent_name(name, namlen);
+	buf->error = verify_dirent_namelen(namlen);
 	if (unlikely(buf->error))
 		return false;
 	buf->error = -EINVAL;	/* only used if we fail.. */
-	if (reclen > ctx->count)
+	if (reclen > ctx->count) {
+		buf->need = reclen;
 		return false;
-	prev_reclen = buf->prev_reclen;
-	if (!(flags & FILLDIR_FLAG_NOINTR) && prev_reclen && signal_pending(current))
-		return false;
-	dirent = buf->current_dir;
-	prev = (void __user *)dirent - prev_reclen;
-	scoped_user_write_access_size(prev, reclen + prev_reclen, efault) {
-		/* This might be 'dirent->d_off', but if so it will get overwritten */
-		unsafe_put_user(offset, &prev->d_off, efault);
-		unsafe_put_user(ino, &dirent->d_ino, efault);
-		unsafe_put_user(reclen, &dirent->d_reclen, efault);
-		unsafe_put_user(d_type, &dirent->d_type, efault);
-		unsafe_copy_dirent_name(dirent->d_name, name, namlen, efault);
 	}
 
-	buf->prev_reclen = reclen;
-	buf->current_dir = (void __user *)dirent + reclen;
+	dirent = buf->curr;
+	prev = buf->prev;
+
+	/* This might be 'dirent->d_off', but if so it will get overwritten */
+	prev->d_off = offset;
+
+	// Clear the padding
+	void *end = (void *)dirent + reclen;
+	memset(end - sizeof(u64), 0, sizeof(u64));
+
+	// Use a structure initializer to clear and padding
+	// inside 'struct linux_dirent64'
+	*dirent = (struct linux_dirent64) {
+		.d_ino = ino,
+		.d_reclen = reclen,
+		.d_type = d_type,
+	};
+	if (unlikely(!copy_dirent_name(dirent->d_name, name, namlen))) {
+		buf->error = -EIO;
+		return false;
+	}
+
+	// Update for the next entry
+	buf->curr = end;
+	buf->prev = dirent;
 	ctx->count -= reclen;
 	return true;
+}
 
-efault:
-	buf->error = -EFAULT;
-	return false;
+static void filldir64_set_off(void *last, loff_t off)
+{
+	struct linux_dirent64 *dirent = last;
+
+	dirent->d_off = off;
 }
 
 SYSCALL_DEFINE3(getdents64, unsigned int, fd,
 		struct linux_dirent64 __user *, dirent, unsigned int, count)
 {
-	CLASS(fd_pos, f)(fd);
-	struct getdents_callback64 buf = {
-		.ctx.actor = filldir64,
-		.ctx.count = count,
-		.ctx.dt_flags_mask = FILLDIR_FLAG_NOINTR,
-		.current_dir = dirent
-	};
-	int error;
-
-	if (fd_empty(f))
-		return -EBADF;
-
-	error = iterate_dir(fd_file(f), &buf.ctx);
-	if (error >= 0)
-		error = buf.error;
-	if (buf.prev_reclen) {
-		struct linux_dirent64 __user * lastdirent;
-		typeof(lastdirent->d_off) d_off = buf.ctx.pos;
-
-		lastdirent = (void __user *) buf.current_dir - buf.prev_reclen;
-		if (put_user(d_off, &lastdirent->d_off))
-			error = -EFAULT;
-		else
-			error = count - buf.ctx.count;
-	}
-	return error;
+	return do_getdents(fd, dirent, count, filldir64, filldir64_set_off);
 }
 
 #ifdef CONFIG_COMPAT
@@ -427,7 +578,7 @@ struct compat_old_linux_dirent {
 
 struct compat_readdir_callback {
 	struct dir_context ctx;
-	struct compat_old_linux_dirent __user *dirent;
+	struct compat_old_linux_dirent *dirent;
 	int result;
 };
 
@@ -437,12 +588,12 @@ static bool compat_fillonedir(struct dir_context *ctx, const char *name,
 {
 	struct compat_readdir_callback *buf =
 		container_of(ctx, struct compat_readdir_callback, ctx);
-	struct compat_old_linux_dirent __user *dirent;
+	struct compat_old_linux_dirent *dirent;
 	compat_ulong_t d_ino;
 
 	if (buf->result)
 		return false;
-	buf->result = verify_dirent_name(name, namlen);
+	buf->result = verify_dirent_namelen(namlen);
 	if (buf->result)
 		return false;
 	d_ino = ino;
@@ -450,39 +601,52 @@ static bool compat_fillonedir(struct dir_context *ctx, const char *name,
 		buf->result = -EOVERFLOW;
 		return false;
 	}
-	buf->result++;
 	dirent = buf->dirent;
-	scoped_user_write_access_size(dirent, dirent_size(dirent, namlen + 1), efault) {
-		unsafe_put_user(d_ino, &dirent->d_ino, efault);
-		unsafe_put_user(offset, &dirent->d_offset, efault);
-		unsafe_put_user(namlen, &dirent->d_namlen, efault);
-		unsafe_copy_dirent_name(dirent->d_name, name, namlen, efault);
+	*dirent = (struct compat_old_linux_dirent) {
+		.d_ino = d_ino,
+		.d_offset = offset,
+		.d_namlen = namlen,
+	};
+	if (unlikely(!copy_dirent_name(dirent->d_name, name, namlen))) {
+		buf->result = -EIO;
+		return false;
 	}
+	dirent->d_name[namlen] = 0;
+	buf->result++;
 	return true;
-efault:
-	buf->result = -EFAULT;
-	return false;
 }
 
 COMPAT_SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 		struct compat_old_linux_dirent __user *, dirent, unsigned int, count)
 {
-	int error;
 	CLASS(fd_pos, f)(fd);
-	struct compat_readdir_callback buf = {
-		.ctx.actor = compat_fillonedir,
-		.ctx.count = 1, /* Hint to fs: just one entry. */
-		.dirent = dirent
-	};
 
 	if (fd_empty(f))
 		return -EBADF;
 
-	error = iterate_dir(fd_file(f), &buf.ctx);
-	if (buf.result)
-		error = buf.result;
+	/* verify_dirent_namelen() limits the name to PATH_MAX - 1 */
+	struct compat_old_linux_dirent *kbuf __free(kfree) =
+		kmalloc(dirent_size(kbuf, PATH_MAX), GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
 
-	return error;
+	struct compat_readdir_callback buf = {
+		.ctx.actor = compat_fillonedir,
+		.ctx.count = 1, /* Hint to fs: just one entry. */
+		.ctx.atomic = true,
+		.dirent = kbuf,
+	};
+
+	int error = iterate_dir(fd_file(f), &buf.ctx);
+	if (buf.result < 0)
+		return buf.result;
+	/* No entry, even if ->iterate_shared() returned > 0 */
+	if (!buf.result)
+		return min(error, 0);
+
+	if (copy_to_user(dirent, kbuf, dirent_size(kbuf, kbuf->d_namlen + 1)))
+		return -EFAULT;
+	return 1;
 }
 
 struct compat_linux_dirent {
@@ -492,87 +656,68 @@ struct compat_linux_dirent {
 	char		d_name[];
 };
 
-struct compat_getdents_callback {
-	struct dir_context ctx;
-	struct compat_linux_dirent __user *current_dir;
-	int prev_reclen;
-	int error;
-};
-
 static bool compat_filldir(struct dir_context *ctx, const char *name, int namlen,
 		loff_t offset, u64 ino, unsigned int d_type)
 {
-	struct compat_linux_dirent __user *dirent, *prev;
-	struct compat_getdents_callback *buf =
-		container_of(ctx, struct compat_getdents_callback, ctx);
+	struct compat_linux_dirent *dirent, *prev;
+	struct getdents_buf *buf = container_of(ctx, struct getdents_buf, ctx);
 	compat_ulong_t d_ino;
 	int reclen = ALIGN(dirent_size(dirent, namlen + 2), sizeof(compat_long_t));
-	int prev_reclen;
-	unsigned int flags = d_type;
 
-	BUILD_BUG_ON(FILLDIR_FLAG_NOINTR & S_DT_MASK);
-	d_type &= S_DT_MASK;
-
-	buf->error = verify_dirent_name(name, namlen);
+	buf->error = verify_dirent_namelen(namlen);
 	if (unlikely(buf->error))
 		return false;
 	buf->error = -EINVAL;	/* only used if we fail.. */
-	if (reclen > ctx->count)
+	if (reclen > ctx->count) {
+		buf->need = reclen;
 		return false;
+	}
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
 		buf->error = -EOVERFLOW;
 		return false;
 	}
-	prev_reclen = buf->prev_reclen;
-	if (!(flags & FILLDIR_FLAG_NOINTR) && prev_reclen && signal_pending(current))
-		return false;
-	dirent = buf->current_dir;
-	prev = (void __user *) dirent - prev_reclen;
-	scoped_user_write_access_size(prev, reclen + prev_reclen, efault) {
-		unsafe_put_user(offset, &prev->d_off, efault);
-		unsafe_put_user(d_ino, &dirent->d_ino, efault);
-		unsafe_put_user(reclen, &dirent->d_reclen, efault);
-		unsafe_put_user(d_type, (char __user *)dirent + reclen - 1, efault);
-		unsafe_copy_dirent_name(dirent->d_name, name, namlen, efault);
-	}
 
-	buf->prev_reclen = reclen;
-	buf->current_dir = (void __user *)dirent + reclen;
+	dirent = buf->curr;
+	prev = buf->prev;
+
+	/* This might be 'dirent->d_off', but if so it will get overwritten */
+	prev->d_off = offset;
+
+	// Clear the padding
+	void *end = (void *)dirent + reclen;
+	memset(end - sizeof(compat_long_t), 0, sizeof(compat_long_t));
+
+	*dirent = (struct compat_linux_dirent) {
+		.d_ino = d_ino,
+		.d_reclen = reclen,
+	};
+	if (unlikely(!copy_dirent_name(dirent->d_name, name, namlen))) {
+		buf->error = -EIO;
+		return false;
+	}
+	// d_type is the last byte, so the NUL can be before the cleared word
+	dirent->d_name[namlen] = 0;
+	*(char *)(end - 1) = d_type;
+
+	// Update for the next entry
+	buf->curr = end;
+	buf->prev = dirent;
 	ctx->count -= reclen;
 	return true;
-efault:
-	buf->error = -EFAULT;
-	return false;
+}
+
+static void compat_filldir_set_off(void *last, loff_t off)
+{
+	struct compat_linux_dirent *dirent = last;
+
+	dirent->d_off = off;
 }
 
 COMPAT_SYSCALL_DEFINE3(getdents, unsigned int, fd,
 		struct compat_linux_dirent __user *, dirent, unsigned int, count)
 {
-	CLASS(fd_pos, f)(fd);
-	struct compat_getdents_callback buf = {
-		.ctx.actor = compat_filldir,
-		.ctx.count = count,
-		.ctx.dt_flags_mask = FILLDIR_FLAG_NOINTR,
-		.current_dir = dirent,
-	};
-	int error;
-
-	if (fd_empty(f))
-		return -EBADF;
-
-	error = iterate_dir(fd_file(f), &buf.ctx);
-	if (error >= 0)
-		error = buf.error;
-	if (buf.prev_reclen) {
-		struct compat_linux_dirent __user * lastdirent;
-		lastdirent = (void __user *)buf.current_dir - buf.prev_reclen;
-
-		if (put_user(buf.ctx.pos, &lastdirent->d_off))
-			error = -EFAULT;
-		else
-			error = count - buf.ctx.count;
-	}
-	return error;
+	return do_getdents(fd, dirent, count, compat_filldir,
+			   compat_filldir_set_off);
 }
 #endif

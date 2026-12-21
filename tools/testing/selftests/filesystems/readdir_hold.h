@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * Hold a readdir of a directory in the page fault of its buffer and see
- * whether a create and a lookup in that directory wait for it. For a
- * directory that is permanently empty they must not.
+ * whether a create and a lookup in that directory wait for it. They must
+ * not.
  */
 #ifndef __SELFTESTS_READDIR_HOLD_H
 #define __SELFTESTS_READDIR_HOLD_H
@@ -29,6 +29,7 @@
 struct readdir_hold {
 	int uffd;
 	int taskdir;		/* /proc/self/task, from before any namespace change */
+	long nr;		/* the syscall that reads, getdents64() by default */
 	long page_size;
 	char *page;		/* faults until released */
 	int dfd;
@@ -48,6 +49,7 @@ static inline int readdir_hold_init(struct readdir_hold *h)
 
 	h->page = MAP_FAILED;
 	h->page_size = sysconf(_SC_PAGESIZE);
+	h->nr = __NR_getdents64;
 	h->taskdir = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	h->uffd = syscall(__NR_userfaultfd, O_CLOEXEC | O_NONBLOCK);
 	if (h->uffd < 0 || h->taskdir < 0 || ioctl(h->uffd, UFFDIO_API, &api)) {
@@ -75,7 +77,7 @@ static inline void *readdir_hold_reader(void *arg)
 	struct readdir_hold *h = arg;
 
 	/* the first byte written to the buffer faults until released */
-	syscall(__NR_getdents64, h->dfd, h->page, h->page_size);
+	syscall(h->nr, h->dfd, h->page, h->page_size);
 	return NULL;
 }
 

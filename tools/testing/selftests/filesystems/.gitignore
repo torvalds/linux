@@ -10,3 +10,5 @@ idmapped_tmpfile
 ustat_test
 rw_hint_test
 pseudo_backing_test
+readdir_fault_test
+readdir_eof_test

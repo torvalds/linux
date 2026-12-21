@@ -457,23 +457,10 @@ static struct folio *nfs_readdir_folio_get_next(struct address_space *mapping,
 	return folio;
 }
 
-static inline
-int is_32bit_api(void)
-{
-#ifdef CONFIG_COMPAT
-	return in_compat_syscall();
-#else
-	return (BITS_PER_LONG == 32);
-#endif
-}
-
 static
 bool nfs_readdir_use_cookie(const struct file *filp)
 {
-	if ((filp->f_mode & FMODE_32BITHASH) ||
-	    (!(filp->f_mode & FMODE_64BITHASH) && is_32bit_api()))
-		return false;
-	return true;
+	return !dir_pos_is_32bit(filp);
 }
 
 static void nfs_readdir_seek_next_array(struct nfs_cache_array *array,

@@ -422,10 +422,12 @@ static struct dentry *proc_root_lookup(struct inode * dir, struct dentry * dentr
 
 static int proc_root_readdir(struct file *file, struct dir_context *ctx)
 {
+	struct inode *inode = file_inode(file);
+
 	if (ctx->pos < FIRST_PROCESS_ENTRY) {
-		int error = proc_readdir(file, ctx);
-		if (unlikely(error <= 0))
-			return error;
+		if (proc_sb_info(inode->i_sb)->pidonly != PROC_PIDONLY_ON &&
+		    !proc_readdir_de(file, ctx, PDE(inode)))
+			return 0;
 		ctx->pos = FIRST_PROCESS_ENTRY;
 	}
 
@@ -438,6 +440,7 @@ static int proc_root_readdir(struct file *file, struct dir_context *ctx)
  * directory handling functions for that..
  */
 static const struct file_operations proc_root_operations = {
+	.fop_flags	 = FOP_DIR_EOF,
 	.read		 = generic_read_dir,
 	.iterate_shared	 = proc_root_readdir,
 	.llseek		= generic_file_llseek,

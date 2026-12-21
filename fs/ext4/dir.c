@@ -342,15 +342,6 @@ errout:
 	return err;
 }
 
-static inline int is_32bit_api(void)
-{
-#ifdef CONFIG_COMPAT
-	return in_compat_syscall();
-#else
-	return (BITS_PER_LONG == 32);
-#endif
-}
-
 /*
  * These functions convert from the major/minor hash to an f_pos
  * value for dx directories
@@ -362,8 +353,7 @@ static inline int is_32bit_api(void)
  */
 static inline loff_t hash2pos(struct file *filp, __u32 major, __u32 minor)
 {
-	if ((filp->f_mode & FMODE_32BITHASH) ||
-	    (!(filp->f_mode & FMODE_64BITHASH) && is_32bit_api()))
+	if (dir_pos_is_32bit(filp))
 		return major >> 1;
 	else
 		return ((__u64)(major >> 1) << 32) | (__u64)minor;
@@ -371,8 +361,7 @@ static inline loff_t hash2pos(struct file *filp, __u32 major, __u32 minor)
 
 static inline __u32 pos2maj_hash(struct file *filp, loff_t pos)
 {
-	if ((filp->f_mode & FMODE_32BITHASH) ||
-	    (!(filp->f_mode & FMODE_64BITHASH) && is_32bit_api()))
+	if (dir_pos_is_32bit(filp))
 		return (pos << 1) & 0xffffffff;
 	else
 		return ((pos >> 32) << 1) & 0xffffffff;
@@ -380,8 +369,7 @@ static inline __u32 pos2maj_hash(struct file *filp, loff_t pos)
 
 static inline __u32 pos2min_hash(struct file *filp, loff_t pos)
 {
-	if ((filp->f_mode & FMODE_32BITHASH) ||
-	    (!(filp->f_mode & FMODE_64BITHASH) && is_32bit_api()))
+	if (dir_pos_is_32bit(filp))
 		return 0;
 	else
 		return pos & 0xffffffff;
@@ -392,8 +380,7 @@ static inline __u32 pos2min_hash(struct file *filp, loff_t pos)
  */
 static inline loff_t ext4_get_htree_eof(struct file *filp)
 {
-	if ((filp->f_mode & FMODE_32BITHASH) ||
-	    (!(filp->f_mode & FMODE_64BITHASH) && is_32bit_api()))
+	if (dir_pos_is_32bit(filp))
 		return EXT4_HTREE_EOF_32BIT;
 	else
 		return EXT4_HTREE_EOF_64BIT;
@@ -652,6 +639,7 @@ static int ext4_dx_readdir(struct file *file, struct dir_context *ctx)
 	}
 finished:
 	info->last_pos = ctx->pos;
+	ctx->eof = ctx->pos == ext4_get_htree_eof(file);
 	return ret < 0 ? ret : 0;
 }
 
@@ -700,6 +688,7 @@ static int ext4_dir_open(struct inode *inode, struct file *file)
 }
 
 const struct file_operations ext4_dir_operations = {
+	.fop_flags	= FOP_DIR_EOF | FOP_DIR_EOF64,
 	.open		= ext4_dir_open,
 	.llseek		= ext4_dir_llseek,
 	.read		= generic_read_dir,

@@ -103,8 +103,8 @@ struct osf_dirent {
 
 struct osf_dirent_callback {
 	struct dir_context ctx;
-	struct osf_dirent __user *dirent;
-	long __user *basep;
+	struct osf_dirent *dirent;
+	long *basep;
 	unsigned int count;
 	int error;
 };
@@ -113,7 +113,7 @@ static bool
 osf_filldir(struct dir_context *ctx, const char *name, int namlen,
 	    loff_t offset, u64 ino, unsigned int d_type)
 {
-	struct osf_dirent __user *dirent;
+	struct osf_dirent *dirent;
 	struct osf_dirent_callback *buf =
 		container_of(ctx, struct osf_dirent_callback, ctx);
 	unsigned int reclen = ALIGN(NAME_OFFSET + namlen + 1, sizeof(u32));
@@ -128,49 +128,64 @@ osf_filldir(struct dir_context *ctx, const char *name, int namlen,
 		return false;
 	}
 	if (buf->basep) {
-		if (put_user(offset, buf->basep))
-			goto Efault;
+		*buf->basep = offset;
 		buf->basep = NULL;
 	}
 	dirent = buf->dirent;
-	if (put_user(d_ino, &dirent->d_ino) ||
-	    put_user(namlen, &dirent->d_namlen) ||
-	    put_user(reclen, &dirent->d_reclen) ||
-	    copy_to_user(dirent->d_name, name, namlen) ||
-	    put_user(0, dirent->d_name + namlen))
-		goto Efault;
-	dirent = (void __user *)dirent + reclen;
-	buf->dirent = dirent;
+
+	// Clear the padding and update for the next entry
+	void *end = (void *)dirent + reclen;
+	memset(end - sizeof(u32), 0, sizeof(u32));
+	buf->dirent = end;
 	buf->count -= reclen;
+
+	*dirent = (struct osf_dirent) {
+		.d_ino = d_ino,
+		.d_reclen = reclen,
+		.d_namlen = namlen,
+	};
+	memcpy(dirent->d_name, name, namlen);
 	return true;
-Efault:
-	buf->error = -EFAULT;
-	return false;
 }
 
 SYSCALL_DEFINE4(osf_getdirentries, unsigned int, fd,
 		struct osf_dirent __user *, dirent, unsigned int, count,
 		long __user *, basep)
 {
-	int error;
 	CLASS(fd_pos, arg)(fd);
-	struct osf_dirent_callback buf = {
-		.ctx.actor = osf_filldir,
-		.dirent = dirent,
-		.basep = basep,
-		.count = count
-	};
+	long base;
 
 	if (fd_empty(arg))
 		return -EBADF;
 
-	error = iterate_dir(fd_file(arg), &buf.ctx);
+	if (count > PAGE_SIZE)
+		count = PAGE_SIZE;
+	void *kbuf __free(kfree) = kmalloc(count, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
+	struct osf_dirent_callback buf = {
+		.ctx.actor = osf_filldir,
+		.ctx.atomic = true,
+		.dirent = kbuf,
+		.basep = &base,
+		.count = count,
+		.error = 0,
+	};
+
+	int error = iterate_dir(fd_file(arg), &buf.ctx);
 	if (error >= 0)
 		error = buf.error;
-	if (count != buf.count)
-		error = count - buf.count;
 
-	return error;
+	count -= buf.count;
+	if (!count)
+		return error;
+
+	if (basep && put_user(base, basep))
+		return -EFAULT;
+	if (copy_to_user(dirent, kbuf, count))
+		return -EFAULT;
+	return count;
 }
 
 #undef NAME_OFFSET

@@ -1863,12 +1863,19 @@ struct dir_context {
 	 * INT_MAX  unlimited
 	 */
 	int count;
-	/* @actor supports these flags in d_type high bits */
-	unsigned int dt_flags_mask;
+	/* room over all passes of this call, 0 if there is just one */
+	int total;
+	/* @actor doesn't sleep or fault, it can be called with locks held */
+	bool atomic;
+	/* set by ->iterate_shared() when there is nothing at or after @pos */
+	bool eof;
+	/*
+	 * Set by ->iterate_shared() to free what it kept in @private for the
+	 * next pass. A caller that sets @total calls it at the end.
+	 */
+	void (*done)(struct dir_context *ctx);
+	void *private;
 };
-
-/* If OR-ed with d_type, pending signals are not checked */
-#define FILLDIR_FLAG_NOINTR	0x1000
 
 /*
  * These flags let !MMU mmap() govern direct device mapping vs immediate
@@ -1987,6 +1994,10 @@ struct file_operations {
 #define FOP_DONTCACHE		((__force fop_flags_t)(1 << 7))
 /* Never changes and is never removed, readdir of a directory takes no lock */
 #define FOP_IMMUTABLE		((__force fop_flags_t)(1 << 8))
+/* Directory: parked at INT_MAX once read to its end, see dir_eof_pos() */
+#define FOP_DIR_EOF		((__force fop_flags_t)(1 << 9))
+/* Directory: parked at LLONG_MAX for callers that take 63-bit positions */
+#define FOP_DIR_EOF64		((__force fop_flags_t)(1 << 10))
 /* Supports IOCB_HAS_METADATA, ->read_iter/->write_iter validate it */
 #define FOP_HAS_METADATA	((__force fop_flags_t)(1 << 11))
 
@@ -3245,6 +3256,7 @@ const char *simple_get_link(struct dentry *, struct inode *,
 extern const struct inode_operations simple_symlink_inode_operations;
 
 extern int iterate_dir(struct file *, struct dir_context *);
+loff_t dir_eof_pos(const struct file *file);
 
 int vfs_fstatat(int dfd, const char __user *filename, struct kstat *stat,
 		int flags);
@@ -3618,9 +3630,7 @@ static inline bool dir_emit(struct dir_context *ctx,
 			    const char *name, int namelen,
 			    u64 ino, unsigned type)
 {
-	unsigned int dt_mask = S_DT_MASK | ctx->dt_flags_mask;
-
-	return ctx->actor(ctx, name, namelen, ctx->pos, ino, type & dt_mask);
+	return ctx->actor(ctx, name, namelen, ctx->pos, ino, type & S_DT_MASK);
 }
 static inline bool dir_emit_dot(struct file *file, struct dir_context *ctx)
 {

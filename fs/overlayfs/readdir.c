@@ -828,6 +828,9 @@ static int ovl_iterate_real(struct file *file, struct dir_context *ctx)
 	struct ovl_readdir_translate rdt = {
 		.ctx.actor = ovl_fill_real,
 		.ctx.count = ctx->count,
+		.ctx.total = ctx->total,
+		.ctx.done = ctx->done,
+		.ctx.private = ctx->private,
 		.orig_ctx = ctx,
 		.xinobits = ovl_xino_bits(ofs),
 		.xinowarn = ovl_xino_warn(ofs),
@@ -865,6 +868,10 @@ static int ovl_iterate_real(struct file *file, struct dir_context *ctx)
 
 	err = iterate_dir(od->realfile, &rdt.ctx);
 	ctx->pos = rdt.ctx.pos;
+	ctx->eof = rdt.ctx.eof;
+	/* What the real directory kept for the next pass, the caller frees it. */
+	ctx->done = rdt.ctx.done;
+	ctx->private = rdt.ctx.private;
 
 	return err;
 }
@@ -903,6 +910,7 @@ static int ovl_iterate_merged(struct file *file, struct dir_context *ctx)
 		od->cursor = p->l_node.next;
 		ctx->pos++;
 	}
+	ctx->eof = od->cursor == &od->cache->entries;
 	return 0;
 }
 
@@ -1081,6 +1089,26 @@ static int ovl_dir_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
+static const struct file_operations ovl_dir_operations_noeof;
+static const struct file_operations ovl_dir_operations_eof64;
+static const struct file_operations ovl_dir_operations_eof64_only;
+
+/* A directory of one layer is parked where its layer would park it. */
+static const struct file_operations *
+ovl_real_dir_operations(struct file *realfile)
+{
+	switch (realfile->f_op->fop_flags & (FOP_DIR_EOF | FOP_DIR_EOF64)) {
+	case FOP_DIR_EOF:
+		return &ovl_dir_operations;
+	case FOP_DIR_EOF | FOP_DIR_EOF64:
+		return &ovl_dir_operations_eof64;
+	case FOP_DIR_EOF64:
+		return &ovl_dir_operations_eof64_only;
+	default:
+		return &ovl_dir_operations_noeof;
+	}
+}
+
 static int ovl_dir_open(struct inode *inode, struct file *file)
 {
 	struct path realpath;
@@ -1104,13 +1132,47 @@ static int ovl_dir_open(struct inode *inode, struct file *file)
 	od->is_upper = OVL_TYPE_UPPER(type);
 	file->private_data = od;
 
+	if (od->is_real)
+		replace_fops(file, ovl_real_dir_operations(realfile));
+
 	return 0;
 }
 
 WRAP_DIR_ITER(ovl_iterate) // FIXME!
 const struct file_operations ovl_dir_operations = {
+	.fop_flags	= FOP_DIR_EOF,
 	.read		= generic_read_dir,
 	.open		= ovl_dir_open,
+	.iterate_shared	= shared_ovl_iterate,
+	.llseek		= ovl_dir_llseek,
+	.fsync		= ovl_dir_fsync,
+	.release	= ovl_dir_release,
+	.setlease	= generic_setlease,
+};
+
+/* For a directory of one layer, see ovl_real_dir_operations() */
+static const struct file_operations ovl_dir_operations_noeof = {
+	.read		= generic_read_dir,
+	.iterate_shared	= shared_ovl_iterate,
+	.llseek		= ovl_dir_llseek,
+	.fsync		= ovl_dir_fsync,
+	.release	= ovl_dir_release,
+	.setlease	= generic_setlease,
+};
+
+static const struct file_operations ovl_dir_operations_eof64 = {
+	.fop_flags	= FOP_DIR_EOF | FOP_DIR_EOF64,
+	.read		= generic_read_dir,
+	.iterate_shared	= shared_ovl_iterate,
+	.llseek		= ovl_dir_llseek,
+	.fsync		= ovl_dir_fsync,
+	.release	= ovl_dir_release,
+	.setlease	= generic_setlease,
+};
+
+static const struct file_operations ovl_dir_operations_eof64_only = {
+	.fop_flags	= FOP_DIR_EOF64,
+	.read		= generic_read_dir,
 	.iterate_shared	= shared_ovl_iterate,
 	.llseek		= ovl_dir_llseek,
 	.fsync		= ovl_dir_fsync,

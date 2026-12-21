@@ -2293,6 +2293,7 @@ const struct file_operations xfs_file_operations = {
 };
 
 const struct file_operations xfs_dir_file_operations = {
+	.fop_flags	= FOP_DIR_EOF,
 	.open		= xfs_dir_open,
 	.read		= generic_read_dir,
 	.iterate_shared	= xfs_file_readdir,

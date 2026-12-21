@@ -126,12 +126,15 @@ static bool fuse_emit(struct file *file, struct dir_context *ctx,
 		fuse_add_dirent_to_cache(file, dirent, ctx->pos);
 
 	return dir_emit(ctx, dirent->name, dirent->namelen, dirent->ino,
-			dirent->type | FILLDIR_FLAG_NOINTR);
+			dirent->type);
 }
 
-static int parse_dirfile(char *buf, size_t nbytes, struct file *file,
-			 struct dir_context *ctx)
+/* Returns how much of @buf was emitted. */
+static ssize_t parse_dirfile(char *buf, size_t nbytes, struct file *file,
+			     struct dir_context *ctx)
 {
+	char *start = buf;
+
 	while (nbytes >= FUSE_NAME_OFFSET) {
 		struct fuse_dirent *dirent = (struct fuse_dirent *) buf;
 		size_t reclen = FUSE_DIRENT_SIZE(dirent);
@@ -150,7 +153,7 @@ static int parse_dirfile(char *buf, size_t nbytes, struct file *file,
 		ctx->pos = dirent->off;
 	}
 
-	return 0;
+	return buf - start;
 }
 
 static int fuse_direntplus_link(struct file *file,
@@ -297,13 +300,14 @@ static void fuse_force_forget(struct file *file, u64 nodeid)
 	/* ignore errors */
 }
 
-static int parse_dirplusfile(char *buf, size_t nbytes, struct file *file,
-			     struct dir_context *ctx, u64 attr_version,
-			     u64 evict_ctr)
+/* Returns how much of @buf was emitted, all of it is linked with @link. */
+static ssize_t parse_dirplusfile(char *buf, size_t nbytes, struct file *file,
+				 struct dir_context *ctx, u64 attr_version,
+				 u64 evict_ctr, bool link)
 {
 	struct fuse_direntplus *direntplus;
 	struct fuse_dirent *dirent;
-	size_t reclen;
+	size_t reclen, emitted = 0;
 	int over = 0;
 	int ret;
 
@@ -327,19 +331,28 @@ static int parse_dirplusfile(char *buf, size_t nbytes, struct file *file,
 			   which we did not link.
 			*/
 			over = !fuse_emit(file, ctx, dirent);
-			if (!over)
+			if (!over) {
 				ctx->pos = dirent->off;
+				emitted += reclen;
+			}
 		}
 
 		buf += reclen;
 		nbytes -= reclen;
 
-		ret = fuse_direntplus_link(file, direntplus, attr_version, evict_ctr);
-		if (ret)
-			fuse_force_forget(file, direntplus->entry_out.nodeid);
+		if (link) {
+			ret = fuse_direntplus_link(file, direntplus,
+						   attr_version, evict_ctr);
+			if (ret)
+				fuse_force_forget(file,
+						  direntplus->entry_out.nodeid);
+		} else if (over) {
+			/* Kept from an earlier pass, linked back then. */
+			break;
+		}
 	}
 
-	return 0;
+	return emitted;
 }
 
 static struct page **fuse_readdir_alloc_buf(struct fuse_args_pages *ap, size_t *bufsize,
@@ -384,10 +397,85 @@ release_pages:
 	return NULL;
 }
 
+/* What didn't fit of a reply, for the next pass of the same call. */
+struct fuse_readdir_rest {
+	struct page **pages;
+	struct folio **folios;
+	unsigned int nr_pages;
+	char *buf;	/* @pages, mapped */
+	size_t off;	/* what was emitted */
+	size_t len;
+	loff_t pos;	/* where @off is in the directory */
+	bool plus;
+};
+
+static void fuse_readdir_done(struct dir_context *ctx)
+{
+	struct fuse_readdir_rest *rest = ctx->private;
+
+	vm_unmap_ram(rest->buf, rest->nr_pages);
+	kfree(rest->folios);
+	release_pages(rest->pages, rest->nr_pages);
+	kfree(rest->pages);
+	kfree(rest);
+	ctx->private = NULL;
+	ctx->done = NULL;
+}
+
+/* Keep @buf from @off on for the next pass, @ctx->done frees it. */
+static bool fuse_keep_rest(struct dir_context *ctx, struct page **pages,
+			   struct fuse_args_pages *ap, char *buf, size_t off,
+			   size_t len, bool plus)
+{
+	struct fuse_readdir_rest *rest;
+
+	rest = kmalloc_obj(*rest);
+	if (!rest)
+		return false;
+
+	*rest = (struct fuse_readdir_rest) {
+		.pages		= pages,
+		.folios		= ap->folios,
+		.nr_pages	= ap->num_folios,
+		.buf		= buf,
+		.off		= off,
+		.len		= len,
+		.pos		= ctx->pos,
+		.plus		= plus,
+	};
+	ctx->private = rest;
+	ctx->done = fuse_readdir_done;
+	return true;
+}
+
+static int fuse_emit_rest(struct file *file, struct dir_context *ctx)
+{
+	struct fuse_readdir_rest *rest = ctx->private;
+	char *buf = rest->buf + rest->off;
+	size_t nbytes = rest->len - rest->off;
+	ssize_t used;
+
+	if (rest->plus)
+		used = parse_dirplusfile(buf, nbytes, file, ctx, 0, 0, false);
+	else
+		used = parse_dirfile(buf, nbytes, file, ctx);
+	if (used < 0) {
+		fuse_readdir_done(ctx);
+		return used;
+	}
+
+	rest->off += used;
+	rest->pos = ctx->pos;
+	/* All of it went out, the next call sends a new request. */
+	if (rest->off == rest->len)
+		fuse_readdir_done(ctx);
+	return 0;
+}
+
 static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
 {
 	int plus;
-	ssize_t res;
+	ssize_t res, used;
 	struct inode *inode = file_inode(file);
 	struct fuse_mount *fm = get_fuse_mount(inode);
 	struct fuse_conn *fc = fm->fc;
@@ -397,11 +485,23 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
 	/* Room for the largest entry the server may send, a direntplus. */
 	size_t minsize = max(PAGE_SIZE,
 			     FUSE_DIRENT_ALIGN(FUSE_NAME_OFFSET_DIRENTPLUS + fc->name_max));
-	size_t bufsize = clamp((unsigned int) ctx->count, minsize, fc->max_pages << PAGE_SHIFT);
+	size_t bufsize;
 	u64 attr_version = 0, evict_ctr = 0;
 	bool locked;
-	struct page **pages = fuse_readdir_alloc_buf(ap, &bufsize, minsize);
+	struct page **pages;
 
+	if (ctx->done == fuse_readdir_done) {
+		struct fuse_readdir_rest *rest = ctx->private;
+
+		if (rest->pos == ctx->pos)
+			return fuse_emit_rest(file, ctx);
+		fuse_readdir_done(ctx);
+	}
+
+	/* Ask for all the caller reads in this call, not just this pass. */
+	bufsize = clamp((unsigned int) max(ctx->count, ctx->total), minsize,
+			fc->max_pages << PAGE_SHIFT);
+	pages = fuse_readdir_alloc_buf(ap, &bufsize, minsize);
 	if (!pages)
 		return -ENOMEM;
 
@@ -430,19 +530,28 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
 	buf = vm_map_ram(pages, ap->num_folios, -1);
 	if (!buf) {
 		res = -ENOMEM;
-	} else {
-		if (plus)
-			res = parse_dirplusfile(buf, res, file, ctx, attr_version, evict_ctr);
-		else
-			res = parse_dirfile(buf, res, file, ctx);
-
-		vm_unmap_ram(buf, ap->num_folios);
+		goto out;
 	}
+
+	if (plus)
+		used = parse_dirplusfile(buf, res, file, ctx, attr_version,
+					 evict_ctr, true);
+	else
+		used = parse_dirfile(buf, res, file, ctx);
+	/* The caller comes back for what didn't fit, keep it until then. */
+	if (used >= 0 && used < res && ctx->total &&
+	    fuse_keep_rest(ctx, pages, ap, buf, used, res, plus)) {
+		res = 0;
+		goto kept;
+	}
+
+	vm_unmap_ram(buf, ap->num_folios);
+	res = min_t(ssize_t, used, 0);
 out:
 	kfree(ap->folios);
 	release_pages(pages, ap->num_folios);
 	kfree(pages);
-
+kept:
 	fuse_invalidate_atime(inode);
 
 	return res;
@@ -484,7 +593,7 @@ static enum fuse_parse_result fuse_parse_cache(struct fuse_file *ff,
 		if (ff->readdir.pos == ctx->pos) {
 			res = FOUND_SOME;
 			if (!dir_emit(ctx, dirent->name, dirent->namelen,
-				      dirent->ino, dirent->type | FILLDIR_FLAG_NOINTR))
+				      dirent->ino, dirent->type))
 				return FOUND_ALL;
 			ctx->pos = dirent->off;
 		}

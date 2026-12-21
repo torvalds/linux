@@ -6242,7 +6242,11 @@ static loff_t btrfs_dir_llseek(struct file *file, loff_t offset, int whence)
 	if (ret)
 		return ret;
 
-	return generic_file_llseek(file, offset, whence);
+	/* nfsd's files are parked at LLONG_MAX, above s_maxbytes on 32-bit. */
+	return generic_file_llseek_size(file, offset, whence,
+					max(file_inode(file)->i_sb->s_maxbytes,
+					    dir_eof_pos(file)),
+					i_size_read(file_inode(file)));
 }
 
 struct dir_entry {
@@ -6325,6 +6329,22 @@ again:
 			continue;
 		di = btrfs_item_ptr(leaf, path->slots[0], struct btrfs_dir_item);
 		name_len = btrfs_dir_name_len(leaf, di);
+		/* An actor that doesn't sleep is fine with the path held. */
+		if (ctx->atomic) {
+			name_ptr = private->filldir_buf;
+			read_extent_buffer(leaf, name_ptr,
+					   (unsigned long)(di + 1), name_len);
+			ftype = btrfs_dir_flags_to_ftype(btrfs_dir_flags(leaf, di));
+			btrfs_dir_item_key_to_cpu(leaf, di, &location);
+			ctx->pos = found_key.offset;
+			if (!dir_emit(ctx, name_ptr, name_len, location.objectid,
+				      fs_ftype_to_dtype(ftype))) {
+				btrfs_release_path(path);
+				goto nopos;
+			}
+			ctx->pos++;
+			continue;
+		}
 		if ((total_len + sizeof(struct dir_entry) + name_len) >=
 		    PAGE_SIZE) {
 			btrfs_release_path(path);
@@ -6385,6 +6405,7 @@ again:
 		ctx->pos = LLONG_MAX;
 	else
 		ctx->pos = INT_MAX;
+	ctx->eof = true;
 nopos:
 	ret = 0;
 err:
@@ -10723,6 +10744,7 @@ static const struct inode_operations btrfs_dir_inode_operations = {
 };
 
 static const struct file_operations btrfs_dir_file_operations = {
+	.fop_flags	= FOP_DIR_EOF64,
 	.llseek		= btrfs_dir_llseek,
 	.read		= generic_read_dir,
 	.iterate_shared	= btrfs_real_readdir,

@@ -216,6 +216,7 @@ int dcache_readdir(struct file *file, struct dir_context *ctx)
 	spin_unlock(&dentry->d_lock);
 	dput(next);
 
+	ctx->eof = !next;
 	return 0;
 }
 EXPORT_SYMBOL(dcache_readdir);
@@ -227,6 +228,7 @@ ssize_t generic_read_dir(struct file *filp, char __user *buf, size_t siz, loff_t
 EXPORT_SYMBOL(generic_read_dir);
 
 const struct file_operations simple_dir_operations = {
+	.fop_flags	= FOP_DIR_EOF,
 	.open		= dcache_dir_open,
 	.release	= dcache_dir_close,
 	.llseek		= dcache_dir_lseek,
@@ -532,10 +534,12 @@ static int offset_readdir(struct file *file, struct dir_context *ctx)
 		return 0;
 	if (ctx->pos < DIR_OFFSET_EOD)
 		offset_iterate_dir(file, ctx);
+	ctx->eof = ctx->pos >= DIR_OFFSET_EOD;
 	return 0;
 }
 
 const struct file_operations simple_offset_dir_operations = {
+	.fop_flags	= FOP_DIR_EOF,
 	.llseek		= offset_dir_llseek,
 	.iterate_shared	= offset_readdir,
 	.read		= generic_read_dir,

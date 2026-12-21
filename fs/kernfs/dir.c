@@ -2029,6 +2029,19 @@ static struct kernfs_node *kernfs_dir_pos(const struct ns_common *ns,
 	return pos;
 }
 
+/* The next entry behind @pos that is active and in @ns. */
+static struct kernfs_node *kernfs_dir_next(const struct ns_common *ns,
+					   struct kernfs_node *pos)
+{
+	do {
+		struct rb_node *node = rb_next(&pos->rb);
+
+		pos = node ? rb_to_kn(node) : NULL;
+	} while (pos && (!kernfs_active(pos) ||
+			 kernfs_ns_id(pos->ns) != kernfs_ns_id(ns)));
+	return pos;
+}
+
 static struct kernfs_node *kernfs_dir_next_pos(const struct ns_common *ns,
 	struct kernfs_node *parent, loff_t hash, struct kernfs_node *pos,
 	const char *name)
@@ -2037,16 +2050,8 @@ static struct kernfs_node *kernfs_dir_next_pos(const struct ns_common *ns,
 
 	pos = kernfs_dir_pos(ns, parent, hash, pos, name, &resumed);
 	/* Step over @pos only if it survived; @name finds the spot if not. */
-	if (pos && resumed) {
-		do {
-			struct rb_node *node = rb_next(&pos->rb);
-			if (!node)
-				pos = NULL;
-			else
-				pos = rb_to_kn(node);
-		} while (pos && (!kernfs_active(pos) ||
-			kernfs_ns_id(pos->ns) != kernfs_ns_id(ns)));
-	}
+	if (pos && resumed)
+		pos = kernfs_dir_next(ns, pos);
 	return pos;
 }
 
@@ -2064,17 +2069,48 @@ static int kernfs_fop_readdir(struct file *file, struct dir_context *ctx)
 
 	/*
 	 * One buffer for the call, holding the name of the entry the listing
-	 * is on.  PATH_MAX: kernfs bounds no single name.
+	 * is on.  PATH_MAX: kernfs bounds no single name.  An actor that
+	 * doesn't sleep runs under kernfs_rwsem and has no use for it.
 	 */
-	name = kmalloc(PATH_MAX, GFP_KERNEL);
-	if (!name)
-		return -ENOMEM;
+	if (!ctx->atomic) {
+		name = kmalloc(PATH_MAX, GFP_KERNEL);
+		if (!name)
+			return -ENOMEM;
+	}
 
 	root = kernfs_root(parent);
 	down_read(&root->kernfs_rwsem);
 
 	if (kernfs_ns_enabled(parent))
 		ns = kernfs_info(dentry->d_sb)->ns;
+
+	/*
+	 * An actor that doesn't sleep is fine under kernfs_rwsem. Nothing
+	 * leaves the directory while it is held, so only the entry the
+	 * listing stops at has to be pinned.
+	 */
+	if (ctx->atomic) {
+		for (pos = kernfs_dir_pos(ns, parent, ctx->pos, pos, NULL, NULL);
+		     pos; pos = kernfs_dir_next(ns, pos)) {
+			const char *kn_name = kernfs_rcu_name(pos);
+			int len = strlen(kn_name);
+
+			/* As below, no caller can ask for a name like that. */
+			if (WARN_ON_ONCE(len >= PATH_MAX))
+				break;
+
+			ctx->pos = pos->hash;
+			if (dir_emit(ctx, kn_name, len, kernfs_ino(pos),
+				     fs_umode_to_dtype(pos->mode)))
+				continue;
+
+			kernfs_get(pos);
+			file->private_data = pos;
+			up_read(&root->kernfs_rwsem);
+			return 0;
+		}
+		goto out;
+	}
 
 	for (pos = kernfs_dir_pos(ns, parent, ctx->pos, pos, NULL, NULL);
 	     pos;
@@ -2105,13 +2141,16 @@ static int kernfs_fop_readdir(struct file *file, struct dir_context *ctx)
 			return 0;
 		down_read(&root->kernfs_rwsem);
 	}
+out:
 	up_read(&root->kernfs_rwsem);
 	file->private_data = NULL;
 	ctx->pos = INT_MAX;
+	ctx->eof = true;
 	return 0;
 }
 
 const struct file_operations kernfs_dir_fops = {
+	.fop_flags	= FOP_DIR_EOF,
 	.read		= generic_read_dir,
 	.iterate_shared	= kernfs_fop_readdir,
 	.release	= kernfs_dir_fop_release,

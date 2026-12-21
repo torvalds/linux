@@ -65,8 +65,10 @@ xfs_dir2_sf_getdents(
 	/*
 	 * If the block number in the offset is out of range, we're done.
 	 */
-	if (xfs_dir2_dataptr_to_db(geo, ctx->pos) > geo->datablk)
+	if (xfs_dir2_dataptr_to_db(geo, ctx->pos) > geo->datablk) {
+		ctx->eof = true;
 		return 0;
+	}
 
 	/*
 	 * Precalculate offsets for "." and ".." as we will always need them.
@@ -130,6 +132,7 @@ xfs_dir2_sf_getdents(
 
 	ctx->pos = xfs_dir2_db_off_to_dataptr(geo, geo->datablk + 1, 0) &
 								0x7fffffff;
+	ctx->eof = true;
 	return 0;
 }
 
@@ -154,8 +157,10 @@ xfs_dir2_block_getdents(
 	/*
 	 * If the block number in the offset is out of range, we're done.
 	 */
-	if (xfs_dir2_dataptr_to_db(geo, ctx->pos) > geo->datablk)
+	if (xfs_dir2_dataptr_to_db(geo, ctx->pos) > geo->datablk) {
+		ctx->eof = true;
 		return 0;
+	}
 
 	error = xfs_dir3_block_read(args->trans, dp, args->owner, &bp);
 	if (error)
@@ -229,6 +234,7 @@ xfs_dir2_block_getdents(
 	 */
 	ctx->pos = xfs_dir2_db_off_to_dataptr(geo, geo->datablk + 1, 0) &
 								0x7fffffff;
+	ctx->eof = true;
 out_rele:
 	xfs_trans_brelse(args->trans, bp);
 	return error;
@@ -368,8 +374,10 @@ xfs_dir2_leaf_getdents(
 	 * If the offset is at or past the largest allowed value,
 	 * give up right away.
 	 */
-	if (ctx->pos >= XFS_DIR2_MAX_DATAPTR)
+	if (ctx->pos >= XFS_DIR2_MAX_DATAPTR) {
+		ctx->eof = true;
 		return 0;
+	}
 
 	/*
 	 * Inside the loop we keep the main offset value as a byte offset
@@ -486,6 +494,9 @@ xfs_dir2_leaf_getdents(
 		/* bufsize may have just been a guess; don't go negative */
 		bufsize = bufsize > length ? bufsize - length : 0;
 	}
+
+	/* Only a full buffer stops with a block and short of the end. */
+	ctx->eof = !error && (!bp || curoff >= XFS_DIR2_LEAF_OFFSET);
 
 	/*
 	 * All done.  Set output offset value to current offset.

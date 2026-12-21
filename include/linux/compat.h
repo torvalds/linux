@@ -953,6 +953,20 @@ static inline bool in_compat_syscall(void) { return false; }
 
 #endif /* CONFIG_COMPAT */
 
+/*
+ * Whether a directory hands out 32-bit positions. nfsd decides with
+ * FMODE_32BITHASH and FMODE_64BITHASH, everybody else by the width of
+ * the syscall.
+ */
+static inline bool dir_pos_is_32bit(const struct file *file)
+{
+	if (file->f_mode & FMODE_32BITHASH)
+		return true;
+	if (file->f_mode & FMODE_64BITHASH)
+		return false;
+	return in_compat_syscall() || BITS_PER_LONG == 32;
+}
+
 #define BITS_PER_COMPAT_LONG    (8*sizeof(compat_long_t))
 
 #define BITS_TO_COMPAT_LONGS(bits) DIV_ROUND_UP(bits, BITS_PER_COMPAT_LONG)
