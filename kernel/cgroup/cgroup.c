@@ -46,7 +46,8 @@
 #include <linux/spinlock.h>
 #include <linux/percpu-rwsem.h>
 #include <linux/string.h>
-#include <linux/hashtable.h>
+#include <linux/jhash.h>
+#include <linux/rhashtable.h>
 #include <linux/idr.h>
 #include <linux/kthread.h>
 #include <linux/atomic.h>
@@ -593,12 +594,21 @@ static void cgroup_get_live(struct cgroup *cgrp)
 	cgroup_get(cgrp);
 }
 
+/* @cset gained or lost tasks, its cgroup on the default hierarchy did too */
+static void css_set_add_nr_tasks(struct css_set *cset, int delta)
+{
+	lockdep_assert_held(&css_set_lock);
+
+	cset->nr_tasks += delta;
+	cset->dfl_cgrp->freezer.nr_tasks += delta;
+}
+
 /**
  * __cgroup_task_count - count the number of tasks in a cgroup. The caller
  * is responsible for taking the css_set_lock.
  * @cgrp: the cgroup in question
  */
-int __cgroup_task_count(const struct cgroup *cgrp)
+static int __cgroup_task_count(const struct cgroup *cgrp)
 {
 	int count = 0;
 	struct cgrp_cset_link *link;
@@ -717,12 +727,12 @@ struct css_set init_css_set = {
 	.mg_src_preload_node	= LIST_HEAD_INIT(init_css_set.mg_src_preload_node),
 	.mg_dst_preload_node	= LIST_HEAD_INIT(init_css_set.mg_dst_preload_node),
 	.mg_node		= LIST_HEAD_INIT(init_css_set.mg_node),
+	.key_node		= LIST_HEAD_INIT(init_css_set.key_node),
 
 	/*
-	 * The following field is re-initialized when this cset gets linked
-	 * in cgroup_init().  However, let's initialize the field
-	 * statically too so that the default cgroup can be accessed safely
-	 * early during boot.
+	 * Set statically so that the default cgroup can be accessed safely
+	 * early during boot. It is also a part of the hash key and never
+	 * changes.
 	 */
 	.dfl_cgrp		= &cgrp_dfl_root.cgrp,
 };
@@ -946,25 +956,131 @@ static void css_set_move_task(struct task_struct *task,
 }
 
 /*
- * hash table for cgroup groups. This improves the performance to find
- * an existing css_set. This hash doesn't (currently) take into
- * account cgroups in empty hierarchies.
+ * Hash table of css_sets, for finding an existing one. The key is the csses and
+ * the cgroup on the default hierarchy. css_sets which only differ in their
+ * cgroups on other hierarchies share a key. They are linked through ->key_node
+ * with the newest first, and only the newest is on the table, so that a css_set
+ * can be taken off without walking the others.
  */
-#define CSS_SET_HASH_BITS	7
-static DEFINE_HASHTABLE(css_set_table, CSS_SET_HASH_BITS);
+struct css_set_key {
+	struct cgroup_subsys_state	**subsys;
+	struct cgroup			*dfl_cgrp;
+};
 
-static unsigned long css_set_hash(struct cgroup_subsys_state **css)
+static u32 css_set_hash(struct cgroup_subsys_state *const *subsys,
+			const struct cgroup *dfl_cgrp, u32 seed)
 {
-	unsigned long key = 0UL;
-	struct cgroup_subsys *ss;
-	int i;
-
-	for_each_subsys(ss, i)
-		key += (unsigned long)css[i];
-	key = (key >> 16) ^ key;
-
-	return key;
+	seed = jhash(subsys, sizeof_field(struct css_set, subsys), seed);
+	return jhash(&dfl_cgrp, sizeof(dfl_cgrp), seed);
 }
+
+static u32 css_set_key_hashfn(const void *data, u32 len, u32 seed)
+{
+	const struct css_set_key *key = data;
+
+	return css_set_hash(key->subsys, key->dfl_cgrp, seed);
+}
+
+static u32 css_set_obj_hashfn(const void *data, u32 len, u32 seed)
+{
+	const struct css_set *cset = data;
+
+	return css_set_hash(cset->subsys, cset->dfl_cgrp, seed);
+}
+
+static int css_set_obj_cmpfn(struct rhashtable_compare_arg *arg, const void *obj)
+{
+	const struct css_set_key *key = arg->key;
+	const struct css_set *cset = obj;
+
+	return key->dfl_cgrp != cset->dfl_cgrp ||
+		memcmp(key->subsys, cset->subsys, sizeof(cset->subsys));
+}
+
+static const struct rhashtable_params css_set_rht_params = {
+	.head_offset		= offsetof(struct css_set, hash_node),
+	.hashfn			= css_set_key_hashfn,
+	.obj_hashfn		= css_set_obj_hashfn,
+	.obj_cmpfn		= css_set_obj_cmpfn,
+	.automatic_shrinking	= true,
+};
+
+static struct rhashtable css_set_table;
+
+/* the newest css_set with @key */
+static struct css_set *css_set_table_first(const struct css_set_key *key)
+{
+	lockdep_assert_held(&css_set_lock);
+
+	return rhashtable_lookup(&css_set_table, key, css_set_rht_params);
+}
+
+/* the next older css_set with the same key, @first is the newest */
+static struct css_set *css_set_table_next(struct css_set *cset, struct css_set *first)
+{
+	cset = list_next_entry(cset, key_node);
+	return cset != first ? cset : NULL;
+}
+
+/*
+ * Add @cset. Its key has to be final, because a table resize hashes it without
+ * css_set_lock.
+ *
+ * This can fail, which fails e.g. the first CLONE_INTO_CGROUP into a cgroup.
+ * The table usually grows from a work item. If css_sets are added faster than
+ * that, the insertion grows the table itself with an atomic allocation and
+ * fails if that does. Such a failure could be retried after waiting for the
+ * work item, which this doesn't do yet.
+ */
+static int css_set_table_add(struct css_set *cset)
+{
+	struct css_set_key key = { .subsys = cset->subsys, .dfl_cgrp = cset->dfl_cgrp };
+	struct css_set *first;
+
+	lockdep_assert_held(&css_set_lock);
+
+	first = rhashtable_lookup_get_insert_key(&css_set_table, &key, &cset->hash_node,
+						 css_set_rht_params);
+	if (IS_ERR(first))
+		return PTR_ERR(first);
+
+	if (first) {
+		/* @cset is the newest with its key and takes @first's place */
+		WARN_ON_ONCE(rhashtable_replace_fast(&css_set_table, &first->hash_node,
+						     &cset->hash_node, css_set_rht_params));
+		first->hashed = false;
+		list_add_tail(&cset->key_node, &first->key_node);
+	}
+	cset->hashed = true;
+	return 0;
+}
+
+static void css_set_table_del(struct css_set *cset)
+{
+	struct css_set *next = list_next_entry(cset, key_node);
+
+	lockdep_assert_held(&css_set_lock);
+
+	if (cset->hashed) {
+		int ret;
+
+		/* the next newest takes @cset's place if there is one */
+		if (next != cset) {
+			ret = rhashtable_replace_fast(&css_set_table, &cset->hash_node,
+						      &next->hash_node, css_set_rht_params);
+			next->hashed = true;
+		} else {
+			ret = rhashtable_remove_fast(&css_set_table, &cset->hash_node,
+						     css_set_rht_params);
+		}
+		WARN_ON_ONCE(ret);
+		cset->hashed = false;
+	}
+	list_del_init(&cset->key_node);
+}
+
+/* all css_sets in the order they were created, protected by css_set_lock */
+static LIST_HEAD(css_set_list);
 
 void put_css_set_locked(struct css_set *cset)
 {
@@ -984,7 +1100,8 @@ void put_css_set_locked(struct css_set *cset)
 		list_del(&cset->e_cset_node[ssid]);
 		css_put(cset->subsys[ssid]);
 	}
-	hash_del(&cset->hlist);
+	css_set_table_del(cset);
+	list_del(&cset->all_node);
 	css_set_count--;
 
 	list_for_each_entry_safe(link, tmp_link, &cset->cgrp_links, cgrp_link) {
@@ -1091,15 +1208,55 @@ static bool compare_css_sets(struct css_set *cset,
  * @old_cset: the css_set that we're using before the cgroup transition
  * @cgrp: the cgroup that we're moving into
  * @template: out param for the new set of csses, should be clear on entry
+ * @fresh: return only @old_cset or a css_set created by the current migration
+ *
+ * A migration moves tasks only to css_sets created for it, which is what @fresh
+ * asks for.
+ *
+ * A walk visits css_sets in list order. It can go through the css_sets of a
+ * cgroup, of a css, or of a thread root with its threaded css_sets. A new
+ * css_set is added at the tail of every list it is on, so a walk can't miss a
+ * task which only moves to new css_sets. If a migration used an existing
+ * css_set, the task could move to one which a walk has already passed.
+ *
+ * Two lookups run without @fresh and use an existing css_set.
+ *
+ * - A fork into a cgroup. The child is a new task and can't go back in a walk.
+ *
+ * - The domain css_set for a new threaded css_set. A walk of a thread root
+ *   visits each of the root's css_sets and, after each one, the threaded
+ *   css_sets linked to it through ->dom_cset. The lookup returns the newest of
+ *   the root's css_sets with the current csses. Only css_sets from before a
+ *   csses change can come after it on the root's list, and tasks don't move to
+ *   those. The new threaded css_set is added at the tail of its threaded
+ *   css_sets, which makes it the last stop in the walk that a task can be at.
+ *   This depends on the lookup seeing the newest css_set first.
+ *
+ *   This doesn't hold with cgroup1 hierarchies in use. The lookup then returns
+ *   the newest of the root's css_sets with the same cgroups on those
+ *   hierarchies, which may not be the last one. A walk of a thread root can
+ *   miss a task which is moved on a cgroup1 hierarchy.
+ *
+ * The cost is in the number of css_sets.
+ *
+ * - Tasks forked into a cgroup with CLONE_INTO_CGROUP share its css_set.
+ *
+ * - Each migration into a cgroup adds a css_set. That is one per process with
+ *   cgroup.procs and one per thread with cgroup.threads or a cgroup1 tasks
+ *   file.
+ *
+ * - There is at most one css_set per task, and the css_sets of a cgroup are
+ *   merged the next time its csses change.
  */
 static struct css_set *find_existing_css_set(struct css_set *old_cset,
 					struct cgroup *cgrp,
-					struct cgroup_subsys_state **template)
+					struct cgroup_subsys_state **template,
+					bool fresh)
 {
 	struct cgroup_root *root = cgrp->root;
+	struct css_set_key key = { .subsys = template };
+	struct css_set *first, *cset;
 	struct cgroup_subsys *ss;
-	struct css_set *cset;
-	unsigned long key;
 	int i;
 
 	/*
@@ -1131,8 +1288,26 @@ static struct css_set *find_existing_css_set(struct css_set *old_cset,
 		}
 	}
 
-	key = css_set_hash(template);
-	hash_for_each_possible(css_set_table, cset, hlist, key) {
+	/*
+	 * Nothing changes for @old_cset. With @fresh, the loop below skips
+	 * @old_cset and a task would be migrated for nothing. Without it, the
+	 * loop may return another css_set which looks the same.
+	 */
+	if (compare_css_sets(old_cset, old_cset, cgrp, template))
+		return old_cset;
+
+	key.dfl_cgrp = cgroup_on_dfl(cgrp) ? cgrp : old_cset->dfl_cgrp;
+
+	first = css_set_table_first(&key);
+	for (cset = first; cset; cset = css_set_table_next(cset, first)) {
+		/*
+		 * The destinations which the current migration created are on
+		 * its preload list and are the newest, so stop at the first
+		 * css_set which isn't one. A domain css_set created meanwhile
+		 * can end this early, which only costs a css_set.
+		 */
+		if (fresh && list_empty(&cset->mg_dst_preload_node))
+			break;
 		if (!compare_css_sets(cset, old_cset, cgrp, template))
 			continue;
 
@@ -1193,9 +1368,6 @@ static void link_css_set(struct list_head *tmp_links, struct css_set *cset,
 
 	BUG_ON(list_empty(tmp_links));
 
-	if (cgroup_on_dfl(cgrp))
-		cset->dfl_cgrp = cgrp;
-
 	link = list_first_entry(tmp_links, struct cgrp_cset_link, cset_link);
 	link->cset = cset;
 	link->cgrp = cgrp;
@@ -1215,19 +1387,19 @@ static void link_css_set(struct list_head *tmp_links, struct css_set *cset,
  * find_css_set - return a new css_set with one cgroup updated
  * @old_cset: the baseline css_set
  * @cgrp: the cgroup to be updated
+ * @fresh: see find_existing_css_set()
  *
  * Return a new css_set that's equivalent to @old_cset, but with @cgrp
  * substituted into the appropriate hierarchy.
  */
 static struct css_set *find_css_set(struct css_set *old_cset,
-				    struct cgroup *cgrp)
+				    struct cgroup *cgrp, bool fresh)
 {
 	struct cgroup_subsys_state *template[CGROUP_SUBSYS_COUNT] = { };
 	struct css_set *cset;
 	struct list_head tmp_links;
 	struct cgrp_cset_link *link;
 	struct cgroup_subsys *ss;
-	unsigned long key;
 	int ssid;
 
 	lockdep_assert_held(&cgroup_mutex);
@@ -1235,7 +1407,7 @@ static struct css_set *find_css_set(struct css_set *old_cset,
 	/* First see if we already have a cgroup group that matches
 	 * the desired set */
 	spin_lock_irq(&css_set_lock);
-	cset = find_existing_css_set(old_cset, cgrp, template);
+	cset = find_existing_css_set(old_cset, cgrp, template, fresh);
 	if (cset)
 		get_css_set(cset);
 	spin_unlock_irq(&css_set_lock);
@@ -1260,17 +1432,29 @@ static struct css_set *find_css_set(struct css_set *old_cset,
 	INIT_LIST_HEAD(&cset->dying_tasks);
 	INIT_LIST_HEAD(&cset->task_iters);
 	INIT_LIST_HEAD(&cset->threaded_csets);
-	INIT_HLIST_NODE(&cset->hlist);
 	INIT_LIST_HEAD(&cset->cgrp_links);
 	INIT_LIST_HEAD(&cset->mg_src_preload_node);
 	INIT_LIST_HEAD(&cset->mg_dst_preload_node);
 	INIT_LIST_HEAD(&cset->mg_node);
+	INIT_LIST_HEAD(&cset->key_node);
 
 	/* Copy the set of subsystem state objects generated in
 	 * find_existing_css_set() */
 	memcpy(cset->subsys, template, sizeof(cset->subsys));
 
+	cset->dfl_cgrp = cgroup_on_dfl(cgrp) ? cgrp : old_cset->dfl_cgrp;
+
 	spin_lock_irq(&css_set_lock);
+
+	/* this can fail, so do it before anything which needs undoing */
+	if (css_set_table_add(cset)) {
+		spin_unlock_irq(&css_set_lock);
+		free_cgrp_cset_links(&tmp_links);
+		kfree(cset);
+		return NULL;
+	}
+	list_add_tail(&cset->all_node, &css_set_list);
+
 	/* Add reference counts and links from the new css_set. */
 	list_for_each_entry(link, &old_cset->cgrp_links, cgrp_link) {
 		struct cgroup *c = link->cgrp;
@@ -1283,10 +1467,6 @@ static struct css_set *find_css_set(struct css_set *old_cset,
 	BUG_ON(!list_empty(&tmp_links));
 
 	css_set_count++;
-
-	/* Add @cset to the hash table */
-	key = css_set_hash(cset->subsys);
-	hash_add(css_set_table, &cset->hlist, key);
 
 	for_each_subsys(ss, ssid) {
 		struct cgroup_subsys_state *css = cset->subsys[ssid];
@@ -1307,7 +1487,7 @@ static struct css_set *find_css_set(struct css_set *old_cset,
 	if (cgroup_is_threaded(cset->dfl_cgrp)) {
 		struct css_set *dcset;
 
-		dcset = find_css_set(cset, cset->dfl_cgrp->dom_cgrp);
+		dcset = find_css_set(cset, cset->dfl_cgrp->dom_cgrp, false);
 		if (!dcset) {
 			put_css_set(cset);
 			return NULL;
@@ -2191,7 +2371,7 @@ int cgroup_setup_root(struct cgroup_root *root, u32 ss_mask)
 	struct cgroup *root_cgrp = &root->cgrp;
 	struct kernfs_syscall_ops *kf_sops;
 	struct css_set *cset;
-	int i, ret;
+	int ret;
 
 	lockdep_assert_held(&cgroup_mutex);
 
@@ -2263,7 +2443,7 @@ int cgroup_setup_root(struct cgroup_root *root, u32 ss_mask)
 	 * objects.
 	 */
 	spin_lock_irq(&css_set_lock);
-	hash_for_each(css_set_table, i, cset, hlist) {
+	list_for_each_entry(cset, &css_set_list, all_node) {
 		link_css_set(&tmp_links, cset, root_cgrp);
 		if (css_set_populated(cset))
 			css_update_populated(&root_cgrp->self, true);
@@ -2800,9 +2980,9 @@ static int cgroup_migrate_execute(struct cgroup_mgctx *mgctx)
 			struct css_set *to_cset = cset->mg_dst_cset;
 
 			get_css_set(to_cset);
-			to_cset->nr_tasks++;
+			css_set_add_nr_tasks(to_cset, 1);
 			css_set_move_task(task, from_cset, to_cset, true);
-			from_cset->nr_tasks--;
+			css_set_add_nr_tasks(from_cset, -1);
 			/*
 			 * If the source or destination cgroup is frozen,
 			 * the task might require to change its state.
@@ -3041,7 +3221,8 @@ int cgroup_migrate_prepare_dst(struct cgroup_mgctx *mgctx)
 		struct cgroup_subsys *ss;
 		int ssid;
 
-		dst_cset = find_css_set(src_cset, src_cset->mg_dst_cgrp);
+		/* only to new css_sets, see find_existing_css_set() */
+		dst_cset = find_css_set(src_cset, src_cset->mg_dst_cgrp, true);
 		if (!dst_cset)
 			return -ENOMEM;
 
@@ -5192,6 +5373,21 @@ static void css_task_iter_advance_css_set(struct css_task_iter *it)
 	}
 	if (!cset) {
 		it->task_pos = NULL;
+		/*
+		 * The walk is over. Drop the css_sets now as the iterator may
+		 * stay around for long, e.g. in an open cgroup.procs file
+		 * which was read to the end, and would keep them from being
+		 * freed.
+		 */
+		if (it->cur_cset) {
+			list_del(&it->iters_node);
+			put_css_set_locked(it->cur_cset);
+			it->cur_cset = NULL;
+		}
+		if (it->cur_dcset) {
+			put_css_set_locked(it->cur_dcset);
+			it->cur_dcset = NULL;
+		}
 		return;
 	}
 	it->task_pos = it->cur_tasks_head->next;
@@ -6605,12 +6801,10 @@ int __init cgroup_init(void)
 
 	cgroup_lock();
 
-	/*
-	 * Add init_css_set to the hash table so that dfl_root can link to
-	 * it during init.
-	 */
-	hash_add(css_set_table, &init_css_set.hlist,
-		 css_set_hash(init_css_set.subsys));
+	BUG_ON(rhashtable_init(&css_set_table, &css_set_rht_params));
+
+	/* add init_css_set to the list so that dfl_root can link to it */
+	list_add_tail(&init_css_set.all_node, &css_set_list);
 
 	cgroup_bpf_lifetime_notifier_init();
 
@@ -6673,10 +6867,9 @@ int __init cgroup_init(void)
 		cgroup_unlock();
 	}
 
-	/* init_css_set.subsys[] has been updated, re-hash */
-	hash_del(&init_css_set.hlist);
-	hash_add(css_set_table, &init_css_set.hlist,
-		 css_set_hash(init_css_set.subsys));
+	/* init_css_set.subsys[] and ->dfl_cgrp are final now, hash it */
+	scoped_guard(spinlock_irq, &css_set_lock)
+		BUG_ON(css_set_table_add(&init_css_set));
 
 	WARN_ON(sysfs_create_mount_point(fs_kobj, "cgroup"));
 	WARN_ON(register_filesystem(&cgroup_fs_type));
@@ -7026,7 +7219,7 @@ static int cgroup_css_set_fork(struct kernel_clone_args *kargs)
 	if (ret)
 		goto err;
 
-	kargs->cset = find_css_set(cset, dst_cgrp);
+	kargs->cset = find_css_set(cset, dst_cgrp, false);
 	if (!kargs->cset) {
 		ret = -ENOMEM;
 		goto err;
@@ -7177,7 +7370,7 @@ void cgroup_post_fork(struct task_struct *child,
 		}
 
 		WARN_ON_ONCE(!list_empty(&child->cg_list));
-		cset->nr_tasks++;
+		css_set_add_nr_tasks(cset, 1);
 		css_set_move_task(child, NULL, cset, false);
 	} else {
 		put_css_set(cset);
@@ -7268,7 +7461,7 @@ static void do_cgroup_task_dead(struct task_struct *tsk)
 	WARN_ON_ONCE(list_empty(&tsk->cg_list));
 	cset = task_css_set(tsk);
 	css_set_move_task(tsk, cset, NULL, false);
-	cset->nr_tasks--;
+	css_set_add_nr_tasks(cset, -1);
 	/* matches the signal->live check in css_task_iter_advance() */
 	if (thread_group_leader(tsk) && atomic_read(&tsk->signal->live))
 		list_add_tail(&tsk->cg_list, &cset->dying_tasks);

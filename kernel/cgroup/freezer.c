@@ -36,10 +36,9 @@ static bool cgroup_update_frozen_flag(struct cgroup *cgrp, bool frozen)
  */
 static bool cgroup_frozen_state(struct cgroup *cgrp)
 {
-	/* __cgroup_task_count() walks the css_sets, test it last */
 	return test_bit(CGRP_FREEZE, &cgrp->flags) &&
 	       cgrp->freezer.nr_frozen_descendants == cgrp->nr_descendants &&
-	       cgrp->freezer.nr_frozen_tasks == __cgroup_task_count(cgrp);
+	       cgrp->freezer.nr_frozen_tasks == cgrp->freezer.nr_tasks;
 }
 
 /*
