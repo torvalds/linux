@@ -131,8 +131,10 @@ atomic_t			kgdb_cpu_doing_single_step = ATOMIC_INIT(-1);
  * If you are debugging a problem where roundup (the collection of
  * all other CPUs) is a problem [this should be extremely rare],
  * then use the nokgdbroundup option to avoid roundup. In that case
- * the other CPUs might interfere with your debugging context, so
- * use this with care:
+ * the other CPUs might interfere with your debugging context.
+ * In particular, sharing a serial port between kgdboc and the
+ * system console will almost certainly be unreliable or broken.
+ * Use this with care:
  */
 static int kgdb_do_roundup = 1;
 
