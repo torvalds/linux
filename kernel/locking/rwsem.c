@@ -59,7 +59,9 @@
  * A fast path reader optimistic lock stealing is supported when the rwsem
  * is previously owned by a writer and the following conditions are met:
  *  - rwsem is not currently writer owned
- *  - the handoff isn't set.
+ *  - the handoff isn't set
+ *  - a writer isn't at the head of the wait queue while the rwsem was last
+ *    held by a reader.
  */
 #define RWSEM_READER_OWNED	(1UL << 0)
 #define RWSEM_NONSPINNABLE	(1UL << 1)
@@ -1016,49 +1018,57 @@ static inline void rwsem_cond_wake_waiter(struct rw_semaphore *sem, long count,
 static struct rw_semaphore __sched *
 rwsem_down_read_slowpath(struct rw_semaphore *sem, long count, unsigned int state)
 {
-	long adjustment = -RWSEM_READER_BIAS;
+	bool reader_owned = atomic_long_read(&sem->owner) & RWSEM_READER_OWNED;
 	long rcnt = (count >> RWSEM_READER_SHIFT);
+	long adjustment = -RWSEM_READER_BIAS;
 	struct rwsem_waiter waiter, *first;
 	DEFINE_WAKE_Q(wake_q);
-
-	/*
-	 * To prevent a constant stream of readers from starving a sleeping
-	 * writer, don't attempt optimistic lock stealing if the lock is
-	 * very likely owned by readers.
-	 */
-	if ((atomic_long_read(&sem->owner) & RWSEM_READER_OWNED) &&
-	    (rcnt > 1) && !(count & RWSEM_WRITER_LOCKED))
-		goto queue;
 
 	/*
 	 * Reader optimistic lock stealing.
 	 */
 	if (!(count & (RWSEM_WRITER_LOCKED | RWSEM_FLAG_HANDOFF))) {
-		rwsem_set_reader_owned(sem);
-		lockevent_inc(rwsem_rlock_steal);
-
 		/*
-		 * Wake up other readers in the wait queue if it is
-		 * the first reader.
+		 * To prevent a constant stream of readers from starving a
+		 * sleeping writer, don't attempt optimistic lock stealing if
+		 * the lock is very likely owned by readers.
 		 */
+		if (reader_owned && rcnt > 1)
+			goto queue;
+
 		if ((rcnt == 1) && (count & RWSEM_FLAG_WAITERS)) {
 			raw_spin_lock_irq(&sem->wait_lock);
-			if (sem->first_waiter)
-				rwsem_mark_wake(sem, RWSEM_WAKE_READ_OWNED,
-						&wake_q);
+			first = sem->first_waiter;
+			/*
+			 * If a reader last held this lock, let a queued writer
+			 * take precedence to avoid writer starvation.
+			 */
+			if (reader_owned && first &&
+			    first->type == RWSEM_WAITING_FOR_WRITE)
+				goto queue_locked;
+
+			rwsem_set_reader_owned(sem);
+			/* If first reader, wake other readers in queue. */
+			if (first)
+				rwsem_mark_wake(sem, RWSEM_WAKE_READ_OWNED, &wake_q);
 			raw_spin_unlock_irq(&sem->wait_lock);
 			wake_up_q(&wake_q);
+		} else {
+			rwsem_set_reader_owned(sem);
 		}
+
+		lockevent_inc(rwsem_rlock_steal);
 		return sem;
 	}
 
 queue:
+	raw_spin_lock_irq(&sem->wait_lock);
+queue_locked:
 	waiter.task = current;
 	waiter.type = RWSEM_WAITING_FOR_READ;
 	waiter.timeout = jiffies + RWSEM_WAIT_TIMEOUT;
 	waiter.handoff_set = false;
 
-	raw_spin_lock_irq(&sem->wait_lock);
 	first = sem->first_waiter;
 	if (!first) {
 		/*
