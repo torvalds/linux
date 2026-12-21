@@ -237,7 +237,8 @@ struct generic_pm_domain {
 	bool (*get_hwmode_dev)(struct generic_pm_domain *domain,
 			      struct device *dev);
 	int (*attach_dev)(struct generic_pm_domain *domain,
-			  struct device *dev);
+			  struct device *dev,
+			  const struct of_phandle_args *genpdspec);
 	void (*detach_dev)(struct generic_pm_domain *domain,
 			   struct device *dev);
 	unsigned int flags;		/* Bit field of configs for genpd */
@@ -304,7 +305,6 @@ struct generic_pm_domain_data {
 	unsigned int opp_token;
 	bool hw_mode;
 	bool rpm_always_on;
-	void *data;
 };
 
 #ifdef CONFIG_PM_GENERIC_DOMAINS
@@ -467,6 +467,7 @@ int of_genpd_add_provider_simple(struct device_node *np,
 int of_genpd_add_provider_onecell(struct device_node *np,
 				  struct genpd_onecell_data *data);
 void of_genpd_del_provider(struct device_node *np);
+struct generic_pm_domain *of_genpd_get_from_provider(const struct of_phandle_args *genpdspec);
 int of_genpd_add_device(const struct of_phandle_args *args, struct device *dev);
 int of_genpd_add_subdomain(const struct of_phandle_args *parent_spec,
 			   const struct of_phandle_args *subdomain_spec);
@@ -500,6 +501,12 @@ static inline int of_genpd_add_provider_onecell(struct device_node *np,
 }
 
 static inline void of_genpd_del_provider(struct device_node *np) {}
+
+static inline struct generic_pm_domain *of_genpd_get_from_provider(
+				const struct of_phandle_args *genpdspec)
+{
+	return ERR_PTR(-ENODEV);
+}
 
 static inline int of_genpd_add_device(const struct of_phandle_args *args,
 				      struct device *dev)

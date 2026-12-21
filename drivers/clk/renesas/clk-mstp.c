@@ -249,7 +249,8 @@ static void __init cpg_mstp_clocks_init(struct device_node *np)
 }
 CLK_OF_DECLARE(cpg_mstp_clks, "renesas,cpg-mstp-clocks", cpg_mstp_clocks_init);
 
-int cpg_mstp_attach_dev(struct generic_pm_domain *unused, struct device *dev)
+int cpg_mstp_attach_dev(struct generic_pm_domain *unused, struct device *dev,
+			const struct of_phandle_args *genpdspec)
 {
 	struct device_node *np = dev->of_node;
 	struct of_phandle_args clkspec;

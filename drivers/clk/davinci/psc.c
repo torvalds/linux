@@ -174,7 +174,8 @@ static const struct clk_ops davinci_lpsc_clk_ops = {
 };
 
 static int davinci_psc_genpd_attach_dev(struct generic_pm_domain *pm_domain,
-					struct device *dev)
+					struct device *dev,
+					const struct of_phandle_args *genpdspec)
 {
 	struct davinci_lpsc_clk *lpsc = to_davinci_lpsc_clk(pm_domain);
 	struct clk *clk;

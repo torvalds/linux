@@ -44,7 +44,6 @@ struct omap_prm_domain {
 	u16 pwrstst;
 	const struct omap_prm_domain_map *cap;
 	u32 pwrstctrl_saved;
-	unsigned int uses_pm_clk:1;
 };
 
 struct omap_rst_map {
@@ -630,35 +629,21 @@ static int omap_prm_domain_attach_clock(struct device *dev,
 		return error;
 	}
 
-	prmd->uses_pm_clk = 1;
-
 	return 0;
 }
 
 static int omap_prm_domain_attach_dev(struct generic_pm_domain *domain,
-				      struct device *dev)
+				      struct device *dev,
+				      const struct of_phandle_args *genpdspec)
 {
-	struct generic_pm_domain_data *genpd_data;
-	struct of_phandle_args pd_args;
-	struct omap_prm_domain *prmd;
-	struct device_node *np;
+	struct omap_prm_domain *prmd = genpd_to_prm_domain(domain);
 	int ret;
 
-	prmd = genpd_to_prm_domain(domain);
-	np = dev->of_node;
-
-	ret = of_parse_phandle_with_args(np, "power-domains",
-					 "#power-domain-cells", 0, &pd_args);
-	if (ret < 0)
-		return ret;
-
-	if (pd_args.args_count != 0)
-		dev_warn(dev, "%s: unusupported #power-domain-cells: %i\n",
-			 prmd->pd.name, pd_args.args_count);
-	of_node_put(pd_args.np);
-
-	genpd_data = dev_gpd_data(dev);
-	genpd_data->data = NULL;
+	if (!genpdspec)
+		dev_warn(dev, "%s: no genpdspec\n", prmd->pd.name);
+	else if (genpdspec->args_count != 0)
+		dev_warn(dev, "%s: unsupported #power-domain-cells: %i\n",
+			 prmd->pd.name, genpdspec->args_count);
 
 	ret = omap_prm_domain_attach_clock(dev, prmd);
 	if (ret)
@@ -670,14 +655,8 @@ static int omap_prm_domain_attach_dev(struct generic_pm_domain *domain,
 static void omap_prm_domain_detach_dev(struct generic_pm_domain *domain,
 				       struct device *dev)
 {
-	struct generic_pm_domain_data *genpd_data;
-	struct omap_prm_domain *prmd;
-
-	prmd = genpd_to_prm_domain(domain);
-	if (prmd->uses_pm_clk)
+	if (!pm_clk_no_clocks(dev))
 		pm_clk_destroy(dev);
-	genpd_data = dev_gpd_data(dev);
-	genpd_data->data = NULL;
 }
 
 static int omap_prm_domain_init(struct device *dev, struct omap_prm *prm)

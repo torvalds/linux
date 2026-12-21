@@ -44,7 +44,8 @@ scmi_pd_set_perf_state(struct generic_pm_domain *genpd, unsigned int state)
 }
 
 static int
-scmi_pd_attach_dev(struct generic_pm_domain *genpd, struct device *dev)
+scmi_pd_attach_dev(struct generic_pm_domain *genpd, struct device *dev,
+		   const struct of_phandle_args *genpdspec)
 {
 	struct scmi_perf_domain *pd = to_scmi_pd(genpd);
 	int ret;

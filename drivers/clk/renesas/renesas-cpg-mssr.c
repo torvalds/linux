@@ -615,7 +615,8 @@ static bool cpg_mssr_is_pm_clk(const struct of_phandle_args *clkspec,
 	}
 }
 
-int cpg_mssr_attach_dev(struct generic_pm_domain *unused, struct device *dev)
+int cpg_mssr_attach_dev(struct generic_pm_domain *unused, struct device *dev,
+			const struct of_phandle_args *genpdspec)
 {
 	struct cpg_mssr_clk_domain *pd = cpg_mssr_clk_domain;
 	struct device_node *np = dev->of_node;

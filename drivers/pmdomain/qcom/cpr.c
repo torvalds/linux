@@ -1005,14 +1005,14 @@ static int cpr_interpolate(const struct corner *corner, int step_volt,
 	if (f_high <= f_low || uV_high <= uV_low || f_high <= corner->freq)
 		return corner->uV;
 
-	temp = f_diff * (uV_high - uV_low);
+	temp = (u64)f_diff * (uV_high - uV_low);
 	temp = div64_ul(temp, f_high - f_low);
 
 	/*
 	 * max_volt_scale has units of uV/MHz while freq values
 	 * have units of Hz.  Divide by 1000000 to convert to.
 	 */
-	temp_limit = f_diff * fdata->max_volt_scale;
+	temp_limit = (u64)f_diff * fdata->max_volt_scale;
 	do_div(temp_limit, 1000000);
 
 	uV = uV_high - min(temp, temp_limit);
@@ -1428,7 +1428,8 @@ static int cpr_power_on(struct generic_pm_domain *domain)
 }
 
 static int cpr_pd_attach_dev(struct generic_pm_domain *domain,
-			     struct device *dev)
+			     struct device *dev,
+			     const struct of_phandle_args *genpdspec)
 {
 	struct cpr_drv *drv = container_of(domain, struct cpr_drv, pd);
 	const struct acc_desc *acc_desc = drv->acc_desc;
