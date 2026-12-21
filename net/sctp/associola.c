@@ -1101,12 +1101,12 @@ int sctp_assoc_update(struct sctp_association *asoc,
 {
 	struct sctp_transport *trans;
 	struct list_head *pos, *temp;
+	int err;
 
 	/* Copy in new parameters of peer. */
 	asoc->c = new->c;
 	asoc->peer.rwnd = new->peer.rwnd;
 	asoc->peer.sack_needed = new->peer.sack_needed;
-	asoc->peer.auth_capable = new->peer.auth_capable;
 	asoc->peer.i = new->peer.i;
 
 	if (!sctp_tsnmap_init(&asoc->peer.tsn_map, SCTP_TSN_MAP_INITIAL,
@@ -1186,7 +1186,16 @@ int sctp_assoc_update(struct sctp_association *asoc,
 	asoc->peer.peer_hmacs = new->peer.peer_hmacs;
 	new->peer.peer_hmacs = NULL;
 
-	return sctp_auth_asoc_init_active_key(asoc, GFP_ATOMIC);
+	/* peer.auth_capable makes chunks listed in peer_chunks use
+	 * asoc->shkey. Set it only together with a valid key, so the
+	 * ABORT sent by the caller on failure does not need one.
+	 */
+	asoc->peer.auth_capable = new->peer.auth_capable;
+	err = sctp_auth_asoc_init_active_key(asoc, GFP_ATOMIC);
+	if (err)
+		asoc->peer.auth_capable = 0;
+
+	return err;
 }
 
 /* Update the retran path for sending a retransmitted packet.
