@@ -663,6 +663,7 @@ config TRACE_BRANCH_PROFILING
 
 choice
 	prompt "Branch Profiling"
+	depends on !DEBUG_PREEMPT
 	default BRANCH_PROFILE_NONE
 	help
 	 The branch profiling is a software profiler. It will add hooks

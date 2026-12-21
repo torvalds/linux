@@ -387,20 +387,20 @@ int update_dl_rq_load_avg(u64 now, struct rq *rq, int running)
 
 #ifdef CONFIG_SCHED_HW_PRESSURE
 /*
- * hardware:
+ * Hardware:
  *
  *   load_sum = \Sum se->avg.load_sum but se->avg.load_sum is not tracked
  *
- *   util_avg and runnable_load_avg are not supported and meaningless.
+ *   util_avg is not supported and is meaningless.
  *
- * Unlike rt/dl utilization tracking that track time spent by a cpu
- * running a rt/dl task through util_avg, the average HW pressure is
- * tracked through load_avg. This is because HW pressure signal is
- * time weighted "delta" capacity unlike util_avg which is binary.
- * "delta capacity" =  actual capacity  -
- *			capped capacity a cpu due to a HW event.
+ * Unlike RT/DL utilization tracking that track time spent by a CPU
+ * running a RT/DL task through util_avg, the average HW pressure is
+ * tracked through load_avg. This is because the HW pressure signal is
+ * a time weighted "delta" capacity, unlike util_avg, which is binary.
+ *
+ *   "delta capacity" =  actual capacity  -
+ *			 capped capacity of a CPU due to a HW event.
  */
-
 int update_hw_load_avg(u64 now, struct rq *rq, u64 capacity)
 {
 	if (___update_load_sum(now, &rq->avg_hw,
