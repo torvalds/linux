@@ -284,11 +284,14 @@ static int eps_cpu_init(struct cpufreq_policy *policy)
 #if IS_ENABLED(CONFIG_ACPI_PROCESSOR)
 	/* Check for ACPI processor speed limit */
 	if (!ignore_acpi_limit && !eps_acpi_init()) {
-		if (!acpi_processor_get_bios_limit(policy->cpu, &limit)) {
+		int ret = acpi_processor_get_bios_limit(policy->cpu, &limit);
+
+		eps_acpi_exit(policy);
+
+		if (!ret) {
 			pr_info("ACPI limit %u.%uGHz\n",
 				limit/1000000,
 				(limit%1000000)/10000);
-			eps_acpi_exit(policy);
 			/* Check if max_multiplier is in BIOS limits */
 			if (limit && max_multiplier * fsb > limit) {
 				pr_info("Aborting\n");

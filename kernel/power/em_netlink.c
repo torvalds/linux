@@ -80,19 +80,25 @@ static int __em_nl_get_pd_for_dump(struct em_perf_domain *pd, void *data)
 	void *hdr;
 	int ret;
 
-	if (ctx->idx++ < ctx->start)
+	if (ctx->idx < ctx->start) {
+		ctx->idx++;
 		return 0;
+	}
 
 	info = genl_info_dump(ctx->cb);
 	hdr = genlmsg_iput(ctx->skb, info);
-	if (!hdr) {
-		genlmsg_cancel(ctx->skb, hdr);
+	if (!hdr)
 		return -EMSGSIZE;
-	}
 
 	ret = __em_nl_get_pd(pd, ctx->skb);
+	if (ret) {
+		genlmsg_cancel(ctx->skb, hdr);
+		return ret;
+	}
+
 	genlmsg_end(ctx->skb, hdr);
-	return ret;
+	ctx->idx++;
+	return 0;
 }
 
 struct em_nl_doit_ctx {
@@ -159,6 +165,7 @@ out_free_msg:
 int dev_energymodel_nl_get_perf_domains_dumpit(struct sk_buff *skb,
 						struct netlink_callback *cb)
 {
+	int ret;
 	struct dump_ctx ctx = {
 		.idx = 0,
 		.start = cb->args[0],
@@ -166,7 +173,10 @@ int dev_energymodel_nl_get_perf_domains_dumpit(struct sk_buff *skb,
 		.cb = cb,
 	};
 
-	return for_each_em_perf_domain(__em_nl_get_pd_for_dump, &ctx);
+	ret = for_each_em_perf_domain(__em_nl_get_pd_for_dump, &ctx);
+	cb->args[0] = ctx.idx;
+
+	return ret;
 }
 
 static int __em_nl_get_pd_table_size(const struct em_perf_domain *pd)

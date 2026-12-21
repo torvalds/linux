@@ -288,11 +288,11 @@ static inline int pm_schedule_suspend(struct device *dev, unsigned int delay)
 }
 static inline int pm_runtime_get_if_in_use(struct device *dev)
 {
-	return -EINVAL;
+	return 1;
 }
 static inline int pm_runtime_get_if_active(struct device *dev)
 {
-	return -EINVAL;
+	return 1;
 }
 static inline int __pm_runtime_set_status(struct device *dev,
 					    unsigned int status) { return 0; }
@@ -355,9 +355,8 @@ static inline int pm_runtime_force_resume(struct device *dev) { return -ENXIO; }
  * pm_runtime_idle - Conditionally initiate autosuspend of a device or suspend it.
  * @dev: Target device.
  *
- * Invoke the "idle check" callback of @dev and, depending on its return value,
- * initiate autosuspend of @dev or suspend it (depending on whether or not
- * autosuspend has been enabled for it).
+ * Update the last access time of @dev, invoke its "idle check" callback, and
+ * if successful, initiate autosuspend of @dev (if enabled) or suspend it.
  *
  * Return:
  * * %0: Success.
@@ -406,7 +405,8 @@ static inline int pm_runtime_suspend(struct device *dev)
  *
  * First update the last access time, then initiate autosuspend of @dev or
  * suspend it (depending on whether or not autosuspend is enabled for it)
- * without engaging its "idle check" callback.
+ * without engaging its "idle check" callback. Unlike pm_runtime_suspend(),
+ * this respects any configured autosuspend delay.
  *
  * Return:
  * * %1: Success; device was already suspended.
@@ -445,8 +445,10 @@ static inline int pm_runtime_resume(struct device *dev)
  * pm_request_idle - Request an asynchronous idle check for a device.
  * @dev: Target device.
  *
- * Asynchronously request the PM core to evaluate whether @dev can be idled
- * or suspended, invoking its ->runtime_idle() callback if provided.
+ * Update the last access time of @dev and asynchronously request the PM core
+ * to evaluate whether @dev can be idled or suspended, invoking its
+ * ->runtime_idle() callback if provided (and respecting any configured
+ * autosuspend delay if autosuspend is enabled).
  *
  * Return:
  * * %0: Success.
@@ -578,64 +580,27 @@ static inline int pm_runtime_resume_and_get(struct device *dev)
  * pm_runtime_put - Drop device usage counter and request asynchronous idle check.
  * @dev: Target device.
  *
- * Decrement the runtime PM usage counter of @dev. If the counter reaches zero
- * and the device has no active child dependencies, asynchronously request the
- * PM core to idle or suspend the device.
+ * Update the last access time of @dev and decrement its runtime PM usage
+ * counter. If the counter reaches zero and the device has no active child
+ * dependencies, asynchronously request the PM core to idle or suspend the
+ * device (respecting its autosuspend delay if autosuspend is enabled).
+ *
+ * This handles both autosuspend and non-autosuspend devices and is preferred
+ * over pm_runtime_put_autosuspend() for new code.
  */
 static inline void pm_runtime_put(struct device *dev)
 {
 	__pm_runtime_idle(dev, RPM_GET_PUT | RPM_ASYNC);
 }
 
-/**
- * __pm_runtime_put_autosuspend - Drop device usage counter and queue autosuspend if 0.
- * @dev: Target device.
- *
- * Decrement the runtime PM usage counter of @dev and if it turns out to be
- * equal to 0, queue up a work item for @dev like in pm_request_autosuspend().
- *
- * Return:
- * * %1: Success. Usage counter dropped to zero, but device was already suspended.
- * * %0: Success.
- * * %-EINVAL: Runtime PM error.
- * * %-EACCES: Runtime PM disabled.
- * * %-EAGAIN: Runtime PM usage counter became non-zero or Runtime PM status
- *   change ongoing.
- * * %-EBUSY: Runtime PM child_count non-zero.
- * * %-EPERM: Device PM QoS resume latency 0.
- * * %-EINPROGRESS: Suspend already in progress.
- * * %-ENOSYS: %CONFIG_PM not enabled.
- */
-static inline int __pm_runtime_put_autosuspend(struct device *dev)
-{
-	return __pm_runtime_suspend(dev, RPM_GET_PUT | RPM_ASYNC | RPM_AUTO);
-}
-
-/**
- * pm_runtime_put_autosuspend - Update the last access time, drop usage counter
- * and request autosuspend.
- * @dev: Target device.
- *
- * Update the last access time of @dev and decrement its runtime PM usage
- * counter. If the counter drops to zero, asynchronously request the PM core to
- * suspend the device once its autosuspend delay has elapsed.
- *
- * Return:
- * * %1: Success. Usage counter dropped to zero, but device was already suspended.
- * * %0: Success.
- * * %-EINVAL: Runtime PM error.
- * * %-EACCES: Runtime PM disabled.
- * * %-EAGAIN: Runtime PM usage counter became non-zero or Runtime PM status
- *   change ongoing.
- * * %-EBUSY: Runtime PM child_count non-zero.
- * * %-EPERM: Device PM QoS resume latency 0.
- * * %-EINPROGRESS: Suspend already in progress.
- * * %-ENOSYS: %CONFIG_PM not enabled.
+/*
+ * Deprecated for new code. Prefer pm_runtime_put(), as it is functionally
+ * equivalent.
  */
 static inline int pm_runtime_put_autosuspend(struct device *dev)
 {
 	pm_runtime_mark_last_busy(dev);
-	return __pm_runtime_put_autosuspend(dev);
+	return __pm_runtime_suspend(dev, RPM_GET_PUT | RPM_ASYNC | RPM_AUTO);
 }
 
 DEFINE_GUARD(pm_runtime_noresume, struct device *,
@@ -651,6 +616,10 @@ DEFINE_GUARD(pm_runtime_active_auto, struct device *,
  * The difference between the "_try" and "_try_enabled" variants is that the
  * former do not produce an error when runtime PM is disabled for the given
  * device.
+ *
+ * Prefer pm_runtime_active* guards over pm_runtime_active_auto*. The latter
+ * are functionally equivalent to their non-auto counterparts and will be
+ * removed eventually.
  */
 DEFINE_GUARD_COND(pm_runtime_active, _try,
 		  pm_runtime_get_active(_T, RPM_TRANSPARENT), _RET == 0)
@@ -661,7 +630,20 @@ DEFINE_GUARD_COND(pm_runtime_active_auto, _try,
 DEFINE_GUARD_COND(pm_runtime_active_auto, _try_enabled,
 		  pm_runtime_resume_and_get(_T), _RET == 0)
 
-/* ACQUIRE() wrapper macros for the guards defined above. */
+/*
+ * ACQUIRE() wrapper macros for the guards defined above.
+ *
+ * Prefer:
+ *   PM_RUNTIME_ACQUIRE()
+ *   PM_RUNTIME_ACQUIRE_IF_ENABLED()
+ *
+ * over:
+ *   PM_RUNTIME_ACQUIRE_AUTOSUSPEND()
+ *   PM_RUNTIME_ACQUIRE_IF_ENABLED_AUTOSUSPEND()
+ *
+ * The AUTOSUSPEND variants are functionally equivalent to their
+ * non-AUTOSUSPEND counterparts and will be removed eventually.
+ */
 
 #define PM_RUNTIME_ACQUIRE(_dev, _var)			\
 	ACQUIRE(pm_runtime_active_try, _var)(_dev)
@@ -692,9 +674,12 @@ DEFINE_GUARD_COND(pm_runtime_active_auto, _try_enabled,
  * Decrement the runtime PM usage counter of @dev. If the counter drops to zero,
  * synchronously evaluate and trigger idle/suspend handling.
  *
- * Note that this does not update the last access time, but it does respect
- * existing autosuspend timers. If @dev uses autosuspend, consider using
- * pm_runtime_put_sync_autosuspend() or pm_runtime_put_sync_suspend() instead.
+ * This updates the last access time and respects existing autosuspend timers.
+ * If @dev uses autosuspend and respecting its autosuspend delay is not
+ * desirable, consider using pm_runtime_put_sync_suspend() instead.
+ *
+ * pm_runtime_put_sync() handles both autosuspend and non-autosuspend devices
+ * and is preferred over pm_runtime_put_sync_autosuspend() for new code.
  *
  * The runtime PM usage counter of @dev remains decremented in all cases, even
  * if it returns an error code.
@@ -724,9 +709,8 @@ static inline int pm_runtime_put_sync(struct device *dev)
  * Decrement the runtime PM usage counter of @dev. If the counter drops to zero,
  * suspend the device synchronously.
  *
- * This API differs from pm_runtime_put_sync() and
- * pm_runtime_put_sync_autosuspend() in that it ignores any outstanding
- * autosuspend delays.
+ * This API differs from pm_runtime_put_sync() in that it ignores any
+ * outstanding autosuspend delays.
  *
  * The runtime PM usage counter of @dev remains decremented in all cases, even
  * if it returns an error code.
@@ -749,33 +733,9 @@ static inline int pm_runtime_put_sync_suspend(struct device *dev)
 	return __pm_runtime_suspend(dev, RPM_GET_PUT);
 }
 
-/**
- * pm_runtime_put_sync_autosuspend - Update the last access time of a device,
- * drop device usage counter and autosuspend if 0.
- * @dev: Target device.
- *
- * Update the last access time of @dev and decrement its runtime PM usage
- * counter. If the counter drops to zero, synchronously suspend the device (or
- * schedule autosuspend if the delay has not elapsed).
- *
- * Prefer this API over pm_runtime_put_sync() for devices that use autosuspend.
- *
- * The runtime PM usage counter of @dev remains decremented in all cases, even
- * if it returns an error code.
- *
- * Return:
- * * %1: Success. Usage counter dropped to zero, but device was already suspended.
- * * %0: Success.
- * * %-EINVAL: Runtime PM error.
- * * %-EACCES: Runtime PM disabled.
- * * %-EAGAIN: Runtime PM usage counter became non-zero or Runtime PM status
- *   change ongoing.
- * * %-EBUSY: Runtime PM child_count non-zero.
- * * %-EPERM: Device PM QoS resume latency 0.
- * * %-EINPROGRESS: Suspend already in progress.
- * * %-ENOSYS: %CONFIG_PM not enabled.
- * * Other values and conditions for the above values are possible as returned
- *   by Runtime PM suspend callbacks.
+/*
+ * Deprecated for new code. Prefer pm_runtime_put_sync(), as it is functionally
+ * equivalent.
  */
 static inline int pm_runtime_put_sync_autosuspend(struct device *dev)
 {

@@ -1726,15 +1726,16 @@ EXPORT_SYMBOL_NS_GPL(rapl_remove_package, "INTEL_RAPL");
  * 1. AMD/HYGON platforms use per-PKG package energy counter
  * 2. For Intel platforms
  *	2.1 CLX-AP platform has per-DIE package energy counter
- *	2.2 Other platforms that uses MSR RAPL are single die systems so the
- *          package energy counter can be considered as per-PKG/per-DIE,
- *          here it is considered as per-DIE.
+ *	2.2 Other platforms that use MSR RAPL have per-PKG package energy
+ *	    counter, even if they enumerate multiple dies per package.
  *	2.3 New platforms that use TPMI RAPL doesn't care about the
  *	    scope because they are not MSR/CPU based.
  */
-#define rapl_msrs_are_pkg_scope()				\
-	(boot_cpu_data.x86_vendor == X86_VENDOR_AMD ||	\
-	 boot_cpu_data.x86_vendor == X86_VENDOR_HYGON)
+#define rapl_msrs_are_die_scope()				\
+	(boot_cpu_data.x86_vfm == INTEL_SKYLAKE_X &&		\
+	 topology_max_dies_per_package() > 1)
+
+#define rapl_msrs_are_pkg_scope()	(!rapl_msrs_are_die_scope())
 
 /* caller to ensure CPU hotplug lock is held */
 struct rapl_package *rapl_find_package_domain_cpuslocked(int id, struct rapl_if_priv *priv,
@@ -1878,9 +1879,11 @@ static int rapl_pm_callback(struct notifier_block *nb,
 {
 	switch (mode) {
 	case PM_SUSPEND_PREPARE:
+	case PM_HIBERNATION_PREPARE:
 		power_limit_state_save();
 		break;
 	case PM_POST_SUSPEND:
+	case PM_POST_HIBERNATION:
 		power_limit_state_restore();
 		break;
 	}
