@@ -554,6 +554,18 @@ static const struct dmi_system_id irq1_edge_low_force_override[] = {
 		},
 	},
 	{
+		/* MECHREVO Jiaolong17 Series GM7RG7M */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_NAME, "GM7RG7M"),
+		},
+	},
+	{
+		/* MECHREVO Jiaolong16S Series GM6XG0X */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_NAME, "GM6XG0X"),
+		},
+	},
+	{
 		/* XMG APEX 17 (M23) */
 		.matches = {
 			DMI_MATCH(DMI_BOARD_NAME, "GMxBGxx"),
@@ -638,6 +650,13 @@ static const struct dmi_system_id irq1_edge_low_force_override[] = {
 		/* Infinity E15-5A305-1M */
 		.matches = {
 			DMI_MATCH(DMI_BOARD_NAME, "GM5RGEE0016COM"),
+		},
+	},
+	{
+		/* MECHREVO Jiaolong15 Series GM5RGEE */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "MECHREVO"),
+			DMI_MATCH(DMI_BOARD_NAME, "GM5RGEE"),
 		},
 	},
 	{

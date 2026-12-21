@@ -20,16 +20,11 @@
 
 static ssize_t acpi_object_path(acpi_handle handle, char *buf)
 {
-	struct acpi_buffer path = {ACPI_ALLOCATE_BUFFER, NULL};
-	int result;
+	const char *path __free(acpi_path_free) = acpi_handle_path(handle);
+	if (!path)
+		return -ENODATA;
 
-	result = acpi_get_name(handle, ACPI_FULL_PATHNAME, &path);
-	if (result)
-		return result;
-
-	result = sysfs_emit(buf, "%s\n", (char *)path.pointer);
-	kfree(path.pointer);
-	return result;
+	return sysfs_emit(buf, "%s\n", path);
 }
 
 struct acpi_data_node_attr {

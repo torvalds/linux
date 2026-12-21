@@ -321,6 +321,14 @@ err:
 	if (record_resume)
 		sysfs_remove_group(fpdt_kobj, &resume_attr_group);
 
+	/*
+	 * The subtable mapping is handed over to the sysfs binary attributes
+	 * only after all the records have been walked successfully, so it is
+	 * still owned by this function here.  Drop it once the attributes
+	 * that may point into it are gone.
+	 */
+	acpi_os_unmap_memory(subtable_header, length);
+
 	return result;
 }
 
