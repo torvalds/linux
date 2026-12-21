@@ -42,7 +42,7 @@ s2idle debugging tool
 
 As there are a lot of places that problems can occur, a debugging tool has been
 created at
-`amd-debug-tools <https://git.kernel.org/pub/scm/linux/kernel/git/superm1/amd-debug-tools.git/about/>`_
+`amd-debug-tools <https://github.com/rocm/amd-debug-tools>`_
 that can help test for common problems and offer suggestions.
 
 If you have an s2idle issue, it's best to start with this and follow instructions
@@ -321,7 +321,7 @@ Tool assisted Parsing
 ---------------------
 As mentioned above, parsing by hand can be tedious, especially with a lot of
 messages.  To help with this, a tool has been created at
-`amd-debug-tools <https://git.kernel.org/pub/scm/linux/kernel/git/superm1/amd-debug-tools.git/about/>`_
+`amd-debug-tools <https://github.com/rocm/amd-debug-tools>`_
 to help parse the messages.
 
 Random reboot issues
