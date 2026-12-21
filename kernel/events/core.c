@@ -1325,7 +1325,7 @@ static enum hrtimer_restart perf_mux_hrtimer_handler(struct hrtimer *hr)
 	return rotations ? HRTIMER_RESTART : HRTIMER_NORESTART;
 }
 
-static void __perf_mux_hrtimer_init(struct perf_cpu_pmu_context *cpc, int cpu)
+static void __perf_mux_hrtimer_init(struct perf_cpu_pmu_context *cpc)
 {
 	struct hrtimer *timer = &cpc->hrtimer;
 	struct pmu *pmu = cpc->epc.pmu;
@@ -1349,15 +1349,13 @@ static void __perf_mux_hrtimer_init(struct perf_cpu_pmu_context *cpc, int cpu)
 static int perf_mux_hrtimer_restart(struct perf_cpu_pmu_context *cpc)
 {
 	struct hrtimer *timer = &cpc->hrtimer;
-	unsigned long flags;
 
-	raw_spin_lock_irqsave(&cpc->hrtimer_lock, flags);
+	guard(raw_spinlock_irqsave)(&cpc->hrtimer_lock);
 	if (!cpc->hrtimer_active) {
 		cpc->hrtimer_active = 1;
 		hrtimer_forward_now(timer, cpc->hrtimer_interval);
 		hrtimer_start_expires(timer, HRTIMER_MODE_ABS_PINNED_HARD);
 	}
-	raw_spin_unlock_irqrestore(&cpc->hrtimer_lock, flags);
 
 	return 0;
 }
@@ -2056,7 +2054,7 @@ list_add_event(struct perf_event *event, struct perf_event_context *ctx)
 static inline void perf_event__state_init(struct perf_event *event)
 {
 	event->state = event->attr.disabled ? PERF_EVENT_STATE_OFF :
-					      PERF_EVENT_STATE_INACTIVE;
+					      PERF_EVENT_STATE_ON;
 }
 
 static int __perf_event_read_size(u64 read_format, int nr_siblings)
@@ -2406,6 +2404,8 @@ static void perf_promote_sibling_to_leader(struct perf_event *sibling,
 		add_event_to_groups(sibling, ctx);
 
 		if (sibling->state == PERF_EVENT_STATE_ACTIVE)
+			list_add(&sibling->active_list, get_event_list(sibling));
+		else if (sibling->state == PERF_EVENT_STATE_INACTIVE)
 			list_add_tail(&sibling->active_list, get_event_list(sibling));
 	}
 
@@ -2506,14 +2506,15 @@ event_sched_out(struct perf_event *event, struct perf_event_context *ctx)
 {
 	struct perf_event_pmu_context *epc = event->pmu_ctx;
 	struct perf_cpu_pmu_context *cpc = this_cpc(epc->pmu);
-	enum perf_event_state state = PERF_EVENT_STATE_INACTIVE;
+	enum perf_event_state state = PERF_EVENT_STATE_ON;
+	bool active = (event->state == PERF_EVENT_STATE_ACTIVE);
 
 	// XXX cpc serialization, probably per-cpu IRQ disabled
 
 	WARN_ON_ONCE(event->ctx != ctx);
 	lockdep_assert_held(&ctx->lock);
 
-	if (event->state != PERF_EVENT_STATE_ACTIVE)
+	if (event->state < PERF_EVENT_STATE_INACTIVE)
 		return;
 
 	/*
@@ -2523,10 +2524,11 @@ event_sched_out(struct perf_event *event, struct perf_event_context *ctx)
 	 */
 	list_del_init(&event->active_list);
 
-	perf_pmu_disable(event->pmu);
-
-	event->pmu->del(event, 0);
-	event->oncpu = -1;
+	if (active) {
+		perf_pmu_disable(event->pmu);
+		event->pmu->del(event, 0);
+		event->oncpu = -1;
+	}
 
 	if (event->pending_disable) {
 		event->pending_disable = 0;
@@ -2536,16 +2538,23 @@ event_sched_out(struct perf_event *event, struct perf_event_context *ctx)
 
 	perf_event_set_state(event, state);
 
-	if (!is_software_event(event))
-		cpc->active_oncpu--;
-	if (is_event_in_freq_mode(event)) {
-		ctx->nr_freq--;
-		epc->nr_freq--;
-	}
-	if (event->attr.exclusive || !cpc->active_oncpu)
-		cpc->exclusive = 0;
+	if (active) {
+		if (!is_software_event(event))
+			cpc->active_oncpu--;
+		if (is_event_in_freq_mode(event)) {
+			ctx->nr_freq--;
+			epc->nr_freq--;
+		}
+		if (event->attr.exclusive || !cpc->active_oncpu)
+			cpc->exclusive = 0;
 
-	perf_pmu_enable(event->pmu);
+		perf_pmu_enable(event->pmu);
+	} else if (refcount_read(&event->mmap_count)) {
+		/*
+		 * active events get this through ->del().
+		 */
+		perf_event_update_userpage(event);
+	}
 }
 
 static void
@@ -2553,7 +2562,7 @@ group_sched_out(struct perf_event *group_event, struct perf_event_context *ctx)
 {
 	struct perf_event *event;
 
-	if (group_event->state != PERF_EVENT_STATE_ACTIVE)
+	if (group_event->state < PERF_EVENT_STATE_INACTIVE)
 		return;
 
 	perf_assert_pmu_disabled(group_event->pmu_ctx->pmu);
@@ -2735,7 +2744,7 @@ static void __perf_event_disable(struct perf_event *event,
 				 struct perf_event_context *ctx,
 				 void *info)
 {
-	if (event->state < PERF_EVENT_STATE_INACTIVE)
+	if (event->state < PERF_EVENT_STATE_ON)
 		return;
 
 	perf_pmu_disable(event->pmu_ctx->pmu);
@@ -2749,8 +2758,7 @@ static void __perf_event_disable(struct perf_event *event,
 		group_sched_out(event, ctx);
 
 	/*
-	 * But only mark the leader OFF; the siblings will remain
-	 * INACTIVE.
+	 * But only mark the leader OFF; the siblings will remain ON.
 	 */
 	__event_disable(event, ctx, PERF_EVENT_STATE_OFF);
 
@@ -2892,7 +2900,7 @@ event_sched_in(struct perf_event *event, struct perf_event_context *ctx)
 	perf_log_itrace_start(event);
 
 	if (event->pmu->add(event, PERF_EF_START)) {
-		perf_event_set_state(event, PERF_EVENT_STATE_INACTIVE);
+		perf_event_set_state(event, PERF_EVENT_STATE_ON);
 		event->oncpu = -1;
 		ret = -EAGAIN;
 		goto out;
@@ -2919,7 +2927,7 @@ group_sched_in(struct perf_event *group_event, struct perf_event_context *ctx)
 	struct perf_event *event, *partial_group = NULL;
 	struct pmu *pmu = group_event->pmu_ctx->pmu;
 
-	if (group_event->state == PERF_EVENT_STATE_OFF)
+	if (group_event->state <= PERF_EVENT_STATE_OFF)
 		return 0;
 
 	pmu->start_txn(pmu, PERF_PMU_TXN_ADD);
@@ -3283,6 +3291,8 @@ again:
 	raw_spin_unlock_irq(&ctx->lock);
 }
 
+static inline void event_set_inactive(struct perf_event *event);
+
 /*
  * Cross CPU call to enable a performance event
  */
@@ -3294,13 +3304,13 @@ static void __perf_event_enable(struct perf_event *event,
 	struct perf_event *leader = event->group_leader;
 	struct perf_event_context *task_ctx;
 
-	if (event->state >= PERF_EVENT_STATE_INACTIVE ||
+	if (event->state >= PERF_EVENT_STATE_ON ||
 	    event->state <= PERF_EVENT_STATE_ERROR)
 		return;
 
 	ctx_time_freeze(cpuctx, ctx);
 
-	perf_event_set_state(event, PERF_EVENT_STATE_INACTIVE);
+	perf_event_set_state(event, PERF_EVENT_STATE_ON);
 	perf_cgroup_event_enable(event, ctx);
 
 	if (!ctx->is_active)
@@ -3311,10 +3321,19 @@ static void __perf_event_enable(struct perf_event *event,
 
 	/*
 	 * If the event is in a group and isn't the group leader,
-	 * then don't put it on unless the group is on.
+	 * then don't put it on unless the group is on. If the leader
+	 * is INACTIVE (waiting for counters), match its state so the
+	 * sibling accrues enabled time with the group.
 	 */
-	if (leader != event && leader->state != PERF_EVENT_STATE_ACTIVE)
+	if (leader != event && leader->state != PERF_EVENT_STATE_ACTIVE) {
+		if (leader->state == PERF_EVENT_STATE_INACTIVE) {
+			/* Avoid PMU interrupts nesting the userpage update. */
+			perf_pmu_disable(event->pmu_ctx->pmu);
+			event_set_inactive(event);
+			perf_pmu_enable(event->pmu_ctx->pmu);
+		}
 		return;
+	}
 
 	task_ctx = cpuctx->task_ctx;
 	if (ctx->task)
@@ -3337,7 +3356,7 @@ static void _perf_event_enable(struct perf_event *event)
 	struct perf_event_context *ctx = event->ctx;
 
 	raw_spin_lock_irq(&ctx->lock);
-	if (event->state >= PERF_EVENT_STATE_INACTIVE ||
+	if (event->state >= PERF_EVENT_STATE_ON ||
 	    event->state <  PERF_EVENT_STATE_ERROR) {
 out:
 		raw_spin_unlock_irq(&ctx->lock);
@@ -4140,26 +4159,27 @@ static noinline int visit_groups_merge(struct perf_event_context *ctx,
  *
  * IOW, we must not miss EVENT_TIME edges.
  */
-static inline bool event_update_userpage(struct perf_event *event)
+static inline void event_set_inactive(struct perf_event *event)
 {
+	perf_event_set_state(event, PERF_EVENT_STATE_INACTIVE);
+
 	if (likely(!refcount_read(&event->mmap_count)))
-		return false;
+		return;
 
-	perf_event_update_time(event);
 	perf_event_update_userpage(event);
-
-	return true;
 }
 
-static inline void group_update_userpage(struct perf_event *group_event)
+static inline void group_set_inactive(struct perf_event *group_event)
 {
 	struct perf_event *event;
 
-	if (!event_update_userpage(group_event))
-		return;
+	event_set_inactive(group_event);
+	for_each_sibling_event(event, group_event) {
+		if (event->state <= PERF_EVENT_STATE_OFF)
+			continue;
 
-	for_each_sibling_event(event, group_event)
-		event_update_userpage(event);
+		event_set_inactive(event);
+	}
 }
 
 struct merge_sched_data {
@@ -4187,29 +4207,38 @@ static int merge_sched_in(struct perf_event *event, void *data)
 	    !(msd->event_type & EVENT_GUEST))
 		return 0;
 
-	if (group_can_go_on(event, msd->can_add_hw)) {
-		if (!group_sched_in(event, ctx))
-			list_add_tail(&event->active_list, get_event_list(event));
+	if (group_can_go_on(event, msd->can_add_hw) &&
+	    !group_sched_in(event, ctx)) {
+		list_add_tail(&event->active_list, get_event_list(event));
+		return 0;
 	}
 
-	if (event->state == PERF_EVENT_STATE_INACTIVE) {
-		msd->can_add_hw = 0;
-		if (event->attr.pinned) {
-			perf_cgroup_event_disable(event, ctx);
-			perf_event_set_state(event, PERF_EVENT_STATE_ERROR);
+	/*
+	 * Partial group rollback in group_sched_in() may have consumed
+	 * pending_disable and moved the event to OFF.
+	 */
+	if (event->state <= PERF_EVENT_STATE_OFF)
+		return 0;
 
-			if (*perf_event_fasync(event))
-				event->pending_kill = POLL_ERR;
+	msd->can_add_hw = 0;
+	if (event->attr.pinned) {
+		perf_cgroup_event_disable(event, ctx);
+		perf_event_set_state(event, PERF_EVENT_STATE_ERROR);
 
-			event->pending_wakeup = 1;
-			irq_work_queue(&event->pending_irq);
-		} else {
-			struct perf_cpu_pmu_context *cpc = this_cpc(event->pmu_ctx->pmu);
+		if (*perf_event_fasync(event))
+			event->pending_kill = POLL_ERR;
 
-			event->pmu_ctx->rotate_necessary = 1;
-			perf_mux_hrtimer_restart(cpc);
-			group_update_userpage(event);
-		}
+		event->pending_wakeup = 1;
+		irq_work_queue(&event->pending_irq);
+	} else {
+		struct perf_cpu_pmu_context *cpc = this_cpc(event->pmu_ctx->pmu);
+
+		event->pmu_ctx->rotate_necessary = 1;
+		perf_mux_hrtimer_restart(cpc);
+
+		group_set_inactive(event);
+		list_add_tail(&event->active_list,
+			      &event->pmu_ctx->flexible_active);
 	}
 
 	return 0;
@@ -4735,10 +4764,10 @@ static int event_enable_on_exec(struct perf_event *event,
 		return 0;
 
 	event->attr.enable_on_exec = 0;
-	if (event->state >= PERF_EVENT_STATE_INACTIVE)
+	if (event->state >= PERF_EVENT_STATE_ON)
 		return 0;
 
-	perf_event_set_state(event, PERF_EVENT_STATE_INACTIVE);
+	perf_event_set_state(event, PERF_EVENT_STATE_ON);
 
 	return 1;
 }
@@ -5065,13 +5094,13 @@ again:
 		preempt_enable();
 		ret = data.ret;
 
-	} else if (state == PERF_EVENT_STATE_INACTIVE) {
+	} else if (state >= PERF_EVENT_STATE_ON) {
 		struct perf_event_context *ctx = event->ctx;
 		unsigned long flags;
 
 		raw_spin_lock_irqsave(&ctx->lock, flags);
-		state = event->state;
-		if (state != PERF_EVENT_STATE_INACTIVE) {
+		if (event->state != state) {
+			state = event->state;
 			raw_spin_unlock_irqrestore(&ctx->lock, flags);
 			goto again;
 		}
@@ -8529,12 +8558,12 @@ void perf_output_sample(struct perf_output_handle *handle,
 
 	if (sample_type & PERF_SAMPLE_BRANCH_STACK) {
 		if (data->br_stack) {
+			u64 nr = perf_event_brstack_depth(event, data->br_stack);
 			size_t size;
 
-			size = data->br_stack->nr
-			     * sizeof(struct perf_branch_entry);
+			size = nr * sizeof(struct perf_branch_entry);
 
-			perf_output_put(handle, data->br_stack->nr);
+			perf_output_put(handle, nr);
 			if (branch_sample_hw_index(event))
 				perf_output_put(handle, data->br_stack->hw_idx);
 			perf_output_copy(handle, data->br_stack->entries, size);
@@ -8543,7 +8572,7 @@ void perf_output_sample(struct perf_output_handle *handle,
 			 * right after the struct perf_branch_stack.
 			 */
 			if (data->br_stack_cntr) {
-				size = data->br_stack->nr * sizeof(u64);
+				size = nr * sizeof(u64);
 				perf_output_copy(handle, data->br_stack_cntr, size);
 			}
 		} else {
@@ -9178,7 +9207,7 @@ perf_event_read_event(struct perf_event *event,
 			struct task_struct *task)
 {
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	struct perf_read_event read_event = {
 		.pid = perf_event_pid(event, task),
 		.tid = perf_event_tid(event, task),
@@ -9212,7 +9241,7 @@ perf_iterate_ctx(struct perf_event_context *ctx,
 
 	list_for_each_entry_rcu(event, &ctx->event_list, event_entry) {
 		if (!all) {
-			if (event->state < PERF_EVENT_STATE_INACTIVE)
+			if (event->state < PERF_EVENT_STATE_ON)
 				continue;
 			if (!event_filter_match(event))
 				continue;
@@ -9236,7 +9265,7 @@ static void perf_iterate_sb_cpu(perf_iterate_f output, void *data)
 		if (!smp_load_acquire(&event->ctx))
 			continue;
 
-		if (event->state < PERF_EVENT_STATE_INACTIVE)
+		if (event->state < PERF_EVENT_STATE_ON)
 			continue;
 		if (!event_filter_match(event))
 			continue;
@@ -9445,7 +9474,7 @@ static void perf_event_task_output(struct perf_event *event,
 {
 	struct perf_task_event *task_event = data;
 	struct perf_output_handle handle;
-	struct perf_sample_data	sample;
+	struct perf_sample_data	sample __uninitialized; /* optimization */
 	struct task_struct *task = task_event->task;
 	int ret;
 
@@ -9589,7 +9618,7 @@ static void perf_event_comm_output(struct perf_event *event,
 {
 	struct perf_comm_event *comm_event = data;
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	int ret;
 
 	if (!perf_event_comm_match(event))
@@ -9680,7 +9709,7 @@ static void perf_event_namespaces_output(struct perf_event *event,
 {
 	struct perf_namespaces_event *namespaces_event = data;
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	int ret;
 
 	if (!perf_event_namespaces_match(event))
@@ -9803,7 +9832,7 @@ static void perf_event_cgroup_output(struct perf_event *event, void *data)
 {
 	struct perf_cgroup_event *cgroup_event = data;
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	int ret;
 	u16 size = sizeof(cgroup_event->event_id) + cgroup_event->path_size;
 
@@ -9914,7 +9943,7 @@ static void perf_event_mmap_output(struct perf_event *event,
 {
 	struct perf_mmap_event *mmap_event = data;
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	int size = sizeof(mmap_event->event_id) + mmap_event->file_size;
 	u32 type = PERF_RECORD_MMAP;
 	u16 misc = PERF_RECORD_MISC_USER;
@@ -10210,7 +10239,7 @@ void perf_event_aux_event(struct perf_event *event, unsigned long head,
 			  unsigned long size, u64 flags)
 {
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	struct perf_aux_event {
 		struct perf_event_header	header;
 		u64				offset;
@@ -10243,7 +10272,7 @@ void perf_event_aux_event(struct perf_event *event, unsigned long head,
 void perf_log_lost_samples(struct perf_event *event, u64 lost)
 {
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	int ret;
 
 	struct {
@@ -10295,7 +10324,7 @@ static void perf_event_switch_output(struct perf_event *event, void *data)
 {
 	struct perf_switch_event *se = data;
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	u32 type;
 	u16 misc;
 	u16 size;
@@ -10362,7 +10391,7 @@ static void perf_event_switch(struct task_struct *task,
 static void perf_log_throttle(struct perf_event *event, int enable)
 {
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	int ret;
 
 	struct {
@@ -10418,7 +10447,7 @@ static void perf_event_ksymbol_output(struct perf_event *event, void *data)
 {
 	struct perf_ksymbol_event *ksymbol_event = data;
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	int ret;
 	u16 size = sizeof(ksymbol_event->event_id) + ksymbol_event->name_len;
 
@@ -10505,7 +10534,7 @@ static void perf_event_bpf_output(struct perf_event *event, void *data)
 {
 	struct perf_bpf_event *bpf_event = data;
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	int ret;
 
 	if (!perf_event_bpf_match(event))
@@ -10595,7 +10624,7 @@ static void perf_callchain_deferred_output(struct perf_event *event, void *data)
 {
 	struct perf_callchain_deferred_event *deferred_event = data;
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	u64 nr = deferred_event->trace->nr;
 	u16 size, id_size, max_payload;
 	int ret;
@@ -10670,7 +10699,7 @@ static void perf_event_text_poke_output(struct perf_event *event, void *data)
 {
 	struct perf_text_poke_event *text_poke_event = data;
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	u16 size = sizeof(text_poke_event->event_id) + text_poke_event->tot + text_poke_event->pad;
 	u64 padding = 0;
 	int ret;
@@ -10741,7 +10770,7 @@ EXPORT_SYMBOL_GPL(perf_event_itrace_started);
 static void perf_log_itrace_start(struct perf_event *event)
 {
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	struct perf_aux_event {
 		struct perf_event_header        header;
 		u32				pid;
@@ -10776,7 +10805,7 @@ static void perf_log_itrace_start(struct perf_event *event)
 void perf_report_aux_output_id(struct perf_event *event, u64 hw_id)
 {
 	struct perf_output_handle handle;
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	struct perf_aux_event {
 		struct perf_event_header        header;
 		u64				hw_id;
@@ -11283,7 +11312,7 @@ static void do_perf_sw_event(enum perf_type_id type, u32 event_id,
 				    u64 nr, struct pt_regs *regs, u64 addr)
 {
 	struct swevent_htable *swhash = this_cpu_ptr(&swevent_htable);
-	struct perf_sample_data data;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	struct perf_event *event;
 	struct hlist_head *head;
 
@@ -11294,8 +11323,8 @@ static void do_perf_sw_event(enum perf_type_id type, u32 event_id,
 
 	hlist_for_each_entry_rcu(event, head, hlist_entry) {
 		if (perf_swevent_match(event, type, event_id, regs)) {
-			perf_sample_data_init(&data, addr, 0);
-			perf_swevent_event(event, nr, &data, regs);
+			perf_sample_data_init(&sample, addr, 0);
+			perf_swevent_event(event, nr, &sample, regs);
 		}
 	}
 end:
@@ -11677,7 +11706,7 @@ void perf_tp_event(u16 event_type, u64 count, void *record, int entry_size,
 		   struct pt_regs *regs, struct hlist_head *head, int rctx,
 		   struct task_struct *task)
 {
-	struct perf_sample_data data;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	struct perf_event *event;
 
 	/*
@@ -11698,15 +11727,15 @@ void perf_tp_event(u16 event_type, u64 count, void *record, int entry_size,
 		if (perf_tp_event_match(event, &raw, regs)) {
 			/*
 			 * Here use the same on-stack perf_sample_data,
-			 * some members in data are event-specific and
+			 * some members in sample are event-specific and
 			 * need to be re-computed for different sweveents.
-			 * Re-initialize data->sample_flags safely to avoid
+			 * Re-initialize sample->sample_flags safely to avoid
 			 * the problem that next event skips preparing data
-			 * because data->sample_flags is set.
+			 * because sample->sample_flags is set.
 			 */
-			perf_sample_data_init(&data, 0, 0);
-			perf_sample_save_raw_data(&data, event, &raw);
-			perf_swevent_event(event, count, &data, regs);
+			perf_sample_data_init(&sample, 0, 0);
+			perf_sample_save_raw_data(&sample, event, &raw);
+			perf_swevent_event(event, count, &sample, regs);
 		}
 	}
 
@@ -11723,7 +11752,7 @@ void perf_tp_event(u16 event_type, u64 count, void *record, int entry_size,
 			goto unlock;
 
 		raw_spin_lock(&ctx->lock);
-		perf_tp_event_target_task(count, record, regs, &data, &raw, ctx);
+		perf_tp_event_target_task(count, record, regs, &sample, &raw, ctx);
 		raw_spin_unlock(&ctx->lock);
 unlock:
 		rcu_read_unlock();
@@ -12023,7 +12052,7 @@ void perf_event_free_bpf_prog(struct perf_event *event)
 #ifdef CONFIG_HAVE_HW_BREAKPOINT
 void perf_bp_event(struct perf_event *bp, void *data)
 {
-	struct perf_sample_data sample;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	struct pt_regs *regs = data;
 
 	/*
@@ -12483,7 +12512,7 @@ static int perf_event_set_filter(struct perf_event *event, void __user *arg)
 static enum hrtimer_restart perf_swevent_hrtimer(struct hrtimer *hrtimer)
 {
 	enum hrtimer_restart ret = HRTIMER_RESTART;
-	struct perf_sample_data data;
+	struct perf_sample_data sample __uninitialized; /* optimization */
 	struct pt_regs *regs;
 	struct perf_event *event;
 	u64 period;
@@ -12496,12 +12525,12 @@ static enum hrtimer_restart perf_swevent_hrtimer(struct hrtimer *hrtimer)
 
 	event->pmu->read(event);
 
-	perf_sample_data_init(&data, 0, event->hw.last_period);
+	perf_sample_data_init(&sample, 0, event->hw.last_period);
 	regs = get_irq_regs();
 
 	if (regs && !perf_exclude_event(event, regs)) {
 		if (!(event->attr.exclude_idle && is_idle_task(current)))
-			if (perf_event_overflow(event, &data, regs))
+			if (perf_event_overflow(event, &sample, regs))
 				ret = HRTIMER_NORESTART;
 	}
 
@@ -13107,7 +13136,7 @@ int perf_pmu_register(struct pmu *_pmu, const char *name, int type)
 
 		*per_cpu_ptr(pmu->cpu_pmu_context, cpu) = cpc;
 		__perf_init_event_pmu_context(&cpc->epc, pmu);
-		__perf_mux_hrtimer_init(cpc, cpu);
+		__perf_mux_hrtimer_init(cpc);
 	}
 
 	if (pmu_bus_running && !pmu->dev) {
@@ -13355,7 +13384,6 @@ static int perf_try_init_event(struct pmu *pmu, struct perf_event *event)
 	if (pmu->scope != PERF_PMU_SCOPE_NONE && event->cpu >= 0) {
 		const struct cpumask *cpumask;
 		struct cpumask *pmu_cpumask;
-		int cpu;
 
 		cpumask = perf_scope_cpu_topology_cpumask(pmu->scope, event->cpu);
 		pmu_cpumask = perf_scope_cpumask(pmu->scope);
@@ -13364,8 +13392,7 @@ static int perf_try_init_event(struct pmu *pmu, struct perf_event *event)
 		if (!pmu_cpumask || !cpumask)
 			goto err_destroy;
 
-		cpu = cpumask_any_and(pmu_cpumask, cpumask);
-		if (cpu >= nr_cpu_ids)
+		if (!cpumask_intersects(pmu_cpumask, cpumask))
 			goto err_destroy;
 
 		event->event_caps |= PERF_EV_CAP_READ_SCOPE;
@@ -13638,7 +13665,7 @@ perf_event_alloc(struct perf_event_attr *attr, int cpu,
 	event->ns		= get_pid_ns(task_active_pid_ns(current));
 	event->id		= atomic64_inc_return(&perf_event_id);
 
-	event->state		= PERF_EVENT_STATE_INACTIVE;
+	event->state		= PERF_EVENT_STATE_ON;
 
 	if (parent_event)
 		event->event_caps = parent_event->event_caps;
@@ -14684,7 +14711,7 @@ static void __perf_pmu_install_event(struct pmu *pmu,
 	event->pmu_ctx = epc;
 
 	if (event->state >= PERF_EVENT_STATE_OFF)
-		event->state = PERF_EVENT_STATE_INACTIVE;
+		event->state = PERF_EVENT_STATE_ON;
 	perf_install_in_context(ctx, event, cpu);
 
 	/*
@@ -15122,8 +15149,8 @@ inherit_event(struct perf_event *parent_event,
 	 * not its attr.disabled bit.  We hold the parent's mutex,
 	 * so we won't race with perf_event_{en, dis}able_family.
 	 */
-	if (parent_state >= PERF_EVENT_STATE_INACTIVE)
-		child_event->state = PERF_EVENT_STATE_INACTIVE;
+	if (parent_state >= PERF_EVENT_STATE_ON)
+		child_event->state = PERF_EVENT_STATE_ON;
 	else
 		child_event->state = PERF_EVENT_STATE_OFF;
 
@@ -15530,8 +15557,7 @@ static void perf_event_setup_cpumask(unsigned int cpu)
 		if (WARN_ON_ONCE(!pmu_cpumask || !cpumask))
 			continue;
 
-		if (!cpumask_empty(cpumask) &&
-		    cpumask_any_and(pmu_cpumask, cpumask) >= nr_cpu_ids)
+		if (!cpumask_empty(cpumask) && !cpumask_intersects(pmu_cpumask, cpumask))
 			cpumask_set_cpu(cpu, pmu_cpumask);
 	}
 end:

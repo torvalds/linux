@@ -531,7 +531,7 @@ static void intel_generic_uncore_msr_disable_event(struct intel_uncore_box *box,
 	wrmsrq(hwc->config_base, 0);
 }
 
-static struct intel_uncore_ops generic_uncore_msr_ops = {
+struct intel_uncore_ops intel_generic_uncore_msr_ops = {
 	.init_box		= intel_generic_uncore_msr_init_box,
 	.disable_box		= intel_generic_uncore_msr_disable_box,
 	.enable_box		= intel_generic_uncore_msr_enable_box,
@@ -578,19 +578,18 @@ static inline int intel_pci_uncore_box_ctl(struct intel_uncore_box *box)
 	return UNCORE_DISCOVERY_PCI_BOX_CTRL(intel_generic_uncore_box_ctl(box));
 }
 
-int intel_generic_uncore_pci_init_box(struct intel_uncore_box *box)
+static int intel_generic_uncore_pci_init_box(struct intel_uncore_box *box)
 {
 	int box_ctl = intel_pci_uncore_box_ctl(box);
 
 	if (!box_ctl)
 		return -ENODEV;
 
-	__set_bit(UNCORE_BOX_FLAG_CTL_OFFS8, &box->flags);
 	return pci_write_config_dword(box->pci_dev, box_ctl,
 				      GENERIC_PMON_BOX_CTL_INT);
 }
 
-void intel_generic_uncore_pci_disable_box(struct intel_uncore_box *box)
+static void intel_generic_uncore_pci_disable_box(struct intel_uncore_box *box)
 {
 	int box_ctl = intel_pci_uncore_box_ctl(box);
 
@@ -599,7 +598,7 @@ void intel_generic_uncore_pci_disable_box(struct intel_uncore_box *box)
 				       GENERIC_PMON_BOX_CTL_FRZ);
 }
 
-void intel_generic_uncore_pci_enable_box(struct intel_uncore_box *box)
+static void intel_generic_uncore_pci_enable_box(struct intel_uncore_box *box)
 {
 	int box_ctl = intel_pci_uncore_box_ctl(box);
 
@@ -610,23 +609,21 @@ void intel_generic_uncore_pci_enable_box(struct intel_uncore_box *box)
 static void intel_generic_uncore_pci_enable_event(struct intel_uncore_box *box,
 					    struct perf_event *event)
 {
-	struct pci_dev *pdev = box->pci_dev;
 	struct hw_perf_event *hwc = &event->hw;
 
-	pci_write_config_dword(pdev, hwc->config_base, hwc->config);
+	uncore_pci_write_event_ctl(box, hwc, hwc->config);
 }
 
-void intel_generic_uncore_pci_disable_event(struct intel_uncore_box *box,
-					    struct perf_event *event)
+static void intel_generic_uncore_pci_disable_event(struct intel_uncore_box *box,
+						   struct perf_event *event)
 {
-	struct pci_dev *pdev = box->pci_dev;
 	struct hw_perf_event *hwc = &event->hw;
 
-	pci_write_config_dword(pdev, hwc->config_base, 0);
+	uncore_pci_clear_event_ctl(box, hwc);
 }
 
-u64 intel_generic_uncore_pci_read_counter(struct intel_uncore_box *box,
-					  struct perf_event *event)
+static u64 intel_generic_uncore_pci_read_counter(struct intel_uncore_box *box,
+						 struct perf_event *event)
 {
 	struct pci_dev *pdev = box->pci_dev;
 	struct hw_perf_event *hwc = &event->hw;
@@ -638,7 +635,7 @@ u64 intel_generic_uncore_pci_read_counter(struct intel_uncore_box *box,
 	return count;
 }
 
-static struct intel_uncore_ops generic_uncore_pci_ops = {
+struct intel_uncore_ops intel_generic_uncore_pci_ops = {
 	.init_box	= intel_generic_uncore_pci_init_box,
 	.disable_box	= intel_generic_uncore_pci_disable_box,
 	.enable_box	= intel_generic_uncore_pci_enable_box,
@@ -704,7 +701,12 @@ void intel_generic_uncore_mmio_enable_event(struct intel_uncore_box *box,
 	if (!box->io_addr)
 		return;
 
-	writel(hwc->config, box->io_addr + hwc->config_base);
+	if (uncore_pmc_fixed(hwc->idx)) {
+		writel(GENERIC_PMON_CTL_EN, box->io_addr + hwc->config_base);
+		return;
+	}
+
+	uncore_mmio_write_event_ctl(box, hwc, hwc->config);
 }
 
 void intel_generic_uncore_mmio_disable_event(struct intel_uncore_box *box,
@@ -715,7 +717,12 @@ void intel_generic_uncore_mmio_disable_event(struct intel_uncore_box *box,
 	if (!box->io_addr)
 		return;
 
-	writel(0, box->io_addr + hwc->config_base);
+	if (uncore_pmc_fixed(hwc->idx)) {
+		writel(0, box->io_addr + hwc->config_base);
+		return;
+	}
+
+	uncore_mmio_clear_event_ctl(box, hwc);
 }
 
 static struct intel_uncore_ops generic_uncore_mmio_ops = {
@@ -742,10 +749,11 @@ static bool uncore_update_uncore_type(enum uncore_access_type type_id,
 
 	switch (type_id) {
 	case UNCORE_ACCESS_MSR:
-		uncore->ops = &generic_uncore_msr_ops;
+		uncore->ops = &intel_generic_uncore_msr_ops;
 		break;
 	case UNCORE_ACCESS_PCI:
-		uncore->ops = &generic_uncore_pci_ops;
+		uncore->ops = &intel_generic_uncore_pci_ops;
+		uncore->ctl_offs8 = 1;
 		break;
 	case UNCORE_ACCESS_MMIO:
 		uncore->ops = &generic_uncore_mmio_ops;

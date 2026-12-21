@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Manage affinity to optimize IPIs inside the kernel perf API. */
 #define _GNU_SOURCE 1
+#include <errno.h>
 #include <sched.h>
 #include <stdlib.h>
 #include <linux/bitmap.h>
@@ -10,34 +11,56 @@
 #include "cpumap.h"
 #include "affinity.h"
 
-static int get_cpu_set_size(void)
+static size_t get_cpu_set_bits(void)
 {
-	int sz = cpu__max_cpu().cpu + 8 - 1;
+	int max_cpu = cpu__max_cpu().cpu;
+	size_t bits = max_cpu > 0 ? (size_t)max_cpu : 0;
+
 	/*
 	 * sched_getaffinity doesn't like masks smaller than the kernel.
-	 * Hopefully that's big enough.
+	 * Start at >= 4096 bits, aligned to BITS_PER_LONG so bitmap_zalloc()
+	 * matches the exact byte size passed to sched_{get,set}affinity().
 	 */
-	if (sz < 4096)
-		sz = 4096;
-	return sz / 8;
+	if (bits < 4096)
+		bits = 4096;
+	return BITS_TO_LONGS(bits) * BITS_PER_LONG;
 }
 
 int affinity__setup(struct affinity *a)
 {
-	int cpu_set_size = get_cpu_set_size();
+	size_t bits = get_cpu_set_bits();
 
-	a->orig_cpus = bitmap_zalloc(cpu_set_size * 8);
-	if (!a->orig_cpus)
-		return -1;
-	sched_getaffinity(0, cpu_set_size, (cpu_set_t *)a->orig_cpus);
-	a->sched_cpus = bitmap_zalloc(cpu_set_size * 8);
+	*a = (struct affinity){};
+	for (;;) {
+		unsigned long *orig = bitmap_zalloc(bits);
+		int err;
+
+		if (!orig)
+			return -1;
+		if (sched_getaffinity(0, bits / 8, (cpu_set_t *)orig) == 0) {
+			a->orig_cpus = orig;
+			break;
+		}
+		err = errno;
+		zfree(&orig);
+		if (err != EINVAL || bits >= (1U << 20))
+			return -1;
+		bits <<= 1;
+	}
+
+	a->sched_cpus = bitmap_zalloc(bits);
 	if (!a->sched_cpus) {
 		zfree(&a->orig_cpus);
 		return -1;
 	}
-	bitmap_zero((unsigned long *)a->sched_cpus, cpu_set_size);
-	a->changed = false;
+	a->cpu_set_bits = bits;
 	return 0;
+}
+
+bool affinity__has_cpu(const struct affinity *a, int cpu)
+{
+	return a && a->orig_cpus && cpu >= 0 &&
+	       (size_t)cpu < a->cpu_set_bits && test_bit(cpu, a->orig_cpus);
 }
 
 /*
@@ -46,37 +69,42 @@ int affinity__setup(struct affinity *a)
  * CPU and then set up all events on that CPU, so we amortize
  * CPU communication.
  */
-void affinity__set(struct affinity *a, int cpu)
+int affinity__set(struct affinity *a, int cpu)
 {
-	int cpu_set_size = get_cpu_set_size();
+	int err;
 
 	/*
 	 * Return:
-	 * - if cpu is -1
+	 * - if cpu is < 0 (e.g. -1)
 	 * - restrict out of bound access to sched_cpus
 	 */
-	if (cpu == -1 || ((cpu >= (cpu_set_size * 8))))
-		return;
+	if (!a || !a->sched_cpus || cpu < 0 || (size_t)cpu >= a->cpu_set_bits)
+		return -1;
 
-	a->changed = true;
 	__set_bit(cpu, a->sched_cpus);
 	/*
-	 * We ignore errors because affinity is just an optimization.
-	 * This could happen for example with isolated CPUs or cpusets.
-	 * In this case the IPIs inside the kernel's perf API still work.
+	 * Callers such as evlist ignore errors because affinity is just an
+	 * optimization (for example with isolated CPUs or cpusets, where IPIs
+	 * inside the kernel's perf API still work), while tests may check the
+	 * return value.
 	 */
-	sched_setaffinity(0, cpu_set_size, (cpu_set_t *)a->sched_cpus);
+	err = sched_setaffinity(0, a->cpu_set_bits / 8, (cpu_set_t *)a->sched_cpus);
 	__clear_bit(cpu, a->sched_cpus);
+	if (err)
+		return -1;
+
+	a->changed = true;
+	return 0;
 }
 
 static void __affinity__cleanup(struct affinity *a)
 {
-	int cpu_set_size = get_cpu_set_size();
-
-	if (a->changed)
-		sched_setaffinity(0, cpu_set_size, (cpu_set_t *)a->orig_cpus);
+	if (a->changed && a->orig_cpus)
+		sched_setaffinity(0, a->cpu_set_bits / 8, (cpu_set_t *)a->orig_cpus);
 	zfree(&a->sched_cpus);
 	zfree(&a->orig_cpus);
+	a->cpu_set_bits = 0;
+	a->changed = false;
 }
 
 void affinity__cleanup(struct affinity *a)
@@ -87,17 +115,25 @@ void affinity__cleanup(struct affinity *a)
 
 void cpu_map__set_affinity(const struct perf_cpu_map *cpumap)
 {
-	int cpu_set_size = get_cpu_set_size();
-	unsigned long *cpuset = bitmap_zalloc(cpu_set_size * 8);
+	size_t bits = get_cpu_set_bits();
+	unsigned long *cpuset;
 	struct perf_cpu cpu;
 	unsigned int idx;
 
+	perf_cpu_map__for_each_cpu_skip_any(cpu, idx, cpumap) {
+		if (cpu.cpu >= 0 && (size_t)cpu.cpu >= bits)
+			bits = BITS_TO_LONGS((size_t)cpu.cpu + 1) * BITS_PER_LONG;
+	}
+
+	cpuset = bitmap_zalloc(bits);
 	if (!cpuset)
 		return;
 
-	perf_cpu_map__for_each_cpu_skip_any(cpu, idx, cpumap)
-		__set_bit(cpu.cpu, cpuset);
+	perf_cpu_map__for_each_cpu_skip_any(cpu, idx, cpumap) {
+		if (cpu.cpu >= 0)
+			__set_bit(cpu.cpu, cpuset);
+	}
 
-	sched_setaffinity(0, cpu_set_size, (cpu_set_t *)cpuset);
+	sched_setaffinity(0, bits / 8, (cpu_set_t *)cpuset);
 	zfree(&cpuset);
 }

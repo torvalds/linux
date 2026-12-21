@@ -2783,12 +2783,10 @@ static __always_inline void intel_pmu_disable_all(void)
 	intel_pmu_lbr_disable_all();
 }
 
-static void __intel_pmu_enable_all(int added, bool pmi)
+static void ___intel_pmu_enable_all(void)
 {
 	struct cpu_hw_events *cpuc = this_cpu_ptr(&cpu_hw_events);
 	u64 intel_ctrl = hybrid(cpuc->pmu, intel_ctrl);
-
-	intel_pmu_lbr_enable_all(pmi);
 
 	if (cpuc->fixed_ctrl_val != cpuc->active_fixed_ctrl_val) {
 		wrmsrq(MSR_ARCH_PERFMON_FIXED_CTR_CTRL, cpuc->fixed_ctrl_val);
@@ -2809,23 +2807,55 @@ static void __intel_pmu_enable_all(int added, bool pmi)
 	}
 }
 
+static void __intel_pmu_enable_all(bool pmi)
+{
+	intel_pmu_lbr_enable_all(pmi);
+	___intel_pmu_enable_all();
+}
+
 static void intel_pmu_enable_all(int added)
 {
 	static_call_cond(x86_pmu_pebs_enable_all)();
-	__intel_pmu_enable_all(added, false);
+	__intel_pmu_enable_all(false);
 }
+
+struct lbr_snapshot {
+	u64 __lbr_stack[LBR_STACK_SIZE / sizeof(u64)];
+	u64 counters[MAX_LBR_ENTRIES];
+};
+static DEFINE_PER_CPU(struct lbr_snapshot, lbr_snapshot);
 
 static noinline int
 __intel_pmu_snapshot_branch_stack(struct perf_branch_entry *entries,
-				  unsigned int cnt, unsigned long flags)
+				  unsigned int cnt, unsigned long flags,
+				  int pmu_enabled, int lbr_enabled)
 {
 	struct cpu_hw_events *cpuc = this_cpu_ptr(&cpu_hw_events);
+	struct lbr_snapshot *bpf = this_cpu_ptr(&lbr_snapshot);
+	struct perf_branch_stack *lbr_stack;
 
-	intel_pmu_lbr_read();
-	cnt = min_t(unsigned int, cnt, x86_pmu.lbr_nr);
+	lbr_stack = (struct perf_branch_stack *)bpf->__lbr_stack;
+	intel_pmu_lbr_read(lbr_stack, bpf->counters);
+	intel_pmu_lbr_clear_raw_counters(lbr_stack);
+	cnt = min_t(unsigned int, cnt, lbr_stack->nr);
 
-	memcpy(entries, cpuc->lbr_entries, sizeof(struct perf_branch_entry) * cnt);
-	intel_pmu_enable_all(0);
+	memcpy(entries, lbr_stack->entries,
+	       sizeof(struct perf_branch_entry) * cnt);
+
+	/*
+	 * This path may be entered from the PMI handler through
+	 * bpf_overflow_handler(), so only re-enable what was enabled
+	 * on entry. On PMU version < 4 the LBR freeze disables LBR,
+	 * so it must stay disabled. On version 4 and later, LBR is
+	 * only frozen and can be re-enabled.
+	 */
+	if (pmu_enabled) {
+		cpuc->enabled = 1;
+		___intel_pmu_enable_all();
+	}
+	if (lbr_enabled)
+		intel_pmu_lbr_enable_all(false);
+
 	local_irq_restore(flags);
 	return cnt;
 }
@@ -2833,27 +2863,43 @@ __intel_pmu_snapshot_branch_stack(struct perf_branch_entry *entries,
 static int
 intel_pmu_snapshot_branch_stack(struct perf_branch_entry *entries, unsigned int cnt)
 {
+	struct cpu_hw_events *cpuc;
 	unsigned long flags;
+	int pmu_enabled;
+	int lbr_enabled;
 
 	/* must not have branches... */
 	local_irq_save(flags);
+	cpuc = this_cpu_ptr(&cpu_hw_events);
+	pmu_enabled = cpuc->enabled;
+	lbr_enabled = cpuc->lbr_enabled;
+	cpuc->enabled = 0;
 	__intel_pmu_disable_all(false); /* we don't care about BTS */
 	__intel_pmu_lbr_disable();
 	/*            ... until here */
-	return __intel_pmu_snapshot_branch_stack(entries, cnt, flags);
+	return __intel_pmu_snapshot_branch_stack(entries, cnt, flags,
+						 pmu_enabled, lbr_enabled);
 }
 
 static int
 intel_pmu_snapshot_arch_branch_stack(struct perf_branch_entry *entries, unsigned int cnt)
 {
+	struct cpu_hw_events *cpuc;
 	unsigned long flags;
+	int pmu_enabled;
+	int lbr_enabled;
 
 	/* must not have branches... */
 	local_irq_save(flags);
+	cpuc = this_cpu_ptr(&cpu_hw_events);
+	pmu_enabled = cpuc->enabled;
+	lbr_enabled = cpuc->lbr_enabled;
+	cpuc->enabled = 0;
 	__intel_pmu_disable_all(false); /* we don't care about BTS */
 	__intel_pmu_arch_lbr_disable();
 	/*            ... until here */
-	return __intel_pmu_snapshot_branch_stack(entries, cnt, flags);
+	return __intel_pmu_snapshot_branch_stack(entries, cnt, flags,
+						 pmu_enabled, lbr_enabled);
 }
 
 /*
@@ -3119,10 +3165,47 @@ static __always_inline bool intel_pmu_needs_branch_stack(struct perf_event *even
 	return event->hw.flags & PERF_X86_EVENT_NEEDS_BRANCH_STACK;
 }
 
+static inline bool is_pure_branch_counter(struct perf_event *event)
+{
+	return is_sampling_event(event) &&
+	       has_branch_stack(event) &&
+	       branch_sample_counters(event) &&
+	       !intel_pmu_needs_branch_stack(event);
+}
+
+/*
+ * A pure branch counter event clears PERF_X86_EVENT_NEEDS_BRANCH_STACK,
+ * so intel_pmu_lbr_add()/intel_pmu_lbr_del() do not update lbr_users
+ * and lbr_pebs_users. Handle the accounting explicitly here instead.
+ * See intel_pmu_hw_config() for details.
+ */
+static void
+intel_pmu_account_pure_branch_counter(struct perf_event *event, bool add)
+{
+	struct cpu_hw_events *cpuc = this_cpu_ptr(&cpu_hw_events);
+
+	if (!x86_pmu.lbr_nr)
+		return;
+
+	if (add) {
+		cpuc->lbr_users++;
+		if (intel_pmu_has_pebs_lbr(event->pmu) && event->attr.precise_ip)
+			cpuc->lbr_pebs_users++;
+	} else {
+		cpuc->lbr_users--;
+		if (intel_pmu_has_pebs_lbr(event->pmu) && event->attr.precise_ip)
+			cpuc->lbr_pebs_users--;
+		WARN_ON_ONCE(cpuc->lbr_users < 0);
+		WARN_ON_ONCE(cpuc->lbr_pebs_users < 0);
+	}
+}
+
 static void intel_pmu_del_event(struct perf_event *event)
 {
 	if (intel_pmu_needs_branch_stack(event))
 		intel_pmu_lbr_del(event);
+	if (is_pure_branch_counter(event))
+		intel_pmu_account_pure_branch_counter(event, false);
 	if (event->attr.precise_ip)
 		intel_pmu_pebs_del(event);
 	if (is_pebs_counter_event_group(event) ||
@@ -3685,6 +3768,8 @@ static void intel_pmu_add_event(struct perf_event *event)
 		intel_pmu_pebs_add(event);
 	if (intel_pmu_needs_branch_stack(event))
 		intel_pmu_lbr_add(event);
+	if (is_pure_branch_counter(event))
+		intel_pmu_account_pure_branch_counter(event, true);
 	if (is_pebs_counter_event_group(event) ||
 	    is_acr_event_group(event))
 		this_cpu_ptr(&cpu_hw_events)->n_late_setup++;
@@ -3815,10 +3900,11 @@ static int x86_pmu_handle_guest_pebs(struct pt_regs *regs,
 
 static int handle_pmi_common(struct pt_regs *regs, u64 status)
 {
-	struct perf_sample_data data;
+	struct perf_sample_data data __uninitialized; /* optimization */
 	struct cpu_hw_events *cpuc = this_cpu_ptr(&cpu_hw_events);
-	int bit;
+	bool lbr_counter_cleared = false;
 	int handled = 0;
+	int bit;
 
 	inc_perf_irq_stat();
 
@@ -3882,7 +3968,7 @@ static int handle_pmi_common(struct pt_regs *regs, u64 status)
 		 */
 		if (cpuc->events[INTEL_PMC_IDX_FIXED_SLOTS] &&
 		    is_pebs_counter_event_group(cpuc->events[INTEL_PMC_IDX_FIXED_SLOTS]))
-			status &= ~GLOBAL_STATUS_PERF_METRICS_OVF_BIT;
+			status &= ~GLOBAL_STATUS_PERF_METRICS_OVF;
 	}
 
 	/*
@@ -3897,7 +3983,7 @@ static int handle_pmi_common(struct pt_regs *regs, u64 status)
 
 		if (cpuc->events[INTEL_PMC_IDX_FIXED_SLOTS] &&
 		    is_pebs_counter_event_group(cpuc->events[INTEL_PMC_IDX_FIXED_SLOTS]))
-			status &= ~GLOBAL_STATUS_PERF_METRICS_OVF_BIT;
+			status &= ~GLOBAL_STATUS_PERF_METRICS_OVF;
 	}
 
 	/*
@@ -3939,25 +4025,49 @@ static int handle_pmi_common(struct pt_regs *regs, u64 status)
 			continue;
 
 		/*
-		 * There may be unprocessed PEBS records in the PEBS buffer,
-		 * which still stores the previous values.
-		 * Process those records first before handling the latest value.
-		 * For example,
-		 * A is a regular counter
-		 * B is a PEBS event which reads A
-		 * C is a PEBS event
+		 * Drain any pending PEBS records before handling the overflow
+		 * for the event in two cases:
 		 *
-		 * The following can happen:
-		 * B-assist			A=1
-		 * C				A=2
-		 * B-assist			A=3
-		 * A-overflow-PMI		A=4
-		 * C-assist-PMI (PEBS buffer)	A=5
+		 * 1) The event belongs to a PEBS counter event group. Other
+		 *    PEBS events may record the previous count for this event.
+		 *    If those buffered PEBS records are processed only after
+		 *    intel_pmu_save_and_restart() updates the count, the counter
+		 *    value will be corrupted.
 		 *
-		 * The PEBS buffer has to be drained before handling the A-PMI
+		 *    Example:
+		 *    A = regular counter
+		 *    B = PEBS event that reads A
+		 *    C = PEBS event
+		 *
+		 *    Sequence:
+		 *    B-assist            A=1
+		 *    C                   A=2
+		 *    B-assist            A=3
+		 *    A-overflow-PMI      A=4
+		 *    C-assist-PMI (PEBS) A=5
+		 *
+		 *    Therefore, the PEBS buffer must be drained before handling
+		 *    the A overflow.
+		 *
+		 * 2) The event needs a branch stack, but active PEBS LBR users
+		 *    may drain the PEBS buffer and overwrite the live LBR
+		 *    snapshot updated by the PMI handler. This can happen,
+		 *    for example, when:
+		 *
+		 *    - the event belongs to a SAMPLE_READ group that includes
+		 *      a PEBS event which snapshots the LBR stack; a later
+		 *      perf_event_overflow() may call perf_output_read_group(),
+		 *      which drains the PEBS buffer via intel_pmu_read_event();
+		 *    - the overflow triggers group throttling, disabling a PEBS
+		 *      LBR event and causing intel_pmu_disable_event() to drain
+		 *      the PEBS buffer before the live LBR snapshot is output.
+		 *
+		 *    Therefore, drain the PEBS buffer whenever the event needs
+		 *    a branch stack and PEBS LBR users are active.
 		 */
-		if (is_pebs_counter_event_group(event))
-			static_call(x86_pmu_drain_pebs)(regs, &data);
+		if (is_pebs_counter_event_group(event) ||
+		    (has_branch_stack(event) && cpuc->lbr_pebs_users > 0))
+			intel_pmu_drain_pebs_buffer();
 
 		last_period = event->hw.last_period;
 
@@ -3966,8 +4076,21 @@ static int handle_pmi_common(struct pt_regs *regs, u64 status)
 
 		perf_sample_data_init(&data, 0, last_period);
 
-		if (has_branch_stack(event))
+		if (has_branch_stack(event)) {
+			/*
+			 * Re-read the LBR stack if it no longer holds the live state,
+			 * or if an earlier LBR event already cleared the raw counters
+			 * that this event needs.
+			 */
+			if (!cpuc->lbr_stack_live ||
+			    (lbr_counter_cleared && is_branch_counters_group(event))) {
+				intel_pmu_lbr_read(cpu_lbr_stack(cpuc),
+						   cpuc->lbr_counters);
+				cpuc->lbr_stack_live = true;
+			}
 			intel_pmu_lbr_save_brstack(&data, cpuc, event);
+			lbr_counter_cleared = true;
+		}
 
 		x86_pmu_clear_perf_regs(regs);
 		x86_pmu_update_perf_regs(event, &data, regs, false);
@@ -3997,6 +4120,11 @@ static int intel_pmu_handle_irq(struct pt_regs *regs)
 	 * It needs to be restored when leaving the handler.
 	 */
 	pmu_enabled = cpuc->enabled;
+
+	/* If PMU version < 4, LBR freeze disables LBR. */
+	if (x86_pmu.version < 4)
+		cpuc->lbr_enabled = 0;
+
 	/*
 	 * In general, the early ACK is only applied for old platforms.
 	 * For the big core starts from Haswell, the late ACK should be
@@ -4018,8 +4146,23 @@ static int intel_pmu_handle_irq(struct pt_regs *regs)
 
 	loops = 0;
 again:
-	intel_pmu_lbr_read();
-	intel_pmu_ack_status(status);
+	cpuc->lbr_stack_live = false;
+	/*
+	 * If PEBS can't record LBRs, draining PEBS can't overwrite the
+	 * LBR stack, so read it here at PMI entry. Otherwise, it is read
+	 * after PEBS draining when needed.
+	 */
+	if (cpuc->lbr_users > 0 && !intel_pmu_has_pebs_lbr(cpuc->pmu)) {
+		intel_pmu_lbr_read(cpu_lbr_stack(cpuc), cpuc->lbr_counters);
+		cpuc->lbr_stack_live = true;
+	}
+
+	/*
+	 * Keep the LBR state frozen throughout PMI handling so that the PMI
+	 * processing itself does not pollute the LBR state.
+	 */
+	intel_pmu_ack_status(status & ~GLOBAL_STATUS_LBRS_FROZEN);
+
 	if (++loops > 100) {
 		static bool warned;
 
@@ -4038,16 +4181,19 @@ again:
 	 * Repeat if there is more work to be done:
 	 */
 	status = intel_pmu_get_status();
-	if (status)
+	if (status & ~GLOBAL_STATUS_LBRS_FROZEN)
 		goto again;
 
 done:
+	if (status & GLOBAL_STATUS_LBRS_FROZEN)
+		intel_pmu_ack_status(status & GLOBAL_STATUS_LBRS_FROZEN);
+
 	if (mid_ack)
 		apic_write(APIC_LVTPC, APIC_DM_NMI);
 	/* Only restore PMU state when it's active. See x86_pmu_disable(). */
 	cpuc->enabled = pmu_enabled;
 	if (pmu_enabled)
-		__intel_pmu_enable_all(0, true);
+		__intel_pmu_enable_all(true);
 	intel_bts_enable_local();
 
 	/*
@@ -5072,10 +5218,17 @@ static int intel_pmu_hw_config(struct perf_event *event)
 		 * require any branch stack setup.
 		 * Clear the bit to avoid unnecessary branch stack setup.
 		 */
-		if (0 == (event->attr.branch_sample_type &
-			  ~(PERF_SAMPLE_BRANCH_PLM_ALL |
-			    PERF_SAMPLE_BRANCH_COUNTERS)))
-			event->hw.flags  &= ~PERF_X86_EVENT_NEEDS_BRANCH_STACK;
+		if (!(event->attr.branch_sample_type &
+		      ~(PERF_SAMPLE_BRANCH_PLM_ALL | PERF_SAMPLE_BRANCH_COUNTERS))) {
+			event->hw.flags &= ~PERF_X86_EVENT_NEEDS_BRANCH_STACK;
+			/*
+			 * A pure branch counter event doesn't set up the LBR
+			 * itself. It must stay grouped with a normal branch
+			 * event which configures the LBR for it. Otherwise,
+			 * the LBR cannot be configured correctly.
+			 */
+			event->event_caps |= PERF_EV_CAP_SIBLING;
+		}
 
 		/*
 		 * Force the leader to be a LBR event. So LBRs can be reset

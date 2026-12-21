@@ -50,6 +50,7 @@
 #define GENERIC_PMON_CTL_EV_SEL_MASK	0x000000ff
 #define GENERIC_PMON_CTL_UMASK_MASK	0x0000ff00
 #define GENERIC_PMON_CTL_EDGE_DET	(1 << 18)
+#define GENERIC_PMON_CTL_EN		(1 << 22)
 #define GENERIC_PMON_CTL_INVERT		(1 << 23)
 #define GENERIC_PMON_CTL_TRESH_MASK	0xff000000
 #define GENERIC_PMON_RAW_EVENT_MASK	(GENERIC_PMON_CTL_EV_SEL_MASK | \
@@ -151,6 +152,7 @@ void intel_uncore_generic_uncore_mmio_init(void);
 int intel_generic_uncore_msr_init_box(struct intel_uncore_box *box);
 void intel_generic_uncore_msr_disable_box(struct intel_uncore_box *box);
 void intel_generic_uncore_msr_enable_box(struct intel_uncore_box *box);
+extern struct intel_uncore_ops intel_generic_uncore_msr_ops;
 
 int intel_generic_uncore_mmio_init_box(struct intel_uncore_box *box);
 void intel_generic_uncore_mmio_disable_box(struct intel_uncore_box *box);
@@ -160,13 +162,7 @@ void intel_generic_uncore_mmio_disable_event(struct intel_uncore_box *box,
 void intel_generic_uncore_mmio_enable_event(struct intel_uncore_box *box,
 					    struct perf_event *event);
 
-int intel_generic_uncore_pci_init_box(struct intel_uncore_box *box);
-void intel_generic_uncore_pci_disable_box(struct intel_uncore_box *box);
-void intel_generic_uncore_pci_enable_box(struct intel_uncore_box *box);
-void intel_generic_uncore_pci_disable_event(struct intel_uncore_box *box,
-					    struct perf_event *event);
-u64 intel_generic_uncore_pci_read_counter(struct intel_uncore_box *box,
-					  struct perf_event *event);
+extern struct intel_uncore_ops intel_generic_uncore_pci_ops;
 
 struct intel_uncore_type **
 intel_uncore_generic_init_uncores(enum uncore_access_type type_id, int num_extra);
