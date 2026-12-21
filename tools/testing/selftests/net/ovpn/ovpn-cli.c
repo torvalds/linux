@@ -204,7 +204,7 @@ static struct nl_ctx *nl_ctx_alloc_flags(struct ovpn_ctx *ovpn, int cmd,
 	if (ctx->ovpn_dco_id < 0) {
 		fprintf(stderr, "cannot find ovpn_dco netlink component: %d\n",
 			ctx->ovpn_dco_id);
-		goto err_free;
+		goto err_sock;
 	}
 
 	ctx->nl_msg = nlmsg_alloc();
