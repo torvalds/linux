@@ -46,22 +46,12 @@ static inline void __tlb_flush_global(void)
  */
 static inline void __tlb_flush_mm(struct mm_struct *mm)
 {
-	unsigned long gmap_asce;
-
 	preempt_disable();
 	atomic_inc(&mm->context.flush_count);
 	/* Reset TLB flush mask */
 	cpumask_copy(mm_cpumask(mm), &mm->context.cpu_attach_mask);
 	barrier();
-	gmap_asce = READ_ONCE(mm->context.gmap_asce);
-	if (gmap_asce != -1UL) {
-		if (gmap_asce)
-			__tlb_flush_idte(gmap_asce);
-		__tlb_flush_idte(mm->context.asce);
-	} else {
-		/* Global TLB flush */
-		__tlb_flush_global();
-	}
+	__tlb_flush_idte(mm->context.asce);
 	atomic_dec(&mm->context.flush_count);
 	preempt_enable();
 }

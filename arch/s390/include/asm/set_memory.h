@@ -2,9 +2,9 @@
 #ifndef _ASMS390_SET_MEMORY_H
 #define _ASMS390_SET_MEMORY_H
 
-#include <linux/mutex.h>
-
-extern struct mutex cpa_mutex;
+#include <linux/types.h>
+#include <linux/bits.h>
+#include <vdso/page.h>
 
 enum {
 	_SET_MEMORY_RO_BIT,
@@ -39,12 +39,12 @@ int __set_memory(unsigned long addr, unsigned long numpages, unsigned long flags
  * for areas larger than 8TB, which may happen at memory initialization.
  */
 #define __SET_MEMORY_FUNC(fname, flags)					\
-static inline int fname(unsigned long addr, int numpages)		\
+static inline int __must_check fname(unsigned long addr, int numpages)	\
 {									\
 	return __set_memory(addr, numpages, (flags));			\
 }									\
 									\
-static inline int __##fname(void *start, void *end)			\
+static inline int __must_check __##fname(void *start, void *end)	\
 {									\
 	unsigned long numpages;						\
 									\
@@ -59,6 +59,8 @@ __SET_MEMORY_FUNC(set_memory_x, SET_MEMORY_X)
 __SET_MEMORY_FUNC(set_memory_rox, SET_MEMORY_RO | SET_MEMORY_X)
 __SET_MEMORY_FUNC(set_memory_rwnx, SET_MEMORY_RW | SET_MEMORY_NX)
 __SET_MEMORY_FUNC(set_memory_4k, SET_MEMORY_4K)
+
+struct page;
 
 int set_direct_map_invalid_noflush(struct page *page, unsigned int nr);
 int set_direct_map_default_noflush(struct page *page, unsigned int nr);

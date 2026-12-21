@@ -21,9 +21,7 @@
 #include <linux/slab.h>
 #include <linux/hardirq.h>
 #include <linux/ftrace.h>
-#include <linux/execmem.h>
 #include <asm/text-patching.h>
-#include <asm/set_memory.h>
 #include <asm/sections.h>
 #include <asm/dis.h>
 #include "entry.h"
@@ -32,17 +30,6 @@ DEFINE_PER_CPU(struct kprobe *, current_kprobe);
 DEFINE_PER_CPU(struct kprobe_ctlblk, kprobe_ctlblk);
 
 struct kretprobe_blackpoint kretprobe_blacklist[] = { };
-
-void *alloc_insn_page(void)
-{
-	void *page;
-
-	page = execmem_alloc(EXECMEM_KPROBES, PAGE_SIZE);
-	if (!page)
-		return NULL;
-	set_memory_rox((unsigned long)page, 1);
-	return page;
-}
 
 static void copy_instruction(struct kprobe *p)
 {
@@ -148,7 +135,7 @@ static int swap_instruction(void *data)
 	u16 opc;
 
 	opc = args->arm_kprobe ? BREAKPOINT_INSTRUCTION : p->opcode;
-	s390_kernel_write(p->addr, &opc, sizeof(opc));
+	__s390_kernel_write(p->addr, &opc, sizeof(opc));
 	return 0;
 }
 NOKPROBE_SYMBOL(swap_instruction);
@@ -157,6 +144,7 @@ void arch_arm_kprobe(struct kprobe *p)
 {
 	struct swap_insn_args args = {.p = p, .arm_kprobe = 1};
 
+	lockdep_assert_held(&text_mutex);
 	if (cpu_has_seq_insn()) {
 		swap_instruction(&args);
 		text_poke_sync();
@@ -170,6 +158,7 @@ void arch_disarm_kprobe(struct kprobe *p)
 {
 	struct swap_insn_args args = {.p = p, .arm_kprobe = 0};
 
+	lockdep_assert_held(&text_mutex);
 	if (cpu_has_seq_insn()) {
 		swap_instruction(&args);
 		text_poke_sync();
@@ -495,6 +484,29 @@ int __init arch_init_kprobes(void)
 {
 	return 0;
 }
+
+static __always_inline bool within(unsigned long addr, const void *start, const void *end)
+{
+	return addr >= (unsigned long)start && addr < (unsigned long)end;
+}
+
+bool arch_within_kprobe_blacklist(unsigned long addr)
+{
+	struct module *mod;
+
+	if (within(addr, __kprobes_text_start, __kprobes_text_end))
+		return true;
+	if (within(addr, __static_call_text_start, __static_call_text_end))
+		return true;
+	if (!IS_ENABLED(CONFIG_MODULES))
+		return false;
+	guard(rcu)();
+	mod = __module_text_address(addr);
+	if (!mod)
+		return false;
+	return within(addr, mod->arch.static_call_text_start, mod->arch.static_call_text_end);
+}
+NOKPROBE_SYMBOL(arch_within_kprobe_blacklist);
 
 int __init arch_populate_kprobe_blacklist(void)
 {

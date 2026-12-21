@@ -12,7 +12,6 @@ typedef struct {
 	atomic_t flush_count;
 	unsigned int flush_mm;
 	struct list_head gmap_list;
-	unsigned long gmap_asce;
 	unsigned long asce;
 	unsigned long asce_limit;
 	unsigned long vdso_base;

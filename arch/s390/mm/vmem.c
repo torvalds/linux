@@ -26,17 +26,6 @@
 #include <asm/set_memory.h>
 #include <asm/physmem_info.h>
 
-static DEFINE_MUTEX(vmem_mutex);
-
-static void __ref *vmem_alloc_pages(unsigned int order)
-{
-	unsigned long size = PAGE_SIZE << order;
-
-	if (slab_is_available())
-		return (void *)__get_free_pages(GFP_KERNEL, order);
-	return memblock_alloc(size, size);
-}
-
 static void vmem_free_pages(unsigned long addr, int order, struct vmem_altmap *altmap)
 {
 	struct page *page;
@@ -54,16 +43,42 @@ static void vmem_free_pages(unsigned long addr, int order, struct vmem_altmap *a
 	}
 }
 
-void *vmem_crst_alloc(unsigned long val)
+/*
+ * Allocate a crst table. Use generic page table allocators as soon
+ * as slab is available, so that the tables can be freed by generic
+ * code as well.
+ */
+void __ref *vmem_crst_alloc(unsigned long val)
 {
+	unsigned long size = PAGE_SIZE << CRST_ALLOC_ORDER;
 	unsigned long *table;
 
-	table = vmem_alloc_pages(CRST_ALLOC_ORDER);
+	if (slab_is_available()) {
+		switch (val) {
+		case _REGION2_ENTRY_EMPTY:
+			return p4d_alloc_one(&init_mm, 0);
+		case _REGION3_ENTRY_EMPTY:
+			return pud_alloc_one(&init_mm, 0);
+		case _SEGMENT_ENTRY_EMPTY:
+			return pmd_alloc_one(&init_mm, 0);
+		default:
+			return NULL;
+		}
+	}
+	table = memblock_alloc(size, size);
 	if (!table)
 		return NULL;
 	crst_table_init(table, val);
 	__arch_set_page_dat(table, 1UL << CRST_ALLOC_ORDER);
 	return table;
+}
+
+void __ref vmem_crst_free(unsigned long *table)
+{
+	if (slab_is_available())
+		crst_table_free(&init_mm, table);
+	else
+		memblock_free(table, PAGE_SIZE << CRST_ALLOC_ORDER);
 }
 
 pte_t __ref *vmem_pte_alloc(void)
@@ -81,9 +96,12 @@ pte_t __ref *vmem_pte_alloc(void)
 	return pte;
 }
 
-static void vmem_pte_free(unsigned long *table)
+void __ref vmem_pte_free(unsigned long *table)
 {
-	page_table_free(&init_mm, table);
+	if (slab_is_available())
+		page_table_free(&init_mm, table);
+	else
+		memblock_free(table, PAGE_SIZE);
 }
 
 #define PAGE_UNUSED 0xFD
@@ -171,6 +189,8 @@ static int __ref modify_pte_table(pmd_t *pmd, unsigned long addr,
 	pte_t *pte, entry;
 
 	prot = pgprot_val(PAGE_KERNEL);
+	if (direct && debug_pagealloc_enabled())
+		prot |= _PAGE_KERNEL_4K;
 	pte = pte_offset_kernel(pmd, addr);
 	for (; addr < end; addr += PAGE_SIZE, pte++) {
 		entry = ptep_get(pte);
@@ -308,7 +328,7 @@ static void try_free_pmd_table(pud_t *pud, unsigned long start)
 	for (i = 0; i < PTRS_PER_PMD; i++, pmd++)
 		if (!pmd_none(pmdp_get(pmd)))
 			return;
-	vmem_free_pages(pud_deref(pudp_get(pud)), CRST_ALLOC_ORDER, NULL);
+	vmem_crst_free((unsigned long *)pud_deref(pudp_get(pud)));
 	pud_clear(pud);
 }
 
@@ -379,7 +399,7 @@ static void try_free_pud_table(p4d_t *p4d, unsigned long start)
 		if (!pud_none(pudp_get(pud)))
 			return;
 	}
-	vmem_free_pages(p4d_deref(p4dp_get(p4d)), CRST_ALLOC_ORDER, NULL);
+	vmem_crst_free((unsigned long *)p4d_deref(p4dp_get(p4d)));
 	p4d_clear(p4d);
 }
 
@@ -425,7 +445,7 @@ static void try_free_p4d_table(pgd_t *pgd, unsigned long start)
 		if (!p4d_none(p4dp_get(p4d)))
 			return;
 	}
-	vmem_free_pages(pgd_deref(pgdp_get(pgd)), CRST_ALLOC_ORDER, NULL);
+	vmem_crst_free((unsigned long *)pgd_deref(pgdp_get(pgd)));
 	pgd_clear(pgd);
 }
 
@@ -513,12 +533,12 @@ int __meminit vmemmap_populate(unsigned long start, unsigned long end, int node,
 {
 	int ret;
 
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	/* We don't care about the node, just use NUMA_NO_NODE on allocations */
 	ret = add_pagetable(start, end, false, altmap);
 	if (ret)
 		remove_pagetable(start, end, false, altmap);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 	return ret;
 }
 
@@ -527,18 +547,18 @@ int __meminit vmemmap_populate(unsigned long start, unsigned long end, int node,
 void vmemmap_free(unsigned long start, unsigned long end,
 		  struct vmem_altmap *altmap)
 {
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	remove_pagetable(start, end, false, altmap);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 }
 
 #endif
 
 void vmem_remove_mapping(unsigned long start, unsigned long size)
 {
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	vmem_remove_range(start, size);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 }
 
 struct range arch_get_mappable_range(void)
@@ -560,11 +580,11 @@ int vmem_add_mapping(unsigned long start, unsigned long size)
 	    start + size < start)
 		return -ERANGE;
 
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	ret = vmem_add_range(start, size);
 	if (ret)
 		vmem_remove_range(start, size);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 	return ret;
 }
 
@@ -643,6 +663,7 @@ int __vmem_map_4k_page(unsigned long addr, unsigned long phys, pgprot_t prot, bo
 	if (!ptep)
 		return -ENOMEM;
 	__ptep_ipte(addr, ptep, 0, 0, IPTE_GLOBAL);
+	prot = __pgprot(pgprot_val(prot) | _PAGE_KERNEL_4K);
 	pte = mk_pte_phys(phys, prot);
 	set_pte(ptep, pte);
 	return 0;
@@ -652,9 +673,9 @@ int vmem_map_4k_page(unsigned long addr, unsigned long phys, pgprot_t prot)
 {
 	int rc;
 
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	rc = __vmem_map_4k_page(addr, phys, prot, true);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 	return rc;
 }
 
@@ -662,27 +683,29 @@ void vmem_unmap_4k_page(unsigned long addr)
 {
 	pte_t *ptep;
 
-	mutex_lock(&vmem_mutex);
+	mmap_write_lock(&init_mm);
 	ptep = virt_to_kpte(addr);
 	__ptep_ipte(addr, ptep, 0, 0, IPTE_GLOBAL);
 	pte_clear(&init_mm, addr, ptep);
-	mutex_unlock(&vmem_mutex);
+	mmap_write_unlock(&init_mm);
 }
 
 void __init vmem_map_init(void)
 {
-	__set_memory_rox(_stext, _etext);
-	__set_memory_ro(_etext, __end_rodata);
-	__set_memory_rox(__stext_amode31, __etext_amode31);
+	int rc;
+
+	rc  = __set_memory_rox(_stext, _etext);
+	rc |= __set_memory_ro(_etext, __end_rodata);
+	rc |= __set_memory_rox(__stext_amode31, __etext_amode31);
 	/*
 	 * If the BEAR-enhancement facility is not installed the first
 	 * prefix page is used to return to the previous context with
 	 * an LPSWE instruction and therefore must be executable.
 	 */
 	if (!cpu_has_bear())
-		set_memory_x(0, 1);
-	if (debug_pagealloc_enabled())
-		__set_memory_4k(__va(0), absolute_pointer(__va(0)) + ident_map_size);
+		rc |= set_memory_x(0, 1);
+	if (rc)
+		panic("Failed to set kernel mapping permissions");
 	pr_info("Write protected kernel read-only data: %luk\n",
 		(unsigned long)(__end_rodata - _stext) >> 10);
 }

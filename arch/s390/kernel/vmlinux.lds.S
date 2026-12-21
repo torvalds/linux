@@ -48,6 +48,7 @@ SECTIONS
 		SCHED_TEXT
 		LOCK_TEXT
 		KPROBES_TEXT
+		STATIC_CALL_TEXT
 		IRQENTRY_TEXT
 		SOFTIRQENTRY_TEXT
 		FTRACE_HOTPATCH_TRAMPOLINES_TEXT
@@ -146,6 +147,7 @@ SECTIONS
 	 * get the address and the length of them to patch the kernel safely.
 	 * Note, that it is a part of __init region.
 	 */
+	. = ALIGN(8);
 	.altinstr_replacement : {
 		*(.altinstr_replacement)
 	}

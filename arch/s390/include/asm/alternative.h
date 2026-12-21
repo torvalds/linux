@@ -34,6 +34,7 @@
 #define ALT_TYPE_FACILITY	0
 #define ALT_TYPE_FEATURE	1
 #define ALT_TYPE_SPEC		2
+#define ALT_TYPE_STATIC_CALL	3
 
 #define ALT_DATA_SHIFT		0
 #define ALT_TYPE_SHIFT		20
@@ -50,6 +51,12 @@
 #define ALT_SPEC(facility)		(ALT_CTX_LATE << ALT_CTX_SHIFT		| \
 					 ALT_TYPE_SPEC << ALT_TYPE_SHIFT	| \
 					 (facility) << ALT_DATA_SHIFT)
+
+#define ALT_STATIC_CALL(facility)	(ALT_CTX_EARLY << ALT_CTX_SHIFT		| \
+					 ALT_TYPE_STATIC_CALL << ALT_TYPE_SHIFT	| \
+					 (facility) << ALT_DATA_SHIFT)
+
+#define ALT_INSTR_MAX_LEN		32
 
 #ifndef __ASSEMBLER__
 
@@ -122,7 +129,8 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
 	"\t.byte " oldinstr_len "\n"		/* instruction len */	\
 	"\t.org . - (" oldinstr_len ") & 1\n"				\
 	"\t.org . - (" oldinstr_len ") + (" altinstr_len(num) ")\n"	\
-	"\t.org . - (" altinstr_len(num) ") + (" oldinstr_len ")\n"
+	"\t.org . - (" altinstr_len(num) ") + (" oldinstr_len ")\n"	\
+	"\t.org . + (" oldinstr_len " > " __stringify(ALT_INSTR_MAX_LEN) ")\n"
 
 #define ALTINSTR_REPLACEMENT(altinstr, num)	/* replacement */	\
 	b_altinstr(num)":\n\t" altinstr "\n" e_altinstr(num) ":\n"
@@ -130,6 +138,7 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
 /* alternative assembly primitive: */
 #define ALTERNATIVE(oldinstr, altinstr, feature) \
 	".pushsection .altinstr_replacement, \"ax\"\n"			\
+	".balign 2\n"							\
 	ALTINSTR_REPLACEMENT(altinstr, 1)				\
 	".popsection\n"							\
 	OLDINSTR(oldinstr)						\
@@ -139,6 +148,7 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
 
 #define ALTERNATIVE_2(oldinstr, altinstr1, feature1, altinstr2, feature2)\
 	".pushsection .altinstr_replacement, \"ax\"\n"			\
+	".balign 2\n"							\
 	ALTINSTR_REPLACEMENT(altinstr1, 1)				\
 	ALTINSTR_REPLACEMENT(altinstr2, 2)				\
 	".popsection\n"							\
@@ -199,6 +209,7 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
 	.org	. - ( \orig_end - \orig_start ) & 1
 	.org	. - ( \orig_end - \orig_start ) + ( \alt_end - \alt_start )
 	.org	. - ( \alt_end - \alt_start ) + ( \orig_end - \orig_start )
+	.org	. + ((\orig_end - \orig_start) > ALT_INSTR_MAX_LEN)
 .endm
 
 /*
@@ -208,6 +219,7 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
  */
 .macro ALTERNATIVE oldinstr, newinstr, feature
 	.pushsection .altinstr_replacement,"ax"
+	.balign 2
 770:	\newinstr
 771:	.popsection
 772:	\oldinstr
@@ -223,6 +235,7 @@ static inline void apply_alternatives(struct alt_instr *start, struct alt_instr 
  */
 .macro ALTERNATIVE_2 oldinstr, newinstr1, feature1, newinstr2, feature2
 	.pushsection .altinstr_replacement,"ax"
+	.balign 2
 770:	\newinstr1
 771:	\newinstr2
 772:	.popsection
