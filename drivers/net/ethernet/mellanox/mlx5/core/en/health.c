@@ -193,13 +193,13 @@ int mlx5e_health_rsc_fmsg_dump(struct mlx5e_priv *priv, struct mlx5_rsc_key *key
 	if (!page)
 		return -ENOMEM;
 
-	devlink_fmsg_binary_pair_nest_start(fmsg, "data");
-
 	cmd = mlx5_rsc_dump_cmd_create(mdev, key);
 	if (IS_ERR(cmd)) {
 		err = PTR_ERR(cmd);
 		goto free_page;
 	}
+
+	devlink_fmsg_binary_pair_nest_start(fmsg, "data");
 
 	do {
 		cmd_err = mlx5_rsc_dump_next(mdev, cmd, page, &size);
