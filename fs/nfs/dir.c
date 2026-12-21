@@ -1911,6 +1911,10 @@ static void block_revalidate(struct dentry *dentry)
 	 * Holding this lock ensures we cannot race with
 	 * __nfs_lookup_revalidate() and removes and need
 	 * for further barriers.
+	 *
+	 * A lookup that leaves RCU mode takes its reference
+	 * without ->d_lock. The callers use d_lock_users() so
+	 * that it has to wait for ->d_lock as well.
 	 */
 	lockdep_assert_held(&dentry->d_lock);
 
@@ -2658,10 +2662,10 @@ int nfs_unlink(struct inode *dir, struct dentry *dentry)
 		dir->i_ino, dentry);
 
 	trace_nfs_unlink_enter(dir, dentry);
-	spin_lock(&dentry->d_lock);
-	if (d_count(dentry) > 1 && !test_bit(NFS_INO_PRESERVE_UNLINKED,
-					     &NFS_I(d_inode(dentry))->flags)) {
-		spin_unlock(&dentry->d_lock);
+	if (d_lock_users(dentry) > 1 &&
+	    !test_bit(NFS_INO_PRESERVE_UNLINKED,
+		      &NFS_I(d_inode(dentry))->flags)) {
+		d_unlock_users(dentry);
 		/* Start asynchronous writeout of the inode */
 		write_inode_now(d_inode(dentry), 0);
 		error = nfs_sillyrename(dir, dentry);
@@ -2675,12 +2679,12 @@ int nfs_unlink(struct inode *dir, struct dentry *dentry)
 	error = -ETXTBSY;
 	if (WARN_ON(dentry->d_flags & DCACHE_NFSFS_RENAMED) ||
 	    WARN_ON(dentry->d_flags & DCACHE_NFSFS_BLOCKED)) {
-		spin_unlock(&dentry->d_lock);
+		d_unlock_users(dentry);
 		goto out;
 	}
 	block_revalidate(dentry);
 
-	spin_unlock(&dentry->d_lock);
+	d_unlock_users(dentry);
 	error = nfs_safe_remove(dentry);
 	nfs_dentry_remove_handle_error(dir, dentry, error);
 	unblock_revalidate(dentry);
@@ -2872,11 +2876,10 @@ int nfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 		    WARN_ON(new_dentry->d_flags & DCACHE_NFSFS_BLOCKED))
 			goto out;
 
-		spin_lock(&new_dentry->d_lock);
-		if (d_count(new_dentry) > 2) {
+		if (d_lock_users(new_dentry) > 2) {
 			int err;
 
-			spin_unlock(&new_dentry->d_lock);
+			d_unlock_users(new_dentry);
 
 			/* copy the target dentry's name */
 			dentry = d_alloc(new_dentry->d_parent,
@@ -2895,7 +2898,7 @@ int nfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 			block_revalidate(new_dentry);
 			must_unblock = true;
 			new_gencount = NFS_I(new_inode)->attr_gencount;
-			spin_unlock(&new_dentry->d_lock);
+			d_unlock_users(new_dentry);
 		}
 
 	}
