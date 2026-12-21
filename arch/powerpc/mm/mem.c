@@ -388,9 +388,10 @@ static void prealloc_execmem_pgtable(void) { }
 
 struct execmem_info __init *execmem_arch_setup(void)
 {
-	pgprot_t kprobes_prot = strict_module_rwx_enabled() ? PAGE_KERNEL_ROX : PAGE_KERNEL_EXEC;
-	pgprot_t prot = strict_module_rwx_enabled() ? PAGE_KERNEL : PAGE_KERNEL_EXEC;
+	pgprot_t kprobes_prot = strict_kernel_rwx_enabled() ? PAGE_KERNEL_ROX : PAGE_KERNEL_X;
+	pgprot_t prot = strict_module_rwx_enabled() ? PAGE_KERNEL : PAGE_KERNEL_X;
 	unsigned long fallback_start = 0, fallback_end = 0;
+	unsigned long kprobes_start, kprobes_end;
 	unsigned long start, end;
 
 	/*
@@ -410,9 +411,15 @@ struct execmem_info __init *execmem_arch_setup(void)
 	}
 
 	end = MODULES_END;
+
+	kprobes_start = MODULES_VADDR;
+	kprobes_end = MODULES_END;
 #else
 	start = VMALLOC_START;
 	end = VMALLOC_END;
+
+	kprobes_start = VMALLOC_START;
+	kprobes_end = VMALLOC_END;
 #endif
 
 	prealloc_execmem_pgtable();
@@ -428,8 +435,8 @@ struct execmem_info __init *execmem_arch_setup(void)
 				.fallback_end	= fallback_end,
 			},
 			[EXECMEM_KPROBES] = {
-				.start	= VMALLOC_START,
-				.end	= VMALLOC_END,
+				.start	= kprobes_start,
+				.end	= kprobes_end,
 				.pgprot	= kprobes_prot,
 				.alignment = 1,
 			},

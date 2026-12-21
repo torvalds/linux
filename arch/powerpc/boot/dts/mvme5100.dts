@@ -155,7 +155,6 @@
 		isa {
 			#address-cells = <2>;
 			#size-cells = <1>;
-			#interrupt-cells = <2>;
 			device_type = "isa";
 			compatible = "isa";
 			ranges = <0x00000001 0 0x01000000 0 0x00000000 0x00001000>;

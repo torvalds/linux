@@ -16,7 +16,7 @@
 #define HVCS_CLC_LENGTH	79
 
 /**
- * hvcs_partner_info - an element in a list of partner info
+ * struct hvcs_partner_info - an element in a list of partner info
  * @node: list_head denoting this partner_info struct's position in the list of
  *	partner info.
  * @unit_address: The partner unit address of this entry.

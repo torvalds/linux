@@ -960,7 +960,7 @@ static void kvmppc_restart_interrupt(struct kvm_vcpu *vcpu,
 		break;
 	case BOOKE_INTERRUPT_WATCHDOG:
 		kvmppc_fill_pt_regs(&regs);
-#ifdef CONFIG_BOOKE_WDT
+#if IS_ENABLED(CONFIG_BOOKE_WDT)
 		WatchdogException(&regs);
 #else
 		unknown_exception(&regs);

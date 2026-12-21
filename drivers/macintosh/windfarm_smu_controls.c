@@ -74,7 +74,7 @@ static int smu_set_fan(int pwm, u8 id, u16 value)
 		*((u16 *)(&buffer[2])) = value;
 		cmd.data_len = 4;
 	} else {
-		if (id > 7)
+		if (id > 5)
 			return -EINVAL;
 		/* Fill argument buffer */
 		memset(buffer, 0, 16);
@@ -162,7 +162,7 @@ static struct smu_fan_control *smu_fan_create(struct device_node *node,
 	const u32 *reg;
 	const char *l;
 
-	fct = kmalloc_obj(struct smu_fan_control);
+	fct = kzalloc_obj(*fct);
 	if (fct == NULL)
 		return NULL;
 	fct->ctrl.ops = &smu_fan_ops;

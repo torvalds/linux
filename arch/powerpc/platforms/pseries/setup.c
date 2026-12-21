@@ -874,6 +874,12 @@ static void __init pSeries_setup_arch(void)
 
 		if (lppaca_shared_proc()) {
 			static_branch_enable(&shared_processor);
+
+			/*
+			 * Reprocess CPU associativity now that the shared
+			 * LPAR hierarchy can be interpreted correctly.
+			 */
+			process_cpu_associativity(false);
 			pv_spinlocks_init();
 #ifdef CONFIG_PARAVIRT_TIME_ACCOUNTING
 			static_branch_inc(&paravirt_steal_enabled);

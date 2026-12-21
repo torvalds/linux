@@ -641,7 +641,7 @@ int of_drconf_to_nid_single(struct drmem_lmb *lmb)
 
 #ifdef CONFIG_PPC_SPLPAR
 
-static int __vphn_get_associativity(long lcpu, __be32 *associativity)
+static long vphn_get_associativity(unsigned long lcpu, __be32 *associativity)
 {
 	long rc, hwid;
 
@@ -654,18 +654,34 @@ static int __vphn_get_associativity(long lcpu, __be32 *associativity)
 	 * fallback. cpu_to_phys_id is only valid between
 	 * smp_setup_cpu_maps() and smp_setup_pacas().
 	 */
-	if (firmware_has_feature(FW_FEATURE_VPHN)) {
-		if (cpu_to_phys_id)
-			hwid = cpu_to_phys_id[lcpu];
-		else
-			hwid = get_hard_smp_processor_id(lcpu);
+	if (!firmware_has_feature(FW_FEATURE_VPHN))
+		return -1;
 
-		rc = hcall_vphn(hwid, VPHN_FLAG_VCPU, associativity);
-		if (rc == H_SUCCESS)
-			return 0;
+	if (cpu_to_phys_id)
+		hwid = cpu_to_phys_id[lcpu];
+	else
+		hwid = get_hard_smp_processor_id(lcpu);
+
+	rc = hcall_vphn(hwid, VPHN_FLAG_VCPU, associativity);
+	if (rc == H_SUCCESS)
+		return 0;
+
+	switch (rc) {
+	case H_FUNCTION:
+		pr_err_ratelimited("VPHN unsupported.\n");
+		break;
+	case H_HARDWARE:
+		pr_err_ratelimited("hcall_vphn() experienced a hardware fault.\n");
+		break;
+	case H_PARAMETER:
+		pr_err_ratelimited("hcall_vphn() was passed an invalid parameter.\n");
+		break;
+	default:
+		pr_err_ratelimited("hcall_vphn() returned %ld.\n", rc);
+		break;
 	}
 
-	return -1;
+	return rc;
 }
 
 static int vphn_get_nid(long lcpu)
@@ -673,7 +689,7 @@ static int vphn_get_nid(long lcpu)
 	__be32 associativity[VPHN_ASSOC_BUFSIZE] = {0};
 
 
-	if (!__vphn_get_associativity(lcpu, associativity))
+	if (!vphn_get_associativity(lcpu, associativity))
 		return associativity_to_nid(associativity);
 
 	return NUMA_NO_NODE;
@@ -681,7 +697,7 @@ static int vphn_get_nid(long lcpu)
 }
 #else
 
-static int __vphn_get_associativity(long lcpu, __be32 *associativity)
+static long vphn_get_associativity(unsigned long lcpu, __be32 *associativity)
 {
 	return -1;
 }
@@ -890,6 +906,19 @@ static int __init numa_setup_drmem_lmb(struct drmem_lmb *lmb,
 }
 
 /*
+ * Coregroup information follows the primary NUMA domain in the
+ * associativity hierarchy. Shared LPARs have one fewer associativity
+ * level than dedicated LPARs.
+ */
+static inline bool has_coregroup_level(int index)
+{
+	if (is_shared_processor())
+		return index > primary_domain_index;
+
+	return index > primary_domain_index + 1;
+}
+
+/*
  * If hierarchy extends beyond primary_domain_index + 1, then next
  * level corresponds to coregroup.
  */
@@ -899,8 +928,7 @@ static int detect_and_enable_coregroup(const __be32 *associativity, int index)
 		goto out;
 
 	index = of_read_number(associativity, 1);
-
-	if (index > primary_domain_index + 1) {
+	if (has_coregroup_level(index)) {
 		coregroup_enabled = 1;
 		return index;
 	}
@@ -909,17 +937,55 @@ out:
 	return -1;
 }
 
+void __init process_cpu_associativity(bool first_pass)
+{
+	bool vphn = firmware_has_feature(FW_FEATURE_VPHN);
+	unsigned long i;
+	int index = 0;
+
+	for_each_present_cpu(i) {
+		const __be32 *associativity = NULL;
+		__be32 vphn_assoc[VPHN_ASSOC_BUFSIZE];
+		struct device_node *cpu_node = NULL;
+		int nid = NUMA_NO_NODE;
+
+		if (vphn) {
+			memset(vphn_assoc, 0, VPHN_ASSOC_BUFSIZE * sizeof(__be32));
+			if (vphn_get_associativity(i, vphn_assoc) == 0)
+				associativity = vphn_assoc;
+		}
+		if (!associativity) {
+			/*
+			 * Don't fall back to default_nid yet -- we will plug
+			 * cpus into nodes once the memory scan has discovered
+			 * the topology.
+			 */
+			cpu_node = of_get_cpu_node(i, NULL);
+			BUG_ON(!cpu_node);
+
+			associativity = of_get_associativity(cpu_node);
+		}
+		if (associativity) {
+			index = detect_and_enable_coregroup(associativity, index);
+			if (first_pass && numa_enabled) {
+				nid = associativity_to_nid(associativity);
+				initialize_form1_numa_distance(associativity);
+			}
+		}
+		if (cpu_node)
+			of_node_put(cpu_node);
+
+		/* node_set_online() is an UB if 'nid' is negative */
+		if (first_pass && likely(nid >= 0))
+			node_set_online(nid);
+	}
+}
+
 static int __init parse_numa_properties(void)
 {
 	struct device_node *memory, *pci;
-	int default_nid = 0, index = 0;
+	int default_nid = 0;
 	const __be32 *associativity;
-	unsigned long i;
-
-	if (numa_enabled == 0) {
-		pr_warn("disabled by user\n");
-		return -1;
-	}
 
 	primary_domain_index = find_primary_domain_index();
 
@@ -937,47 +1003,19 @@ static int __init parse_numa_properties(void)
 	/*
 	 * If it is FORM2 initialize the distance table here.
 	 */
-	if (affinity_form == FORM2_AFFINITY)
+	if (numa_enabled && affinity_form == FORM2_AFFINITY)
 		initialize_form2_numa_distance_lookup_table();
 
 	/*
-	 * Even though we connect cpus to numa domains later in SMP
+	 * Even though we connect CPUs to numa domains later in SMP
 	 * init, we need to know the node ids now. This is because
 	 * each node to be onlined must have NODE_DATA etc backing it.
 	 */
-	for_each_present_cpu(i) {
-		__be32 vphn_assoc[VPHN_ASSOC_BUFSIZE];
-		int nid = NUMA_NO_NODE;
+	process_cpu_associativity(true);
 
-		memset(vphn_assoc, 0, VPHN_ASSOC_BUFSIZE * sizeof(__be32));
-
-		if (__vphn_get_associativity(i, vphn_assoc) == 0) {
-			nid = associativity_to_nid(vphn_assoc);
-			initialize_form1_numa_distance(vphn_assoc);
-			index = detect_and_enable_coregroup(vphn_assoc, index);
-		} else {
-			struct device_node *cpu;
-
-			/*
-			 * Don't fall back to default_nid yet -- we will plug
-			 * cpus into nodes once the memory scan has discovered
-			 * the topology.
-			 */
-			cpu = of_get_cpu_node(i, NULL);
-			BUG_ON(!cpu);
-
-			associativity = of_get_associativity(cpu);
-			if (associativity) {
-				nid = associativity_to_nid(associativity);
-				index = detect_and_enable_coregroup(associativity, index);
-				initialize_form1_numa_distance(associativity);
-			}
-			of_node_put(cpu);
-		}
-
-		/* node_set_online() is an UB if 'nid' is negative */
-		if (likely(nid >= 0))
-			node_set_online(nid);
+	if (numa_enabled == 0) {
+		pr_warn("disabled by user\n");
+		return -1;
 	}
 
 	get_n_mem_cells(&n_mem_addr_cells, &n_mem_size_cells);
@@ -1124,7 +1162,7 @@ static void __init find_possible_nodes(void)
 {
 	struct device_node *rtas, *root;
 	const __be32 *domains = NULL;
-	int prop_length, max_nodes;
+	int max_nodes;
 	u32 i;
 
 	if (!numa_enabled)
@@ -1145,13 +1183,10 @@ static void __init find_possible_nodes(void)
 	 */
 	root = of_find_node_by_path("/");
 	if (!of_get_property(root, "ibm,migratable-partition", NULL))
-		domains = of_get_property(rtas,
-					  "ibm,current-associativity-domains",
-					  &prop_length);
+		domains = of_get_property(rtas, "ibm,current-associativity-domains", NULL);
 	of_node_put(root);
 	if (!domains) {
-		domains = of_get_property(rtas, "ibm,max-associativity-domains",
-					&prop_length);
+		domains = of_get_property(rtas, "ibm,max-associativity-domains", NULL);
 		if (!domains)
 			goto out;
 	}
@@ -1163,10 +1198,6 @@ static void __init find_possible_nodes(void)
 		if (!node_possible(i))
 			node_set(i, node_possible_map);
 	}
-
-	prop_length /= sizeof(int);
-	if (prop_length > primary_domain_index + 2)
-		coregroup_enabled = 1;
 
 out:
 	of_node_put(rtas);
@@ -1391,43 +1422,6 @@ u64 memory_hotplug_max(void)
 #ifdef CONFIG_PPC_SPLPAR
 static int topology_inited;
 
-/*
- * Retrieve the new associativity information for a virtual processor's
- * home node.
- */
-static long vphn_get_associativity(unsigned long cpu,
-					__be32 *associativity)
-{
-	long rc;
-
-	rc = hcall_vphn(get_hard_smp_processor_id(cpu),
-				VPHN_FLAG_VCPU, associativity);
-
-	switch (rc) {
-	case H_SUCCESS:
-		pr_debug("VPHN hcall succeeded. Reset polling...\n");
-		goto out;
-
-	case H_FUNCTION:
-		pr_err_ratelimited("VPHN unsupported. Disabling polling...\n");
-		break;
-	case H_HARDWARE:
-		pr_err_ratelimited("hcall_vphn() experienced a hardware fault "
-			"preventing VPHN. Disabling polling...\n");
-		break;
-	case H_PARAMETER:
-		pr_err_ratelimited("hcall_vphn() was passed an invalid parameter. "
-			"Disabling polling...\n");
-		break;
-	default:
-		pr_err_ratelimited("hcall_vphn() returned %ld. Disabling polling...\n"
-			, rc);
-		break;
-	}
-out:
-	return rc;
-}
-
 void find_and_update_cpu_nid(int cpu)
 {
 	__be32 associativity[VPHN_ASSOC_BUFSIZE] = {0};
@@ -1456,36 +1450,25 @@ static int topology_update_init(void)
 	return 0;
 }
 device_initcall(topology_update_init);
-
-#else
-static long vphn_get_associativity(unsigned long cpu,
-					__be32 *associativity)
-{
-	return -1;
-}
 #endif /* CONFIG_PPC_SPLPAR */
 
 int cpu_to_coregroup_id(int cpu)
 {
-	int coregroup_id = cpu_to_core_id(cpu);
 	struct device_node *cpunode = NULL;
-	const __be32 *associativity;
-	int index;
+	__be32 tmp[VPHN_ASSOC_BUFSIZE] = {0};
+	const __be32 *associativity = tmp;
+	int index, coregroup_id;
 
-	if (cpu < 0 || cpu > nr_cpu_ids)
+	if (cpu < 0 || cpu >= nr_cpu_ids)
 		return -1;
 
+	coregroup_id = cpu_to_core_id(cpu);
 	if (!coregroup_enabled)
 		goto out;
 
 	if (firmware_has_feature(FW_FEATURE_VPHN)) {
-		__be32 tmp[VPHN_ASSOC_BUFSIZE] = {0};
-
 		if (vphn_get_associativity(cpu, tmp))
 			goto out;
-
-		associativity = tmp;
-
 	} else {
 		cpunode = of_get_cpu_node(cpu, NULL);
 		if (!cpunode)
@@ -1497,12 +1480,15 @@ int cpu_to_coregroup_id(int cpu)
 		goto out;
 
 	index = of_read_number(associativity, 1);
-	if (index > primary_domain_index + 1)
-		coregroup_id = of_read_number(&associativity[index - 1], 1);
+	if (has_coregroup_level(index))
+		coregroup_id = (int)of_read_number(&associativity[primary_domain_index + 1], 1);
 
 out:
 	if (cpunode)
 		of_node_put(cpunode);
+
+	if (coregroup_id == -1)
+		return cpu_to_core_id(cpu);
 
 	return coregroup_id;
 }

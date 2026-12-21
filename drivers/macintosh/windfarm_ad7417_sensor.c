@@ -262,7 +262,7 @@ static int wf_ad7417_probe(struct i2c_client *client)
 
 	pv = kzalloc_obj(struct wf_ad7417_priv);
 	if (pv == NULL)
-		return -ENODEV;
+		return -ENOMEM;
 
 	kref_init(&pv->ref);
 	mutex_init(&pv->lock);

@@ -3,30 +3,18 @@
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/stat.h>
+#include <linux/sysfs.h>
 #include <asm/macio.h>
 
 static ssize_t
 compatible_show (struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct platform_device *of;
+	struct property *prop;
 	const char *compat;
-	int cplen;
 	int length = 0;
 
-	of = &to_macio_device (dev)->ofdev;
-	compat = of_get_property(of->dev.of_node, "compatible", &cplen);
-	if (!compat) {
-		*buf = '\0';
-		return 0;
-	}
-	while (cplen > 0) {
-		int l;
-		length += sprintf (buf, "%s\n", compat);
-		buf += length;
-		l = strlen (compat) + 1;
-		compat += l;
-		cplen -= l;
-	}
+	of_property_for_each_string(dev->of_node, "compatible", prop, compat)
+		length += sysfs_emit_at(buf, length, "%s\n", compat);
 
 	return length;
 }

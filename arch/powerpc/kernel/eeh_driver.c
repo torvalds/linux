@@ -262,7 +262,8 @@ static void eeh_pe_report_edev(struct eeh_dev *edev, eeh_report_fn fn,
 		get_device(&pdev->dev);
 	if (!pdev) {
 		eeh_edev_info(edev, "no device");
-		*result = PCI_ERS_RESULT_DISCONNECT;
+		if (result)
+			*result = PCI_ERS_RESULT_DISCONNECT;
 		return;
 	}
 	device_lock(&pdev->dev);

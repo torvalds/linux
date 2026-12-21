@@ -93,6 +93,7 @@ __initcall(proc_ppc64_init);
 static int __init proc_ppc64_create(void)
 {
 	struct proc_dir_entry *root;
+	struct device_node *rtas;
 
 	root = proc_mkdir("powerpc", NULL);
 	if (!root)
@@ -103,8 +104,10 @@ static int __init proc_ppc64_create(void)
 		pr_err("Failed to create link /proc/ppc64 -> /proc/powerpc\n");
 #endif
 
-	if (!of_find_node_by_path("/rtas"))
+	rtas = of_find_node_by_path("/rtas");
+	if (!rtas)
 		return 0;
+	of_node_put(rtas);
 
 	if (!proc_mkdir("rtas", root))
 		return 1;

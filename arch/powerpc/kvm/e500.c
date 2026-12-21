@@ -532,8 +532,11 @@ static int __init kvmppc_e500_init(void)
 			   ivor[max_ivor] + handler_len);
 
 	r = kvm_init(sizeof(struct kvmppc_vcpu_e500), 0, THIS_MODULE);
-	if (r)
+	if (r) {
+		free_pages(kvmppc_booke_handlers, VCPU_SIZE_ORDER);
 		goto err_out;
+	}
+
 	kvm_ops_e500.owner = THIS_MODULE;
 	kvmppc_pr_ops = &kvm_ops_e500;
 

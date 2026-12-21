@@ -202,4 +202,5 @@ anslcd_exit(void)
 
 module_init(anslcd_init);
 module_exit(anslcd_exit);
+MODULE_DESCRIPTION("/dev/lcd driver for Apple Network Servers");
 MODULE_LICENSE("GPL v2");

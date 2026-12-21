@@ -130,7 +130,7 @@ static int wf_lm87_probe(struct i2c_client *client)
 
 	lm = kzalloc_obj(struct wf_lm87_sensor);
 	if (lm == NULL)
-		return -ENODEV;
+		return -ENOMEM;
 
 	lm->i2c = client;
 	lm->sens.name = name;

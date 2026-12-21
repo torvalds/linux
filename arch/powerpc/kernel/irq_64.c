@@ -76,13 +76,11 @@ static inline void next_interrupt(struct pt_regs *regs)
 	}
 
 	/*
-	 * We are responding to the next interrupt, so interrupt-off
-	 * latencies should be reset here.
+	 * We are responding to the next interrupt. The irqentry_exit() of the
+	 * replayed handler has traced hardirqs on, which also reset the
+	 * interrupt-off latencies. Trace them off again.
 	 */
-	lockdep_hardirq_exit();
-	trace_hardirqs_on();
 	trace_hardirqs_off();
-	lockdep_hardirq_enter();
 }
 
 static inline bool irq_happened_test_and_clear(u8 irq)
@@ -115,6 +113,15 @@ static __no_kcsan void __replay_soft_interrupts(void)
 	 * pending.
 	 */
 	local_paca->irq_happened |= PACA_IRQ_REPLAYING;
+
+	/*
+	 * The irq_enter() of our callers is there to hold off softirqs. Each
+	 * replayed handler enters and leaves the hardirq context itself and
+	 * returns through irqentry_exit(), which again traces hardirqs on.
+	 * Since lockdep only allows that outside of hardirq context, so leave
+	 * it for the duration of the replay.
+	 */
+	lockdep_hardirq_exit();
 
 	ppc_save_regs(&regs);
 	regs.softe = IRQS_ENABLED;
@@ -167,6 +174,8 @@ static __no_kcsan void __replay_soft_interrupts(void)
 		performance_monitor_exception(&regs);
 		next_interrupt(&regs);
 	}
+
+	lockdep_hardirq_enter();
 
 	local_paca->irq_happened &= ~PACA_IRQ_REPLAYING;
 }

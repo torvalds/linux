@@ -648,7 +648,7 @@ END_FTR_SECTION_IFSET(CPU_FTR_ALTIVEC)
 	bl	special_reg_save
 	CHECK_NAPPING();
 	addi	r3,r1,STACK_INT_FRAME_REGS
-#ifdef CONFIG_BOOKE_WDT
+#if IS_ENABLED(CONFIG_BOOKE_WDT)
 	bl	WatchdogException
 #else
 	bl	unknown_nmi_exception

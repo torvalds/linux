@@ -373,7 +373,7 @@ static inline void smu_fill_set_rtc_cmd(struct smu_cmd_buf *cmd_buf,
 	cmd_buf->data[3] = hex2bcd(time->tm_hour);
 	cmd_buf->data[4] = time->tm_wday;
 	cmd_buf->data[5] = hex2bcd(time->tm_mday);
-	cmd_buf->data[6] = hex2bcd(time->tm_mon) + 1;
+	cmd_buf->data[6] = hex2bcd(time->tm_mon + 1);
 	cmd_buf->data[7] = hex2bcd(time->tm_year - 100);
 }
 
@@ -420,7 +420,7 @@ int smu_set_rtc_time(struct rtc_time *time, int spinwait)
 			      hex2bcd(time->tm_hour),
 			      time->tm_wday,
 			      hex2bcd(time->tm_mday),
-			      hex2bcd(time->tm_mon) + 1,
+			      hex2bcd(time->tm_mon + 1),
 			      hex2bcd(time->tm_year - 100));
 	if (rc)
 		return rc;

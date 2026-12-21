@@ -372,7 +372,7 @@ static void kvmppc_mmu_book3s_64_slbmte(struct kvm_vcpu *vcpu, u64 rs, u64 rb)
 	esid_1t = GET_ESID_1T(rb);
 	slb_nr = rb & 0xfff;
 
-	if (slb_nr > vcpu->arch.slb_nr)
+	if (slb_nr >= ARRAY_SIZE(vcpu->arch.slb))
 		return;
 
 	slbe = &vcpu->arch.slb[slb_nr];
@@ -426,7 +426,7 @@ static u64 kvmppc_mmu_book3s_64_slbmfee(struct kvm_vcpu *vcpu, u64 slb_nr)
 {
 	struct kvmppc_slb *slbe;
 
-	if (slb_nr > vcpu->arch.slb_nr)
+	if (slb_nr >= ARRAY_SIZE(vcpu->arch.slb))
 		return 0;
 
 	slbe = &vcpu->arch.slb[slb_nr];
@@ -438,7 +438,7 @@ static u64 kvmppc_mmu_book3s_64_slbmfev(struct kvm_vcpu *vcpu, u64 slb_nr)
 {
 	struct kvmppc_slb *slbe;
 
-	if (slb_nr > vcpu->arch.slb_nr)
+	if (slb_nr >= ARRAY_SIZE(vcpu->arch.slb))
 		return 0;
 
 	slbe = &vcpu->arch.slb[slb_nr];

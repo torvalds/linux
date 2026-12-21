@@ -71,6 +71,8 @@ DEFINE_EVENT(ppc64_interrupt_class, doorbell_exit,
 #endif
 
 #ifdef CONFIG_PPC_PSERIES
+#include <asm/hcall_trace_symbols.h>
+
 extern int hcall_tracepoint_regfunc(void);
 extern void hcall_tracepoint_unregfunc(void);
 
@@ -90,7 +92,8 @@ TRACE_EVENT_FN_COND(hcall_entry,
 		__entry->opcode = opcode;
 	),
 
-	TP_printk("opcode=%lu", __entry->opcode),
+	TP_printk("opcode=%s",
+		  __print_symbolic(__entry->opcode, HCALL_TRACE_SYMBOLS)),
 
 	hcall_tracepoint_regfunc, hcall_tracepoint_unregfunc
 );
@@ -113,7 +116,9 @@ TRACE_EVENT_FN_COND(hcall_exit,
 		__entry->retval = retval;
 	),
 
-	TP_printk("opcode=%lu retval=%ld", __entry->opcode, __entry->retval),
+	TP_printk("opcode=%s retval=%ld",
+		  __print_symbolic(__entry->opcode, HCALL_TRACE_SYMBOLS),
+		  __entry->retval),
 
 	hcall_tracepoint_regfunc, hcall_tracepoint_unregfunc
 );

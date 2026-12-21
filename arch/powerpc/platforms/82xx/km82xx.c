@@ -106,7 +106,7 @@ static __initdata struct cpm_pin km82xx_pins[] = {
 	/* MDC */
 	{0, 13, CPM_PIN_OUTPUT | CPM_PIN_GPIO},
 
-#if defined(CONFIG_I2C_CPM)
+#if IS_ENABLED(CONFIG_I2C_CPM)
 	/* I2C */
 	{3, 14, CPM_PIN_INPUT | CPM_PIN_SECONDARY | CPM_PIN_OPENDRAIN},
 	{3, 15, CPM_PIN_INPUT | CPM_PIN_SECONDARY | CPM_PIN_OPENDRAIN},
