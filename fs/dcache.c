@@ -1689,12 +1689,16 @@ int d_set_mounted(struct dentry *dentry)
 		spin_unlock(&p->d_lock);
 	}
 	spin_lock(&dentry->d_lock);
-	if (!d_unlinked(dentry)) {
+	/* a pseudo dentry is freed without an RCU delay, no walk may find it */
+	if (!d_unlinked(dentry) && !(dentry->d_flags & DCACHE_NORCU)) {
 		ret = -EBUSY;
 		if (!d_mountpoint(dentry)) {
 			dentry->d_flags |= DCACHE_MOUNTED;
 			ret = 0;
 		}
+		/* it gets a mount again, see find_submount() */
+		if (!cant_mount(dentry))
+			dentry->d_flags &= ~DCACHE_UNCOVERED;
 	}
 	spin_unlock(&dentry->d_lock);
 out:
@@ -1942,7 +1946,12 @@ void shrink_dcache_for_umount(struct super_block *sb)
 static enum d_walk_ret find_submount(void *_data, struct dentry *dentry)
 {
 	struct dentry **victim = _data;
-	if (d_mountpoint(dentry)) {
+	/*
+	 * What is left on an uncovered name sits on the root of its parent.
+	 * If the name comes back d_set_mounted() clears the mark for the
+	 * next mount on it.
+	 */
+	if (d_mountpoint(dentry) && !(dentry->d_flags & DCACHE_UNCOVERED)) {
 		*victim = dget_dlock(dentry);
 		return D_WALK_QUIT;
 	}
@@ -2881,6 +2890,13 @@ struct dentry *d_hash_and_lookup(struct dentry *dir, struct qstr *name)
 	return d_lookup(dir, name);
 }
 
+static __always_inline bool d_delete_drop(struct dentry *dentry)
+{
+	return dentry_negative_policy ||
+	       (IS_ENABLED(CONFIG_UNICODE) &&
+		IS_CASEFOLDED(d_inode(dentry->d_parent)));
+}
+
 /*
  * When a file is deleted, we have two options:
  * - turn this dentry into a negative dentry
@@ -2912,9 +2928,9 @@ void d_delete(struct dentry * dentry)
 	 * Are we the only user?
 	 */
 	if (dentry->d_lockref.count == 1) {
-		if (dentry_negative_policy)
+		if (d_delete_drop(dentry))
 			__d_drop(dentry);
-		dentry->d_flags &= ~DCACHE_CANT_MOUNT;
+		dentry->d_flags &= ~(DCACHE_CANT_MOUNT | DCACHE_UNCOVERED);
 		dentry_unlink_inode(dentry);
 	} else {
 		__d_drop(dentry);
@@ -2928,6 +2944,12 @@ static void __d_rehash(struct dentry *entry)
 {
 	struct hlist_bl_head *b = d_hash(entry->d_name.hash);
 
+	/*
+	 * Nothing left on it for find_submount() to skip. A removed name
+	 * keeps the mark until d_delete() clears it.
+	 */
+	if (!d_mountpoint(entry) && !cant_mount(entry))
+		entry->d_flags &= ~DCACHE_UNCOVERED;
 	hlist_bl_lock(b);
 	hlist_bl_add_head_rcu(&entry->d_hash, b);
 	hlist_bl_unlock(b);

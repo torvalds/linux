@@ -1210,7 +1210,6 @@ int fuse_reverse_inval_inode(struct fuse_conn *fc, u64 nodeid,
  *
  * If the child_nodeid is non-zero and:
  *    - matches the inode number for the dentry matching parent/name,
- *    - is not a mount point
  *    - is a file or oan empty directory
  * then the dentry is unhashed (d_delete()).
  */

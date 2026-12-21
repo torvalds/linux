@@ -1576,6 +1576,21 @@ static int follow_automount(struct path *path, int *count, unsigned lookup_flags
 	return finish_automount(dentry->d_op->d_automount(path), path);
 }
 
+/* WALK_HELD: the walk holds @dentry already, it didn't find it by name */
+enum walk_flags {
+	WALK_TRAILING	= (1 << 0),
+	WALK_MORE	= (1 << 1),
+	WALK_NOFOLLOW	= (1 << 2),
+	WALK_HELD	= (1 << 3),
+};
+
+/* see __detach_mounts() */
+static inline bool mountpoint_uncovered(const struct path *path)
+{
+	return unlikely(READ_ONCE(path->dentry->d_flags) & DCACHE_UNCOVERED) &&
+	       d_unhashed(path->dentry) && !path_mounted(path);
+}
+
 /*
  * mount traversal - out-of-line part.  One note on ->d_flags accesses -
  * dentries are pinned but not locked here, so negative dentry can go
@@ -1583,7 +1598,8 @@ static int follow_automount(struct path *path, int *count, unsigned lookup_flags
  * sufficient for ->d_inode and ->d_flags consistency.
  */
 static int __traverse_mounts(struct path *path, unsigned flags, bool *jumped,
-			     int *count, unsigned lookup_flags)
+			     int *count, unsigned lookup_flags,
+			     enum walk_flags walk_flags)
 {
 	struct vfsmount *mnt = path->mnt;
 	bool need_mntput = false;
@@ -1622,6 +1638,11 @@ static int __traverse_mounts(struct path *path, unsigned flags, bool *jumped,
 			}
 		}
 
+		if (!(walk_flags & WALK_HELD) && mountpoint_uncovered(path)) {
+			ret = -ESTALE;
+			break;
+		}
+
 		if (!(flags & DCACHE_NEED_AUTOMOUNT))
 			break;
 
@@ -1644,7 +1665,8 @@ static int __traverse_mounts(struct path *path, unsigned flags, bool *jumped,
 }
 
 static inline int traverse_mounts(struct path *path, bool *jumped,
-				  int *count, unsigned lookup_flags)
+				  int *count, unsigned lookup_flags,
+				  enum walk_flags walk_flags)
 {
 	unsigned flags = smp_load_acquire(&path->dentry->d_flags);
 
@@ -1655,7 +1677,8 @@ static inline int traverse_mounts(struct path *path, bool *jumped,
 			return -ENOENT;
 		return 0;
 	}
-	return __traverse_mounts(path, flags, jumped, count, lookup_flags);
+	return __traverse_mounts(path, flags, jumped, count, lookup_flags,
+				 walk_flags);
 }
 
 int follow_down_one(struct path *path)
@@ -1683,7 +1706,7 @@ int follow_down(struct path *path, unsigned int flags)
 {
 	struct vfsmount *mnt = path->mnt;
 	bool jumped;
-	int ret = traverse_mounts(path, &jumped, NULL, flags);
+	int ret = traverse_mounts(path, &jumped, NULL, flags, 0);
 
 	if (path->mnt != mnt)
 		mntput(mnt);
@@ -1737,7 +1760,7 @@ static bool __follow_mount_rcu(struct nameidata *nd, struct path *path)
 }
 
 static inline int handle_mounts(struct nameidata *nd, struct dentry *dentry,
-			  struct path *path)
+			  struct path *path, enum walk_flags flags)
 {
 	bool jumped;
 	int ret;
@@ -1757,7 +1780,8 @@ static inline int handle_mounts(struct nameidata *nd, struct dentry *dentry,
 		if (unlikely(!try_to_unlazy_next(nd, dentry)))
 			return -ECHILD;
 	}
-	ret = traverse_mounts(path, &jumped, &nd->total_link_count, nd->flags);
+	ret = traverse_mounts(path, &jumped, &nd->total_link_count, nd->flags,
+			      flags);
 	if (jumped)
 		nd->state |= ND_JUMPED;
 	if (unlikely(ret)) {
@@ -2028,10 +2052,8 @@ static int reserve_stack(struct nameidata *nd, struct path *link)
 	return -ENOMEM;
 }
 
-enum {WALK_TRAILING = 1, WALK_MORE = 2, WALK_NOFOLLOW = 4};
-
 static noinline const char *pick_link(struct nameidata *nd, struct path *link,
-		     struct inode *inode, int flags)
+		     struct inode *inode, enum walk_flags flags)
 {
 	struct saved *last;
 	const char *res;
@@ -2120,14 +2142,14 @@ all_done: // pure jump
  *
  * NOTE: dentry must be what nd->next_seq had been sampled from.
  */
-static noinline const char *step_into_slowpath(struct nameidata *nd, int flags,
-		     struct dentry *dentry)
+static noinline const char *step_into_slowpath(struct nameidata *nd,
+		     enum walk_flags flags, struct dentry *dentry)
 {
 	struct path path;
 	struct inode *inode;
 	int err;
 
-	err = handle_mounts(nd, dentry, &path);
+	err = handle_mounts(nd, dentry, &path, flags);
 	if (unlikely(err < 0))
 		return ERR_PTR(err);
 	inode = path.dentry->d_inode;
@@ -2153,8 +2175,8 @@ static noinline const char *step_into_slowpath(struct nameidata *nd, int flags,
 	return pick_link(nd, &path, inode, flags);
 }
 
-static __always_inline const char *step_into(struct nameidata *nd, int flags,
-                    struct dentry *dentry)
+static __always_inline const char *step_into(struct nameidata *nd,
+		    enum walk_flags flags, struct dentry *dentry)
 {
 	/*
 	 * In the common case we are in rcu-walk and traversing over a non-mounted on
@@ -2267,7 +2289,7 @@ static const char *handle_dots(struct nameidata *nd, enum last_type type)
 			parent = follow_dotdot(nd);
 		if (IS_ERR(parent))
 			return ERR_CAST(parent);
-		error = step_into(nd, WALK_NOFOLLOW, parent);
+		error = step_into(nd, WALK_NOFOLLOW | WALK_HELD, parent);
 		if (unlikely(error))
 			return error;
 
@@ -2288,7 +2310,8 @@ static const char *handle_dots(struct nameidata *nd, enum last_type type)
 	return NULL;
 }
 
-static __always_inline const char *walk_component(struct nameidata *nd, int flags)
+static __always_inline const char *walk_component(struct nameidata *nd,
+						  enum walk_flags flags)
 {
 	struct dentry *dentry;
 	/*
@@ -2833,7 +2856,8 @@ static int handle_lookup_down(struct nameidata *nd)
 	if (!(nd->flags & LOOKUP_RCU))
 		dget(nd->path.dentry);
 	nd->next_seq = nd->seq;
-	return PTR_ERR(step_into(nd, WALK_NOFOLLOW, nd->path.dentry));
+	return PTR_ERR(step_into(nd, WALK_NOFOLLOW | WALK_HELD,
+				 nd->path.dentry));
 }
 
 /* Returns 0 and nd will be valid on success; Returns error, otherwise. */
