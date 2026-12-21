@@ -2906,7 +2906,7 @@ static inline int print_hex_value(int width, int *printed, char *delim, unsigned
 	char *sep = (*printed)++ ? delim : "";
 
 	if (width <= 32)
-		return sprintf(outp, "%s%08llx", sep, value);
+		return sprintf(outp, "%s%08x", sep, (unsigned int)value);
 	else
 		return sprintf(outp, "%s%016llx", sep, value);
 }
