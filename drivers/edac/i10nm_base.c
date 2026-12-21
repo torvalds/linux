@@ -588,15 +588,9 @@ static bool i10nm_imc_absent(struct skx_imc *imc)
 	}
 }
 
-static int i10nm_get_ddr_munits(void)
+static int i10nm_get_common_munits(void)
 {
-	struct pci_dev *mdev;
-	void __iomem *mbase;
-	unsigned long size;
 	struct skx_dev *d;
-	int i, lmc, j = 0;
-	u32 reg, off;
-	u64 base;
 
 	list_for_each_entry(d, i10nm_edac_list, list) {
 		d->util_all = pci_get_dev_wrapper(d->seg, d->bus[res_cfg->util_all_bdf.bus],
@@ -610,7 +604,22 @@ static int i10nm_get_ddr_munits(void)
 					       res_cfg->uracu_bdf.fun);
 		if (!d->uracu)
 			return -ENODEV;
+	}
 
+	return 0;
+}
+
+static int i10nm_get_ddr_munits(void)
+{
+	struct pci_dev *mdev;
+	void __iomem *mbase;
+	unsigned long size;
+	struct skx_dev *d;
+	int i, lmc, j = 0;
+	u32 reg, off;
+	u64 base;
+
+	list_for_each_entry(d, i10nm_edac_list, list) {
 		if (I10NM_GET_SCK_BAR(d, reg)) {
 			i10nm_printk(KERN_ERR, "Failed to socket bar\n");
 			return -ENODEV;
@@ -970,6 +979,10 @@ static int __init i10nm_init(void)
 
 	mem_cfg_2lm = i10nm_check_2lm(cfg);
 	skx_set_mem_cfg(mem_cfg_2lm);
+
+	rc = i10nm_get_common_munits();
+	if (rc < 0)
+		goto fail;
 
 	rc = i10nm_get_ddr_munits();
 

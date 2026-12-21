@@ -356,6 +356,7 @@ static struct work_struct ecclog_work;
 
 /* Wildcat Lake */
 #define DID_WCL_SKU1	0xfd00
+#define DID_WCL_SKU2	0xfd05
 
 /* Nova Lake-H/HX */
 #define DID_NVL_H_SKU1	0xd701
@@ -1003,6 +1004,7 @@ static struct pci_device_id igen6_pci_tbl[] = {
 	{ PCI_VDEVICE(INTEL, DID_ARL_UH_SKU2), .driver_data = (kernel_ulong_t)&mtl_p_cfg },
 	{ PCI_VDEVICE(INTEL, DID_ARL_UH_SKU3), .driver_data = (kernel_ulong_t)&mtl_p_cfg },
 	{ PCI_VDEVICE(INTEL, DID_WCL_SKU1), .driver_data = (kernel_ulong_t)&mtl_p_cfg },
+	{ PCI_VDEVICE(INTEL, DID_WCL_SKU2), .driver_data = (kernel_ulong_t)&mtl_p_cfg },
 	{ PCI_VDEVICE(INTEL, DID_PTL_H_SKU1), .driver_data = (kernel_ulong_t)&ptl_h_cfg },
 	{ PCI_VDEVICE(INTEL, DID_PTL_H_SKU2), .driver_data = (kernel_ulong_t)&ptl_h_cfg },
 	{ PCI_VDEVICE(INTEL, DID_PTL_H_SKU3), .driver_data = (kernel_ulong_t)&ptl_h_cfg },
@@ -1948,7 +1950,9 @@ static int igen6_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	igen6_debug_setup();
 	return 0;
 fail4:
-	unregister_nmi_handler(NMI_SERR, IGEN6_NMI_NAME);
+	unregister_err_handler();
+	irq_work_sync(&ecclog_irq_work);
+	flush_work(&ecclog_work);
 fail3:
 	gen_pool_destroy(ecclog_pool);
 fail2:
