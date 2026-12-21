@@ -1227,6 +1227,38 @@ void pagefault_out_of_memory(void)
 		pr_warn("Huh VM_FAULT_OOM leaked out to the #PF handler. Retrying PF\n");
 }
 
+#ifdef CONFIG_MMU
+/*
+ * A reap hits each process that shares @mm. Check whether current may kill
+ * @task, and each other process that shares @mm with it. A kernel thread that
+ * uses @mm does not count, as in __oom_kill_process().
+ */
+static int may_kill_mm_users(struct task_struct *task, struct mm_struct *mm)
+{
+	struct task_struct *p;
+	int ret;
+
+	ret = may_kill_task(task);
+	if (ret)
+		return ret;
+
+	scoped_guard(rcu) {
+		for_each_process(p) {
+			if (same_thread_group(task, p) ||
+			    (p->flags & PF_KTHREAD) ||
+			    !process_shares_mm(p, mm))
+				continue;
+			ret = may_kill_task(p);
+			/* The reap does not hit a process that is gone */
+			if (ret && ret != -ESRCH)
+				return ret;
+		}
+	}
+
+	return 0;
+}
+#endif
+
 SYSCALL_DEFINE2(process_mrelease, int, pidfd, unsigned int, flags)
 {
 #ifdef CONFIG_MMU
@@ -1267,6 +1299,15 @@ SYSCALL_DEFINE2(process_mrelease, int, pidfd, unsigned int, flags)
 	task_unlock(p);
 
 	if (!reap)
+		goto drop_mm;
+
+	/*
+	 * The exit path still reads the memory that goes away here, such as the
+	 * robust futex lists, and other processes wait for what it does with
+	 * them. So this is left to those who may kill the target.
+	 */
+	ret = may_kill_mm_users(task, mm);
+	if (ret)
 		goto drop_mm;
 
 	if (mmap_read_lock_killable(mm)) {

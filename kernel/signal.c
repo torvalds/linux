@@ -4025,25 +4025,31 @@ SYSCALL_DEFINE2(kill, pid_t, pid, int, sig)
 	return kill_something_info(sig, SEND_SIG_NOINFO, pid);
 }
 
-/*
- * Verify that the signaler and signalee either are in the same pid namespace
- * or that the signaler's pid namespace is an ancestor of the signalee's pid
- * namespace.
+/**
+ * may_kill_task - check whether current may send SIGKILL to a process
+ * @p: a task of that process
+ *
+ * This makes the checks that pidfd_send_signal() makes for a SIGKILL to the
+ * process, and sends nothing. It is for a caller that acts on a process in a
+ * way that is left to those who may kill it.
+ *
+ * Return: 0 if current may send the signal, else the error that
+ * pidfd_send_signal() returns.
  */
-static bool access_pidfd_pidns(struct pid *pid)
+int may_kill_task(struct task_struct *p)
 {
-	struct pid_namespace *active = task_active_pid_ns(current);
-	struct pid_namespace *p = ns_of_pid(pid);
+	struct pid *pid;
 
-	for (;;) {
-		if (!p)
-			return false;
-		if (p == active)
-			break;
-		p = p->parent;
-	}
+	guard(rcu)();
 
-	return true;
+	pid = task_tgid(p);
+	if (!pid)
+		return -ESRCH;
+
+	if (!pid_in_current_pidns(pid))
+		return -EINVAL;
+
+	return check_kill_permission(SIGKILL, SEND_SIG_NOINFO, p);
 }
 
 static int copy_siginfo_from_user_any(kernel_siginfo_t *kinfo,
@@ -4166,7 +4172,7 @@ SYSCALL_DEFINE4(pidfd_send_signal, int, pidfd, int, sig,
 		if (IS_ERR(pid))
 			return PTR_ERR(pid);
 
-		if (!access_pidfd_pidns(pid))
+		if (!pid_in_current_pidns(pid))
 			return -EINVAL;
 
 		/* Infer scope from the type of pidfd. */

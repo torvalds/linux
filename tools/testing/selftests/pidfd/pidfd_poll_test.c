@@ -31,6 +31,9 @@ int main(int argc, char **argv)
 
 	fds.events = POLLIN;
 
+	ksft_print_header();
+	ksft_set_plan(1);
+
 	if (argc > 2)
 		ksft_exit_fail_msg("Unexpected command line argument\n");
 

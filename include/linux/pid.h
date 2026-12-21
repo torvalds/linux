@@ -239,6 +239,7 @@ static inline pid_t pid_nr(struct pid *pid)
 
 pid_t pid_nr_ns(struct pid *pid, struct pid_namespace *ns);
 pid_t pid_vnr(struct pid *pid);
+bool pid_in_current_pidns(const struct pid *pid);
 
 /*
  * Needs tasklist_lock if type > PIDTYPE_TGID. A lockless reader can:

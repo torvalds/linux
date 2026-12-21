@@ -196,6 +196,10 @@
 #define PIDFD_THREAD O_EXCL
 #endif
 
+#ifndef PIDFD_GETFD_NO_SHARED_FILES
+#define PIDFD_GETFD_NO_SHARED_FILES (1UL << 0) /* Fail if target shares caller's fd table */
+#endif
+
 struct pidfd_info {
 	__u64 mask;
 	__u64 cgroupid;
@@ -215,6 +219,7 @@ struct pidfd_info {
 		__u32 coredump_mask;
 		__u32 coredump_signal;
 		__u32 coredump_code;
+		__u32 coredump_pad;
 	};
 	__u64 supported_mask;
 };
