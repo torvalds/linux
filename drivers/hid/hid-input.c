@@ -291,6 +291,7 @@ __s32 hidinput_calc_abs_res(const struct hid_field *field, __u16 code)
 	case ABS_WHEEL:
 	case ABS_TILT_X:
 	case ABS_TILT_Y:
+	case ABS_TWIST:
 		if (field->unit == 0x14) {		/* If degrees */
 			/* Convert to radians */
 			prev = logical_extents;
@@ -562,11 +563,11 @@ static int hidinput_setup_battery(struct hid_device *dev, unsigned report_type,
 	if (quirks & HID_BATTERY_QUIRK_IGNORE)
 		return 0;
 
-	bat = devm_kzalloc(&dev->dev, sizeof(*bat), GFP_KERNEL);
+	bat = devm_kzalloc_obj(&dev->dev, *bat);
 	if (!bat)
 		return -ENOMEM;
 
-	psy_desc = devm_kzalloc(&dev->dev, sizeof(*psy_desc), GFP_KERNEL);
+	psy_desc = devm_kzalloc_obj(&dev->dev, *psy_desc);
 	if (!psy_desc) {
 		error = -ENOMEM;
 		goto err_free_bat;
@@ -1062,6 +1063,10 @@ static void hidinput_configure_usage(struct hid_input *hidinput, struct hid_fiel
 
 		case 0x3e: /* Y Tilt */
 			map_abs_clear(ABS_TILT_Y);
+			break;
+
+		case 0x41: /* Twist */
+			map_abs_clear(ABS_TWIST);
 			break;
 
 		case 0x33: /* Touch */
