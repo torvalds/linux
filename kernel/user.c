@@ -30,10 +30,6 @@ struct binfmt_misc init_binfmt_misc = {
 EXPORT_SYMBOL_GPL(init_binfmt_misc);
 #endif
 
-/*
- * userns count is 1 for root user, 1 for init_uts_ns,
- * and 1 for... ?
- */
 struct user_namespace init_user_ns = {
 	.ns = NS_COMMON_INIT(init_user_ns),
 	.uid_map = {

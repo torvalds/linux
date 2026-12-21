@@ -121,7 +121,10 @@ void free_pid(struct pid *pid)
 	for (i = 0; i <= pid->level; i++) {
 		struct upid *upid = pid->numbers + i;
 		struct pid_namespace *ns = upid->ns;
-		switch (--ns->pid_allocated) {
+		unsigned int nr_allocated = ns->pid_allocated - 1;
+
+		WRITE_ONCE(ns->pid_allocated, nr_allocated);
+		switch (nr_allocated) {
 		case 2:
 		case 1:
 			/* When all that is left in the pid namespace
@@ -331,7 +334,8 @@ struct pid *alloc_pid(struct pid_namespace *ns, pid_t *arg_set_tid,
 	for (upid = pid->numbers + ns->level; upid >= pid->numbers; --upid) {
 		/* Make the PID visible to find_pid_ns. */
 		idr_replace(&upid->ns->idr, pid, upid->nr);
-		upid->ns->pid_allocated++;
+		WRITE_ONCE(upid->ns->pid_allocated,
+			   upid->ns->pid_allocated + 1);
 	}
 	spin_unlock(&pidmap_lock);
 	idr_preload_end();
@@ -363,7 +367,7 @@ out_abort:
 void disable_pid_allocation(struct pid_namespace *ns)
 {
 	spin_lock(&pidmap_lock);
-	ns->pid_allocated &= ~PIDNS_ADDING;
+	WRITE_ONCE(ns->pid_allocated, ns->pid_allocated & ~PIDNS_ADDING);
 	spin_unlock(&pidmap_lock);
 }
 
