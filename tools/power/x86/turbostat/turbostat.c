@@ -3837,6 +3837,24 @@ void format_all_counters(PER_THREAD_PARAMS)
 #define DELTA_WRAP32(new, old)			\
 	old = ((((unsigned long long)new << 32) - ((unsigned long long)old << 32)) >> 32);
 
+static unsigned long long delta_counter(unsigned long long new, unsigned long long old,
+					enum counter_format format)
+{
+	if (format == FORMAT_RAW || format == FORMAT_AVERAGE)
+		return new;
+
+	return new - old;
+}
+
+static enum counter_format pmt_delta_format(const struct pmt_counter *pmt)
+{
+	/* Residency percentages use the ticks elapsed during the interval. */
+	if (pmt->type != PMT_TYPE_RAW && pmt->format == FORMAT_AVERAGE)
+		return FORMAT_DELTA;
+
+	return pmt->format;
+}
+
 int delta_package(struct pkg_data *new, struct pkg_data *old)
 {
 	int i;
@@ -3894,30 +3912,16 @@ int delta_package(struct pkg_data *new, struct pkg_data *old)
 	old->rapl_pkg_perf_status.raw_value = new->rapl_pkg_perf_status.raw_value - old->rapl_pkg_perf_status.raw_value;
 	old->rapl_dram_perf_status.raw_value = new->rapl_dram_perf_status.raw_value - old->rapl_dram_perf_status.raw_value;
 
-	for (i = 0, mp = sys.pp; mp; i++, mp = mp->next) {
-		if (mp->format == FORMAT_RAW)
-			old->counter[i] = new->counter[i];
-		else if (mp->format == FORMAT_AVERAGE)
-			old->counter[i] = new->counter[i];
-		else
-			old->counter[i] = new->counter[i] - old->counter[i];
-	}
+	for (i = 0, mp = sys.pp; mp; i++, mp = mp->next)
+		old->counter[i] = delta_counter(new->counter[i], old->counter[i], mp->format);
 
-	for (i = 0, pp = sys.perf_pp; pp; i++, pp = pp->next) {
-		if (pp->format == FORMAT_RAW)
-			old->perf_counter[i] = new->perf_counter[i];
-		else if (pp->format == FORMAT_AVERAGE)
-			old->perf_counter[i] = new->perf_counter[i];
-		else
-			old->perf_counter[i] = new->perf_counter[i] - old->perf_counter[i];
-	}
+	for (i = 0, pp = sys.perf_pp; pp; i++, pp = pp->next)
+		old->perf_counter[i] = delta_counter(new->perf_counter[i], old->perf_counter[i],
+						     pp->format);
 
-	for (i = 0, ppmt = sys.pmt_pp; ppmt; i++, ppmt = ppmt->next) {
-		if (ppmt->format == FORMAT_RAW)
-			old->pmt_counter[i] = new->pmt_counter[i];
-		else
-			old->pmt_counter[i] = new->pmt_counter[i] - old->pmt_counter[i];
-	}
+	for (i = 0, ppmt = sys.pmt_pp; ppmt; i++, ppmt = ppmt->next)
+		old->pmt_counter[i] = delta_counter(new->pmt_counter[i], old->pmt_counter[i],
+						    pmt_delta_format(ppmt));
 
 	return 0;
 }
@@ -3938,26 +3942,16 @@ void delta_core(struct core_data *new, struct core_data *old)
 
 	DELTA_WRAP32(new->core_energy.raw_value, old->core_energy.raw_value);
 
-	for (i = 0, mp = sys.cp; mp; i++, mp = mp->next) {
-		if (mp->format == FORMAT_RAW || mp->format == FORMAT_AVERAGE)
-			old->counter[i] = new->counter[i];
-		else
-			old->counter[i] = new->counter[i] - old->counter[i];
-	}
+	for (i = 0, mp = sys.cp; mp; i++, mp = mp->next)
+		old->counter[i] = delta_counter(new->counter[i], old->counter[i], mp->format);
 
-	for (i = 0, pp = sys.perf_cp; pp; i++, pp = pp->next) {
-		if (pp->format == FORMAT_RAW)
-			old->perf_counter[i] = new->perf_counter[i];
-		else
-			old->perf_counter[i] = new->perf_counter[i] - old->perf_counter[i];
-	}
+	for (i = 0, pp = sys.perf_cp; pp; i++, pp = pp->next)
+		old->perf_counter[i] = delta_counter(new->perf_counter[i], old->perf_counter[i],
+						     pp->format);
 
-	for (i = 0, ppmt = sys.pmt_cp; ppmt; i++, ppmt = ppmt->next) {
-		if (ppmt->format == FORMAT_RAW)
-			old->pmt_counter[i] = new->pmt_counter[i];
-		else
-			old->pmt_counter[i] = new->pmt_counter[i] - old->pmt_counter[i];
-	}
+	for (i = 0, ppmt = sys.pmt_cp; ppmt; i++, ppmt = ppmt->next)
+		old->pmt_counter[i] = delta_counter(new->pmt_counter[i], old->pmt_counter[i],
+						    pmt_delta_format(ppmt));
 }
 
 int soft_c1_residency_display(int bic)
@@ -4061,26 +4055,16 @@ int delta_thread(struct thread_data *new, struct thread_data *old, struct core_d
 	if (DO_BIC(BIC_L2_HIT))
 		old->l2.hits = new->l2.hits - old->l2.hits;
 
-	for (i = 0, mp = sys.tp; mp; i++, mp = mp->next) {
-		if (mp->format == FORMAT_RAW || mp->format == FORMAT_AVERAGE)
-			old->counter[i] = new->counter[i];
-		else
-			old->counter[i] = new->counter[i] - old->counter[i];
-	}
+	for (i = 0, mp = sys.tp; mp; i++, mp = mp->next)
+		old->counter[i] = delta_counter(new->counter[i], old->counter[i], mp->format);
 
-	for (i = 0, pp = sys.perf_tp; pp; i++, pp = pp->next) {
-		if (pp->format == FORMAT_RAW)
-			old->perf_counter[i] = new->perf_counter[i];
-		else
-			old->perf_counter[i] = new->perf_counter[i] - old->perf_counter[i];
-	}
+	for (i = 0, pp = sys.perf_tp; pp; i++, pp = pp->next)
+		old->perf_counter[i] = delta_counter(new->perf_counter[i], old->perf_counter[i],
+						     pp->format);
 
-	for (i = 0, ppmt = sys.pmt_tp; ppmt; i++, ppmt = ppmt->next) {
-		if (ppmt->format == FORMAT_RAW)
-			old->pmt_counter[i] = new->pmt_counter[i];
-		else
-			old->pmt_counter[i] = new->pmt_counter[i] - old->pmt_counter[i];
-	}
+	for (i = 0, ppmt = sys.pmt_tp; ppmt; i++, ppmt = ppmt->next)
+		old->pmt_counter[i] = delta_counter(new->pmt_counter[i], old->pmt_counter[i],
+						    pmt_delta_format(ppmt));
 
 	return 0;
 }

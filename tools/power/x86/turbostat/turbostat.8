@@ -64,13 +64,17 @@ name as necessary to disambiguate it from others is necessary.  Note that option
 	name="name_string"
 		For column header.
 
-	type={\fBraw\fP}
+	type={\fBraw\fP | \fBtxtal_time\fP | \fBtcore_clock\fP}
 		'raw' shows the counter contents in hex.
+		'txtal_time' and 'tcore_clock' show percent residency.
 		default: raw
 
-	format={\fBraw\fP | \fBdelta\fP}
-		'raw' shows the counter contents in hex.
-		'delta' shows the difference in values during the measurement interval.
+	format={\fBraw\fP | \fBdelta\fP | \fBaverage\fP}
+		'raw' uses the latest reading.
+		'delta' uses the change over the measurement interval.
+		'average' shows the latest reading for type=raw and the
+		mean across domains in the summary.  For residency
+		counters, it uses the interval delta.
 		default: raw
 
 	domain={\fBcpu%u\fP | \fBcore%u\fP | \fBpackage%u\fP}
