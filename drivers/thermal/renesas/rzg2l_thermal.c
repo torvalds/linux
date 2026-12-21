@@ -140,12 +140,12 @@ static int rzg2l_thermal_init(struct rzg2l_thermal_priv *priv)
 				  RZG2L_TSU_SS_TIMEOUT_US);
 }
 
-static void rzg2l_thermal_reset_assert_pm_disable_put(struct platform_device *pdev)
+static void rzg2l_thermal_reset_assert_pm_disable_put(void *data)
 {
-	struct rzg2l_thermal_priv *priv = dev_get_drvdata(&pdev->dev);
+	struct rzg2l_thermal_priv *priv = data;
 
-	pm_runtime_put(&pdev->dev);
-	pm_runtime_disable(&pdev->dev);
+	pm_runtime_put(priv->dev);
+	pm_runtime_disable(priv->dev);
 	reset_control_assert(priv->rstc);
 }
 
@@ -154,7 +154,6 @@ static void rzg2l_thermal_remove(struct platform_device *pdev)
 	struct rzg2l_thermal_priv *priv = dev_get_drvdata(&pdev->dev);
 
 	thermal_remove_hwmon_sysfs(priv->zone);
-	rzg2l_thermal_reset_assert_pm_disable_put(pdev);
 }
 
 static int rzg2l_thermal_probe(struct platform_device *pdev)
@@ -185,6 +184,12 @@ static int rzg2l_thermal_probe(struct platform_device *pdev)
 	pm_runtime_enable(dev);
 	pm_runtime_get_sync(dev);
 
+	ret = devm_add_action_or_reset(dev,
+				       rzg2l_thermal_reset_assert_pm_disable_put,
+				       priv);
+	if (ret)
+		return ret;
+
 	priv->calib0 = rzg2l_thermal_read(priv, OTPTSUTRIM_REG(0));
 	if (priv->calib0 & OTPTSUTRIM_EN_MASK)
 		priv->calib0 &= OTPTSUTRIM_MASK;
@@ -199,32 +204,24 @@ static int rzg2l_thermal_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, priv);
 	ret = rzg2l_thermal_init(priv);
-	if (ret) {
-		dev_err(dev, "Failed to start TSU");
-		goto err;
-	}
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to start TSU\n");
 
 	zone = devm_thermal_of_zone_register(dev, 0, priv,
 					     &rzg2l_tz_of_ops);
-	if (IS_ERR(zone)) {
-		dev_err(dev, "Can't register thermal zone");
-		ret = PTR_ERR(zone);
-		goto err;
-	}
+	if (IS_ERR(zone))
+		return dev_err_probe(dev, PTR_ERR(zone),
+				     "Can't register thermal zone\n");
 
 	priv->zone = zone;
 	ret = thermal_add_hwmon_sysfs(priv->zone);
 	if (ret)
-		goto err;
+		return ret;
 
 	dev_dbg(dev, "TSU probed with %s calibration values",
 		rzg2l_thermal_read(priv, OTPTSUTRIM_REG(0)) ?  "hw" : "sw");
 
 	return 0;
-
-err:
-	rzg2l_thermal_reset_assert_pm_disable_put(pdev);
-	return ret;
 }
 
 static const struct of_device_id rzg2l_thermal_dt_ids[] = {

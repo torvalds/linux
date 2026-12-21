@@ -459,8 +459,11 @@ static int proc_thermal_pci_resume(struct device *dev)
 	pci_info = proc_priv->priv_data;
 
 	if (pci_info->stored_thres) {
+		int tjmax;
+
+		proc_thermal_mmio_read(pci_info, PROC_THERMAL_MMIO_TJMAX, &tjmax);
 		proc_thermal_mmio_write(pci_info, PROC_THERMAL_MMIO_THRES_0,
-					 pci_info->stored_thres / 1000);
+					tjmax - pci_info->stored_thres / 1000);
 		proc_thermal_mmio_write(pci_info, PROC_THERMAL_MMIO_INT_ENABLE_0, 1);
 	}
 
