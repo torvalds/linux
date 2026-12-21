@@ -174,11 +174,11 @@ static void fuse_dentry_tree_work(struct work_struct *work)
 
 			rb_erase(&fd->node, &dentry_hash[i].tree);
 			RB_CLEAR_NODE(&fd->node);
-			spin_lock(&fd->dentry->d_lock);
+			d_lock_users(fd->dentry);
 			/* If dentry is still referenced, let next dput release it */
 			fd->dentry->d_flags |= DCACHE_OP_DELETE;
 			__move_to_shrink_list(fd->dentry, &dispose);
-			spin_unlock(&fd->dentry->d_lock);
+			d_unlock_users(fd->dentry);
 			if (need_resched()) {
 				spin_unlock(&dentry_hash[i].lock);
 				cond_resched();
