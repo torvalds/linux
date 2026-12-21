@@ -124,14 +124,6 @@ vmxnet3_tq_stopped(struct vmxnet3_tx_queue *tq, struct vmxnet3_adapter *adapter)
 
 
 static void
-vmxnet3_tq_start(struct vmxnet3_tx_queue *tq, struct vmxnet3_adapter *adapter)
-{
-	tq->stopped = false;
-	netif_start_subqueue(adapter->netdev, tq - adapter->tx_queue);
-}
-
-
-static void
 vmxnet3_tq_wake(struct vmxnet3_tx_queue *tq, struct vmxnet3_adapter *adapter)
 {
 	tq->stopped = false;
@@ -219,8 +211,8 @@ vmxnet3_check_link(struct vmxnet3_adapter *adapter, bool affectTxQueue)
 
 		if (affectTxQueue) {
 			for (i = 0; i < adapter->num_tx_queues; i++)
-				vmxnet3_tq_start(&adapter->tx_queue[i],
-						 adapter);
+				vmxnet3_tq_wake(&adapter->tx_queue[i],
+						adapter);
 		}
 	} else {
 		netdev_info(adapter->netdev, "NIC Link is Down\n");
