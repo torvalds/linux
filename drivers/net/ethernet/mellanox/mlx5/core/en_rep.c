@@ -871,6 +871,9 @@ static void mlx5e_build_rep_params(struct net_device *netdev)
 	if (!mlx5e_is_uplink_rep(priv) && mlx5_core_is_ecpf(mdev))
 		params->log_rq_mtu_frames = MLX5E_REP_PARAMS_DEF_LOG_RQ_SIZE;
 
+	params->packet_merge.timeout =
+		mlx5e_choose_lro_timeout(mdev, MLX5E_DEFAULT_LRO_TIMEOUT);
+
 	/* If netdev is already registered (e.g. move from nic profile to uplink,
 	 * RTNL and the netdev instance lock must be held before triggering
 	 * netdev notifiers.
