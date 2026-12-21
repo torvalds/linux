@@ -245,6 +245,9 @@ struct super_block {
 	/* Read-only state of the superblock is being changed */
 	int					s_readonly_remount;
 
+	/* SB_STATE_* bits, set with set_bit() and never cleared */
+	unsigned long				s_state;
+
 	/* per-sb errseq_t for reporting writeback errors via syncfs */
 	errseq_t s_wb_err;
 
@@ -362,5 +365,21 @@ struct super_block {
 #define SB_I_MULTIROOT	0x00010000	/* Multiple roots to the dentry tree */
 #define SB_I_NO_ATOMIC_MKDIR	0x00020000 /* no O_CREAT|O_DIRECTORY on this fs */
 #define SB_I_PSEUDO	0x00040000	/* regular files are kernel interfaces, not storage */
+
+/*
+ * sb->s_state bit numbers. Set with set_bit() from any context without
+ * s_umount and never cleared, so they can be tested without any ordering
+ * against the setter. Unlike SB_RDONLY which only changes under s_umount in
+ * reconfigure_super().
+ */
+enum sb_state_bits {
+	/*
+	 * An error made the filesystem read-only. The VFS refuses modifications
+	 * with EROFS, a remount to read-write and a new freeze until umount and
+	 * doesn't sync the superblock anymore. The filesystem still has to
+	 * refuse what doesn't pass through the VFS, see sb_emergency_ro().
+	 */
+	SB_STATE_EMERGENCY_RO = 0,
+};
 
 #endif /* _LINUX_FS_SUPER_TYPES_H */
