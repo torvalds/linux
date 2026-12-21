@@ -1404,7 +1404,8 @@ config HID_PULSAR
 	  Provides battery level, voltage, and charging status
 	  monitoring via the power supply framework.
 
-	  Additional supported devices: Kysona M600, ATK VXE R1 SE+
+	  Additional supported devices: Kysona M600, ATK VXE R1 SE+,
+	  Akko Gaming Mouse.
 
 config HID_WACOM
 	tristate "Wacom Intuos/Graphire tablet support (USB)"

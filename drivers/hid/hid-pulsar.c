@@ -14,6 +14,8 @@
  *		- VXE R1 SE+
  *	- VXE
  *		- Dragonfly R1 Pro
+ *	- Akko
+ *		- Gaming Mouse
  *
  * Copyright (c) 2026 Nikolas Koesling
  */
@@ -59,6 +61,7 @@ enum dev_type {
 	TYPE_KYSONA,
 	TYPE_ATK,
 	TYPE_VXE,
+	TYPE_AKKO,
 };
 
 /* ----- structs ----- */
@@ -148,7 +151,14 @@ static int exec_cmd(struct pulsar_data *drvdata, const u8 *payload,
 
 	if (atomic_read(&drvdata->stopping)) {
 		ret = -ENODEV;
-		goto out;
+		goto out_unlock;
+	}
+
+	ret = hid_hw_power(hdev, PM_HINT_FULLON);
+	if (ret < 0) {
+		hid_err(hdev, "failed to power device for command 0x%02x: %d\n",
+			payload[1], ret);
+		goto out_unlock;
 	}
 
 	spin_lock_irqsave(&drvdata->raw_event_lock, flags);
@@ -164,7 +174,7 @@ static int exec_cmd(struct pulsar_data *drvdata, const u8 *payload,
 		spin_unlock_irqrestore(&drvdata->raw_event_lock, flags);
 		hid_err(hdev, "failed to send command 0x%02x: %d\n",
 			payload[1], ret);
-		goto out;
+		goto out_power;
 	}
 
 	timeout = wait_for_completion_timeout(&drvdata->response_ready,
@@ -175,7 +185,7 @@ static int exec_cmd(struct pulsar_data *drvdata, const u8 *payload,
 		drvdata->pending_event = CMD_NONE;
 		spin_unlock_irqrestore(&drvdata->raw_event_lock, flags);
 		ret = -ETIMEDOUT;
-		goto out;
+		goto out_power;
 	}
 
 	spin_lock_irqsave(&drvdata->raw_event_lock, flags);
@@ -190,11 +200,13 @@ static int exec_cmd(struct pulsar_data *drvdata, const u8 *payload,
 			"invalid checksum in response: 0x%02x (expected 0x%02x)\n",
 			response[USB_PAYLOAD_LEN - 1], checksum);
 		ret = -EIO;
-		goto out;
+		goto out_power;
 	}
 
 	ret = 0;
-out:
+out_power:
+	hid_hw_power(hdev, PM_HINT_NORMAL);
+out_unlock:
 	mutex_unlock(&drvdata->lock_cmd);
 	return ret;
 }
@@ -378,8 +390,10 @@ static int battery_get_property(struct power_supply *psy,
 		val->intval = drvdata->battery.voltage * 1000;
 		break;
 	case POWER_SUPPLY_PROP_PRESENT:
-	case POWER_SUPPLY_PROP_ONLINE:
 		val->intval = drvdata->battery.available;
+		break;
+	case POWER_SUPPLY_PROP_ONLINE:
+		val->intval = 1;
 		break;
 	case POWER_SUPPLY_PROP_SCOPE:
 		val->intval = POWER_SUPPLY_SCOPE_DEVICE;
@@ -748,6 +762,10 @@ static const struct hid_device_id pulsar_table[] = {
 	  .driver_data = TYPE_VXE },
 	{ HID_USB_DEVICE(USB_VENDOR_ID_VXE, USB_DEVICE_ID_VXE_DRAGONFLY_R1_PRO_WIRED),
 	  .driver_data = TYPE_VXE },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_AKKO, USB_DEVICE_ID_AKKO_WIRED),
+	  .driver_data = TYPE_AKKO },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_AKKO, USB_DEVICE_ID_AKKO_8K_DONGLE),
+	  .driver_data = TYPE_AKKO },
 	{ }
 };
 
