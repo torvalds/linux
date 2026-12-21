@@ -1230,10 +1230,12 @@ config STEAM_FF
 config HID_STEELSERIES
 	tristate "Steelseries devices support"
 	depends on USB_HID
+	select POWER_SUPPLY
 	help
-	Support for Steelseries SRW-S1 steering wheel, and the Steelseries
-	Arctis 1 Wireless for XBox, Arctis 7 (2018), Arctis 9, and Arctis
-	Nova headsets.
+	Support for Steelseries SRW-S1 steering wheel, the Steelseries
+	Arctis 1 Wireless for XBox, Arctis 7 (2018), Arctis 9, Arctis Pro
+	Wireless and Arctis Nova headsets, and battery reporting for the
+	Rival 3 Wireless mouse.
 
 config HID_SUNPLUS
 	tristate "Sunplus wireless desktop"
