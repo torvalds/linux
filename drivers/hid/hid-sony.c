@@ -94,9 +94,17 @@
 #define GHL_GUITAR_POKE_INTERVAL 8 /* In seconds */
 #define GUITAR_TILT_USAGE 44
 
-#define TURNTABLE_EFFECTS_KNOB_USAGE 44
-#define TURNTABLE_PLATTER_BUTTONS_USAGE 45
-#define TURNTABLE_CROSS_FADER_USAGE 46
+/*
+ * DJ Hero turntable vendor usages, for the 10-bit fields at bytes 19-24 that
+ * are accelerometer X/Z/Y on other PS3 devices. See
+ * https://github.com/TheNathannator/PlasticBand/blob/main/Docs/Instruments/Turntable/PS3.md
+ */
+#define TURNTABLE_EFFECTS_KNOB_USAGE 0x2c
+#define TURNTABLE_CROSS_FADER_USAGE 0x2d
+#define TURNTABLE_PLATTER_BUTTONS_USAGE 0x2e
+#define TURNTABLE_UNUSED_GYRO_USAGE 0x2f
+/* Platter buttons are a bitmask in the low byte of the field at byte 23 */
+#define TURNTABLE_PLATTER_BUTTONS_OFFSET 23
 
 /* Magic data taken from GHLtarUtility:
  * https://github.com/ghlre/GHLtarUtility/blob/master/PS3Guitar.cs
@@ -438,9 +446,17 @@ static const unsigned int rb4_absmap[] = {
 	[0x31] = ABS_Y,
 };
 
-static const unsigned int ps3_turntable_absmap[] = {
-	[0x32] = ABS_X,
-	[0x35] = ABS_Y,
+/* Platter buttons, reported as keys by djh_turntable_raw_event */
+static const struct {
+	u8 mask;
+	unsigned int key;
+} djh_turntable_platter_buttons[] = {
+	{ 0x10, BTN_TRIGGER_HAPPY1 }, /* left green */
+	{ 0x20, BTN_TRIGGER_HAPPY2 }, /* left red */
+	{ 0x40, BTN_TRIGGER_HAPPY3 }, /* left blue */
+	{ 0x01, BTN_TRIGGER_HAPPY4 }, /* right green */
+	{ 0x02, BTN_TRIGGER_HAPPY5 }, /* right red */
+	{ 0x04, BTN_TRIGGER_HAPPY6 }, /* right blue */
 };
 
 static const unsigned int instrument_keymap[] = {
@@ -662,30 +678,66 @@ static int djh_turntable_mapping(struct hid_device *hdev, struct hid_input *hi,
 			  unsigned long **bit, int *max)
 {
 	if ((usage->hid & HID_USAGE_PAGE) == HID_UP_MSVENDOR) {
-		unsigned int abs = usage->hid & HID_USAGE;
-
-		if (abs == TURNTABLE_CROSS_FADER_USAGE) {
+		switch (usage->hid & HID_USAGE) {
+		case TURNTABLE_CROSS_FADER_USAGE:
 			hid_map_usage_clear(hi, usage, bit, max, EV_ABS, ABS_RX);
 			return 1;
-		} else if (abs == TURNTABLE_EFFECTS_KNOB_USAGE) {
+		case TURNTABLE_EFFECTS_KNOB_USAGE:
 			hid_map_usage_clear(hi, usage, bit, max, EV_ABS, ABS_RY);
 			return 1;
-		} else if (abs == TURNTABLE_PLATTER_BUTTONS_USAGE) {
-			hid_map_usage_clear(hi, usage, bit, max, EV_ABS, ABS_RZ);
-			return 1;
+		case TURNTABLE_PLATTER_BUTTONS_USAGE:
+			/* A bitmask, reported as keys by djh_turntable_raw_event */
+		case TURNTABLE_UNUSED_GYRO_USAGE:
+			return -1;
 		}
 	} else if ((usage->hid & HID_USAGE_PAGE) == HID_UP_GENDESK) {
-		unsigned int abs = usage->hid & HID_USAGE;
-
-		if (abs >= ARRAY_SIZE(ps3_turntable_absmap))
+		switch (usage->hid) {
+		case HID_GD_HATSWITCH:
+			/* Let the HID parser deal with the HAT. */
+			return 0;
+		case HID_GD_Z:
+			/* Left platter velocity */
+			hid_map_usage_clear(hi, usage, bit, max, EV_ABS, ABS_X);
+			return 1;
+		case HID_GD_RZ:
+			/* Right platter velocity */
+			hid_map_usage_clear(hi, usage, bit, max, EV_ABS, ABS_Y);
+			return 1;
+		default:
+			/* The left stick is unused */
 			return -1;
-
-		abs = ps3_turntable_absmap[abs];
-
-		hid_map_usage_clear(hi, usage, bit, max, EV_ABS, abs);
-		return 1;
+		}
 	}
 	return 0;
+}
+
+static int djh_turntable_raw_event(struct sony_sc *sc, u8 *rd, int size)
+{
+	u8 buttons;
+	int i;
+
+	if (size <= TURNTABLE_PLATTER_BUTTONS_OFFSET)
+		return 0;
+
+	buttons = rd[TURNTABLE_PLATTER_BUTTONS_OFFSET];
+
+	/*
+	 * Synced along with the rest of the report by the HID core, which
+	 * still handles the rest of the report as usual.
+	 */
+	for (i = 0; i < ARRAY_SIZE(djh_turntable_platter_buttons); i++)
+		input_report_key(sc->input_dev, djh_turntable_platter_buttons[i].key,
+				 buttons & djh_turntable_platter_buttons[i].mask);
+
+	return 0;
+}
+
+static void djh_turntable_setup_input(struct input_dev *input_dev)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(djh_turntable_platter_buttons); i++)
+		input_set_capability(input_dev, EV_KEY, djh_turntable_platter_buttons[i].key);
 }
 
 static int instrument_mapping(struct hid_device *hdev, struct hid_input *hi,
@@ -2289,6 +2341,9 @@ static int sony_input_configured(struct hid_device *hdev,
 		sony_init_raw_event_handler(sc, rb4_ps4_guitar_raw_event);
 	} else if (sc->quirks & RB4_GUITAR_PS5) {
 		sony_init_raw_event_handler(sc, rb4_ps5_guitar_raw_event);
+	} else if (sc->quirks & DJH_TURNTABLE) {
+		djh_turntable_setup_input(hidinput->input);
+		sony_init_raw_event_handler(sc, djh_turntable_raw_event);
 	}
 
 	if (sc->quirks & SONY_LED_SUPPORT) {
@@ -2393,7 +2448,7 @@ static int sony_probe(struct hid_device *hdev, const struct hid_device_id *id)
 	}
 
 	if (sc->quirks & RB3_PRO_INSTRUMENT)
-		sc->rb3_pro_poke_jiffies = 0;
+		sc->rb3_pro_poke_jiffies = jiffies;
 
 	if (sc->quirks & (GHL_GUITAR_PS3WIIU | GHL_GUITAR_PS4)) {
 		if (!hid_is_usb(hdev)) {

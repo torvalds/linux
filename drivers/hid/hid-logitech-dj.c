@@ -40,6 +40,9 @@
 #define REPORT_TYPE_RFREPORT_FIRST		0x01
 #define REPORT_TYPE_RFREPORT_LAST		0x1F
 
+/* Vendor report sent by the G602 receiver (0xc537) on every click */
+#define REPORT_ID_G602_VENDOR			0x80
+
 /* Command Switch to DJ mode */
 #define REPORT_TYPE_CMD_SWITCH			0x80
 #define CMD_SWITCH_PARAM_DEVBITFIELD		0x00
@@ -928,9 +931,13 @@ static void delayedwork_callback(struct work_struct *work)
 		logi_dj_recv_destroy_djhid_device(djrcv_dev, &workitem);
 		break;
 	case WORKITEM_TYPE_UNKNOWN:
-		if (!djrcv_dev->dj_mode)
-			logi_dj_recv_switch_to_dj_mode(djrcv_dev, 0);
-
+		/*
+		 * dj_mode only means the write was sent without error.
+		 * Behind a KVM the receiver's notification flags were found
+		 * cleared anyway, so the query below produced no
+		 * device-connected reports.
+		 */
+		logi_dj_recv_switch_to_dj_mode(djrcv_dev, 0);
 		logi_dj_recv_query_paired_devices(djrcv_dev);
 		break;
 	case WORKITEM_TYPE_EMPTY:
@@ -947,8 +954,8 @@ static void delayedwork_callback(struct work_struct *work)
  * 1) hid-core discards all packets coming from a device during probe().
  * 2) if the receiver is plugged into a KVM switch then the pairing reports
  * are only forwarded to it if the focus is on this PC.
- * This function deals with this by re-asking the receiver for the list of
- * connected devices in the delayed work callback.
+ * This function deals with this by re-enabling notifications and re-asking
+ * the receiver for the list of connected devices in the delayed work callback.
  * This function MUST be called with djrcv->lock held.
  */
 static void logi_dj_recv_queue_unknown_work(struct dj_receiver_dev *djrcv_dev)
@@ -1245,7 +1252,13 @@ static void logi_dj_recv_forward_input_report(struct hid_device *hdev,
 	int i;
 
 	if (report > REPORT_TYPE_RFREPORT_LAST) {
-		hid_err(hdev, "Unexpected input report number %d\n", report);
+		/*
+		 * No paired device consumes the G602 vendor report, and HID
+		 * core still handles it on the receiver, so drop it quietly.
+		 */
+		if (report != REPORT_ID_G602_VENDOR)
+			hid_err(hdev, "Unexpected input report number %d\n",
+				report);
 		return;
 	}
 

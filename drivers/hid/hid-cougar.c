@@ -122,10 +122,9 @@ static struct cougar_shared *cougar_get_shared_data(struct hid_device *hdev)
 
 	/* Try to find an already-probed interface from the same device */
 	list_for_each_entry(shared, &cougar_udev_list, list) {
-		if (hid_compare_device_paths(hdev, shared->dev, '/')) {
-			kref_get(&shared->kref);
+		if (hid_compare_device_paths(hdev, shared->dev, '/') &&
+		    kref_get_unless_zero(&shared->kref))
 			return shared;
-		}
 	}
 	return NULL;
 }

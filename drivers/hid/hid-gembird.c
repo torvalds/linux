@@ -66,9 +66,11 @@ static const __u8 *gembird_report_fixup(struct hid_device *hdev, __u8 *rdesc,
 			    sizeof(gembird_jpd_faulty_rdesc);
 	size_t new_size = *rsize + delta_size;
 
-	if (*rsize >= 31 && !memcmp(&rdesc[GEMBIRD_START_FAULTY_RDESC],
-				    gembird_jpd_faulty_rdesc,
-				    sizeof(gembird_jpd_faulty_rdesc))) {
+	if (*rsize >= GEMBIRD_START_FAULTY_RDESC +
+		    sizeof(gembird_jpd_faulty_rdesc) &&
+	    !memcmp(&rdesc[GEMBIRD_START_FAULTY_RDESC],
+		    gembird_jpd_faulty_rdesc,
+		    sizeof(gembird_jpd_faulty_rdesc))) {
 		new_rdesc = devm_kzalloc(&hdev->dev, new_size, GFP_KERNEL);
 		if (new_rdesc == NULL)
 			return rdesc;
