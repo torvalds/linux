@@ -216,9 +216,9 @@ static int udp_lib_lport_inuse2(struct net *net, __u16 num,
 
 static int udp_reuseport_add_sock(struct sock *sk, struct udp_hslot *hslot)
 {
+	struct sock *sk2, *match = NULL;
 	struct net *net = sock_net(sk);
 	kuid_t uid = sk_uid(sk);
-	struct sock *sk2;
 
 	sk_for_each(sk2, &hslot->head) {
 		if (net_eq(sock_net(sk2), net) &&
@@ -229,10 +229,22 @@ static int udp_reuseport_add_sock(struct sock *sk, struct udp_hslot *hslot)
 		    (sk2->sk_bound_dev_if == sk->sk_bound_dev_if) &&
 		    sk2->sk_reuseport && uid_eq(uid, sk_uid(sk2)) &&
 		    inet_rcv_saddr_equal(sk, sk2, false)) {
-			return reuseport_add_sock(sk, sk2,
-						  inet_rcv_saddr_any(sk));
+			/* Not every matching socket is in a reuseport group,
+			 * e.g. a socket leaves its group on connect(). Prefer
+			 * an existing group over creating a second one.
+			 */
+			if (rcu_access_pointer(sk2->sk_reuseport_cb)) {
+				match = sk2;
+				break;
+			}
+
+			if (!match)
+				match = sk2;
 		}
 	}
+
+	if (match)
+		return reuseport_add_sock(sk, match, inet_rcv_saddr_any(sk));
 
 	return reuseport_alloc(sk, inet_rcv_saddr_any(sk));
 }
