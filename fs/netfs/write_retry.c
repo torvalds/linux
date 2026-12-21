@@ -18,6 +18,7 @@ static void netfs_retry_write_stream(struct netfs_io_request *wreq,
 				     struct netfs_io_stream *stream)
 {
 	struct list_head *next;
+	struct bvecq *pin = NULL;
 
 	_enter("R=%x[%x:]", wreq->debug_id, stream->stream_nr);
 
@@ -59,6 +60,9 @@ static void netfs_retry_write_stream(struct netfs_io_request *wreq,
 		size_t part;
 		bool boundary = false;
 
+		bvecq_put(pin);
+		pin = NULL;
+
 		/* Go through the stream and find the next span of contiguous
 		 * data that we then rejig (cifs, for example, needs the wsize
 		 * renegotiating) and reissue.
@@ -70,7 +74,7 @@ static void netfs_retry_write_stream(struct netfs_io_request *wreq,
 
 		if (test_bit(NETFS_SREQ_FAILED, &from->flags) ||
 		    !test_bit(NETFS_SREQ_NEED_RETRY, &from->flags))
-			return;
+			break;
 
 		for (;;) {
 			/* Read pointer to subreq before reading subreq state. */
@@ -86,6 +90,13 @@ static void netfs_retry_write_stream(struct netfs_io_request *wreq,
 			to = subreq;
 			len += to->len;
 		}
+
+		/* Pin start of the bvecq from where the first subreq in the
+		 * sequence started.  We will advance the subreqs' pins to
+		 * their new starting points and then drop this pin.
+		 */
+		if (from->bvecq_pin)
+			pin = bvecq_get(from->bvecq_pin);
 
 		/* Determine the set of buffers we're going to use.  Each
 		 * subreq gets a subset of a single overall contiguous buffer.
@@ -197,6 +208,8 @@ static void netfs_retry_write_stream(struct netfs_io_request *wreq,
 		} while (len);
 
 	} while (!list_is_head(next, &stream->subrequests));
+
+	bvecq_put(pin);
 }
 
 /*

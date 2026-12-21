@@ -5401,6 +5401,12 @@ smb2_async_writev(struct cifs_io_subrequest *wdata)
 	}
 #endif
 
+	if (server->sign && !(flags & CIFS_TRANSFORM_REQ)) {
+		rc = cifs_copy_write_data(wdata, &rqst);
+		if (rc)
+			goto async_writev_out;
+	}
+
 	if (wdata->replay)
 		smb2_set_replay(server, &rqst);
 
@@ -5446,6 +5452,7 @@ smb2_async_writev(struct cifs_io_subrequest *wdata)
 	}
 
 async_writev_out:
+	bvecq_put(rqst.rq_buffer);
 	cifs_small_buf_release(req);
 out:
 	/* if the send error is retryable, let netfs know about it */

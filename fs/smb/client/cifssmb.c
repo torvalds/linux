@@ -2027,6 +2027,11 @@ cifs_async_writev(struct cifs_io_subrequest *wdata)
 	rqst.rq_iov = iov;
 	rqst.rq_nvec = 1;
 	rqst.rq_iter = wdata->subreq.io_iter;
+	if (tcon->ses->server->sign) {
+		rc = cifs_copy_write_data(wdata, &rqst);
+		if (rc)
+			goto async_writev_out;
+	}
 
 	cifs_dbg(FYI, "async write at %llu %zu bytes\n",
 		 wdata->subreq.start, wdata->subreq.len);
@@ -2053,6 +2058,7 @@ cifs_async_writev(struct cifs_io_subrequest *wdata)
 		cifs_stats_inc(&tcon->stats.cifs_stats.num_writes);
 
 async_writev_out:
+	bvecq_put(rqst.rq_buffer);
 	cifs_small_buf_release(req);
 out:
 	if (rc) {

@@ -400,6 +400,54 @@ out:
 #endif
 }
 
+/**
+ * cifs_copy_write_data - Copy the data of a signed unbuffered write
+ * @wdata: The write subrequest
+ * @rqst: The request to be sent
+ *
+ * The buffer of an unbuffered write may be changed by userspace while the
+ * request is being signed and sent, which would make the signature not match
+ * the data that went out and cause the server to reject the write.  Copy the
+ * data into a private buffer and repoint @rqst at it so that the signature
+ * and the payload are computed from the same bytes.
+ *
+ * This is done per subrequest, once its size has been fixed by the credits
+ * obtained for it, so only the amount being sent is held at any one time.
+ * The buffer is left in @rqst->rq_buffer for the caller to free once the
+ * request has been sent.  O_DIRECT and swap writes and empty subrequests are
+ * left alone.
+ *
+ * Return: 0 on success or if no copy is needed, -ENOMEM if the buffer cannot
+ * be allocated, or -EIO if the data cannot be copied.
+ */
+int cifs_copy_write_data(struct cifs_io_subrequest *wdata,
+			 struct smb_rqst *rqst)
+{
+	struct netfs_io_request *wreq = wdata->rreq;
+	size_t len = iov_iter_count(&rqst->rq_iter);
+	unsigned int flags = BVECQ_USE_SUBREQ_POOL;
+	struct bvecq *buffer;
+	int rc = 0;
+
+	if (wreq->origin != NETFS_UNBUFFERED_WRITE ||
+	    IS_SWAPFILE(wreq->inode) || !len)
+		return 0;
+	buffer = bvecq_alloc_buffer(len, GFP_NOFS, &flags);
+	if (!buffer) {
+		rc = -ENOMEM;
+		goto out;
+	}
+	rqst->rq_buffer = buffer;
+	if (!cifs_copy_iter_to_bvecq(&rqst->rq_iter, len, buffer)) {
+		rc = smb_EIO1(smb_eio_trace_tx_copy_iter_to_buf, len);
+		goto out;
+	}
+	iov_iter_bvec_queue(&rqst->rq_iter, ITER_SOURCE, buffer, 0, 0, len);
+out:
+	bvecq_pool_unlock(&flags);
+	return rc;
+}
+
 /*
  * Issue a subrequest to upload to the server.
  */
@@ -2139,7 +2187,8 @@ int cifs_closedir(struct inode *inode, struct file *file)
 }
 
 static struct cifsLockInfo *
-cifs_lock_init(__u64 offset, __u64 length, __u8 type, __u16 flags)
+cifs_lock_init(__u64 offset, __u64 length, __u8 type, __u16 flags,
+	       fl_owner_t owner)
 {
 	struct cifsLockInfo *lock =
 		kmalloc_obj(struct cifsLockInfo);
@@ -2149,6 +2198,7 @@ cifs_lock_init(__u64 offset, __u64 length, __u8 type, __u16 flags)
 	lock->length = length;
 	lock->type = type;
 	lock->pid = current->tgid;
+	lock->owner = owner;
 	lock->flags = flags;
 	INIT_LIST_HEAD(&lock->blist);
 	init_waitqueue_head(&lock->block_q);
@@ -2169,11 +2219,20 @@ cifs_del_lock_waiters(struct cifsLockInfo *lock)
 #define CIFS_READ_OP	1
 #define CIFS_WRITE_OP	2
 
+static inline bool may_stack_lock(struct cifsLockInfo *li, fl_owner_t owner,
+				  __u16 flags, int rw_check)
+{
+	if (current->tgid != li->pid)
+		return false;
+	return rw_check != CIFS_LOCK_OP || li->owner == owner ||
+	       ((li->flags ^ flags) & FL_FLOCK);
+}
+
 /* @rw_check : 0 - no op, 1 - read, 2 - write */
 static bool
 cifs_find_fid_lock_conflict(struct cifs_fid_locks *fdlocks, __u64 offset,
 			    __u64 length, __u8 type, __u16 flags,
-			    struct cifsFileInfo *cfile,
+			    fl_owner_t owner, struct cifsFileInfo *cfile,
 			    struct cifsLockInfo **conf_lock, int rw_check)
 {
 	struct cifsLockInfo *li;
@@ -2193,10 +2252,12 @@ cifs_find_fid_lock_conflict(struct cifs_fid_locks *fdlocks, __u64 offset,
 		}
 		if ((type & server->vals->shared_lock_type) &&
 		    ((server->ops->compare_fids(cfile, cur_cfile) &&
-		     current->tgid == li->pid) || type == li->type))
+		      may_stack_lock(li, owner, flags, rw_check)) ||
+		     type == li->type))
 			continue;
 		if (rw_check == CIFS_LOCK_OP &&
 		    (flags & FL_OFDLCK) && (li->flags & FL_OFDLCK) &&
+		    li->owner == owner &&
 		    server->ops->compare_fids(cfile, cur_cfile))
 			continue;
 		if (conf_lock)
@@ -2211,7 +2272,7 @@ cifs_find_fid_lock_conflict(struct cifs_fid_locks *fdlocks, __u64 offset,
 
 bool
 cifs_find_lock_conflict(struct cifsFileInfo *cfile, __u64 offset, __u64 length,
-			__u8 type, __u16 flags,
+			__u8 type, __u16 flags, fl_owner_t owner,
 			struct cifsLockInfo **conf_lock, int rw_check)
 {
 	bool rc = false;
@@ -2220,8 +2281,8 @@ cifs_find_lock_conflict(struct cifsFileInfo *cfile, __u64 offset, __u64 length,
 
 	list_for_each_entry(cur, &cinode->llist, llist) {
 		rc = cifs_find_fid_lock_conflict(cur, offset, length, type,
-						 flags, cfile, conf_lock,
-						 rw_check);
+						 flags, owner, cfile,
+						 conf_lock, rw_check);
 		if (rc)
 			break;
 	}
@@ -2249,8 +2310,8 @@ cifs_lock_test(struct cifsFileInfo *cfile, __u64 offset, __u64 length,
 	down_read(&cinode->lock_sem);
 
 	exist = cifs_find_lock_conflict(cfile, offset, length, type,
-					flock->c.flc_flags, &conf_lock,
-					CIFS_LOCK_OP);
+					flock->c.flc_flags, flock->c.flc_owner,
+					&conf_lock, CIFS_LOCK_OP);
 	if (exist) {
 		flock->fl_start = conf_lock->offset;
 		flock->fl_end = conf_lock->offset + conf_lock->length - 1;
@@ -2297,8 +2358,8 @@ try_again:
 	cifs_down_write(&cinode->lock_sem);
 
 	exist = cifs_find_lock_conflict(cfile, lock->offset, lock->length,
-					lock->type, lock->flags, &conf_lock,
-					CIFS_LOCK_OP);
+					lock->type, lock->flags, lock->owner,
+					&conf_lock, CIFS_LOCK_OP);
 	if (!exist && cinode->can_cache_brlcks) {
 		struct cifs_tcon *tcon = tlink_tcon(cfile->tlink);
 
@@ -2811,7 +2872,10 @@ cifs_unlock_range(struct cifsFileInfo *cfile, struct file_lock *flock,
 			    (flock->fl_start + length) <
 			    (li->offset + li->length))
 				continue;
-			if (current->tgid != li->pid)
+			if (li->owner != flock->c.flc_owner)
+				continue;
+			if ((li->flags ^ flock->c.flc_flags) &
+			    (FL_POSIX | FL_FLOCK))
 				continue;
 			if (types[i] != li->type)
 				continue;
@@ -2917,7 +2981,7 @@ cifs_setlk(struct file *file, struct file_lock *flock, __u32 type,
 		struct cifsLockInfo *lock;
 
 		lock = cifs_lock_init(flock->fl_start, length, type,
-				      flock->c.flc_flags);
+				      flock->c.flc_flags, flock->c.flc_owner);
 		if (!lock)
 			return -ENOMEM;
 
@@ -3583,7 +3647,7 @@ cifs_writev(struct kiocb *iocb, struct iov_iter *from)
 	if ((cifs_sb_flags(cifs_sb) & CIFS_MOUNT_NOPOSIXBRL) &&
 	    (cifs_find_lock_conflict(cfile, iocb->ki_pos, iov_iter_count(from),
 				     server->vals->exclusive_lock_type, 0,
-				     NULL, CIFS_WRITE_OP))) {
+				     NULL, NULL, CIFS_WRITE_OP))) {
 		rc = -EACCES;
 		goto out;
 	}
@@ -3608,6 +3672,7 @@ cifs_strict_writev(struct kiocb *iocb, struct iov_iter *from)
 	struct cifsFileInfo *cfile = (struct cifsFileInfo *)
 						iocb->ki_filp->private_data;
 	struct cifs_tcon *tcon = tlink_tcon(cfile->tlink);
+	struct kiocb sync_iocb;
 	ssize_t written;
 
 	written = cifs_get_writer(cinode);
@@ -3631,9 +3696,18 @@ cifs_strict_writev(struct kiocb *iocb, struct iov_iter *from)
 	 * affected pages because it may cause a error with mandatory locks on
 	 * these pages but not on the region from pos to ppos+len-1.
 	 */
-	written = netfs_file_write_iter(iocb, from);
-	cifs_update_i_blocks_after_write(iocb, written);
-	if (CIFS_CACHE_READ(cinode)) {
+	if (iocb_is_dsync(iocb) || CIFS_CACHE_READ(cinode)) {
+		kiocb_clone(&sync_iocb, iocb, iocb->ki_filp);
+		written = netfs_unbuffered_write_iter(&sync_iocb, from);
+		iocb->ki_pos = sync_iocb.ki_pos;
+	} else {
+		written = netfs_unbuffered_write_iter(iocb, from);
+	}
+	if (written > 0) {
+		cifs_update_i_blocks_after_write(iocb, written);
+		written = generic_write_sync(iocb, written);
+	}
+	if (written != -EIOCBQUEUED && CIFS_CACHE_READ(cinode)) {
 		/*
 		 * We have read level caching and we have just sent a write
 		 * request to the server thus making data in the cache stale.
@@ -3754,7 +3828,7 @@ cifs_strict_readv(struct kiocb *iocb, struct iov_iter *to)
 		if (!cifs_find_lock_conflict(
 			    cfile, iocb->ki_pos, iov_iter_count(to),
 			    tcon->ses->server->vals->shared_lock_type,
-			    0, NULL, CIFS_READ_OP))
+			    0, NULL, NULL, CIFS_READ_OP))
 			rc = netfs_unbuffered_read_iter_locked(iocb, to);
 		up_read(&cinode->lock_sem);
 		netfs_end_io_direct(inode);
@@ -3767,7 +3841,7 @@ cifs_strict_readv(struct kiocb *iocb, struct iov_iter *to)
 		if (!cifs_find_lock_conflict(
 			    cfile, iocb->ki_pos, iov_iter_count(to),
 			    tcon->ses->server->vals->shared_lock_type,
-			    0, NULL, CIFS_READ_OP))
+			    0, NULL, NULL, CIFS_READ_OP))
 			rc = filemap_read(iocb, to, 0);
 		up_read(&cinode->lock_sem);
 		netfs_end_io_read(inode);

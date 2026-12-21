@@ -10,8 +10,8 @@
 #include <linux/highmem.h>
 #include <linux/kmemleak.h>
 #include <linux/bvec.h>
+#include <linux/bvecq.h>
 #include <linux/uio.h>
-#include <linux/folio_queue.h>
 
 /**
  * sg_nents - return total count of entries in scatterlist
@@ -1268,38 +1268,48 @@ static ssize_t extract_kvec_to_sg(struct iov_iter *iter,
 }
 
 /*
- * Extract up to sg_max folios from an FOLIOQ-type iterator and add them to
+ * Extract up to sg_max folios from an BVECQ-type iterator and add them to
  * the scatterlist.  The pages are not pinned.
  */
-static ssize_t extract_folioq_to_sg(struct iov_iter *iter,
+static ssize_t extract_bvecq_to_sg(struct iov_iter *iter,
 				   ssize_t maxsize,
 				   struct sg_table *sgtable,
 				   unsigned int sg_max,
 				   iov_iter_extraction_t extraction_flags)
 {
-	const struct folio_queue *folioq = iter->folioq;
+	const struct bvecq *bvecq = iter->bvecq;
 	struct scatterlist *sg = sgtable->sgl + sgtable->nents;
-	unsigned int slot = iter->folioq_slot;
+	unsigned int slot = iter->bvecq_slot;
 	ssize_t ret = 0;
 	size_t offset = iter->iov_offset;
 
-	BUG_ON(!folioq);
+	maxsize = umin(maxsize, iov_iter_count(iter));
 
-	if (slot >= folioq_nr_slots(folioq)) {
-		folioq = folioq->next;
-		if (WARN_ON_ONCE(!folioq))
-			return 0;
-		slot = 0;
-	}
+	for (;;) {
+		const struct bio_vec *bv;
+		size_t blen, part;
 
-	do {
-		struct folio *folio = folioq_folio(folioq, slot);
-		size_t fsize = folioq_folio_size(folioq, slot);
+		if (slot >= bvecq->nr_slots) {
+			if (!bvecq->next) {
+				WARN_ON_ONCE(ret < iter->count);
+				break;
+			}
+			bvecq = bvecq->next;
+			slot = 0;
+			offset = 0;
+			continue;
+		}
 
-		if (offset < fsize) {
-			size_t part = umin(maxsize - ret, fsize - offset);
+		if (sg_max == 0 || ret >= maxsize)
+			break;
 
-			sg_set_page(sg, folio_page(folio, 0), part, offset);
+		bv = &bvecq->bv[slot];
+		blen = bv->bv_len;
+
+		if (offset < blen) {
+			part = umin(maxsize - ret, blen - offset);
+
+			sg_set_page(sg, bv->bv_page, part, bv->bv_offset + offset);
 			sgtable->nents++;
 			sg++;
 			sg_max--;
@@ -1307,22 +1317,14 @@ static ssize_t extract_folioq_to_sg(struct iov_iter *iter,
 			ret += part;
 		}
 
-		if (offset >= fsize) {
+		if (offset >= blen) {
 			offset = 0;
 			slot++;
-			if (slot >= folioq_nr_slots(folioq)) {
-				if (!folioq->next) {
-					WARN_ON_ONCE(ret < iter->count);
-					break;
-				}
-				folioq = folioq->next;
-				slot = 0;
-			}
 		}
-	} while (sg_max > 0 && ret < maxsize);
+	}
 
-	iter->folioq = folioq;
-	iter->folioq_slot = slot;
+	iter->bvecq = bvecq;
+	iter->bvecq_slot = slot;
 	iter->iov_offset = offset;
 	iter->count -= ret;
 	return ret;
@@ -1391,8 +1393,8 @@ static ssize_t extract_xarray_to_sg(struct iov_iter *iter,
  * addition of @sg_max elements.
  *
  * The pages referred to by UBUF- and IOVEC-type iterators are extracted and
- * pinned; BVEC-, KVEC-, FOLIOQ- and XARRAY-type are extracted but aren't
- * pinned; DISCARD-type is not supported.
+ * pinned; BVEC-, BVECQ-, KVEC-, XARRAY-type are extracted but aren't pinned;
+ * DISCARD-type is not supported.
  *
  * No end mark is placed on the scatterlist; that's left to the caller.
  *
@@ -1424,9 +1426,9 @@ ssize_t extract_iter_to_sg(struct iov_iter *iter, size_t maxsize,
 	case ITER_KVEC:
 		return extract_kvec_to_sg(iter, maxsize, sgtable, sg_max,
 					  extraction_flags);
-	case ITER_FOLIOQ:
-		return extract_folioq_to_sg(iter, maxsize, sgtable, sg_max,
-					    extraction_flags);
+	case ITER_BVECQ:
+		return extract_bvecq_to_sg(iter, maxsize, sgtable, sg_max,
+					   extraction_flags);
 	case ITER_XARRAY:
 		return extract_xarray_to_sg(iter, maxsize, sgtable, sg_max,
 					    extraction_flags);
