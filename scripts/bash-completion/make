@@ -404,6 +404,7 @@ _make_for_kbuild ()
 		ARCH=
 		CROSS_COMPILE=
 		LLVM=
+		CLIPPY=
 		C= M= MO= O= V= W=
 		INSTALL{,_MOD,_HDR,_DTBS}_PATH=
 		KERNELRELEASE=
@@ -421,7 +422,7 @@ _make_for_kbuild ()
 		modules{,_prepare,_install,_sign}
 		vdso_install
 		tags TAGS cscope gtags
-		rust{available,fmt,fmtcheck}
+		rust{available,fmt,fmtcheck,doc,test,-analyzer}
 		kernel{version,release} image_name
 		kselftest{,-all,-install,-clean,-merge}
 

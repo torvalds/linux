@@ -37,7 +37,7 @@ class Conf:
 
     # runners
     def _run_conf(self, mode, dot_config=None, out_file='.config',
-                  interactive=False, in_keys=None, extra_env={},
+                  interactive=False, in_keys=None, extra_env=None,
                   silent=False):
         """Run text-based Kconfig executable and save the result.
 
@@ -54,15 +54,18 @@ class Conf:
             command.append('-s')
         command += [mode, 'Kconfig']
 
-        # Override 'srctree' environment to make the test as the top directory
-        extra_env['srctree'] = self._test_dir
-
         # Clear all KCONFIG_* environment variables
         env = {
             varname: os.environ[varname]
             for varname in os.environ.keys()
             if not varname.startswith("KCONFIG_")
         }
+
+        if extra_env:
+            env.update(extra_env)
+
+        # Override 'srctree' environment to make the test as the top directory
+        env['srctree'] = self._test_dir
 
         # Run Kconfig in a temporary directory.
         # This directory is automatically removed when done.
@@ -78,7 +81,7 @@ class Conf:
                                   stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE,
                                   cwd=temp_dir,
-                                  env=dict(env, **extra_env))
+                                  env=env)
 
             # If input key sequence is given, feed it to stdin.
             if in_keys:
@@ -176,7 +179,8 @@ class Conf:
         defconfig_path = os.path.join(self._test_dir, defconfig)
         return self._run_conf('--defconfig={}'.format(defconfig_path))
 
-    def _allconfig(self, mode, all_config, extra_env={}):
+    def _allconfig(self, mode, all_config, extra_env=None):
+        extra_env = dict(extra_env) if extra_env else {}
         if all_config:
             all_config_path = os.path.join(self._test_dir, all_config)
             extra_env['KCONFIG_ALLCONFIG'] = all_config_path

@@ -10,7 +10,7 @@
 
 import sys, os
 
-def usage():
+def usage(status=0):
     print("""Usage: diffconfig [-h] [-m] [<config1> <config2>]
 
 Diffconfig is a simple utility for comparing two .config files.
@@ -33,14 +33,14 @@ Example usage:
  EXT2_FS  y -> n
  LOG_BUF_SHIFT  14 -> 16
  PRINTK_TIME  n -> y
-""")
-    sys.exit(0)
+""", file=sys.stderr if status else sys.stdout)
+    sys.exit(status)
 
 # returns a dictionary of name/value pairs for config items in the file
 def readconfig(config_file):
     d = {}
     for line in config_file:
-        line = line[:-1]
+        line = line.rstrip()
         if line[:7] == "CONFIG_":
             name, val = line[7:].split("=", 1)
             d[name] = val
@@ -79,8 +79,9 @@ def show_diff():
 
     argc = len(sys.argv)
     if not (argc==1 or argc == 3):
-        print("Error: incorrect number of arguments or unrecognized option")
-        usage()
+        print("Error: incorrect number of arguments or unrecognized option",
+              file=sys.stderr)
+        usage(2)
 
     if argc == 1:
         # if no filenames given, assume .config and .config.old
@@ -96,10 +97,8 @@ def show_diff():
     try:
         a = readconfig(open(configa_filename))
         b = readconfig(open(configb_filename))
-    except (IOError):
-        e = sys.exc_info()[1]
-        print("I/O error[%s]: %s\n" % (e.args[0],e.args[1]))
-        usage()
+    except OSError as e:
+        sys.exit(str(e))
 
     # print items in a but not b (accumulate, sort and print)
     old = []
