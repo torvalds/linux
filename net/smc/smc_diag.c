@@ -201,7 +201,8 @@ errout:
 }
 
 static int smc_diag_dump_proto(struct proto *prot, struct sk_buff *skb,
-			       struct netlink_callback *cb, int p_type)
+			       struct netlink_callback *cb, int p_type,
+			       const struct smc_diag_req *req)
 {
 	struct smc_diag_dump_ctx *cb_ctx = smc_dump_context(cb);
 	struct net *net = sock_net(skb->sk);
@@ -221,7 +222,7 @@ static int smc_diag_dump_proto(struct proto *prot, struct sk_buff *skb,
 			continue;
 		if (num < snum)
 			goto next;
-		rc = __smc_diag_dump(sk, skb, cb, nlmsg_data(cb->nlh), bc);
+		rc = __smc_diag_dump(sk, skb, cb, req, bc);
 		if (rc < 0)
 			goto out;
 next:
@@ -236,11 +237,16 @@ out:
 
 static int smc_diag_dump(struct sk_buff *skb, struct netlink_callback *cb)
 {
+	const struct smc_diag_req *req;
 	int rc = 0;
 
-	rc = smc_diag_dump_proto(&smc_proto, skb, cb, SMCPROTO_SMC);
+	req = nlmsg_payload(cb->nlh, sizeof(*req));
+	if (!req)
+		return -EINVAL;
+
+	rc = smc_diag_dump_proto(&smc_proto, skb, cb, SMCPROTO_SMC, req);
 	if (!rc)
-		smc_diag_dump_proto(&smc_proto6, skb, cb, SMCPROTO_SMC6);
+		smc_diag_dump_proto(&smc_proto6, skb, cb, SMCPROTO_SMC6, req);
 	return skb->len;
 }
 
