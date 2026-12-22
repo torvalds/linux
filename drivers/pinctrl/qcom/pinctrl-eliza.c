@@ -487,6 +487,7 @@ enum eliza_functions {
 	msm_mux_gcc_gp3,
 	msm_mux_gnss_adc0,
 	msm_mux_gnss_adc1,
+	msm_mux_gp_mn,
 	msm_mux_hdmi_ddc_scl,
 	msm_mux_hdmi_ddc_sda,
 	msm_mux_hdmi_dtest0,
@@ -752,6 +753,10 @@ static const char *const gnss_adc0_groups[] = {
 
 static const char *const gnss_adc1_groups[] = {
 	"gpio40", "gpio54",
+};
+
+static const char *const gp_mn_groups[] = {
+	"gpio18",
 };
 
 static const char *const hdmi_ddc_scl_groups[] = {
@@ -1245,6 +1250,7 @@ static const struct pinfunction eliza_functions[] = {
 	MSM_PIN_FUNCTION(gcc_gp3),
 	MSM_PIN_FUNCTION(gnss_adc0),
 	MSM_PIN_FUNCTION(gnss_adc1),
+	MSM_PIN_FUNCTION(gp_mn),
 	MSM_PIN_FUNCTION(hdmi_ddc_scl),
 	MSM_PIN_FUNCTION(hdmi_ddc_sda),
 	MSM_PIN_FUNCTION(hdmi_dtest0),
@@ -1382,7 +1388,7 @@ static const struct msm_pingroup eliza_groups[] = {
 	[15] = PINGROUP(15, _, _, _, _, _, _, _, _, _, _, _),
 	[16] = PINGROUP(16, qup2_se5, qup2_se2, mdp_vsync, mdp_vsync2_out, mdp_vsync3_out, _, _, _, _, _, _),
 	[17] = PINGROUP(17, qup2_se5, qup2_se2, mdp_vsync, mdp_vsync0_out, mdp_vsync1_out, _, _, _, _, _, _),
-	[18] = PINGROUP(18, qup2_se5, qup2_se2, hdmi_pixel_clk, _, qdss_cti, _, _, _, _, _, _),
+	[18] = PINGROUP(18, qup2_se5, qup2_se2, hdmi_pixel_clk, gp_mn, qdss_cti, _, _, _, _, _, _),
 	[19] = PINGROUP(19, qup2_se5, hdmi_rcv_det, _, qdss_cti, _, _, _, _, _, _, _),
 	[20] = PINGROUP(20, qup2_se6, _, _, _, _, _, _, _, _, _, _),
 	[21] = PINGROUP(21, qup2_se6, _, _, _, _, _, _, _, _, _, _),

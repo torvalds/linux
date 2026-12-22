@@ -307,7 +307,7 @@ patternProperties:
                      i2c1_sda, spi_clk, spi_cs, spi_mosi, spi_miso, uart_txd,
                      uart_rxd, pcie_reset0, pcie_reset1, mdc_0, mdio_0]
             minItems: 1
-            maxItems: 53
+            maxItems: 17
 
           bias-disable: true
 

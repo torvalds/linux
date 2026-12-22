@@ -64,6 +64,7 @@ struct as3722_pingroup {
 struct as3722_pctrl_info {
 	struct device *dev;
 	struct pinctrl_dev *pctl;
+	struct pinctrl_desc pctl_desc;
 	struct as3722 *as3722;
 	struct gpio_chip gpio_chip;
 	int pins_current_opt[AS3722_PIN_NUM];
@@ -416,7 +417,7 @@ static const struct pinconf_ops as3722_pinconf_ops = {
 	.pin_config_set = as3722_pinconf_set,
 };
 
-static struct pinctrl_desc as3722_pinctrl_desc = {
+static const struct pinctrl_desc as3722_pinctrl_desc = {
 	.pctlops = &as3722_pinctrl_ops,
 	.pmxops = &as3722_pinmux_ops,
 	.confops = &as3722_pinconf_ops,
@@ -542,8 +543,6 @@ static int as3722_pinctrl_probe(struct platform_device *pdev)
 	struct as3722_pctrl_info *as_pci;
 	int ret;
 
-	device_set_node(&pdev->dev, dev_fwnode(pdev->dev.parent));
-
 	as_pci = devm_kzalloc_obj(&pdev->dev, *as_pci);
 	if (!as_pci)
 		return -ENOMEM;
@@ -557,9 +556,10 @@ static int as3722_pinctrl_probe(struct platform_device *pdev)
 	as_pci->num_functions = ARRAY_SIZE(as3722_pin_function);
 	as_pci->pin_groups = as3722_pingroups;
 	as_pci->num_pin_groups = ARRAY_SIZE(as3722_pingroups);
-	as3722_pinctrl_desc.name = dev_name(&pdev->dev);
-	as_pci->pctl = devm_pinctrl_register(&pdev->dev, &as3722_pinctrl_desc,
-					     as_pci);
+	as_pci->pctl_desc = as3722_pinctrl_desc;
+	as_pci->pctl_desc.name = dev_name(&pdev->dev);
+	as_pci->pctl_desc.fwnode = dev_fwnode(pdev->dev.parent);
+	as_pci->pctl = devm_pinctrl_register(&pdev->dev, &as_pci->pctl_desc, as_pci);
 	if (IS_ERR(as_pci->pctl)) {
 		dev_err(&pdev->dev, "Couldn't register pinctrl driver\n");
 		return PTR_ERR(as_pci->pctl);
@@ -567,6 +567,7 @@ static int as3722_pinctrl_probe(struct platform_device *pdev)
 
 	as_pci->gpio_chip = as3722_gpio_chip;
 	as_pci->gpio_chip.parent = &pdev->dev;
+	as_pci->gpio_chip.fwnode = dev_fwnode(pdev->dev.parent);
 	ret = devm_gpiochip_add_data(&pdev->dev, &as_pci->gpio_chip, as_pci);
 	if (ret < 0) {
 		dev_err(&pdev->dev, "Couldn't register gpiochip, %d\n", ret);

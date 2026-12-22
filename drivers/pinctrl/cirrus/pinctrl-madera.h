@@ -8,6 +8,8 @@
 #ifndef PINCTRL_MADERA_H
 #define PINCTRL_MADERA_H
 
+#include <linux/pinctrl/pinctrl.h>
+
 struct madera_pin_groups {
 	const char *name;
 	const unsigned int *pins;
@@ -28,6 +30,7 @@ struct madera_pin_private {
 
 	struct device *dev;
 	struct pinctrl_dev *pctl;
+	struct pinctrl_desc pctl_desc;
 };
 
 extern const struct madera_pin_chip cs47l15_pin_chip;

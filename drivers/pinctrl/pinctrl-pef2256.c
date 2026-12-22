@@ -15,6 +15,7 @@
 #include <linux/pinctrl/pinconf-generic.h>
 #include <linux/pinctrl/pinmux.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
 
@@ -277,6 +278,7 @@ static int pef2256_register_pinctrl(struct pef2256_pinctrl *pef2256)
 	pef2256->pctrl_desc.owner   = THIS_MODULE;
 	pef2256->pctrl_desc.pctlops = &pef2256_pctlops;
 	pef2256->pctrl_desc.pmxops  = &pef2256_pmxops;
+	pef2256->pctrl_desc.fwnode  = dev_fwnode(pef2256->dev->parent);
 	if (pef2256->version == PEF2256_VERSION_1_2) {
 		pef2256->pctrl_desc.pins  = pef2256_v12_pins;
 		pef2256->pctrl_desc.npins = ARRAY_SIZE(pef2256_v12_pins);
@@ -326,8 +328,6 @@ static int pef2256_pinctrl_probe(struct platform_device *pdev)
 	pef2256_pinctrl = devm_kzalloc_obj(&pdev->dev, *pef2256_pinctrl);
 	if (!pef2256_pinctrl)
 		return -ENOMEM;
-
-	device_set_node(&pdev->dev, dev_fwnode(pdev->dev.parent));
 
 	pef2256 = dev_get_drvdata(pdev->dev.parent);
 

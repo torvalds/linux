@@ -308,7 +308,7 @@ patternProperties:
                      gpio41, gpio42, gpio43, gpio44, gpio45, gpio46,
                      pcie_reset0, pcie_reset1, pcie_reset2]
             minItems: 1
-            maxItems: 58
+            maxItems: 17
 
           bias-disable: true
 

@@ -986,7 +986,7 @@ static const struct pinconf_ops madera_pin_conf_ops = {
 	.pin_config_group_set = madera_pin_conf_group_set,
 };
 
-static struct pinctrl_desc madera_pin_desc = {
+static const struct pinctrl_desc madera_pin_desc = {
 	.name = "madera-pinctrl",
 	.pins = madera_pins,
 	.pctlops = &madera_pin_group_ops,
@@ -1006,8 +1006,6 @@ static int madera_pin_probe(struct platform_device *pdev)
 		     ARRAY_SIZE(madera_pin_single_group_pins));
 
 	dev_dbg(&pdev->dev, "%s\n", __func__);
-
-	device_set_node(&pdev->dev, dev_fwnode(pdev->dev.parent));
 
 	priv = devm_kzalloc_obj(&pdev->dev, *priv);
 	if (!priv)
@@ -1048,10 +1046,12 @@ static int madera_pin_probe(struct platform_device *pdev)
 	if (!priv->chip)
 		return -ENODEV;
 
-	madera_pin_desc.npins = priv->chip->n_pins;
+	priv->pctl_desc = madera_pin_desc;
+	priv->pctl_desc.npins = priv->chip->n_pins;
+	priv->pctl_desc.fwnode = dev_fwnode(pdev->dev.parent);
 
 	ret = devm_pinctrl_register_and_init(&pdev->dev,
-					     &madera_pin_desc,
+					     &priv->pctl_desc,
 					     priv,
 					     &priv->pctl);
 	if (ret) {

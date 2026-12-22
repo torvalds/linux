@@ -206,15 +206,17 @@ allOf:
       properties:
         reg:
           minItems: 5
-          maxItems: 5
+          maxItems: 6
 
         reg-names:
+          minItems: 5
           items:
             - const: gpio
             - const: iocfgl
             - const: iocfgb
             - const: iocfgr
             - const: iocfgt
+            - const: eint
 
       patternProperties:
         '-pins$':
@@ -222,7 +224,7 @@ allOf:
             '^pins':
               properties:
                 drive-strength:
-                  enum: [2, 4, 8, 12, 16]
+                  enum: [2, 4, 6, 8, 10, 12, 14, 16]
 
   - if:
       properties:

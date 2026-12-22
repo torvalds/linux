@@ -1181,6 +1181,7 @@ static int rza1_parse_gpiochip(struct rza1_pinctrl *rza1_pctl,
 			list_name);
 		return ret;
 	}
+	fwnode_handle_put(args.fwnode);
 
 	/*
 	 * Find out on which port this gpio-chip maps to by inspecting the
@@ -1401,4 +1402,4 @@ static int __init rza1_pinctrl_init(void)
 core_initcall(rza1_pinctrl_init);
 
 MODULE_AUTHOR("Jacopo Mondi <jacopo+renesas@jmondi.org");
-MODULE_DESCRIPTION("Pin and gpio controller driver for Reneas RZ/A1 SoC");
+MODULE_DESCRIPTION("Pin and gpio controller driver for Renesas RZ/A1 SoC");

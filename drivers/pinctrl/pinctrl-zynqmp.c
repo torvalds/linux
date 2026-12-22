@@ -29,7 +29,6 @@
 
 #define ZYNQMP_PIN_PREFIX			"MIO"
 #define PINCTRL_GET_FUNC_NAME_RESP_LEN		16
-#define MAX_FUNC_NAME_LEN			16
 #define MAX_GROUP_PIN				50
 #define MAX_PIN_GROUPS				50
 #define END_OF_FUNCTIONS			"END_OF_FUNCTIONS"
@@ -61,7 +60,7 @@
  * and function group names supporting that function.
  */
 struct zynqmp_pmux_function {
-	char name[MAX_FUNC_NAME_LEN];
+	char name[PINCTRL_GET_FUNC_NAME_RESP_LEN + 1];
 	const char * const *groups;
 	unsigned int ngroups;
 };
@@ -635,7 +634,7 @@ done:
 	return 0;
 }
 
-static void zynqmp_pinctrl_get_function_name(u32 fid, char *name)
+static void zynqmp_pinctrl_get_function_name(u32 fid, struct zynqmp_pmux_function *func)
 {
 	struct zynqmp_pm_query_data qdata = {0};
 	u32 payload[PAYLOAD_ARG_CNT];
@@ -649,7 +648,8 @@ static void zynqmp_pinctrl_get_function_name(u32 fid, char *name)
 	 * the return value for this specific qid.
 	 */
 	zynqmp_pm_query_data(qdata, payload);
-	memcpy(name, payload, PINCTRL_GET_FUNC_NAME_RESP_LEN);
+	memcpy(func->name, payload, sizeof(func->name) - 1);
+	func->name[sizeof(func->name) - 1] = '\0';
 }
 
 static int zynqmp_pinctrl_get_num_functions(unsigned int *nfuncs)
@@ -795,7 +795,7 @@ static int zynqmp_pinctrl_prepare_function_info(struct device *dev,
 		return -ENOMEM;
 
 	for (i = 0; i < pctrl->nfuncs; i++) {
-		zynqmp_pinctrl_get_function_name(i, funcs[i].name);
+		zynqmp_pinctrl_get_function_name(i, &funcs[i]);
 
 		ret = zynqmp_pinctrl_get_func_num_groups(i, &funcs[i].ngroups);
 		if (ret)

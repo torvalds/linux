@@ -56,7 +56,6 @@ struct mpfs_pinctrl {
 	struct device *dev;
 	struct regmap *regmap;
 	struct regmap *sysreg_regmap;
-	struct mutex mutex;
 	struct pinctrl_desc desc;
 };
 
@@ -80,7 +79,7 @@ static struct mpfs_pinctrl_drive_strength mpfs_pinctrl_drive_strengths[8] = {
 	{ .ma = 16, .val = 10 },
 	{ .ma = 20, .val = 12 },
 };
-static struct mpfs_pinctrl_bank_voltage mpfs_pinctrl_bank_voltages[8] = {
+static struct mpfs_pinctrl_bank_voltage mpfs_pinctrl_bank_voltages[6] = {
 	{ .uv = 1200000, .val = 0 },
 	{ .uv = 1500000, .val = 2 },
 	{ .uv = 1800000, .val = 4 },
@@ -176,7 +175,7 @@ static char *mpfs_pinctrl_function_names[] = {
 	"misc",
 	"reserved",
 	"gpio",
-	"fabric test",
+	"fabric-test",
 	"tied-low",
 	"tied-high",
 	"tristate"
@@ -270,6 +269,21 @@ static int mpfs_pinctrl_pin_to_iocfg_offset(unsigned int pin)
 	return 16 * (pin % 2);
 }
 
+static int mpfs_pinctrl_check_lockdown(struct mpfs_pinctrl *pctrl, unsigned int pin)
+{
+	int reg;
+	u32 val;
+
+	reg = mpfs_pinctrl_pin_to_iocfg_reg(pin);
+	regmap_read(pctrl->regmap, reg, &val);
+	if (FIELD_GET(MPFS_PINCTRL_LOCKDN, val)) {
+		dev_err(pctrl->dev, "Cannot set pinctrl for a locked down bank (pin %u)\n", pin);
+		return -EPERM;
+	}
+
+	return 0;
+};
+
 static void mpfs_pinctrl_dbg_show(struct pinctrl_dev *pctrl_dev, struct seq_file *seq,
 				  unsigned int pin)
 {
@@ -303,8 +317,12 @@ static const struct pinctrl_ops mpfs_pinctrl_ops = {
 static int mpfs_pinctrl_set_pin_func(struct mpfs_pinctrl *pctrl, u8 pin, u8 function)
 {
 	struct device *dev = pctrl->dev;
-	int reg, offset;
+	int reg, offset, ret;
 	u32 func, mask;
+
+	ret = mpfs_pinctrl_check_lockdown(pctrl, pin);
+	if (ret)
+		return ret;
 
 	reg = mpfs_pinctrl_pin_to_iomux_reg(pin);
 	offset = mpfs_pinctrl_pin_to_iomux_offset(pin);
@@ -336,7 +354,7 @@ static int mpfs_pinctrl_set_mux(struct pinctrl_dev *pctrl_dev, unsigned int fsel
 	functions = group->data;
 
 	for (int i = 0; i < group->grp.npins; i++) {
-		int function;
+		int function, ret;
 
 		function = mpfs_pinctrl_function_map(functions[i]);
 		if (function < 0) {
@@ -344,7 +362,9 @@ static int mpfs_pinctrl_set_mux(struct pinctrl_dev *pctrl_dev, unsigned int fsel
 			return function;
 		}
 
-		mpfs_pinctrl_set_pin_func(pctrl, group->grp.pins[i], function);
+		ret = mpfs_pinctrl_set_pin_func(pctrl, group->grp.pins[i], function);
+		if (ret)
+			return ret;
 	}
 
 	return 0;
@@ -538,6 +558,11 @@ static int mpfs_pinctrl_pin_set_config(struct mpfs_pinctrl *pctrl, unsigned int 
 	int reg = mpfs_pinctrl_pin_to_iocfg_reg(pin);
 	int offset = mpfs_pinctrl_pin_to_iocfg_offset(pin);
 	u32 val, mask;
+	int ret;
+
+	ret = mpfs_pinctrl_check_lockdown(pctrl, pin);
+	if (ret)
+		return ret;
 
 	mask = MPFS_PINCTRL_IOCFG_MASK << offset;
 	val = config << offset;
@@ -593,8 +618,11 @@ static int mpfs_pinctrl_pinconf_group_set(struct pinctrl_dev *pctrl_dev, unsigne
 	if (ret)
 		return ret;
 
-	for (int i = 0; i < group->grp.npins; i++)
-		mpfs_pinctrl_pin_set_config(pctrl, group->grp.pins[i], val);
+	for (int i = 0; i < group->grp.npins; i++) {
+		ret = mpfs_pinctrl_pin_set_config(pctrl, group->grp.pins[i], val);
+		if (ret)
+			return ret;
+	}
 
 	if (bank_voltage)
 		mpfs_pinctrl_set_bank_voltage(pctrl, group->grp.pins[0], bank_voltage);
@@ -677,7 +705,6 @@ static int mpfs_pinctrl_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mpfs_pinctrl *pctrl;
-	int ret;
 
 	pctrl = devm_kzalloc_obj(dev, *pctrl);
 	if (!pctrl)
@@ -702,10 +729,6 @@ static int mpfs_pinctrl_probe(struct platform_device *pdev)
 	pctrl->desc.custom_params = mpfs_pinctrl_custom_bindings;
 
 	pctrl->dev = dev;
-
-	ret = devm_mutex_init(dev, &pctrl->mutex);
-	if (ret)
-		return ret;
 
 	platform_set_drvdata(pdev, pctrl);
 

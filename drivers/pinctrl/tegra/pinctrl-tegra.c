@@ -30,11 +30,17 @@
 
 static inline u32 pmx_readl(struct tegra_pmx *pmx, u32 bank, u32 reg)
 {
+	if (WARN_ON_ONCE(bank >= pmx->nbanks))
+		return 0;
+
 	return readl(pmx->regs[bank] + reg);
 }
 
 static inline void pmx_writel(struct tegra_pmx *pmx, u32 val, u32 bank, u32 reg)
 {
+	if (WARN_ON_ONCE(bank >= pmx->nbanks))
+		return;
+
 	writel_relaxed(val, pmx->regs[bank] + reg);
 	/* make sure pinmux register write completed */
 	pmx_readl(pmx, bank, reg);
@@ -525,7 +531,7 @@ static int tegra_pinconf_reg(struct tegra_pmx *pmx,
 		return -ENOTSUPP;
 	}
 
-	if (*reg < 0 || *bit < 0)  {
+	if (*reg < 0 || *bit < 0 || *bank < 0 || *bank >= pmx->nbanks)  {
 		if (report_err) {
 			const char *prop = "unknown";
 			int i;
@@ -903,6 +909,8 @@ int tegra_pinctrl_probe(struct platform_device *pdev,
 		backup_regs_size += resource_size(res);
 	}
 	pmx->nbanks = i;
+	if (!pmx->nbanks)
+		return -ENODEV;
 
 	pmx->regs = devm_kzalloc_objs(&pdev->dev, *pmx->regs, pmx->nbanks);
 	if (!pmx->regs)

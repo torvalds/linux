@@ -598,6 +598,7 @@ enum hawi_functions {
 	msm_mux_egpio,
 	msm_mux_gcc_gp,
 	msm_mux_gnss_adc,
+	msm_mux_gp_mn,
 	msm_mux_host_rst,
 	msm_mux_i2chub0_se0,
 	msm_mux_i2chub0_se1,
@@ -834,6 +835,10 @@ static const char *const gcc_gp_groups[] = {
 
 static const char *const gnss_adc_groups[] = {
 	"gpio40", "gpio41", "gpio42", "gpio77",
+};
+
+static const char *const gp_mn_groups[] = {
+	"gpio53",
 };
 
 static const char *const host_rst_groups[] = {
@@ -1214,6 +1219,7 @@ static const struct pinfunction hawi_functions[] = {
 	MSM_GPIO_PIN_FUNCTION(egpio),
 	MSM_PIN_FUNCTION(gcc_gp),
 	MSM_PIN_FUNCTION(gnss_adc),
+	MSM_PIN_FUNCTION(gp_mn),
 	MSM_PIN_FUNCTION(host_rst),
 	MSM_PIN_FUNCTION(i2chub0_se0),
 	MSM_PIN_FUNCTION(i2chub0_se1),
@@ -1361,7 +1367,7 @@ static const struct msm_pingroup hawi_groups[] = {
 	[50] = PINGROUP(50, qup4_se0, _, _, _, _, _, _, _, _, _, egpio),
 	[51] = PINGROUP(51, qup4_se0, _, _, _, _, _, _, _, _, _, egpio),
 	[52] = PINGROUP(52, qup1_se5, ddr_pxi, _, _, _, _, _, _, _, _, _),
-	[53] = PINGROUP(53, qup1_se5, _, ddr_pxi, _, _, _, _, _, _, _, _),
+	[53] = PINGROUP(53, qup1_se5, gp_mn, ddr_pxi, _, _, _, _, _, _, _, _),
 	[54] = PINGROUP(54, qup1_se5, uim1, ddr_pxi, _, _, _, _, _, _, _, _),
 	[55] = PINGROUP(55, qup1_se5, uim1, ddr_pxi, _, _, _, _, _, _, _, _),
 	[56] = PINGROUP(56, qup1_se6, uim1, _, _, _, _, _, _, _, _, _),

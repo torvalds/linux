@@ -536,11 +536,9 @@ static struct pinctrl_gpio_range mv98dx3236_mpp_gpio_ranges[] = {
 	MPP_GPIO_RANGE(0, 0, 0, 32),
 };
 
-static int armada_xp_pinctrl_suspend(struct platform_device *pdev,
-				     pm_message_t state)
+static int armada_xp_pinctrl_suspend(struct device *dev)
 {
-	struct mvebu_pinctrl_soc_info *soc =
-		platform_get_drvdata(pdev);
+	struct mvebu_pinctrl_soc_info *soc = dev_get_platdata(dev);
 	int i, nregs;
 
 	nregs = DIV_ROUND_UP(soc->nmodes, MVEBU_MPPS_PER_REG);
@@ -551,10 +549,9 @@ static int armada_xp_pinctrl_suspend(struct platform_device *pdev,
 	return 0;
 }
 
-static int armada_xp_pinctrl_resume(struct platform_device *pdev)
+static int armada_xp_pinctrl_resume(struct device *dev)
 {
-	struct mvebu_pinctrl_soc_info *soc =
-		platform_get_drvdata(pdev);
+	struct mvebu_pinctrl_soc_info *soc = dev_get_platdata(dev);
 	int i, nregs;
 
 	nregs = DIV_ROUND_UP(soc->nmodes, MVEBU_MPPS_PER_REG);
@@ -630,13 +627,23 @@ static int armada_xp_pinctrl_probe(struct platform_device *pdev)
 	return mvebu_pinctrl_simple_mmio_probe(pdev);
 }
 
+/*
+ * Restore the MPP configuration in the noirq phase, before
+ * resume_device_irqs() unmasks the GPIO interrupts and before the GPIO
+ * controllers and other IO drivers restore their state in the noirq
+ * phase.
+ */
+static const struct dev_pm_ops armada_xp_pinctrl_pm_ops = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(armada_xp_pinctrl_suspend,
+				  armada_xp_pinctrl_resume)
+};
+
 static struct platform_driver armada_xp_pinctrl_driver = {
 	.driver = {
 		.name = "armada-xp-pinctrl",
 		.of_match_table = armada_xp_pinctrl_of_match,
+		.pm = pm_sleep_ptr(&armada_xp_pinctrl_pm_ops),
 	},
 	.probe = armada_xp_pinctrl_probe,
-	.suspend = armada_xp_pinctrl_suspend,
-	.resume = armada_xp_pinctrl_resume,
 };
 builtin_platform_driver(armada_xp_pinctrl_driver);

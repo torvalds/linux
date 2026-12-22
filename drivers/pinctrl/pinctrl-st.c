@@ -1565,7 +1565,7 @@ static int st_gpiolib_register_bank(struct st_pinctrl *info,
 	}
 
 skip_irq:
-	err  = gpiochip_add_data(&bank->gpio_chip, bank);
+	err = devm_gpiochip_add_data(dev, &bank->gpio_chip, bank);
 	if (err)
 		return dev_err_probe(dev, err, "Failed to add gpiochip(%d)!\n", bank_num);
 	dev_info(dev, "%s bank added.\n", range->name);

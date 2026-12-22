@@ -496,6 +496,7 @@ static int apple_gpio_pinctrl_probe(struct platform_device *pdev)
 	}
 
 	pctl->pinctrl_desc.name = dev_name(pctl->dev);
+	pctl->pinctrl_desc.owner = THIS_MODULE;
 	pctl->pinctrl_desc.pins = pins;
 	pctl->pinctrl_desc.npins = npins;
 	pctl->pinctrl_desc.pctlops = &apple_gpio_pinctrl_ops;

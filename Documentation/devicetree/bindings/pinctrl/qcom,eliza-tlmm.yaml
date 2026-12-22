@@ -72,7 +72,7 @@ $defs:
                 coex_uart2_rx, coex_uart2_tx, dbg_out_clk,
                 ddr_bist_complete, ddr_bist_fail, ddr_bist_start,
                 ddr_bist_stop, ddr_pxi0, ddr_pxi1, dp0_hot, egpio,
-                gcc_gp1, gcc_gp2, gcc_gp3, gnss_adc0, gnss_adc1,
+                gcc_gp1, gcc_gp2, gcc_gp3, gnss_adc0, gnss_adc1, gp_mn,
                 hdmi_ddc_scl, hdmi_ddc_sda, hdmi_dtest0, hdmi_dtest1,
                 hdmi_hot_plug, hdmi_pixel_clk, hdmi_rcv_det, hdmi_tx_cec,
                 host2wlan_sol, i2s0_data0, i2s0_data1, i2s0_sck, i2s0_ws,

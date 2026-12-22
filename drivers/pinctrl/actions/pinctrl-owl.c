@@ -917,7 +917,7 @@ static int owl_gpio_init(struct owl_pinctrl *pctrl)
 		offset += port->pins;
 	}
 
-	ret = gpiochip_add_data(&pctrl->chip, pctrl);
+	ret = devm_gpiochip_add_data(pctrl->dev, &pctrl->chip, pctrl);
 	if (ret) {
 		dev_err(pctrl->dev, "failed to register gpiochip\n");
 		return ret;

@@ -70,7 +70,7 @@ $defs:
                 audio_ref_clk, cam_mclk, cci_async_in, cci_i2c0, cci_i2c1,
                 cci_i2c2, cci_i2c3, cci_i2c4, cci_i2c5, cci_timer, coex_espmi,
                 coex_uart1_rx, coex_uart1_tx, dbg_out_clk, ddr_bist, ddr_pxi,
-                dp_hot, egpio, gcc_gp, gnss_adc, host_rst, i2chub0_se0,
+                dp_hot, egpio, gcc_gp, gnss_adc, gp_mn, host_rst, i2chub0_se0,
                 i2chub0_se1, i2chub0_se2, i2chub0_se3, i2chub0_se4, i2s0, i2s1,
                 ibi_i3c, jitter_bist, mdp_esync0, mdp_esync1, mdp_esync2,
                 mdp_vsync, mdp_vsync_e, mdp_vsync_p, mdp_vsync0_out,

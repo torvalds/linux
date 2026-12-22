@@ -562,6 +562,20 @@ config PINCTRL_SCMI
 	  It uses SCMI Message Protocol to interact with the
 	  firmware providing all the pinctrl controls.
 
+config PINCTRL_SF19A2890
+	tristate "Siflower SF19A2890 pin controller"
+	depends on MACH_SIFLOWER_MIPS || COMPILE_TEST
+	depends on OF
+	default MACH_SIFLOWER_MIPS
+	select PINMUX
+	select PINCONF
+	select GENERIC_PINCONF
+	help
+	  Support for the pin controller of the Siflower SF19A2890 SoC. It
+	  selects the function of each pin and sets its bias, input enable,
+	  Schmitt trigger and drive strength. The SoC's GPIO controller uses
+	  it to switch pins to GPIO.
+
 config PINCTRL_SINGLE
 	tristate "One-register-per-pin type device tree based pinctrl driver"
 	depends on OF
@@ -664,6 +678,19 @@ config PINCTRL_UPBOARD
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called pinctrl-upboard.
+
+config PINCTRL_ZHIHE_A210
+	tristate "Pinctrl driver for the Zhihe A210 SoC"
+	depends on OF && (ARCH_ZHIHE || COMPILE_TEST)
+	select GENERIC_PINMUX_FUNCTIONS
+	select GENERIC_PINCONF
+	select PINMUX
+	help
+	  This selects the pinctrl driver for the Zhihe A210 RISC-V SoC.
+
+	  It provides pin multiplexing and configuration support for
+	  the A210 AON, PERI1 and PERI2 pad controllers. Say Y if you
+	  are building a kernel for the Zhihe A210 platform.
 
 config PINCTRL_ZYNQ
 	bool "Pinctrl driver for Xilinx Zynq"

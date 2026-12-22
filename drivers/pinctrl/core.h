@@ -18,7 +18,7 @@
 
 struct dentry;
 struct device;
-struct device_node;
+struct fwnode_handle;
 struct module;
 
 struct pinctrl;
@@ -40,6 +40,8 @@ struct pinctrl_state;
  * @gpio_ranges: a list of GPIO ranges that is handled by this pin controller,
  *	ranges are added to this list at runtime
  * @dev: the device entry for this pin controller
+ * @fwnode: firmware node for this pin controller; reference held until
+ *	unregistration
  * @owner: module providing the pin controller, used for refcounting
  * @driver_data: driver data for drivers registering to the pin controller
  *	subsystem
@@ -63,6 +65,7 @@ struct pinctrl_dev {
 #endif
 	struct list_head gpio_ranges;
 	struct device *dev;
+	struct fwnode_handle *fwnode;
 	struct module *owner;
 	void *driver_data;
 	struct pinctrl *p;
@@ -78,6 +81,8 @@ struct pinctrl_dev {
  * struct pinctrl - per-device pin control state holder
  * @node: global list node
  * @dev: the device using this pin control handle
+ * @fwnode: firmware node for this handle; reference held for the handle's
+ *	lifetime
  * @states: a list of states for this device
  * @state: the current state
  * @dt_maps: the mapping table chunks dynamically parsed from device tree for
@@ -87,6 +92,7 @@ struct pinctrl_dev {
 struct pinctrl {
 	struct list_head node;
 	struct device *dev;
+	struct fwnode_handle *fwnode;
 	struct list_head states;
 	struct pinctrl_state *state;
 	struct list_head dt_maps;
@@ -236,7 +242,7 @@ int pinctrl_generic_remove_group(struct pinctrl_dev *pctldev,
 #endif	/* CONFIG_GENERIC_PINCTRL_GROUPS */
 
 struct pinctrl_dev *get_pinctrl_dev_from_devname(const char *dev_name);
-struct pinctrl_dev *get_pinctrl_dev_from_of_node(struct device_node *np);
+struct pinctrl_dev *get_pinctrl_dev_from_fwnode(const struct fwnode_handle *fwnode);
 int pin_get_from_name(struct pinctrl_dev *pctldev, const char *name);
 const char *pin_get_name(struct pinctrl_dev *pctldev, const unsigned int pin);
 int pinctrl_get_group_selector(struct pinctrl_dev *pctldev,

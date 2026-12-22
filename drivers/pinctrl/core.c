@@ -21,6 +21,7 @@
 #include <linux/init.h>
 #include <linux/kref.h>
 #include <linux/list.h>
+#include <linux/property.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 
@@ -121,14 +122,17 @@ struct pinctrl_dev *get_pinctrl_dev_from_devname(const char *devname)
 	return NULL;
 }
 
-struct pinctrl_dev *get_pinctrl_dev_from_of_node(struct device_node *np)
+struct pinctrl_dev *get_pinctrl_dev_from_fwnode(const struct fwnode_handle *fwnode)
 {
 	struct pinctrl_dev *pctldev;
+
+	if (!fwnode)
+		return NULL;
 
 	mutex_lock(&pinctrldev_list_mutex);
 
 	list_for_each_entry(pctldev, &pinctrldev_list, node)
-		if (device_match_of_node(pctldev->dev, np)) {
+		if (pctldev->fwnode == fwnode) {
 			mutex_unlock(&pinctrldev_list_mutex);
 			return pctldev;
 		}
@@ -1111,11 +1115,13 @@ static struct pinctrl *create_pinctrl(struct device *dev,
 	if (!p)
 		return ERR_PTR(-ENOMEM);
 	p->dev = dev;
+	p->fwnode = fwnode_handle_get(pctldev ? pctldev->fwnode : dev_fwnode(dev));
 	INIT_LIST_HEAD(&p->states);
 	INIT_LIST_HEAD(&p->dt_maps);
 
 	ret = pinctrl_dt_to_map(p, pctldev);
 	if (ret < 0) {
+		fwnode_handle_put(p->fwnode);
 		kfree(p);
 		return ERR_PTR(ret);
 	}
@@ -1242,6 +1248,7 @@ static void pinctrl_free(struct pinctrl *p, bool inlist)
 
 	if (inlist)
 		list_del(&p->node);
+	fwnode_handle_put(p->fwnode);
 	kfree(p);
 	mutex_unlock(&pinctrl_list_mutex);
 }
@@ -2157,6 +2164,7 @@ pinctrl_init_controller(const struct pinctrl_desc *pctldesc, struct device *dev,
 	INIT_LIST_HEAD(&pctldev->gpio_ranges);
 	INIT_LIST_HEAD(&pctldev->node);
 	pctldev->dev = dev;
+	pctldev->fwnode = fwnode_handle_get(pctldesc->fwnode ?: dev_fwnode(dev));
 	mutex_init(&pctldev->mutex);
 
 	/* check core ops for sanity */
@@ -2194,6 +2202,7 @@ pinctrl_init_controller(const struct pinctrl_desc *pctldesc, struct device *dev,
 
 out_err:
 	mutex_destroy(&pctldev->mutex);
+	fwnode_handle_put(pctldev->fwnode);
 	kfree(pctldev);
 	return ERR_PTR(ret);
 }
@@ -2201,9 +2210,9 @@ out_err:
 static void pinctrl_uninit_controller(struct pinctrl_dev *pctldev,
 				      const struct pinctrl_desc *pctldesc)
 {
-	pinctrl_free_pindescs(pctldev, pctldesc->pins,
-			      pctldesc->npins);
+	pinctrl_free_pindescs(pctldev, pctldesc->pins, pctldesc->npins);
 	mutex_destroy(&pctldev->mutex);
+	fwnode_handle_put(pctldev->fwnode);
 	kfree(pctldev);
 }
 
@@ -2361,6 +2370,7 @@ void pinctrl_unregister(struct pinctrl_dev *pctldev)
 
 	mutex_unlock(&pctldev->mutex);
 	mutex_destroy(&pctldev->mutex);
+	fwnode_handle_put(pctldev->fwnode);
 	kfree(pctldev);
 	mutex_unlock(&pinctrldev_list_mutex);
 }

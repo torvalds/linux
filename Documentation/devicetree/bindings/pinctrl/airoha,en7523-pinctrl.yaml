@@ -286,7 +286,7 @@ patternProperties:
                      gpio20, gpio21, gpio22, gpio23, gpio24, gpio25, gpio26,
                      gpio27, pcie_reset0, pcie_reset1]
             minItems: 1
-            maxItems: 38
+            maxItems: 8
 
           bias-disable: true
 

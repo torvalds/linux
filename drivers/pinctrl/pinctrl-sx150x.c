@@ -38,6 +38,8 @@ enum {
 enum {
 	SX150X_789_REG_MISC_AUTOCLEAR_OFF = 1 << 0,
 	SX150X_MAX_REGISTER = 0xad,
+	/* Widest logical register is the 32-bit RegSense quartet. */
+	SX150X_MAX_REG_BYTES = 4,
 	SX150X_IRQ_TYPE_EDGE_RISING = 0x1,
 	SX150X_IRQ_TYPE_EDGE_FALLING = 0x2,
 	SX150X_789_RESET_KEY1 = 0x12,
@@ -105,6 +107,8 @@ struct sx150x_pinctrl {
 	} irq;
 	struct mutex lock;
 	const struct sx150x_device_data *data;
+	/* Wide registers can be moved in one i2c block transfer */
+	bool block_xfer;
 };
 
 static const struct pinctrl_pin_desc sx150x_4_pins[] = {
@@ -427,9 +431,14 @@ static int __sx150x_gpio_set(struct sx150x_pinctrl *pctl, unsigned int offset,
 static int sx150x_gpio_oscio_set(struct sx150x_pinctrl *pctl,
 				 int value)
 {
-	return regmap_write(pctl->regmap,
-			    pctl->data->pri.x789.reg_clock,
-			    (value ? 0x1f : 0x10));
+	/*
+	 * RegClock[4] makes OSCIO an output and [3:0] set OSCOUT, where
+	 * 0xf is a static high and 0x0 a static low. Leave the oscillator
+	 * source in [6:5] alone.
+	 */
+	return regmap_write_bits(pctl->regmap,
+				 pctl->data->pri.x789.reg_clock, 0x1f,
+				 value ? 0x1f : 0x10);
 }
 
 static int sx150x_gpio_set(struct gpio_chip *chip, unsigned int offset,
@@ -1060,6 +1069,24 @@ static int sx150x_regmap_reg_read(void *context, unsigned int reg,
 	 *		reg + 3 [ 3 3 2 2 1 1 0 0 ]
 	 */
 
+	if (pctl->block_xfer && width > 8) {
+		const int count = width / 8;
+		u8 buf[SX150X_MAX_REG_BYTES];
+
+		ret = i2c_smbus_read_i2c_block_data(i2c, reg, count, buf);
+		if (ret < 0)
+			return ret;
+		if (ret != count)
+			return -EIO;
+
+		for (n = 0, val = 0; n < count; n++)
+			val = (val << 8) | buf[n];
+
+		*result = sx150x_maybe_swizzle(pctl, reg, val);
+
+		return 0;
+	}
+
 	for (n = width, val = 0, idx = reg; n > 0; n -= 8, idx++) {
 		val <<= 8;
 
@@ -1084,6 +1111,17 @@ static int sx150x_regmap_reg_write(void *context, unsigned int reg,
 	const int width = sx150x_regmap_reg_width(pctl, reg);
 
 	val = sx150x_maybe_swizzle(pctl, reg, val);
+
+	if (pctl->block_xfer && width > 8) {
+		const int count = width / 8;
+		u8 buf[SX150X_MAX_REG_BYTES];
+		int i;
+
+		for (i = 0, n = (width - 1) & ~7; i < count; i++, n -= 8)
+			buf[i] = (val >> n) & 0xff;
+
+		return i2c_smbus_write_i2c_block_data(i2c, reg, count, buf);
+	}
 
 	n = (width - 1) & ~7;
 	do {
@@ -1126,7 +1164,7 @@ static int sx150x_probe(struct i2c_client *client)
 				     I2C_FUNC_SMBUS_WRITE_WORD_DATA;
 	struct device *dev = &client->dev;
 	struct sx150x_pinctrl *pctl;
-	u32 irq_type;
+	u32 irq_type = 0;
 	int ret;
 
 	if (!i2c_check_functionality(client->adapter, i2c_funcs))
@@ -1144,6 +1182,17 @@ static int sx150x_probe(struct i2c_client *client)
 	pctl->data = i2c_get_match_data(client);
 	if (!pctl->data)
 		return -EINVAL;
+
+	/*
+	 * The 789 parts auto-increment the register address across a
+	 * multi-byte access unless that is disabled in RegMisc, which
+	 * sx150x_init_misc() leaves enabled, so a wide register can be moved
+	 * in one transfer. The 123 and 456 datasheets do not document the
+	 * same behaviour, so those parts stay on byte-at-a-time access.
+	 */
+	pctl->block_xfer = pctl->data->model == SX150X_789 &&
+			   i2c_check_functionality(client->adapter,
+						   I2C_FUNC_SMBUS_I2C_BLOCK);
 
 	pctl->regmap = devm_regmap_init(dev, NULL, pctl,
 					&sx150x_regmap_config);
@@ -1239,7 +1288,13 @@ static int sx150x_probe(struct i2c_client *client)
 					"unsupported irq trigger type %x\n",
 					irq_type);
 		}
+	}
 
+	ret = devm_gpiochip_add_data(dev, &pctl->gpio, pctl);
+	if (ret)
+		return ret;
+
+	if (client->irq > 0) {
 		ret = devm_request_threaded_irq(dev, client->irq, NULL,
 						sx150x_irq_thread_fn,
 						IRQF_ONESHOT | IRQF_SHARED |
@@ -1248,10 +1303,6 @@ static int sx150x_probe(struct i2c_client *client)
 		if (ret < 0)
 			return ret;
 	}
-
-	ret = devm_gpiochip_add_data(dev, &pctl->gpio, pctl);
-	if (ret)
-		return ret;
 
 	/*
 	 * Pin control functions need to be enabled AFTER registering the

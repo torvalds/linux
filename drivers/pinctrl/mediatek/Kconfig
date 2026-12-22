@@ -203,6 +203,16 @@ config PINCTRL_MT6893
 	  Say yes here to support pin controller and gpio driver
 	  on the MediaTek Dimensity 1200 MT6893 Smartphone SoC.
 
+config PINCTRL_MT6895
+	tristate "MediaTek Dimensity MT6895 pin control"
+	depends on OF
+	depends on ARM64 || COMPILE_TEST
+	default ARM64 && ARCH_MEDIATEK
+	select PINCTRL_MTK_PARIS
+	help
+	  Say yes here to support pin controller and gpio driver
+	  on the MediaTek Dimensity 8000/8100 MT6895 Smartphone SoC.
+
 config PINCTRL_MT7622
 	tristate "MediaTek MT7622 pin control"
 	depends on OF
@@ -230,6 +240,18 @@ config PINCTRL_MT7988
 	depends on ARM64 || COMPILE_TEST
 	default ARM64 && ARCH_MEDIATEK
 	select PINCTRL_MTK_MOORE
+
+config PINCTRL_MT8163
+	tristate "MediaTek MT8163 pin control"
+	depends on OF
+	depends on ARM64 || COMPILE_TEST
+	default ARM64 && ARCH_MEDIATEK
+	select PINCTRL_MTK_PARIS
+	help
+	  Say yes here to enable support for the pin controller on the
+	  MediaTek MT8163 SoC, which provides pin multiplexing, pin
+	  configuration, GPIO and external interrupt support.
+	  This driver can also be built as a module.
 
 config PINCTRL_MT8167
 	tristate "MediaTek MT8167 pin control"

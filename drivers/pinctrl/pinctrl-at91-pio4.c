@@ -1208,7 +1208,6 @@ static int atmel_pinctrl_probe(struct platform_device *pdev)
 			return ret;
 		}
 		atmel_pioctrl->irqs[i] = ret;
-		irq_set_chained_handler_and_data(ret, atmel_gpio_irq_handler, atmel_pioctrl);
 		dev_dbg(dev, "bank %i: irq=%d\n", i, ret);
 	}
 
@@ -1220,6 +1219,11 @@ static int atmel_pinctrl_probe(struct platform_device *pdev)
 
 	for (i = 0; i < atmel_pioctrl->npins; i++) {
 		int irq = irq_create_mapping(atmel_pioctrl->irq_domain, i);
+
+		if (!irq) {
+			ret = -ENOMEM;
+			goto irq_domain_remove_error;
+		}
 
 		irq_set_chip_and_handler(irq, &atmel_gpio_irq_chip,
 					 handle_simple_irq);
@@ -1252,6 +1256,10 @@ static int atmel_pinctrl_probe(struct platform_device *pdev)
 		goto gpiochip_add_pin_range_error;
 	}
 
+	for (i = 0; i < atmel_pioctrl->nbanks; i++)
+		irq_set_chained_handler_and_data(atmel_pioctrl->irqs[i],
+						 atmel_gpio_irq_handler, atmel_pioctrl);
+
 	dev_info(&pdev->dev, "atmel pinctrl initialized\n");
 
 	return 0;
@@ -1260,6 +1268,8 @@ gpiochip_add_pin_range_error:
 	gpiochip_remove(atmel_pioctrl->gpio_chip);
 
 irq_domain_remove_error:
+	for (i = 0; i < atmel_pioctrl->npins; i++)
+		irq_dispose_mapping(irq_find_mapping(atmel_pioctrl->irq_domain, i));
 	irq_domain_remove(atmel_pioctrl->irq_domain);
 
 	return ret;
