@@ -507,6 +507,47 @@ TRACE_EVENT(xfs_zones_mount,
 		__entry->blocks,
 		__entry->max_open_zones)
 );
+
+DECLARE_EVENT_CLASS(xfs_zone_gc_chunk_class,
+	TP_PROTO(struct xfs_inode *ip, loff_t offset, unsigned int len,
+		 xfs_fsblock_t old_startblock, xfs_daddr_t new_daddr,
+		 struct xfs_rtgroup *rtg),
+	TP_ARGS(ip, offset, len, old_startblock, new_daddr, rtg),
+	TP_STRUCT__entry(
+		__field(dev_t, dev)
+		__field(xfs_ino_t, ino)
+		__field(loff_t, offset)
+		__field(unsigned int, length)
+		__field(xfs_fsblock_t, old_startblock)
+		__field(xfs_daddr_t, new_daddr)
+		__field(xfs_rgnumber_t, rgno)
+	),
+	TP_fast_assign(
+		__entry->dev = rtg_group(rtg)->xg_mount->m_super->s_dev;
+		__entry->ino = I_INO(ip);
+		__entry->offset = offset;
+		__entry->length = len;
+		__entry->old_startblock = old_startblock;
+		__entry->new_daddr = new_daddr;
+		__entry->rgno = rtg_rgno(rtg);
+	),
+	TP_printk("dev %d:%d rgno 0x%x ip 0x%llx off %llu len %u oldb %llx "
+		  "daddr %llx",
+		  MAJOR(__entry->dev), MINOR(__entry->dev),
+		  __entry->rgno, __entry->ino, __entry->offset, __entry->length,
+		  __entry->old_startblock, __entry->new_daddr)
+);
+
+#define DEFINE_ZONE_CHUNK_EVENT(name)				\
+DEFINE_EVENT(xfs_zone_gc_chunk_class, name,			\
+	TP_PROTO(struct xfs_inode *ip, loff_t offset, unsigned int len,	\
+		 xfs_fsblock_t old_startblock, xfs_daddr_t new_daddr,	\
+		 struct xfs_rtgroup *rtg),			\
+	TP_ARGS(ip, offset, len, old_startblock, new_daddr, rtg))
+DEFINE_ZONE_CHUNK_EVENT(xfs_zone_gc_chunk_start);
+DEFINE_ZONE_CHUNK_EVENT(xfs_zone_gc_chunk_write);
+DEFINE_ZONE_CHUNK_EVENT(xfs_zone_gc_chunk_finish);
+
 #endif /* CONFIG_XFS_RT */
 
 TRACE_EVENT(xfs_inodegc_worker,
@@ -3429,6 +3470,7 @@ DEFINE_RMAPBT_EVENT(xfs_rmap_lookup_le_range);
 DEFINE_RMAPBT_EVENT(xfs_rmap_lookup_le_range_result);
 DEFINE_RMAPBT_EVENT(xfs_rmap_find_right_neighbor_result);
 DEFINE_RMAPBT_EVENT(xfs_rmap_find_left_neighbor_result);
+DEFINE_RMAPBT_EVENT(xfs_rmap_zoned_gc_record);
 
 /* deferred bmbt updates */
 TRACE_DEFINE_ENUM(XFS_BMAP_MAP);
@@ -3637,7 +3679,8 @@ TRACE_EVENT(xfs_refcount_lookup,
 
 /* single-rcext tracepoint class */
 DECLARE_EVENT_CLASS(xfs_refcount_extent_class,
-	TP_PROTO(struct xfs_btree_cur *cur, struct xfs_refcount_irec *irec),
+	TP_PROTO(struct xfs_btree_cur *cur,
+		 const struct xfs_refcount_irec *irec),
 	TP_ARGS(cur, irec),
 	TP_STRUCT__entry(
 		__field(dev_t, dev)
@@ -3669,7 +3712,8 @@ DECLARE_EVENT_CLASS(xfs_refcount_extent_class,
 
 #define DEFINE_REFCOUNT_EXTENT_EVENT(name) \
 DEFINE_EVENT(xfs_refcount_extent_class, name, \
-	TP_PROTO(struct xfs_btree_cur *cur, struct xfs_refcount_irec *irec), \
+	TP_PROTO(struct xfs_btree_cur *cur, \
+		 const struct xfs_refcount_irec *irec), \
 	TP_ARGS(cur, irec))
 
 /* single-rcext and an agbno tracepoint class */
