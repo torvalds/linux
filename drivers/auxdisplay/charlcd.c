@@ -523,6 +523,7 @@ static int charlcd_release(struct inode *inode, struct file *file)
 }
 
 static const struct file_operations charlcd_fops = {
+	.owner   = THIS_MODULE,
 	.write   = charlcd_write,
 	.open    = charlcd_open,
 	.release = charlcd_release,
