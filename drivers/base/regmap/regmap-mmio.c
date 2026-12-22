@@ -559,13 +559,18 @@ struct regmap *__regmap_init_mmio_clk(struct device *dev, const char *clk_id,
 				      const char *lock_name)
 {
 	struct regmap_mmio_context *ctx;
+	struct regmap *map;
 
 	ctx = regmap_mmio_gen_context(dev, clk_id, regs, config);
 	if (IS_ERR(ctx))
 		return ERR_CAST(ctx);
 
-	return __regmap_init(dev, &regmap_mmio, ctx, config,
-			     lock_key, lock_name);
+	map = __regmap_init(dev, &regmap_mmio, ctx, config,
+			    lock_key, lock_name);
+	if (IS_ERR(map))
+		regmap_mmio_free_context(ctx);
+
+	return map;
 }
 EXPORT_SYMBOL_GPL(__regmap_init_mmio_clk);
 
@@ -577,24 +582,34 @@ struct regmap *__devm_regmap_init_mmio_clk(struct device *dev,
 					   const char *lock_name)
 {
 	struct regmap_mmio_context *ctx;
+	struct regmap *map;
 
 	ctx = regmap_mmio_gen_context(dev, clk_id, regs, config);
 	if (IS_ERR(ctx))
 		return ERR_CAST(ctx);
 
-	return __devm_regmap_init(dev, &regmap_mmio, ctx, config,
-				  lock_key, lock_name);
+	map = __devm_regmap_init(dev, &regmap_mmio, ctx, config,
+				 lock_key, lock_name);
+	if (IS_ERR(map))
+		regmap_mmio_free_context(ctx);
+
+	return map;
 }
 EXPORT_SYMBOL_GPL(__devm_regmap_init_mmio_clk);
 
 int regmap_mmio_attach_clk(struct regmap *map, struct clk *clk)
 {
 	struct regmap_mmio_context *ctx = map->bus_context;
+	int ret;
+
+	ret = clk_prepare(clk);
+	if (ret)
+		return ret;
 
 	ctx->clk = clk;
 	ctx->attached_clk = true;
 
-	return clk_prepare(ctx->clk);
+	return 0;
 }
 EXPORT_SYMBOL_GPL(regmap_mmio_attach_clk);
 
