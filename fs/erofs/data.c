@@ -436,6 +436,12 @@ static sector_t erofs_bmap(struct address_space *mapping, sector_t block)
 	return iomap_bmap(mapping, block, erofs_iomap_next);
 }
 
+static int erofs_file_open(struct inode *inode, struct file *file)
+{
+	file->f_mode |= FMODE_CAN_ODIRECT;
+	return 0;
+}
+
 static ssize_t erofs_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -447,13 +453,18 @@ static ssize_t erofs_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	if (IS_ENABLED(CONFIG_FS_DAX) && IS_DAX(inode))
 		return dax_iomap_rw(iocb, to, erofs_iomap_next);
 
-	if ((iocb->ki_flags & IOCB_DIRECT) && inode->i_sb->s_bdev) {
-		struct erofs_iomap_iter_ctx iter_ctx = {
-			.realinode = inode,
-		};
+	if (iocb->ki_flags & IOCB_DIRECT) {
+		if (erofs_inode_is_data_compressed(EROFS_I(inode)->datalayout)) {
+			iocb->ki_flags &= ~IOCB_DIRECT;
+			iocb->ki_flags |= IOCB_DONTCACHE;
+		} else if (inode->i_sb->s_bdev) {
+			struct erofs_iomap_iter_ctx iter_ctx = {
+				.realinode = inode,
+			};
 
-		return iomap_dio_rw(iocb, to, erofs_iomap_next,
-				    NULL, 0, &iter_ctx, 0);
+			return iomap_dio_rw(iocb, to, erofs_iomap_next,
+					    NULL, 0, &iter_ctx, 0);
+		}
 	}
 	return filemap_read(iocb, to, 0);
 }
@@ -462,7 +473,6 @@ const struct address_space_operations erofs_aops = {
 	.read_folio = erofs_read_folio,
 	.readahead = erofs_readahead,
 	.bmap = erofs_bmap,
-	.direct_IO = noop_direct_IO,
 	.release_folio = iomap_release_folio,
 	.invalidate_folio = iomap_invalidate_folio,
 };
@@ -524,6 +534,7 @@ loff_t erofs_file_llseek(struct file *file, loff_t offset, int whence)
 }
 
 const struct file_operations erofs_file_fops = {
+	.open		= erofs_file_open,
 	.llseek		= erofs_file_llseek,
 	.read_iter	= erofs_file_read_iter,
 	.unlocked_ioctl = erofs_ioctl,
@@ -534,4 +545,5 @@ const struct file_operations erofs_file_fops = {
 	.get_unmapped_area = thp_get_unmapped_area,
 	.splice_read	= filemap_splice_read,
 	.setlease	= generic_setlease,
+	.fop_flags	= FOP_DONTCACHE,
 };

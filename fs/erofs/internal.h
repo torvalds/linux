@@ -42,7 +42,6 @@ typedef u64 erofs_off_t;
 typedef u64 erofs_blk_t;
 
 struct erofs_device_info {
-	char *path;
 	struct file *file;
 	struct dax_device *dax_dev;
 	u64 fsoff, dax_part_off;
@@ -321,10 +320,11 @@ static inline unsigned int erofs_inode_datalayout(unsigned int ifmt)
 
 /* reclaiming is never triggered when allocating new folios. */
 static inline struct folio *erofs_grab_folio_nowait(struct address_space *as,
-						    pgoff_t index)
+						    pgoff_t index, bool dropbehind)
 {
 	return __filemap_get_folio(as, index,
-			FGP_LOCK|FGP_CREAT|FGP_NOFS|FGP_NOWAIT,
+			FGP_LOCK | FGP_CREAT | FGP_NOFS | FGP_NOWAIT |
+			(dropbehind ? FGP_DONTCACHE : 0),
 			readahead_gfp_mask(as) & ~__GFP_RECLAIM);
 }
 
@@ -511,9 +511,13 @@ int z_erofs_parse_cfgs(struct super_block *sb, struct erofs_super_block *dsb);
 #ifdef CONFIG_EROFS_FS_BACKED_BY_FILE
 struct bio *erofs_fileio_bio_alloc(struct erofs_map_dev *mdev);
 void erofs_fileio_submit_bio(struct bio *bio);
+int __init erofs_init_fileio(void);
+void erofs_exit_fileio(void);
 #else
 static inline struct bio *erofs_fileio_bio_alloc(struct erofs_map_dev *mdev) { return NULL; }
 static inline void erofs_fileio_submit_bio(struct bio *bio) {}
+static inline int erofs_init_fileio(void) { return 0; }
+static inline void erofs_exit_fileio(void) {}
 #endif
 
 #ifdef CONFIG_EROFS_FS_PAGE_CACHE_SHARE

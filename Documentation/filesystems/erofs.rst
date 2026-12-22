@@ -7,10 +7,10 @@ EROFS - Enhanced Read-Only File System
 Overview
 ========
 
-EROFS (Enhanced Read-Only File System) is a modern, efficient, and secure
-read-only kernel filesystem designed for various use cases including immutable
-system images, container images, application sandbox images, and dataset
-distribution.
+EROFS (Enhanced Read-Only File System) is a read-only Linux kernel filesystem
+designed for immutable images. Typical uses include system and container
+images, application sandbox images, VM snapshots and templates, as well as
+dataset distribution.
 
 An immutable image filesystem can be regarded as an enhanced archive format
 which allows golden images to be built once and mounted everywhere -- images are
@@ -32,61 +32,61 @@ space efficiency while maintaining high performance.
 
 In short, EROFS aims to be a better fit for the following scenarios:
 
- - As part of a secure immutable storage solution, where it needs to be
-   immutable and bit-for-bit identical to the official golden image for
-   each individual copy, in order to meet security, data sharing, and/or
-   other requirements;
+- As part of a secure immutable storage solution, where it needs to be
+  immutable and bit-for-bit identical to the official golden image for
+  each individual copy, in order to meet security, data sharing, and/or
+  other requirements;
 
- - Minimizing storage overhead with guaranteed end-to-end performance
-   by using compact (meta)data layout, optimized transparent data compression,
-   deduplication and direct access, especially for those embedded devices with
-   limited memory and high-density hosts with numerous containers.
+- Minimizing storage overhead with guaranteed end-to-end performance
+  by using compact (meta)data layout, optimized transparent data compression,
+  deduplication and direct access, especially for those embedded devices with
+  limited memory and high-density hosts with numerous containers.
 
 Here is the list of highlights:
 
- - Little endian on-disk design with 48-bit block addressing, supporting up
-   to 1 EiB filesystem capacity with 4 KiB block size;
+- Little endian on-disk design with 48-bit block addressing, supporting up
+  to 1 EiB filesystem capacity with 4 KiB block size;
 
- - Two compact inode metadata layouts for space and performance efficiency:
+- Two inode layouts for space efficiency and fast access:
 
-   ========================  ========  ======================================
-                             compact   extended
-   ========================  ========  ======================================
-   Inode core metadata size  32 bytes  64 bytes
-   Max file size             4 GiB     16 EiB (also limited by max. vol size)
-   Max uids/gids             65536     4294967296
-   Nanosecond timestamps     no        yes
-   Max hardlinks             65536     4294967296
-   ========================  ========  ======================================
+  ========================  ========  ======================================
+  Field                     compact   extended
+  ========================  ========  ======================================
+  Inode core metadata size  32 bytes  64 bytes
+  Max file size             4 GiB     16 EiB (also limited by max. vol size)
+  Max uids/gids             65536     4294967296
+  Nanosecond timestamps     no        yes
+  Max hardlinks             65536     4294967296
+  ========================  ========  ======================================
 
- - Support tailpacking inline data for better space efficiency and reduce
-   unneeded I/O amplification;
+- Support tailpacking inline data for better space efficiency and reduce
+  unneeded I/O amplification;
 
- - Block-based and file-backed distribution are both supported;
+- Block-based and file-backed distribution are both supported;
 
- - Multiple devices to reference external data blobs: inode data can be
-   optionally placed into external blobs, which enables image layering and data
-   sharing among different filesystems;
+- Multiple devices to reference external data blobs: inode data can be
+  optionally placed into external blobs, which enables image layering and data
+  sharing among different filesystems;
 
- - Inline and shared extended attributes with an optional bloom filter that
-   speeds up negative extended attribute lookups;
+- Inline and shared extended attributes with an optional bloom filter that
+  speeds up negative extended attribute lookups;
 
- - POSIX.1e ACLs by using extended attributes;
+- POSIX.1e ACLs by using extended attributes;
 
- - Transparent data compression as an option: Supported algorithms (LZ4,
-   MicroLZMA, DEFLATE and Zstandard) can be selected on a per-inode basis.
-   Both the on-disk metadata and decompression runtime have been heavily
-   optimized to minimize the overhead for better performance.
+- Transparent data compression as an option: Supported algorithms (LZ4,
+  MicroLZMA, DEFLATE and Zstandard) can be selected on a per-inode basis.
+  Both the on-disk metadata and decompression runtime have been heavily
+  optimized to minimize the overhead for better performance.
 
- - Merging tail-end data into a special inode as fragments;
+- Merging tail-end data into a special inode as fragments;
 
- - Chunk-based deduplication and rolling-hash compressed data deduplication;
+- Chunk-based deduplication and rolling-hash compressed data deduplication;
 
- - Direct I/O and FSDAX support on uncompressed inodes for use cases such as
-   secure containers, loop devices, and ramdisks that do not need page caching;
+- Direct I/O and FSDAX support on uncompressed inodes for use cases such as
+  secure containers, loop devices, and ramdisks that do not need page caching;
 
- - Page cache sharing among inodes with identical content fingerprints on
-   the same machine.
+- Page cache sharing among inodes with identical content fingerprints on
+  the same machine.
 
 For more detailed information, please refer to our documentation site:
 
@@ -107,15 +107,17 @@ Mount options
 =============
 
 ===================    =========================================================
+Option                 Description
+===================    =========================================================
 (no)user_xattr         Setup Extended User Attributes. Note: xattr is enabled
                        by default if CONFIG_EROFS_FS_XATTR is selected.
 (no)acl                Setup POSIX Access Control List. Note: acl is enabled
                        by default if CONFIG_EROFS_FS_POSIX_ACL is selected.
 cache_strategy=%s      Select a strategy for cached decompression from now on:
 
-		       ==========  =============================================
-                         disabled  In-place I/O decompression only;
-                        readahead  Cache the last incomplete compressed physical
+                       ==========  =============================================
+                       disabled    In-place I/O decompression only;
+                       readahead   Cache the last incomplete compressed physical
                                    cluster for further reading. It still does
                                    in-place I/O decompression for the rest
                                    compressed physical clusters;
@@ -123,7 +125,7 @@ cache_strategy=%s      Select a strategy for cached decompression from now on:
                                    physical clusters for further reading.
                                    It still does in-place I/O decompression
                                    for the rest compressed physical clusters.
-		       ==========  =============================================
+                       ==========  =============================================
 dax={always,never}     Use direct access (no page cache).  See
                        Documentation/filesystems/dax.rst.
 dax                    A legacy option which is an alias for ``dax=always``.
@@ -133,15 +135,16 @@ directio               (For file-backed mounts) Use direct I/O to access backing
 domain_id=%s           Specify a trusted domain ID. Filesystems sharing the same
                        domain ID can share page cache across mounts when inode
                        page sharing is enabled. (not shown in mountinfo output)
-fsoffset=%llu          Specify block-aligned filesystem offset for the primary device.
-inode_share            Enable inode page sharing for this filesystem.  Inodes with
-                       identical content within the same domain ID can share the
-                       page cache.
-source=%s              (For file-backed mounts) Specify the backing image as a path
-                       or as an already-opened file descriptor.
-superblock_share       (For file-backed mounts) Share the superblock when the same
-                       backing file is mounted more than once with compatible
-                       options.  Remount is not allowed on shared superblocks.
+fsoffset=%llu          Set the primary device's block-aligned filesystem offset.
+inode_share            Enable inode page sharing for this filesystem.  Inodes
+                       with identical content within the same domain ID can
+                       share the page cache.
+source=%s              (For file-backed mounts) Specify the backing image as a
+                       path or as an already-opened file descriptor.
+superblock_share       (For file-backed mounts) Share the superblock when the
+                       same backing file is mounted more than once with
+                       compatible options.
+                       Remount is not allowed on shared superblocks.
 ===================    =========================================================
 
 File-backed mounts
@@ -233,97 +236,97 @@ extended attributes.  Both can also be located in a special hidden inode
 called "metabox" (v6.17+), which provides a unified way to compress inode and
 xattr metadata:
 
- 1. Inode metadata view
+1. Inode metadata view
 
-    Each valid inode is aligned to a 32-byte inode slot, matching the
-    size of a compact inode.  Inodes can be stored either inside or outside
-    the metabox inode, with a flag in the nid indicating whether they are
-    stored inside.
+   Each valid inode is aligned to a 32-byte inode slot, matching the
+   size of a compact inode.  Inodes can be stored either inside or outside
+   the metabox inode, with a flag in the nid indicating whether they are
+   stored inside.
 
-    For inodes not in the metabox, each inode can be located directly
-    using the following formula::
+   For inodes not in the metabox, each inode can be located directly
+   using the following formula::
 
-         inode physical position = meta_blkaddr * block_size + 32 * nid
+        inode physical position = meta_blkaddr * block_size + 32 * nid
 
-    ::
+   ::
 
-                                 |-> aligned with 8B
-                                            |-> followed closely
-     + meta_blkaddr blocks                                      |-> another slot
-       _____________________________________________________________________
-     |  ...   | inode |  xattrs  | extents  | data inline | ... | inode ...
-     |________|_______|(optional)|(optional)|__(optional)_|_____|__________
-              |-> aligned with the inode slot size
-                   .                   .
-                 .                         .
-               .                              .
-             .                                    .
-           .                                         .
-         .                                              .
-       .____________________________________________________|-> aligned with 4B
-       | xattr_ibody_header | shared xattrs | inline xattrs |
-       |____________________|_______________|_______________|
-       |->    12 bytes    <-|->x * 4 bytes<-|               .
-                           .                .                 .
-                     .                      .                   .
-                .                           .                     .
-            ._______________________________.______________________.
-            | id | id | id | id |  ... | id | ent | ... | ent| ... |
-            |____|____|____|____|______|____|_____|_____|____|_____|
-                                            |-> aligned with 4B
-                                                        |-> aligned with 4B
+                                |-> aligned with 8B
+                                           |-> followed closely
+    + meta_blkaddr blocks                                      |-> another slot
+      _____________________________________________________________________
+    |  ...   | inode |  xattrs  | extents  | data inline | ... | inode ...
+    |________|_______|(optional)|(optional)|__(optional)_|_____|__________
+             |-> aligned with the inode slot size
+                  .                   .
+                .                         .
+              .                              .
+            .                                    .
+          .                                         .
+        .                                              .
+      .____________________________________________________|-> aligned with 4B
+      | xattr_ibody_header | shared xattrs | inline xattrs |
+      |____________________|_______________|_______________|
+      |->    12 bytes    <-|->x * 4 bytes<-|               .
+                          .                .                 .
+                    .                      .                   .
+               .                           .                     .
+           ._______________________________.______________________.
+           | id | id | id | id |  ... | id | ent | ... | ent| ... |
+           |____|____|____|____|______|____|_____|_____|____|_____|
+                                           |-> aligned with 4B
+                                                       |-> aligned with 4B
 
-    Inodes can be 32 or 64 bytes, distinguished by the i_format field common
-    to both formats::
+   Inodes can be 32 or 64 bytes, distinguished by the i_format field common
+   to both formats::
 
-        __________________               __________________
-       |     i_format     |             |     i_format     |
-       |__________________|             |__________________|
-       |        ...       |             |        ...       |
-       |                  |             |                  |
-       |__________________| 32 bytes    |                  |
-                                        |                  |
-                                        |__________________| 64 bytes
+       __________________               __________________
+      |     i_format     |             |     i_format     |
+      |__________________|             |__________________|
+      |        ...       |             |        ...       |
+      |                  |             |                  |
+      |__________________| 32 bytes    |                  |
+                                       |                  |
+                                       |__________________| 64 bytes
 
-    Xattrs, extents, and inline data follow the corresponding inode with
-    proper alignment.  Their presence depends on the inode's datalayout.
-    Five data layouts are currently supported:
+   Xattrs, extents, and inline data follow the corresponding inode with
+   proper alignment.  Their presence depends on the inode's datalayout.
+   Five data layouts are currently supported:
 
-    ==  ====================================================================
-     0  Flat inode data without inline data (no extents)
-     1  Encoded inode
-     2  Flat inode data with inline tail data (no extents)
-     3  Encoded inode (compact indexes)
-     4  Chunk-based file (v5.15+)
-    ==  ====================================================================
+   ==  ====================================================================
+    0  Flat inode data without inline data (no extents)
+    1  Encoded inode
+    2  Flat inode data with inline tail data (no extents)
+    3  Encoded inode (compact indexes)
+    4  Chunk-based file (v5.15+)
+   ==  ====================================================================
 
-    The size of the optional xattrs is indicated by i_xattr_count in the inode
-    header.  Large xattrs or xattrs shared by many files can be stored in
-    shared xattr metadata rather than inlined immediately after the inode.
+   The size of the optional xattrs is indicated by i_xattr_count in the inode
+   header.  Large xattrs or xattrs shared by many files can be stored in
+   shared xattr metadata rather than inlined immediately after the inode.
 
-    For inodes in the metabox, the remaining nid bits identify the inode slot
-    within the metabox's inode address space.  This data is read through the
-    metabox inode, with decompression as needed.  The metabox inode itself is
-    located outside the metabox and is identified by metabox_nid in the
-    superblock.
+   For inodes in the metabox, the remaining nid bits identify the inode slot
+   within the metabox's inode address space.  This data is read through the
+   metabox inode, with decompression as needed.  The metabox inode itself is
+   located outside the metabox and is identified by metabox_nid in the
+   superblock.
 
- 2. Shared xattrs metadata view
+2. Shared xattrs metadata view
 
-    The shared xattr metadata view is similar to the inode metadata view.
-    It starts at the block indicated by xattr_blkaddr, with entries stored
-    sequentially on 4-byte boundaries.  Shared xattrs are stored either all
-    inside or all outside the metabox; this metadata view cannot be selected
-    individually for each entry.
+   The shared xattr metadata view is similar to the inode metadata view.
+   It starts at the block indicated by xattr_blkaddr, with entries stored
+   sequentially on 4-byte boundaries.  Shared xattrs are stored either all
+   inside or all outside the metabox; this metadata view cannot be selected
+   individually for each entry.
 
-    Each shared xattr can be located using the following formula::
+   Each shared xattr can be located using the following formula::
 
-         xattr offset = xattr_blkaddr * block_size + 4 * xattr_id
+        xattr offset = xattr_blkaddr * block_size + 4 * xattr_id
 
-    When COMPAT_SHARED_EA_IN_METABOX feature is enabled, this offset is within
-    the metabox inode's address space.  Otherwise, it is a physical position
-    in the filesystem image.
+   When COMPAT_SHARED_EA_IN_METABOX feature is enabled, this offset is within
+   the metabox inode's address space.  Otherwise, it is a physical position
+   in the filesystem image.
 
-::
+   ::
 
                            |-> aligned by  4 bytes
     + xattr_blkaddr blocks                     |-> aligned with 4 bytes
@@ -335,7 +338,7 @@ Directories
 -----------
 All directories are now organized in a compact on-disk format. Note that
 each directory block is divided into index and name areas in order to support
-random file lookup, and all directory entries are _strictly_ recorded in
+random file lookup, and all directory entries are *strictly* recorded in
 alphabetical order in order to support improved prefix binary search
 algorithm (could refer to the related source code).
 
