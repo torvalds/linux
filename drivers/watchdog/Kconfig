@@ -640,16 +640,16 @@ config S3C2410_WATCHDOG
 	  be called s3c2410_wdt.
 
 config SA1100_WATCHDOG
-	tristate "SA1100/PXA2xx watchdog"
-	depends on ARCH_SA1100 || ARCH_PXA || COMPILE_TEST
+	tristate "PXA2xx watchdog"
+	depends on ARCH_PXA || COMPILE_TEST
 	help
-	  Watchdog timer embedded into SA11x0 and PXA2xx chips. This will
-	  reboot your system when timeout is reached.
+	  Watchdog timer embedded into PXA2xx chips. This will reboot your
+	  system when timeout is reached.
 
 	  NOTE: once enabled, this timer cannot be disabled.
 
-	  To compile this driver as a module, choose M here: the
-	  module will be called sa1100_wdt.
+	  To compile this driver as a module, choose M here: the module
+	  will be called sa1100_wdt.
 
 config DW_WATCHDOG
 	tristate "Synopsys DesignWare watchdog"
@@ -716,7 +716,7 @@ config K3_RTI_WATCHDOG
 
 config ORION_WATCHDOG
 	tristate "Orion watchdog"
-	depends on ARCH_ORION5X || ARCH_DOVE || MACH_DOVE || ARCH_MVEBU || COMPILE_TEST
+	depends on ARCH_ORION5X || MACH_DOVE || ARCH_MVEBU || COMPILE_TEST
 	depends on ARM
 	select WATCHDOG_CORE
 	help
