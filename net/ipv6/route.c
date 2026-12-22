@@ -5719,6 +5719,7 @@ static int inet6_rtm_delroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 static int inet6_rtm_newroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 			      struct netlink_ext_ack *extack)
 {
+	struct net *net = sock_net(skb->sk);
 	struct fib6_config cfg;
 	int err;
 
@@ -5731,8 +5732,15 @@ static int inet6_rtm_newroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 
 	if (cfg.fc_mp)
 		return ip6_route_multipath_add(&cfg, extack);
-	else
+
+	if (!cfg.fc_nh_id)
 		return ip6_route_add(&cfg, GFP_KERNEL, extack);
+
+	rtnl_net_lock(net);
+	err = ip6_route_add(&cfg, GFP_KERNEL, extack);
+	rtnl_net_unlock(net);
+
+	return err;
 }
 
 /* add the overhead of this fib6_nh to nexthop_len */
