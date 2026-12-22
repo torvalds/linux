@@ -39,6 +39,13 @@ int efa_com_create_qp(struct efa_com_dev *edev,
 	if (params->sq_64_bit_req_id)
 		EFA_SET(&create_qp_cmd.flags, EFA_ADMIN_CREATE_QP_CMD_SQ_64_BIT_REQ_ID, 1);
 
+	if (params->wqe_blocks_en.action_with_data) {
+		EFA_SET(&create_qp_cmd.wqe_blocks_enablement,
+			EFA_ADMIN_CREATE_QP_CMD_ACTION_WITH_DATA, 1);
+		create_qp_cmd.action_with_data_wqe_offset =
+			params->wqe_blocks_offsets.action_with_data;
+	}
+
 	err = efa_com_cmd_exec(aq, EFA_ADMIN_CREATE_QP, 0,
 			       &create_qp_cmd, sizeof(create_qp_cmd),
 			       (struct efa_admin_acq_entry *)&cmd_completion,
@@ -542,6 +549,8 @@ int efa_com_get_device_attr(struct efa_com_dev *edev,
 		result->event_counter_max_val = resp.u.queue_attr_2.event_counter_max_val;
 		result->supported_event_counter_qp_events =
 			resp.u.queue_attr_2.supported_event_counter_qp_events;
+		result->max_actions = resp.u.queue_attr_2.max_actions;
+		result->supported_action_events = resp.u.queue_attr_2.supported_action_events;
 	} else {
 		result->inline_buf_size_ex = result->inline_buf_size;
 	}
@@ -597,6 +606,37 @@ int efa_com_get_hw_hints(struct efa_com_dev *edev,
 	result->poll_interval = resp.u.hw_hints.poll_interval;
 
 	return 0;
+}
+
+int efa_com_get_node_desc(struct efa_com_dev *edev,
+			  struct efa_com_get_node_desc_result *result)
+{
+	struct efa_admin_get_feature_resp resp;
+	struct efa_admin_feature_node_desc *nd;
+	u32 buf_size = sizeof(*nd);
+	dma_addr_t nd_dma;
+	int err;
+
+	BUILD_BUG_ON(sizeof(nd->node_desc) > sizeof(result->node_desc));
+
+	nd = dma_alloc_coherent(edev->dmadev, buf_size, &nd_dma, GFP_KERNEL);
+	if (!nd)
+		return -ENOMEM;
+
+	err = efa_com_get_feature_ex(edev, &resp, EFA_ADMIN_NODE_DESC, nd_dma,
+				     buf_size);
+	if (err) {
+		ibdev_err_ratelimited(edev->efa_dev,
+				      "Failed to get node description %d\n",
+				      err);
+		goto out;
+	}
+
+	memcpy(result->node_desc, nd->node_desc, sizeof(nd->node_desc));
+
+out:
+	dma_free_coherent(edev->dmadev, buf_size, nd, nd_dma);
+	return err;
 }
 
 int efa_com_set_feature_ex(struct efa_com_dev *edev,
@@ -978,6 +1018,59 @@ int efa_com_modify_event_counter(struct efa_com_dev *edev,
 		ibdev_err_ratelimited(edev->efa_dev,
 				      "Failed to modify event counter [%d]\n",
 				      err);
+		return err;
+	}
+
+	return 0;
+}
+
+int efa_com_create_action(struct efa_com_dev *edev,
+			  struct efa_com_create_action_params *params,
+			  struct efa_com_create_action_result *result)
+{
+	struct efa_admin_create_action_cmd cmd = {};
+	struct efa_com_admin_queue *aq = &edev->aq;
+	struct efa_admin_create_action_resp resp;
+	int err;
+
+	cmd.type = EFA_ADMIN_ACTION_TYPE_MEMSET;
+	cmd.pd = params->pdn;
+	cmd.action_data.memset.paddr = params->dma_addr;
+	cmd.action_data.memset.length = params->length;
+	cmd.action_data.memset.write_size = params->write_size;
+
+	err = efa_com_cmd_exec(aq, EFA_ADMIN_CREATE_ACTION, 0,
+			       &cmd, sizeof(cmd),
+			       (struct efa_admin_acq_entry *)&resp,
+			       sizeof(resp));
+	if (err) {
+		ibdev_err_ratelimited(edev->efa_dev,
+				      "Failed to create action [%d]\n", err);
+		return err;
+	}
+
+	result->action_handle = resp.action_handle;
+	result->action_id = resp.action_id;
+	return 0;
+}
+
+int efa_com_destroy_action(struct efa_com_dev *edev,
+			   struct efa_com_destroy_action_params *params)
+{
+	struct efa_admin_destroy_action_cmd cmd = {};
+	struct efa_com_admin_queue *aq = &edev->aq;
+	struct efa_admin_destroy_action_resp resp;
+	int err;
+
+	cmd.action_handle = params->action_handle;
+
+	err = efa_com_cmd_exec(aq, EFA_ADMIN_DESTROY_ACTION, 0,
+			       &cmd, sizeof(cmd),
+			       (struct efa_admin_acq_entry *)&resp,
+			       sizeof(resp));
+	if (err) {
+		ibdev_err_ratelimited(edev->efa_dev,
+				      "Failed to destroy action [%d]\n", err);
 		return err;
 	}
 

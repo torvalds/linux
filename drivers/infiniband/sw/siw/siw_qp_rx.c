@@ -348,7 +348,8 @@ static struct siw_wqe *siw_rqe_get(struct siw_qp *qp)
 
 		rqe = &qp->recvq[qp->rq_get % qp->attrs.rq_size];
 	}
-	if (likely(rqe->flags == SIW_WQE_VALID)) {
+	/* Pairs with smp_wmb() in siw_post_receive(). */
+	if (likely(smp_load_acquire(&rqe->flags) == SIW_WQE_VALID)) {
 		int num_sge = rqe->num_sge;
 
 		if (likely(num_sge <= SIW_MAX_SGE)) {
@@ -550,8 +551,16 @@ int siw_proc_write(struct siw_qp *qp)
 	int bytes, rv;
 
 	if (srx->state == SIW_GET_DATA_START) {
-		if (!srx->fpdu_part_rem) /* zero length WRITE */
+		if (!srx->fpdu_part_rem) { /* zero length WRITE */
+			/* A zero length DDP message is a single segment. */
+			if (unlikely(frx->first_ddp_seg && frx->more_ddp_segs)) {
+				siw_init_terminate(qp, TERM_ERROR_LAYER_DDP,
+						   DDP_ETYPE_TAGGED_BUF,
+						   DDP_ECODE_T_INVALID_STAG, 0);
+				return -EINVAL;
+			}
 			return 0;
+		}
 
 		rv = siw_write_check_ntoh(srx, frx);
 		if (unlikely(rv)) {

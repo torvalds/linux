@@ -7,6 +7,7 @@ InfiniBand
 .. toctree::
    :maxdepth: 1
 
+   maintainer-profile
    core_locking
    ipoib
    sysfs

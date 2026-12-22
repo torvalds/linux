@@ -292,6 +292,11 @@ static int ib_uverbs_get_context(struct uverbs_attr_bundle *attrs)
 		goto err_ucontext;
 	}
 
+	if (ib_dev->adversarial_mode) {
+		ret = -EPERM;
+		goto err_uobj;
+	}
+
 	resp = (struct ib_uverbs_get_context_resp){
 		.num_comp_vectors = attrs->ufile->device->num_comp_vectors,
 		.async_fd = uobj->id,
@@ -2961,6 +2966,11 @@ static int ib_uverbs_ex_modify_wq(struct uverbs_attr_bundle *attrs)
 	if (cmd.attr_mask > (IB_WQ_STATE | IB_WQ_CUR_STATE | IB_WQ_FLAGS))
 		return -EINVAL;
 
+	if ((cmd.attr_mask & IB_WQ_CUR_STATE &&
+	     cmd.curr_wq_state > IB_WQS_ERR) ||
+	    (cmd.attr_mask & IB_WQ_STATE && cmd.wq_state > IB_WQS_ERR))
+		return -EINVAL;
+
 	wq = uobj_get_obj_read(wq, UVERBS_OBJECT_WQ, cmd.wq_handle, attrs);
 	if (IS_ERR(wq))
 		return PTR_ERR(wq);
@@ -2971,18 +2981,12 @@ static int ib_uverbs_ex_modify_wq(struct uverbs_attr_bundle *attrs)
 	}
 
 	if (cmd.attr_mask & IB_WQ_CUR_STATE) {
-		if (cmd.curr_wq_state > IB_WQS_ERR)
-			return -EINVAL;
-
 		wq_attr.curr_wq_state = cmd.curr_wq_state;
 	} else {
 		wq_attr.curr_wq_state = wq->state;
 	}
 
 	if (cmd.attr_mask & IB_WQ_STATE) {
-		if (cmd.wq_state > IB_WQS_ERR)
-			return -EINVAL;
-
 		wq_attr.wq_state = cmd.wq_state;
 	} else {
 		wq_attr.wq_state = wq_attr.curr_wq_state;

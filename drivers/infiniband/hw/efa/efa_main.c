@@ -300,6 +300,22 @@ static void efa_set_host_info(struct efa_dev *dev)
 	dma_free_coherent(&dev->pdev->dev, bufsz, hinf, hinf_dma);
 }
 
+static void efa_get_node_desc(struct efa_dev *dev)
+{
+	struct efa_com_get_node_desc_result result;
+
+	BUILD_BUG_ON(sizeof(result.node_desc) > sizeof(dev->ibdev.node_desc));
+
+	if (!efa_com_check_supported_feature_id(&dev->edev, EFA_ADMIN_NODE_DESC))
+		return;
+
+	/* Failures in node description get shall not disturb probe */
+	if (efa_com_get_node_desc(&dev->edev, &result))
+		return;
+
+	memcpy(dev->ibdev.node_desc, result.node_desc, sizeof(result.node_desc));
+}
+
 static void efa_destroy_eq(struct efa_dev *dev, struct efa_eq *eq)
 {
 	efa_free_irq(dev, &eq->irq);
@@ -375,15 +391,17 @@ static const struct ib_device_ops efa_dev_ops = {
 	.alloc_hw_device_stats = efa_alloc_hw_device_stats,
 	.alloc_pd = efa_alloc_pd,
 	.alloc_ucontext = efa_alloc_ucontext,
+	.comp_action_wr_trigger_enable = efa_comp_action_wr_trigger_enable,
 	.create_user_cq = efa_create_user_cq,
 	.create_comp_cntr = efa_create_comp_cntr,
+	.create_comp_mem_action = efa_create_comp_mem_action,
 	.create_qp = efa_create_qp,
 	.create_user_ah = efa_create_ah,
 	.dealloc_pd = efa_dealloc_pd,
 	.dealloc_ucontext = efa_dealloc_ucontext,
 	.dereg_mr = efa_dereg_mr,
 	.destroy_ah = efa_destroy_ah,
-	.destroy_comp_cntr = efa_destroy_comp_cntr,
+	.destroy_comp_action = efa_destroy_comp_action,
 	.destroy_cq = efa_destroy_cq,
 	.destroy_qp = efa_destroy_qp,
 	.get_hw_stats = efa_get_hw_stats,
@@ -393,8 +411,8 @@ static const struct ib_device_ops efa_dev_ops = {
 	.mmap = efa_mmap,
 	.mmap_free = efa_mmap_free,
 	.modify_qp = efa_modify_qp,
-	.qp_attach_comp_cntr = efa_qp_attach_comp_cntr,
-	.query_comp_cntr_caps = efa_query_comp_cntr_caps,
+	.qp_attach_comp_action = efa_qp_attach_comp_action,
+	.query_comp_action_caps = efa_query_comp_action_caps,
 	.query_device = efa_query_device,
 	.query_gid = efa_query_gid,
 	.query_pkey = efa_query_pkey,
@@ -406,7 +424,7 @@ static const struct ib_device_ops efa_dev_ops = {
 
 	INIT_RDMA_OBJ_SIZE(ib_ah, efa_ah, ibah),
 	INIT_RDMA_OBJ_SIZE(ib_cq, efa_cq, ibcq),
-	INIT_RDMA_OBJ_SIZE(ib_comp_cntr, efa_comp_cntr, ibcc),
+	INIT_RDMA_OBJ_SIZE(ib_comp_action, efa_comp_action, ibca),
 	INIT_RDMA_OBJ_SIZE(ib_pd, efa_pd, ibpd),
 	INIT_RDMA_OBJ_SIZE(ib_qp, efa_qp, ibqp),
 	INIT_RDMA_OBJ_SIZE(ib_ucontext, efa_ucontext, ibucontext),
@@ -445,6 +463,7 @@ static int efa_ib_device_add(struct efa_dev *dev)
 		goto err_release_doorbell_bar;
 
 	efa_set_host_info(dev);
+	efa_get_node_desc(dev);
 
 	dev->ibdev.node_type = RDMA_NODE_UNSPECIFIED;
 	dev->ibdev.node_guid = dev->dev_attr.guid;

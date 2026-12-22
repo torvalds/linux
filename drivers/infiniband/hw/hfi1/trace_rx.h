@@ -76,32 +76,6 @@ TRACE_EVENT(hfi1_receive_interrupt,
 		      )
 );
 
-TRACE_EVENT(hfi1_mmu_invalidate,
-	    TP_PROTO(unsigned int ctxt, u16 subctxt, const char *type,
-		     unsigned long start, unsigned long end),
-	    TP_ARGS(ctxt, subctxt, type, start, end),
-	    TP_STRUCT__entry(
-			     __field(unsigned int, ctxt)
-			     __field(u16, subctxt)
-			     __string(type, type)
-			     __field(unsigned long, start)
-			     __field(unsigned long, end)
-			     ),
-	    TP_fast_assign(
-			__entry->ctxt = ctxt;
-			__entry->subctxt = subctxt;
-			__assign_str(type);
-			__entry->start = start;
-			__entry->end = end;
-	    ),
-	    TP_printk("[%3u:%02u] MMU Invalidate (%s) 0x%lx - 0x%lx",
-		      __entry->ctxt,
-		      __entry->subctxt,
-		      __get_str(type),
-		      __entry->start,
-		      __entry->end
-		      )
-	    );
 
 #endif /* __HFI1_TRACE_RX_H */
 

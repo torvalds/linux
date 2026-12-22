@@ -248,12 +248,22 @@ static int UVERBS_HANDLER(UVERBS_METHOD_GET_CONTEXT)(
 	u32 num_comp = attrs->ufile->device->num_comp_vectors;
 	u64 core_support = IB_UVERBS_CORE_SUPPORT_OPTIONAL_MR_ACCESS;
 	struct ib_device *ib_dev;
+	u32 ctx_flags;
 	int ret;
 
 	ib_dev = srcu_dereference(attrs->ufile->device->ib_dev,
 				  &attrs->ufile->device->disassociate_srcu);
 	if (!ib_dev)
 		return -EIO;
+
+	ret = uverbs_get_flags32(&ctx_flags, attrs, UVERBS_ATTR_GET_CONTEXT_FLAGS,
+				 UVERBS_ATTR_GET_CONTEXT_FLAG_ADVERSARIAL_SUPPORTED);
+	if (ret)
+		return ret;
+
+	if (ib_dev->adversarial_mode &&
+	    !(ctx_flags & UVERBS_ATTR_GET_CONTEXT_FLAG_ADVERSARIAL_SUPPORTED))
+		return -EPERM;
 
 	ret = uverbs_copy_to(attrs, UVERBS_ATTR_GET_CONTEXT_NUM_COMP_VECTORS,
 			     &num_comp, sizeof(num_comp));
@@ -262,6 +272,8 @@ static int UVERBS_HANDLER(UVERBS_METHOD_GET_CONTEXT)(
 
 	if (ib_dev->ops.uverbs_robust_udata)
 		core_support |= IB_UVERBS_CORE_SUPPORT_ROBUST_UDATA;
+	if (ib_dev->adversarial_mode)
+		core_support |= IB_UVERBS_CORE_SUPPORT_ADVERSARIAL;
 	ret = uverbs_copy_to(attrs, UVERBS_ATTR_GET_CONTEXT_CORE_SUPPORT,
 			     &core_support, sizeof(core_support));
 	if (IS_UVERBS_COPY_ERR(ret))
@@ -303,6 +315,8 @@ static int UVERBS_HANDLER(UVERBS_METHOD_QUERY_CONTEXT)(
 	if (IS_UVERBS_COPY_ERR(ret))
 		return ret;
 
+	if (ib_dev->adversarial_mode)
+		core_support |= IB_UVERBS_CORE_SUPPORT_ADVERSARIAL;
 	ret = uverbs_copy_to(attrs, UVERBS_ATTR_QUERY_CONTEXT_CORE_SUPPORT,
 			     &core_support, sizeof(core_support));
 	if (IS_UVERBS_COPY_ERR(ret))
@@ -473,10 +487,10 @@ out:
 	return ret;
 }
 
-static int UVERBS_HANDLER(UVERBS_METHOD_QUERY_COMP_CNTR_CAPS)(
+static int UVERBS_HANDLER(UVERBS_METHOD_QUERY_COMP_ACTION_CAPS)(
 	struct uverbs_attr_bundle *attrs)
 {
-	struct ib_comp_cntr_caps caps = {};
+	struct ib_comp_action_caps caps = {};
 	struct ib_ucontext *ucontext;
 	struct ib_device *ib_dev;
 	int ret;
@@ -486,26 +500,55 @@ static int UVERBS_HANDLER(UVERBS_METHOD_QUERY_COMP_CNTR_CAPS)(
 		return PTR_ERR(ucontext);
 	ib_dev = ucontext->device;
 
-	if (!ib_dev->ops.query_comp_cntr_caps)
+	if (!ib_dev->ops.query_comp_action_caps)
 		return -EOPNOTSUPP;
 
-	ret = ib_dev->ops.query_comp_cntr_caps(ib_dev, &caps, attrs);
+	ret = ib_dev->ops.query_comp_action_caps(ib_dev, &caps, attrs);
 	if (ret)
 		return ret;
 
-	ret = uverbs_copy_to(attrs, UVERBS_ATTR_QUERY_COMP_CNTR_CAPS_MAX_COUNTERS,
-			     &caps.max_counters, sizeof(caps.max_counters));
+	ret = uverbs_copy_to(attrs, UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MAX_CNTR_ACTIONS,
+			     &caps.max_cntr_actions, sizeof(caps.max_cntr_actions));
 	if (IS_UVERBS_COPY_ERR(ret))
 		return ret;
 
-	ret = uverbs_copy_to(attrs, UVERBS_ATTR_QUERY_COMP_CNTR_CAPS_MAX_VALUE,
-			     &caps.max_value, sizeof(caps.max_value));
+	ret = uverbs_copy_to(attrs, UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CNTR_MAX_VALUE,
+			     &caps.cntr_max_value, sizeof(caps.cntr_max_value));
 	if (IS_UVERBS_COPY_ERR(ret))
 		return ret;
 
-	ret = uverbs_copy_to(attrs, UVERBS_ATTR_QUERY_COMP_CNTR_CAPS_SUPPORTED_QP_ATTACH_OPS,
-			     &caps.supported_qp_attach_ops,
-			     sizeof(caps.supported_qp_attach_ops));
+	ret = uverbs_copy_to(attrs, UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CNTR_SUPPORTED_QP_ATTACH_OPS,
+			     &caps.cntr_supported_qp_attach_ops,
+			     sizeof(caps.cntr_supported_qp_attach_ops));
+	if (IS_UVERBS_COPY_ERR(ret))
+		return ret;
+
+	ret = uverbs_copy_to(attrs, UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CAP_FLAGS,
+			     &caps.cap_flags, sizeof(caps.cap_flags));
+	if (IS_UVERBS_COPY_ERR(ret))
+		return ret;
+
+	ret = uverbs_copy_to(attrs, UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MAX_TRIGGER_IDS,
+			     &caps.max_trigger_ids, sizeof(caps.max_trigger_ids));
+	if (IS_UVERBS_COPY_ERR(ret))
+		return ret;
+
+	ret = uverbs_copy_to(attrs,
+			     UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CNTR_SUPPORTED_WR_TRIGGER_OPS,
+			     &caps.cntr_supported_wr_trigger_ops,
+			     sizeof(caps.cntr_supported_wr_trigger_ops));
+	if (IS_UVERBS_COPY_ERR(ret))
+		return ret;
+
+	ret = uverbs_copy_to(attrs, UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MAX_MEM_ACTIONS,
+			     &caps.max_mem_actions, sizeof(caps.max_mem_actions));
+	if (IS_UVERBS_COPY_ERR(ret))
+		return ret;
+
+	ret = uverbs_copy_to(attrs,
+			     UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MEM_SUPPORTED_WR_TRIGGER_OPS,
+			     &caps.mem_supported_wr_trigger_ops,
+			     sizeof(caps.mem_supported_wr_trigger_ops));
 	return IS_UVERBS_COPY_ERR(ret) ? ret : 0;
 }
 
@@ -519,6 +562,8 @@ DECLARE_UVERBS_NAMED_METHOD(
 			   UVERBS_ATTR_MIN_SIZE(sizeof(int)),
 			   UA_OPTIONAL,
 			   UA_ALLOC_AND_COPY),
+	UVERBS_ATTR_FLAGS_IN(UVERBS_ATTR_GET_CONTEXT_FLAGS, u32,
+			     UA_OPTIONAL),
 	UVERBS_ATTR_UHW());
 
 DECLARE_UVERBS_NAMED_METHOD(
@@ -580,14 +625,29 @@ DECLARE_UVERBS_NAMED_METHOD(
 			    UA_MANDATORY));
 
 DECLARE_UVERBS_NAMED_METHOD(
-	UVERBS_METHOD_QUERY_COMP_CNTR_CAPS,
-	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_CNTR_CAPS_MAX_COUNTERS,
+	UVERBS_METHOD_QUERY_COMP_ACTION_CAPS,
+	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MAX_CNTR_ACTIONS,
 			    UVERBS_ATTR_TYPE(u32),
 			    UA_OPTIONAL),
-	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_CNTR_CAPS_MAX_VALUE,
+	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CNTR_MAX_VALUE,
 			    UVERBS_ATTR_TYPE(u64),
 			    UA_OPTIONAL),
-	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_CNTR_CAPS_SUPPORTED_QP_ATTACH_OPS,
+	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CNTR_SUPPORTED_QP_ATTACH_OPS,
+			    UVERBS_ATTR_TYPE(u32),
+			    UA_OPTIONAL),
+	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CAP_FLAGS,
+			    UVERBS_ATTR_TYPE(u32),
+			    UA_OPTIONAL),
+	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MAX_TRIGGER_IDS,
+			    UVERBS_ATTR_TYPE(u32),
+			    UA_OPTIONAL),
+	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_CNTR_SUPPORTED_WR_TRIGGER_OPS,
+			    UVERBS_ATTR_TYPE(u32),
+			    UA_OPTIONAL),
+	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MAX_MEM_ACTIONS,
+			    UVERBS_ATTR_TYPE(u32),
+			    UA_OPTIONAL),
+	UVERBS_ATTR_PTR_OUT(UVERBS_ATTR_QUERY_COMP_ACTION_CAPS_MEM_SUPPORTED_WR_TRIGGER_OPS,
 			    UVERBS_ATTR_TYPE(u32),
 			    UA_OPTIONAL));
 
@@ -600,7 +660,7 @@ DECLARE_UVERBS_GLOBAL_METHODS(UVERBS_OBJECT_DEVICE,
 			      &UVERBS_METHOD(UVERBS_METHOD_QUERY_CONTEXT),
 			      &UVERBS_METHOD(UVERBS_METHOD_QUERY_GID_TABLE),
 			      &UVERBS_METHOD(UVERBS_METHOD_QUERY_GID_ENTRY),
-			      &UVERBS_METHOD(UVERBS_METHOD_QUERY_COMP_CNTR_CAPS));
+			      &UVERBS_METHOD(UVERBS_METHOD_QUERY_COMP_ACTION_CAPS));
 
 const struct uapi_definition uverbs_def_obj_device[] = {
 	UAPI_DEF_CHAIN_OBJ_TREE_NAMED(UVERBS_OBJECT_DEVICE),

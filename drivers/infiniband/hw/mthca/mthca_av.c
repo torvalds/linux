@@ -176,8 +176,10 @@ int mthca_create_ah(struct mthca_dev *dev,
 			goto on_hca_fail;
 
 		av = kmalloc_obj(*av, GFP_ATOMIC);
-		if (!av)
+		if (!av) {
+			mthca_free(&dev->av_table.alloc, index);
 			goto on_hca_fail;
+		}
 
 		ah->type = MTHCA_AH_ON_HCA;
 		ah->avdma  = dev->av_table.ddr_av_base +

@@ -65,11 +65,13 @@ struct irdma_hmc_pble {
 struct irdma_cq_mr {
 	struct irdma_hmc_pble cq_pbl;
 	dma_addr_t shadow;
+	u16 cq_pages;
 };
 
 struct irdma_srq_mr {
 	struct irdma_hmc_pble srq_pbl;
 	dma_addr_t shadow;
+	u16 rq_pages;
 };
 
 struct irdma_qp_mr {
@@ -78,6 +80,8 @@ struct irdma_qp_mr {
 	dma_addr_t shadow;
 	dma_addr_t rq_pa;
 	struct page *sq_page;
+	u16 sq_pages;
+	u16 rq_pages;
 };
 
 struct irdma_cq_buf {
@@ -129,6 +133,7 @@ struct irdma_srq {
 	struct irdma_dma_mem kmem;
 	u64 *srq_wrid_mem;
 	refcount_t refcnt;
+	struct completion free_srq;
 	spinlock_t lock; /* for poll srq */
 	struct irdma_pbl *iwpbl;
 	struct irdma_sge *sg_list;

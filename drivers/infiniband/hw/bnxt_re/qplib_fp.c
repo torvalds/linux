@@ -649,7 +649,7 @@ int bnxt_qplib_create_srq(struct bnxt_qplib_res *res,
 	struct cmdq_create_srq req = {};
 	struct bnxt_qplib_pbl *pbl;
 	u16 pg_sz_lvl;
-	int rc, idx;
+	int rc;
 
 	hwq_attr.res = res;
 	hwq_attr.sginfo = &srq->sg_info;
@@ -659,6 +659,21 @@ int bnxt_qplib_create_srq(struct bnxt_qplib_res *res,
 	rc = bnxt_qplib_alloc_init_hwq(&srq->hwq, &hwq_attr);
 	if (rc)
 		return rc;
+
+	spin_lock_init(&srq->lock);
+	srq->start_idx = 0;
+	srq->last_idx = srq->hwq.max_elements - 1;
+	if (!srq->hwq.is_user) {
+		srq->swq = kzalloc_objs(*srq->swq, srq->hwq.max_elements);
+		if (!srq->swq) {
+			rc = -ENOMEM;
+			goto fail;
+		}
+		for (int idx = 0; idx < srq->hwq.max_elements; idx++)
+			srq->swq[idx].next_idx = idx + 1;
+		srq->swq[srq->last_idx].next_idx = -1;
+	}
+
 	srq->dbinfo.flags = 0;
 	bnxt_qplib_rcfw_cmd_prep((struct cmdq_base *)&req,
 				 CMDQ_BASE_OPCODE_CREATE_SRQ,
@@ -683,20 +698,6 @@ int bnxt_qplib_create_srq(struct bnxt_qplib_res *res,
 	rc = bnxt_qplib_rcfw_send_message(rcfw, &msg);
 	if (rc)
 		goto fail;
-
-	spin_lock_init(&srq->lock);
-	srq->start_idx = 0;
-	srq->last_idx = srq->hwq.max_elements - 1;
-	if (!srq->hwq.is_user) {
-		srq->swq = kzalloc_objs(*srq->swq, srq->hwq.max_elements);
-		if (!srq->swq) {
-			rc = -ENOMEM;
-			goto fail;
-		}
-		for (idx = 0; idx < srq->hwq.max_elements; idx++)
-			srq->swq[idx].next_idx = idx + 1;
-		srq->swq[srq->last_idx].next_idx = -1;
-	}
 
 	srq->id = le32_to_cpu(resp.xid);
 	srq->dbinfo.hwq = &srq->hwq;
@@ -832,6 +833,7 @@ static int bnxt_re_setup_qp_swqs(struct bnxt_qplib_qp *qplqp)
 	return 0;
 free_sq_swq:
 	kfree(sq->swq);
+	sq->swq = NULL;
 	return rc;
 }
 
@@ -1465,15 +1467,13 @@ static void __clean_cq(struct bnxt_qplib_cq *cq, u64 qp)
 	}
 }
 
-int bnxt_qplib_destroy_qp(struct bnxt_qplib_res *res,
-			  struct bnxt_qplib_qp *qp)
+void bnxt_qplib_destroy_qp(struct bnxt_qplib_res *res, struct bnxt_qplib_qp *qp)
 {
 	struct bnxt_qplib_rcfw *rcfw = res->rcfw;
 	struct creq_destroy_qp_resp resp = {};
 	struct bnxt_qplib_cmdqmsg msg = {};
 	struct cmdq_destroy_qp req = {};
 	u32 tbl_indx;
-	int rc;
 
 	spin_lock_bh(&rcfw->tbl_lock);
 	tbl_indx = map_qp_id_to_tbl_indx(qp->id, rcfw);
@@ -1488,16 +1488,7 @@ int bnxt_qplib_destroy_qp(struct bnxt_qplib_res *res,
 	req.qp_cid = cpu_to_le32(qp->id);
 	bnxt_qplib_fill_cmdqmsg(&msg, &req, &resp, NULL, sizeof(req),
 				sizeof(resp), 0);
-	rc = bnxt_qplib_rcfw_send_message(rcfw, &msg);
-	if (rc) {
-		spin_lock_bh(&rcfw->tbl_lock);
-		rcfw->qp_tbl[tbl_indx].qp_id = qp->id;
-		rcfw->qp_tbl[tbl_indx].qp_handle = qp;
-		spin_unlock_bh(&rcfw->tbl_lock);
-		return rc;
-	}
-
-	return 0;
+	bnxt_qplib_rcfw_send_message(rcfw, &msg);
 }
 
 void bnxt_qplib_free_qp_res(struct bnxt_qplib_res *res,
@@ -2088,6 +2079,8 @@ done:
 /* CQ */
 int bnxt_qplib_create_cq(struct bnxt_qplib_res *res, struct bnxt_qplib_cq *cq)
 {
+	u8 normal_maxbuf = cq->coalescing->normal_maxbuf;
+	u8 during_maxbuf = cq->coalescing->during_maxbuf;
 	struct bnxt_qplib_rcfw *rcfw = res->rcfw;
 	struct bnxt_qplib_hwq_attr hwq_attr = {};
 	struct creq_create_cq_resp resp = {};
@@ -2122,16 +2115,24 @@ int bnxt_qplib_create_cq(struct bnxt_qplib_res *res, struct bnxt_qplib_cq *cq)
 	req.cq_handle = cpu_to_le64(cq->cq_handle);
 	req.cq_size = cpu_to_le32(cq->max_wqe);
 
+	if (bnxt_qplib_is_chip_gen_p7(res->cctx) &&
+	    !_is_cq_overflow_detection_enabled(res->dattr->dev_cap_flags2))
+		req.flags |= cpu_to_le16(CMDQ_CREATE_CQ_FLAGS_DISABLE_CQ_OVERFLOW_DETECTION);
+
 	if (_is_cq_coalescing_supported(res->dattr->dev_cap_flags2) &&
 	    cq->coalescing->enable) {
 		req.flags |= cpu_to_le16(CMDQ_CREATE_CQ_FLAGS_COALESCING_VALID);
+		if (cq->max_wqe == 1) {
+			normal_maxbuf = 0x1;
+			during_maxbuf = 0x1;
+		}
 		coalescing |= ((cq->coalescing->buf_maxtime <<
 				CMDQ_CREATE_CQ_BUF_MAXTIME_SFT) &
 			       CMDQ_CREATE_CQ_BUF_MAXTIME_MASK);
-		coalescing |= ((cq->coalescing->normal_maxbuf <<
+		coalescing |= ((normal_maxbuf <<
 				CMDQ_CREATE_CQ_NORMAL_MAXBUF_SFT) &
 			       CMDQ_CREATE_CQ_NORMAL_MAXBUF_MASK);
-		coalescing |= ((cq->coalescing->during_maxbuf <<
+		coalescing |= ((during_maxbuf <<
 				CMDQ_CREATE_CQ_DURING_MAXBUF_SFT) &
 			       CMDQ_CREATE_CQ_DURING_MAXBUF_MASK);
 		if (cq->coalescing->en_ring_idle_mode)

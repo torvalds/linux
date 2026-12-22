@@ -740,8 +740,7 @@ static void siw_qp_nextstate_from_term(struct siw_qp *qp,
 		siw_rq_flush(qp);
 		qp->attrs.state = SIW_QP_STATE_ERROR;
 
-		if (tx_wqe(qp)->wr_status != SIW_WR_IDLE)
-			siw_sq_flush(qp);
+		siw_sq_flush(qp);
 		break;
 
 	default:
@@ -774,8 +773,7 @@ static int siw_qp_nextstate_from_close(struct siw_qp *qp,
 		 */
 		qp->attrs.state = SIW_QP_STATE_ERROR;
 
-		if (tx_wqe(qp)->wr_status != SIW_WR_IDLE)
-			siw_sq_flush(qp);
+		siw_sq_flush(qp);
 
 		siw_rq_flush(qp);
 		break;
@@ -866,6 +864,12 @@ static int siw_activate_tx_from_sq(struct siw_qp *qp)
 	memcpy(&wqe->sqe, sqe, sizeof(*sqe));
 
 	if (wqe->sqe.opcode >= SIW_NUM_OPCODES) {
+		rv = -EINVAL;
+		goto out;
+	}
+	/* No opcode from FETCH_AND_ADD up is valid on a user SQ */
+	if (!rdma_is_kernel_res(&qp->base_qp.res) &&
+	    wqe->sqe.opcode >= SIW_OP_FETCH_AND_ADD) {
 		rv = -EINVAL;
 		goto out;
 	}
@@ -972,14 +976,15 @@ int siw_activate_tx(struct siw_qp *qp)
 	/* start READ RESPONSE */
 	wqe->sqe.opcode = SIW_OP_READ_RESPONSE;
 	wqe->sqe.flags = 0;
-	if (irqe->num_sge) {
-		wqe->sqe.num_sge = 1;
-		wqe->sqe.sge[0].length = irqe->sge[0].length;
-		wqe->sqe.sge[0].laddr = irqe->sge[0].laddr;
-		wqe->sqe.sge[0].lkey = irqe->sge[0].lkey;
-	} else {
-		wqe->sqe.num_sge = 0;
-	}
+	/*
+	 * Copy sge[0] also for a zero length Read Request. The TX path
+	 * sends sge[0] of every Read Response, and the previous work
+	 * request's sge[0] must not be sent in its place.
+	 */
+	wqe->sqe.num_sge = irqe->num_sge;
+	wqe->sqe.sge[0].length = irqe->sge[0].length;
+	wqe->sqe.sge[0].laddr = irqe->sge[0].laddr;
+	wqe->sqe.sge[0].lkey = irqe->sge[0].lkey;
 
 	/* Retain original RREQ's message sequence number for
 	 * potential error reporting cases.
@@ -1188,10 +1193,11 @@ void siw_sq_flush(struct siw_qp *qp)
 		if (tx_type(wqe) != SIW_OP_READ_RESPONSE &&
 		    ((tx_type(wqe) != SIW_OP_READ &&
 		      tx_type(wqe) != SIW_OP_READ_LOCAL_INV) ||
-		     wqe->wr_status == SIW_WR_QUEUED))
+		     (wqe->wr_status == SIW_WR_QUEUED &&
+		      qp->tx_ctx.orq_fence)))
 			/*
-			 * An in-progress Read Request is already in
-			 * the ORQ
+			 * A Read Request is already in the ORQ unless
+			 * a full ORQ fenced it
 			 */
 			siw_sqe_complete(qp, &wqe->sqe, wqe->bytes,
 					 SIW_WC_WR_FLUSH_ERR);

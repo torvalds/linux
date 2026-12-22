@@ -679,10 +679,15 @@ int c4iw_map_mr_sg(struct ib_mr *ibmr, struct scatterlist *sg, int sg_nents,
 		   unsigned int *sg_offset)
 {
 	struct c4iw_mr *mhp = to_c4iw_mr(ibmr);
+	int n;
 
 	mhp->mpl_len = 0;
 
-	return ib_sg_to_pages(ibmr, sg, sg_nents, sg_offset, c4iw_set_page);
+	n = ib_sg_to_pages(ibmr, sg, sg_nents, sg_offset, c4iw_set_page);
+	if (n > 0 && mr_exceeds_hw_limits(mhp->rhp, ibmr->length))
+		return -EINVAL;
+
+	return n;
 }
 
 int c4iw_dereg_mr(struct ib_mr *ib_mr, struct ib_udata *udata)

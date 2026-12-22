@@ -106,6 +106,7 @@ static inline u32 queue_get_producer(const struct rxe_queue *q,
 	case QUEUE_TYPE_FROM_CLIENT:
 		/* used by rxe, client owns the index */
 		prod = smp_load_acquire(&q->buf->producer_index);
+		prod &= q->index_mask;
 		break;
 	case QUEUE_TYPE_TO_CLIENT:
 		/* used by rxe which owns the index */

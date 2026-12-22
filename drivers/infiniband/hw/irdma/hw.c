@@ -166,25 +166,31 @@ static void irdma_process_reserved_ceqe(struct irdma_pci_f *rf,
 	}
 }
 
+/* CEQEs handled by one run of a CEQ tasklet before it reschedules itself */
+#define IRDMA_CEQ_BUDGET	256
+
 /**
  * irdma_process_ceq - handle ceq for completions
  * @rf: RDMA PCI function
  * @ceq: ceq having cq for completion
+ *
+ * Return: True if the CEQ was found empty, false if the budget ran out.
  */
-static void irdma_process_ceq(struct irdma_pci_f *rf, struct irdma_ceq *ceq)
+static bool irdma_process_ceq(struct irdma_pci_f *rf, struct irdma_ceq *ceq)
 {
 	struct irdma_sc_dev *dev = &rf->sc_dev;
+	u32 budget = IRDMA_CEQ_BUDGET;
 	struct irdma_sc_ceq *sc_ceq;
 	unsigned long flags;
 	u32 cq_idx;
 
 	sc_ceq = &ceq->sc_ceq;
-	do {
+	while (budget--) {
 		spin_lock_irqsave(&ceq->ce_lock, flags);
 
 		if (!irdma_sc_process_ceq(dev, sc_ceq, &cq_idx)) {
 			spin_unlock_irqrestore(&ceq->ce_lock, flags);
-			break;
+			return true;
 		}
 
 		/* Normal CQs must be handled while holding CEQ lock. */
@@ -197,7 +203,9 @@ static void irdma_process_ceq(struct irdma_pci_f *rf, struct irdma_ceq *ceq)
 		spin_unlock_irqrestore(&ceq->ce_lock, flags);
 
 		irdma_process_reserved_ceqe(rf, dev, cq_idx);
-	} while (1);
+	}
+
+	return false;
 }
 
 static void irdma_set_flush_fields(struct irdma_sc_qp *qp,
@@ -285,8 +293,9 @@ static void irdma_process_aeq(struct irdma_pci_f *rf)
 	struct irdma_sc_qp *qp = NULL;
 	struct irdma_qp_host_ctx_info *ctx_info = NULL;
 	struct irdma_device *iwdev = rf->iwdev;
-	struct irdma_sc_srq *srq;
+	struct irdma_srq *iwsrq;
 	unsigned long flags;
+	u32 srq_id;
 
 	u32 aeqcnt = 0;
 
@@ -437,8 +446,19 @@ static void irdma_process_aeq(struct irdma_pci_f *rf)
 			irdma_cq_rem_ref(&iwcq->ibcq);
 			break;
 		case IRDMA_AE_SRQ_LIMIT:
-			srq = (struct irdma_sc_srq *)(uintptr_t)info->compl_ctx;
-			irdma_srq_event(srq);
+			srq_id = FIELD_GET(IRDMA_CQPSQ_SRQ_SRQCTX,
+					   info->compl_ctx);
+			xa_lock_irqsave(&rf->srq_xa, flags);
+			iwsrq = xa_load(&rf->srq_xa, srq_id);
+			if (!iwsrq) {
+				xa_unlock_irqrestore(&rf->srq_xa, flags);
+				continue;
+			}
+			refcount_inc(&iwsrq->refcnt);
+			xa_unlock_irqrestore(&rf->srq_xa, flags);
+
+			irdma_srq_event(&iwsrq->sc_srq);
+			irdma_srq_rem_ref(iwsrq);
 			break;
 		case IRDMA_AE_SRQ_CATASTROPHIC_ERROR:
 			break;
@@ -536,10 +556,15 @@ static void irdma_ena_intr(struct irdma_sc_dev *dev, u32 msix_id)
 static void irdma_dpc(struct tasklet_struct *t)
 {
 	struct irdma_pci_f *rf = from_tasklet(rf, t, dpc_tasklet);
+	bool ceq_done = true;
 
 	if (rf->msix_shared)
-		irdma_process_ceq(rf, rf->ceqlist);
+		ceq_done = irdma_process_ceq(rf, rf->ceqlist);
 	irdma_process_aeq(rf);
+	if (!ceq_done) {
+		tasklet_schedule(&rf->dpc_tasklet);
+		return;
+	}
 	irdma_ena_intr(&rf->sc_dev, rf->iw_msixtbl[0].idx);
 }
 
@@ -552,7 +577,10 @@ static void irdma_ceq_dpc(struct tasklet_struct *t)
 	struct irdma_ceq *iwceq = from_tasklet(iwceq, t, dpc_tasklet);
 	struct irdma_pci_f *rf = iwceq->rf;
 
-	irdma_process_ceq(rf, iwceq);
+	if (!irdma_process_ceq(rf, iwceq)) {
+		tasklet_schedule(&iwceq->dpc_tasklet);
+		return;
+	}
 	irdma_ena_intr(&rf->sc_dev, iwceq->msix_idx);
 }
 
@@ -1244,13 +1272,13 @@ static int irdma_cfg_ceq_vector(struct irdma_pci_f *rf, struct irdma_ceq *iwceq,
 		status = request_irq(msix_vec->irq, irdma_ceq_handler, 0,
 				     msix_vec->name, iwceq);
 	}
-	cpumask_clear(&msix_vec->mask);
-	cpumask_set_cpu(msix_vec->cpu_affinity, &msix_vec->mask);
-	irq_update_affinity_hint(msix_vec->irq, &msix_vec->mask);
 	if (status) {
 		ibdev_dbg(&rf->iwdev->ibdev, "ERR: ceq irq config fail\n");
 		return status;
 	}
+	cpumask_clear(&msix_vec->mask);
+	cpumask_set_cpu(msix_vec->cpu_affinity, &msix_vec->mask);
+	irq_update_affinity_hint(msix_vec->irq, &msix_vec->mask);
 
 	msix_vec->ceq_id = ceq_id;
 	if (rf->sc_dev.privileged) {
@@ -1997,8 +2025,10 @@ int irdma_rt_init_hw(struct irdma_device *iwdev,
 		 */
 		iwdev->cleanup_wq = alloc_workqueue("irdma-cleanup-wq",
 					WQ_UNBOUND, WQ_UNBOUND_MAX_ACTIVE);
-		if (!iwdev->cleanup_wq)
-			return -ENOMEM;
+		if (!iwdev->cleanup_wq) {
+			status = -ENOMEM;
+			break;
+		}
 		irdma_get_used_rsrc(iwdev);
 		init_waitqueue_head(&iwdev->suspend_wq);
 
@@ -2119,6 +2149,7 @@ static void irdma_set_hw_rsrc(struct irdma_pci_f *rf)
 	spin_lock_init(&rf->arp_lock);
 	spin_lock_init(&rf->qptable_lock);
 	spin_lock_init(&rf->cqtable_lock);
+	xa_init_flags(&rf->srq_xa, XA_FLAGS_LOCK_IRQ);
 	spin_lock_init(&rf->qh_list_lock);
 }
 
@@ -2141,7 +2172,6 @@ static u32 irdma_calc_mem_rsrc_size(struct irdma_pci_f *rf)
 	rsrc_size += sizeof(unsigned long) * BITS_TO_LONGS(rf->max_mcg);
 	rsrc_size += sizeof(struct irdma_qp **) * rf->max_qp;
 	rsrc_size += sizeof(struct irdma_cq **) * rf->max_cq;
-	rsrc_size += sizeof(struct irdma_srq **) * rf->max_srq;
 
 	return rsrc_size;
 }
@@ -2484,28 +2514,32 @@ struct irdma_apbvt_entry *irdma_add_apbvt(struct irdma_device *iwdev, u16 port)
 	struct irdma_apbvt_entry *entry;
 	unsigned long flags;
 
+	mutex_lock(&cm_core->apbvt_add_mutex);
 	spin_lock_irqsave(&cm_core->apbvt_lock, flags);
 	entry = irdma_lookup_apbvt_entry(cm_core, port);
-	if (entry) {
-		spin_unlock_irqrestore(&cm_core->apbvt_lock, flags);
-		return entry;
-	}
+	spin_unlock_irqrestore(&cm_core->apbvt_lock, flags);
+	if (entry)
+		goto out;
 
-	entry = kzalloc_obj(*entry, GFP_ATOMIC);
-	if (!entry) {
-		spin_unlock_irqrestore(&cm_core->apbvt_lock, flags);
-		return NULL;
-	}
+	entry = kzalloc_obj(*entry);
+	if (!entry)
+		goto out;
 
 	entry->port = port;
 	entry->use_cnt = 1;
-	hash_add(cm_core->apbvt_hash_tbl, &entry->hlist, entry->port);
-	spin_unlock_irqrestore(&cm_core->apbvt_lock, flags);
 
 	if (irdma_cqp_manage_apbvt_cmd(iwdev, port, true)) {
 		kfree(entry);
-		return NULL;
+		entry = NULL;
+		goto out;
 	}
+
+	spin_lock_irqsave(&cm_core->apbvt_lock, flags);
+	hash_add(cm_core->apbvt_hash_tbl, &entry->hlist, entry->port);
+	spin_unlock_irqrestore(&cm_core->apbvt_lock, flags);
+
+out:
+	mutex_unlock(&cm_core->apbvt_add_mutex);
 
 	return entry;
 }

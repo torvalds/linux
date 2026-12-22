@@ -454,7 +454,7 @@ int iser_send_data_out(struct iscsi_conn *conn, struct iscsi_task *task,
 			 buf_offset, data_seg_len,
 			 iser_task->data[ISER_DIR_OUT].data_len, itt);
 		err = -EINVAL;
-		goto send_data_out_error;
+		goto unmap_headers;
 	}
 	iser_dbg("data-out itt: %d, offset: %ld, sz: %ld\n",
 		 itt, buf_offset, data_seg_len);
@@ -463,6 +463,9 @@ int iser_send_data_out(struct iscsi_conn *conn, struct iscsi_task *task,
 	if (!err)
 		return 0;
 
+unmap_headers:
+	ib_dma_unmap_single(iser_conn->ib_conn.device->ib_device,
+			    tx_desc->dma_addr, ISER_HEADERS_LEN, DMA_TO_DEVICE);
 send_data_out_error:
 	kmem_cache_free(ig.desc_cache, tx_desc);
 	iser_err("conn %p failed err %d\n", conn, err);

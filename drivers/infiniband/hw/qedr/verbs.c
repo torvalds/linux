@@ -552,10 +552,6 @@ static struct qedr_pbl *qedr_alloc_pbl_tbl(struct qedr_dev *dev,
 	return pbl_table;
 
 err:
-	for (i--; i >= 0; i--)
-		dma_free_coherent(&pdev->dev, pbl_info->pbl_size,
-				  pbl_table[i].va, pbl_table[i].pa);
-
 	qedr_free_pbl(dev, pbl_info, pbl_table);
 
 	return ERR_PTR(-ENOMEM);
@@ -1820,6 +1816,7 @@ static int qedr_create_user_qp(struct qedr_dev *dev,
 	int alloc_and_init = rdma_protocol_roce(&dev->ibdev, 1);
 	struct qedr_ucontext *ctx = NULL;
 	struct qedr_pd *pd = NULL;
+	int destroy_rc;
 	int rc = 0;
 
 	qp->create_type = QEDR_QP_CREATE_USER;
@@ -1951,9 +1948,9 @@ static int qedr_create_user_qp(struct qedr_dev *dev,
 	qedr_qp_user_print(dev, qp);
 	return rc;
 err:
-	rc = dev->ops->rdma_destroy_qp(dev->rdma_ctx, qp->qed_qp);
-	if (rc)
-		DP_ERR(dev, "create qp: fatal fault. rc=%d", rc);
+	destroy_rc = dev->ops->rdma_destroy_qp(dev->rdma_ctx, qp->qed_qp);
+	if (destroy_rc)
+		DP_ERR(dev, "create qp: fatal fault. rc=%d", destroy_rc);
 
 err1:
 	qedr_cleanup_user(dev, ctx, qp);

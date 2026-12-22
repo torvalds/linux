@@ -372,68 +372,80 @@ DECLARE_UVERBS_NAMED_METHOD(
 			    UVERBS_ATTR_TYPE(struct ib_uverbs_destroy_qp_resp),
 			    UA_MANDATORY));
 
-static int UVERBS_HANDLER(UVERBS_METHOD_QP_ATTACH_COMP_CNTR)(
+/* Remote writes cover remote writes both without and with immediate data */
+static u32 comp_action_ops_covered(u32 op_mask)
+{
+	if (op_mask & IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE)
+		op_mask |= IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITHOUT_IMM |
+			   IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITH_IMM;
+
+	return op_mask;
+}
+
+static int UVERBS_HANDLER(UVERBS_METHOD_QP_ATTACH_COMP_ACTION)(
 	struct uverbs_attr_bundle *attrs)
 {
 	struct ib_uobject *qp_uobj = uverbs_attr_get_uobject(
-		attrs, UVERBS_ATTR_QP_ATTACH_COMP_CNTR_HANDLE);
-	struct ib_comp_cntr *cc = uverbs_attr_get_obj(
-		attrs, UVERBS_ATTR_QP_ATTACH_COMP_CNTR_CNTR_HANDLE);
-	struct ib_qp_attach_comp_cntr_attr attr = {};
+		attrs, UVERBS_ATTR_QP_ATTACH_COMP_ACTION_HANDLE);
+	struct ib_comp_action *ca = uverbs_attr_get_obj(
+		attrs, UVERBS_ATTR_QP_ATTACH_COMP_ACTION_ACTION_HANDLE);
+	struct ib_qp_attach_comp_action_attr attr = {};
 	struct ib_qp *qp = qp_uobj->object;
 	int ret;
 
-	if (!cc->device->ops.qp_attach_comp_cntr)
+	if (!ca->device->ops.qp_attach_comp_action)
 		return -EOPNOTSUPP;
 
 	if (qp->real_qp != qp)
 		return -EINVAL;
 
 	ret = uverbs_get_flags32(&attr.op_mask, attrs,
-				 UVERBS_ATTR_QP_ATTACH_COMP_CNTR_OP_MASK,
-				 IB_UVERBS_QP_ATTACH_COMP_CNTR_OP_SEND |
-				 IB_UVERBS_QP_ATTACH_COMP_CNTR_OP_RECV |
-				 IB_UVERBS_QP_ATTACH_COMP_CNTR_OP_RDMA_READ |
-				 IB_UVERBS_QP_ATTACH_COMP_CNTR_OP_REMOTE_RDMA_READ |
-				 IB_UVERBS_QP_ATTACH_COMP_CNTR_OP_RDMA_WRITE |
-				 IB_UVERBS_QP_ATTACH_COMP_CNTR_OP_REMOTE_RDMA_WRITE);
+				 UVERBS_ATTR_QP_ATTACH_COMP_ACTION_OP_MASK,
+				 IB_UVERBS_COMP_ACTION_OP_SEND |
+				 IB_UVERBS_COMP_ACTION_OP_RECV |
+				 IB_UVERBS_COMP_ACTION_OP_RDMA_READ |
+				 IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_READ |
+				 IB_UVERBS_COMP_ACTION_OP_RDMA_WRITE |
+				 IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE |
+				 IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITHOUT_IMM |
+				 IB_UVERBS_COMP_ACTION_OP_REMOTE_RDMA_WRITE_WITH_IMM);
 	if (ret)
 		return ret;
 
 	if (!attr.op_mask)
 		return -EINVAL;
 
-	if (attr.op_mask & qp->comp_cntr_op_mask)
+	if (comp_action_ops_covered(attr.op_mask) & qp->comp_action_op_mask)
 		return -EBUSY;
 
-	ret = xa_err(xa_store(&qp->comp_cntrs, attr.op_mask, cc, GFP_KERNEL));
+	ret = xa_err(xa_store(&qp->comp_actions, attr.op_mask, ca, GFP_KERNEL));
 	if (ret)
 		return ret;
 
-	ret = qp->device->ops.qp_attach_comp_cntr(qp, cc, &attr);
+	ret = qp->device->ops.qp_attach_comp_action(qp, ca, &attr);
 	if (ret) {
-		xa_erase(&qp->comp_cntrs, attr.op_mask);
+		xa_erase(&qp->comp_actions, attr.op_mask);
 		return ret;
 	}
 
-	atomic_inc(&cc->usecnt);
-	qp->comp_cntr_op_mask |= attr.op_mask;
+	atomic_inc(&ca->usecnt);
+	qp->comp_action_op_mask |= comp_action_ops_covered(attr.op_mask);
 
 	return 0;
 }
 
 DECLARE_UVERBS_NAMED_METHOD(
-	UVERBS_METHOD_QP_ATTACH_COMP_CNTR,
-	UVERBS_ATTR_IDR(UVERBS_ATTR_QP_ATTACH_COMP_CNTR_HANDLE,
+	UVERBS_METHOD_QP_ATTACH_COMP_ACTION,
+	UVERBS_ATTR_IDR(UVERBS_ATTR_QP_ATTACH_COMP_ACTION_HANDLE,
 			UVERBS_OBJECT_QP,
 			UVERBS_ACCESS_WRITE,
 			UA_MANDATORY),
-	UVERBS_ATTR_IDR(UVERBS_ATTR_QP_ATTACH_COMP_CNTR_CNTR_HANDLE,
-			UVERBS_OBJECT_COMP_CNTR,
+	UVERBS_ATTR_IDR(UVERBS_ATTR_QP_ATTACH_COMP_ACTION_ACTION_HANDLE,
+			UVERBS_OBJECT_COMP_ACTION,
 			UVERBS_ACCESS_READ,
 			UA_MANDATORY),
-	UVERBS_ATTR_FLAGS_IN(UVERBS_ATTR_QP_ATTACH_COMP_CNTR_OP_MASK,
-			     enum ib_uverbs_qp_attach_comp_cntr_op,
+	UVERBS_ATTR_FLAGS_IN(UVERBS_ATTR_QP_ATTACH_COMP_ACTION_OP_MASK,
+			     enum ib_uverbs_comp_action_op,
 			     UA_MANDATORY));
 
 DECLARE_UVERBS_NAMED_OBJECT(
@@ -441,7 +453,7 @@ DECLARE_UVERBS_NAMED_OBJECT(
 	UVERBS_TYPE_ALLOC_IDR_SZ(sizeof(struct ib_uqp_object), uverbs_free_qp),
 	&UVERBS_METHOD(UVERBS_METHOD_QP_CREATE),
 	&UVERBS_METHOD(UVERBS_METHOD_QP_DESTROY),
-	&UVERBS_METHOD(UVERBS_METHOD_QP_ATTACH_COMP_CNTR));
+	&UVERBS_METHOD(UVERBS_METHOD_QP_ATTACH_COMP_ACTION));
 
 const struct uapi_definition uverbs_def_obj_qp[] = {
 	UAPI_DEF_CHAIN_OBJ_TREE_NAMED(UVERBS_OBJECT_QP,

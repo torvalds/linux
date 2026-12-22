@@ -229,11 +229,11 @@ static void irdma_remove_leaf(struct irdma_sc_vsi *vsi, u8 user_pri)
 }
 
 /**
- * irdma_ws_add - Build work scheduler tree, set RDMA qs_handle
+ * __irdma_ws_add - Build work scheduler tree, set RDMA qs_handle
  * @vsi: vsi pointer
  * @user_pri: user priority
  */
-int irdma_ws_add(struct irdma_sc_vsi *vsi, u8 user_pri)
+int __irdma_ws_add(struct irdma_sc_vsi *vsi, u8 user_pri)
 {
 	struct irdma_ws_node *ws_tree_root;
 	struct irdma_ws_node *vsi_node;
@@ -242,7 +242,7 @@ int irdma_ws_add(struct irdma_sc_vsi *vsi, u8 user_pri)
 	int ret = 0;
 	int i;
 
-	mutex_lock(&vsi->dev->ws_mutex);
+	lockdep_assert_held(&vsi->dev->ws_mutex);
 	if (vsi->tc_change_pending) {
 		ret = -EBUSY;
 		goto exit;
@@ -372,7 +372,22 @@ vsi_add_err:
 	}
 
 exit:
+	return ret;
+}
+
+/**
+ * irdma_ws_add - Build work scheduler tree, set RDMA qs_handle
+ * @vsi: vsi pointer
+ * @user_pri: user priority
+ */
+int irdma_ws_add(struct irdma_sc_vsi *vsi, u8 user_pri)
+{
+	int ret;
+
+	mutex_lock(&vsi->dev->ws_mutex);
+	ret = __irdma_ws_add(vsi, user_pri);
 	mutex_unlock(&vsi->dev->ws_mutex);
+
 	return ret;
 }
 

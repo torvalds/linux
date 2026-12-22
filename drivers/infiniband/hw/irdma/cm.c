@@ -693,22 +693,35 @@ static int irdma_process_options(struct irdma_cm_node *cm_node, u8 *optionsloc,
 	u32 offset = 0;
 	union all_known_options *all_options;
 	char got_mss_option = 0;
+	u8 optlen;
 
 	while (offset < optionsize) {
 		all_options = (union all_known_options *)(optionsloc + offset);
-		switch (all_options->base.optionnum) {
-		case OPTION_NUM_EOL:
-			offset = optionsize;
+		if (all_options->base.optionnum == OPTION_NUM_EOL)
 			break;
-		case OPTION_NUM_NONE:
+
+		if (all_options->base.optionnum == OPTION_NUM_NONE) {
 			offset += 1;
 			continue;
+		}
+
+		/* Every other option has a length, which counts the kind and
+		 * length bytes as well and has to fit in what is left.
+		 */
+		if (optionsize - offset < 2)
+			return -EINVAL;
+
+		optlen = all_options->base.len;
+		if (optlen < 2 || optlen > optionsize - offset)
+			return -EINVAL;
+
+		switch (all_options->base.optionnum) {
 		case OPTION_NUM_MSS:
 			ibdev_dbg(&cm_node->iwdev->ibdev,
 				  "CM: MSS Length: %d Offset: %d Size: %d\n",
-				  all_options->mss.len, offset, optionsize);
+				  optlen, offset, optionsize);
 			got_mss_option = 1;
-			if (all_options->mss.len != 4)
+			if (optlen != 4)
 				return -EINVAL;
 			tmp = ntohs(all_options->mss.mss);
 			if ((cm_node->ipv4 &&
@@ -720,8 +733,14 @@ static int irdma_process_options(struct irdma_cm_node *cm_node, u8 *optionsloc,
 				cm_node->tcp_cntxt.mss = tmp;
 			break;
 		case OPTION_NUM_WINDOW_SCALE:
+			if (optlen != 3)
+				return -EINVAL;
+			/* A larger shift count is treated as the largest one,
+			 * as per RFC 7323.
+			 */
 			cm_node->tcp_cntxt.snd_wscale =
-				all_options->windowscale.shiftcount;
+				min_t(u8, all_options->windowscale.shiftcount,
+				      TCP_MAX_WSCALE);
 			break;
 		default:
 			ibdev_dbg(&cm_node->iwdev->ibdev,
@@ -729,7 +748,7 @@ static int irdma_process_options(struct irdma_cm_node *cm_node, u8 *optionsloc,
 				  all_options->base.optionnum);
 			break;
 		}
-		offset += all_options->base.len;
+		offset += optlen;
 	}
 	if (!got_mss_option && syn_pkt)
 		cm_node->tcp_cntxt.mss = IRDMA_CM_DEFAULT_MSS;
@@ -749,20 +768,23 @@ static int irdma_handle_tcp_options(struct irdma_cm_node *cm_node,
 				    int passive)
 {
 	u8 *optionsloc = (u8 *)&tcph[1];
-	int ret;
+	int ret = 0;
 
-	if (optionsize) {
+	if (optionsize < 0)
+		ret = -EINVAL;
+	else if (optionsize)
 		ret = irdma_process_options(cm_node, optionsloc, optionsize,
 					    (u32)tcph->syn);
-		if (ret) {
-			ibdev_dbg(&cm_node->iwdev->ibdev,
-				  "CM: Node %p, Sending Reset\n", cm_node);
-			if (passive)
-				irdma_passive_open_err(cm_node, true);
-			else
-				irdma_active_open_err(cm_node, true);
+	if (ret) {
+		/* The caller drops a bad SYN on a listening node itself */
+		if (cm_node->state == IRDMA_CM_STATE_LISTENING)
 			return ret;
-		}
+
+		if (passive)
+			irdma_passive_open_err(cm_node, true);
+		else
+			irdma_active_open_err(cm_node, true);
+		return ret;
 	}
 
 	cm_node->tcp_cntxt.snd_wnd = ntohs(tcph->window)
@@ -1090,6 +1112,12 @@ static int irdma_parse_mpa(struct irdma_cm_node *cm_node, u8 *buf, u32 *type,
 
 	switch (mpa_frame->rev) {
 	case IETF_MPA_V2:
+		/* The private data length of a v2 frame includes the RTR
+		 * message, which is not private data.
+		 */
+		if (priv_data_len < IETF_RTR_MSG_SIZE)
+			return -EINVAL;
+		priv_data_len -= IETF_RTR_MSG_SIZE;
 		mpa_hdr_len += IETF_RTR_MSG_SIZE;
 		ret = irdma_negotiate_mpa_v2_ird_ord(cm_node, buf);
 		if (ret)
@@ -1487,7 +1515,8 @@ irdma_find_listener(struct irdma_cm_core *cm_core, u32 *dst_addr, bool ipv4,
 		if (!memcmp(listen_addr, ip_zero, sizeof(listen_addr)) ||
 		    (!memcmp(listen_addr, dst_addr, sizeof(listen_addr)) &&
 		     vlan_id == listen_node->vlan_id)) {
-			refcount_inc(&listen_node->refcnt);
+			if (!refcount_inc_not_zero(&listen_node->refcnt))
+				continue;
 			spin_unlock_irqrestore(&cm_core->listen_list_lock,
 					       flags);
 			trace_irdma_find_listener(listen_node);
@@ -3281,6 +3310,7 @@ int irdma_setup_cm_core(struct irdma_device *iwdev, u8 rdma_ver)
 	spin_lock_init(&cm_core->ht_lock);
 	spin_lock_init(&cm_core->listen_list_lock);
 	spin_lock_init(&cm_core->apbvt_lock);
+	mutex_init(&cm_core->apbvt_add_mutex);
 	switch (rdma_ver) {
 	case IRDMA_GEN_1:
 		cm_core->form_cm_frame = irdma_form_uda_cm_frame;

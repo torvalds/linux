@@ -102,6 +102,12 @@ static inline void __rtrs_put_permit(struct rtrs_clt_sess *clt,
 				      struct rtrs_permit *permit)
 {
 	clear_bit_unlock(permit->mem_id, clt->permits_map);
+	/*
+	 * Order the clear before the lockless waitqueue_active() load in
+	 * rtrs_clt_put_permit(). Pairs with the barrier in set_current_state()
+	 * in prepare_to_wait() in rtrs_clt_get_permit().
+	 */
+	smp_mb__after_atomic();
 }
 
 /**
@@ -162,11 +168,9 @@ void rtrs_clt_put_permit(struct rtrs_clt_sess *clt,
 	__rtrs_put_permit(clt, permit);
 
 	/*
-	 * rtrs_clt_get_permit() adds itself to the &clt->permits_wait list
-	 * before calling schedule(). So if rtrs_clt_get_permit() is sleeping
-	 * it must have added itself to &clt->permits_wait before
-	 * __rtrs_put_permit() finished.
-	 * Hence it is safe to guard wake_up() with a waitqueue_active() test.
+	 * The barrier in __rtrs_put_permit() orders the clear before this
+	 * check: either a waiter in rtrs_clt_get_permit() sees the cleared
+	 * bit, or we see the waiter on &clt->permits_wait and wake it up.
 	 */
 	if (waitqueue_active(&clt->permits_wait))
 		wake_up(&clt->permits_wait);

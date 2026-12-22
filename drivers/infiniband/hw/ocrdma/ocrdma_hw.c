@@ -518,6 +518,7 @@ static void ocrdma_destroy_eqs(struct ocrdma_dev *dev)
 
 	for (i = 0; i < dev->eq_cnt; i++)
 		ocrdma_destroy_eq(dev, &dev->eq_tbl[i]);
+	kfree(dev->eq_tbl);
 }
 
 static int ocrdma_mbx_mq_cq_create(struct ocrdma_dev *dev,
@@ -2068,8 +2069,10 @@ int ocrdma_reg_mr(struct ocrdma_dev *dev,
 		if (status)
 			break;
 	}
-	if (status)
+	if (status) {
 		pr_err("%s() err. status=%d\n", __func__, status);
+		ocrdma_mbx_dealloc_lkey(dev, hwmr->fr_mr, hwmr->lkey);
+	}
 
 	return status;
 }
@@ -3098,8 +3101,10 @@ static int ocrdma_create_eqs(struct ocrdma_dev *dev)
 		status = request_irq(irq, ocrdma_irq_handler, flags,
 				     dev->eq_tbl[i].irq_name,
 				     &dev->eq_tbl[i]);
-		if (status)
+		if (status) {
+			_ocrdma_destroy_eq(dev, &dev->eq_tbl[i]);
 			goto done;
+		}
 		dev->eq_cnt += 1;
 	}
 	/* one eq is sufficient for data path to work */

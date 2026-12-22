@@ -252,13 +252,10 @@ static struct kobj_type usnic_ib_qpn_type = {
 int usnic_ib_sysfs_register_usdev(struct usnic_ib_dev *us_ibdev)
 {
 	/* create kernel object for looking at individual QPs */
-	kobject_get(&us_ibdev->ib_dev.dev.kobj);
 	us_ibdev->qpn_kobj = kobject_create_and_add("qpn",
 			&us_ibdev->ib_dev.dev.kobj);
-	if (us_ibdev->qpn_kobj == NULL) {
-		kobject_put(&us_ibdev->ib_dev.dev.kobj);
+	if (!us_ibdev->qpn_kobj)
 		return -ENOMEM;
-	}
 
 	return 0;
 }

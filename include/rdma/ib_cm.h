@@ -425,6 +425,14 @@ int ib_send_cm_rtu(struct ib_cm_id *cm_id,
  * @private_data: Optional user-defined private data sent with the
  *   disconnection request message.
  * @private_data_len: Size of the private data buffer, in bytes.
+ *
+ * If the DREQ of an established connection can't be allocated or
+ * posted, the cm_id still enters IB_CM_TIMEWAIT, the error is returned
+ * and an IB_CM_DREQ_ERROR event follows. While the device is removed,
+ * the cm_id may stay in IB_CM_ESTABLISHED without an event, or the event
+ * may be dropped, rdma_cm reports RDMA_CM_EVENT_DEVICE_REMOVAL then.
+ *
+ * Return: 0 if the DREQ was sent, otherwise a negative errno.
  */
 int ib_send_cm_dreq(struct ib_cm_id *cm_id,
 		    const void *private_data,

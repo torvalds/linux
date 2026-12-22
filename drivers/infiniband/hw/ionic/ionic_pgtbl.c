@@ -52,27 +52,6 @@ int ionic_pgtbl_page(struct ionic_tbl_buf *buf, u64 dma)
 	return 0;
 }
 
-static int ionic_tbl_buf_alloc(struct ionic_ibdev *dev,
-			       struct ionic_tbl_buf *buf)
-{
-	int rc;
-
-	buf->tbl_size = buf->tbl_limit * sizeof(*buf->tbl_buf);
-	buf->tbl_buf = kmalloc(buf->tbl_size, GFP_KERNEL);
-	if (!buf->tbl_buf)
-		return -ENOMEM;
-
-	buf->tbl_dma = dma_map_single(dev->lif_cfg.hwdev, buf->tbl_buf,
-				      buf->tbl_size, DMA_TO_DEVICE);
-	rc = dma_mapping_error(dev->lif_cfg.hwdev, buf->tbl_dma);
-	if (rc) {
-		kfree(buf->tbl_buf);
-		return rc;
-	}
-
-	return 0;
-}
-
 static int ionic_pgtbl_umem(struct ionic_tbl_buf *buf, struct ib_umem *umem)
 {
 	struct ib_block_iter biter;
@@ -122,9 +101,12 @@ int ionic_pgtbl_init(struct ionic_ibdev *dev,
 
 	/* skip pgtbl if contiguous / direct translation */
 	if (limit > 1) {
-		rc = ionic_tbl_buf_alloc(dev, buf);
-		if (rc)
-			return rc;
+		buf->tbl_size = buf->tbl_limit * sizeof(*buf->tbl_buf);
+		buf->tbl_buf = kmalloc(buf->tbl_size, GFP_KERNEL);
+		if (!buf->tbl_buf) {
+			rc = -ENOMEM;
+			goto err_unbuf;
+		}
 	}
 
 	if (umem)
@@ -135,9 +117,18 @@ int ionic_pgtbl_init(struct ionic_ibdev *dev,
 	if (rc)
 		goto err_unbuf;
 
+	if (buf->tbl_buf) {
+		buf->tbl_dma = dma_map_single(dev->lif_cfg.hwdev, buf->tbl_buf,
+					      buf->tbl_size, DMA_TO_DEVICE);
+		rc = dma_mapping_error(dev->lif_cfg.hwdev, buf->tbl_dma);
+		if (rc)
+			goto err_unbuf;
+	}
+
 	return 0;
 
 err_unbuf:
-	ionic_pgtbl_unbuf(dev, buf);
+	kfree(buf->tbl_buf);
+	memset(buf, 0, sizeof(*buf));
 	return rc;
 }

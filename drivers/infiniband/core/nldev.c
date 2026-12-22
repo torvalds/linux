@@ -452,9 +452,10 @@ static int fill_res_info(struct sk_buff *msg, struct ib_device *device,
 		[RDMA_RESTRACK_CTX] = "ctx",
 		[RDMA_RESTRACK_SRQ] = "srq",
 		[RDMA_RESTRACK_COMP_CNTR] = "comp_cntr",
+		[RDMA_RESTRACK_COMP_MEM_ACTION] = "comp_mem_action",
 	};
 
-	struct ib_comp_cntr_caps comp_cntr_caps = {};
+	struct ib_comp_action_caps comp_action_caps = {};
 	struct nlattr *table_attr;
 	u64 curr, max;
 	int ret, i;
@@ -466,8 +467,8 @@ static int fill_res_info(struct sk_buff *msg, struct ib_device *device,
 	if (!table_attr)
 		return -EMSGSIZE;
 
-	if (device->ops.query_comp_cntr_caps)
-		device->ops.query_comp_cntr_caps(device, &comp_cntr_caps, NULL);
+	if (device->ops.query_comp_action_caps)
+		device->ops.query_comp_action_caps(device, &comp_action_caps, NULL);
 
 	for (i = 0; i < RDMA_RESTRACK_MAX; i++) {
 		if (!names[i])
@@ -490,7 +491,10 @@ static int fill_res_info(struct sk_buff *msg, struct ib_device *device,
 			max = device->attrs.max_srq;
 			break;
 		case RDMA_RESTRACK_COMP_CNTR:
-			max = comp_cntr_caps.max_counters;
+			max = comp_action_caps.max_cntr_actions;
+			break;
+		case RDMA_RESTRACK_COMP_MEM_ACTION:
+			max = comp_action_caps.max_mem_actions;
 			break;
 		default:
 			max = 0;

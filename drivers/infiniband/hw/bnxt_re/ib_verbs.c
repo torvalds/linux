@@ -950,7 +950,6 @@ static void bnxt_re_destroy_gsi_sqp(struct bnxt_re_qp *qp)
 	struct bnxt_re_qp *gsi_sqp;
 	struct bnxt_re_ah *gsi_sah;
 	struct bnxt_re_dev *rdev;
-	int rc;
 
 	rdev = qp->rdev;
 	gsi_sqp = rdev->gsi_ctx.gsi_sqp;
@@ -964,9 +963,7 @@ static void bnxt_re_destroy_gsi_sqp(struct bnxt_re_qp *qp)
 	bnxt_qplib_clean_qp(&qp->qplib_qp);
 
 	ibdev_dbg(&rdev->ibdev, "Destroy the shadow QP\n");
-	rc = bnxt_qplib_destroy_qp(&rdev->qplib_res, &gsi_sqp->qplib_qp);
-	if (rc)
-		ibdev_err(&rdev->ibdev, "Destroy Shadow QP failed");
+	bnxt_qplib_destroy_qp(&rdev->qplib_res, &gsi_sqp->qplib_qp);
 
 	bnxt_qplib_free_qp_res(&rdev->qplib_res, &gsi_sqp->qplib_qp);
 
@@ -1021,11 +1018,10 @@ int bnxt_re_destroy_qp(struct ib_qp *ib_qp, struct ib_udata *udata)
 
 	bnxt_re_debug_rem_qpinfo(rdev, qp);
 
+	cancel_work_sync(&qp->hw_stall_work);
 	bnxt_qplib_flush_cqn_wq(&qp->qplib_qp);
 
-	rc = bnxt_qplib_destroy_qp(&rdev->qplib_res, &qp->qplib_qp);
-	if (rc)
-		ibdev_err(&rdev->ibdev, "Failed to destroy HW QP");
+	bnxt_qplib_destroy_qp(&rdev->qplib_res, &qp->qplib_qp);
 
 	if (qp->dbr_obj)
 		kref_put(&qp->dbr_obj->usecnt, bnxt_re_dbr_kref_release);
@@ -1168,28 +1164,30 @@ static int bnxt_re_get_psn_bytes(struct bnxt_re_dev *rdev,
 				 struct bnxt_re_qp_req *ureq,
 				 bool fixed_que_attr)
 {
+	bool msn_tbl = rdev->dev_attr &&
+		       _is_host_msn_table(rdev->dev_attr->dev_cap_flags2);
 	int psn_sz, psn_nume;
 
-	if (rdev->dev_attr &&
-	    _is_host_msn_table(rdev->dev_attr->dev_cap_flags2))
+	if (msn_tbl)
 		psn_sz = sizeof(struct sq_msn_search);
 	else
 		psn_sz = bnxt_qplib_is_chip_gen_p5_p7(rdev->chip_ctx) ?
 					sizeof(struct sq_psn_search_ext) :
 					sizeof(struct sq_psn_search);
-	if (!fixed_que_attr) {
-		if (cntx && bnxt_re_is_var_size_supported(rdev, cntx)) {
-			psn_nume = ureq->sq_slots;
-		} else {
-			psn_nume = (qplib_qp->wqe_mode == BNXT_QPLIB_WQE_MODE_STATIC) ?
-			qplib_qp->sq.max_wqe : ((qplib_qp->sq.max_wqe * qplib_qp->sq.wqe_size) /
-				 sizeof(struct bnxt_qplib_sge));
-		}
-		if (_is_host_msn_table(rdev->qplib_res.dattr->dev_cap_flags2))
-			psn_nume = roundup_pow_of_two(psn_nume);
-	} else {
-		psn_nume = ureq->sq_npsn;
-	}
+
+	if (fixed_que_attr)
+		return ureq->sq_npsn * psn_sz;
+
+	if (cntx && bnxt_re_is_var_size_supported(rdev, cntx))
+		psn_nume = ureq->sq_slots;
+	else if (qplib_qp->wqe_mode == BNXT_QPLIB_WQE_MODE_STATIC)
+		psn_nume = qplib_qp->sq.max_wqe;
+	else
+		psn_nume = (qplib_qp->sq.max_wqe * qplib_qp->sq.wqe_size) /
+			   sizeof(struct bnxt_qplib_sge);
+
+	if (msn_tbl)
+		psn_nume = roundup_pow_of_two(psn_nume);
 
 	return psn_nume * psn_sz;
 }
@@ -1359,61 +1357,58 @@ free_orrq_hwq:
 	return rc;
 }
 
+static void bnxt_re_set_hwq_pg_sz_lvl(struct bnxt_qplib_hwq *hwq, u8 pg_sz_sft,
+				      u8 lvl_mask, u8 lvl_sft)
+{
+	hwq->pg_sz_lvl = (bnxt_qplib_base_pg_size(hwq) << pg_sz_sft) |
+			 ((hwq->level & lvl_mask) << lvl_sft);
+}
+
 static int bnxt_re_setup_qp_hwqs(struct bnxt_re_qp *qp, bool fixed_que_attr)
 {
 	struct bnxt_qplib_res *res = &qp->rdev->qplib_res;
-	struct bnxt_qplib_qp *qplib_qp = &qp->qplib_qp;
 	struct bnxt_qplib_hwq_attr hwq_attr = {};
+	struct bnxt_qplib_qp *qplib_qp = &qp->qplib_qp;
 	struct bnxt_qplib_q *sq = &qplib_qp->sq;
 	struct bnxt_qplib_q *rq = &qplib_qp->rq;
 	u8 wqe_mode = qplib_qp->wqe_mode;
-	u8 pg_sz_lvl;
 	int rc;
 
 	hwq_attr.res = res;
 	hwq_attr.sginfo = &sq->sg_info;
 	hwq_attr.stride = bnxt_qplib_get_stride();
 	hwq_attr.aux_stride = qplib_qp->psn_sz;
+	hwq_attr.type = HWQ_TYPE_QUEUE;
 	if (!fixed_que_attr) {
 		hwq_attr.depth = bnxt_qplib_get_depth(sq, wqe_mode, true);
-		hwq_attr.aux_depth = (qplib_qp->psn_sz) ?
-				bnxt_qplib_set_sq_size(sq, wqe_mode) : 0;
-		if (qplib_qp->is_host_msn_tbl && qplib_qp->psn_sz)
-			hwq_attr.aux_depth = qplib_qp->msn_tbl_sz;
+		if (qplib_qp->psn_sz)
+			hwq_attr.aux_depth = qplib_qp->is_host_msn_tbl ?
+				qplib_qp->msn_tbl_sz :
+				bnxt_qplib_set_sq_size(sq, wqe_mode);
 	} else {
 		hwq_attr.depth = sq->max_wqe;
 		hwq_attr.aux_depth = qplib_qp->msn_tbl_sz;
 	}
-	hwq_attr.type = HWQ_TYPE_QUEUE;
 	rc = bnxt_qplib_alloc_init_hwq(&sq->hwq, &hwq_attr);
 	if (rc)
 		return rc;
+	bnxt_re_set_hwq_pg_sz_lvl(&sq->hwq, CMDQ_CREATE_QP_SQ_PG_SIZE_SFT,
+				  CMDQ_CREATE_QP_SQ_LVL_MASK,
+				  CMDQ_CREATE_QP_SQ_LVL_SFT);
 
-	pg_sz_lvl = bnxt_qplib_base_pg_size(&sq->hwq) << CMDQ_CREATE_QP_SQ_PG_SIZE_SFT;
-	pg_sz_lvl |= ((sq->hwq.level & CMDQ_CREATE_QP_SQ_LVL_MASK) <<
-		      CMDQ_CREATE_QP_SQ_LVL_SFT);
-	sq->hwq.pg_sz_lvl = pg_sz_lvl;
+	if (!qplib_qp->srq) {
+		hwq_attr.sginfo = &rq->sg_info;
+		hwq_attr.depth = bnxt_qplib_get_depth(rq, wqe_mode, false);
+		hwq_attr.aux_stride = 0;
+		hwq_attr.aux_depth = 0;
+		rc = bnxt_qplib_alloc_init_hwq(&rq->hwq, &hwq_attr);
+		if (rc)
+			goto free_sq_hwq;
+		bnxt_re_set_hwq_pg_sz_lvl(&rq->hwq, CMDQ_CREATE_QP_RQ_PG_SIZE_SFT,
+					  CMDQ_CREATE_QP_RQ_LVL_MASK,
+					  CMDQ_CREATE_QP_RQ_LVL_SFT);
+	}
 
-	if (qplib_qp->srq)
-		goto done;
-
-	hwq_attr.res = res;
-	hwq_attr.sginfo = &rq->sg_info;
-	hwq_attr.stride = bnxt_qplib_get_stride();
-	hwq_attr.depth = bnxt_qplib_get_depth(rq, qplib_qp->wqe_mode, false);
-	hwq_attr.aux_stride = 0;
-	hwq_attr.aux_depth = 0;
-	hwq_attr.type = HWQ_TYPE_QUEUE;
-	rc = bnxt_qplib_alloc_init_hwq(&rq->hwq, &hwq_attr);
-	if (rc)
-		goto free_sq_hwq;
-	pg_sz_lvl = bnxt_qplib_base_pg_size(&rq->hwq) <<
-		CMDQ_CREATE_QP_RQ_PG_SIZE_SFT;
-	pg_sz_lvl |= ((rq->hwq.level & CMDQ_CREATE_QP_RQ_LVL_MASK) <<
-		      CMDQ_CREATE_QP_RQ_LVL_SFT);
-	rq->hwq.pg_sz_lvl = pg_sz_lvl;
-
-done:
 	if (qplib_qp->psn_sz) {
 		rc = bnxt_re_qp_alloc_init_xrrq(qp);
 		if (rc)
@@ -1422,7 +1417,8 @@ done:
 
 	return 0;
 free_rq_hwq:
-	bnxt_qplib_free_hwq(res, &rq->hwq);
+	if (!qplib_qp->srq)
+		bnxt_qplib_free_hwq(res, &rq->hwq);
 free_sq_hwq:
 	bnxt_qplib_free_hwq(res, &sq->hwq);
 	return rc;
@@ -1935,6 +1931,8 @@ static int bnxt_re_add_unique_gid(struct bnxt_re_dev *rdev)
 	return rc;
 }
 
+static void bnxt_re_ud_qp_hw_stall_work(struct work_struct *work);
+
 int bnxt_re_create_qp(struct ib_qp *ib_qp, struct ib_qp_init_attr *qp_init_attr,
 		      struct ib_udata *udata)
 {
@@ -2031,6 +2029,8 @@ int bnxt_re_create_qp(struct ib_qp *ib_qp, struct ib_qp_init_attr *qp_init_attr,
 		rdev->gsi_ctx.gsi_qp = qp;
 	spin_lock_init(&qp->sq_lock);
 	spin_lock_init(&qp->rq_lock);
+	mutex_init(&qp->modify_lock);
+	INIT_WORK(&qp->hw_stall_work, bnxt_re_ud_qp_hw_stall_work);
 	INIT_LIST_HEAD(&qp->list);
 	mutex_lock(&rdev->qp_lock);
 	list_add_tail(&qp->list, &rdev->qp_list);
@@ -2446,6 +2446,25 @@ static int bnxt_re_modify_shadow_qp(struct bnxt_re_dev *rdev,
 	return rc;
 }
 
+static void bnxt_re_ud_qp_hw_stall_work(struct work_struct *work)
+{
+	struct bnxt_re_qp *qp = container_of(work, struct bnxt_re_qp,
+					     hw_stall_work);
+	struct bnxt_re_dev *rdev = qp->rdev;
+
+	guard(mutex)(&qp->modify_lock);
+	if (qp->qplib_qp.cur_qp_state != CMDQ_MODIFY_QP_NEW_STATE_RTS ||
+	    qp->qplib_qp.state != CMDQ_MODIFY_QP_NEW_STATE_RTS)
+		return;
+
+	qp->qplib_qp.modify_flags = CMDQ_MODIFY_QP_MODIFY_MASK_STATE;
+	qp->qplib_qp.ext_modify_flags = 0;
+	if (bnxt_qplib_modify_qp(&rdev->qplib_res, &qp->qplib_qp))
+		return;
+	if (qp->ib_qp.qp_type == IB_QPT_GSI && rdev->gsi_ctx.gsi_sqp)
+		bnxt_re_modify_shadow_qp(rdev, qp, IB_QP_STATE);
+}
+
 static bool bnxt_re_is_modify_ok(enum ib_qp_attr_mask ext_mask,
 				 enum ib_qp_type type, enum ib_qp_state cur,
 				 enum ib_qp_state next)
@@ -2473,6 +2492,8 @@ int bnxt_re_modify_qp(struct ib_qp *ib_qp, struct ib_qp_attr *qp_attr,
 	int rc;
 	unsigned int flags;
 	u8 nw_type;
+
+	guard(mutex)(&qp->modify_lock);
 
 	rc = ib_no_udata_io(udata);
 	if (rc)
@@ -3220,12 +3241,7 @@ static void bnxt_ud_qp_hw_stall_workaround(struct bnxt_re_qp *qp)
 	     qp->ib_qp.qp_type == IB_QPT_GSI ||
 	     qp->ib_qp.qp_type == IB_QPT_RAW_ETHERTYPE) &&
 	     qp->qplib_qp.wqe_cnt == BNXT_RE_UD_QP_HW_STALL) {
-		int qp_attr_mask;
-		struct ib_qp_attr qp_attr;
-
-		qp_attr_mask = IB_QP_STATE;
-		qp_attr.qp_state = IB_QPS_RTS;
-		bnxt_re_modify_qp(&qp->ib_qp, &qp_attr, qp_attr_mask, NULL);
+		schedule_work(&qp->hw_stall_work);
 		qp->qplib_qp.wqe_cnt = 0;
 	}
 }

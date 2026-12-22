@@ -58,12 +58,16 @@ static inline enum resp_states get_req(struct rxe_qp *qp,
 				       struct rxe_pkt_info **pkt_p)
 {
 	struct sk_buff *skb;
+	unsigned long flags;
 
+	spin_lock_irqsave(&qp->req_pkts.lock, flags);
 	skb = skb_peek(&qp->req_pkts);
+	if (skb)
+		*pkt_p = SKB_TO_PKT(skb);
+	spin_unlock_irqrestore(&qp->req_pkts.lock, flags);
+
 	if (!skb)
 		return RESPST_EXIT;
-
-	*pkt_p = SKB_TO_PKT(skb);
 
 	return (qp->resp.res) ? RESPST_READ_REPLY : RESPST_CHK_PSN;
 }
@@ -340,7 +344,8 @@ static enum resp_states check_resource(struct rxe_qp *qp,
 {
 	struct rxe_srq *srq = qp->srq;
 
-	if (pkt->mask & (RXE_READ_OR_ATOMIC_MASK | RXE_ATOMIC_WRITE_MASK)) {
+	if (pkt->mask & (RXE_READ_OR_ATOMIC_MASK | RXE_ATOMIC_WRITE_MASK |
+			 RXE_FLUSH_MASK)) {
 		/* it is the requesters job to not send
 		 * too many read/atomic ops, we just
 		 * recycle the responder resource queue
@@ -688,6 +693,9 @@ static struct resp_res *rxe_prepare_res(struct rxe_qp *qp,
 		res->flush.length = qp->resp.length;
 		res->flush.type = feth_plt(pkt);
 		res->flush.level = feth_sel(pkt);
+		res->first_psn = pkt->psn;
+		res->last_psn = pkt->psn;
+		res->cur_psn = pkt->psn;
 	}
 
 	return res;
@@ -1327,14 +1335,14 @@ static enum resp_states cleanup(struct rxe_qp *qp,
 	return RESPST_DONE;
 }
 
-static struct resp_res *find_resource(struct rxe_qp *qp, u32 psn)
+static struct resp_res *find_resource(struct rxe_qp *qp, u32 psn, int type)
 {
 	int i;
 
 	for (i = 0; i < qp->attr.max_dest_rd_atomic; i++) {
 		struct resp_res *res = &qp->resp.resources[i];
 
-		if (res->type == 0)
+		if (res->type != type)
 			continue;
 
 		if (psn_compare(psn, res->first_psn) >= 0 &&
@@ -1361,7 +1369,7 @@ static enum resp_states duplicate_request(struct rxe_qp *qp,
 		struct resp_res *res;
 
 		/* Find the operation in our list of responder resources. */
-		res = find_resource(qp, pkt->psn);
+		res = find_resource(qp, pkt->psn, RXE_FLUSH_MASK);
 		if (res) {
 			res->replay = 1;
 			res->cur_psn = pkt->psn;
@@ -1376,7 +1384,7 @@ static enum resp_states duplicate_request(struct rxe_qp *qp,
 	} else if (pkt->mask & RXE_READ_MASK) {
 		struct resp_res *res;
 
-		res = find_resource(qp, pkt->psn);
+		res = find_resource(qp, pkt->psn, RXE_READ_MASK);
 		if (!res) {
 			/* Resource not found. Class D error.  Drop the
 			 * request.
@@ -1423,7 +1431,8 @@ static enum resp_states duplicate_request(struct rxe_qp *qp,
 		struct resp_res *res;
 
 		/* Find the operation in our list of responder resources. */
-		res = find_resource(qp, pkt->psn);
+		res = find_resource(qp, pkt->psn, pkt->mask & RXE_ATOMIC_MASK ?
+				    RXE_ATOMIC_MASK : RXE_ATOMIC_WRITE_MASK);
 		if (res) {
 			res->replay = 1;
 			res->cur_psn = pkt->psn;
@@ -1740,7 +1749,8 @@ int rxe_receiver(struct rxe_qp *qp)
 
 		case RESPST_ERR_CQ_OVERFLOW:
 			/* All - Class G */
-			state = RESPST_ERROR;
+			qp->resp.goto_error = 1;
+			state = RESPST_CLEANUP;
 			break;
 
 		case RESPST_DONE:

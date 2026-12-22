@@ -111,11 +111,26 @@ struct efa_cq {
 };
 
 struct efa_comp_cntr {
-	struct ib_comp_cntr ibcc;
 	struct ib_umem *comp_umem;
 	struct ib_umem *err_umem;
 	u32 comp_handle;
 	u32 err_handle;
+};
+
+struct efa_comp_mem_action {
+	struct ib_umem *umem;
+	u32 modify_size;
+};
+
+struct efa_comp_action {
+	struct ib_comp_action ibca;
+	/* Valid once work request triggering is enabled */
+	u32 action_handle;
+	bool wr_trigger_enabled;
+	union {
+		struct efa_comp_cntr cntr;
+		struct efa_comp_mem_action mem;
+	};
 };
 
 struct efa_qp {
@@ -172,16 +187,21 @@ int efa_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *init_attr,
 int efa_destroy_cq(struct ib_cq *ibcq, struct ib_udata *udata);
 int efa_create_user_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
 		       struct uverbs_attr_bundle *attrs);
-int efa_query_comp_cntr_caps(struct ib_device *ibdev,
-			     struct ib_comp_cntr_caps *caps,
-			     struct uverbs_attr_bundle *attrs);
-int efa_create_comp_cntr(struct ib_comp_cntr *ibcc,
+int efa_query_comp_action_caps(struct ib_device *ibdev,
+			       struct ib_comp_action_caps *caps,
+			       struct uverbs_attr_bundle *attrs);
+int efa_create_comp_cntr(struct ib_comp_action *ibca,
 			 struct uverbs_attr_bundle *attrs);
-int efa_destroy_comp_cntr(struct ib_comp_cntr *ibcc);
-int efa_modify_comp_cntr(struct ib_comp_cntr *ibcc, enum ib_comp_cntr_entry entry,
+int efa_modify_comp_cntr(struct ib_comp_action *ibca, enum ib_comp_cntr_entry entry,
 			 enum ib_comp_cntr_modify_op op, u64 value);
-int efa_qp_attach_comp_cntr(struct ib_qp *ibqp, struct ib_comp_cntr *ibcc,
-			    struct ib_qp_attach_comp_cntr_attr *attr);
+int efa_create_comp_mem_action(struct ib_comp_action *ibca,
+			       const struct ib_comp_mem_action_attr *attr,
+			       struct uverbs_attr_bundle *attrs);
+int efa_comp_action_wr_trigger_enable(struct ib_comp_action *ibca, struct ib_pd *ibpd,
+				      struct uverbs_attr_bundle *attrs);
+int efa_destroy_comp_action(struct ib_comp_action *ibca);
+int efa_qp_attach_comp_action(struct ib_qp *ibqp, struct ib_comp_action *ibca,
+			      struct ib_qp_attach_comp_action_attr *attr);
 struct ib_mr *efa_reg_mr(struct ib_pd *ibpd, u64 start, u64 length,
 			 u64 virt_addr, int access_flags,
 			 struct ib_dmah *dmah,

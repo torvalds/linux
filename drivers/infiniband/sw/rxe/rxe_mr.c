@@ -24,7 +24,7 @@ u8 rxe_get_next_key(u32 last_key)
 	return key;
 }
 
-int mr_check_range(struct rxe_mr *mr, u64 iova, size_t length)
+int mr_check_range(struct rxe_mr *mr, u64 iova, unsigned int length)
 {
 	switch (mr->ibmr.type) {
 	case IB_MR_TYPE_DMA:
@@ -157,7 +157,7 @@ static int rxe_mr_fill_pages_from_sgt(struct rxe_mr *mr, struct sg_table *sgt)
 
 static int __alloc_mr_page_info(struct rxe_mr *mr, int num_pages)
 {
-	mr->page_info = kzalloc_objs(struct rxe_mr_page, num_pages);
+	mr->page_info = kvzalloc_objs(struct rxe_mr_page, num_pages);
 	if (!mr->page_info)
 		return -ENOMEM;
 
@@ -186,7 +186,7 @@ static void free_mr_page_info(struct rxe_mr *mr)
 	if (!mr->page_info)
 		return;
 
-	kfree(mr->page_info);
+	kvfree(mr->page_info);
 	mr->page_info = NULL;
 }
 
@@ -333,12 +333,14 @@ static int rxe_mr_copy_xarray(struct rxe_mr *mr, u64 iova, void *addr,
 		unsigned long index = rxe_mr_iova_to_index(mr, iova);
 		struct rxe_mr_page *info = &mr->page_info[index];
 		unsigned int page_offset = rxe_mr_iova_to_page_offset(mr, iova);
+		unsigned int chunk = min_t(unsigned int, PAGE_SIZE,
+					   mr_page_size(mr)) - page_offset;
 
 		if (!info->page)
 			return -EFAULT;
 
 		page_offset += info->offset;
-		bytes = min_t(unsigned int, length, PAGE_SIZE - page_offset);
+		bytes = min_t(unsigned int, length, chunk);
 		va = kmap_local_page(info->page);
 
 		if (dir == RXE_FROM_MR_OBJ)
@@ -519,12 +521,14 @@ static int rxe_mr_flush_pmem_iova(struct rxe_mr *mr, u64 iova, unsigned int leng
 		unsigned long index = rxe_mr_iova_to_index(mr, iova);
 		struct rxe_mr_page *info = &mr->page_info[index];
 		unsigned int page_offset = rxe_mr_iova_to_page_offset(mr, iova);
+		unsigned int chunk = min_t(unsigned int, PAGE_SIZE,
+					   mr_page_size(mr)) - page_offset;
 
 		if (!info->page)
 			return -EFAULT;
 
 		page_offset += info->offset;
-		bytes = min_t(unsigned int, length, PAGE_SIZE - page_offset);
+		bytes = min_t(unsigned int, length, chunk);
 
 		va = kmap_local_page(info->page);
 		arch_wb_cache_pmem(va + page_offset, bytes);

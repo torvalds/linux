@@ -64,10 +64,14 @@
 struct iwpm_nlmsg_request {
 	struct list_head    inprocess_list;
 	__u32               nlmsg_seq;
-	void                *req_buffer;
+	u16                 nl_op;
 	u8	            nl_client;
 	u8                  request_done;
 	u16                 err_code;
+	union {
+		struct iwpm_dev_data dev;
+		struct iwpm_sa_data  sa;
+	} data;
 	struct semaphore    sem;
 	struct kref         kref;
 };
@@ -96,6 +100,7 @@ struct iwpm_admin_data {
 /**
  * iwpm_get_nlmsg_request - Allocate and initialize netlink message request
  * @nlmsg_seq: Sequence number of the netlink message
+ * @nl_op: The netlink op whose reply this request expects
  * @nl_client: The index of the netlink client
  * @gfp: Indicates how the memory for the request should be allocated
  *
@@ -103,7 +108,8 @@ struct iwpm_admin_data {
  * otherwise returns NULL
  */
 struct iwpm_nlmsg_request *iwpm_get_nlmsg_request(__u32 nlmsg_seq,
-						u8 nl_client, gfp_t gfp);
+						u16 nl_op, u8 nl_client,
+						gfp_t gfp);
 
 /**
  * iwpm_free_nlmsg_request - Deallocate netlink message request
@@ -124,7 +130,9 @@ struct iwpm_nlmsg_request *iwpm_find_nlmsg_request(__u32 echo_seq);
  * iwpm_wait_complete_req - Block while servicing the netlink request
  * @nlmsg_request: Netlink message request to service
  *
- * Wakes up, after the request is completed or expired
+ * Wakes up, after the request is completed or expired.
+ * The caller keeps its reference, so nlmsg_request->data stays
+ * readable until the caller drops it.
  * Returns 0 if the request is complete without error
  */
 int iwpm_wait_complete_req(struct iwpm_nlmsg_request *nlmsg_request);

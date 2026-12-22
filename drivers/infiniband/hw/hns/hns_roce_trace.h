@@ -62,7 +62,8 @@ DECLARE_EVENT_CLASS(wqe_template,
 		    TP_fast_assign(__entry->qpn = qpn;
 				   __entry->idx = idx;
 				   __entry->id = id;
-				   __entry->len = len / sizeof(__le32);
+				   __entry->len = min_t(u32, len / sizeof(__le32),
+							ARRAY_SIZE(__entry->wqe));
 				   __entry->type = type;
 				   for (int i = 0; i < __entry->len; i++)
 					__entry->wqe[i] = le32_to_cpu(((__le32 *)wqe)[i]);

@@ -295,21 +295,21 @@ static int erdma_probe_dev(struct pci_dev *pdev)
 	if (err)
 		goto err_uninit_device;
 
-	err = erdma_comm_irq_init(dev);
-	if (err)
-		goto err_free_vectors;
-
 	err = erdma_aeq_init(dev);
 	if (err)
-		goto err_uninit_comm_irq;
+		goto err_free_vectors;
 
 	err = erdma_cmdq_init(dev);
 	if (err)
 		goto err_uninit_aeq;
 
-	err = erdma_wait_hw_init_done(dev);
+	err = erdma_comm_irq_init(dev);
 	if (err)
 		goto err_uninit_cmdq;
+
+	err = erdma_wait_hw_init_done(dev);
+	if (err)
+		goto err_uninit_comm_irq;
 
 	err = erdma_ceqs_init(dev);
 	if (err)
@@ -322,14 +322,14 @@ static int erdma_probe_dev(struct pci_dev *pdev)
 err_reset_hw:
 	erdma_hw_reset(dev);
 
+err_uninit_comm_irq:
+	erdma_comm_irq_uninit(dev);
+
 err_uninit_cmdq:
 	erdma_cmdq_destroy(dev);
 
 err_uninit_aeq:
 	erdma_eq_destroy(dev, &dev->aeq);
-
-err_uninit_comm_irq:
-	erdma_comm_irq_uninit(dev);
 
 err_free_vectors:
 	pci_free_irq_vectors(dev->pdev);
@@ -358,9 +358,9 @@ static void erdma_remove_dev(struct pci_dev *pdev)
 
 	erdma_ceqs_uninit(dev);
 	erdma_hw_reset(dev);
+	erdma_comm_irq_uninit(dev);
 	erdma_cmdq_destroy(dev);
 	erdma_eq_destroy(dev, &dev->aeq);
-	erdma_comm_irq_uninit(dev);
 	pci_free_irq_vectors(dev->pdev);
 	erdma_device_uninit(dev);
 

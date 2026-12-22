@@ -803,6 +803,10 @@ static int erdma_mem_init(struct erdma_dev *dev, struct erdma_mem *mem,
 
 		mem->page_size = ib_umem_find_best_pgsz(
 			mem->umem, attr->req_page_size, attr->virt);
+		if (!mem->page_size) {
+			ret = -EINVAL;
+			goto err_free_mem;
+		}
 		mem->mtt_nents =
 			ib_umem_num_dma_blocks(mem->umem, mem->page_size);
 		break;
@@ -1063,7 +1067,6 @@ int erdma_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *attrs,
 		udata, struct erdma_ucontext, ibucontext);
 	struct erdma_ureq_create_qp ureq;
 	struct erdma_uresp_create_qp uresp = {};
-	void *old_entry;
 	int ret = 0;
 
 	ret = erdma_qp_validate_cap(dev, attrs);
@@ -1084,13 +1087,11 @@ int erdma_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *attrs,
 	init_completion(&qp->safe_free);
 
 	if (qp->ibqp.qp_type == IB_QPT_GSI) {
-		old_entry = xa_store_irq(&dev->qp_xa, 1, qp, GFP_KERNEL);
-		if (xa_is_err(old_entry))
-			ret = xa_err(old_entry);
-		else
+		ret = xa_insert_irq(&dev->qp_xa, 1, NULL, GFP_KERNEL);
+		if (!ret)
 			qp->ibqp.qp_num = 1;
 	} else {
-		ret = xa_alloc_cyclic_irq(&dev->qp_xa, &qp->ibqp.qp_num, qp,
+		ret = xa_alloc_cyclic_irq(&dev->qp_xa, &qp->ibqp.qp_num, NULL,
 					  XA_LIMIT(1, dev->attrs.max_qp - 1),
 					  &dev->next_alloc_qpn, GFP_KERNEL);
 	}
@@ -1137,12 +1138,13 @@ int erdma_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *attrs,
 		qp->attrs.rocev2.state = ERDMA_QPS_ROCEV2_RESET;
 
 	INIT_DELAYED_WORK(&qp->reflush_dwork, erdma_flush_worker);
+	spin_lock_init(&qp->lock);
 
 	ret = create_qp_cmd(uctx, qp);
 	if (ret)
 		goto err_out_cmd;
 
-	spin_lock_init(&qp->lock);
+	xa_store_irq(&dev->qp_xa, QP_ID(qp), qp, GFP_KERNEL);
 
 	return 0;
 
@@ -2000,6 +2002,9 @@ static int erdma_init_user_cq(struct erdma_ucontext *ctx, struct erdma_cq *cq,
 		.type = ERDMA_UMEM,
 	};
 	int ret;
+
+	if (ureq->qbuf_len < ((u64)cq->depth << CQE_SHIFT))
+		return -EINVAL;
 
 	attr.start = ureq->qbuf_va;
 	attr.virt = ureq->qbuf_va;

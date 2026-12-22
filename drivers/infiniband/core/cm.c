@@ -188,7 +188,7 @@ struct cm_work {
 	struct list_head list;
 	struct cm_port *port;
 	struct ib_mad_recv_wc *mad_recv_wc;	/* Received MADs */
-	__be32 local_id;			/* Established / timewait */
+	__be32 local_id;			/* Established / timewait, local events */
 	__be32 remote_id;
 	struct ib_cm_event cm_event;
 	struct sa_path_rec path[];
@@ -246,6 +246,10 @@ struct cm_id_private {
 
 	struct list_head work_list;
 	atomic_t work_count;
+	/* For an event ib_cm generates itself, see cm_alloc_local_work() */
+	struct cm_work *local_work;
+	/* Set by cm_destroy_id(), protected by lock */
+	bool destroying;
 
 	struct rdma_ucm_ece ece;
 };
@@ -734,11 +738,12 @@ cm_insert_remote_id(struct cm_timewait_info *timewait_info)
 static struct cm_id_private *cm_find_remote_id(__be64 remote_ca_guid,
 					       __be32 remote_id)
 {
-	struct rb_node *node = cm.remote_id_table.rb_node;
+	struct rb_node *node;
 	struct cm_timewait_info *timewait_info;
 	struct cm_id_private *res = NULL;
 
 	spin_lock_irq(&cm.lock);
+	node = cm.remote_id_table.rb_node;
 	while (node) {
 		timewait_info = rb_entry(node, struct cm_timewait_info,
 					 remote_id_node);
@@ -903,27 +908,41 @@ static void cm_free_work(struct cm_work *work)
 	kfree(work);
 }
 
+/*
+ * To deliver the event to the user callback we have to drop the
+ * spinlock, however, we need to ensure that the user callback is single
+ * threaded and receives events in the temporal order. If there are
+ * already events being processed then thread new events onto a list,
+ * the thread currently processing will pick them up, or the local work
+ * queued on cm.wq that will process them, see cm_queue_local_work_locked().
+ * Returns true if the caller has to process the work itself.
+ */
+static bool cm_add_work_locked(struct cm_id_private *cm_id_priv,
+			       struct cm_work *work)
+{
+	lockdep_assert_held(&cm_id_priv->lock);
+
+	if (atomic_inc_and_test(&cm_id_priv->work_count))
+		return true;
+
+	list_add_tail(&work->list, &cm_id_priv->work_list);
+	return false;
+}
+
 static void cm_queue_work_unlock(struct cm_id_private *cm_id_priv,
 				 struct cm_work *work)
 	__releases(&cm_id_priv->lock)
 {
 	bool immediate;
 
-	/*
-	 * To deliver the event to the user callback we have the drop the
-	 * spinlock, however, we need to ensure that the user callback is single
-	 * threaded and receives events in the temporal order. If there are
-	 * already events being processed then thread new events onto a list,
-	 * the thread currently processing will pick them up.
-	 */
-	immediate = atomic_inc_and_test(&cm_id_priv->work_count);
+	immediate = cm_add_work_locked(cm_id_priv, work);
 	if (!immediate) {
-		list_add_tail(&work->list, &cm_id_priv->work_list);
 		/*
 		 * This routine always consumes incoming reference. Once queued
 		 * to the work_list then a reference is held by the thread
-		 * currently running cm_process_work() and this reference is not
-		 * needed.
+		 * currently running cm_process_work(), or the local work queued
+		 * on cm.wq will take one, and cm_destroy_id() frees what's left
+		 * on the work_list, so this reference is not needed.
 		 */
 		cm_deref_id(cm_id_priv);
 	}
@@ -987,7 +1006,50 @@ static struct cm_timewait_info *cm_create_timewait_info(__be32 local_id)
 	return timewait_info;
 }
 
-static void cm_enter_timewait(struct cm_id_private *cm_id_priv)
+/* Queues the work on cm.wq, unless the device started its remove_one */
+static bool cm_queue_delayed_work(struct cm_device *cm_dev,
+				  struct delayed_work *dwork,
+				  unsigned long delay)
+{
+	unsigned long flags;
+	bool queued = false;
+
+	spin_lock_irqsave(&cm.lock, flags);
+	if (!cm_dev->going_down)
+		queued = queue_delayed_work(cm.wq, dwork, delay);
+	spin_unlock_irqrestore(&cm.lock, flags);
+
+	return queued;
+}
+
+/*
+ * IB_CM_DREQ_ERROR for a DREQ that could not be allocated or posted is an
+ * event ib_cm generates itself for a cm_id. It's delivered like a
+ * received one: in order with the other events ib_cm queues on the
+ * work_list of the cm_id and never from the context of the caller,
+ * which may hold locks its cm_handler also takes.
+ *
+ * A connection gets one work for that before our REQ or REP is sent,
+ * which is enough, as a DREQ is only sent once for a connection: an
+ * active cm_id in ib_send_cm_req(), unless it still has one, a passive
+ * one when cm_req_handler() found its listener, as only that cm_id can
+ * send a REP. Listen and SIDR cm_ids never reach IB_CM_ESTABLISHED and
+ * get none.
+ *
+ * If a cm_id is reused for another connection, a local event of the
+ * previous connection that is still queued is delivered before the
+ * events of the new one, rdma_cm never reuses a cm_id.
+ *
+ * local_work is only accessed under cm_id_priv->lock, before the cm_id
+ * is visible to others and in cm_destroy_id().
+ */
+static struct cm_work *cm_alloc_local_work(void)
+{
+	return kzalloc_obj(struct cm_work);
+}
+
+/* Returns the cm_device, NULL if it's removed and nothing was changed */
+static struct cm_device *cm_enter_timewait(struct cm_id_private *cm_id_priv)
 {
 	int wait_time;
 	unsigned long flags;
@@ -997,7 +1059,7 @@ static void cm_enter_timewait(struct cm_id_private *cm_id_priv)
 
 	cm_dev = ib_get_client_data(cm_id_priv->id.device, &cm_client);
 	if (!cm_dev)
-		return;
+		return NULL;
 
 	spin_lock_irqsave(&cm.lock, flags);
 	cm_remove_remote(cm_id_priv);
@@ -1012,12 +1074,8 @@ static void cm_enter_timewait(struct cm_id_private *cm_id_priv)
 	cm_id_priv->id.state = IB_CM_TIMEWAIT;
 	wait_time = cm_convert_to_ms(cm_id_priv->av.timeout);
 
-	/* Check if the device started its remove_one */
-	spin_lock_irqsave(&cm.lock, flags);
-	if (!cm_dev->going_down)
-		queue_delayed_work(cm.wq, &cm_id_priv->timewait_info->work.work,
-				   msecs_to_jiffies(wait_time));
-	spin_unlock_irqrestore(&cm.lock, flags);
+	cm_queue_delayed_work(cm_dev, &cm_id_priv->timewait_info->work.work,
+			      msecs_to_jiffies(wait_time));
 
 	/*
 	 * The timewait_info is converted into a work and gets freed during
@@ -1025,6 +1083,8 @@ static void cm_enter_timewait(struct cm_id_private *cm_id_priv)
 	 */
 	BUILD_BUG_ON(offsetof(struct cm_timewait_info, work) != 0);
 	cm_id_priv->timewait_info = NULL;
+
+	return cm_dev;
 }
 
 static void cm_reset_to_idle(struct cm_id_private *cm_id_priv)
@@ -1150,6 +1210,8 @@ retest:
 		break;
 	}
 	WARN_ON(cm_id->state != IB_CM_IDLE);
+	/* cm_local_work_handler() must not deliver an event from now on */
+	cm_id_priv->destroying = true;
 
 	spin_lock(&cm.lock);
 	/* Required for cleanup paths related cm_req_handler() */
@@ -1181,6 +1243,7 @@ retest:
 	cm_destroy_av(&cm_id_priv->av);
 	cm_destroy_av(&cm_id_priv->alt_av);
 	kfree(cm_id_priv->private_data);
+	kfree(cm_id_priv->local_work);
 	kfree_rcu(cm_id_priv, rcu);
 }
 
@@ -1514,6 +1577,8 @@ int ib_send_cm_req(struct ib_cm_id *cm_id,
 {
 	struct cm_av av = {}, alt_av = {};
 	struct cm_id_private *cm_id_priv;
+	struct cm_work *local_work;
+	bool need_local_work;
 	struct ib_mad_send_buf *msg;
 	struct cm_req_msg *req_msg;
 	unsigned long flags;
@@ -1523,14 +1588,29 @@ int ib_send_cm_req(struct ib_cm_id *cm_id,
 	if (ret)
 		return ret;
 
-	/* Verify that we're not in timewait. */
 	cm_id_priv = container_of(cm_id, struct cm_id_private, id);
+
+	/* Verify that we're not in timewait. */
 	spin_lock_irqsave(&cm_id_priv->lock, flags);
 	if (cm_id->state != IB_CM_IDLE || WARN_ON(cm_id_priv->timewait_info)) {
 		spin_unlock_irqrestore(&cm_id_priv->lock, flags);
 		return -EINVAL;
 	}
+	need_local_work = !cm_id_priv->local_work;
 	spin_unlock_irqrestore(&cm_id_priv->lock, flags);
+
+	/* A reused cm_id may still have one, see cm_alloc_local_work() */
+	if (need_local_work) {
+		local_work = cm_alloc_local_work();
+		if (!local_work)
+			return -ENOMEM;
+
+		spin_lock_irqsave(&cm_id_priv->lock, flags);
+		if (!cm_id_priv->local_work)
+			swap(cm_id_priv->local_work, local_work);
+		spin_unlock_irqrestore(&cm_id_priv->lock, flags);
+		kfree(local_work);
+	}
 
 	cm_id_priv->timewait_info = cm_create_timewait_info(cm_id_priv->
 							    id.local_id);
@@ -2159,6 +2239,18 @@ static int cm_req_handler(struct cm_work *work)
 		goto destroy;
 	}
 
+	/*
+	 * Only this cm_id can send a REP, see cm_alloc_local_work(), it's
+	 * not visible to others before cm_finalize_id().
+	 */
+	cm_id_priv->local_work = cm_alloc_local_work();
+	if (!cm_id_priv->local_work) {
+		/* -ENOMEM drops the REQ without a REJ, the peer retries it */
+		cm_deref_id(listen_cm_id_priv);
+		cm_destroy_id(&cm_id_priv->id, -ENOMEM);
+		return -ENOMEM;
+	}
+
 	memset(&work->path[0], 0, sizeof(work->path[0]));
 	if (cm_req_has_alt_path(req_msg))
 		memset(&work->path[1], 0, sizeof(work->path[1]));
@@ -2688,6 +2780,121 @@ static void cm_issue_dreq(struct cm_id_private *cm_id_priv)
 		cm_free_msg(msg);
 }
 
+static struct cm_work *cm_get_local_work(struct cm_id_private *cm_id_priv)
+{
+	struct cm_work *work;
+
+	lockdep_assert_held(&cm_id_priv->lock);
+
+	/* Each connection has one, see cm_alloc_local_work() */
+	work = cm_id_priv->local_work;
+	cm_id_priv->local_work = NULL;
+
+	return work;
+}
+
+/*
+ * If no event of the cm_id is being delivered, the event is queued on
+ * cm.wq, which is skipped once the device started its remove_one, then
+ * the event is dropped, rdma_cm reports RDMA_CM_EVENT_DEVICE_REMOVAL.
+ * Behind an event that is being delivered it's still delivered.
+ */
+static void cm_queue_local_work_locked(struct cm_id_private *cm_id_priv,
+				       struct cm_device *cm_dev,
+				       struct cm_work *work)
+{
+	lockdep_assert_held(&cm_id_priv->lock);
+
+	INIT_DELAYED_WORK(&work->work, cm_work_handler);
+	work->local_id = cm_id_priv->id.local_id;
+
+	/*
+	 * If events are being delivered, the thread delivering them picks
+	 * this one up in order.
+	 */
+	if (!cm_add_work_locked(cm_id_priv, work))
+		return;
+
+	/*
+	 * Otherwise it's delivered from cm.wq and further events are
+	 * queued behind it. Like for received MADs, no reference is held
+	 * while it is queued on cm.wq, cm_local_work_handler() looks up
+	 * the cm_id again: cm_destroy_id() waits for all references and
+	 * may run in a cm.wq work itself, which allows only one active
+	 * work per CPU, so it must not wait for this one.
+	 */
+	if (cm_queue_delayed_work(cm_dev, &work->work, 0))
+		return;
+
+	/* nothing was queued behind it, as we hold the lock */
+	atomic_dec(&cm_id_priv->work_count);
+	cm_free_work(work);
+}
+
+static int cm_local_work_handler(struct cm_work *work)
+{
+	struct cm_id_private *cm_id_priv;
+	bool destroying;
+
+	/*
+	 * Unlike cm_acquire_id() this doesn't compare the remote id, which
+	 * changes if the cm_id is reused for another connection, as the
+	 * cm_id must not miss the events queued behind this one. Local ids
+	 * are allocated cyclically from a 32-bit space, so another cm_id
+	 * only gets this local id while the work is queued if the whole id
+	 * space wraps around in the meantime.
+	 */
+	rcu_read_lock();
+	cm_id_priv = xa_load(&cm.local_id_table, cm_local_id(work->local_id));
+	if (cm_id_priv && !refcount_inc_not_zero(&cm_id_priv->refcount))
+		cm_id_priv = NULL;
+	rcu_read_unlock();
+
+	/* If the cm_id is destroyed, so are the events queued behind it */
+	if (!cm_id_priv)
+		return -EINVAL;
+
+	/*
+	 * The cm_id can still be found while cm_destroy_id() runs, like
+	 * other handlers check the state, don't deliver the event then.
+	 * cm_destroy_id() frees the events queued behind it.
+	 */
+	spin_lock_irq(&cm_id_priv->lock);
+	destroying = cm_id_priv->destroying;
+	spin_unlock_irq(&cm_id_priv->lock);
+	if (destroying) {
+		cm_deref_id(cm_id_priv);
+		return -EINVAL;
+	}
+
+	cm_process_work(cm_id_priv, work);
+	return 0;
+}
+
+/*
+ * Our DREQ could not be sent, so no DREP and no send error will report
+ * the end of the connection once the cm_id is in IB_CM_TIMEWAIT. Report
+ * it as IB_CM_DREQ_ERROR, like a DREQ that failed, with send_status
+ * IB_WC_GENERAL_ERR.
+ */
+static void cm_dreq_not_sent(struct cm_id_private *cm_id_priv)
+{
+	struct cm_device *cm_dev;
+	struct cm_work *work;
+
+	cm_dev = cm_enter_timewait(cm_id_priv);
+	if (!cm_dev)
+		return;
+
+	work = cm_get_local_work(cm_id_priv);
+	if (WARN_ON_ONCE(!work))
+		return;
+
+	work->cm_event.event = IB_CM_DREQ_ERROR;
+	work->cm_event.param.send_status = IB_WC_GENERAL_ERR;
+	cm_queue_local_work_locked(cm_id_priv, cm_dev, work);
+}
+
 int ib_send_cm_dreq(struct ib_cm_id *cm_id, const void *private_data,
 		    u8 private_data_len)
 {
@@ -2713,7 +2920,7 @@ int ib_send_cm_dreq(struct ib_cm_id *cm_id, const void *private_data,
 
 	msg = cm_alloc_priv_msg(cm_id_priv, IB_CM_DREQ_SENT);
 	if (IS_ERR(msg)) {
-		cm_enter_timewait(cm_id_priv);
+		cm_dreq_not_sent(cm_id_priv);
 		ret = PTR_ERR(msg);
 		goto unlock;
 	}
@@ -2724,7 +2931,7 @@ int ib_send_cm_dreq(struct ib_cm_id *cm_id, const void *private_data,
 	trace_icm_send_dreq(&cm_id_priv->id);
 	ret = ib_post_send_mad(msg, NULL);
 	if (ret) {
-		cm_enter_timewait(cm_id_priv);
+		cm_dreq_not_sent(cm_id_priv);
 		cm_free_priv_msg(msg);
 		goto unlock;
 	}
@@ -3869,6 +4076,9 @@ static void cm_work_handler(struct work_struct *_work)
 	case IB_CM_DREP_RECEIVED:
 		ret = cm_drep_handler(work);
 		break;
+	case IB_CM_DREQ_ERROR:
+		ret = cm_local_work_handler(work);
+		break;
 	case IB_CM_SIDR_REQ_RECEIVED:
 		ret = cm_sidr_req_handler(work);
 		break;
@@ -3943,15 +4153,10 @@ static int cm_establish(struct ib_cm_id *cm_id)
 	work->mad_recv_wc = NULL;
 	work->cm_event.event = IB_CM_USER_ESTABLISHED;
 
-	/* Check if the device started its remove_one */
-	spin_lock_irqsave(&cm.lock, flags);
-	if (!cm_dev->going_down) {
-		queue_delayed_work(cm.wq, &work->work, 0);
-	} else {
+	if (!cm_queue_delayed_work(cm_dev, &work->work, 0)) {
 		kfree(work);
 		ret = -ENODEV;
 	}
-	spin_unlock_irqrestore(&cm.lock, flags);
 
 out:
 	return ret;
@@ -4005,7 +4210,6 @@ static void cm_recv_handler(struct ib_mad_agent *mad_agent,
 	bool alt_path = false;
 	u16 attr_id;
 	int paths = 0;
-	int going_down = 0;
 
 	switch (mad_recv_wc->recv_buf.mad->mad_hdr.attr_id) {
 	case CM_REQ_ATTR_ID:
@@ -4064,15 +4268,7 @@ static void cm_recv_handler(struct ib_mad_agent *mad_agent,
 	work->mad_recv_wc = mad_recv_wc;
 	work->port = port;
 
-	/* Check if the device started its remove_one */
-	spin_lock_irq(&cm.lock);
-	if (!port->cm_dev->going_down)
-		queue_delayed_work(cm.wq, &work->work, 0);
-	else
-		going_down = 1;
-	spin_unlock_irq(&cm.lock);
-
-	if (going_down) {
+	if (!cm_queue_delayed_work(port->cm_dev, &work->work, 0)) {
 		kfree(work);
 		ib_free_recv_mad(mad_recv_wc);
 	}

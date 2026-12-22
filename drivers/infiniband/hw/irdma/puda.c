@@ -373,9 +373,13 @@ int irdma_puda_poll_cmpl(struct irdma_sc_dev *dev, struct irdma_sc_cq *cq,
 				irdma_ilq_putback_rcvbuf(&rsrc->qp, buf,
 							 info.wqe_idx);
 			} else {
+				if (!rsrc->rxq_invalid_cnt)
+					rsrc->rx_wqe_idx = info.wqe_idx;
+				rsrc->rxq_invalid_cnt++;
 				irdma_puda_ret_bufpool(rsrc, buf);
 				irdma_puda_replenish_rq(rsrc, false);
 			}
+			ret = 0;
 			goto done;
 		}
 
