@@ -31,11 +31,12 @@ static inline struct inotify_event_info *INOTIFY_E(struct fsnotify_event *fse)
 
 static inline __u32 inotify_mark_user_mask(struct fsnotify_mark *fsn_mark)
 {
-	__u32 mask = fsn_mark->mask & INOTIFY_USER_MASK;
+	__u32 mask = READ_ONCE(fsn_mark->mask) & INOTIFY_USER_MASK;
+	unsigned int flags = READ_ONCE(fsn_mark->flags);
 
-	if (fsn_mark->flags & FSNOTIFY_MARK_FLAG_EXCL_UNLINK)
+	if (flags & FSNOTIFY_MARK_FLAG_EXCL_UNLINK)
 		mask |= IN_EXCL_UNLINK;
-	if (fsn_mark->flags & FSNOTIFY_MARK_FLAG_IN_ONESHOT)
+	if (flags & FSNOTIFY_MARK_FLAG_IN_ONESHOT)
 		mask |= IN_ONESHOT;
 
 	return mask;

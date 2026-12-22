@@ -238,17 +238,14 @@ static inline struct mnt_namespace *to_mnt_ns(struct ns_common *ns)
 }
 
 #ifdef CONFIG_FSNOTIFY
+void __mnt_notify_add(struct mount *m);
+
 static inline void mnt_notify_add(struct mount *m)
 {
 	/* queued already under this namespace_sem hold */
 	if (!list_empty(&m->to_notify))
 		return;
-	/* Optimize the case where there are no watches */
-	if ((m->mnt_ns && m->mnt_ns->n_fsnotify_marks) ||
-	    (m->prev_ns && m->prev_ns->n_fsnotify_marks))
-		list_add_tail(&m->to_notify, &notify_list);
-	else
-		m->prev_ns = m->mnt_ns;
+	__mnt_notify_add(m);
 }
 #else
 static inline void mnt_notify_add(struct mount *m)

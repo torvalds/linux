@@ -73,7 +73,7 @@ static void dnotify_recalc_inode_mask(struct fsnotify_mark *fsn_mark)
 		new_mask |= (dn->dn_mask & ~FS_DN_MULTISHOT);
 	if (fsn_mark->mask == new_mask)
 		return;
-	fsn_mark->mask = new_mask;
+	WRITE_ONCE(fsn_mark->mask, new_mask);
 
 	fsnotify_recalc_mask(fsn_mark->connector);
 }
