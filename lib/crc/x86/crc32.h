@@ -67,13 +67,30 @@ static inline u32 crc32c_arch(u32 crc, const u8 *p, size_t len)
 		 * crc32c_x86_3way() and crc32_lsb_vpclmul_avx512().  The latter
 		 * is needed anyway for crc32_le(), so we just reuse it here.
 		 */
-		kernel_fpu_begin();
-		if (static_branch_likely(&have_vpclmul_avx512))
-			crc = crc32_lsb_vpclmul_avx512(crc, p, len,
-				       crc32_lsb_0x82f63b78_consts.fold_across_128_bits_consts);
-		else
-			crc = crc32c_x86_3way(crc, p, len);
-		kernel_fpu_end();
+		do {
+			size_t chunk_len = len;
+
+			/*
+			 * Limit kernel-mode FPU to 32 KiB, but don't split off
+			 * a tail of CRC32C_PCLMUL_BREAKEVEN or shorter.
+			 */
+			if (chunk_len > SZ_32K + CRC32C_PCLMUL_BREAKEVEN)
+				chunk_len = SZ_32K;
+
+			kernel_fpu_begin_mask(0);
+			if (static_branch_likely(&have_vpclmul_avx512)) {
+				const void *consts_ptr =
+					crc32_lsb_0x82f63b78_consts.fold_across_128_bits_consts;
+
+				crc = crc32_lsb_vpclmul_avx512(
+					crc, p, chunk_len, consts_ptr);
+			} else {
+				crc = crc32c_x86_3way(crc, p, chunk_len);
+			}
+			kernel_fpu_end();
+			p += chunk_len;
+			len -= chunk_len;
+		} while (len);
 		return crc;
 	}
 
