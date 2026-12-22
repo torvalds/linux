@@ -146,7 +146,10 @@ static int sja1105_commit_pvid(struct dsa_switch *ds, int port)
 
 		match = sja1105_is_vlan_configured(priv, pvid);
 
-		if (match < 0 || !(vlan[match].vmemb_port & BIT(port)))
+		/* A bridge pvid of 0 means there is no pvid. VID 0 may still
+		 * be a member VLAN, added by the 8021q module.
+		 */
+		if (!pvid || match < 0 || !(vlan[match].vmemb_port & BIT(port)))
 			drop_untagged = true;
 	}
 
@@ -2522,6 +2525,8 @@ static int sja1105_bridge_vlan_add(struct dsa_switch *ds, int port,
 
 	if (vlan->flags & BRIDGE_VLAN_INFO_PVID)
 		priv->bridge_pvid[port] = vlan->vid;
+	else if (priv->bridge_pvid[port] == vlan->vid)
+		priv->bridge_pvid[port] = 0;
 
 	return sja1105_commit_pvid(ds, port);
 }
