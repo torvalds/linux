@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * fs/crypto/hooks.c
- *
  * Encryption hooks for higher-level filesystem operations.
  */
 
@@ -280,6 +278,8 @@ int fscrypt_prepare_symlink(struct inode *dir, const char *target,
 	 * counting it (even though it is meaningless for ciphertext) is simpler
 	 * for now since filesystems will assume it is there and subtract it.
 	 */
+	if (max_len <= sizeof(struct fscrypt_symlink_data) + 1)
+		return -ENAMETOOLONG;
 	if (!__fscrypt_fname_encrypted_size(policy, len,
 					    max_len - sizeof(struct fscrypt_symlink_data) - 1,
 					    &disk_link->len))

@@ -1,11 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * fscrypt_private.h
- *
  * Copyright (C) 2015, Google, Inc.
- *
- * Originally written by Michael Halcrow, Ildar Muslukhov, and Uday Savagaonkar.
- * Heavily modified since then.
  */
 
 #ifndef _FSCRYPT_PRIVATE_H
@@ -46,8 +41,8 @@
 #undef FSCRYPT_MAX_KEY_SIZE
 
 /*
- * This mask is passed as the third argument to the crypto_alloc_*() functions
- * to prevent fscrypt from using the Crypto API drivers for non-inline crypto
+ * This mask is passed as the third argument to crypto_alloc_sync_skcipher() to
+ * prevent fscrypt from using the Crypto API drivers for non-inline crypto
  * engines.  Those drivers have been problematic for fscrypt.  fscrypt users
  * have reported hangs and even incorrect en/decryption with these drivers.
  * Since going to the driver, off CPU, and back again is really slow, such
@@ -361,11 +356,11 @@ void fscrypt_init_hkdf(struct hmac_sha512_key *hkdf, const u8 *master_key,
 		       unsigned int master_key_size);
 
 /*
- * The list of contexts in which fscrypt uses HKDF.  These values are used as
- * the first byte of the HKDF application-specific info string to guarantee that
- * info strings are never repeated between contexts.  This ensures that all HKDF
- * outputs are unique and cryptographically isolated, i.e. knowledge of one
- * output doesn't reveal another.
+ * The list of contexts in which fscrypt uses HKDF.  These values are used right
+ * after the "fscrypt\0" prefix of the HKDF application-specific info string to
+ * guarantee that info strings are never repeated between contexts.  This
+ * ensures that all HKDF outputs are unique and cryptographically isolated, i.e.
+ * knowledge of one output doesn't reveal another.
  */
 #define HKDF_CONTEXT_KEY_IDENTIFIER_FOR_RAW_KEY	1 /* info=<empty>	*/
 #define HKDF_CONTEXT_PER_FILE_ENC_KEY	2 /* info=file_nonce		*/
@@ -567,9 +562,10 @@ struct fscrypt_master_key {
 
 	/*
 	 * For v1 policy keys: an arbitrary key descriptor which was assigned by
-	 * userspace (->descriptor).
+	 * userspace (->u.descriptor).
 	 *
-	 * For v2 policy keys: a cryptographic hash of this key (->identifier).
+	 * For v2 policy keys: a cryptographic hash of this key
+	 * (->u.identifier).
 	 */
 	struct fscrypt_key_specifier		mk_spec;
 
@@ -596,7 +592,7 @@ struct fscrypt_master_key {
 
 	/*
 	 * A list of 'struct fscrypt_mode_key' for the (hkdf_context, mode_num,
-	 * data_unit_bits, inlinecrypt) combinations that are in use for this
+	 * data_unit_bits, blk_crypto) combinations that are in use for this
 	 * master key, for hkdf_context in [HKDF_CONTEXT_DIRECT_KEY,
 	 * HKDF_CONTEXT_IV_INO_LBLK_32_KEY, HKDF_CONTEXT_IV_INO_LBLK_64_KEY].
 	 *

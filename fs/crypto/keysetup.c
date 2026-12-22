@@ -3,9 +3,6 @@
  * Key setup facility for FS encryption support.
  *
  * Copyright (C) 2015, Google, Inc.
- *
- * Originally written by Michael Halcrow, Ildar Muslukhov, and Uday Savagaonkar.
- * Heavily modified since then.
  */
 
 #include <crypto/skcipher.h>
@@ -146,7 +143,8 @@ err_free_tfm:
  * Prepare the crypto transform object or blk-crypto key in @prep_key, given the
  * raw key, encryption mode (@ci->ci_mode), predicate indicating which style of
  * key is needed (fscrypt_using_inline_encryption(ci)), IV generation method
- * (@ci->ci_policy.flags), and data unit size (@ci->ci_data_unit_bits).
+ * (fscrypt_policy_flags(&ci->ci_policy)), and data unit size
+ * (@ci->ci_data_unit_bits).
  */
 int fscrypt_prepare_key(struct fscrypt_prepared_key *prep_key,
 			const u8 *raw_key, const struct fscrypt_inode_info *ci)
@@ -174,7 +172,10 @@ void fscrypt_destroy_prepared_key(struct super_block *sb,
 	memzero_explicit(prep_key, sizeof(*prep_key));
 }
 
-/* Given a per-file encryption key, set up the file's crypto transform object */
+/*
+ * Given a per-file encryption key, set up the file's crypto transform object or
+ * blk-crypto key.
+ */
 int fscrypt_set_per_file_enc_key(struct fscrypt_inode_info *ci,
 				 const u8 *raw_key)
 {
@@ -184,7 +185,7 @@ int fscrypt_set_per_file_enc_key(struct fscrypt_inode_info *ci,
 
 /*
  * Find the fscrypt_prepared_key (if any) for a particular (mk, hkdf_context,
- * mode_num, data_unit_bits, inlinecrypt) combination.
+ * mode_num, data_unit_bits, blk_crypto) combination.
  *
  * The caller must hold ->mk_sem for reading and ->mk_present must be true,
  * ensuring that ->mk_mode_keys is still append-only.
@@ -753,6 +754,7 @@ int fscrypt_prepare_new_inode(struct inode *dir, struct inode *inode,
 {
 	const union fscrypt_policy *policy;
 	u8 nonce[FSCRYPT_FILE_NONCE_SIZE];
+	bool need_dirhash_key;
 
 	policy = fscrypt_policy_to_inherit(dir);
 	if (policy == NULL)
@@ -775,12 +777,24 @@ int fscrypt_prepare_new_inode(struct inode *dir, struct inode *inode,
 	    !S_ISLNK(inode->i_mode))
 		return 0;
 
+	need_dirhash_key = IS_CASEFOLDED(dir) && S_ISDIR(inode->i_mode);
+
+	if (need_dirhash_key && policy->version == FSCRYPT_POLICY_V1) {
+		/*
+		 * Normally this case was already rejected.  However,
+		 * "test_dummy_encryption=v1" bypasses the normal checks.
+		 */
+		fscrypt_warn(
+			dir,
+			"v1 policies can't be used on casefolded directories");
+		return -EINVAL;
+	}
+
 	*encrypt_ret = true;
 
 	get_random_bytes(nonce, FSCRYPT_FILE_NONCE_SIZE);
 	return fscrypt_setup_encryption_info(inode, policy, nonce,
-					     IS_CASEFOLDED(dir) &&
-					     S_ISDIR(inode->i_mode));
+					     need_dirhash_key);
 }
 EXPORT_SYMBOL_GPL(fscrypt_prepare_new_inode);
 

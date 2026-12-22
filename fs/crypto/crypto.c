@@ -4,20 +4,6 @@
  *
  * Copyright (C) 2015, Google, Inc.
  * Copyright (C) 2015, Motorola Mobility
- *
- * Written by Michael Halcrow, 2014.
- *
- * Filename encryption additions
- *	Uday Savagaonkar, 2014
- * Encryption policy handling additions
- *	Ildar Muslukhov, 2014
- * Add fscrypt_pullback_bio_page()
- *	Jaegeuk Kim, 2015.
- *
- * This has not yet undergone a rigorous security audit.
- *
- * The usage of AES-XTS should conform to recommendations in NIST
- * Special Publication 800-38E and IEEE P1619/D16.
  */
 
 #include <crypto/skcipher.h>
@@ -154,7 +140,7 @@ static int fscrypt_crypt_data_unit(const struct fscrypt_inode_info *ci,
  * fscrypt_encrypt_pagecache_blocks() - Encrypt data from a pagecache folio
  * @folio: the locked pagecache folio containing the data to encrypt
  * @len: size of the data to encrypt, in bytes
- * @offs: offset within @page of the data to encrypt, in bytes
+ * @offs: offset within @folio of the data to encrypt, in bytes
  * @gfp_flags: memory allocation flags; see details below
  *
  * This allocates a new bounce page and encrypts the given data into it.  The
@@ -163,15 +149,16 @@ static int fscrypt_crypt_data_unit(const struct fscrypt_inode_info *ci,
  * the filesystem block size is always a multiple of the data unit size.
  *
  * In the bounce page, the ciphertext data will be located at the same offset at
- * which the plaintext data was located in the source page.  Any other parts of
+ * which the plaintext data was located in the source folio.  Any other parts of
  * the bounce page will be left uninitialized.
  *
  * This is for use by the ->writepages() method of non-block-based filesystems.
  *
  * The bounce page allocation is mempool-backed, so it will always succeed when
  * @gfp_flags includes __GFP_DIRECT_RECLAIM, e.g. when it's GFP_NOFS.  However,
- * only the first page of each bio can be allocated this way.  To prevent
- * deadlocks, for any additional pages a mask like GFP_NOWAIT must be used.
+ * only the first page of each writeback request can be allocated this way.  To
+ * prevent deadlocks, for any additional pages a mask like GFP_NOWAIT must be
+ * used.
  *
  * Return: the new encrypted bounce page on success; an ERR_PTR() on failure
  */
@@ -230,7 +217,7 @@ EXPORT_SYMBOL(fscrypt_encrypt_pagecache_blocks);
  *		number of the block within the file
  *
  * Encrypt a possibly-compressed filesystem block that is located in an
- * arbitrary page, not necessarily in the original pagecache page.  The @inode
+ * arbitrary page, not necessarily in the original pagecache folio.  The @inode
  * and @lblk_num must be specified, as they can't be determined from @page.
  *
  * This function only supports non-block-based filesystems that don't support
@@ -261,7 +248,7 @@ EXPORT_SYMBOL(fscrypt_encrypt_block_inplace);
  *		number of the block within the file
  *
  * Decrypt a possibly-compressed filesystem block that is located in an
- * arbitrary page, not necessarily in the original pagecache page.  The @inode
+ * arbitrary page, not necessarily in the original pagecache folio.  The @inode
  * and @lblk_num must be specified, as they can't be determined from @page.
  *
  * This function only supports non-block-based filesystems that don't support
@@ -282,11 +269,12 @@ int fscrypt_decrypt_block_inplace(const struct inode *inode, struct page *page,
 EXPORT_SYMBOL(fscrypt_decrypt_block_inplace);
 
 /**
- * fscrypt_initialize() - allocate major buffers for fs encryption.
+ * fscrypt_initialize() - allocate bounce page pool if needed
  * @sb: the filesystem superblock
  *
- * We only call this when we start accessing encrypted files, since it
- * results in memory getting allocated that wouldn't otherwise be used.
+ * If the filesystem needs bounce pages, allocate the global bounce page pool if
+ * not already done.  We only call this when we start accessing encrypted files,
+ * since it results in memory getting allocated that wouldn't otherwise be used.
  *
  * Return: 0 on success; -errno on failure
  */

@@ -180,7 +180,7 @@ int fscrypt_derive_sw_secret(struct super_block *sb,
 	/* The filesystem must be mounted with -o inlinecrypt. */
 	if (!(sb->s_flags & SB_INLINECRYPT)) {
 		fscrypt_warn(NULL,
-			     "%s: filesystem not mounted with inlinecrypt\n",
+			     "%s: filesystem not mounted with inlinecrypt",
 			     sb->s_id);
 		return -EOPNOTSUPP;
 	}
@@ -189,7 +189,7 @@ int fscrypt_derive_sw_secret(struct super_block *sb,
 					  wrapped_key_size, sw_secret);
 	if (err == -EOPNOTSUPP)
 		fscrypt_warn(NULL,
-			     "%s: block device doesn't support hardware-wrapped keys\n",
+			     "%s: block device doesn't support hardware-wrapped keys",
 			     sb->s_id);
 	return err;
 }
@@ -209,7 +209,7 @@ static void fscrypt_generate_dun(const struct fscrypt_inode_info *ci,
 }
 
 /**
- * fscrypt_set_bio_crypt_ctx() - prepare a file contents bio for inline crypto
+ * fscrypt_set_bio_crypt_ctx() - prepare a file contents bio for en/decryption
  * @bio: a bio which will eventually be submitted to the file
  * @inode: the file's inode
  * @pos: the first file position (in bytes) in the I/O
@@ -219,7 +219,7 @@ static void fscrypt_generate_dun(const struct fscrypt_inode_info *ci,
  * If the contents of the file should be encrypted (or decrypted), then assign
  * the appropriate encryption context to the bio.
  *
- * Normally the bio should be newly allocated (i.e. no pages added yet), as
+ * Normally the bio should be newly allocated (i.e. no data added yet), as
  * otherwise fscrypt_mergeable_bio() won't work as intended.
  *
  * The encryption context will be freed automatically when the bio is freed.
@@ -289,7 +289,7 @@ EXPORT_SYMBOL_GPL(fscrypt_mergeable_bio);
 /**
  * fscrypt_limit_io_blocks() - limit I/O blocks to avoid discontiguous DUNs
  * @inode: the file on which I/O is being done
- * @lblk: the block at which the I/O is being started from
+ * @lblk: the block at which the I/O is being started
  * @nr_blocks: the number of blocks we want to submit starting at @lblk
  *
  * Determine the limit to the number of blocks that can be submitted in a bio
@@ -363,7 +363,7 @@ static void fscrypt_zeroout_range_end_io(struct bio *bio)
  * ciphertext blocks which decrypt to the all-zeroes block.  The blocks must be
  * both logically and physically contiguous.  It's also assumed that the
  * filesystem only uses a single block device, ->s_bdev.  @len must be a
- * multiple of the file system logical block size.
+ * multiple of the filesystem logical block size.
  *
  * Note that since each block uses a different IV, this involves writing a
  * different ciphertext to each block; we can't simply reuse the same one.

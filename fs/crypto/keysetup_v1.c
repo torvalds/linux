@@ -158,7 +158,7 @@ find_or_insert_direct_key(struct fscrypt_direct_key *to_insert,
 			continue;
 		/*
 		 * Use an existing prepared key with the same (descriptor, sb,
-		 * mode, inlinecrypt, raw_key) combination.
+		 * mode, blk_crypto, raw_key) combination.
 		 */
 		refcount_inc(&dk->dk_refcount);
 		spin_unlock(&fscrypt_direct_keys_lock);
@@ -178,7 +178,7 @@ fscrypt_get_direct_key(const struct fscrypt_inode_info *ci, const u8 *raw_key)
 	struct fscrypt_direct_key *dk;
 	int err;
 
-	/* Is there already a tfm for this key? */
+	/* Is there already a prepared key for this? */
 	dk = find_or_insert_direct_key(NULL, raw_key, ci);
 	if (dk)
 		return dk;
