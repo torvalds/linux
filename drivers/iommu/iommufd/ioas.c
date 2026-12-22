@@ -183,6 +183,57 @@ out_free:
 	return rc;
 }
 
+int iommufd_ioas_reserve_iovas(struct iommufd_ucmd *ucmd)
+{
+	struct iommu_ioas_reserve_iovas *cmd = ucmd->cmd;
+	struct iommu_iova_range __user *ranges;
+	struct iommufd_ioas *ioas;
+	u32 i;
+	int rc;
+
+	if (cmd->flags)
+		return -EOPNOTSUPP;
+
+	ioas = iommufd_get_ioas(ucmd->ictx, cmd->ioas_id);
+	if (IS_ERR(ioas))
+		return PTR_ERR(ioas);
+
+	ranges = u64_to_user_ptr(cmd->ranges);
+
+	down_write(&ioas->iopt.iova_rwsem);
+	for (i = 0; i < cmd->num_ranges; i++) {
+		struct iommu_iova_range range;
+
+		rc = copy_from_user(&range, &ranges[i], sizeof(range));
+		if (rc) {
+			rc = -EFAULT;
+			goto out_unlock;
+		}
+		if (range.last < range.start) {
+			rc = -EINVAL;
+			goto out_unlock;
+		}
+		if (range.start > ULONG_MAX || range.last > ULONG_MAX) {
+			rc = -EOVERFLOW;
+			goto out_unlock;
+		}
+
+		rc = iopt_reserve_iova(&ioas->iopt, range.start, range.last,
+				       NULL);
+		if (rc)
+			goto out_unlock;
+	}
+	up_write(&ioas->iopt.iova_rwsem);
+
+	iommufd_put_object(ucmd->ictx, &ioas->obj);
+	return 0;
+
+out_unlock:
+	up_write(&ioas->iopt.iova_rwsem);
+	iommufd_put_object(ucmd->ictx, &ioas->obj);
+	return rc;
+}
+
 static int conv_iommu_prot(u32 map_flags)
 {
 	/*
@@ -477,20 +528,13 @@ static int iommufd_take_all_iova_rwsem(struct iommufd_ctx *ictx,
 
 static bool need_charge_update(struct iopt_pages *pages)
 {
-	switch (pages->account_mode) {
-	case IOPT_PAGES_ACCOUNT_NONE:
-		return false;
-	case IOPT_PAGES_ACCOUNT_MM:
-		return pages->source_mm != current->mm;
-	case IOPT_PAGES_ACCOUNT_USER:
-		/*
-		 * Update when mm changes because it also accounts
-		 * in mm->pinned_vm.
-		 */
-		return (pages->source_user != current_user()) ||
-		       (pages->source_mm != current->mm);
-	}
-	return true;
+	/* iopt_pages_update_pinned() always adjusts pinned_vm */
+	if (pages->source_mm != current->mm)
+		return true;
+	/* and for USER mode it adjusts user->locked_vm */
+	if (pages->account_mode == IOPT_PAGES_ACCOUNT_USER)
+		return pages->source_user != current_user();
+	return false;
 }
 
 static int charge_current(unsigned long *npinned)

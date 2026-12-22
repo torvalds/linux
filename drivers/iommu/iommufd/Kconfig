@@ -56,6 +56,7 @@ config IOMMUFD_TEST
 	depends on IOMMU_PT_AMDV1=y || IOMMUFD=IOMMU_PT_AMDV1
 	select DMA_SHARED_BUFFER
 	select IOMMUFD_DRIVER
+	select IOMMU_IOPF
 	default n
 	help
 	  This is dangerous, do not enable unless running

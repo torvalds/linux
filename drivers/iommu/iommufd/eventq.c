@@ -83,11 +83,10 @@ void iommufd_fault_destroy(struct iommufd_object *obj)
 
 static void iommufd_compose_fault_message(struct iommu_fault *fault,
 					  struct iommu_hwpt_pgfault *hwpt_fault,
-					  struct iommufd_device *idev,
-					  u32 cookie)
+					  u32 dev_id, u32 cookie)
 {
 	hwpt_fault->flags = fault->prm.flags;
-	hwpt_fault->dev_id = idev->obj.id;
+	hwpt_fault->dev_id = dev_id;
 	hwpt_fault->pasid = fault->prm.pasid;
 	hwpt_fault->grpid = fault->prm.grpid;
 	hwpt_fault->perm = fault->prm.perm;
@@ -128,7 +127,7 @@ static ssize_t iommufd_fault_fops_read(struct file *filep, char __user *buf,
 	struct iommufd_eventq *eventq = filep->private_data;
 	struct iommufd_fault *fault = eventq_to_fault(eventq);
 	struct iommu_hwpt_pgfault data = {};
-	struct iommufd_device *idev;
+	u32 dev_id;
 	struct iopf_group *group;
 	struct iopf_fault *iopf;
 	size_t done = 0;
@@ -157,11 +156,10 @@ static ssize_t iommufd_fault_fops_read(struct file *filep, char __user *buf,
 			break;
 		}
 
-		idev = to_iommufd_handle(group->attach_handle)->idev;
+		dev_id = to_iommufd_handle(group->attach_handle)->dev_id;
 		list_for_each_entry(iopf, &group->faults, list) {
-			iommufd_compose_fault_message(&iopf->fault,
-						      &data, idev,
-						      group->cookie);
+			iommufd_compose_fault_message(&iopf->fault, &data,
+						      dev_id, group->cookie);
 			if (copy_to_user(buf + group_done, &data, fault_size)) {
 				xa_erase(&fault->response, group->cookie);
 				iommufd_fault_deliver_restore(fault, group);

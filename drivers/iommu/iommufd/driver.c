@@ -4,9 +4,12 @@
 #include "iommufd_private.h"
 
 /* Driver should use a per-structure helper in include/linux/iommufd.h */
-int _iommufd_object_depend(struct iommufd_object *obj_dependent,
+int _iommufd_object_depend(struct iommufd_ctx *ictx,
+			   struct iommufd_object *obj_dependent,
 			   struct iommufd_object *obj_depended)
 {
+	struct iommufd_object *cur;
+
 	/* Reject self dependency that dead locks */
 	if (obj_dependent == obj_depended)
 		return -EINVAL;
@@ -14,7 +17,19 @@ int _iommufd_object_depend(struct iommufd_object *obj_dependent,
 	if (obj_dependent->type != obj_depended->type)
 		return -EINVAL;
 
-	refcount_inc(&obj_depended->users);
+	/*
+	 * As in iommufd_try_inc_users(), take the reference under the xarray
+	 * lock only if the object is still installed. Keep this check local
+	 * because iommufd_driver can be built-in while iommufd is a module.
+	 */
+	xa_lock(&ictx->objects);
+	cur = xa_load(&ictx->objects, obj_depended->id);
+	if (cur == obj_depended)
+		refcount_inc(&obj_depended->users);
+	xa_unlock(&ictx->objects);
+	if (cur != obj_depended)
+		return -ENOENT;
+
 	return 0;
 }
 EXPORT_SYMBOL_NS_GPL(_iommufd_object_depend, "IOMMUFD");
@@ -274,26 +289,25 @@ int iommufd_sw_msi(struct iommu_domain *domain, struct msi_desc *desc,
 
 	handle = to_iommufd_handle(raw_handle);
 	/* No IOMMU_RESV_SW_MSI means no change to the msi_msg */
-	if (handle->idev->igroup->sw_msi_start == PHYS_ADDR_MAX)
+	if (handle->igroup->sw_msi_start == PHYS_ADDR_MAX)
 		return 0;
 
-	ictx = handle->idev->ictx;
+	ictx = handle->igroup->ictx;
 	guard(mutex)(&ictx->sw_msi_lock);
 	/*
 	 * The input msi_addr is the exact byte offset of the MSI doorbell, we
 	 * assume the caller has checked that it is contained with a MMIO region
 	 * that is secure to map at PAGE_SIZE.
 	 */
-	msi_map = iommufd_sw_msi_get_map(handle->idev->ictx,
-					 msi_addr & PAGE_MASK,
-					 handle->idev->igroup->sw_msi_start);
+	msi_map = iommufd_sw_msi_get_map(ictx, msi_addr & PAGE_MASK,
+					 handle->igroup->sw_msi_start);
 	if (IS_ERR(msi_map))
 		return PTR_ERR(msi_map);
 
 	rc = iommufd_sw_msi_install(ictx, hwpt_paging, msi_map);
 	if (rc)
 		return rc;
-	__set_bit(msi_map->id, handle->idev->igroup->required_sw_msi.bitmap);
+	__set_bit(msi_map->id, handle->igroup->required_sw_msi.bitmap);
 
 	iova = msi_map->sw_msi_start + msi_map->pgoff * PAGE_SIZE;
 	msi_desc_set_iommu_msi_iova(desc, iova, PAGE_SHIFT);
