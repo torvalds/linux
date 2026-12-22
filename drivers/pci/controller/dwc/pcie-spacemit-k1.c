@@ -11,6 +11,7 @@
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/gfp.h>
+#include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
 #include <linux/phy/phy.h>
@@ -47,6 +48,7 @@
 
 #define PCIE_CONTROL_LOGIC			0x0004
 #define PCIE_SOFT_RESET			BIT(0)
+#define PCIE_IGNORE_PERSTN			BIT(2)
 
 struct k1_pcie {
 	struct dw_pcie pci;
@@ -140,6 +142,13 @@ static int k1_pcie_init(struct dw_pcie_rp *pp)
 	if (ret)
 		return ret;
 
+	/*
+	 * Ignore the PERST# pad input in RC mode so asserting PERST# to
+	 * reset the endpoint does not also reset the local controller.
+	 */
+	regmap_set_bits(k1->pmu, k1->pmu_off + PCIE_CONTROL_LOGIC,
+			PCIE_IGNORE_PERSTN);
+
 	/* Set the PCI vendor and device ID */
 	dw_pcie_dbi_ro_wr_en(pci);
 	dw_pcie_writew_dbi(pci, PCI_VENDOR_ID, PCI_VENDOR_ID_SPACEMIT);
@@ -209,6 +218,51 @@ static bool k1_pcie_link_up(struct dw_pcie *pci)
 	return (val & RDLH_LINK_UP) && (val & SMLH_LINK_UP);
 }
 
+/*
+ * The Directed Speed Change requested by dw_pcie_setup_rc() before the
+ * link is started does not take effect on K1, and the link stays at
+ * 2.5 GT/s.  Request it again once the link is up.
+ */
+static void k1_pcie_speed_change(struct dw_pcie *pci)
+{
+	u8 offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
+	bool up;
+	u16 sta;
+	u32 val;
+	int ret;
+
+	if (pci->max_link_speed < 2)
+		return;
+
+	/* Nothing to do if there is no device behind the port */
+	ret = read_poll_timeout(k1_pcie_link_up, up, up, 1000,
+				100 * USEC_PER_MSEC, false, pci);
+	if (ret)
+		return;
+
+	val = dw_pcie_readl_dbi(pci, LINK_WIDTH_SPEED_CTRL);
+	dw_pcie_writel_dbi(pci, LINK_WIDTH_SPEED_CTRL, val & ~SPEED_CHANGE);
+	dw_pcie_writel_dbi(pci, LINK_WIDTH_SPEED_CTRL, val | SPEED_CHANGE);
+
+	/* The controller clears SPEED_CHANGE when the speed change is done */
+	ret = read_poll_timeout(dw_pcie_readl_dbi, val, !(val & SPEED_CHANGE),
+				1000, 100 * USEC_PER_MSEC, false,
+				pci, LINK_WIDTH_SPEED_CTRL);
+	if (ret) {
+		dev_warn(pci->dev, "link speed change timed out\n");
+		return;
+	}
+
+	/*
+	 * LnkSta lags behind SPEED_CHANGE; wait a little for the new speed
+	 * (stays at 2.5 GT/s if the device is Gen1 only).
+	 */
+	read_poll_timeout(dw_pcie_readw_dbi, sta,
+			  FIELD_GET(PCI_EXP_LNKSTA_CLS, sta) > 1,
+			  1000, 20 * USEC_PER_MSEC, false,
+			  pci, offset + PCI_EXP_LNKSTA);
+}
+
 static int k1_pcie_start_link(struct dw_pcie *pci)
 {
 	struct k1_pcie *k1 = to_k1_pcie(pci);
@@ -225,6 +279,8 @@ static int k1_pcie_start_link(struct dw_pcie *pci)
 	val = readl_relaxed(k1->link + K1_PHY_AHB_IRQ_EN);
 	val |= PCIE_INTERRUPT_EN;
 	writel_relaxed(val, k1->link + K1_PHY_AHB_IRQ_EN);
+
+	k1_pcie_speed_change(pci);
 
 	return 0;
 }
