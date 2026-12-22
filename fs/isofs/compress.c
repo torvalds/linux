@@ -47,6 +47,7 @@ static loff_t zisofs_uncompress_block(struct inode *inode, loff_t block_start,
 	unsigned int bufshift = ISOFS_BUFFER_BITS(inode);
 	unsigned int bufmask = bufsize - 1;
 	int i, block_size = block_end - block_start;
+	void *kaddr = NULL;
 	z_stream stream = { .total_out = 0,
 			    .avail_in = 0,
 			    .avail_out = 0, };
@@ -64,16 +65,24 @@ static loff_t zisofs_uncompress_block(struct inode *inode, loff_t block_start,
 	}
 	/* Empty block? */
 	if (block_size == 0) {
-		for ( i = 0 ; i < pcount ; i++ ) {
+		unsigned int bytes = min_t(loff_t, 1U << zisofs_block_shift,
+					  (((loff_t)pcount) << PAGE_SHIFT) - poffset);
+		unsigned int remaining = bytes;
+
+		for (i = 0; i < pcount; i++) {
 			unsigned int off = i ? 0 : poffset;
+			unsigned int len = min_t(unsigned int, remaining,
+						 PAGE_SIZE - off);
 			struct folio *folio = folios[i];
 
+			remaining -= len;
 			if (!folio)
 				continue;
-			folio_zero_range(folio, off, folio_size(folio) - off);
-			folio_mark_uptodate(folio);
+			folio_zero_range(folio, off, len);
+			if (off + len == folio_size(folio))
+				folio_mark_uptodate(folio);
 		}
-		return (((loff_t)pcount) << PAGE_SHIFT) - poffset;
+		return bytes;
 	}
 
 	/* Because zlib is not thread-safe, do all the I/O at the top. */
@@ -124,7 +133,8 @@ static loff_t zisofs_uncompress_block(struct inode *inode, loff_t block_start,
 
 		if (!stream.avail_out) {
 			if (folio) {
-				stream.next_out = kmap_local_folio(folio, poffset);
+				kaddr = kmap_local_folio(folio, poffset);
+				stream.next_out = kaddr;
 				stream.avail_out = folio_size(folio) - poffset;
 				poffset = 0;
 			} else {
@@ -179,9 +189,9 @@ static loff_t zisofs_uncompress_block(struct inode *inode, loff_t block_start,
 				flush_dcache_folio(folio);
 				folio_mark_uptodate(folio);
 			}
-			if (stream.next_out != (unsigned char *)zisofs_sink_page) {
-				kunmap_local(stream.next_out);
-				stream.next_out = NULL;
+			if (kaddr) {
+				kunmap_local(kaddr);
+				kaddr = NULL;
 			}
 			curpage++;
 		}
@@ -190,8 +200,8 @@ static loff_t zisofs_uncompress_block(struct inode *inode, loff_t block_start,
 	}
 inflate_out:
 	zlib_inflateEnd(&stream);
-	if (stream.next_out && stream.next_out != (unsigned char *)zisofs_sink_page)
-		kunmap_local(stream.next_out);
+	if (kaddr)
+		kunmap_local(kaddr);
 
 z_eio:
 	mutex_unlock(&zisofs_zlib_lock);

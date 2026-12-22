@@ -350,6 +350,12 @@ static int ext2_rename (const struct mnt_idmap * idmap,
 		dir_de = ext2_dotdot(old_inode, &dir_folio);
 		if (!dir_de)
 			goto out_old;
+		if (le32_to_cpu(dir_de->inode) != old_dir->i_ino) {
+			ext2_error(old_inode->i_sb, __func__,
+				   "directory #%llu has incorrect '..' entry",
+				   (unsigned long long)old_inode->i_ino);
+			goto out_dir;
+		}
 	}
 
 	if (new_inode) {
