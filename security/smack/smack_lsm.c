@@ -1312,6 +1312,48 @@ static int smack_inode_getattr(const struct path *path)
 }
 
 /**
+ * smack_inode_file_getattr - Smack check for retrieving file attributes
+ * @dentry: file to retrieve filesystem attributes from
+ * @fa: attributes to get
+ *
+ * Returns 0 if access is permitted, an error code otherwise.
+ */
+static int smack_inode_file_getattr(struct dentry *dentry,
+				    struct file_kattr *fa)
+{
+	struct smk_audit_info ad;
+	struct inode *inode = d_backing_inode(dentry);
+	int rc;
+
+	smk_ad_init(&ad, __func__, LSM_AUDIT_DATA_DENTRY);
+	smk_ad_setfield_u_fs_path_dentry(&ad, dentry);
+	rc = smk_curacc(smk_of_inode(inode), MAY_READ, &ad);
+	rc = smk_bu_inode(inode, MAY_READ, rc);
+	return rc;
+}
+
+/**
+ * smack_inode_file_setattr - Smack check for setting file attributes
+ * @dentry: file to set filesystem attributes on
+ * @fa: attributes to set
+ *
+ * Returns 0 if access is permitted, an error code otherwise.
+ */
+static int smack_inode_file_setattr(struct dentry *dentry,
+				    struct file_kattr *fa)
+{
+	struct smk_audit_info ad;
+	struct inode *inode = d_backing_inode(dentry);
+	int rc;
+
+	smk_ad_init(&ad, __func__, LSM_AUDIT_DATA_DENTRY);
+	smk_ad_setfield_u_fs_path_dentry(&ad, dentry);
+	rc = smk_curacc(smk_of_inode(inode), MAY_WRITE, &ad);
+	rc = smk_bu_inode(inode, MAY_WRITE, rc);
+	return rc;
+}
+
+/**
  * smack_inode_xattr_skipcap - Skip the xattr capability checks?
  * @name: name of the xattr
  *
@@ -5185,6 +5227,8 @@ static struct security_hook_list smack_hooks[] __ro_after_init = {
 	LSM_HOOK_INIT(inode_permission, smack_inode_permission),
 	LSM_HOOK_INIT(inode_setattr, smack_inode_setattr),
 	LSM_HOOK_INIT(inode_getattr, smack_inode_getattr),
+	LSM_HOOK_INIT(inode_file_getattr, smack_inode_file_getattr),
+	LSM_HOOK_INIT(inode_file_setattr, smack_inode_file_setattr),
 	LSM_HOOK_INIT(inode_xattr_skipcap, smack_inode_xattr_skipcap),
 	LSM_HOOK_INIT(inode_setxattr, smack_inode_setxattr),
 	LSM_HOOK_INIT(inode_post_setxattr, smack_inode_post_setxattr),
