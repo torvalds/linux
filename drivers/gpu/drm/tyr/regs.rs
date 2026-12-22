@@ -1150,20 +1150,6 @@ pub(crate) mod mmu_control {
             }
         }
 
-        impl TryFrom<Bounded<u64, 8>> for MMU_MEMATTR_STAGE1 {
-            type Error = Error;
-
-            fn try_from(val: Bounded<u64, 8>) -> Result<Self, Self::Error> {
-                Ok(Self::from_raw(val.get() as u8))
-            }
-        }
-
-        impl From<MMU_MEMATTR_STAGE1> for Bounded<u64, 8> {
-            fn from(val: MMU_MEMATTR_STAGE1) -> Self {
-                Bounded::try_new(u64::from(val.into_raw())).unwrap()
-            }
-        }
-
         register! {
             base: TyrRegisters;
 
@@ -1172,14 +1158,14 @@ pub(crate) mod mmu_control {
             /// Each address space can configure up to 8 different memory attribute profiles.
             /// Each attribute profile follows the MMU_MEMATTR_STAGE1 layout.
             pub(crate) MEMATTR(u64)[MAX_AS, stride = STRIDE] @ 0x2408 {
-                7:0     attribute0 ?=> MMU_MEMATTR_STAGE1;
-                15:8    attribute1 ?=> MMU_MEMATTR_STAGE1;
-                23:16   attribute2 ?=> MMU_MEMATTR_STAGE1;
-                31:24   attribute3 ?=> MMU_MEMATTR_STAGE1;
-                39:32   attribute4 ?=> MMU_MEMATTR_STAGE1;
-                47:40   attribute5 ?=> MMU_MEMATTR_STAGE1;
-                55:48   attribute6 ?=> MMU_MEMATTR_STAGE1;
-                63:56   attribute7 ?=> MMU_MEMATTR_STAGE1;
+                7:0     attribute0 => MMU_MEMATTR_STAGE1;
+                15:8    attribute1 => MMU_MEMATTR_STAGE1;
+                23:16   attribute2 => MMU_MEMATTR_STAGE1;
+                31:24   attribute3 => MMU_MEMATTR_STAGE1;
+                39:32   attribute4 => MMU_MEMATTR_STAGE1;
+                47:40   attribute5 => MMU_MEMATTR_STAGE1;
+                55:48   attribute6 => MMU_MEMATTR_STAGE1;
+                63:56   attribute7 => MMU_MEMATTR_STAGE1;
             }
 
             // MEMATTR is a logical 64-bit register, but it is laid out in hardware as two

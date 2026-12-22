@@ -57,6 +57,7 @@ pub mod build_assert;
 pub mod clk;
 #[cfg(CONFIG_CONFIGFS_FS)]
 pub mod configfs;
+pub mod const_eval;
 pub mod cpu;
 #[cfg(CONFIG_CPU_FREQ)]
 pub mod cpufreq;
@@ -85,7 +86,6 @@ pub mod gpu;
 #[cfg(CONFIG_I2C = "y")]
 pub mod i2c;
 pub mod id_pool;
-#[doc(hidden)]
 pub mod impl_flags;
 pub mod init;
 pub mod interop;
@@ -100,6 +100,7 @@ pub mod jump_label;
 pub mod kunit;
 pub mod list;
 pub mod maple_tree;
+pub mod math;
 pub mod mem;
 pub mod miscdevice;
 pub mod mm;
@@ -126,6 +127,8 @@ pub mod ratelimit;
 pub mod rbtree;
 pub mod regulator;
 pub mod revocable;
+#[cfg(CONFIG_XARRAY_RUST)]
+pub mod rxarray;
 pub mod safety;
 pub mod scatterlist;
 pub mod security;

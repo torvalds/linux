@@ -13,7 +13,7 @@ use syn::{
     visit_mut::VisitMut,
     Attribute, Field, Fields, GenericArgument, GenericParam, Generics, Ident, Index, Item,
     ItemStruct, Lifetime, LifetimeParam, Member, Meta, PathArguments, PathSegment, Token, Type,
-    TypeParamBound, TypePath, WhereClause, WherePredicate,
+    TypeParamBound, TypePath, Visibility, WhereClause, WherePredicate,
 };
 
 use crate::{
@@ -247,6 +247,8 @@ struct StructInfo {
     self_referential: bool,
     /// Existential lifetimes defined.
     exist_lts: BTreeSet<ExistLt>,
+    /// Same as `struct_.generics`, but normalized.
+    generics: Generics,
     /// Field lifetime genercis with outlive chain.
     field_lts_outlive_chain: Generics,
     /// Field lifetime genercis with outlive chain, with one chain for covariant fields and one
@@ -349,11 +351,12 @@ fn expand(
         BTreeSet::new()
     };
 
+    let generics = struct_.generics.normalize_bounds();
+
     // Collect all bound lifetimes from generics.
-    let bound_lifetimes: BTreeSet<&Lifetime> =
-        struct_.generics.lifetimes().map(|x| &x.lifetime).collect();
+    let bound_lifetimes: BTreeSet<&Lifetime> = generics.lifetimes().map(|x| &x.lifetime).collect();
     // Collect all type parameters from generics.
-    let type_params: BTreeSet<&Ident> = struct_.generics.type_params().map(|x| &x.ident).collect();
+    let type_params: BTreeSet<&Ident> = generics.type_params().map(|x| &x.ident).collect();
     // Collect all fields.
     let field_idx_map: BTreeMap<Ident, usize> = struct_
         .fields
@@ -510,7 +513,7 @@ fn expand(
 
         // Otherwise this is completely unbound. Let Rust compiler produce that error instead.
     })
-    .visit_generics(&struct_.generics);
+    .visit_generics(&generics);
 
     // Obtain an closure of invariant fields.
     //
@@ -579,33 +582,31 @@ fn expand(
         lt_token: None,
         params: borrowed_fields
             .iter()
-            .zip(std::iter::once(None).chain(borrowed_fields.iter().map(Some)))
-            .map(|(borrowed, prev)| {
-                GenericParam::Lifetime(LifetimeParam {
-                    attrs: Vec::new(),
-                    lifetime: borrowed.lifetime.clone(),
-                    colon_token: None,
-                    bounds: prev
-                        .iter()
-                        .map(|borrowed| borrowed.lifetime.clone())
-                        .collect(),
-                })
-            })
+            .map(|borrowed| GenericParam::Lifetime(LifetimeParam::new(borrowed.lifetime.clone())))
             .collect(),
         gt_token: None,
-        where_clause: None,
+        where_clause: Some(WhereClause {
+            where_token: Default::default(),
+            predicates: borrowed_fields
+                .iter()
+                .skip(1)
+                .zip(borrowed_fields.iter())
+                .map(|(borrowed, prev)| -> WherePredicate {
+                    borrowed.lifetime.new_bound([&prev.lifetime]).into()
+                })
+                .collect(),
+        }),
     };
 
     if let Some(last_borrowed_field) = borrowed_fields.last() {
         let field_lt = &last_borrowed_field.lifetime;
-        for param in struct_.generics.params.iter() {
+        for param in generics.params.iter() {
             match param {
                 GenericParam::Lifetime(param) => {
-                    let lt = &param.lifetime;
                     field_lts_outlive_chain
                         .make_where_clause()
                         .predicates
-                        .push(parse_quote!(#lt: #field_lt));
+                        .push(param.lifetime.new_bound([field_lt]).into());
                 }
                 GenericParam::Type(param) => {
                     let ty = &param.ident;
@@ -623,54 +624,43 @@ fn expand(
         lt_token: Some(Default::default()),
         params: exist_lts
             .iter()
-            .map(|l| {
-                GenericParam::Lifetime(LifetimeParam {
-                    attrs: Vec::new(),
-                    lifetime: l.lifetime.clone(),
-                    colon_token: Default::default(),
-                    bounds: l.bounds.iter().cloned().collect(),
-                })
-            })
+            .map(|l| GenericParam::Lifetime(LifetimeParam::new(l.lifetime.clone())))
             .collect(),
         gt_token: Some(Default::default()),
-        where_clause: None,
+        where_clause: Some(WhereClause {
+            where_token: Default::default(),
+            predicates: exist_lts
+                .iter()
+                .filter(|l| !l.bounds.is_empty())
+                .map(|l| -> WherePredicate { l.lifetime.new_bound(l.bounds.iter()).into() })
+                .collect(),
+        }),
     };
 
     let mut field_lts_split_variance_outlive_chain = Generics {
         lt_token: Some(Default::default()),
-        params: borrowed_covariant_fields
+        params: borrowed_fields
             .iter()
-            .zip(std::iter::once(None).chain(borrowed_covariant_fields.iter().map(Some)))
-            .map(|(borrowed, prev)| {
-                GenericParam::Lifetime(LifetimeParam {
-                    attrs: Vec::new(),
-                    lifetime: borrowed.lifetime.clone(),
-                    colon_token: None,
-                    bounds: prev
-                        .iter()
-                        .map(|borrowed| borrowed.lifetime.clone())
-                        .collect(),
-                })
-            })
-            .chain(
-                borrowed_invariant_fields
-                    .iter()
-                    .zip(std::iter::once(None).chain(borrowed_invariant_fields.iter().map(Some)))
-                    .map(|(borrowed, prev)| {
-                        GenericParam::Lifetime(LifetimeParam {
-                            attrs: Vec::new(),
-                            lifetime: borrowed.lifetime.clone(),
-                            colon_token: None,
-                            bounds: prev
-                                .iter()
-                                .map(|borrowed| borrowed.lifetime.clone())
-                                .collect(),
-                        })
-                    }),
-            )
+            .map(|borrowed| GenericParam::Lifetime(LifetimeParam::new(borrowed.lifetime.clone())))
             .collect(),
         gt_token: Some(Default::default()),
-        where_clause: None,
+        where_clause: Some(WhereClause {
+            where_token: Default::default(),
+            predicates: borrowed_covariant_fields
+                .iter()
+                .skip(1)
+                .zip(borrowed_covariant_fields.iter())
+                .chain(
+                    borrowed_invariant_fields
+                        .iter()
+                        .skip(1)
+                        .zip(borrowed_invariant_fields.iter()),
+                )
+                .map(|(borrowed, prev)| -> WherePredicate {
+                    borrowed.lifetime.new_bound([&prev.lifetime]).into()
+                })
+                .collect(),
+        }),
     };
 
     // For `field_lts_split_variance_outlive_chain`, we may need to insert some additional bounds
@@ -687,7 +677,7 @@ fn expand(
             field_lts_split_variance_outlive_chain
                 .make_where_clause()
                 .predicates
-                .push(parse_quote!(#lt: #field_lt));
+                .push(lt.new_bound([field_lt]).into());
         }
 
         for ty in field.generic_ty_captures.iter() {
@@ -703,7 +693,7 @@ fn expand(
                 field_lts_split_variance_outlive_chain
                     .make_where_clause()
                     .predicates
-                    .push(parse_quote!(#lt: #field_lt));
+                    .push(lt.new_bound([field_lt]).into());
             }
         }
 
@@ -727,11 +717,11 @@ fn expand(
                 // so we need to add additional bound. This bound is okay, as the invariant lifetime
                 // is the longer living one, so arbitrary shortening of the covariant one does not
                 // violate their relation.
-                let param = field_lts_split_variance_outlive_chain
-                    .lifetimes_mut()
-                    .find(|l| l.lifetime == prev_borrowed.lifetime)
-                    .unwrap();
-                param.bounds.push(borrowed.lifetime.clone());
+                let prev_lt = &prev_borrowed.lifetime;
+                field_lts_split_variance_outlive_chain
+                    .make_where_clause()
+                    .predicates
+                    .push(prev_lt.new_bound([field_lt]).into());
             }
         }
     }
@@ -747,6 +737,7 @@ fn expand(
         field_idx_map,
         is_tuple_struct,
         exist_lts,
+        generics,
         field_lts_outlive_chain,
         field_lts_split_variance_outlive_chain,
         exist_lts_generics: exist_lt_generics,
@@ -941,6 +932,8 @@ fn generate_struct_def(info: &StructInfo) -> TokenStream {
         vis,
         struct_token,
         ident,
+        // Use `generics` from the origin struct instead of the normalized `info.generics` for
+        // struct definition, so the rustdoc rendering is consistent with the source code.
         generics,
         fields: _,
         semi_token,
@@ -1139,10 +1132,9 @@ fn generate_drop_impl(info: &StructInfo) -> TokenStream {
 
 fn generate_drop_order_check(dcx: &mut DiagCtxt, info: &StructInfo) -> TokenStream {
     let ItemStruct {
-        ident: struct_name,
-        generics,
-        ..
+        ident: struct_name, ..
     } = &info.struct_;
+    let generics = &info.generics;
 
     // If the struct is not self-referential then we can just skip.
     if !info.self_referential {
@@ -1308,18 +1300,20 @@ fn generate_variance_check(info: &StructInfo) -> TokenStream {
 
         let check_name = format_ident!("__{ident}_covariance", span = span);
 
-        // Add `<'__long: '__short, 'short>` as additional generics.
-        let covariance_check_generics = parse_quote!(<#long: #short, #short>);
+        // Add `<'__long, '__short> where '__long: '__short` as additional generics.
+        let covariance_check_generics: Generics = parse_quote!(<#long, #short>);
         let combined_generics = CombinedGenerics(vec![
             &covariance_check_generics,
             &other_field_lifetimes,
-            &info.struct_.generics,
+            &info.generics,
         ]);
         let (combined_impl_generics, _, whr) = combined_generics.split_for_impl();
 
         checks.push(quote_spanned!(span =>
             // Emit a check to ensure the type is *really* covariant for soundness.
-            fn #check_name #combined_impl_generics (long: #long_ty) -> #short_ty #whr {
+            fn #check_name #combined_impl_generics (long: #long_ty) -> #short_ty
+                #whr #long: #short,
+            {
                 long
             }
         ));
@@ -1332,13 +1326,21 @@ fn generate_variance_check(info: &StructInfo) -> TokenStream {
 
 fn generate_projections(info: &StructInfo) -> TokenStream {
     let ItemStruct {
-        vis,
-        ident,
-        generics,
-        ..
+        ident, generics, ..
     } = &info.struct_;
+    let normalized_generics = &info.generics;
     let this_lt = Lifetime::new("'__this", Span::mixed_site());
     let this_lt_generics: Generics = parse_quote!(<#this_lt>);
+
+    // Compute the least upper bound of field visibility.
+    //
+    // This will be used for generated projection methods instead of the visibility of the struct;
+    // if the struct visibility is used, the projection method will exist on public structs that
+    // use `#[pin_data]` but the caller can do nothing with it (as all fields of the projection
+    // struct will be invisible).
+    let field_vis_lub = info.fields.iter().fold(Visibility::Inherited, |accum, f| {
+        accum.semilattice_join(&f.field.vis)
+    });
 
     // Wrap in `CombinedGenerics` because it's ty generics will always output `<>`, so it can be
     // used with `for`.
@@ -1351,19 +1353,20 @@ fn generate_projections(info: &StructInfo) -> TokenStream {
         &this_lt_generics,
         &info.exist_lts_generics,
         &info.field_lts_outlive_chain,
-        generics,
+        normalized_generics,
     ]);
     let generics_with_this_field_ref_lt = CombinedGenerics(vec![
         &this_lt_generics,
         &info.exist_lts_generics,
         &info.field_lts_split_variance_outlive_chain,
-        generics,
+        normalized_generics,
     ]);
     let (_, field_lt_ty_generics, _) = field_lts.split_for_impl();
     let (impl_generics, ty_generics, whr) = generics.split_for_impl();
     let (_, ty_generics_with_this_lt, _) = generics_with_this_lt.split_for_impl();
-    let (_, ty_generics_with_this_field_lt, _) = generics_with_this_field_lt.split_for_impl();
-    let (_, ty_generics_with_this_field_ref_lt, _) =
+    let (_, ty_generics_with_this_field_lt, whr_with_this_field_lt) =
+        generics_with_this_field_lt.split_for_impl();
+    let (_, ty_generics_with_this_field_ref_lt, whr_with_this_field_ref_lt) =
         generics_with_this_field_ref_lt.split_for_impl();
 
     let this = format_ident!("this");
@@ -1541,7 +1544,7 @@ fn generate_projections(info: &StructInfo) -> TokenStream {
     let (projection_def, projection_init) = if info.is_tuple_struct {
         (
             quote! {
-                #vis struct __Projection #generics_with_this_lt (
+                #field_vis_lub struct __Projection #generics_with_this_lt (
                     #(#fields_decl)*
                     ::core::marker::PhantomData<&'__this mut #ident #ty_generics>,
                 ) #whr;
@@ -1556,7 +1559,7 @@ fn generate_projections(info: &StructInfo) -> TokenStream {
     } else {
         (
             quote! {
-                #vis struct __Projection #generics_with_this_lt
+                #field_vis_lub struct __Projection #generics_with_this_lt
                     #whr
                 {
                     #(#fields_decl)*
@@ -1576,10 +1579,10 @@ fn generate_projections(info: &StructInfo) -> TokenStream {
     let (projection_lt_def, projection_lt_init) = if info.is_tuple_struct {
         (
             quote! {
-                #vis struct #projection_lt #generics_with_this_field_lt (
+                #field_vis_lub struct #projection_lt #generics_with_this_field_lt (
                     #(#fields_decl_lt)*
                     ::core::marker::PhantomData<&'__this mut #ident #ty_generics>,
-                ) #whr;
+                ) #whr_with_this_field_lt;
             },
             quote! {
                 #projection_lt(
@@ -1591,8 +1594,8 @@ fn generate_projections(info: &StructInfo) -> TokenStream {
     } else {
         (
             quote! {
-                #vis struct #projection_lt #generics_with_this_field_lt
-                    #whr
+                #field_vis_lub struct #projection_lt #generics_with_this_field_lt
+                    #whr_with_this_field_lt
                 {
                     #(#fields_decl_lt)*
                     ___pin_phantom_data:
@@ -1750,10 +1753,10 @@ fn generate_projections(info: &StructInfo) -> TokenStream {
     let (projection_ref_lt_def, projection_ref_lt_init) = if info.is_tuple_struct {
         (
             quote!(
-                #vis struct #projection_ref_lt #generics_with_this_field_ref_lt(
+                #field_vis_lub struct #projection_ref_lt #generics_with_this_field_ref_lt(
                     #(#fields_ref_decl_lt)*
                     ::core::marker::PhantomData<&'__this #ident #ty_generics>,
-                ) #whr;
+                ) #whr_with_this_field_ref_lt;
             ),
             quote!(
                 #projection_ref_lt(
@@ -1765,8 +1768,8 @@ fn generate_projections(info: &StructInfo) -> TokenStream {
     } else {
         (
             quote! {
-                #vis struct #projection_ref_lt #generics_with_this_field_ref_lt
-                    #whr
+                #field_vis_lub struct #projection_ref_lt #generics_with_this_field_ref_lt
+                    #whr_with_this_field_ref_lt
                 {
                     #(#fields_ref_decl_lt)*
                     ___pin_phantom_data: ::core::marker::PhantomData<&'__this #ident #ty_generics>,
@@ -1813,7 +1816,7 @@ fn generate_projections(info: &StructInfo) -> TokenStream {
             /// These fields are **not** structurally pinned:
             #(#[doc = #not_structurally_pinned_fields_docs])*
             #[inline]
-            #vis fn project<'__this>(
+            #field_vis_lub fn project<'__this>(
                 self: ::core::pin::Pin<&'__this mut Self>,
             ) -> __Projection #ty_generics_with_this_lt {
                 // SAFETY: we only give access to `&mut` for fields not structurally pinned.
@@ -1829,7 +1832,7 @@ fn generate_projections(info: &StructInfo) -> TokenStream {
             /// These fields are **not** structurally pinned:
             #(#[doc = #not_structurally_pinned_fields_docs])*
             #[inline]
-            #vis fn with_project<'__this, R>(
+            #field_vis_lub fn with_project<'__this, R>(
                 self: ::core::pin::Pin<&'__this mut Self>,
                 f: impl for #field_lt_ty_generics ::core::ops::FnOnce(
                     #projection_lt #ty_generics_with_this_field_lt
@@ -1848,7 +1851,7 @@ fn generate_projections(info: &StructInfo) -> TokenStream {
             /// These fields are **not** structurally pinned:
             #(#[doc = #not_structurally_pinned_fields_docs])*
             #[inline]
-            #vis fn with_project_ref<'__this, R>(
+            #field_vis_lub fn with_project_ref<'__this, R>(
                 self: ::core::pin::Pin<&'__this Self>,
                 f: impl for #field_lt_ty_generics ::core::ops::FnOnce(
                     #projection_ref_lt #ty_generics_with_this_field_ref_lt
@@ -1870,10 +1873,12 @@ fn generate_the_pin_data(info: &StructInfo) -> TokenStream {
         generics,
         ..
     } = &info.struct_;
+    let normalized_generics = &info.generics;
 
     // Wrap in `CombinedGenerics` because it's ty generics will always output `<>`, so it can be
     // used with `for`.
     let field_lts = CombinedGenerics(vec![&info.field_lts_outlive_chain]);
+    let exist_lts = CombinedGenerics(vec![&info.exist_lts_generics]);
     let field_exist_lts = CombinedGenerics(vec![
         &info.field_lts_outlive_chain,
         &info.exist_lts_generics,
@@ -1881,11 +1886,12 @@ fn generate_the_pin_data(info: &StructInfo) -> TokenStream {
     let generics_with_field_lt = CombinedGenerics(vec![
         &info.field_lts_outlive_chain,
         &info.exist_lts_generics,
-        generics,
+        normalized_generics,
     ]);
 
     let (impl_generics, ty_generics, whr) = generics.split_for_impl();
     let (_, field_lt_ty_generics, _) = field_lts.split_for_impl();
+    let (_, _, exist_lt_whr) = exist_lts.split_for_impl();
     let (_, field_exist_lt_ty_generics, _) = field_exist_lts.split_for_impl();
     let (impl_generics_with_lt, ty_generics_with_field_lt, whr_with_field_lt) =
         generics_with_field_lt.split_for_impl();
@@ -2053,7 +2059,7 @@ fn generate_the_pin_data(info: &StructInfo) -> TokenStream {
             /// Type inference helper function.
             #[inline(always)]
             #vis fn __make_closure<#(#exist_lt_generics_params,)* __F, __E>(self, f: __F) -> __F
-            where
+                #exist_lt_whr
                 __F: for #field_lt_ty_generics ::core::ops::FnOnce(
                     *mut #struct_name #ty_generics,
                     __PinDataLt #ty_generics_with_field_lt
@@ -2074,6 +2080,7 @@ fn generate_the_pin_data(info: &StructInfo) -> TokenStream {
 
         // SAFETY: We have added the correct projection functions above to `__ThePinData` and
         // we also use the least restrictive generics possible.
+        #[doc(hidden)]
         unsafe impl #impl_generics ::pin_init::__internal::HasPinData for #struct_name #ty_generics
             #whr
         {

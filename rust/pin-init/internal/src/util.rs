@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, ToTokens};
 use syn::{
-    parse_quote, visit::Visit, visit_mut::VisitMut, Attribute, BoundLifetimes, GenericParam,
-    Generics, Index, Lifetime, Member, Token, Type, TypePath,
+    parse_quote, punctuated::Pair, visit::Visit, visit_mut::VisitMut, Attribute, BoundLifetimes,
+    GenericParam, Generics, Index, Lifetime, Member, PredicateLifetime, PredicateType, Token, Type,
+    TypePath, VisRestricted, Visibility, WherePredicate,
 };
 
 use crate::DiagCtxt;
@@ -80,6 +81,65 @@ impl MemberExt for Member {
             Member::Named(ident) => format!("`{ident}`"),
             Member::Unnamed(Index { index, .. }) => format!("index `{index}`"),
         }
+    }
+}
+
+pub(crate) trait GenericsExt {
+    /// Normalize all bounds from generic parameters to the `where` clause.
+    fn normalize_bounds(&self) -> Self;
+}
+
+impl GenericsExt for Generics {
+    fn normalize_bounds(&self) -> Self {
+        let mut ret = self.clone();
+        let mut predicates = Vec::new();
+
+        for pair in ret.params.pairs_mut() {
+            let (param, punct) = pair.into_tuple();
+            match param {
+                GenericParam::Lifetime(param) => {
+                    let colon_token = param.colon_token.take();
+                    if !param.bounds.is_empty() {
+                        predicates.push(Pair::Punctuated(
+                            WherePredicate::Lifetime(PredicateLifetime {
+                                lifetime: param.lifetime.clone(),
+                                colon_token: colon_token.unwrap_or_default(),
+                                bounds: std::mem::take(&mut param.bounds),
+                            }),
+                            punct.copied().unwrap_or_default(),
+                        ));
+                    }
+                }
+                GenericParam::Type(param) => {
+                    let colon_token = param.colon_token.take();
+                    if !param.bounds.is_empty() {
+                        predicates.push(Pair::Punctuated(
+                            WherePredicate::Type(PredicateType {
+                                lifetimes: None,
+                                bounded_ty: Type::Path(TypePath {
+                                    qself: None,
+                                    path: param.ident.clone().into(),
+                                }),
+                                colon_token: colon_token.unwrap_or_default(),
+                                bounds: std::mem::take(&mut param.bounds),
+                            }),
+                            punct.copied().unwrap_or_default(),
+                        ));
+                    }
+                }
+                GenericParam::Const(_) => (),
+            }
+        }
+
+        if !predicates.is_empty() {
+            let whr = ret.make_where_clause();
+            whr.predicates = predicates
+                .into_iter()
+                .chain(std::mem::take(&mut whr.predicates).into_pairs())
+                .collect();
+        }
+
+        ret
     }
 }
 
@@ -280,6 +340,9 @@ pub(crate) trait LifetimeExt {
     ///
     /// The created lifetime has the same span.
     fn from_ident(ident: &Ident) -> Self;
+
+    /// Construct a lifetime bound on this lifetime.
+    fn new_bound<'a>(&self, lifetime: impl IntoIterator<Item = &'a Lifetime>) -> PredicateLifetime;
 }
 
 impl LifetimeExt for Lifetime {
@@ -294,6 +357,14 @@ impl LifetimeExt for Lifetime {
         Lifetime {
             apostrophe: ident.span(),
             ident: ident.clone(),
+        }
+    }
+
+    fn new_bound<'a>(&self, lifetime: impl IntoIterator<Item = &'a Lifetime>) -> PredicateLifetime {
+        PredicateLifetime {
+            lifetime: self.clone(),
+            colon_token: Default::default(),
+            bounds: lifetime.into_iter().cloned().collect(),
         }
     }
 }
@@ -496,5 +567,50 @@ impl TypeExt for Type {
         }
         .visit_type_mut(&mut ret);
         ret
+    }
+}
+
+pub(crate) trait VisibilityExt {
+    /// Returns the least upper bound of `self` and `other`.
+    ///
+    /// If the exact upper bound cannot be determined, this may return a greater visibility (more
+    /// visible).
+    fn semilattice_join(self, other: &Self) -> Visibility;
+}
+
+impl VisibilityExt for Visibility {
+    fn semilattice_join(self, other: &Self) -> Visibility {
+        match (&self, other) {
+            (Visibility::Public(_), _) | (_, Visibility::Inherited) => self,
+            (_, Visibility::Public(_)) | (Visibility::Inherited, _) => other.clone(),
+            // `pub(in some::module)` is too complex, so if we get this case just bail out and
+            // return `pub(crate)`.
+            (Visibility::Restricted(a), Visibility::Restricted(b))
+                if a.in_token.is_some() || b.in_token.is_some() =>
+            {
+                Visibility::Restricted(VisRestricted {
+                    pub_token: a.pub_token,
+                    paren_token: a.paren_token,
+                    in_token: None,
+                    path: parse_quote!(crate),
+                })
+            }
+            (Visibility::Restricted(a), Visibility::Restricted(b)) => {
+                let a = a.path.get_ident().unwrap();
+                let b = b.path.get_ident().unwrap();
+
+                if a == "crate" {
+                    self
+                } else if b == "crate" {
+                    other.clone()
+                } else if a == "super" {
+                    self
+                } else if b == "super" {
+                    other.clone()
+                } else {
+                    self
+                }
+            }
+        }
     }
 }
