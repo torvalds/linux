@@ -122,8 +122,10 @@ static int ls_pcie_ep_interrupt_init(struct ls_pcie_ep *pcie,
 	if (pcie->irq < 0)
 		return pcie->irq;
 
-	ret = devm_request_irq(&pdev->dev, pcie->irq, ls_pcie_ep_event_handler,
-			       IRQF_SHARED, pdev->name, pcie);
+	ret = devm_request_threaded_irq(&pdev->dev, pcie->irq, NULL,
+					ls_pcie_ep_event_handler,
+					IRQF_SHARED | IRQF_ONESHOT,
+					pdev->name, pcie);
 	if (ret) {
 		dev_err(&pdev->dev, "Can't register PCIe IRQ\n");
 		return ret;
