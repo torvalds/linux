@@ -520,13 +520,13 @@ static struct tcf_chain *tcf_chain_create(struct tcf_block *block,
 	chain = kzalloc_obj(*chain);
 	if (!chain)
 		return NULL;
-	list_add_tail_rcu(&chain->list, &block->chain_list);
 	mutex_init(&chain->filter_chain_lock);
 	chain->block = block;
 	chain->index = chain_index;
 	chain->refcnt = 1;
 	if (!chain->index)
 		block->chain0.chain = chain;
+	list_add_tail_rcu(&chain->list, &block->chain_list);
 	return chain;
 }
 
@@ -2125,6 +2125,12 @@ nla_put_failure:
 	return ret;
 }
 
+static void tfilter_put(struct tcf_proto *tp, void *fh)
+{
+	if (tp->ops->put && fh)
+		tp->ops->put(tp, fh);
+}
+
 static struct sk_buff *tfilter_notify_prep(struct net *net,
 					   struct sk_buff *oskb,
 					   struct nlmsghdr *n,
@@ -2207,6 +2213,7 @@ static int tfilter_del_notify(struct net *net, struct sk_buff *oskb,
 	if (IS_ERR(skb)) {
 		if (PTR_ERR(skb) != -EMSGSIZE) {
 			NL_SET_ERR_MSG(extack, "Failed to build del event notification");
+			tfilter_put(tp, fh);
 			return PTR_ERR(skb);
 		}
 		/* No notification can ever be built for this filter: drop
@@ -2245,12 +2252,6 @@ static void tfilter_notify_chain(struct net *net, struct sk_buff *oskb,
 	     tp; tp = tcf_get_next_proto(chain, tp))
 		tfilter_notify(net, oskb, n, tp, block, q, parent, NULL,
 			       event, false, true, extack);
-}
-
-static void tfilter_put(struct tcf_proto *tp, void *fh)
-{
-	if (tp->ops->put && fh)
-		tp->ops->put(tp, fh);
 }
 
 static bool is_qdisc_ingress(__u32 classid)

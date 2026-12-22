@@ -282,9 +282,6 @@ static int dpaa_netdev_init(struct net_device *net_dev,
 		return err;
 	}
 
-	/* start without the RUNNING flag, phylib controls it later */
-	netif_carrier_off(net_dev);
-
 	err = register_netdev(net_dev);
 	if (err < 0) {
 		dev_err(dev, "register_netdev() = %d\n", err);

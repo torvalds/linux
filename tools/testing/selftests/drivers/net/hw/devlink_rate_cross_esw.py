@@ -278,7 +278,7 @@ def test_tx_rates_on_cross_esw(cfg):
 def main() -> None:
     """Main function."""
 
-    with NetDrvEnv(__file__, nsim_test=False) as cfg:
+    with NetDrvEnv(__file__, sw_test=False) as cfg:
         cfg.devnl = DevlinkFamily()
 
         ksft_run(

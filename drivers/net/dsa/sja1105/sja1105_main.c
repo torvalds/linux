@@ -3100,6 +3100,9 @@ static int sja1105_setup(struct dsa_switch *ds)
 	ds->mtu_enforcement_ingress = true;
 	ds->assisted_learning_on_cpu_port = true;
 
+	/* MAXAGE is a 15-bit field in units of 10 ms */
+	ds->ageing_time_max = 0x7fff * 10;
+
 	return 0;
 
 out_devlink_teardown:

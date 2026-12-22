@@ -54,16 +54,21 @@ static struct bnxt_aux_device bnxt_aux_devices[__BNXT_AUXDEV_MAX] = {{
 	.name		= "fwctl",
 }};
 
-static void bnxt_fill_msix_vecs(struct bnxt *bp, struct bnxt_msix_entry *ent)
+static int bnxt_fill_msix_vecs(struct bnxt *bp, struct bnxt_msix_entry *ent)
 {
 	struct bnxt_en_dev *edev = bp->edev[BNXT_AUXDEV_RDMA];
 	int num_msix, i;
 
 	if (!edev->ulp_tbl->msix_requested) {
 		netdev_warn(bp->dev, "Requested MSI-X vectors insufficient\n");
-		return;
+		return 0;
 	}
 	num_msix = edev->ulp_tbl->msix_requested;
+	mutex_lock(&bp->irq_tbl_lock);
+	if (!bp->irq_tbl) {
+		mutex_unlock(&bp->irq_tbl_lock);
+		return -ENODEV;
+	}
 	for (i = 0; i < num_msix; i++) {
 		ent[i].vector = bp->irq_tbl[i].vector;
 		ent[i].ring_idx = i;
@@ -72,6 +77,8 @@ static void bnxt_fill_msix_vecs(struct bnxt *bp, struct bnxt_msix_entry *ent)
 		else
 			ent[i].db_offset = i * 0x80;
 	}
+	mutex_unlock(&bp->irq_tbl_lock);
+	return 0;
 }
 
 int bnxt_get_ulp_msix_num(struct bnxt *bp)
@@ -184,6 +191,7 @@ int bnxt_register_dev(struct bnxt_en_dev *edev,
 		}
 	}
 
+	edev->flags &= ~BNXT_EN_FLAG_ULP_STOPPED;
 	edev->ulp_tbl->msix_requested = bnxt_get_ulp_msix_num(bp);
 
 	bnxt_fill_msix_vecs(bp, edev->msix_entries);
@@ -204,6 +212,7 @@ void bnxt_unregister_dev(struct bnxt_en_dev *edev)
 	netdev_lock(dev);
 	mutex_lock(&edev->en_dev_lock);
 	edev->ulp_tbl->msix_requested = 0;
+	edev->flags &= ~BNXT_EN_FLAG_ULP_STOPPED;
 
 	if (ulp->max_async_event_id)
 		bnxt_hwrm_func_drv_rgtr(bp, NULL, 0, true);
@@ -334,9 +343,15 @@ void bnxt_ulp_start(struct bnxt *bp)
 			goto clear_flag_continue;
 		}
 
-		if (edev->ulp_tbl->msix_requested)
-			bnxt_fill_msix_vecs(bp, edev->msix_entries);
-
+		if (edev->ulp_tbl->msix_requested &&
+		    bnxt_fill_msix_vecs(bp, edev->msix_entries)) {
+			/* Stay stopped if there are no vectors */
+			mutex_unlock(&edev->en_dev_lock);
+			netdev_warn(bp->dev,
+				    "No IRQ vectors available for auxiliary device type %d during ULP start.\n",
+				    i);
+			continue;
+		}
 
 		adev = &aux_priv->aux_dev;
 		if (adev->dev.driver) {
@@ -400,7 +415,10 @@ void bnxt_ulp_irq_restart(struct bnxt *bp, int err)
 			ent = kzalloc_objs(*ent, ulp->msix_requested);
 			if (!ent)
 				return;
-			bnxt_fill_msix_vecs(bp, ent);
+			if (bnxt_fill_msix_vecs(bp, ent)) {
+				kfree(ent);
+				ent = NULL;
+			}
 		}
 		ops->ulp_irq_restart(ulp->handle, ent);
 		kfree(ent);

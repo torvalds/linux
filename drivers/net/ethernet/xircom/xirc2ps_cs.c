@@ -475,6 +475,7 @@ xirc2ps_probe(struct pcmcia_device *link)
 {
     struct net_device *dev;
     struct local_info *local;
+    int err;
 
     dev_dbg(&link->dev, "attach()\n");
 
@@ -496,7 +497,11 @@ xirc2ps_probe(struct pcmcia_device *link)
     dev->watchdog_timeo = TX_TIMEOUT;
     INIT_WORK(&local->tx_timeout_task, xirc2ps_tx_timeout_task);
 
-    return xirc2ps_config(link);
+    err = xirc2ps_config(link);
+    if (err)
+	free_netdev(dev);
+
+    return err;
 } /* xirc2ps_attach */
 
 static void

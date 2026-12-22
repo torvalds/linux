@@ -515,8 +515,6 @@ lio_vf_rep_create(struct octeon_device *oct)
 		ndev->netdev_ops = &lio_vf_rep_ndev_ops;
 
 		vf_rep = netdev_priv(ndev);
-		memset(vf_rep, 0, sizeof(*vf_rep));
-
 		vf_rep->ndev = ndev;
 		vf_rep->oct = oct;
 		vf_rep->parent_ndev = oct->props[0].netdev;

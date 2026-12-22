@@ -928,7 +928,7 @@ struct nxpwifi_adapter {
 	u8 fw_api_ver;
 	u8 fw_hotfix_ver;
 	u8 key_api_major_ver, key_api_minor_ver;
-	u8 max_sta_conn;
+	u8 max_p2p_conn, max_sta_conn;
 	struct memory_type_mapping *mem_type_mapping_tbl;
 	u8 num_mem_types;
 	bool scan_chan_gap_enabled;
@@ -960,6 +960,9 @@ struct nxpwifi_adapter {
 	bool chandef_valid;
 	struct cfg80211_chan_def chandef;
 	atomic_t uap_count;
+	/* RF test mode state, protected by mfg_lock */
+	struct mutex mfg_lock;
+	struct nxpwifi_mfg_state mfg;
 };
 
 void nxpwifi_process_tx_queue(struct nxpwifi_adapter *adapter);

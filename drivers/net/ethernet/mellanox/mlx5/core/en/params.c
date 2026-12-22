@@ -1144,20 +1144,23 @@ u32 mlx5e_choose_lro_timeout(struct mlx5_core_dev *mdev, u32 wanted_timeout)
 
 static u32 mlx5e_mpwrq_total_umr_wqebbs(struct mlx5_core_dev *mdev,
 					struct mlx5e_params *params,
-					struct mlx5e_rq_opt_param *rqo)
+					struct mlx5e_rq_opt_param *rqo,
+					u8 *max_umr_wqebbs)
 {
 	enum mlx5e_mpwrq_umr_mode umr_mode = mlx5e_mpwrq_umr_mode(mdev, rqo);
 	u8 page_shift = mlx5e_mpwrq_page_shift(mdev, rqo);
 	u8 umr_wqebbs;
 
 	umr_wqebbs = mlx5e_mpwrq_umr_wqebbs(mdev, page_shift, umr_mode);
+	*max_umr_wqebbs = max(*max_umr_wqebbs, umr_wqebbs);
 
 	return umr_wqebbs *
 	       (1 << mlx5e_mpwqe_get_log_rq_size(mdev, params, rqo));
 }
 
 static u32 mlx5e_max_xsk_wqebbs(struct mlx5_core_dev *mdev,
-				struct mlx5e_params *params)
+				struct mlx5e_params *params,
+				u8 *max_umr_wqebbs)
 {
 	struct mlx5e_rq_opt_param rqo = {0};
 	struct mlx5e_xsk_param xsk = {0};
@@ -1188,24 +1191,28 @@ static u32 mlx5e_max_xsk_wqebbs(struct mlx5_core_dev *mdev,
 		/* XSK aligned mode. */
 		xsk.chunk_size = 1 << frame_shift;
 		xsk.unaligned = false;
-		total_wqebbs = mlx5e_mpwrq_total_umr_wqebbs(mdev, params, &rqo);
+		total_wqebbs = mlx5e_mpwrq_total_umr_wqebbs(mdev, params, &rqo,
+							    max_umr_wqebbs);
 		max_xsk_wqebbs = max(max_xsk_wqebbs, total_wqebbs);
 
 		/* XSK unaligned mode, frame size is a power of two. */
 		xsk.unaligned = true;
-		total_wqebbs = mlx5e_mpwrq_total_umr_wqebbs(mdev, params, &rqo);
+		total_wqebbs = mlx5e_mpwrq_total_umr_wqebbs(mdev, params, &rqo,
+							    max_umr_wqebbs);
 		max_xsk_wqebbs = max(max_xsk_wqebbs, total_wqebbs);
 
 		/* XSK unaligned mode, frame size is not equal to stride
 		 * size.
 		 */
 		xsk.chunk_size -= 1;
-		total_wqebbs = mlx5e_mpwrq_total_umr_wqebbs(mdev, params, &rqo);
+		total_wqebbs = mlx5e_mpwrq_total_umr_wqebbs(mdev, params, &rqo,
+							    max_umr_wqebbs);
 		max_xsk_wqebbs = max(max_xsk_wqebbs, total_wqebbs);
 
 		/* XSK unaligned mode, frame size is a triple power of two. */
 		xsk.chunk_size = (1 << frame_shift) / 4 * 3;
-		total_wqebbs = mlx5e_mpwrq_total_umr_wqebbs(mdev, params, &rqo);
+		total_wqebbs = mlx5e_mpwrq_total_umr_wqebbs(mdev, params, &rqo,
+							    max_umr_wqebbs);
 		max_xsk_wqebbs = max(max_xsk_wqebbs, total_wqebbs);
 	}
 
@@ -1217,25 +1224,28 @@ static u8 mlx5e_build_icosq_log_wq_sz(struct mlx5_core_dev *mdev,
 				      struct mlx5e_rq_param *rq_param)
 {
 	u32 wqebbs, total_pages, useful_space;
+	u8 max_umr_wqebbs = 0;
 
 	/* MLX5_WQ_TYPE_CYCLIC */
 	if (params->rq_wq_type != MLX5_WQ_TYPE_LINKED_LIST_STRIDING_RQ)
 		return MLX5E_PARAMS_MINIMUM_LOG_SQ_SIZE;
 
 	/* UMR WQEs for the regular RQ. */
-	wqebbs = mlx5e_mpwrq_total_umr_wqebbs(mdev, params, NULL);
+	wqebbs = mlx5e_mpwrq_total_umr_wqebbs(mdev, params, NULL,
+					      &max_umr_wqebbs);
 
-	wqebbs += mlx5e_max_xsk_wqebbs(mdev, params);
+	wqebbs += mlx5e_max_xsk_wqebbs(mdev, params, &max_umr_wqebbs);
 
 	/* UMR WQEs don't cross the page boundary, they are padded with NOPs.
-	 * This padding is always smaller than the max WQE size. That gives us
-	 * at least (PAGE_SIZE - (max WQE size - MLX5_SEND_WQE_BB)) useful bytes
+	 * This padding is always smaller than the largest UMR WQE, the largest
+	 * WQE posted on this SQ. That gives us at least
+	 * (PAGE_SIZE - (max UMR WQE size - MLX5_SEND_WQE_BB)) useful bytes
 	 * per page. The number of pages is estimated as the total size of WQEs
 	 * divided by the useful space in page, rounding up. If some WQEs don't
 	 * fully fit into the useful space, they can occupy part of the padding,
 	 * which proves this estimation to be correct (reserve enough space).
 	 */
-	useful_space = PAGE_SIZE - mlx5e_get_max_sq_wqebbs(mdev) + MLX5_SEND_WQE_BB;
+	useful_space = PAGE_SIZE - (max_umr_wqebbs - 1) * MLX5_SEND_WQE_BB;
 	total_pages = DIV_ROUND_UP(wqebbs * MLX5_SEND_WQE_BB, useful_space);
 	wqebbs = total_pages * (PAGE_SIZE / MLX5_SEND_WQE_BB);
 

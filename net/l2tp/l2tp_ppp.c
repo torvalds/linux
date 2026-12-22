@@ -454,17 +454,6 @@ static struct proto pppol2tp_sk_proto = {
 	.obj_size = sizeof(struct pppox_sock),
 };
 
-static int pppol2tp_backlog_recv(struct sock *sk, struct sk_buff *skb)
-{
-	int rc;
-
-	rc = l2tp_udp_encap_recv(sk, skb);
-	if (rc)
-		kfree_skb(skb);
-
-	return NET_RX_SUCCESS;
-}
-
 /* socket() handler. Initialize a new struct sock.
  */
 static int pppol2tp_create(struct net *net, struct socket *sock, int kern)
@@ -482,7 +471,6 @@ static int pppol2tp_create(struct net *net, struct socket *sock, int kern)
 	sock->state  = SS_UNCONNECTED;
 	sock->ops    = &pppol2tp_ops;
 
-	sk->sk_backlog_rcv = pppol2tp_backlog_recv;
 	sk->sk_protocol	   = PX_PROTO_OL2TP;
 	sk->sk_family	   = PF_PPPOX;
 	sk->sk_state	   = PPPOX_NONE;
@@ -755,7 +743,8 @@ static int pppol2tp_connect(struct socket *sock, struct sockaddr_unsized *userva
 
 		session = l2tp_session_create(sizeof(struct pppol2tp_session),
 					      tunnel, info.session_id,
-					      info.peer_session_id, &cfg);
+					      info.peer_session_id, &cfg,
+					      THIS_MODULE);
 		if (IS_ERR(session)) {
 			error = PTR_ERR(session);
 			goto end;
@@ -855,7 +844,7 @@ static int pppol2tp_session_create(struct net *net, struct l2tp_tunnel *tunnel,
 	/* Allocate and initialize a new session context. */
 	session = l2tp_session_create(sizeof(struct pppol2tp_session),
 				      tunnel, session_id,
-				      peer_session_id, cfg);
+				      peer_session_id, cfg, THIS_MODULE);
 	if (IS_ERR(session)) {
 		error = PTR_ERR(session);
 		goto err;
@@ -1709,6 +1698,7 @@ static const struct pppox_proto pppol2tp_proto = {
 #ifdef CONFIG_L2TP_V3
 
 static const struct l2tp_nl_cmd_ops pppol2tp_nl_cmd_ops = {
+	.owner		= THIS_MODULE,
 	.session_create	= pppol2tp_session_create,
 	.session_delete	= l2tp_session_delete,
 };

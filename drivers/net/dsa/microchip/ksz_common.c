@@ -2798,6 +2798,15 @@ int ksz_port_bridge_join(struct dsa_switch *ds, int port,
 			 bool *tx_fwd_offload,
 			 struct netlink_ext_ack *extack)
 {
+	struct ksz_device *dev = ds->priv;
+
+	/* See ksz9477_hsr_join() */
+	if (dev->hsr_ports) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Bridge offload not supported while HSR is offloaded");
+		return -EOPNOTSUPP;
+	}
+
 	/* port_stp_state_set() will be called after to put the port in
 	 * appropriate state so there is no need to do anything.
 	 */

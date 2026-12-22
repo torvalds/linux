@@ -146,7 +146,8 @@ static int sonic_probe1(struct net_device *dev)
 	if (known_revisions[i] == 0xffff) {
 		pr_info("SONIC ethernet controller not found (0x%4x)\n",
 			silicon_revision);
-		return -ENODEV;
+		err = -ENODEV;
+		goto out;
 	}
 
 	/*
@@ -187,7 +188,7 @@ static int sonic_probe1(struct net_device *dev)
 
 	return 0;
 out:
-	release_region(dev->base_addr, SONIC_MEM_SIZE);
+	release_mem_region(dev->base_addr, SONIC_MEM_SIZE);
 	return err;
 }
 
@@ -238,7 +239,7 @@ undo_probe1:
 	dma_free_coherent(lp->device,
 			  SIZEOF_SONIC_DESC * SONIC_BUS_SCALE(lp->dma_bitmode),
 			  lp->descriptors, lp->descriptors_laddr);
-	release_region(dev->base_addr, SONIC_MEM_SIZE);
+	release_mem_region(dev->base_addr, SONIC_MEM_SIZE);
 out:
 	free_netdev(dev);
 
@@ -258,7 +259,7 @@ static void xtsonic_device_remove(struct platform_device *pdev)
 	dma_free_coherent(lp->device,
 			  SIZEOF_SONIC_DESC * SONIC_BUS_SCALE(lp->dma_bitmode),
 			  lp->descriptors, lp->descriptors_laddr);
-	release_region (dev->base_addr, SONIC_MEM_SIZE);
+	release_mem_region(dev->base_addr, SONIC_MEM_SIZE);
 	free_netdev(dev);
 }
 

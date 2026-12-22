@@ -143,6 +143,13 @@ struct netlink_ext_ack {
 		NL_SET_ERR_MSG_MOD((extack), msg);	\
 } while (0)
 
+#define NL_SET_ERR_MSG_FMT_WEAK(extack, fmt, args...) do {	\
+	struct netlink_ext_ack *__extack_weak = (extack);	\
+								\
+	if (__extack_weak && !__extack_weak->_msg)		\
+		NL_SET_ERR_MSG_FMT(__extack_weak, fmt, ##args);	\
+} while (0)
+
 #define NL_SET_BAD_ATTR_POLICY(extack, attr, pol) do {	\
 	if ((extack)) {					\
 		(extack)->bad_attr = (attr);		\

@@ -62,11 +62,28 @@ struct iosm_cdev *ipc_port_init(struct iosm_imem *ipc_imem,
 	ipc_port->chl_id = chl_id;
 	ipc_port->ipc_imem = ipc_imem;
 
-	ipc_port->iosm_port = wwan_create_port(ipc_port->dev, port_type,
-					       &ipc_wwan_ctrl_ops, NULL,
-					       ipc_port);
+	ipc_port->iosm_port = wwan_alloc_port(ipc_port->dev, port_type,
+					      &ipc_wwan_ctrl_ops, NULL,
+					      ipc_port);
+	if (IS_ERR(ipc_port->iosm_port)) {
+		kfree(ipc_port);
+		return NULL;
+	}
 
 	return ipc_port;
+}
+
+int ipc_port_register(struct iosm_cdev *ipc_port)
+{
+	int ret;
+
+	ret = wwan_register_port(ipc_port->iosm_port);
+	if (ret) {
+		wwan_release_port(ipc_port->iosm_port);
+		kfree(ipc_port);
+	}
+
+	return ret;
 }
 
 /* Port deinit func */

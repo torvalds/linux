@@ -264,7 +264,8 @@
 #define RTL_8221B				0x001cc840
 #define RTL_8221B_VB_CG				0x001cc849
 #define RTL_8221B_VM_CG				0x001cc84a
-#define RTL_8251B				0x001cc862
+#define RTL_8251BE				0x001cc862
+#define RTL_8251B				0x001cc86a
 #define RTL_8261C				0x001cc890
 #define RTL_8261C_CG				0x001cc898
 #define RTL_8261CE_CG				0x001cc899
@@ -2907,7 +2908,7 @@ static int rtl_internal_nbaset_match_phy_device(struct phy_device *phydev,
 	switch (phydev->phy_id) {
 	case RTL_GENERIC_PHYID:
 	case RTL_8221B:
-	case RTL_8251B:
+	case RTL_8251BE:
 	case RTL_8261C:
 	case 0x001cc841:
 		break;
@@ -2918,10 +2919,27 @@ static int rtl_internal_nbaset_match_phy_device(struct phy_device *phydev,
 	return rtlgen_supports_2_5gbps(phydev) && !rtlgen_supports_mmd(phydev);
 }
 
+static int rtl8251be_c45_match_phy_device(struct phy_device *phydev,
+					  const struct phy_driver *phydrv)
+{
+	return rtlgen_is_c45_match(phydev, RTL_8251BE, true);
+}
+
 static int rtl8251b_c45_match_phy_device(struct phy_device *phydev,
 					 const struct phy_driver *phydrv)
 {
 	return rtlgen_is_c45_match(phydev, RTL_8251B, true);
+}
+
+static int rtl8251b_c45_probe(struct phy_device *phydev)
+{
+	/* The PHY reports Clause 22 registers in devices-in-package, but the
+	 * MDIO bus may only support Clause 45. Clear the bit so that phylib
+	 * restarts autonegotiation through MMD 7.
+	 */
+	phydev->c45_ids.devices_in_package &= ~MDIO_DEVS_C22PRESENT;
+
+	return 0;
 }
 
 static int rtlgen_resume(struct phy_device *phydev)
@@ -3399,8 +3417,8 @@ static struct phy_driver realtek_drvs[] = {
 		.led_hw_control_get = rtl822xb_led_hw_control_get,
 		.led_hw_control_set = rtl822xb_led_hw_control_set,
 	}, {
-		.match_phy_device = rtl8251b_c45_match_phy_device,
-		.name		= "RTL8251B 5Gbps PHY",
+		.match_phy_device = rtl8251be_c45_match_phy_device,
+		.name		= "RTL8251BE 5Gbps PHY",
 		.probe		= rtl822x_probe,
 		.get_features	= rtl822x_get_features,
 		.config_aneg	= rtl822x_config_aneg,
@@ -3409,6 +3427,15 @@ static struct phy_driver realtek_drvs[] = {
 		.resume		= rtlgen_resume,
 		.read_page	= rtl821x_read_page,
 		.write_page	= rtl821x_write_page,
+	}, {
+		.match_phy_device = rtl8251b_c45_match_phy_device,
+		.name		= "RTL8251B 5Gbps PHY",
+		.probe		= rtl8251b_c45_probe,
+		.get_features	= rtl822x_c45_get_features,
+		.config_aneg	= rtl822x_c45_config_aneg,
+		.read_status	= rtl822x_c45_read_status,
+		.suspend	= genphy_c45_pma_suspend,
+		.resume		= rtlgen_c45_resume,
 	}, {
 		.match_phy_device = rtl_internal_nbaset_match_phy_device,
 		.name		= "Realtek Internal NBASE-T PHY",

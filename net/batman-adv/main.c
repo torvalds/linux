@@ -216,6 +216,8 @@ int batadv_mesh_init(struct net_device *mesh_iface)
 	INIT_HLIST_HEAD(&bat_priv->mcast.want_all_unsnoopables_list);
 	INIT_HLIST_HEAD(&bat_priv->mcast.want_all_ipv4_list);
 	INIT_HLIST_HEAD(&bat_priv->mcast.want_all_ipv6_list);
+	INIT_HLIST_HEAD(&bat_priv->mcast.want_all_rtr4_list);
+	INIT_HLIST_HEAD(&bat_priv->mcast.want_all_rtr6_list);
 #endif
 	INIT_LIST_HEAD(&bat_priv->tt.changes_list);
 	INIT_HLIST_HEAD(&bat_priv->tt.req_list);
@@ -555,7 +557,7 @@ err_put:
  * batadv_recv_handler_init() - initialise the RX handler dispatch table
  *
  * Initialise all entries of the RX handler table as either "unhandled" or with
- * protocol indepentend handlers, and perform compile-time size sanity checks on
+ * protocol independent handlers, and perform compile-time size sanity checks on
  * all on-wire packet structs.
  */
 static void batadv_recv_handler_init(void)

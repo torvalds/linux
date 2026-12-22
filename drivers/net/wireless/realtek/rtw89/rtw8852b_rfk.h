@@ -7,6 +7,7 @@
 
 #include "core.h"
 
+void rtw8852b_lck_check(struct rtw89_dev *rtwdev);
 void rtw8852b_rck(struct rtw89_dev *rtwdev);
 void rtw8852b_dack(struct rtw89_dev *rtwdev, enum rtw89_chanctx_idx chanctx_idx);
 void rtw8852b_iqk(struct rtw89_dev *rtwdev, enum rtw89_phy_idx phy_idx,

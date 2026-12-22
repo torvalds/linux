@@ -138,6 +138,8 @@ extern struct sctp_globals {
 #define sctp_transport_hashtable	(sctp_globals.transport_hashtable)
 #define sctp_checksum_disable		(sctp_globals.checksum_disable)
 
+#define SCTP_EP_INITIAL_HASHSIZE	64
+
 /* SCTP Socket type: UDP or TCP style. */
 enum sctp_socket_type {
 	SCTP_SOCKET_UDP = 0,

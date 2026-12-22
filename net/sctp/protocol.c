@@ -1550,14 +1550,14 @@ static __init int sctp_init(void)
 	order = min(order, max_entry_order);
 
 	/* Allocate and initialize the endpoint hash table.  */
-	sctp_ep_hashsize = 64;
 	sctp_ep_hashtable =
-		kmalloc_objs(struct sctp_hashbucket, 64);
+		kmalloc_objs(*sctp_ep_hashtable, SCTP_EP_INITIAL_HASHSIZE);
 	if (!sctp_ep_hashtable) {
 		pr_err("Failed endpoint_hash alloc\n");
 		status = -ENOMEM;
 		goto err_ehash_alloc;
 	}
+	sctp_ep_hashsize = SCTP_EP_INITIAL_HASHSIZE;
 	for (i = 0; i < sctp_ep_hashsize; i++) {
 		rwlock_init(&sctp_ep_hashtable[i].lock);
 		INIT_HLIST_HEAD(&sctp_ep_hashtable[i].chain);

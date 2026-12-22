@@ -98,6 +98,65 @@ out:
 		*control_flags |= IWL_PRPH_SCRATCH_EARLY_DEBUG_EN | dbg_flags;
 }
 
+static void iwl_trans_pcie_free_fseq(struct iwl_trans *trans,
+				     struct iwl_prph_scratch *prph_scratch)
+{
+	struct iwl_trans_pcie *trans_pcie = IWL_TRANS_GET_PCIE_TRANS(trans);
+
+	if (prph_scratch) {
+		for (int i = 0; i < ARRAY_SIZE(prph_scratch->dram.fseq_img); i++)
+			prph_scratch->dram.fseq_img[i] = 0;
+	}
+
+	for (int i = 0; i < trans_pcie->fseq_count; i++) {
+		struct iwl_dram_data *fseq = &trans_pcie->fseq[i];
+
+		if (!fseq->block)
+			continue;
+
+		dma_free_coherent(trans->dev, fseq->size, fseq->block,
+				  fseq->physical);
+	}
+	trans_pcie->fseq_count = 0;
+	kfree(trans_pcie->fseq);
+	trans_pcie->fseq = NULL;
+}
+
+static int iwl_trans_pcie_set_fseq(struct iwl_trans *trans,
+				   const struct fw_img *img,
+				   struct iwl_prph_scratch *prph_scratch)
+{
+	struct iwl_trans_pcie *trans_pcie = IWL_TRANS_GET_PCIE_TRANS(trans);
+
+	if (WARN_ON_ONCE(trans_pcie->fseq_count))
+		iwl_trans_pcie_free_fseq(trans, prph_scratch);
+
+	if (img->num_sec >= ARRAY_SIZE(prph_scratch->dram.fseq_img))
+		return -EINVAL;
+
+	trans_pcie->fseq = kcalloc(img->num_sec, sizeof(*trans_pcie->fseq),
+				   GFP_KERNEL);
+	if (!trans_pcie->fseq)
+		return -ENOMEM;
+	trans_pcie->fseq_count = img->num_sec;
+
+	for (int i = 0; i < img->num_sec; i++) {
+		struct iwl_dram_data *fseq = &trans_pcie->fseq[i];
+		int err;
+
+		err = iwl_pcie_ctxt_info_alloc_dma(trans, img->sec[i].data,
+						   img->sec[i].len, fseq);
+		if (err) {
+			iwl_trans_pcie_free_fseq(trans, prph_scratch);
+			return err;
+		}
+
+		prph_scratch->dram.fseq_img[i] = cpu_to_le64(fseq->physical);
+	}
+
+	return 0;
+}
+
 int iwl_pcie_ctxt_info_v2_alloc(struct iwl_trans *trans,
 				const struct iwl_fw *fw,
 				const struct fw_img *img)
@@ -190,7 +249,6 @@ int iwl_pcie_ctxt_info_v2_alloc(struct iwl_trans *trans,
 	iwl_pcie_ctxt_info_dbg_enable(trans, &prph_sc_ctrl->hwm_cfg,
 				      &control_flags);
 	prph_sc_ctrl->control.control_flags = cpu_to_le32(control_flags);
-	prph_sc_ctrl->control.control_flags_ext = cpu_to_le32(control_flags_ext);
 
 	/* initialize the Step equalizer data */
 	prph_sc_ctrl->step_cfg.mbx_addr_0 =
@@ -202,6 +260,17 @@ int iwl_pcie_ctxt_info_v2_alloc(struct iwl_trans *trans,
 	ret = iwl_pcie_init_fw_sec(trans, img, &prph_scratch->dram.common);
 	if (ret)
 		goto err_free_prph_scratch;
+
+	if (trans->conf.fseq_img && trans->conf.fseq_img->num_sec) {
+		ret = iwl_trans_pcie_set_fseq(trans, trans->conf.fseq_img,
+					      prph_scratch);
+		if (ret)
+			goto err_free_prph_scratch;
+
+		control_flags_ext |= IWL_PRPH_SCRATCH_EXT_EXT_FSEQ;
+	}
+
+	prph_sc_ctrl->control.control_flags_ext = cpu_to_le32(control_flags_ext);
 
 	/* Allocate prph information
 	 * currently we don't assign to the prph info anything, but it would get
@@ -298,6 +367,7 @@ err_free_prph_info:
 	trans_pcie->prph_info = NULL;
 
 err_free_prph_scratch:
+	iwl_trans_pcie_free_fseq(trans, prph_scratch);
 	dma_free_coherent(trans->dev,
 			  sizeof(*prph_scratch),
 			prph_scratch,
@@ -338,6 +408,9 @@ void iwl_pcie_ctxt_info_v2_free(struct iwl_trans *trans, bool alive)
 
 	iwl_pcie_ctxt_info_free_fw_img(trans);
 
+	/* free the FSEQ image, no longer needed after alive */
+	iwl_trans_pcie_free_fseq(trans, trans_pcie->prph_scratch);
+
 	if (alive)
 		return;
 
@@ -364,9 +437,9 @@ void iwl_pcie_ctxt_info_v2_free(struct iwl_trans *trans, bool alive)
 	trans_pcie->prph_info = NULL;
 }
 
-static int iwl_pcie_load_payloads_contig(struct iwl_trans *trans,
-					 const struct iwl_pnvm_image *pnvm_data,
-					 struct iwl_dram_data *dram)
+static int iwl_pcie_alloc_payloads_contig(struct iwl_trans *trans,
+					  const struct iwl_pnvm_image *pnvm_data,
+					  struct iwl_dram_data *dram)
 {
 	u32 len, len0, len1;
 
@@ -398,7 +471,7 @@ static int iwl_pcie_load_payloads_contig(struct iwl_trans *trans,
 	return 0;
 }
 
-static int iwl_pcie_load_payloads_segments
+static int iwl_pcie_alloc_payloads_segments
 				(struct iwl_trans *trans,
 				 struct iwl_dram_regions *dram_regions,
 				 const struct iwl_pnvm_image *pnvm_data)
@@ -453,9 +526,54 @@ static int iwl_pcie_load_payloads_segments
 
 }
 
-int iwl_trans_pcie_ctx_info_v2_load_pnvm(struct iwl_trans *trans,
-					 const struct iwl_pnvm_image *pnvm_payloads,
-					 const struct iwl_ucode_capabilities *capa)
+static int
+iwl_pcie_ctx_info_v2_alloc_reduce_power(struct iwl_trans *trans,
+					const struct iwl_pnvm_image *payloads)
+{
+	struct iwl_trans_pcie *trans_pcie = IWL_TRANS_GET_PCIE_TRANS(trans);
+	struct iwl_prph_scratch_ctrl_cfg *prph_sc_ctrl =
+		&trans_pcie->prph_scratch->ctrl_cfg;
+	struct iwl_dram_regions *dram_regions = &trans_pcie->reduced_tables_data;
+	int ret = 0;
+
+	/* only allocate the DRAM if not allocated yet */
+	if (trans->reduce_power_allocated)
+		return 0;
+
+	if (trans->mac_cfg->device_family < IWL_DEVICE_FAMILY_AX210)
+		return 0;
+
+	if (WARN_ON(prph_sc_ctrl->reduce_power_cfg.size))
+		return -EBUSY;
+
+	if (!payloads->n_chunks) {
+		IWL_DEBUG_FW(trans, "no payloads\n");
+		return -EINVAL;
+	}
+
+	/* save payloads in several DRAM sections */
+	if (trans->conf.fragmented_pnvm) {
+		ret = iwl_pcie_alloc_payloads_segments(trans,
+						       dram_regions,
+						       payloads);
+		if (!ret)
+			trans->reduce_power_allocated = true;
+	} else {
+		/* save only in one DRAM section */
+		ret = iwl_pcie_alloc_payloads_contig(trans, payloads,
+						     &dram_regions->drams[0]);
+		if (!ret) {
+			dram_regions->n_regions = 1;
+			trans->reduce_power_allocated = true;
+		}
+	}
+
+	return ret;
+}
+
+int iwl_trans_pcie_ctx_info_v2_alloc_pnvm(struct iwl_trans *trans,
+					  const struct iwl_pnvm_image *payloads,
+					  bool reduce_power)
 {
 	struct iwl_trans_pcie *trans_pcie = IWL_TRANS_GET_PCIE_TRANS(trans);
 	struct iwl_prph_scratch_ctrl_cfg *prph_sc_ctrl =
@@ -463,8 +581,11 @@ int iwl_trans_pcie_ctx_info_v2_load_pnvm(struct iwl_trans *trans,
 	struct iwl_dram_regions *dram_regions = &trans_pcie->pnvm_data;
 	int ret = 0;
 
+	if (reduce_power)
+		return iwl_pcie_ctx_info_v2_alloc_reduce_power(trans, payloads);
+
 	/* only allocate the DRAM if not allocated yet */
-	if (trans->pnvm_loaded)
+	if (trans->pnvm_allocated)
 		return 0;
 
 	if (WARN_ON(prph_sc_ctrl->pnvm_cfg.pnvm_size))
@@ -473,25 +594,25 @@ int iwl_trans_pcie_ctx_info_v2_load_pnvm(struct iwl_trans *trans,
 	if (trans->mac_cfg->device_family < IWL_DEVICE_FAMILY_AX210)
 		return 0;
 
-	if (!pnvm_payloads->n_chunks) {
+	if (!payloads->n_chunks) {
 		IWL_DEBUG_FW(trans, "no payloads\n");
 		return -EINVAL;
 	}
 
 	/* save payloads in several DRAM sections */
-	if (fw_has_capa(capa, IWL_UCODE_TLV_CAPA_FRAGMENTED_PNVM_IMG)) {
-		ret = iwl_pcie_load_payloads_segments(trans,
-						      dram_regions,
-						      pnvm_payloads);
+	if (trans->conf.fragmented_pnvm) {
+		ret = iwl_pcie_alloc_payloads_segments(trans,
+						       dram_regions,
+						       payloads);
 		if (!ret)
-			trans->pnvm_loaded = true;
+			trans->pnvm_allocated = true;
 	} else {
 		/* save only in one DRAM section */
-		ret = iwl_pcie_load_payloads_contig(trans, pnvm_payloads,
-						    &dram_regions->drams[0]);
+		ret = iwl_pcie_alloc_payloads_contig(trans, payloads,
+						     &dram_regions->drams[0]);
 		if (!ret) {
 			dram_regions->n_regions = 1;
-			trans->pnvm_loaded = true;
+			trans->pnvm_allocated = true;
 		}
 	}
 
@@ -535,61 +656,18 @@ static void iwl_pcie_set_contig_pnvm(struct iwl_trans *trans)
 		cpu_to_le32(trans_pcie->pnvm_data.drams[0].size);
 }
 
-void iwl_trans_pcie_ctx_info_v2_set_pnvm(struct iwl_trans *trans,
-					 const struct iwl_ucode_capabilities *capa)
+static void iwl_trans_pcie_ctx_info_v2_set_pnvm(struct iwl_trans *trans)
 {
 	if (trans->mac_cfg->device_family < IWL_DEVICE_FAMILY_AX210)
 		return;
 
-	if (fw_has_capa(capa, IWL_UCODE_TLV_CAPA_FRAGMENTED_PNVM_IMG))
+	if (!trans->pnvm_allocated)
+		return;
+
+	if (trans->conf.fragmented_pnvm)
 		iwl_pcie_set_pnvm_segments(trans);
 	else
 		iwl_pcie_set_contig_pnvm(trans);
-}
-
-int iwl_trans_pcie_ctx_info_v2_load_reduce_power(struct iwl_trans *trans,
-						 const struct iwl_pnvm_image *payloads,
-						 const struct iwl_ucode_capabilities *capa)
-{
-	struct iwl_trans_pcie *trans_pcie = IWL_TRANS_GET_PCIE_TRANS(trans);
-	struct iwl_prph_scratch_ctrl_cfg *prph_sc_ctrl =
-		&trans_pcie->prph_scratch->ctrl_cfg;
-	struct iwl_dram_regions *dram_regions = &trans_pcie->reduced_tables_data;
-	int ret = 0;
-
-	/* only allocate the DRAM if not allocated yet */
-	if (trans->reduce_power_loaded)
-		return 0;
-
-	if (trans->mac_cfg->device_family < IWL_DEVICE_FAMILY_AX210)
-		return 0;
-
-	if (WARN_ON(prph_sc_ctrl->reduce_power_cfg.size))
-		return -EBUSY;
-
-	if (!payloads->n_chunks) {
-		IWL_DEBUG_FW(trans, "no payloads\n");
-		return -EINVAL;
-	}
-
-	/* save payloads in several DRAM sections */
-	if (fw_has_capa(capa, IWL_UCODE_TLV_CAPA_FRAGMENTED_PNVM_IMG)) {
-		ret = iwl_pcie_load_payloads_segments(trans,
-						      dram_regions,
-						      payloads);
-		if (!ret)
-			trans->reduce_power_loaded = true;
-	} else {
-		/* save only in one DRAM section */
-		ret = iwl_pcie_load_payloads_contig(trans, payloads,
-						    &dram_regions->drams[0]);
-		if (!ret) {
-			dram_regions->n_regions = 1;
-			trans->reduce_power_loaded = true;
-		}
-	}
-
-	return ret;
 }
 
 static void iwl_pcie_set_reduce_power_segments(struct iwl_trans *trans)
@@ -617,16 +695,24 @@ static void iwl_pcie_set_contig_reduce_power(struct iwl_trans *trans)
 		cpu_to_le32(trans_pcie->reduced_tables_data.drams[0].size);
 }
 
-void
-iwl_trans_pcie_ctx_info_v2_set_reduce_power(struct iwl_trans *trans,
-					    const struct iwl_ucode_capabilities *capa)
+static void iwl_trans_pcie_ctx_info_v2_set_reduce_power(struct iwl_trans *trans)
 {
 	if (trans->mac_cfg->device_family < IWL_DEVICE_FAMILY_AX210)
 		return;
 
-	if (fw_has_capa(capa, IWL_UCODE_TLV_CAPA_FRAGMENTED_PNVM_IMG))
+	if (!trans->reduce_power_allocated)
+		return;
+
+	if (trans->conf.fragmented_pnvm)
 		iwl_pcie_set_reduce_power_segments(trans);
 	else
 		iwl_pcie_set_contig_reduce_power(trans);
 }
 
+void iwl_trans_pcie_kick_pnvm(struct iwl_trans *trans)
+{
+	iwl_trans_pcie_ctx_info_v2_set_pnvm(trans);
+	iwl_trans_pcie_ctx_info_v2_set_reduce_power(trans);
+	iwl_trans_write_umac_prph(trans, UREG_DOORBELL_TO_ISR6,
+				  UREG_DOORBELL_TO_ISR6_PNVM);
+}

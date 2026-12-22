@@ -43,6 +43,7 @@ void
 devlink_nl_post_doit_parent_dev_optional(const struct genl_split_ops *ops,
 					 struct sk_buff *skb,
 					 struct genl_info *info);
+int devlink_nl_get_pre_dumpit(struct netlink_callback *cb);
 
 int devlink_nl_get_doit(struct sk_buff *skb, struct genl_info *info);
 int devlink_nl_get_dumpit(struct sk_buff *skb, struct netlink_callback *cb);

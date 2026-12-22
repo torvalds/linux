@@ -227,7 +227,7 @@ EXPORT_SYMBOL_GPL(wwan_put_debugfs_dir);
 /* This function allocates and registers a new WWAN device OR if a WWAN device
  * already exist for the given parent, it gets a reference and return it.
  * This function is not exported (for now), it is called indirectly via
- * wwan_create_port().
+ * wwan_alloc_port().
  */
 static struct wwan_device *wwan_create_dev(struct device *parent)
 {
@@ -621,15 +621,14 @@ static void wwan_port_unregister_gnss(struct wwan_port *port)
 }
 #endif
 
-struct wwan_port *wwan_create_port(struct device *parent,
-				   enum wwan_port_type type,
-				   const struct wwan_port_ops *ops,
-				   struct wwan_port_caps *caps,
-				   void *drvdata)
+struct wwan_port *wwan_alloc_port(struct device *parent,
+				  enum wwan_port_type type,
+				  const struct wwan_port_ops *ops,
+				  struct wwan_port_caps *caps,
+				  void *drvdata)
 {
 	struct wwan_device *wwandev;
 	struct wwan_port *port;
-	int err;
 
 	if (type > WWAN_PORT_MAX || !ops)
 		return ERR_PTR(-EINVAL);
@@ -643,8 +642,8 @@ struct wwan_port *wwan_create_port(struct device *parent,
 
 	port = kzalloc_obj(*port);
 	if (!port) {
-		err = -ENOMEM;
-		goto error_wwandev_remove;
+		wwan_remove_dev(wwandev);
+		return ERR_PTR(-ENOMEM);
 	}
 
 	port->type = type;
@@ -664,22 +663,50 @@ struct wwan_port *wwan_create_port(struct device *parent,
 	dev_set_drvdata(&port->dev, drvdata);
 	device_initialize(&port->dev);
 
-	if (port->type == WWAN_PORT_NMEA)
-		err = wwan_port_register_gnss(port);
-	else
-		err = wwan_port_register_wwan(port);
+	return port;
+}
+EXPORT_SYMBOL_GPL(wwan_alloc_port);
 
-	if (err)
-		goto error_put_device;
+int wwan_register_port(struct wwan_port *port)
+{
+	if (port->type == WWAN_PORT_NMEA)
+		return wwan_port_register_gnss(port);
+
+	return wwan_port_register_wwan(port);
+}
+EXPORT_SYMBOL_GPL(wwan_register_port);
+
+void wwan_release_port(struct wwan_port *port)
+{
+	struct wwan_device *wwandev = to_wwan_dev(port->dev.parent);
+
+	put_device(&port->dev);
+
+	/* Release related wwan device */
+	wwan_remove_dev(wwandev);
+}
+EXPORT_SYMBOL_GPL(wwan_release_port);
+
+struct wwan_port *wwan_create_port(struct device *parent,
+				   enum wwan_port_type type,
+				   const struct wwan_port_ops *ops,
+				   struct wwan_port_caps *caps,
+				   void *drvdata)
+{
+	struct wwan_port *port;
+	int err;
+
+	port = wwan_alloc_port(parent, type, ops, caps, drvdata);
+	if (IS_ERR(port))
+		return port;
+
+	err = wwan_register_port(port);
+	if (err) {
+		wwan_release_port(port);
+		return ERR_PTR(err);
+	}
 
 	return port;
-
-error_put_device:
-	put_device(&port->dev);
-error_wwandev_remove:
-	wwan_remove_dev(wwandev);
-
-	return ERR_PTR(err);
 }
 EXPORT_SYMBOL_GPL(wwan_create_port);
 
@@ -716,8 +743,6 @@ static void wwan_port_drop_dtr_rts(struct wwan_port *port, bool hupcl_only)
 
 void wwan_remove_port(struct wwan_port *port)
 {
-	struct wwan_device *wwandev = to_wwan_dev(port->dev.parent);
-
 	mutex_lock(&port->ops_lock);
 	if (port->start_count) {
 		wwan_port_drop_dtr_rts(port, false);
@@ -735,10 +760,7 @@ void wwan_remove_port(struct wwan_port *port)
 	else
 		wwan_port_unregister_wwan(port);
 
-	put_device(&port->dev);
-
-	/* Release related wwan device */
-	wwan_remove_dev(wwandev);
+	wwan_release_port(port);
 }
 EXPORT_SYMBOL_GPL(wwan_remove_port);
 

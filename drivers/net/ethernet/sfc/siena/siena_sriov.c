@@ -1007,7 +1007,7 @@ static void efx_siena_sriov_reset_vf(struct siena_vf *vf,
 
 static void efx_siena_sriov_reset_vf_work(struct work_struct *work)
 {
-	struct siena_vf *vf = container_of(work, struct siena_vf, req);
+	struct siena_vf *vf = container_of(work, struct siena_vf, reset_work);
 	struct efx_nic *efx = vf->efx;
 	struct efx_buffer buf;
 

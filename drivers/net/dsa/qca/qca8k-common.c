@@ -6,6 +6,7 @@
  * Copyright (c) 2016 John Crispin <john@phrozen.org>
  */
 
+#include <linux/etherdevice.h>
 #include <linux/netdevice.h>
 #include <net/dsa.h>
 #include <linux/if_bridge.h>
@@ -101,7 +102,7 @@ const struct regmap_access_table qca8k_readable_table = {
 	.n_yes_ranges = ARRAY_SIZE(qca8k_readable_ranges),
 };
 
-static int qca8k_busy_wait(struct qca8k_priv *priv, u32 reg, u32 mask)
+int qca8k_busy_wait(struct qca8k_priv *priv, u32 reg, u32 mask)
 {
 	u32 val;
 
@@ -849,6 +850,11 @@ int qca8k_port_fdb_dump(struct dsa_switch *ds, int port,
 	while (cnt-- && !qca8k_fdb_next(priv, &_fdb, port)) {
 		if (!_fdb.aging)
 			break;
+		/* The ATU is shared by FDB and MDB entries, "bridge fdb show"
+		 * only wants to see unicast addresses
+		 */
+		if (is_multicast_ether_addr(_fdb.mac))
+			continue;
 		is_static = (_fdb.aging == QCA8K_ATU_STATUS_STATIC);
 		ret = cb(_fdb.mac, _fdb.vid, is_static, data);
 		if (ret)

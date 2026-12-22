@@ -68,8 +68,9 @@ static void batadv_tvlv_handler_put(struct batadv_tvlv_handler *tvlv_handler)
  * @version: tvlv handler version to look for
  *
  * Return: tvlv handler if found or NULL otherwise.
+ * The returned object has an increased refcounter.
  */
-static struct batadv_tvlv_handler *
+static struct batadv_tvlv_handler * __must_check
 batadv_tvlv_handler_get(struct batadv_priv *bat_priv, u8 type, u8 version)
 {
 	struct batadv_tvlv_handler *tvlv_handler = NULL;
@@ -131,9 +132,11 @@ static void batadv_tvlv_container_put(struct batadv_tvlv_container *tvlv)
  * (tvlv.container_list_lock).
  *
  * Return: tvlv container if found or NULL otherwise.
+ * The returned object has an increased refcounter.
  */
-static struct batadv_tvlv_container *
+static struct batadv_tvlv_container * __must_check
 batadv_tvlv_container_get(struct batadv_priv *bat_priv, u8 type, u8 version)
+	__must_hold(&bat_priv->tvlv.container_list_lock)
 {
 	struct batadv_tvlv_container *tvlv = NULL;
 	struct batadv_tvlv_container *tvlv_tmp;
@@ -166,6 +169,7 @@ batadv_tvlv_container_get(struct batadv_priv *bat_priv, u8 type, u8 version)
  * Return: size of all currently registered tvlv containers in bytes.
  */
 static size_t batadv_tvlv_container_list_size(struct batadv_priv *bat_priv)
+	__must_hold(&bat_priv->tvlv.container_list_lock)
 {
 	struct batadv_tvlv_container *tvlv;
 	size_t tvlv_len = 0;
@@ -191,6 +195,7 @@ static size_t batadv_tvlv_container_list_size(struct batadv_priv *bat_priv)
  */
 static void batadv_tvlv_container_remove(struct batadv_priv *bat_priv,
 					 struct batadv_tvlv_container *tvlv)
+	__must_hold(&bat_priv->tvlv.container_list_lock)
 {
 	lockdep_assert_held(&bat_priv->tvlv.container_list_lock);
 
@@ -463,7 +468,7 @@ static int batadv_tvlv_call_handler(struct batadv_priv *bat_priv,
  * (returned header + 1) and is ntohs(hdr->len) bytes long.
  *
  * Return: pointer to the next tvlv container header, or NULL if no further
- * complete container is present in the buffer.
+ * complete container is present in the buffer or its content length is odd.
  */
 static struct batadv_tvlv_hdr *batadv_tvlv_hdr_next(void **tvlv_value, u16 *tvlv_value_len)
 {
@@ -724,6 +729,9 @@ void batadv_tvlv_handler_unregister(struct batadv_priv *bat_priv,
  * @version: tvlv version
  * @tvlv_value: tvlv content
  * @tvlv_value_len: tvlv content length
+ *
+ * The packet is not sent when the tvlv header and the tvlv content don't fit
+ * in the 16 bit tvlv_len of the unicast tvlv packet.
  */
 void batadv_tvlv_unicast_send(struct batadv_priv *bat_priv, const u8 *src,
 			      const u8 *dst, u8 type, u8 version,
@@ -737,11 +745,13 @@ void batadv_tvlv_unicast_send(struct batadv_priv *bat_priv, const u8 *src,
 	unsigned int tvlv_len;
 	struct sk_buff *skb;
 
+	tvlv_len = sizeof(*tvlv_hdr) + tvlv_value_len;
+	if (tvlv_len > U16_MAX)
+		return;
+
 	orig_node = batadv_orig_hash_find(bat_priv, dst);
 	if (!orig_node)
 		return;
-
-	tvlv_len = sizeof(*tvlv_hdr) + tvlv_value_len;
 
 	skb = netdev_alloc_skb_ip_align(NULL, ETH_HLEN + hdr_len + tvlv_len);
 	if (!skb)

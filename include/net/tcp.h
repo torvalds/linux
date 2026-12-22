@@ -524,6 +524,13 @@ int tcp_set_rcvlowat(struct sock *sk, int val);
 void tcp_set_rcvbuf(struct sock *sk, int val);
 int tcp_set_window_clamp(struct sock *sk, int val);
 
+static inline bool tcp_want_rx_tstamp_cmsg(const struct sock *sk)
+{
+	return READ_ONCE(sk->sk_flags) &
+		((1UL << SOCK_RCVTSTAMP) |
+		 (1UL << SOCK_TIMESTAMPING_ANY));
+}
+
 static inline void
 tcp_update_recv_tstamps(struct sk_buff *skb,
 			struct scm_timestamping_internal *tss)
@@ -1412,7 +1419,9 @@ struct tcp_congestion_ops {
 	 *
 	 * If provided, this callback supplies the TSO segment target count
 	 * instead of using tcp_tso_autosize(). The returned value is
-	 * subsequently clamped to [1, sk->sk_gso_max_segs] by the caller.
+	 * subsequently clamped to [1, sk->sk_gso_max_segs] by the caller,
+	 * then lowered if needed so that tso_segs * mss_now does not exceed
+	 * sk->sk_gso_max_size.
 	 *
 	 * For the kernel callback path, mss_now originates from
 	 * tcp_current_mss() and should never be zero.

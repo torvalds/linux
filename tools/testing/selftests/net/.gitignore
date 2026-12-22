@@ -51,6 +51,7 @@ tcp_fastopen_backup_key
 tcp_inq
 tcp_mmap
 tcp_port_share
+tcp_zerocopy_receive
 tfo
 timestamping
 tls
@@ -62,3 +63,5 @@ udp_splice_checksum
 udpgso
 udpgso_bench_rx
 udpgso_bench_tx
+xdp_hw_metadata
+xdp_hw_metadata.skel.h

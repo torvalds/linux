@@ -1015,7 +1015,7 @@ def test_rss_context_persist_ifdown_and_create(cfg):
 
 
 def main() -> None:
-    with NetDrvEpEnv(__file__, nsim_test=False) as cfg:
+    with NetDrvEpEnv(__file__, sw_test=False) as cfg:
         cfg.context_cnt = None
         cfg.ethnl = EthtoolFamily()
         cfg.netdevnl = NetdevFamily()

@@ -25,6 +25,9 @@
 /* The frequency of MMRC stat table updates */
 #define MMRC_UPDATE_FREQUENCY_MS 100
 
+/* The maximum number of lookaround candidates */
+#define MMRC_MAX_LOOKAROUND_CANDIDATES 10
+
 enum mmrc_flags {
 	MMRC_FLAGS_CTS_RTS,
 };
@@ -68,7 +71,7 @@ enum mmrc_guard {
 };
 
 #define MMRC_RATE_TO_BITFIELD(x) ((x) & 0xF)
-#define MMRC_ATTEMPTS_TO_BITFIELD(x) ((x) & 0x7)
+#define MMRC_ATTEMPTS_TO_BITFIELD(x) ((x) & 0xF)
 #define MMRC_GUARD_TO_BITFIELD(x) ((x) & 0x1)
 #define MMRC_SS_TO_BITFIELD(x) ((x) & 0x3)
 #define MMRC_BW_TO_BITFIELD(x) ((x) & 0x7)
@@ -76,7 +79,7 @@ enum mmrc_guard {
 
 struct mmrc_rate {
 	u8 rate : 4;
-	u8 attempts : 3;
+	u8 attempts : 4;
 	u8 guard : 1;
 	u8 ss : 2;
 	u8 bw : 3;
@@ -171,6 +174,10 @@ struct mmrc_table {
 	 */
 	s32 best_rate_cycle_count;
 
+	/* Candidate lookaround rates, regenerated every update cycle */
+	struct mmrc_rate lookaround_candidates[MMRC_MAX_LOOKAROUND_CANDIDATES];
+	u32 num_lookaround_candidates;
+
 	/*
 	 * The probability table for the STA. This MUST always be the last
 	 * element in the struct.
@@ -184,7 +191,7 @@ size_t mmrc_memory_required_for_caps(struct mmrc_sta_capabilities *caps);
 void mmrc_get_rates(struct mmrc_table *tb, struct mmrc_rate_table *out,
 		    size_t size);
 void mmrc_feedback(struct mmrc_table *tb, struct mmrc_rate_table *rates,
-		   s32 retry_count, bool was_aggregated);
+		   bool was_aggregated, bool was_acked);
 void mmrc_update(struct mmrc_table *tb);
 bool mmrc_set_fixed_rate(struct mmrc_table *tb, struct mmrc_rate fixed_rate);
 u32 mmrc_calculate_theoretical_throughput(struct mmrc_rate rate);

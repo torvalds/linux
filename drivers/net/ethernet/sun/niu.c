@@ -9965,9 +9965,9 @@ static int __maybe_unused niu_resume(struct device *dev_d)
 
 	netif_device_attach(dev);
 
+	netdev_lock(dev);
 	spin_lock_irqsave(&np->lock, flags);
 
-	netdev_lock(dev);
 	err = niu_init_hw(np);
 	if (!err) {
 		np->timer.expires = jiffies + HZ;

@@ -1429,6 +1429,8 @@ static ssize_t mps_trc_write(struct file *file, const char __user *buf,
 	 */
 	if (count > 1024)
 		return -EFBIG;
+	if (!count)
+		return -EINVAL;
 	p = s = kzalloc(count + 1, GFP_USER);
 	if (!s)
 		return -ENOMEM;

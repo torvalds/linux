@@ -23,10 +23,15 @@ static void rtw89_ops_tx(struct ieee80211_hw *hw,
 	struct rtw89_dev *rtwdev = hw->priv;
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
 	struct ieee80211_vif *vif = info->control.vif;
-	struct rtw89_vif *rtwvif = vif_to_rtwvif(vif);
+	struct rtw89_vif *rtwvif = vif_to_rtwvif_safe(vif);
 	struct ieee80211_sta *sta = control->sta;
 	u32 flags = IEEE80211_SKB_CB(skb)->flags;
 	int ret, qsel;
+
+	if (unlikely(!rtwvif)) {
+		ieee80211_free_txskb(hw, skb);
+		return;
+	}
 
 	if (rtwvif->offchan && !(flags & IEEE80211_TX_CTL_TX_OFFCHAN) && sta) {
 		struct rtw89_sta *rtwsta = sta_to_rtwsta(sta);
@@ -57,10 +62,17 @@ static void rtw89_ops_wake_tx_queue(struct ieee80211_hw *hw,
 static int rtw89_ops_start(struct ieee80211_hw *hw)
 {
 	struct rtw89_dev *rtwdev = hw->priv;
+	int ret;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
-	return rtw89_core_start(rtwdev);
+	ret = rtw89_core_start(rtwdev);
+	if (ret)
+		return ret;
+
+	rtw89_regd_learn_init(rtwdev);
+
+	return 0;
 }
 
 static void rtw89_ops_stop(struct ieee80211_hw *hw, bool suspend)
@@ -68,6 +80,8 @@ static void rtw89_ops_stop(struct ieee80211_hw *hw, bool suspend)
 	struct rtw89_dev *rtwdev = hw->priv;
 
 	lockdep_assert_wiphy(hw->wiphy);
+
+	rtw89_regd_learn_deinit(rtwdev, false);
 
 	rtw89_core_stop(rtwdev);
 }
@@ -83,6 +97,13 @@ static int rtw89_ops_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 
 	rtw89_leave_ps_mode(rtwdev);
 
+	if (!rtwdev->support_chanctx &&
+	    changed & IEEE80211_CONF_CHANGE_IDLE &&
+	    changed & IEEE80211_CONF_CHANGE_MONITOR &&
+	    !(hw->conf.flags & IEEE80211_CONF_IDLE) &&
+	    hw->conf.flags & IEEE80211_CONF_MONITOR)
+		changed |= IEEE80211_CONF_CHANGE_CHANNEL;
+
 	if ((changed & IEEE80211_CONF_CHANGE_IDLE) &&
 	    !(hw->conf.flags & IEEE80211_CONF_IDLE))
 		rtw89_leave_ips(rtwdev);
@@ -95,7 +116,8 @@ static int rtw89_ops_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 
 	if ((changed & IEEE80211_CONF_CHANGE_IDLE) &&
 	    (hw->conf.flags & IEEE80211_CONF_IDLE) &&
-	    !rtwdev->scanning)
+	    !rtwdev->scanning &&
+	    !test_bit(RTW89_FLAG_REGD_LEARNING, rtwdev->flags))
 		rtw89_enter_ips(rtwdev);
 
 	if (changed & IEEE80211_CONF_CHANGE_MONITOR)
@@ -538,7 +560,7 @@ static int __rtw89_ops_sta_add(struct rtw89_dev *rtwdev,
 	if (vif->type == NL80211_IFTYPE_AP || sta->tdls)
 		rtw89_queue_chanctx_change(rtwdev, RTW89_CHANCTX_REMOTE_STA_CHANGE);
 
-	rtw89_fw_h2c_init_trx_protect(rtwdev);
+	rtw89_core_config_active_bands(rtwdev);
 
 	return 0;
 
@@ -757,6 +779,7 @@ static void rtw89_ops_link_info_changed(struct ieee80211_hw *hw,
 	struct rtw89_dev *rtwdev = hw->priv;
 	struct rtw89_vif *rtwvif = vif_to_rtwvif(vif);
 	struct rtw89_vif_link *rtwvif_link;
+	int ret;
 
 	lockdep_assert_wiphy(hw->wiphy);
 
@@ -777,8 +800,14 @@ static void rtw89_ops_link_info_changed(struct ieee80211_hw *hw,
 		WRITE_ONCE(rtwvif_link->sync_bcn_tsf, 0);
 	}
 
-	if (changed & BSS_CHANGED_BEACON)
+	if (changed & BSS_CHANGED_BEACON) {
+		/* a beacon update cannot be refused, fall back to the default power type */
+		ret = rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, true);
+		if (ret)
+			rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, false);
+
 		rtw89_chip_h2c_update_beacon(rtwdev, rtwvif_link);
+	}
 
 	if (changed & BSS_CHANGED_ERP_SLOT)
 		rtw89_conf_tx(rtwdev, rtwvif_link);
@@ -806,7 +835,6 @@ static int rtw89_ops_start_ap(struct ieee80211_hw *hw,
 	struct rtw89_dev *rtwdev = hw->priv;
 	struct rtw89_vif *rtwvif = vif_to_rtwvif(vif);
 	struct rtw89_vif_link *rtwvif_link;
-	const struct rtw89_chan *chan;
 	int ret = 0;
 
 	lockdep_assert_wiphy(hw->wiphy);
@@ -818,10 +846,6 @@ static int rtw89_ops_start_ap(struct ieee80211_hw *hw,
 			  __func__, link_conf->link_id);
 		return -ENOLINK;
 	}
-
-	chan = rtw89_chan_get(rtwdev, rtwvif_link->chanctx_idx);
-	if (chan->band_type == RTW89_BAND_6G)
-		return -EOPNOTSUPP;
 
 	if (rtwdev->scanning)
 		rtw89_hw_scan_abort(rtwdev, rtwdev->scan_info.scanning_vif);
@@ -858,17 +882,26 @@ static int rtw89_ops_start_ap(struct ieee80211_hw *hw,
 		return ret;
 	}
 
+	/* must do rtw89_reg_6ghz_recalc() before rfk channel */
+	ret = rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, true);
+	if (ret)
+		return ret;
+
 	rtw89_chip_rfk_channel(rtwdev, rtwvif_link);
 
 	if (RTW89_CHK_FW_FEATURE(NOTIFY_AP_INFO, &rtwdev->fw)) {
 		ret = rtw89_fw_h2c_ap_info_refcount(rtwdev, true);
 		if (ret)
-			return ret;
+			goto err;
 	}
 
 	rtw89_queue_chanctx_work(rtwdev);
 
 	return 0;
+
+err:
+	rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, false);
+	return ret;
 }
 
 static
@@ -895,6 +928,8 @@ void rtw89_ops_stop_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	rtw89_mac_stop_ap(rtwdev, rtwvif_link);
 	rtw89_chip_h2c_assoc_cmac_tbl(rtwdev, rtwvif_link, NULL);
 	rtw89_fw_h2c_join_info(rtwdev, rtwvif_link, NULL, true);
+
+	rtw89_reg_6ghz_recalc(rtwdev, rtwvif_link, false);
 }
 
 static int rtw89_ops_set_tim(struct ieee80211_hw *hw, struct ieee80211_sta *sta,
@@ -1298,6 +1333,9 @@ static int rtw89_ops_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		return -EBUSY;
 	}
 
+	if (test_bit(RTW89_FLAG_REGD_LEARNING, rtwdev->flags))
+		return -EAGAIN;
+
 	if (rtwdev->scanning || rtwvif->offchan)
 		return -EBUSY;
 
@@ -1391,6 +1429,8 @@ static void rtw89_ops_change_chanctx(struct ieee80211_hw *hw,
 
 	lockdep_assert_wiphy(hw->wiphy);
 
+	rtw89_leave_ps_mode(rtwdev);
+
 	rtw89_chanctx_ops_change(rtwdev, ctx, changed);
 }
 
@@ -1412,6 +1452,8 @@ static int rtw89_ops_assign_vif_chanctx(struct ieee80211_hw *hw,
 			  __func__, link_conf->link_id);
 		return -ENOLINK;
 	}
+
+	rtw89_regd_learn_deinit(rtwdev, false);
 
 	return rtw89_chanctx_ops_assign_vif(rtwdev, rtwvif_link, ctx);
 }
@@ -1436,6 +1478,9 @@ static void rtw89_ops_unassign_vif_chanctx(struct ieee80211_hw *hw,
 	}
 
 	rtw89_chanctx_ops_unassign_vif(rtwdev, rtwvif_link, ctx);
+
+	if (rtw89_no_active_rtwvif(rtwdev))
+		rtw89_regd_learn_init(rtwdev);
 }
 
 static
@@ -1450,6 +1495,8 @@ int rtw89_ops_switch_vif_chanctx(struct ieee80211_hw *hw,
 	int i;
 
 	lockdep_assert_wiphy(hw->wiphy);
+
+	rtw89_leave_ps_mode(rtwdev);
 
 	switch (mode) {
 	case CHANCTX_SWMODE_REASSIGN_VIF:
@@ -1698,7 +1745,7 @@ static void rtw89_vif_update_fw_links(struct rtw89_dev *rtwdev,
 		if (unlikely(!rtwvif_link))
 			continue;
 
-		rtw89_fw_h2c_mlo_link_cfg(rtwdev, rtwvif_link, en);
+		rtw89_mac_mlo_link_cfg(rtwdev, rtwvif_link, en);
 	}
 }
 
@@ -1736,6 +1783,9 @@ int rtw89_ops_change_vif_links(struct ieee80211_hw *hw,
 
 		rcu_assign_pointer(rtwvif->snap_link_confs, snap);
 	}
+
+	/* might enter ips without defer work */
+	rtw89_regd_learn_cancel(rtwdev);
 
 	/* might depend on @snap; don't change order */
 	rtw89_leave_ips_by_hwflags(rtwdev);
@@ -1780,6 +1830,9 @@ int rtw89_ops_change_vif_links(struct ieee80211_hw *hw,
 		rtw89_vif_update_fw_links(rtwdev, rtwvif, new_links, false);
 
 	rtw89_enter_ips_by_hwflags(rtwdev);
+
+	rtw89_regd_learn_queue(rtwdev);
+
 	return ret;
 }
 

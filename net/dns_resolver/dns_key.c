@@ -121,7 +121,7 @@ dns_resolver_preparse(struct key_preparsed_payload *prep)
 		goto store_result;
 	}
 
-	kenter("'%*.*s',%u", datalen, datalen, data, datalen);
+	kenter("'%.*s',%u", min(datalen, 128), data, datalen);
 
 	if (!data || data[datalen - 1] != '\0')
 		return -EINVAL;

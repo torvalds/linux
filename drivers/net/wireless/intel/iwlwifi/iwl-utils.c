@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause */
 /*
- * Copyright (C) 2024-2025 Intel Corporation
+ * Copyright (C) 2024-2026 Intel Corporation
  */
 #include <net/gso.h>
 #include <linux/ieee80211.h>
@@ -43,12 +43,6 @@ int iwl_tx_tso_segment(struct sk_buff *skb, unsigned int num_subframes,
 
 	skb_list_walk_safe(next, tmp, next) {
 		memcpy(tmp->cb, cb, sizeof(tmp->cb));
-		/*
-		 * Compute the length of all the data added for the A-MSDU.
-		 * This will be used to compute the length to write in the TX
-		 * command. We have: SNAP + IP + TCP for n -1 subframes and
-		 * ETH header for n subframes.
-		 */
 		tcp_payload_len = skb_tail_pointer(tmp) -
 			skb_transport_header(tmp) -
 			tcp_hdrlen(tmp) + tmp->data_len;

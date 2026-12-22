@@ -745,6 +745,10 @@ void b53_disable_port(struct dsa_switch *ds, int port)
 	struct b53_device *dev = ds->priv;
 	u8 reg;
 
+	/* Port 8 carries frames for the CPU to the mirror */
+	if (port == B53_CPU_PORT && dev->cpu_mirror)
+		return;
+
 	/* Disable Tx/Rx for the port */
 	b53_read8(dev, B53_CTRL_PAGE, B53_PORT_CTRL(port), &reg);
 	reg |= PORT_CTRL_RX_DISABLE | PORT_CTRL_TX_DISABLE;
@@ -1326,6 +1330,69 @@ out:
 }
 EXPORT_SYMBOL(b53_setup_devlink_resources);
 
+/* With port 5 as the CPU port and port 8 unused, the switch runs in dual-IMP
+ * mode and still traps frames for the CPU from the user ports to port 8.
+ * Mirror what leaves port 8 to port 5, which needs Tx enabled and its link
+ * forced up for that, so b53_disable_port() leaves it alone. From a bridged
+ * port that does not deliver BPDUs, so frames to the bridge group address
+ * are also mirrored as they enter a user port. This takes the switch's only
+ * mirror.
+ */
+static int b53_setup_cpu_mirror(struct dsa_switch *ds)
+{
+	struct b53_device *dev = ds->priv;
+	int ret;
+
+	dev->cpu_mirror = false;
+	/* 531x5 only: SoC switches wire port 8 to a MAC, 539x is untested.
+	 * Port 8 of the BCM53101 defaults to MII, so it can't send unattached.
+	 */
+	if (!is531x5(dev) || dev->chip_id == BCM53101_DEVICE_ID ||
+	    dev->tag_protocol == DSA_TAG_PROTO_NONE ||
+	    ds->num_ports <= B53_CPU_PORT ||
+	    !dsa_is_cpu_port(ds, B53_CPU_PORT_25) ||
+	    !dsa_is_unused_port(ds, B53_CPU_PORT))
+		return 0;
+
+	/* Tx only, STP disabled, nothing flooded to it: only trapped frames */
+	ret = b53_write8(dev, B53_CTRL_PAGE, B53_PORT_CTRL(B53_CPU_PORT),
+			 PORT_CTRL_RX_DISABLE | PORT_CTRL_DIS_STATE);
+	if (ret)
+		return ret;
+
+	ret = b53_write8(dev, B53_CTRL_PAGE, B53_PORT_OVERRIDE_CTRL,
+			 PORT_OVERRIDE_EN | PORT_OVERRIDE_SPEED_1000M |
+			 PORT_OVERRIDE_FULL_DUPLEX | PORT_OVERRIDE_LINK);
+	if (ret)
+		return ret;
+
+	/* Select the destination before enabling the sources */
+	ret = b53_write16(dev, B53_MGMT_PAGE, B53_MIR_CAP_CTL,
+			  MIRROR_EN | B53_CPU_PORT_25);
+	if (ret)
+		return ret;
+
+	ret = b53_write48(dev, B53_MGMT_PAGE, B53_IG_MIR_MAC,
+			  ether_addr_to_u64(eth_stp_addr));
+	if (ret)
+		return ret;
+
+	ret = b53_write16(dev, B53_MGMT_PAGE, B53_IG_MIR_CTL,
+			  (MIRROR_DA << MIRROR_FILTER_SHIFT) |
+			  (dsa_user_ports(ds) & MIRROR_MASK));
+	if (ret)
+		return ret;
+
+	ret = b53_write16(dev, B53_MGMT_PAGE, B53_EG_MIR_CTL,
+			  BIT(B53_CPU_PORT));
+	if (ret)
+		return ret;
+
+	dev->cpu_mirror = true;
+
+	return 0;
+}
+
 static int b53_setup(struct dsa_switch *ds)
 {
 	struct b53_device *dev = ds->priv;
@@ -1390,6 +1457,10 @@ static int b53_setup(struct dsa_switch *ds)
 		else
 			b53_disable_port(ds, port);
 	}
+
+	ret = b53_setup_cpu_mirror(ds);
+	if (ret)
+		return ret;
 
 	ret = b53_enable_mcast_snooping(dev);
 	if (ret)
@@ -2688,6 +2759,12 @@ int b53_mirror_add(struct dsa_switch *ds, int port,
 	u16 cap_port = b53_mirror_capture_port(dev, mirror->to_local_port);
 	int ret;
 
+	if (dev->cpu_mirror) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "The mirror carries CPU traffic to port 5");
+		return -EOPNOTSUPP;
+	}
+
 	loc = ingress ? B53_IG_MIR_CTL : B53_EG_MIR_CTL;
 	other_loc = ingress ? B53_EG_MIR_CTL : B53_IG_MIR_CTL;
 
@@ -2956,7 +3033,6 @@ struct b53_chip_data {
 	u16 vlans;
 	u16 enabled_ports;
 	u8 imp_port;
-	u8 cpu_port;
 	u8 vta_regs[3];
 	u8 arl_bins;
 	u16 arl_buckets;
@@ -3269,7 +3345,6 @@ static const struct b53_chip_data b53_switch_chips[] = {
 		.vlans = 4096,
 		.enabled_ports = 0x12f,
 		.imp_port = 8,
-		.cpu_port = B53_CPU_PORT,
 		.vta_regs = B53_VTA_REGS,
 		.arl_bins = 4,
 		.arl_buckets = 1024,

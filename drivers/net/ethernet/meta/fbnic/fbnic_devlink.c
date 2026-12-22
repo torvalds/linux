@@ -385,7 +385,8 @@ static int fbnic_fw_reporter_dump(struct devlink_health_reporter *reporter,
 	if (!fw_cmpl)
 		return -ENOMEM;
 
-	err = fbnic_fw_xmit_coredump_info_msg(fbd, fw_cmpl, true);
+	/* Only create a new coredump when the user asks for one */
+	err = fbnic_fw_xmit_coredump_info_msg(fbd, fw_cmpl, !priv_ctx);
 	if (err) {
 		NL_SET_ERR_MSG_MOD(extack,
 				   "Failed to transmit core dump info msg");
@@ -412,6 +413,11 @@ static int fbnic_fw_reporter_dump(struct devlink_health_reporter *reporter,
 	if (!size) {
 		NL_SET_ERR_MSG_MOD(extack,
 				   "Firmware core dump returned size 0");
+		return -EIO;
+	}
+	if (size > FBNIC_FW_COREDUMP_MAX_SIZE) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Firmware core dump size is too large");
 		return -EIO;
 	}
 
@@ -455,6 +461,14 @@ static int fbnic_fw_reporter_dump(struct devlink_health_reporter *reporter,
 					       "Timed out waiting on core dump (%d/%d)",
 					       index + 1, index_count);
 			err = -ETIMEDOUT;
+			goto cmpl_cleanup;
+		}
+
+		if (fw_cmpl->result) {
+			NL_SET_ERR_MSG_FMT_MOD(extack,
+					       "Failed to read core dump chunk (%d/%d)",
+					       index + 1, index_count);
+			err = fw_cmpl->result;
 			goto cmpl_cleanup;
 		}
 

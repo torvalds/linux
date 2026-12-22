@@ -724,12 +724,21 @@ free_message:
 	return NULL;
 }
 
-void fbnic_tlv_attr_addr_copy(u8 *dest, struct fbnic_tlv_msg *src)
+/**
+ * fbnic_tlv_attr_addr_copy - Copy a MAC address out of an attribute
+ * @dest: Buffer of ETH_ALEN bytes to copy the address into
+ * @src: Attribute holding the address
+ *
+ * Return: zero on success, or -EINVAL if the attribute is not ETH_ALEN long.
+ **/
+int fbnic_tlv_attr_addr_copy(u8 *dest, struct fbnic_tlv_msg *src)
 {
-	u8 *mac_addr;
+	if (le16_to_cpu(src->hdr.len) != sizeof(*src) + ETH_ALEN)
+		return -EINVAL;
 
-	mac_addr = fbnic_tlv_attr_get_value_ptr(src);
-	memcpy(dest, mac_addr, ETH_ALEN);
+	memcpy(dest, fbnic_tlv_attr_get_value_ptr(src), ETH_ALEN);
+
+	return 0;
 }
 
 /**
@@ -739,9 +748,12 @@ void fbnic_tlv_attr_addr_copy(u8 *dest, struct fbnic_tlv_msg *src)
  *
  * Copies attributes into structure. Any attribute that doesn't exist in the
  * results array is not populated.
+ *
+ * Return: negative value if the MAC address array or one of the MAC
+ * address attributes is malformed, or 0.
  **/
-static void fbnic_tlv_parser_test_attr(struct fbnic_tlv_test *str,
-				       struct fbnic_tlv_msg **results)
+static int fbnic_tlv_parser_test_attr(struct fbnic_tlv_test *str,
+				      struct fbnic_tlv_msg **results)
 {
 	struct fbnic_tlv_msg *array_results[4];
 	struct fbnic_tlv_msg *attr;
@@ -757,8 +769,11 @@ static void fbnic_tlv_parser_test_attr(struct fbnic_tlv_test *str,
 	str->test_s16 = fta_get_sint(results, FBNIC_TLV_TEST_MSG_S16);
 
 	attr = results[FBNIC_TLV_TEST_MSG_MAC_ADDR];
-	if (attr)
-		fbnic_tlv_attr_addr_copy(str->test_mac, attr);
+	if (attr) {
+		err = fbnic_tlv_attr_addr_copy(str->test_mac, attr);
+		if (err)
+			return err;
+	}
 
 	attr = results[FBNIC_TLV_TEST_MSG_ARRAY];
 	if (attr) {
@@ -769,11 +784,11 @@ static void fbnic_tlv_parser_test_attr(struct fbnic_tlv_test *str,
 						 fbnic_tlv_test_index,
 						 FBNIC_TLV_TEST_MSG_MAC_ADDR,
 						 4);
-		if (!err) {
-			for (i = 0; i < 4 && array_results[i]; i++)
-				fbnic_tlv_attr_addr_copy(str->test_mac_array[i],
-							 array_results[i]);
-		}
+		for (i = 0; !err && i < 4 && array_results[i]; i++)
+			err = fbnic_tlv_attr_addr_copy(str->test_mac_array[i],
+						       array_results[i]);
+		if (err)
+			return err;
 	}
 
 	str->test_true = !!results[FBNIC_TLV_TEST_MSG_FLAG_TRUE];
@@ -784,6 +799,8 @@ static void fbnic_tlv_parser_test_attr(struct fbnic_tlv_test *str,
 		string = fbnic_tlv_attr_get_value_ptr(attr);
 		strscpy(str->test_string, string, FBNIC_TLV_TEST_STRING_LEN);
 	}
+
+	return 0;
 }
 
 static void fbnic_tlv_test_dump(struct fbnic_tlv_test *value, char *prefix)
@@ -812,7 +829,9 @@ int fbnic_tlv_parser_test(void *opaque, struct fbnic_tlv_msg **results)
 	int err;
 
 	memset(&result_struct, 0, sizeof(result_struct));
-	fbnic_tlv_parser_test_attr(&result_struct, results);
+	err = fbnic_tlv_parser_test_attr(&result_struct, results);
+	if (err)
+		return err;
 
 	if (memcmp(&test_struct, &result_struct, sizeof(test_struct))) {
 		fbnic_tlv_test_dump(&result_struct, "fbnic: found - ");
@@ -831,7 +850,9 @@ int fbnic_tlv_parser_test(void *opaque, struct fbnic_tlv_msg **results)
 		return err;
 
 	memset(&result_struct, 0, sizeof(result_struct));
-	fbnic_tlv_parser_test_attr(&result_struct, nest_results);
+	err = fbnic_tlv_parser_test_attr(&result_struct, nest_results);
+	if (err)
+		return err;
 
 	if (memcmp(&test_struct, &result_struct, sizeof(test_struct))) {
 		fbnic_tlv_test_dump(&result_struct, "fbnic: found - ");

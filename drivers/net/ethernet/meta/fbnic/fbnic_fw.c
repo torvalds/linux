@@ -382,7 +382,7 @@ static void fbnic_fw_release_cmpl_data(struct kref *kref)
 
 	cmpl_data = container_of(kref, struct fbnic_fw_completion,
 				 ref_count);
-	kfree(cmpl_data);
+	kvfree(cmpl_data);
 }
 
 static struct fbnic_fw_completion *
@@ -538,8 +538,8 @@ static bool fbnic_mbx_event(struct fbnic_dev *fbd)
  */
 int fbnic_fw_xmit_ownership_msg(struct fbnic_dev *fbd, bool take_ownership)
 {
-	unsigned long req_time = jiffies;
 	struct fbnic_tlv_msg *msg;
+	unsigned long req_time;
 	int err = 0;
 
 	if (!fbnic_fw_present(fbd))
@@ -556,8 +556,10 @@ int fbnic_fw_xmit_ownership_msg(struct fbnic_dev *fbd, bool take_ownership)
 	}
 
 	/* Initialize heartbeat, set last response to 1 second in the past
-	 * so that we will trigger a timeout if the firmware doesn't respond
+	 * so that we will trigger a timeout if the firmware doesn't respond.
+	 * Take the time after the allocation, as for the heartbeat request.
 	 */
+	req_time = jiffies;
 	fbd->last_heartbeat_response = req_time - HZ;
 	fbd->last_heartbeat_request = req_time;
 
@@ -612,6 +614,7 @@ static int fbnic_fw_parse_bmc_addrs(u8 bmc_mac_addr[][ETH_ALEN],
 {
 	int attr_len = le16_to_cpu(attr->hdr.len) / sizeof(u32) - 1;
 	struct fbnic_tlv_msg *mac_results[8];
+	u8 mac_addr[8][ETH_ALEN] = {};
 	int err, i = 0;
 
 	/* Make sure we have enough room to process all the MAC addresses */
@@ -625,13 +628,15 @@ static int fbnic_fw_parse_bmc_addrs(u8 bmc_mac_addr[][ETH_ALEN],
 	if (err)
 		return err;
 
-	/* Copy results into MAC addr array */
-	for (i = 0; i < len && mac_results[i]; i++)
-		fbnic_tlv_attr_addr_copy(bmc_mac_addr[i], mac_results[i]);
+	/* Parse into a zeroed copy and only store it if every address is valid
+	 */
+	for (i = 0; i < len && mac_results[i]; i++) {
+		err = fbnic_tlv_attr_addr_copy(mac_addr[i], mac_results[i]);
+		if (err)
+			return err;
+	}
 
-	/* Zero remaining unused addresses */
-	while (i < len)
-		eth_zero_addr(bmc_mac_addr[i++]);
+	memcpy(bmc_mac_addr, mac_addr, len * ETH_ALEN);
 
 	return 0;
 }
@@ -793,8 +798,8 @@ static int fbnic_fw_parse_heartbeat_resp(void *opaque,
 
 static int fbnic_fw_xmit_heartbeat_message(struct fbnic_dev *fbd)
 {
-	unsigned long req_time = jiffies;
 	struct fbnic_tlv_msg *msg;
+	unsigned long req_time;
 	int err = 0;
 
 	if (!fbnic_fw_present(fbd))
@@ -803,6 +808,12 @@ static int fbnic_fw_xmit_heartbeat_message(struct fbnic_dev *fbd)
 	msg = fbnic_tlv_msg_alloc(FBNIC_TLV_MSG_ID_HEARTBEAT_REQ);
 	if (!msg)
 		return -ENOMEM;
+
+	/* Stamp the request after the allocation, which can stall in
+	 * reclaim, but before posting it, so the response can never be
+	 * recorded as older than the request.
+	 */
+	req_time = jiffies;
 
 	err = fbnic_mbx_map_tlv_msg(fbd, msg);
 	if (err)
@@ -960,7 +971,7 @@ msg_err:
 	complete(&cmpl_data->done);
 	fbnic_fw_put_cmpl(cmpl_data);
 
-	return err;
+	return 0;
 }
 
 /**
@@ -1028,7 +1039,8 @@ static int fbnic_fw_parse_coredump_resp(void *opaque,
 	struct fbnic_tlv_msg *data_hdr;
 	u32 length, offset;
 	u32 msg_type;
-	s32 err;
+	s32 err_resp;
+	int err = 0;
 
 	/* Verify we have a completion pointer to provide with data */
 	msg_type = FBNIC_TLV_MSG_ID_COREDUMP_READ_RESP;
@@ -1036,8 +1048,8 @@ static int fbnic_fw_parse_coredump_resp(void *opaque,
 	if (!cmpl_data)
 		return -ENOSPC;
 
-	err = fta_get_sint(results, FBNIC_FW_COREDUMP_READ_ERROR);
-	if (err)
+	err_resp = fta_get_sint(results, FBNIC_FW_COREDUMP_READ_ERROR);
+	if (err_resp)
 		goto msg_err;
 
 	data_hdr = results[FBNIC_FW_COREDUMP_READ_DATA];
@@ -1085,7 +1097,7 @@ static int fbnic_fw_parse_coredump_resp(void *opaque,
 	cmpl_data->u.coredump.data[index] = NULL;
 
 msg_err:
-	cmpl_data->result = err;
+	cmpl_data->result = err_resp ? : err;
 	complete(&cmpl_data->done);
 	fbnic_fw_put_cmpl(cmpl_data);
 
@@ -1347,8 +1359,9 @@ static int fbnic_fw_parse_qsfp_read_resp(void *opaque,
 	struct fbnic_dev *fbd = opaque;
 	struct fbnic_tlv_msg *data_hdr;
 	u32 length, offset, page, bank;
+	s32 err_resp = 0;
+	int err = 0;
 	u8 *data;
-	s32 err;
 
 	/* Verify we have a completion pointer to provide with data */
 	cmpl_data = fbnic_fw_get_cmpl_by_type(fbd,
@@ -1385,8 +1398,8 @@ static int fbnic_fw_parse_qsfp_read_resp(void *opaque,
 		goto msg_err;
 	}
 
-	err = fta_get_sint(results, FBNIC_FW_QSFP_ERROR);
-	if (err)
+	err_resp = fta_get_sint(results, FBNIC_FW_QSFP_ERROR);
+	if (err_resp)
 		goto msg_err;
 
 	data_hdr = results[FBNIC_FW_QSFP_DATA];
@@ -1395,11 +1408,17 @@ static int fbnic_fw_parse_qsfp_read_resp(void *opaque,
 		goto msg_err;
 	}
 
+	if (length > le16_to_cpu(data_hdr->hdr.len) - sizeof(u32)) {
+		dev_err(fbd->dev, "length greater than size of message\n");
+		err = -EINVAL;
+		goto msg_err;
+	}
+
 	/* Copy data */
 	data = fbnic_tlv_attr_get_value_ptr(data_hdr);
 	memcpy(cmpl_data->u.qsfp.data, data, length);
 msg_err:
-	cmpl_data->result = err;
+	cmpl_data->result = err_resp ? : err;
 	complete(&cmpl_data->done);
 	fbnic_fw_put_cmpl(cmpl_data);
 
@@ -2100,7 +2119,8 @@ struct fbnic_fw_completion *__fbnic_fw_alloc_cmpl(u32 msg_type,
 {
 	struct fbnic_fw_completion *cmpl;
 
-	cmpl = kzalloc(sizeof(*cmpl) + priv_size, GFP_KERNEL);
+	/* Can be large, and the device never accesses it, so allow vmalloc */
+	cmpl = kvzalloc(sizeof(*cmpl) + priv_size, GFP_KERNEL);
 	if (!cmpl)
 		return NULL;
 

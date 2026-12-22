@@ -156,6 +156,21 @@ static int devlink_nl_nested_fill(struct sk_buff *msg, struct devlink *devlink)
 	return 0;
 }
 
+static size_t devlink_nl_dev_msg_size(struct devlink *devlink, size_t size)
+{
+	unsigned long rel_index;
+	void *unused;
+
+	xa_for_each(&devlink->nested_rels, rel_index, unused)
+		size += devlink_rel_devlink_handle_size(rel_index);
+	return size;
+}
+
+static size_t devlink_nl_dev_dump_size(struct devlink *devlink)
+{
+	return devlink_nl_dev_msg_size(devlink, 512);
+}
+
 static int devlink_nl_fill(struct sk_buff *msg, struct devlink *devlink,
 			   enum devlink_command cmd, u32 portid,
 			   u32 seq, int flags)
@@ -207,7 +222,8 @@ static void devlink_notify(struct devlink *devlink, enum devlink_command cmd)
 	if (!devlink_nl_notify_need(devlink))
 		return;
 
-	msg = nlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	msg = nlmsg_new(devlink_nl_dev_msg_size(devlink, NLMSG_DEFAULT_SIZE),
+			GFP_KERNEL);
 	if (!msg)
 		return;
 
@@ -226,7 +242,8 @@ int devlink_nl_get_doit(struct sk_buff *skb, struct genl_info *info)
 	struct sk_buff *msg;
 	int err;
 
-	msg = nlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	msg = nlmsg_new(devlink_nl_dev_msg_size(devlink, NLMSG_DEFAULT_SIZE),
+			GFP_KERNEL);
 	if (!msg)
 		return -ENOMEM;
 
@@ -240,13 +257,34 @@ int devlink_nl_get_doit(struct sk_buff *skb, struct genl_info *info)
 	return genlmsg_reply(msg, info);
 }
 
+int devlink_nl_get_pre_dumpit(struct netlink_callback *cb)
+{
+	struct net *net = sock_net(cb->skb->sk);
+	struct devlink *devlink;
+	unsigned long index;
+
+	/* no instance lock, the size is only a hint for the first dump skb */
+	devlinks_xa_for_each_registered_get(net, index, devlink) {
+		cb->min_dump_alloc = max(cb->min_dump_alloc,
+					 devlink_nl_dev_dump_size(devlink));
+		devlink_put(devlink);
+	}
+	return 0;
+}
+
 static int
 devlink_nl_get_dump_one(struct sk_buff *msg, struct devlink *devlink,
 			struct netlink_callback *cb, int flags)
 {
-	return devlink_nl_fill(msg, devlink, DEVLINK_CMD_NEW,
-			       NETLINK_CB(cb->skb).portid,
-			       cb->nlh->nlmsg_seq, flags);
+	int err;
+
+	err = devlink_nl_fill(msg, devlink, DEVLINK_CMD_NEW,
+			      NETLINK_CB(cb->skb).portid,
+			      cb->nlh->nlmsg_seq, flags);
+	if (err == -EMSGSIZE)
+		cb->min_dump_alloc = max(cb->min_dump_alloc,
+					 devlink_nl_dev_dump_size(devlink));
+	return err;
 }
 
 int devlink_nl_get_dumpit(struct sk_buff *msg, struct netlink_callback *cb)

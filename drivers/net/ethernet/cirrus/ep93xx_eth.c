@@ -789,18 +789,22 @@ static int ep93xx_eth_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, -EIO, "Failed to ioremap ethernet registers\n");
 
 	np = of_parse_phandle(pdev->dev.of_node, "phy-handle", 0);
-	if (!np)
-		return dev_err_probe(&pdev->dev, -ENODEV, "Please provide \"phy-handle\"\n");
+	if (!np) {
+		err = dev_err_probe(&pdev->dev, -ENODEV, "Please provide \"phy-handle\"\n");
+		goto err_unmap;
+	}
 
 	err = of_property_read_u32(np, "reg", &phy_id);
 	of_node_put(np);
-	if (err)
-		return dev_err_probe(&pdev->dev, -ENOENT, "Failed to locate \"phy_id\"\n");
+	if (err) {
+		err = dev_err_probe(&pdev->dev, -ENOENT, "Failed to locate \"phy_id\"\n");
+		goto err_unmap;
+	}
 
 	dev = alloc_etherdev(sizeof(struct ep93xx_priv));
 	if (dev == NULL) {
 		err = -ENOMEM;
-		goto err_out;
+		goto err_unmap;
 	}
 
 	memcpy_fromio(addr, base_addr + 0x50, ETH_ALEN);
@@ -821,7 +825,7 @@ static int ep93xx_eth_probe(struct platform_device *pdev)
 	if (ep->res == NULL) {
 		dev_err(&pdev->dev, "Could not reserve memory region\n");
 		err = -ENOMEM;
-		goto err_out;
+		goto err_free_netdev;
 	}
 
 	ep->base_addr = base_addr;
@@ -841,7 +845,7 @@ static int ep93xx_eth_probe(struct platform_device *pdev)
 	err = register_netdev(dev);
 	if (err) {
 		dev_err(&pdev->dev, "Failed to register netdev\n");
-		goto err_out;
+		goto err_release;
 	}
 
 	printk(KERN_INFO "%s: ep93xx on-chip ethernet, IRQ %d, %pM\n",
@@ -849,8 +853,12 @@ static int ep93xx_eth_probe(struct platform_device *pdev)
 
 	return 0;
 
-err_out:
-	ep93xx_eth_remove(pdev);
+err_release:
+	release_mem_region(mem->start, resource_size(mem));
+err_free_netdev:
+	free_netdev(dev);
+err_unmap:
+	iounmap(base_addr);
 	return err;
 }
 

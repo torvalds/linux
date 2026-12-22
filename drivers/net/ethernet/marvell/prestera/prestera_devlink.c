@@ -354,7 +354,7 @@ static int prestera_dl_info_get(struct devlink *dl,
 				struct netlink_ext_ack *extack)
 {
 	struct prestera_switch *sw = devlink_priv(dl);
-	char buf[16];
+	char buf[sizeof("65535.65535.65535")];
 
 	snprintf(buf, sizeof(buf), "%d.%d.%d",
 		 sw->dev->fw_rev.maj,

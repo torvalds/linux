@@ -351,6 +351,7 @@ static void aq_pci_remove(struct pci_dev *pdev)
 #endif
 		aq_nic_free_vectors(self);
 		aq_pci_free_irq_vectors(self);
+		aq_drvinfo_free(self->ndev);
 		iounmap(self->aq_hw->mmio);
 		kfree(self->aq_hw->priv);
 		kfree(self->aq_hw);

@@ -47,7 +47,7 @@
 #define   VEND1_SPEED_2500		FIELD_PREP_CONST(VEND1_SPEED_MASK, 0x9)
 #define   VEND1_SPEED_1000		FIELD_PREP_CONST(VEND1_SPEED_MASK, 0x10)
 #define   VEND1_SPEED_100		FIELD_PREP_CONST(VEND1_SPEED_MASK, 0x20)
-#define   VEND1_SPEED_10		FIELD_PREP_CONST(VEND1_SPEED_MASK, 0x0)
+#define   VEND1_SPEED_10		FIELD_PREP_CONST(VEND1_SPEED_MASK, 0x40)
 
 #define VEND1_IPC_CMD			0x5801
 #define   AEON_IPC_CMD_PARITY		BIT(15)
@@ -218,6 +218,11 @@ static struct as21xxx_led_pattern_info as21xxx_led_supported_pattern[] = {
 		.val = VEND1_LED_REG_A_EVENT_ON_LINK
 	},
 	{
+		.pattern = BIT(TRIGGER_NETDEV_LINK_100) |
+			   BIT(TRIGGER_NETDEV_LINK_1000),
+		.val = VEND1_LED_REG_A_EVENT_ON_FE_GE
+	},
+	{
 		.pattern = BIT(TRIGGER_NETDEV_LINK_10) |
 			   BIT(TRIGGER_NETDEV_LINK_100) |
 			   BIT(TRIGGER_NETDEV_LINK_1000),
@@ -245,6 +250,17 @@ static struct as21xxx_led_pattern_info as21xxx_led_supported_pattern[] = {
 		.pattern = BIT(TRIGGER_NETDEV_TX) |
 			   BIT(TRIGGER_NETDEV_RX),
 		.val = VEND1_LED_REG_A_EVENT_BLINK_ACT
+	},
+	{
+		.pattern = BIT(TRIGGER_NETDEV_LINK) |
+			   BIT(TRIGGER_NETDEV_TX) |
+			   BIT(TRIGGER_NETDEV_RX),
+		.val = VEND1_LED_REG_A_EVENT_ON_LINK_BLINK_ACT
+	},
+	{
+		.pattern = BIT(TRIGGER_NETDEV_LINK) |
+			   BIT(TRIGGER_NETDEV_RX),
+		.val = VEND1_LED_REG_A_EVENT_ON_LINK_BLINK_RX
 	},
 	{
 		.pattern = BIT(TRIGGER_NETDEV_LINK_10) |
@@ -275,6 +291,13 @@ static struct as21xxx_led_pattern_info as21xxx_led_supported_pattern[] = {
 			   BIT(TRIGGER_NETDEV_LINK_10000) |
 			   BIT(TRIGGER_NETDEV_RX),
 		.val = VEND1_LED_REG_A_EVENT_ON_LINK_BLINK_RX
+	},
+	{
+		.pattern = BIT(TRIGGER_NETDEV_LINK_100) |
+			   BIT(TRIGGER_NETDEV_LINK_1000) |
+			   BIT(TRIGGER_NETDEV_TX) |
+			   BIT(TRIGGER_NETDEV_RX),
+		.val = VEND1_LED_REG_A_EVENT_ON_FE_GE_BLINK_ACT
 	},
 	{
 		.pattern = BIT(TRIGGER_NETDEV_LINK_10) |
@@ -323,9 +346,11 @@ static int aeon_firmware_boot(struct phy_device *phydev, const u8 *data,
 		return -EINVAL;
 	}
 
-	/* Firmware is always aligned to u16 */
+	/* Firmware should be u16 aligned, zero-pad a trailing odd byte */
 	for (i = 0; i < size; i += 2) {
-		val = data[i + 1] << 8 | data[i];
+		val = data[i];
+		if (i + 1 < size)
+			val |= data[i + 1] << 8;
 
 		ret = phy_write_mmd(phydev, MDIO_MMD_VEND1,
 				    VEND1_GLB_REG_MDIO_INDIRECT_LOAD, val);
@@ -632,6 +657,27 @@ static int as21xxx_probe(struct phy_device *phydev)
 	return aeon_dpc_ra_enable(phydev);
 }
 
+static int as21xxx_get_features(struct phy_device *phydev)
+{
+	int ret;
+
+	linkmode_set_bit(ETHTOOL_LINK_MODE_TP_BIT, phydev->supported);
+
+	ret = genphy_c45_pma_read_abilities(phydev);
+	if (ret)
+		return ret;
+
+	/* The PHY supports neither 10BASE-T nor half duplex */
+	linkmode_clear_bit(ETHTOOL_LINK_MODE_10baseT_Half_BIT,
+			   phydev->supported);
+	linkmode_clear_bit(ETHTOOL_LINK_MODE_10baseT_Full_BIT,
+			   phydev->supported);
+	linkmode_clear_bit(ETHTOOL_LINK_MODE_100baseT_Half_BIT,
+			   phydev->supported);
+
+	return 0;
+}
+
 static int as21xxx_read_link(struct phy_device *phydev, int *bmcr)
 {
 	int status;
@@ -657,6 +703,13 @@ static int as21xxx_read_link(struct phy_device *phydev, int *bmcr)
 		return status;
 
 	phydev->link = !!(status & MDIO_STAT1_LSTATUS);
+	phydev->autoneg_complete = !!(status & MDIO_AN_STAT1_COMPLETE);
+
+	/* Consider the case that autoneg was started and "aneg complete"
+	 * bit has been reset, but "link up" bit not yet.
+	 */
+	if (phydev->autoneg == AUTONEG_ENABLE && !phydev->autoneg_complete)
+		phydev->link = 0;
 
 	return 0;
 }
@@ -731,7 +784,7 @@ static int as21xxx_read_status(struct phy_device *phydev)
 		if (speed < 0)
 			return speed;
 
-		switch (speed & VEND1_SPEED_STATUS) {
+		switch (speed & VEND1_SPEED_MASK) {
 		case VEND1_SPEED_10000:
 			phydev->speed = SPEED_10000;
 			phydev->duplex = DUPLEX_FULL;
@@ -825,7 +878,7 @@ static int as21xxx_led_hw_control_get(struct phy_device *phydev, u8 index,
 static int as21xxx_led_hw_control_set(struct phy_device *phydev, u8 index,
 				      unsigned long rules)
 {
-	u16 val = 0;
+	u16 val;
 	int i;
 
 	if (index > AEON_MAX_LEDS)
@@ -836,6 +889,9 @@ static int as21xxx_led_hw_control_set(struct phy_device *phydev, u8 index,
 			val = as21xxx_led_supported_pattern[i].val;
 			break;
 		}
+
+	if (i == ARRAY_SIZE(as21xxx_led_supported_pattern))
+		return -EOPNOTSUPP;
 
 	return phy_modify_mmd(phydev, MDIO_MMD_VEND1,
 			      VEND1_LED_REG(index),
@@ -959,6 +1015,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.probe		= as21xxx_probe,
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
+		.get_features	= as21xxx_get_features,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -971,6 +1028,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.probe		= as21xxx_probe,
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
+		.get_features	= as21xxx_get_features,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -983,6 +1041,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.probe		= as21xxx_probe,
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
+		.get_features	= as21xxx_get_features,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -995,6 +1054,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.probe		= as21xxx_probe,
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
+		.get_features	= as21xxx_get_features,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1007,6 +1067,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.probe		= as21xxx_probe,
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
+		.get_features	= as21xxx_get_features,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1019,6 +1080,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.probe		= as21xxx_probe,
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
+		.get_features	= as21xxx_get_features,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1031,6 +1093,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.probe		= as21xxx_probe,
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
+		.get_features	= as21xxx_get_features,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1043,6 +1106,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.probe		= as21xxx_probe,
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
+		.get_features	= as21xxx_get_features,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1055,6 +1119,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.probe		= as21xxx_probe,
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
+		.get_features	= as21xxx_get_features,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,
@@ -1067,6 +1132,7 @@ static struct phy_driver as21xxx_drivers[] = {
 		.probe		= as21xxx_probe,
 		.match_phy_device = as21xxx_match_phy_device,
 		.read_status	= as21xxx_read_status,
+		.get_features	= as21xxx_get_features,
 		.led_brightness_set = as21xxx_led_brightness_set,
 		.led_hw_is_supported = as21xxx_led_hw_is_supported,
 		.led_hw_control_set = as21xxx_led_hw_control_set,

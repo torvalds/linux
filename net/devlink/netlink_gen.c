@@ -467,6 +467,7 @@ const struct genl_split_ops devlink_nl_ops[75] = {
 	{
 		.cmd		= DEVLINK_CMD_GET,
 		.validate	= GENL_DONT_VALIDATE_DUMP,
+		.start		= devlink_nl_get_pre_dumpit,
 		.dumpit		= devlink_nl_get_dumpit,
 		.flags		= GENL_CMD_CAP_DUMP,
 	},

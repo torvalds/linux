@@ -265,36 +265,53 @@ static void bcm4908_enet_dma_reset(struct bcm4908_enet *enet)
 	}
 }
 
-static int bcm4908_enet_dma_alloc_rx_buf(struct bcm4908_enet *enet, unsigned int idx)
+/* Give the descriptor, with the buffer of its slot, to the DMA */
+static void bcm4908_enet_dma_rx_desc_arm(struct bcm4908_enet *enet,
+					 unsigned int idx)
 {
 	struct bcm4908_enet_dma_ring_bd *buf_desc = &enet->rx_ring.buf_desc[idx];
 	struct bcm4908_enet_dma_ring_slot *slot = &enet->rx_ring.slots[idx];
-	struct device *dev = enet->dev;
 	u32 tmp;
-	int err;
-
-	slot->buf = napi_alloc_frag(ENET_RX_SKB_BUF_ALLOC_SIZE);
-	if (!slot->buf)
-		return -ENOMEM;
-
-	slot->dma_addr = dma_map_single(dev, slot->buf + ENET_RX_BUF_DMA_OFFSET,
-					ENET_RX_BUF_DMA_SIZE, DMA_FROM_DEVICE);
-	err = dma_mapping_error(dev, slot->dma_addr);
-	if (err) {
-		dev_err(dev, "Failed to map DMA buffer: %d\n", err);
-		skb_free_frag(slot->buf);
-		slot->buf = NULL;
-		return err;
-	}
 
 	tmp = ENET_RX_BUF_DMA_SIZE << DMA_CTL_LEN_DESC_BUFLENGTH_SHIFT;
 	tmp |= DMA_CTL_STATUS_OWN;
 	if (idx == enet->rx_ring.length - 1)
 		tmp |= DMA_CTL_STATUS_WRAP;
 	buf_desc->addr = cpu_to_le32(slot->dma_addr);
-	/* Hand the descriptor to the DMA only once it holds the new buffer */
+	/* Hand the descriptor to the DMA only once it holds the address */
 	dma_wmb();
 	buf_desc->ctl = cpu_to_le32(tmp);
+}
+
+static int bcm4908_enet_dma_alloc_rx_buf(struct bcm4908_enet *enet,
+					 unsigned int idx, bool napi_mode)
+{
+	struct bcm4908_enet_dma_ring_slot *slot = &enet->rx_ring.slots[idx];
+	struct device *dev = enet->dev;
+	dma_addr_t dma_addr;
+	void *buf;
+	int err;
+
+	if (napi_mode)
+		buf = napi_alloc_frag(ENET_RX_SKB_BUF_ALLOC_SIZE);
+	else
+		buf = netdev_alloc_frag(ENET_RX_SKB_BUF_ALLOC_SIZE);
+	if (!buf)
+		return -ENOMEM;
+
+	dma_addr = dma_map_single(dev, buf + ENET_RX_BUF_DMA_OFFSET,
+				  ENET_RX_BUF_DMA_SIZE, DMA_FROM_DEVICE);
+	err = dma_mapping_error(dev, dma_addr);
+	if (err) {
+		dev_err(dev, "Failed to map DMA buffer: %d\n", err);
+		skb_free_frag(buf);
+		return err;
+	}
+
+	/* The slot changes only now, so a failure above leaves it as it was */
+	slot->buf = buf;
+	slot->dma_addr = dma_addr;
+	bcm4908_enet_dma_rx_desc_arm(enet, idx);
 
 	return 0;
 }
@@ -343,6 +360,18 @@ static void bcm4908_enet_dma_uninit(struct bcm4908_enet *enet)
 	}
 }
 
+/* Let go of the RX buffers without unmapping or freeing them, for when the
+ * DMA may still write to them: they are leaked, and nothing frees them later
+ */
+static void bcm4908_enet_dma_rx_leak(struct bcm4908_enet *enet)
+{
+	struct bcm4908_enet_dma_ring *rx_ring = &enet->rx_ring;
+	int i;
+
+	for (i = 0; i < rx_ring->length; i++)
+		rx_ring->slots[i].buf = NULL;
+}
+
 static int bcm4908_enet_dma_init(struct bcm4908_enet *enet)
 {
 	struct bcm4908_enet_dma_ring *rx_ring = &enet->rx_ring;
@@ -351,7 +380,7 @@ static int bcm4908_enet_dma_init(struct bcm4908_enet *enet)
 	int i;
 
 	for (i = 0; i < rx_ring->length; i++) {
-		err = bcm4908_enet_dma_alloc_rx_buf(enet, i);
+		err = bcm4908_enet_dma_alloc_rx_buf(enet, i, false);
 		if (err) {
 			dev_err(dev, "Failed to alloc RX buffer: %d\n", err);
 			bcm4908_enet_dma_uninit(enet);
@@ -395,24 +424,32 @@ static void bcm4908_enet_dma_rx_ring_enable(struct bcm4908_enet *enet,
 	enet_set(enet, ring->cfg_block + ENET_DMA_CH_CFG, ENET_DMA_CH_CFG_ENABLE);
 }
 
-static void bcm4908_enet_dma_rx_ring_disable(struct bcm4908_enet *enet,
-					     struct bcm4908_enet_dma_ring *ring)
+/* Read the RX channel config and clear ENABLE again while it is still set */
+static u32 bcm4908_enet_dma_rx_ring_stop(struct bcm4908_enet *enet, u16 offset)
 {
-	unsigned long deadline;
+	u32 tmp = enet_read(enet, offset);
+
+	if (tmp & ENET_DMA_CH_CFG_ENABLE)
+		enet_maskset(enet, offset, ENET_DMA_CH_CFG_ENABLE, 0);
+
+	return tmp;
+}
+
+static int bcm4908_enet_dma_rx_ring_disable(struct bcm4908_enet *enet,
+					    struct bcm4908_enet_dma_ring *ring)
+{
 	u32 tmp;
+	int err;
 
 	enet_maskset(enet, ring->cfg_block + ENET_DMA_CH_CFG, ENET_DMA_CH_CFG_ENABLE, 0);
 
-	deadline = jiffies + usecs_to_jiffies(2000);
-	do {
-		tmp = enet_read(enet, ring->cfg_block + ENET_DMA_CH_CFG);
-		if (!(tmp & ENET_DMA_CH_CFG_ENABLE))
-			return;
-		enet_maskset(enet, ring->cfg_block + ENET_DMA_CH_CFG, ENET_DMA_CH_CFG_ENABLE, 0);
-		usleep_range(10, 30);
-	} while (!time_after_eq(jiffies, deadline));
+	err = read_poll_timeout(bcm4908_enet_dma_rx_ring_stop, tmp,
+				!(tmp & ENET_DMA_CH_CFG_ENABLE), 10, 2000,
+				false, enet, ring->cfg_block + ENET_DMA_CH_CFG);
+	if (err)
+		dev_warn(enet->dev, "Timeout waiting for DMA RX stop\n");
 
-	dev_warn(enet->dev, "Timeout waiting for DMA RX stop\n");
+	return err;
 }
 
 /***
@@ -494,7 +531,13 @@ static int bcm4908_enet_open(struct net_device *netdev)
 
 	bcm4908_enet_gmac_init(enet);
 	bcm4908_enet_dma_reset(enet);
-	bcm4908_enet_dma_init(enet);
+	err = bcm4908_enet_dma_init(enet);
+	if (err) {
+		if (enet->irq_tx > 0)
+			free_irq(enet->irq_tx, enet);
+		free_irq(netdev->irq, enet);
+		return err;
+	}
 
 	enet_umac_set(enet, UMAC_CMD, CMD_TX_EN | CMD_RX_EN);
 
@@ -541,6 +584,7 @@ static int bcm4908_enet_stop(struct net_device *netdev)
 	struct bcm4908_enet *enet = netdev_priv(netdev);
 	struct bcm4908_enet_dma_ring *tx_ring = &enet->tx_ring;
 	struct bcm4908_enet_dma_ring *rx_ring = &enet->rx_ring;
+	int rx_err;
 
 	netif_stop_queue(netdev);
 	netif_carrier_off(netdev);
@@ -548,12 +592,17 @@ static int bcm4908_enet_stop(struct net_device *netdev)
 	napi_disable(&tx_ring->napi);
 	netdev_reset_queue(netdev);
 
-	bcm4908_enet_dma_rx_ring_disable(enet, &enet->rx_ring);
+	rx_err = bcm4908_enet_dma_rx_ring_disable(enet, &enet->rx_ring);
 
 	/* Leave the TX buffers alone if the channel may still read them */
 	if (!bcm4908_enet_dma_tx_ring_disable(enet, &enet->tx_ring))
 		bcm4908_enet_tx_ring_clean(enet);
-	bcm4908_enet_dma_uninit(enet);
+
+	/* Likewise for the RX buffers, which the channel may still write to */
+	if (rx_err)
+		bcm4908_enet_dma_rx_leak(enet);
+	else
+		bcm4908_enet_dma_uninit(enet);
 
 	free_irq(enet->irq_tx, enet);
 	free_irq(enet->netdev->irq, enet);
@@ -661,9 +710,19 @@ static int bcm4908_enet_poll_rx(struct napi_struct *napi, int weight)
 		slot = enet->rx_ring.slots[enet->rx_ring.read_idx];
 
 		/* Provide new buffer before unpinning the old one */
-		err = bcm4908_enet_dma_alloc_rx_buf(enet, enet->rx_ring.read_idx);
-		if (err)
-			break;
+		err = bcm4908_enet_dma_alloc_rx_buf(enet,
+						    enet->rx_ring.read_idx,
+						    true);
+		if (err) {
+			/* Drop the frame and give its buffer back to the DMA */
+			bcm4908_enet_dma_rx_desc_arm(enet,
+						     enet->rx_ring.read_idx);
+			if (++enet->rx_ring.read_idx == enet->rx_ring.length)
+				enet->rx_ring.read_idx = 0;
+			enet->netdev->stats.rx_dropped++;
+			handled++;
+			continue;
+		}
 
 		if (++enet->rx_ring.read_idx == enet->rx_ring.length)
 			enet->rx_ring.read_idx = 0;

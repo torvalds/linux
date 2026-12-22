@@ -37,7 +37,7 @@ struct sctp_hmac {
 struct sctp_auth_bytes {
 	refcount_t refcnt;
 	__u32 len;
-	__u8  data[];
+	__u8  data[] __counted_by(len);
 };
 
 /* Definition for a shared key, weather endpoint or association */
@@ -106,5 +106,7 @@ int sctp_auth_deact_key_id(struct sctp_endpoint *ep,
 			   struct sctp_association *asoc, __u16 key_id);
 int sctp_auth_init(struct sctp_endpoint *ep, gfp_t gfp);
 void sctp_auth_free(struct sctp_endpoint *ep);
+int sctp_auth_ep_copy(struct sctp_endpoint *dst,
+		      const struct sctp_endpoint *src, gfp_t gfp);
 
 #endif

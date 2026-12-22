@@ -1583,6 +1583,9 @@ smsc9420_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	netif_napi_add(dev, &pd->napi, smsc9420_rx_poll);
 
+	spin_lock_init(&pd->int_lock);
+	spin_lock_init(&pd->phy_lock);
+
 	result = register_netdev(dev);
 	if (result) {
 		netif_warn(pd, probe, pd->dev, "error %i registering device\n",
@@ -1591,9 +1594,6 @@ smsc9420_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	}
 
 	pci_set_drvdata(pdev, dev);
-
-	spin_lock_init(&pd->int_lock);
-	spin_lock_init(&pd->phy_lock);
 
 	dev_info(&dev->dev, "MAC Address: %pM\n", dev->dev_addr);
 

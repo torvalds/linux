@@ -109,6 +109,8 @@ batadv_mcast_forw_push_est_padding(struct sk_buff *skb, int count,
  * @entry_offset: the offset of the hlist node within the orig_node struct
  *
  * Return: The orig_node containing the hlist node on success, NULL on error.
+ * The returned object has no increased refcounter and is only valid inside
+ * the RCU read-side critical section of the caller.
  */
 static struct batadv_orig_node *
 batadv_mcast_forw_orig_entry(struct hlist_node *node,
@@ -187,13 +189,13 @@ static bool batadv_mcast_forw_push_dest(struct batadv_priv *bat_priv,
  *
  * Return: true on success, false otherwise.
  */
-static int batadv_mcast_forw_push_dests_list(struct batadv_priv *bat_priv,
-					     struct sk_buff *skb,
-					     unsigned short vid,
-					     struct hlist_head *head,
-					     size_t entry_offset,
-					     unsigned short *num_dests,
-					     unsigned short *tvlv_len)
+static bool batadv_mcast_forw_push_dests_list(struct batadv_priv *bat_priv,
+					      struct sk_buff *skb,
+					      unsigned short vid,
+					      struct hlist_head *head,
+					      size_t entry_offset,
+					      unsigned short *num_dests,
+					      unsigned short *tvlv_len)
 {
 	struct batadv_orig_node *orig_node;
 	struct hlist_node *node;
@@ -278,7 +280,7 @@ static bool batadv_mcast_forw_push_want_all(struct batadv_priv *bat_priv,
 {
 	struct hlist_head *head = NULL;
 	size_t offset;
-	int ret;
+	bool ret;
 
 	switch (eth_hdr(skb)->h_proto) {
 	case htons(ETH_P_IP):
@@ -324,7 +326,7 @@ static bool batadv_mcast_forw_push_want_rtr(struct batadv_priv *bat_priv,
 {
 	struct hlist_head *head = NULL;
 	size_t offset;
-	int ret;
+	bool ret;
 
 	switch (eth_hdr(skb)->h_proto) {
 	case htons(ETH_P_IP):
@@ -477,7 +479,8 @@ out:
  * @bat_priv: the bat priv with all the mesh interface information
  * @skb: the skb to push the destination addresses onto
  * @vid: the vlan identifier
- * @is_routable: indicates whether the destination is routable
+ * @is_routable: 0 if the destination is not routable, otherwise the protocol
+ *  (ETH_P_IP or ETH_P_IPV6) of the routable destination
  * @count: the number of originators the multicast packet needs to be sent to
  * @tvlv_len: stores the amount of currently pushed TVLV bytes
  *
@@ -532,8 +535,8 @@ err:
  * num_dests field in the tracker header and to set the appropriate TVLV length
  * value fields.
  *
- * Return: -ENOMEM if there is not enough skb headroom available. Otherwise, on
- * success 0.
+ * Return: -ENOMEM if there is not enough skb headroom available or the TVLV
+ * would be too long. Otherwise, on success 0.
  */
 static int batadv_mcast_forw_push_tracker(struct sk_buff *skb, int num_dests,
 					  unsigned short *tvlv_len)
@@ -569,7 +572,8 @@ static int batadv_mcast_forw_push_tracker(struct sk_buff *skb, int num_dests,
  * @bat_priv: the bat priv with all the mesh interface information
  * @skb: the skb to push the tracker TVLV onto
  * @vid: the vlan identifier
- * @is_routable: indicates whether the destination is routable
+ * @is_routable: 0 if the destination is not routable, otherwise the protocol
+ *  (ETH_P_IP or ETH_P_IPV6) of the routable destination
  * @count: the number of originators the multicast packet needs to be sent to
  * @tvlv_len: stores the amount of currently pushed TVLV bytes
  *
@@ -810,7 +814,7 @@ batadv_mcast_forw_shrink_align_offset(unsigned int num_dests_old,
  * @num_dests_reduce: the number of destinations that were removed
  *
  * This updates any fields of a batman-adv multicast packet that are affected
- * by the reduced number of destinations in the multicast tracket TVLV. In
+ * by the reduced number of destinations in the multicast tracker TVLV. In
  * particular this updates:
  *
  * The num_dest field of the multicast tracker TVLV.
@@ -1123,7 +1127,8 @@ static int batadv_mcast_forw_expand_head(struct batadv_priv *bat_priv,
  * @bat_priv: the bat priv with all the mesh interface information
  * @skb: the multicast packet to encapsulate and send
  * @vid: the vlan identifier
- * @is_routable: indicates whether the destination is routable
+ * @is_routable: 0 if the destination is not routable, otherwise the protocol
+ *  (ETH_P_IP or ETH_P_IPV6) of the routable destination
  * @count: the number of originators the multicast packet needs to be sent to
  *
  * Encapsulates the given multicast packet in a batman-adv multicast packet.
@@ -1175,8 +1180,7 @@ err:
  * Transmits a batman-adv multicast packet that was locally prepared and
  * consumes/frees it.
  *
- * Return: NET_XMIT_DROP on memory allocation failure. NET_XMIT_SUCCESS
- * otherwise.
+ * Return: NET_XMIT_DROP on failure. NET_XMIT_SUCCESS otherwise.
  */
 int batadv_mcast_forw_mcsend(struct batadv_priv *bat_priv,
 			     struct sk_buff *skb)

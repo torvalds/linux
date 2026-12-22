@@ -14,6 +14,7 @@
 #include "iwl-prph.h"
 #include <linux/dmapool.h>
 #include "fw/api/commands.h"
+#include "fw/regulatory.h"
 
 struct iwl_trans_dev_restart_data {
 	struct list_head list;
@@ -287,6 +288,7 @@ struct iwl_trans *iwl_trans_alloc(unsigned int priv_size,
 #endif
 
 	trans->dev = dev;
+	iwl_bios_get_guid_lock_status(trans);
 
 	INIT_DELAYED_WORK(&trans->restart.wk, iwl_trans_restart_wk);
 
@@ -296,6 +298,46 @@ struct iwl_trans *iwl_trans_alloc(unsigned int priv_size,
 void iwl_trans_free(struct iwl_trans *trans)
 {
 	cancel_delayed_work_sync(&trans->restart.wk);
+}
+
+static int iwl_trans_validate_hcmd(struct iwl_trans *trans,
+				   const struct iwl_host_cmd *cmd)
+{
+	u32 copy_size = iwl_cmd_groupid(cmd->id) ?
+			sizeof(struct iwl_cmd_header_wide) :
+			sizeof(struct iwl_cmd_header);
+	bool had_nocopy = false;
+	bool had_dup = false;
+
+	for (int i = 0; i < IWL_MAX_CMD_CHUNKS_PER_HCMD; i++) {
+		if (!cmd->len[i])
+			continue;
+
+		if (cmd->dataflags[i] & IWL_HCMD_DFL_NOCOPY) {
+			if (WARN_ON(cmd->dataflags[i] & IWL_HCMD_DFL_DUP))
+				return -EINVAL;
+			had_nocopy = true;
+		} else if (cmd->dataflags[i] & IWL_HCMD_DFL_DUP) {
+			/* only allowed once */
+			if (WARN_ON(had_dup))
+				return -EINVAL;
+			/* also not copied to the static buffer */
+			had_nocopy = true;
+			had_dup = true;
+		} else {
+			/* NOCOPY/DUP must not be followed by normal! */
+			if (WARN_ON(had_nocopy))
+				return -EINVAL;
+			copy_size += cmd->len[i];
+		}
+	}
+
+	if (WARN(copy_size > TFD_MAX_PAYLOAD_SIZE,
+		 "Command %s (%#x) is too large (%u bytes)\n",
+		 iwl_get_cmd_string(trans, cmd->id), cmd->id, copy_size))
+		return -EINVAL;
+
+	return 0;
 }
 
 int iwl_trans_send_cmd(struct iwl_trans *trans, struct iwl_host_cmd *cmd)
@@ -316,13 +358,17 @@ int iwl_trans_send_cmd(struct iwl_trans *trans, struct iwl_host_cmd *cmd)
 		      "bad state = %d\n", trans->state))
 		return -EIO;
 
-	if (!(cmd->flags & CMD_ASYNC))
-		lock_map_acquire_read(&trans->sync_cmd_lockdep_map);
-
 	if (trans->conf.wide_cmd_header && !iwl_cmd_groupid(cmd->id)) {
 		if (cmd->id != REPLY_ERROR)
 			cmd->id = DEF_ID(cmd->id);
 	}
+
+	ret = iwl_trans_validate_hcmd(trans, cmd);
+	if (ret)
+		return ret;
+
+	if (!(cmd->flags & CMD_ASYNC))
+		lock_map_acquire_read(&trans->sync_cmd_lockdep_map);
 
 	ret = trans->ops->send_cmd(trans, cmd);
 
@@ -682,7 +728,11 @@ bool iwl_trans_grab_nic_access(struct iwl_trans *trans)
 {
 	if (WARN_ON_ONCE(!trans->ops->grab_nic_access))
 		return false;
-	return trans->ops->grab_nic_access(trans);
+	if (!trans->ops->grab_nic_access(trans))
+		return false;
+
+	__acquire(iwl_nic_access);
+	return true;
 }
 IWL_EXPORT_SYMBOL(iwl_trans_grab_nic_access);
 
@@ -694,7 +744,9 @@ void iwl_trans_resched_with_nic_access(struct iwl_trans *trans)
 }
 
 void iwl_trans_release_nic_access(struct iwl_trans *trans)
+	__releases(iwl_nic_access)
 {
+	__release(iwl_nic_access);
 	if (WARN_ON_ONCE(!trans->ops->release_nic_access))
 		return;
 	trans->ops->release_nic_access(trans);
@@ -897,8 +949,13 @@ void iwl_trans_set_q_ptrs(struct iwl_trans *trans, int queue, int ptr)
 }
 IWL_EXPORT_SYMBOL(iwl_trans_set_q_ptrs);
 
-int iwl_trans_txq_alloc(struct iwl_trans *trans, u32 flags, u32 sta_mask,
-			u8 tid, int size, unsigned int wdg_timeout)
+int iwl_trans_txq_alloc(struct iwl_trans *trans, int size,
+			unsigned int wdg_timeout,
+			int (*add_txq_cmd)(struct iwl_op_mode *op_mode,
+					   const struct iwl_txq_alloc_info *info,
+					   struct iwl_txq_alloc_result *result,
+					   void *data),
+			void *data)
 {
 	might_sleep();
 
@@ -908,8 +965,9 @@ int iwl_trans_txq_alloc(struct iwl_trans *trans, u32 flags, u32 sta_mask,
 
 	if (WARN_ON_ONCE(!trans->ops->txq_alloc))
 		return -EOPNOTSUPP;
-	return trans->ops->txq_alloc(trans, flags, sta_mask, tid,
-				     size, wdg_timeout);
+
+	return trans->ops->txq_alloc(trans, size, wdg_timeout, add_txq_cmd,
+				     data);
 }
 IWL_EXPORT_SYMBOL(iwl_trans_txq_alloc);
 
@@ -928,40 +986,23 @@ int iwl_trans_get_rxq_dma_data(struct iwl_trans *trans, int queue,
 		return -EOPNOTSUPP;
 	return trans->ops->rxq_dma_data(trans, queue, data);
 }
+IWL_EXPORT_SYMBOL(iwl_trans_get_rxq_dma_data);
 
-int iwl_trans_load_pnvm(struct iwl_trans *trans,
-			const struct iwl_pnvm_image *pnvm_data,
-			const struct iwl_ucode_capabilities *capa)
+int iwl_trans_alloc_pnvm(struct iwl_trans *trans,
+			 const struct iwl_pnvm_image *payloads,
+			 bool reduce_power)
 {
-	if (WARN_ON_ONCE(!trans->ops->load_pnvm))
+	if (WARN_ON_ONCE(!trans->ops->alloc_pnvm))
 		return -EOPNOTSUPP;
-	return trans->ops->load_pnvm(trans, pnvm_data, capa);
+	return trans->ops->alloc_pnvm(trans, payloads, reduce_power);
 }
-IWL_EXPORT_SYMBOL(iwl_trans_load_pnvm);
+IWL_EXPORT_SYMBOL(iwl_trans_alloc_pnvm);
 
-void iwl_trans_set_pnvm(struct iwl_trans *trans,
-			const struct iwl_ucode_capabilities *capa)
+void iwl_trans_kick_pnvm(struct iwl_trans *trans)
 {
-	if (WARN_ON_ONCE(!trans->ops->set_pnvm))
+	if (WARN_ON_ONCE(!trans->ops->kick_pnvm))
 		return;
-	trans->ops->set_pnvm(trans, capa);
-}
-
-int iwl_trans_load_reduce_power(struct iwl_trans *trans,
-				const struct iwl_pnvm_image *payloads,
-				const struct iwl_ucode_capabilities *capa)
-{
-	if (WARN_ON_ONCE(!trans->ops->load_reduce_power))
-		return -EOPNOTSUPP;
-	return trans->ops->load_reduce_power(trans, payloads, capa);
-}
-
-void iwl_trans_set_reduce_power(struct iwl_trans *trans,
-				const struct iwl_ucode_capabilities *capa)
-{
-	if (WARN_ON_ONCE(!trans->ops->set_reduce_power))
-		return;
-	trans->ops->set_reduce_power(trans, capa);
+	trans->ops->kick_pnvm(trans);
 }
 
 bool iwl_trans_is_pm_supported(struct iwl_trans *trans)

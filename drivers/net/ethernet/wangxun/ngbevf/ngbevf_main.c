@@ -53,8 +53,8 @@ static const struct net_device_ops ngbevf_netdev_ops = {
 static void ngbevf_set_num_queues(struct wx *wx)
 {
 	/* Start with base case */
-	wx->num_rx_queues = 1;
-	wx->num_tx_queues = 1;
+	WRITE_ONCE(wx->num_rx_queues, 1);
+	WRITE_ONCE(wx->num_tx_queues, 1);
 }
 
 static int ngbevf_sw_init(struct wx *wx)
@@ -176,6 +176,7 @@ static int ngbevf_probe(struct pci_dev *pdev,
 	wx = netdev_priv(netdev);
 	wx->netdev = netdev;
 	wx->pdev = pdev;
+	wx->is_vf = true;
 
 	wx->msg_enable = netif_msg_init(-1, NETIF_MSG_DRV |
 					NETIF_MSG_PROBE | NETIF_MSG_LINK);

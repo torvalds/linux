@@ -2,6 +2,7 @@
 
 #include <linux/array_size.h>
 #include <linux/build_bug.h>
+#include <linux/ctype.h>
 #include <linux/dev_printk.h>
 #include <linux/err.h>
 #include <linux/errno.h>
@@ -177,6 +178,34 @@ zl3073x_fw_component_id_get(const char *name)
 }
 
 /**
+ * zl3073x_fw_input_get - Get the beginning of the remaining input
+ * @buf: buffer to store the input to
+ * @len: size of @buf
+ * @psrc: data pointer to the remaining input
+ * @psize: remaining bytes in input
+ *
+ * The function skips whitespace in the input and copies up to @len - 1
+ * following bytes into @buf and NUL-terminates it. The input does not have
+ * to be NUL-terminated, so its last byte is copied as well. Source data
+ * pointer @psrc and remaining bytes @psize are moved past the skipped
+ * whitespace.
+ */
+static void
+zl3073x_fw_input_get(char *buf, size_t len, const char **psrc, size_t *psize)
+{
+	size_t n;
+
+	while (*psize && isspace(**psrc)) {
+		(*psrc)++;
+		(*psize)--;
+	}
+
+	n = min(len - 1, *psize);
+	memcpy(buf, *psrc, n);
+	buf[n] = '\0';
+}
+
+/**
  * zl3073x_fw_component_load - Load component from firmware source
  * @zldev: zl3073x device structure
  * @pcomp: pointer to loaded component
@@ -209,7 +238,7 @@ zl3073x_fw_component_load(struct zl3073x_dev *zldev,
 	int pos, rc;
 
 	/* Fetch image name and size from input */
-	strscpy(buf, *psrc, min(sizeof(buf), *psize));
+	zl3073x_fw_input_get(buf, sizeof(buf), psrc, psize);
 	rc = sscanf(buf, "%15s %u %n", name, &count, &pos);
 	if (!rc) {
 		/* No more data */
@@ -252,7 +281,7 @@ zl3073x_fw_component_load(struct zl3073x_dev *zldev,
 
 	/* Load component data from firmware source */
 	for (dest = comp->data; count; count--, dest++) {
-		strscpy(buf, *psrc, min(sizeof(buf), *psize));
+		zl3073x_fw_input_get(buf, sizeof(buf), psrc, psize);
 		rc = sscanf(buf, "%x %n", dest, &pos);
 		if (!rc)
 			goto err_data;

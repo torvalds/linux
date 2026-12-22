@@ -102,6 +102,7 @@ do {								\
 #define FT_ID_FT_TYPE_OFFSET 24
 
 struct mlx5_cmd_allow_other_vhca_access_attr {
+	u16 uid;
 	u16 obj_type;
 	u32 obj_id;
 	u8 access_key[ACCESS_KEY_LEN];
@@ -278,6 +279,7 @@ void mlx5_lag_add_mdev(struct mlx5_core_dev *dev);
 void mlx5_lag_remove_mdev(struct mlx5_core_dev *dev);
 void mlx5_lag_disable_change(struct mlx5_core_dev *dev);
 void mlx5_lag_enable_change(struct mlx5_core_dev *dev);
+int mlx5_lag_get_member_idx(struct mlx5_core_dev *dev);
 
 int mlx5_events_init(struct mlx5_core_dev *dev);
 void mlx5_events_cleanup(struct mlx5_core_dev *dev);

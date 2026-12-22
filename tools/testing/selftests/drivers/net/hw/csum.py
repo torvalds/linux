@@ -85,7 +85,7 @@ def check_nic_features(cfg) -> None:
 
 
 def main() -> None:
-    with NetDrvEpEnv(__file__, nsim_test=False) as cfg:
+    with NetDrvEpEnv(__file__, sw_test=False) as cfg:
         check_nic_features(cfg)
 
         cfg.bin_local = cfg.net_lib_dir / "csum"

@@ -537,7 +537,7 @@ static void pie_reset(struct Qdisc *sch)
 	struct pie_sched_data *q = qdisc_priv(sch);
 
 	qdisc_reset_queue(sch);
-	pie_vars_init(&q->vars);
+	pie_vars_reset(&q->vars);
 }
 
 static void pie_destroy(struct Qdisc *sch)

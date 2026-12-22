@@ -64,7 +64,7 @@ static inline void schedule_mac_stats_update(struct adapter *ap, int secs)
 
 static inline void cancel_mac_stats_update(struct adapter *ap)
 {
-	cancel_delayed_work(&ap->stats_update_task);
+	cancel_delayed_work_sync(&ap->stats_update_task);
 }
 
 #define MAX_CMDQ_ENTRIES	16384

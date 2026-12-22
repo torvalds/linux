@@ -3,7 +3,9 @@
  */
 
 #include "acpi.h"
+#include "chan.h"
 #include "debug.h"
+#include "fw.h"
 #include "ps.h"
 #include "util.h"
 
@@ -585,11 +587,9 @@ bottom:
 
 static void rtw89_regd_setup_6ghz(struct rtw89_dev *rtwdev, struct wiphy *wiphy)
 {
-	const struct rtw89_chip_info *chip = rtwdev->chip;
-	bool chip_support_6ghz = chip->support_bands & BIT(NL80211_BAND_6GHZ);
+	bool chip_support_6ghz = test_bit(NL80211_BAND_6GHZ, rtwdev->supported_bands);
 	bool skip_acpi_dsm = rtwdev->hci.type == RTW89_HCI_TYPE_USB;
 	bool regd_allow_6ghz = chip_support_6ghz;
-	struct ieee80211_supported_band *sband;
 	struct rtw89_acpi_dsm_result res = {};
 	int ret;
 	u8 val;
@@ -634,13 +634,8 @@ bottom:
 		return;
 	}
 
-	sband = wiphy->bands[NL80211_BAND_6GHZ];
-	if (!sband)
-		return;
-
+	/* automatically free data allocated by devm */
 	wiphy->bands[NL80211_BAND_6GHZ] = NULL;
-	kfree((__force void *)sband->iftype_data);
-	kfree(sband);
 }
 
 #define RTW89_DEF_REGD_STR(regd) \
@@ -704,6 +699,252 @@ static void rtw89_regd_setup_reg_rules(struct rtw89_dev *rtwdev)
 		!u8_get_bits(ptr->conf, RTW89_ACPI_CONF_REG_RULE_REGD_UK);
 
 	kfree(ptr);
+}
+
+void rtw89_regd_learn_queue(struct rtw89_dev *rtwdev)
+{
+	struct rtw89_regd_learn *regd_learn = &rtwdev->regd_learn;
+	static const unsigned int backoff_list[] = {
+		4, 16, 64, 256, 1024, 4096,
+	};
+	struct wiphy *wiphy = rtwdev->hw->wiphy;
+	struct rtw89_hal *hal = &rtwdev->hal;
+	unsigned int delay;
+	unsigned int index;
+
+	lockdep_assert_wiphy(wiphy);
+
+	if (!regd_learn->can_activate)
+		return;
+
+	if (!regd_learn->shall_run)
+		return;
+
+	if (hal->disabled_dm_bitmap & BIT(RTW89_DM_REGD_LEARN))
+		return;
+
+	rtw89_debug(rtwdev, RTW89_DBG_REGD, "regd_learn: queue (retry=%u)\n",
+		    regd_learn->retry);
+
+	index = min_t(unsigned int, regd_learn->retry,
+		      ARRAY_SIZE(backoff_list) - 1);
+	delay = backoff_list[index] * HZ;
+
+	wiphy_delayed_work_queue(wiphy, &regd_learn->work, delay);
+}
+
+static int __rtw89_regd_learn_retry(struct rtw89_dev *rtwdev, void *data)
+{
+	struct rtw89_regd_learn *regd_learn = &rtwdev->regd_learn;
+
+	regd_learn->retry++;
+	rtw89_regd_learn_queue(rtwdev);
+
+	return 0;
+}
+
+static void __rtw89_regd_learn_start_setup(struct rtw89_dev *rtwdev)
+{
+	struct rtw89_chanctx_pause_parm pause_parm = {
+		.rsn = RTW89_CHANCTX_PAUSE_REASON_REGD_LEARN,
+	};
+
+	rtw89_leave_ips_by_hwflags(rtwdev);
+	rtw89_leave_lps(rtwdev);
+	rtw89_chanctx_pause(rtwdev, &pause_parm);
+
+	set_bit(RTW89_FLAG_REGD_LEARNING, rtwdev->flags);
+}
+
+static void __rtw89_regd_learn_stop_cleanup(struct rtw89_dev *rtwdev, bool retry)
+{
+	static const struct rtw89_chanctx_cb_parm cb_retry = {
+		.cb = __rtw89_regd_learn_retry,
+		.data = NULL,
+		.caller = __func__,
+	};
+
+	clear_bit(RTW89_FLAG_REGD_LEARNING, rtwdev->flags);
+
+	rtw89_chanctx_proceed(rtwdev, retry ? &cb_retry : NULL);
+	rtw89_enter_ips_by_hwflags(rtwdev);
+}
+
+static void __rtw89_regd_learn_finish(struct rtw89_dev *rtwdev, bool retry)
+{
+	struct rtw89_regd_learn *regd_learn = &rtwdev->regd_learn;
+	struct wiphy *wiphy = rtwdev->hw->wiphy;
+
+	wiphy_delayed_work_cancel(wiphy, &regd_learn->work);
+	wiphy_delayed_work_cancel(wiphy, &regd_learn->timeout_work);
+
+	if (test_bit(RTW89_FLAG_REGD_LEARNING, rtwdev->flags))
+		__rtw89_regd_learn_stop_cleanup(rtwdev, retry);
+}
+
+void rtw89_regd_learn_cancel(struct rtw89_dev *rtwdev)
+{
+	struct rtw89_regd_learn *regd_learn = &rtwdev->regd_learn;
+	struct wiphy *wiphy = rtwdev->hw->wiphy;
+	int ret;
+
+	lockdep_assert_wiphy(wiphy);
+
+	if (!regd_learn->can_activate)
+		return;
+
+	rtw89_debug(rtwdev, RTW89_DBG_REGD, "regd_learn: cancel\n");
+
+	if (test_bit(RTW89_FLAG_REGD_LEARNING, rtwdev->flags)) {
+		ret = rtw89_fw_h2c_regd_learn(rtwdev, NULL);
+		if (ret)
+			rtw89_warn(rtwdev, "regd_learn: abort failed (ret=%d)\n", ret);
+	}
+
+	__rtw89_regd_learn_finish(rtwdev, false);
+}
+
+void rtw89_regd_learn_update(struct rtw89_dev *rtwdev, const char *alpha2, bool sync)
+{
+	struct rtw89_regd_learn *regd_learn = &rtwdev->regd_learn;
+	struct wiphy *wiphy = rtwdev->hw->wiphy;
+	const struct ieee80211_regdomain *wiphy_regd = get_wiphy_regdom(wiphy);
+	int ret;
+
+	lockdep_assert_wiphy(wiphy);
+
+	/*
+	 * Calls with REGD_LEARNING are only allowed in c2h context,
+	 * i.e. other callers should rtw89_regd_learn_cancel() first.
+	 */
+	if (test_bit(RTW89_FLAG_REGD_LEARNING, rtwdev->flags)) {
+		__rtw89_regd_learn_finish(rtwdev, !alpha2);
+
+		if (!alpha2)
+			return;
+
+		regd_learn->shall_run = false;
+		regd_learn->retry = 0;
+	} else {
+		regd_learn->retry = 0;
+
+		if (!wiphy_regd || memcmp(alpha2, wiphy_regd->alpha2, 2) == 0)
+			return;
+	}
+
+	rtw89_debug(rtwdev, RTW89_DBG_REGD,
+		    "regd_learn: reg_hint %.2s (sync=%d)\n", alpha2, sync);
+
+	ret = regulatory_hint(wiphy, alpha2);
+	if (ret) {
+		rtw89_warn(rtwdev, "regd_learn: reg_hint failed (ret=%d)\n", ret);
+		return;
+	}
+
+	if (!sync)
+		return;
+
+	memcpy(regd_learn->hinted_alpha2, alpha2, 2);
+	regd_learn->last_hint = jiffies;
+}
+
+static void rtw89_regd_learn_work(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct rtw89_dev *rtwdev = container_of(work, struct rtw89_dev,
+						regd_learn.work.work);
+	struct rtw89_regd_learn *regd_learn = &rtwdev->regd_learn;
+	char *alpha2 = regd_learn->hinted_alpha2;
+	int ret;
+
+	lockdep_assert_wiphy(wiphy);
+
+	wiphy_delayed_work_cancel(wiphy, &regd_learn->timeout_work);
+
+	if (rtwdev->scanning || rtw89_chanctx_paused(rtwdev)) {
+		rtw89_regd_learn_queue(rtwdev);
+		return;
+	}
+
+	if (regd_learn->last_hint &&
+	    time_is_before_jiffies(regd_learn->last_hint +
+				   RTW89_REGD_LEARN_CACHE_TTL * HZ)) {
+		rtw89_debug(rtwdev, RTW89_DBG_REGD,
+			    "regd_learn: %.2s is outdated\n", alpha2);
+		memset(alpha2, 0, 2);
+	}
+
+	rtw89_debug(rtwdev, RTW89_DBG_REGD, "regd_learn: start\n");
+
+	__rtw89_regd_learn_start_setup(rtwdev);
+
+	ret = rtw89_fw_h2c_regd_learn(rtwdev, alpha2);
+	if (ret) {
+		rtw89_warn(rtwdev, "regd_learn: h2c failed (ret=%d)\n", ret);
+		__rtw89_regd_learn_stop_cleanup(rtwdev, true);
+		return;
+	}
+
+	wiphy_delayed_work_queue(wiphy, &regd_learn->timeout_work,
+				 RTW89_REGD_LEARN_TIMEOUT * HZ);
+}
+
+static void rtw89_regd_learn_timeout_work(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct rtw89_dev *rtwdev = container_of(work, struct rtw89_dev,
+						regd_learn.timeout_work.work);
+
+	lockdep_assert_wiphy(wiphy);
+
+	rtw89_debug(rtwdev, RTW89_DBG_REGD, "regd_learn: timeout\n");
+
+	rtw89_regd_learn_cancel(rtwdev);
+	__rtw89_regd_learn_retry(rtwdev, NULL);
+}
+
+void rtw89_regd_learn_init(struct rtw89_dev *rtwdev)
+{
+	struct rtw89_regulatory_info *regulatory = &rtwdev->regulatory;
+	struct rtw89_regd_learn *regd_learn = &rtwdev->regd_learn;
+	struct wiphy *wiphy = rtwdev->hw->wiphy;
+
+	lockdep_assert_wiphy(wiphy);
+
+	if (regd_learn->can_activate)
+		return;
+
+	regd_learn->can_activate = !regulatory->programmed &&
+				   RTW89_CHK_FW_FEATURE(REGD_LEARN, &rtwdev->fw);
+	if (!regd_learn->can_activate)
+		return;
+
+	rtw89_debug(rtwdev, RTW89_DBG_REGD, "regd_learn: init\n");
+
+	wiphy_delayed_work_init(&regd_learn->work, rtw89_regd_learn_work);
+	wiphy_delayed_work_init(&regd_learn->timeout_work, rtw89_regd_learn_timeout_work);
+
+	regd_learn->retry = 0;
+
+	rtw89_regd_learn_queue(rtwdev);
+}
+
+void rtw89_regd_learn_deinit(struct rtw89_dev *rtwdev, bool ser)
+{
+	struct rtw89_regd_learn *regd_learn = &rtwdev->regd_learn;
+	struct wiphy *wiphy = rtwdev->hw->wiphy;
+
+	lockdep_assert_wiphy(wiphy);
+
+	if (!regd_learn->can_activate)
+		return;
+
+	if (ser)
+		__rtw89_regd_learn_finish(rtwdev, false);
+	else
+		rtw89_regd_learn_cancel(rtwdev);
+
+	rtw89_debug(rtwdev, RTW89_DBG_REGD, "regd_learn: deinit\n");
+
+	regd_learn->can_activate = false;
 }
 
 int rtw89_regd_setup(struct rtw89_dev *rtwdev)
@@ -883,6 +1124,8 @@ static void rtw89_regd_notifier_apply(struct rtw89_dev *rtwdev,
 				      struct wiphy *wiphy,
 				      struct regulatory_request *request)
 {
+	struct rtw89_regd_learn *regd_learn = &rtwdev->regd_learn;
+
 	rtwdev->regulatory.regd = rtw89_regd_find_reg_by_name(rtwdev, request->alpha2);
 	/* This notification might be set from the system of distros,
 	 * and it does not expect the regulatory will be modified by
@@ -893,6 +1136,18 @@ static void rtw89_regd_notifier_apply(struct rtw89_dev *rtwdev,
 		wiphy->regulatory_flags |= REGULATORY_COUNTRY_IE_IGNORE;
 	else
 		wiphy->regulatory_flags &= ~REGULATORY_COUNTRY_IE_IGNORE;
+
+	rtw89_regd_learn_cancel(rtwdev);
+
+	regd_learn->shall_run = request->initiator != NL80211_REGDOM_SET_BY_USER &&
+				memcmp(request->alpha2, "00", 2) == 0;
+	if (!regd_learn->shall_run) {
+		rtw89_regd_learn_update(rtwdev, request->alpha2,
+					request->initiator != NL80211_REGDOM_SET_BY_USER);
+		return;
+	}
+
+	rtw89_regd_learn_queue(rtwdev);
 }
 
 static
@@ -1126,16 +1381,72 @@ static bool __rtw89_reg_6ghz_power_recalc(struct rtw89_dev *rtwdev)
 	return true;
 }
 
+static int rtw89_reg_6ghz_ap_power_type(struct rtw89_dev *rtwdev,
+					struct rtw89_vif_link *rtwvif_link,
+					enum ieee80211_ap_reg_power *power_type)
+{
+	const size_t ies_offset = offsetof(struct ieee80211_mgmt, u.beacon.variable);
+	struct ieee80211_vif *vif = rtwvif_link_to_vif(rtwvif_link);
+	const struct ieee80211_he_6ghz_oper *he_6ghz_oper;
+	const struct ieee80211_he_operation *he_oper;
+	enum ieee80211_ap_reg_power type;
+	const struct rtw89_chan *chan;
+	const struct element *elem;
+	struct sk_buff *skb;
+	int ret = -EOPNOTSUPP;
+
+	*power_type = IEEE80211_REG_UNSET_AP;
+
+	chan = rtw89_chan_get(rtwdev, rtwvif_link->chanctx_idx);
+	if (chan->band_type != RTW89_BAND_6G)
+		return 0;
+
+	skb = ieee80211_beacon_get_template(rtwdev->hw, vif, NULL,
+					    rtwvif_link->link_id);
+	if (!skb)
+		return ret;
+
+	if (skb->len < ies_offset)
+		goto out;
+
+	elem = cfg80211_find_ext_elem(WLAN_EID_EXT_HE_OPERATION,
+				      skb->data + ies_offset,
+				      skb->len - ies_offset);
+	if (!elem || elem->datalen < sizeof(*he_oper) + 1 ||
+	    elem->datalen < ieee80211_he_oper_size(elem->data + 1))
+		goto out;
+
+	he_oper = (const void *)&elem->data[1];
+	he_6ghz_oper = ieee80211_he_6ghz_oper(he_oper);
+	if (!he_6ghz_oper)
+		goto out;
+
+	type = cfg80211_6ghz_power_type(he_6ghz_oper->control, 0);
+
+	/* only LPI and VLP are supported for an AP */
+	if (type == IEEE80211_REG_LPI_AP || type == IEEE80211_REG_VLP_AP) {
+		*power_type = type;
+		ret = 0;
+	}
+
+out:
+	dev_kfree_skb_any(skb);
+	return ret;
+}
+
 static int rtw89_reg_6ghz_power_recalc(struct rtw89_dev *rtwdev,
 				       struct rtw89_vif_link *rtwvif_link, bool active,
 				       unsigned int *changed)
 {
 	struct rtw89_regulatory_info *regulatory = &rtwdev->regulatory;
+	struct ieee80211_vif *vif = rtwvif_link_to_vif(rtwvif_link);
 	const struct rtw89_regd *regd = regulatory->regd;
 	bool blocked[NUM_OF_RTW89_REG_6GHZ_POWER] = {};
 	u8 index = rtw89_regd_get_index(rtwdev, regd);
+	enum ieee80211_ap_reg_power power_type;
 	struct ieee80211_bss_conf *bss_conf;
 	bool dflt = false;
+	int ret = 0;
 
 	if (index == RTW89_REGD_MAX_COUNTRY_NUM ||
 	    test_bit(index, regulatory->block_6ghz_vlp))
@@ -1146,7 +1457,13 @@ static int rtw89_reg_6ghz_power_recalc(struct rtw89_dev *rtwdev,
 	bss_conf = rtw89_vif_rcu_dereference_link(rtwvif_link, true);
 
 	if (active) {
-		switch (bss_conf->power_type) {
+		if (vif->type == NL80211_IFTYPE_AP)
+			ret = rtw89_reg_6ghz_ap_power_type(rtwdev, rtwvif_link,
+							   &power_type);
+		else
+			power_type = bss_conf->power_type;
+
+		switch (power_type) {
 		case IEEE80211_REG_VLP_AP:
 			rtwvif_link->reg_6ghz_power = RTW89_REG_6GHZ_POWER_VLP;
 			break;
@@ -1167,6 +1484,9 @@ static int rtw89_reg_6ghz_power_recalc(struct rtw89_dev *rtwdev,
 	}
 
 	rcu_read_unlock();
+
+	if (ret)
+		return ret;
 
 	if (!dflt && blocked[rtwvif_link->reg_6ghz_power]) {
 		rtw89_debug(rtwdev, RTW89_DBG_REGD,

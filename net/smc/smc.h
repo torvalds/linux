@@ -288,7 +288,9 @@ struct smc_sock {				/* smc sock container */
 		struct sock		sk;
 		struct inet_sock	icsk_inet;
 	};
-	struct socket		*clcsock;	/* internal tcp socket */
+	struct socket		*clcsock;	/* internal tcp socket, freed
+						 * when no file can use it
+						 */
 	void			(*clcsk_state_change)(struct sock *sk);
 						/* original stat_change fct. */
 	void			(*clcsk_data_ready)(struct sock *sk);
@@ -325,10 +327,6 @@ struct smc_sock {				/* smc sock container */
 						/* non-blocking connect in
 						 * flight
 						 */
-	struct mutex            clcsock_release_lock;
-						/* protects clcsock of a listen
-						 * socket
-						 * */
 };
 
 #define smc_sk(ptr) container_of_const(ptr, struct smc_sock, sk)

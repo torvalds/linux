@@ -4511,6 +4511,8 @@ static int macsec_notify(struct notifier_block *this, unsigned long event,
 	rxd = macsec_data_rtnl(real_dev);
 
 	switch (event) {
+	case NETDEV_PRE_TYPE_CHANGE:
+		return NOTIFY_BAD;
 	case NETDEV_DOWN:
 	case NETDEV_UP:
 	case NETDEV_CHANGE:

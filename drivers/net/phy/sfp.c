@@ -638,6 +638,10 @@ static const struct sfp_quirk sfp_quirks[] = {
 	SFP_QUIRK_F("OEM", "RTSFP-10", sfp_fixup_rollball_cc),
 	SFP_QUIRK_F("OEM", "RTSFP-10G", sfp_fixup_rollball_cc),
 
+	// OEM SFP+ONU-XGSPON is a XGS-PON ONT stick with broken TX_FAULT and
+	// LOS indicators and slow startup, just like potron.
+	SFP_QUIRK_F("OEM", "SFP+ONU-XGSPON", sfp_fixup_potron),
+
 	// OEM XGSPONST2001 is an XGS-PON ONT stick with broken TX_FAULT and
 	// LOS indicators and slow startup, just like potron. On cold
 	// power-up the EEPROM vendor PN field reads back with non-printable
@@ -1981,7 +1985,7 @@ static int sfp_hwmon_init(struct sfp *sfp)
 
 static void sfp_hwmon_exit(struct sfp *sfp)
 {
-	cancel_delayed_work_sync(&sfp->hwmon_probe);
+	sfp_hwmon_remove(sfp);
 }
 #else
 static int sfp_hwmon_insert(struct sfp *sfp)
@@ -2245,6 +2249,7 @@ static int sfp_sm_add_mdio_bus(struct sfp *sfp)
 static int sfp_sm_probe_for_phy(struct sfp *sfp)
 {
 	int err = 0;
+	int ret;
 
 	switch (sfp->mdio_protocol) {
 	case MDIO_I2C_NONE:
@@ -2259,6 +2264,23 @@ static int sfp_sm_probe_for_phy(struct sfp *sfp)
 		break;
 
 	case MDIO_I2C_ROLLBALL:
+		/* mdio-i2c reports a RollBall command timeout as 0xffff, both
+		 * for a bridge that is still booting and for a module without
+		 * a bridge. Retry after one cheap read instead of a full PHY
+		 * probe, which times out on every register under rtnl_lock.
+		 * Like get_phy_c45_devs_in_pkg(), treat -EIO and -ENODEV as
+		 * nothing answering.
+		 */
+		ret = mdiobus_c45_read(sfp->i2c_mii, SFP_PHY_ADDR_ROLLBALL,
+				       MDIO_MMD_PMAPMD, MII_PHYSID1);
+		if (ret == 0xffff || ret == -EIO || ret == -ENODEV)
+			return -ENODEV;
+		if (ret < 0) {
+			dev_err(sfp->dev, "mdiobus read returned %pe\n",
+				ERR_PTR(ret));
+			return -EIO;
+		}
+
 		err = sfp_sm_probe_phy(sfp, SFP_PHY_ADDR_ROLLBALL, true);
 		break;
 	}
@@ -3277,14 +3299,20 @@ static struct sfp *sfp_alloc(struct device *dev)
 	return sfp;
 }
 
+static void sfp_stop_work(void *data)
+{
+	struct sfp *sfp = data;
+
+	/* Timeout and polling can queue each other. */
+	disable_delayed_work_sync(&sfp->timeout);
+	disable_delayed_work_sync(&sfp->poll);
+	sfp_hwmon_exit(sfp);
+}
+
 static void sfp_cleanup(void *data)
 {
 	struct sfp *sfp = data;
 
-	sfp_hwmon_exit(sfp);
-
-	cancel_delayed_work_sync(&sfp->poll);
-	cancel_delayed_work_sync(&sfp->timeout);
 	if (sfp->i2c_mii) {
 		mdiobus_unregister(sfp->i2c_mii);
 		mdiobus_free(sfp->i2c_mii);
@@ -3354,6 +3382,11 @@ static int sfp_probe(struct platform_device *pdev)
 			if (IS_ERR(sfp->gpio[i]))
 				return PTR_ERR(sfp->gpio[i]);
 		}
+
+	/* Stop work after IRQ teardown, before releasing the GPIOs. */
+	err = devm_add_action_or_reset(sfp->dev, sfp_stop_work, sfp);
+	if (err < 0)
+		return err;
 
 	sfp->state_hw_mask = SFP_F_PRESENT;
 	sfp->state_hw_drive = SFP_F_TX_DISABLE;
@@ -3498,8 +3531,7 @@ static void sfp_shutdown(struct platform_device *pdev)
 		devm_free_irq(sfp->dev, sfp->gpio_irq[i], sfp);
 	}
 
-	cancel_delayed_work_sync(&sfp->poll);
-	cancel_delayed_work_sync(&sfp->timeout);
+	sfp_stop_work(sfp);
 }
 
 static struct platform_driver sfp_driver = {

@@ -597,6 +597,8 @@ int aq_nic_start(struct aq_nic_s *self)
 
 		netdev_set_tc_queue(self->ndev, i, self->aq_vecs, offset);
 	}
+	/* Publish the initialized rings to external XDP transmitters. */
+	smp_store_release(&self->xdp_tx_enabled, true);
 	netif_tx_start_all_queues(self->ndev);
 
 err_exit:
@@ -1428,8 +1430,7 @@ int aq_nic_stop(struct aq_nic_s *self)
 {
 	unsigned int i = 0U;
 
-	netif_tx_disable(self->ndev);
-	netif_carrier_off(self->ndev);
+	WRITE_ONCE(self->xdp_tx_enabled, false);
 
 	timer_delete_sync(&self->service_timer);
 	cancel_work_sync(&self->service_task);
@@ -1447,6 +1448,18 @@ int aq_nic_stop(struct aq_nic_s *self)
 		aq_vec_stop(self->aq_vec[i]);
 
 	aq_ptp_ring_stop(self);
+
+	/* Internal restarts disable NAPI without deleting it, so there is
+	 * no implicit RCU grace period. Drain external XDP transmitters
+	 * that passed the admission gate before stopping the TX queues.
+	 */
+	synchronize_net();
+
+	/* Service work, IRQs, NAPI and external XDP can no longer wake
+	 * queues. Drain SKB transmit before aq_nic_deinit() frees rings.
+	 */
+	netif_tx_disable(self->ndev);
+	netif_carrier_off(self->ndev);
 
 	return self->aq_hw_ops->hw_stop(self->aq_hw);
 }

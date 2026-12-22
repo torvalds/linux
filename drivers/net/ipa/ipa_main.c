@@ -317,7 +317,7 @@ ipa_hardware_config_qsb(struct ipa *ipa, const struct ipa_data *data)
 		val |= reg_encode(reg, GEN_QMB_0_MAX_READS_BEATS,
 				  data0->max_reads_beats);
 	if (data->qsb_count > 1) {
-		val = reg_encode(reg, GEN_QMB_1_MAX_READS, data1->max_reads);
+		val |= reg_encode(reg, GEN_QMB_1_MAX_READS, data1->max_reads);
 		if (ipa->version >= IPA_VERSION_4_0)
 			val |= reg_encode(reg, GEN_QMB_1_MAX_READS_BEATS,
 					  data1->max_reads_beats);
@@ -647,6 +647,10 @@ static const struct of_device_id ipa_match[] = {
 	{
 		.compatible	= "qcom,sdm845-ipa",
 		.data		= &ipa_data_v3_5_1,
+	},
+	{
+		.compatible	= "qcom,sc8180x-ipa",
+		.data		= &ipa_data_v4_1,
 	},
 	{
 		.compatible	= "qcom,sc7180-ipa",

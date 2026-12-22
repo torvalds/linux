@@ -228,6 +228,9 @@ allOf:
             - mdio-parent-bus
             - mdio@1
 
+      required:
+        - mdio-mux
+
   - if:
       properties:
         compatible:

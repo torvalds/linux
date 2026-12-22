@@ -170,6 +170,75 @@ static void test_server_passive_rst(unsigned int port)
 	synchronize_threads(); /* 6: server exits */
 }
 
+#ifndef IPV6_TEST
+static int test_listen_socket_v4mapped(unsigned int port)
+{
+	struct sockaddr_in6 addr = {
+		.sin6_family	= AF_INET6,
+		.sin6_port	= htons(port),
+	};
+	struct tcp_ao_add ao;
+	int sk;
+
+	sk = __test_listen_socket(1, &addr, sizeof(addr));
+
+	addr.sin6_port = 0;
+	addr.sin6_addr.s6_addr32[2] = htonl(0xffff);
+	addr.sin6_addr.s6_addr32[3] = this_ip_dest.a4.s_addr;
+
+	if (test_prepare_key_sockaddr(&ao, DEFAULT_TEST_ALGO, &addr,
+				      sizeof(addr), false, false,
+				      DEFAULT_TEST_PREFIX, 0, 100, 100, 0, 0,
+				      strlen(DEFAULT_TEST_PASSWORD),
+				      DEFAULT_TEST_PASSWORD))
+		test_error("test_prepare_key_sockaddr()");
+	if (setsockopt(sk, IPPROTO_TCP, TCP_AO_ADD_KEY, &ao, sizeof(ao)))
+		test_error("setsockopt(TCP_AO_ADD_KEY)");
+	if (test_verify_socket_key(sk, &ao))
+		test_error("test_verify_socket_key()");
+
+	return sk;
+}
+#endif
+
+static void test_server_listen_rst(unsigned int port)
+{
+	uint64_t before_cnt, after_cnt;
+	int sk, lsk;
+
+#ifdef IPV6_TEST
+	lsk = test_listen_socket(this_ip_addr, port, 1);
+	if (test_add_key(lsk, DEFAULT_TEST_PASSWORD, this_ip_dest, -1, 100, 100))
+		test_error("setsockopt(TCP_AO_ADD_KEY)");
+#else
+	lsk = test_listen_socket_v4mapped(port);
+#endif
+
+	synchronize_threads(); /* 1: MKT added => connect() */
+	if (test_wait_fd(lsk, TEST_TIMEOUT_SEC, 0))
+		test_error("test_wait_fd()");
+
+	sk = accept(lsk, NULL, NULL);
+	if (sk < 0)
+		test_error("accept()");
+
+	test_kill_sk(sk);
+	before_cnt = netstat_get_one("OutRsts", NULL);
+
+	synchronize_threads(); /* 2: accepted socket killed => send data */
+	synchronize_threads(); /* 3: client counters read => data sent */
+	synchronize_threads(); /* 4: client waited for the RST */
+	after_cnt = netstat_get_one("OutRsts", NULL);
+	if (after_cnt <= before_cnt)
+		test_fail("listen RST: OutRsts counter did not increase: %" PRIu64 " <= %" PRIu64,
+			  after_cnt, before_cnt);
+	else
+		test_ok("listen RST: counter OutRsts increased %" PRIu64 " => %" PRIu64,
+			before_cnt, after_cnt);
+
+	close(lsk);
+}
+
 static void *server_fn(void *arg)
 {
 	struct netstat *ns_before, *ns_after;
@@ -184,6 +253,8 @@ static void *server_fn(void *arg)
 	netstats_check(ns_before, ns_after, "server");
 	netstat_free(ns_after);
 	netstat_free(ns_before);
+
+	test_server_listen_rst(port++);
 	synchronize_threads(); /* exit */
 
 	synchronize_threads(); /* don't race to exit() - client exits */
@@ -433,6 +504,39 @@ static void test_client_passive_rst(unsigned int port)
 	test_assert_counters("client passive RST", &cnt1, &cnt2, TEST_CNT_GOOD);
 }
 
+static void test_client_listen_rst(unsigned int port)
+{
+	struct tcp_counters cnt1, cnt2;
+	int sk, dummy;
+
+	sk = socket(test_family, SOCK_STREAM, IPPROTO_TCP);
+	if (sk < 0)
+		test_error("socket()");
+
+	if (test_add_key(sk, DEFAULT_TEST_PASSWORD, this_ip_dest, -1, 100, 100))
+		test_error("setsockopt(TCP_AO_ADD_KEY)");
+
+	synchronize_threads(); /* 1: MKT added => connect() */
+	if (test_connect_socket(sk, this_ip_dest, port) <= 0)
+		test_error("failed to connect()");
+
+	trace_ao_event_expect(TCP_AO_MISMATCH, this_ip_dest, this_ip_addr,
+			      port, -1, 0, 0, 0, 1, 0, 0, 100, 100, -1);
+
+	if (test_get_tcp_counters(sk, &cnt1))
+		test_error("test_get_tcp_counters()");
+
+	synchronize_threads(); /* 2: accepted socket killed => send data */
+	test_skpair_client(sk, packet_sz, 1, TEST_CNT_BAD, &dummy);
+
+	synchronize_threads(); /* 4: client waited for the RST */
+	if (test_get_tcp_counters(sk, &cnt2))
+		test_error("test_get_tcp_counters()");
+
+	test_kill_sk(sk);
+	test_assert_counters("listen RST", &cnt1, &cnt2, TEST_CNT_BAD);
+}
+
 static void *client_fn(void *arg)
 {
 	struct netstat *ns_before, *ns_after;
@@ -448,12 +552,13 @@ static void *client_fn(void *arg)
 	netstat_free(ns_after);
 	netstat_free(ns_before);
 
+	test_client_listen_rst(port++);
 	synchronize_threads(); /* exit */
 	return NULL;
 }
 
 int main(int argc, char *argv[])
 {
-	test_init(15, server_fn, client_fn);
+	test_init(16, server_fn, client_fn);
 	return 0;
 }

@@ -581,7 +581,7 @@ static void rvu_nix_health_reporters_destroy(struct rvu_devlink *rvu_dl)
 
 	nix_reporters = rvu_dl->rvu_nix_health_reporter;
 
-	if (!nix_reporters->rvu_hw_nix_ras_reporter)
+	if (!nix_reporters || !nix_reporters->rvu_hw_nix_ras_reporter)
 		return;
 
 	rvu_nix_unregister_interrupts(rvu);
@@ -1048,13 +1048,35 @@ RVU_REPORTERS(hw_npa_gen);
 RVU_REPORTERS(hw_npa_err);
 RVU_REPORTERS(hw_npa_ras);
 
-static void rvu_npa_health_reporters_destroy(struct rvu_devlink *rvu_dl);
+static void rvu_npa_health_reporters_free(struct rvu_devlink *rvu_dl)
+{
+	struct rvu_npa_health_reporters *npa_reporters;
+
+	npa_reporters = rvu_dl->rvu_npa_health_reporter;
+
+	if (!IS_ERR_OR_NULL(npa_reporters->rvu_hw_npa_intr_reporter))
+		devlink_health_reporter_destroy(npa_reporters->rvu_hw_npa_intr_reporter);
+
+	if (!IS_ERR_OR_NULL(npa_reporters->rvu_hw_npa_gen_reporter))
+		devlink_health_reporter_destroy(npa_reporters->rvu_hw_npa_gen_reporter);
+
+	if (!IS_ERR_OR_NULL(npa_reporters->rvu_hw_npa_err_reporter))
+		devlink_health_reporter_destroy(npa_reporters->rvu_hw_npa_err_reporter);
+
+	if (!IS_ERR_OR_NULL(npa_reporters->rvu_hw_npa_ras_reporter))
+		devlink_health_reporter_destroy(npa_reporters->rvu_hw_npa_ras_reporter);
+
+	kfree(npa_reporters->npa_event_ctx);
+	kfree(npa_reporters);
+	rvu_dl->rvu_npa_health_reporter = NULL;
+}
 
 static int rvu_npa_register_reporters(struct rvu_devlink *rvu_dl)
 {
 	struct rvu_npa_health_reporters *rvu_reporters;
 	struct rvu_npa_event_ctx *npa_event_context;
 	struct rvu *rvu = rvu_dl->rvu;
+	int err;
 
 	rvu_reporters = kzalloc_obj(*rvu_reporters);
 	if (!rvu_reporters)
@@ -1062,8 +1084,10 @@ static int rvu_npa_register_reporters(struct rvu_devlink *rvu_dl)
 
 	rvu_dl->rvu_npa_health_reporter = rvu_reporters;
 	npa_event_context = kzalloc_obj(*npa_event_context);
-	if (!npa_event_context)
-		return -ENOMEM;
+	if (!npa_event_context) {
+		err = -ENOMEM;
+		goto err_free_reporters;
+	}
 
 	rvu_reporters->npa_event_ctx = npa_event_context;
 	INIT_WORK(&rvu_reporters->intr_work, rvu_npa_intr_work);
@@ -1076,19 +1100,21 @@ static int rvu_npa_register_reporters(struct rvu_devlink *rvu_dl)
 					       &rvu_hw_npa_intr_reporter_ops,
 					       rvu);
 	if (IS_ERR(rvu_reporters->rvu_hw_npa_intr_reporter)) {
-		dev_warn(rvu->dev, "Failed to create hw_npa_intr reporter, err=%ld\n",
-			 PTR_ERR(rvu_reporters->rvu_hw_npa_intr_reporter));
-		return PTR_ERR(rvu_reporters->rvu_hw_npa_intr_reporter);
+		err = PTR_ERR(rvu_reporters->rvu_hw_npa_intr_reporter);
+		dev_warn(rvu->dev, "Failed to create hw_npa_intr reporter, err=%d\n",
+			err);
+		goto err_free_reporters;
 	}
 
 	rvu_reporters->rvu_hw_npa_gen_reporter =
 		devlink_health_reporter_create(rvu_dl->dl,
 					       &rvu_hw_npa_gen_reporter_ops,
-					       rvu);
+							rvu);
 	if (IS_ERR(rvu_reporters->rvu_hw_npa_gen_reporter)) {
-		dev_warn(rvu->dev, "Failed to create hw_npa_gen reporter, err=%ld\n",
-			 PTR_ERR(rvu_reporters->rvu_hw_npa_gen_reporter));
-		return PTR_ERR(rvu_reporters->rvu_hw_npa_gen_reporter);
+		err = PTR_ERR(rvu_reporters->rvu_hw_npa_gen_reporter);
+		dev_warn(rvu->dev, "Failed to create hw_npa_gen reporter, err=%d\n",
+			err);
+		goto err_free_reporters;
 	}
 
 	rvu_reporters->rvu_hw_npa_err_reporter =
@@ -1096,9 +1122,10 @@ static int rvu_npa_register_reporters(struct rvu_devlink *rvu_dl)
 					       &rvu_hw_npa_err_reporter_ops,
 					       rvu);
 	if (IS_ERR(rvu_reporters->rvu_hw_npa_err_reporter)) {
-		dev_warn(rvu->dev, "Failed to create hw_npa_err reporter, err=%ld\n",
-			 PTR_ERR(rvu_reporters->rvu_hw_npa_err_reporter));
-		return PTR_ERR(rvu_reporters->rvu_hw_npa_err_reporter);
+		err = PTR_ERR(rvu_reporters->rvu_hw_npa_err_reporter);
+		dev_warn(rvu->dev, "Failed to create hw_npa_err reporter, err=%d\n",
+			 err);
+		goto err_free_reporters;
 	}
 
 	rvu_reporters->rvu_hw_npa_ras_reporter =
@@ -1106,17 +1133,25 @@ static int rvu_npa_register_reporters(struct rvu_devlink *rvu_dl)
 					       &rvu_hw_npa_ras_reporter_ops,
 					       rvu);
 	if (IS_ERR(rvu_reporters->rvu_hw_npa_ras_reporter)) {
-		dev_warn(rvu->dev, "Failed to create hw_npa_ras reporter, err=%ld\n",
-			 PTR_ERR(rvu_reporters->rvu_hw_npa_ras_reporter));
-		return PTR_ERR(rvu_reporters->rvu_hw_npa_ras_reporter);
+		err = PTR_ERR(rvu_reporters->rvu_hw_npa_ras_reporter);
+		dev_warn(rvu->dev, "Failed to create hw_npa_ras reporter, err=%d\n",
+			 err);
+		goto err_free_reporters;
 	}
 
 	if (!rvu_dl->devlink_wq)
 		rvu_dl->devlink_wq = create_workqueue("rvu_devlink_wq");
-	if (!rvu_dl->devlink_wq)
-		return -ENOMEM;
+	if (!rvu_dl->devlink_wq) {
+		err = -ENOMEM;
+		goto err_free_reporters;
+	}
 
 	return 0;
+
+err_free_reporters:
+	/* NPA interrupts are registered only after this function succeeds. */
+	rvu_npa_health_reporters_free(rvu_dl);
+	return err;
 }
 
 static int rvu_npa_health_reporters_create(struct rvu_devlink *rvu_dl)
@@ -1142,7 +1177,7 @@ static void rvu_npa_health_reporters_destroy(struct rvu_devlink *rvu_dl)
 
 	npa_reporters = rvu_dl->rvu_npa_health_reporter;
 
-	if (!npa_reporters->rvu_hw_npa_ras_reporter)
+	if (!npa_reporters)
 		return;
 
 	rvu_npa_unregister_interrupts(rvu);
@@ -1151,20 +1186,7 @@ static void rvu_npa_health_reporters_destroy(struct rvu_devlink *rvu_dl)
 	cancel_work_sync(&npa_reporters->err_work);
 	cancel_work_sync(&npa_reporters->ras_work);
 
-	if (!IS_ERR_OR_NULL(npa_reporters->rvu_hw_npa_intr_reporter))
-		devlink_health_reporter_destroy(npa_reporters->rvu_hw_npa_intr_reporter);
-
-	if (!IS_ERR_OR_NULL(npa_reporters->rvu_hw_npa_gen_reporter))
-		devlink_health_reporter_destroy(npa_reporters->rvu_hw_npa_gen_reporter);
-
-	if (!IS_ERR_OR_NULL(npa_reporters->rvu_hw_npa_err_reporter))
-		devlink_health_reporter_destroy(npa_reporters->rvu_hw_npa_err_reporter);
-
-	if (!IS_ERR_OR_NULL(npa_reporters->rvu_hw_npa_ras_reporter))
-		devlink_health_reporter_destroy(npa_reporters->rvu_hw_npa_ras_reporter);
-
-	kfree(rvu_dl->rvu_npa_health_reporter->npa_event_ctx);
-	kfree(rvu_dl->rvu_npa_health_reporter);
+	rvu_npa_health_reporters_free(rvu_dl);
 }
 
 static int rvu_health_reporters_create(struct rvu *rvu)

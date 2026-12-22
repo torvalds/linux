@@ -135,7 +135,7 @@ iwl_uefi_get_variable_guid(struct iwl_trans *trans,
 }
 
 static void *
-iwl_uefi_get_verified_variable_guid(struct iwl_fw_runtime *fwrt,
+iwl_uefi_get_verified_variable_guid(struct iwl_trans *trans,
 				    efi_guid_t *guid,
 				    efi_char16_t *uefi_var_name,
 				    char *var_name,
@@ -146,16 +146,16 @@ iwl_uefi_get_verified_variable_guid(struct iwl_fw_runtime *fwrt,
 	u32 attributes = 0;
 	void *var;
 
-	if (fwrt->uefi_tables_lock_status == UEFI_CNV_GUID_UNLOCKED)
+	if (trans->uefi_tables_lock_status == UEFI_CNV_GUID_UNLOCKED)
 		return ERR_PTR(-EINVAL);
 
 	/* In x86 either GLUI or GLAI should exist */
 	if ((IS_ENABLED(CONFIG_X86) || IS_ENABLED(CONFIG_X86_64) ||
 	     IS_ENABLED(CONFIG_X86_32)) &&
-	    fwrt->uefi_tables_lock_status == UEFI_CNV_GUID_UNKNOWN)
+	    trans->uefi_tables_lock_status == UEFI_CNV_GUID_UNKNOWN)
 		return ERR_PTR(-EINVAL);
 
-	var = iwl_uefi_get_variable_guid(fwrt->trans,
+	var = iwl_uefi_get_variable_guid(trans,
 					 guid,
 					 uefi_var_name, var_name,
 					 expected_size, &var_size,
@@ -163,7 +163,7 @@ iwl_uefi_get_verified_variable_guid(struct iwl_fw_runtime *fwrt,
 	if (IS_ERR(var))
 		return var;
 
-	if (fwrt->uefi_tables_lock_status != UEFI_CNV_GUID_UNKNOWN)
+	if (trans->uefi_tables_lock_status != UEFI_CNV_GUID_UNKNOWN)
 		goto out;
 
 	/*
@@ -200,7 +200,8 @@ iwl_uefi_get_verified_wifi_var(struct iwl_fw_runtime *fwrt,
 			       unsigned int expected_size,
 			       unsigned long *size)
 {
-	return iwl_uefi_get_verified_variable_guid(fwrt, &IWL_EFI_WIFI_GUID,
+	return iwl_uefi_get_verified_variable_guid(fwrt->trans,
+						   &IWL_EFI_WIFI_GUID,
 						   uefi_var_name, var_name,
 						   expected_size, size);
 }
@@ -1080,7 +1081,7 @@ int iwl_uefi_get_eckv(struct iwl_fw_runtime *fwrt, u32 *extl_clk)
 	struct uefi_cnv_var_eckv *data;
 	int ret = 0;
 
-	data = iwl_uefi_get_verified_variable_guid(fwrt,
+	data = iwl_uefi_get_verified_variable_guid(fwrt->trans,
 						   &IWL_EFI_WIFI_BT_GUID,
 						   IWL_UEFI_ECKV_NAME,
 						   "ECKV", sizeof(*data), NULL);
@@ -1242,7 +1243,7 @@ int iwl_uefi_get_dsbr(struct iwl_fw_runtime *fwrt, u32 *value)
 	struct uefi_cnv_wlan_dsbr_data *data;
 	int ret = 0;
 
-	data = iwl_uefi_get_verified_variable_guid(fwrt,
+	data = iwl_uefi_get_verified_variable_guid(fwrt->trans,
 						   &IWL_EFI_WIFI_BT_GUID,
 						   IWL_UEFI_DSBR_NAME, "DSBR",
 						   sizeof(*data), NULL);
@@ -1261,6 +1262,27 @@ int iwl_uefi_get_dsbr(struct iwl_fw_runtime *fwrt, u32 *value)
 out:
 	kfree(data);
 	return ret;
+}
+
+int iwl_uefi_get_pdgc(struct iwl_trans *trans, u32 *value)
+{
+	struct uefi_cnv_common_pdgc_data *data __free(kfree);
+
+	data = iwl_uefi_get_verified_variable_guid(trans, &IWL_EFI_WIFI_BT_GUID,
+						   IWL_UEFI_PDGC_NAME, "PDGC",
+						   sizeof(*data), NULL);
+	if (IS_ERR(data))
+		return PTR_ERR(data);
+
+	if (data->revision != IWL_UEFI_PDGC_REVISION) {
+		IWL_DEBUG_RADIO(trans, "Unsupported UEFI PDGC revision:%d\n",
+				data->revision);
+		return -EINVAL;
+	}
+
+	*value = data->platform_config & IWL_PDGC_REV0_PLATFORM_CONFIG_MASK;
+	IWL_DEBUG_RADIO(trans, "Loaded PDGC config from UEFI: 0x%x\n", *value);
+	return 0;
 }
 
 int iwl_uefi_get_phy_filters(struct iwl_fw_runtime *fwrt)
@@ -1292,10 +1314,10 @@ int iwl_uefi_get_phy_filters(struct iwl_fw_runtime *fwrt)
 	return 0;
 }
 
-void iwl_uefi_get_guid_lock_status(struct iwl_fw_runtime *fwrt)
+void iwl_uefi_get_guid_lock_status(struct iwl_trans *trans)
 {
 	struct uefi_cnv_var_glui *data __free(kfree) =
-		iwl_uefi_get_variable_guid(fwrt->trans,
+		iwl_uefi_get_variable_guid(trans,
 					   &IWL_EFI_GLUI_GUID,
 					   IWL_UEFI_GLUI_NAME, "GLUI",
 					   sizeof(*data), NULL, NULL);
@@ -1304,20 +1326,20 @@ void iwl_uefi_get_guid_lock_status(struct iwl_fw_runtime *fwrt)
 		return;
 
 	if (data->revision != IWL_UEFI_GLUI_REVISION) {
-		IWL_DEBUG_RADIO(fwrt, "Unsupported UEFI GLUI revision:%d\n",
+		IWL_DEBUG_RADIO(trans, "Unsupported UEFI GLUI revision:%d\n",
 				data->revision);
 		return;
 	}
 
 	/* UEFI_CNV_GUID_TEST_MODE is the max value the BIOS can report */
 	if (data->guid_lock_status > UEFI_CNV_GUID_TEST_MODE) {
-		IWL_DEBUG_RADIO(fwrt, "Invalid UEFI GUID lock status:%d\n",
+		IWL_DEBUG_RADIO(trans, "Invalid UEFI GUID lock status:%d\n",
 				data->guid_lock_status);
 		return;
 	}
 
-	fwrt->uefi_tables_lock_status = data->guid_lock_status;
+	trans->uefi_tables_lock_status = data->guid_lock_status;
 
-	IWL_DEBUG_RADIO(fwrt, "Loaded UEFI WIFI GUID lock status: %d\n",
-			fwrt->uefi_tables_lock_status);
+	IWL_DEBUG_RADIO(trans, "Loaded UEFI WIFI GUID lock status: %d\n",
+			trans->uefi_tables_lock_status);
 }

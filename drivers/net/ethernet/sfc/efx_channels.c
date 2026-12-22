@@ -760,6 +760,7 @@ void efx_remove_channels(struct efx_nic *efx)
 		efx_remove_channel(channel);
 
 	kfree(efx->xdp_tx_queues);
+	efx->xdp_tx_queues = NULL;
 }
 
 static int efx_set_xdp_tx_queue(struct efx_nic *efx, int xdp_queue_number,

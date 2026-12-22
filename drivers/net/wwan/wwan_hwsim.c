@@ -327,11 +327,15 @@ static struct wwan_hwsim_port *wwan_hwsim_port_new(struct wwan_hwsim_dev *dev,
 	port->id = dev->port_idx++;
 	spin_unlock(&dev->ports_lock);
 
-	port->wwan = wwan_create_port(&dev->dev, type, ops, NULL, port);
+	port->wwan = wwan_alloc_port(&dev->dev, type, ops, NULL, port);
 	if (IS_ERR(port->wwan)) {
 		err = PTR_ERR(port->wwan);
 		goto err_free_port;
 	}
+
+	err = wwan_register_port(port->wwan);
+	if (err)
+		goto err_free_wwan_port;
 
 	INIT_WORK(&port->del_work, wwan_hwsim_port_del_work);
 
@@ -342,6 +346,8 @@ static struct wwan_hwsim_port *wwan_hwsim_port_new(struct wwan_hwsim_dev *dev,
 
 	return port;
 
+err_free_wwan_port:
+	wwan_release_port(port->wwan);
 err_free_port:
 	kfree(port);
 
@@ -352,9 +358,15 @@ static void wwan_hwsim_port_del(struct wwan_hwsim_port *port)
 {
 	debugfs_remove(port->debugfs_topdir);
 
-	/* Make sure that there is no pending deletion work */
+	/* The debugfs files are gone, so no new deletion work can be queued.
+	 * Make sure there is none left pending. If we are running from this
+	 * port's deletion work cancel it without waiting. Otherwise, wait
+	 * for a running instance to complete.
+	 */
 	if (current_work() != &port->del_work)
 		cancel_work_sync(&port->del_work);
+	else
+		cancel_work(&port->del_work);
 
 	wwan_remove_port(port->wwan);
 	kfree(port);
@@ -460,9 +472,17 @@ static void wwan_hwsim_dev_del(struct wwan_hwsim_dev *dev)
 	/* This will remove all child netdev(s) */
 	wwan_unregister_ops(&dev->dev);
 
-	/* Make sure that there is no pending deletion work */
+	/* The debugfs files are gone, so no new deletion work can be queued.
+	 * Make sure there is none left pending. If we are running from this
+	 * device's deletion work, it may have been re-queued by a concurrent
+	 * write before the file was removed: cancel it without waiting, since
+	 * we cannot wait for ourselves. Otherwise, also wait for a running
+	 * instance to complete.
+	 */
 	if (current_work() != &dev->del_work)
 		cancel_work_sync(&dev->del_work);
+	else
+		cancel_work(&dev->del_work);
 
 	device_unregister(&dev->dev);
 	/* Memory will be freed in the device release callback */

@@ -1721,7 +1721,7 @@ static int iwl_mvm_mac_add_interface(struct ieee80211_hw *hw,
 	/* Allocate resources for the MAC context, and add it to the fw  */
 	ret = iwl_mvm_mac_ctxt_init(mvm, vif);
 	if (ret)
-		goto out;
+		goto out_unlock;
 
 	rcu_assign_pointer(mvm->vif_id_to_mac[mvmvif->id], vif);
 
@@ -1748,7 +1748,7 @@ static int iwl_mvm_mac_add_interface(struct ieee80211_hw *hw,
 
 	ret = iwl_mvm_mac_ctxt_add(mvm, vif);
 	if (ret)
-		goto out_unlock;
+		goto out_clear_vif;
 
 	ret = iwl_mvm_power_update_mac(mvm);
 	if (ret)
@@ -1793,11 +1793,17 @@ out:
 		     vif->type == NL80211_IFTYPE_ADHOC))
 		ret = iwl_mvm_alloc_bcast_mcast_sta(mvm, vif);
 
+	if (ret)
+		goto out_clear_vif;
+
 	goto out_unlock;
 
  out_remove_mac:
 	mvmvif->deflink.phy_ctxt = NULL;
 	iwl_mvm_mac_ctxt_remove(mvm, vif);
+ out_clear_vif:
+	/* mac80211 won't call remove_interface if add_interface fails */
+	RCU_INIT_POINTER(mvm->vif_id_to_mac[mvmvif->id], NULL);
  out_unlock:
 	mutex_unlock(&mvm->mutex);
 
@@ -1863,8 +1869,10 @@ static void iwl_mvm_mac_remove_interface(struct ieee80211_hw *hw,
 	 * interface is be handled as part of the stop_ap flow.
 	 */
 	if (vif->type == NL80211_IFTYPE_AP ||
-	    vif->type == NL80211_IFTYPE_ADHOC)
+	    vif->type == NL80211_IFTYPE_ADHOC) {
+		RCU_INIT_POINTER(mvm->vif_id_to_mac[mvmvif->id], NULL);
 		goto out;
+	}
 
 	iwl_mvm_power_update_mac(mvm);
 
@@ -3692,7 +3700,7 @@ static bool iwl_mvm_vif_conf_from_sta(struct iwl_mvm *mvm,
 	 * wpa_s will blocklist the AP...
 	 */
 
-	for_each_sta_active_link(vif, sta, link_sta, link_id) {
+	for_each_sta_active_link(sta, link_sta, link_id) {
 		struct ieee80211_bss_conf *link_conf =
 			link_conf_dereference_protected(vif, link_id);
 
@@ -3721,7 +3729,7 @@ static void iwl_mvm_vif_set_he_support(struct ieee80211_hw *hw,
 	struct ieee80211_link_sta *link_sta;
 	unsigned int link_id;
 
-	for_each_sta_active_link(vif, sta, link_sta, link_id) {
+	for_each_sta_active_link(sta, link_sta, link_id) {
 		struct ieee80211_bss_conf *link_conf =
 			link_conf_dereference_protected(vif, link_id);
 
@@ -3775,7 +3783,7 @@ iwl_mvm_sta_state_notexist_to_none(struct iwl_mvm *mvm,
 	if (ret)
 		return ret;
 
-	for_each_sta_active_link(vif, sta, link_sta, i)
+	for_each_sta_active_link(sta, link_sta, i)
 		link_sta->agg.max_rc_amsdu_len = 1;
 
 	ieee80211_sta_recalc_aggregates(sta);
@@ -3833,7 +3841,7 @@ iwl_mvm_sta_state_auth_to_assoc(struct ieee80211_hw *hw,
 		if (!mvm->mld_api_is_used)
 			goto out;
 
-		for_each_sta_active_link(vif, sta, link_sta, link_id) {
+		for_each_sta_active_link(sta, link_sta, link_id) {
 			struct ieee80211_bss_conf *link_conf =
 				link_conf_dereference_protected(vif, link_id);
 
@@ -4004,7 +4012,7 @@ int iwl_mvm_mac_sta_state_common(struct ieee80211_hw *hw,
 	 * legit to have phy_ctxt = NULL. Don't bother not to WARN if we are in
 	 * recovery flow since we spit tons of error messages anyway.
 	 */
-	for_each_sta_active_link(vif, sta, link_sta, link_id) {
+	for_each_sta_active_link(sta, link_sta, link_id) {
 		if (WARN_ON_ONCE(!mvmvif->link[link_id] ||
 				 !mvmvif->link[link_id]->phy_ctxt)) {
 			mutex_unlock(&mvm->mutex);
@@ -5752,7 +5760,7 @@ void iwl_mvm_mac_flush_sta(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	int link_id;
 
 	guard(mvm)(mvm);
-	for_each_sta_active_link(vif, sta, link_sta, link_id) {
+	for_each_sta_active_link(sta, link_sta, link_id) {
 		mvm_link_sta = rcu_dereference_protected(mvmsta->link[link_id],
 							 lockdep_is_held(&mvm->mutex));
 		if (!mvm_link_sta)
@@ -6359,7 +6367,6 @@ const struct ieee80211_ops iwl_mvm_hw_ops = {
 	.stop = iwl_mvm_mac_stop,
 	.add_interface = iwl_mvm_mac_add_interface,
 	.remove_interface = iwl_mvm_mac_remove_interface,
-	.config = iwl_mvm_mac_config,
 	.prepare_multicast = iwl_mvm_prepare_multicast,
 	.configure_filter = iwl_mvm_configure_filter,
 	.config_iface_filter = iwl_mvm_config_iface_filter,

@@ -129,20 +129,26 @@ int aq_drvinfo_init(struct net_device *ndev)
 	struct aq_nic_s *aq_nic = netdev_priv(ndev);
 	struct device *dev = &aq_nic->pdev->dev;
 	struct device *hwmon_dev;
-	int err = 0;
 
-	hwmon_dev = devm_hwmon_device_register_with_info(dev,
-							 ndev->name,
-							 aq_nic,
-							 &aq_hwmon_chip_info,
-							 NULL);
-
+	hwmon_dev = hwmon_device_register_with_info(dev, ndev->name, aq_nic,
+						    &aq_hwmon_chip_info, NULL);
 	if (IS_ERR(hwmon_dev))
-		err = PTR_ERR(hwmon_dev);
+		return PTR_ERR(hwmon_dev);
+	aq_nic->hwmon_dev = hwmon_dev;
 
-	return err;
+	return 0;
+}
+
+void aq_drvinfo_free(struct net_device *ndev)
+{
+	struct aq_nic_s *aq_nic = netdev_priv(ndev);
+
+	if (aq_nic->hwmon_dev)
+		hwmon_device_unregister(aq_nic->hwmon_dev);
+	aq_nic->hwmon_dev = NULL;
 }
 
 #else
 int aq_drvinfo_init(struct net_device *ndev) { return 0; }
+void aq_drvinfo_free(struct net_device *ndev) {}
 #endif

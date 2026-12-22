@@ -13,5 +13,6 @@
 struct net_device;
 
 int aq_drvinfo_init(struct net_device *ndev);
+void aq_drvinfo_free(struct net_device *ndev);
 
 #endif /* AQ_DRVINFO_H */

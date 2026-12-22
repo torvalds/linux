@@ -3182,7 +3182,6 @@ int mlx4_en_init_netdev(struct mlx4_en_dev *mdev, int port,
 	 */
 
 	priv = netdev_priv(dev);
-	memset(priv, 0, sizeof(struct mlx4_en_priv));
 	priv->counter_index = MLX4_SINK_COUNTER_INDEX(mdev->dev);
 	spin_lock_init(&priv->stats_lock);
 	INIT_WORK(&priv->rx_mode_task, mlx4_en_do_set_rx_mode);

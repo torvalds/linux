@@ -4204,6 +4204,9 @@ static void ksz_free_buffers(struct dev_info *adapter,
 	struct ksz_dma_buf *dma_buf;
 	struct ksz_desc *desc = desc_info->ring;
 
+	if (!desc)
+		return;
+
 	for (i = 0; i < desc_info->alloc; i++) {
 		dma_buf = DMA_BUFFER(desc);
 		if (dma_buf->skb)
@@ -6398,7 +6401,7 @@ static int fast_aging;
  *
  * Return 0 if successful; otherwise an error code indicating failure.
  */
-static int __init netdev_init(struct net_device *dev)
+static int netdev_init(struct net_device *dev)
 {
 	struct dev_priv *priv = netdev_priv(dev);
 

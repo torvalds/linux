@@ -416,7 +416,7 @@ def main() -> None:
     """
     Main entry point for running the test cases.
     """
-    with NetDrvEpEnv(__file__, nsim_test=False) as cfg:
+    with NetDrvEpEnv(__file__, sw_test=False) as cfg:
         cfg.devnl = DevlinkFamily()
 
         cfg.pci = os.path.basename(

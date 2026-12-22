@@ -348,7 +348,7 @@ static void prestera_sdma_rx_fini(struct prestera_sdma *sdma)
 		for (b = 0; b < PRESTERA_SDMA_RX_DESC_PER_Q; b++) {
 			struct prestera_sdma_buf *buf = &ring->bufs[b];
 
-			if (buf->desc_dma)
+			if (buf->desc)
 				dma_pool_free(sdma->desc_pool, buf->desc,
 					      buf->desc_dma);
 
@@ -379,7 +379,7 @@ static int prestera_sdma_rx_init(struct prestera_sdma *sdma)
 		struct prestera_sdma_buf *head, *tail, *next, *prev;
 		struct prestera_rx_ring *ring = &sdma->rx_ring[q];
 
-		ring->bufs = kmalloc_objs(*head, bnum);
+		ring->bufs = kzalloc_objs(*head, bnum);
 		if (!ring->bufs)
 			return -ENOMEM;
 
@@ -529,7 +529,7 @@ static int prestera_sdma_tx_init(struct prestera_sdma *sdma)
 	INIT_WORK(&sdma->tx_work, prestera_sdma_tx_recycle_work_fn);
 	spin_lock_init(&sdma->tx_lock);
 
-	tx_ring->bufs = kmalloc_objs(*head, bnum);
+	tx_ring->bufs = kzalloc_objs(*head, bnum);
 	if (!tx_ring->bufs)
 		return -ENOMEM;
 

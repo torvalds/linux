@@ -787,7 +787,7 @@ mlxsw_sp_bridge_vlans_flood_set(struct mlxsw_sp_bridge_vlan *bridge_vlan,
 err_fid_flood_set:
 	list_for_each_entry_continue_reverse(mlxsw_sp_port_vlan,
 					     &bridge_vlan->port_vlan_list,
-					     list) {
+					     bridge_vlan_node) {
 		u16 local_port = mlxsw_sp_port_vlan->mlxsw_sp_port->local_port;
 
 		mlxsw_sp_fid_flood_set(mlxsw_sp_port_vlan->fid, packet_type,

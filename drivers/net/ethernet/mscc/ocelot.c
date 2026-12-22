@@ -1543,6 +1543,15 @@ static int ocelot_mact_read(struct ocelot *ocelot, int port, int row, int col,
 	if (!(val & ANA_TABLES_MACACCESS_VALID))
 		return -EINVAL;
 
+	entry->type = ANA_TABLES_MACACCESS_ENTRYTYPE_X(val);
+
+	/* IPv4 and IPv6 multicast entries encode the destination ports in
+	 * the MAC address and use a dummy DEST_IDX of 0. They belong to the
+	 * MDB, do not report them as FDB entries.
+	 */
+	if (entry->type == ENTRYTYPE_MACv4 || entry->type == ENTRYTYPE_MACv6)
+		return -EINVAL;
+
 	/* If the entry read has another port configured as its destination,
 	 * do not report it.
 	 */

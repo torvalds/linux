@@ -149,6 +149,7 @@ void devlink_rel_nested_in_notify(struct devlink *devlink);
 int devlink_rel_devlink_handle_put(struct sk_buff *msg, struct devlink *devlink,
 				   u32 rel_index, int attrtype,
 				   bool *msg_updated);
+size_t devlink_rel_devlink_handle_size(u32 rel_index);
 
 /* Netlink */
 struct devlink_nl_ctx {
@@ -231,6 +232,7 @@ static inline int devlink_nl_put_u64(struct sk_buff *msg, int attrtype, u64 val)
 
 int devlink_nl_put_nested_handle(struct sk_buff *msg, struct net *net,
 				 struct devlink *devlink, int attrtype);
+size_t devlink_nl_nested_handle_size(struct devlink *devlink);
 int devlink_nl_msg_reply_and_new(struct sk_buff **msg, struct genl_info *info);
 
 static inline bool devlink_nl_notify_need(struct devlink *devlink)

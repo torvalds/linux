@@ -768,6 +768,19 @@ int ksz9477_port_vlan_del(struct dsa_switch *ds, int port,
 	return 0;
 }
 
+static bool ksz9477_link_local_is_trapped(struct ksz_device *dev,
+					  const unsigned char *addr)
+{
+	return is_link_local_ether_addr(addr) &&
+	       (dev->link_local_to_cpu & BIT(addr[5]));
+}
+
+/* The trap already sends these frames to the CPU */
+static int ksz9477_link_local_entry_ret(struct dsa_switch *ds, int port)
+{
+	return dsa_is_user_port(ds, port) ? -EOPNOTSUPP : 0;
+}
+
 int ksz9477_fdb_add(struct dsa_switch *ds, int port,
 		    const unsigned char *addr, u16 vid, struct dsa_db db)
 {
@@ -775,6 +788,9 @@ int ksz9477_fdb_add(struct dsa_switch *ds, int port,
 	u32 alu_table[4];
 	u32 data;
 	int ret = 0;
+
+	if (ksz9477_link_local_is_trapped(dev, addr))
+		return ksz9477_link_local_entry_ret(ds, port);
 
 	mutex_lock(&dev->alu_mutex);
 
@@ -799,6 +815,13 @@ int ksz9477_fdb_add(struct dsa_switch *ds, int port,
 
 	/* read ALU entry */
 	ksz9477_read_table(dev, alu_table);
+
+	/* The ALU table holds learned and static entries. If the entry is
+	 * not static (learned, or none found), clear its port map, so that
+	 * the static entry lists only this port.
+	 */
+	if (!(alu_table[0] & ALU_V_STATIC_VALID))
+		alu_table[1] &= ~ALU_V_PORT_MAP;
 
 	/* update ALU entry */
 	alu_table[0] = ALU_V_STATIC_VALID;
@@ -832,6 +855,10 @@ int ksz9477_fdb_del(struct dsa_switch *ds, int port,
 	u32 alu_table[4];
 	u32 data;
 	int ret = 0;
+
+	/* never written, see ksz9477_link_local_entry_ret() */
+	if (ksz9477_link_local_is_trapped(dev, addr))
+		return 0;
 
 	mutex_lock(&dev->alu_mutex);
 
@@ -982,6 +1009,9 @@ int ksz9477_mdb_add(struct dsa_switch *ds, int port,
 	u32 mac_hi, mac_lo;
 	int err = 0;
 
+	if (ksz9477_link_local_is_trapped(dev, mdb->addr))
+		return ksz9477_link_local_entry_ret(ds, port);
+
 	shifts = dev->info->shifts;
 	masks = dev->info->masks;
 
@@ -1061,6 +1091,10 @@ int ksz9477_mdb_del(struct dsa_switch *ds, int port,
 	int ret = 0;
 	int index;
 	u32 data;
+
+	/* never written, see ksz9477_link_local_entry_ret() */
+	if (ksz9477_link_local_is_trapped(dev, mdb->addr))
+		return 0;
 
 	shifts = dev->info->shifts;
 	masks = dev->info->masks;
@@ -1289,13 +1323,16 @@ static void ksz9477_phylink_get_caps(struct dsa_switch *ds, int port,
 	ksz_phylink_get_caps(ds, port, config);
 }
 
+/* The datasheet gives no pulse length. A 2 ms pulse worked on a KSZ9893. */
+#define KSZ9477_FAST_AGE_PULSE_US	(2 * USEC_PER_MSEC)
+
 static int ksz9477_set_ageing_time(struct dsa_switch *ds, unsigned int msecs)
 {
+	u8 data, mult, value, old_period, new_period;
 	struct ksz_device *dev = ds->priv;
+	u32 old_secs, new_secs, max_val;
 	u32 secs = msecs / 1000;
-	u8 data, mult, value;
-	u32 max_val;
-	int ret;
+	int ret, err;
 
 #define MAX_TIMER_VAL	((1 << 8) - 1)
 
@@ -1311,6 +1348,10 @@ static int ksz9477_set_ageing_time(struct dsa_switch *ds, unsigned int msecs)
 		return -EINVAL;
 
 	ret = ksz_read8(dev, REG_SW_LUE_CTRL_0, &value);
+	if (ret < 0)
+		return ret;
+
+	ret = ksz_read8(dev, REG_SW_LUE_CTRL_3, &old_period);
 	if (ret < 0)
 		return ret;
 
@@ -1336,8 +1377,32 @@ static int ksz9477_set_ageing_time(struct dsa_switch *ds, unsigned int msecs)
 			return ret;
 	}
 
-	value = DIV_ROUND_UP(secs, data);
-	return ksz_write8(dev, REG_SW_LUE_CTRL_3, value);
+	new_period = DIV_ROUND_UP(secs, data);
+	ret = ksz_write8(dev, REG_SW_LUE_CTRL_3, new_period);
+	if (ret < 0)
+		return ret;
+
+	/* data is the new Age Count and mult is the old one. An entry
+	 * stores the Age Count when it is updated. The datasheet does not
+	 * say when a new Age Period applies. On a KSZ9893, entries outlived
+	 * the new ageing time after it got shorter, and after the Age Count
+	 * got smaller. Pulse Fast Aging in both cases. Fast Aging is a
+	 * control for the whole switch. On a KSZ9893 the pulse removes the
+	 * dynamic entries of all ports and starts the new period.
+	 */
+	old_secs = mult * old_period;
+	new_secs = data * new_period;
+	if (new_secs >= old_secs && data >= mult)
+		return 0;
+
+	ret = ksz_rmw8(dev, REG_SW_LUE_CTRL_1, SW_FAST_AGING, SW_FAST_AGING);
+	if (!ret)
+		fsleep(KSZ9477_FAST_AGE_PULSE_US);
+
+	/* Clear the bit even after an error. */
+	err = ksz_rmw8(dev, REG_SW_LUE_CTRL_1, SW_FAST_AGING, 0);
+
+	return ret ?: err;
 }
 
 void ksz9477_port_queue_split(struct ksz_device *dev, int port)
@@ -1516,6 +1581,16 @@ static void ksz9477_config_cpu_port(struct dsa_switch *ds)
 
 static u8 reserved_mcast_map[RESV_MCAST_CNT] = { 0, 1, 3, 16, 32, 33, 2, 17 };
 
+/* Link-local addresses (bit X: 01:80:C2:00:00:0X) of each entry of the
+ * reserved multicast table, indexed like reserved_mcast_map.
+ */
+static const u16 ksz9477_resv_mcast_link_local[RESV_MCAST_CNT] = {
+	[0] = BIT(0),			/* STP BPDUs */
+	[1] = BIT(1),			/* MAC control (e.g. PAUSE), dropped */
+	[2] = BIT(3),			/* 802.1X (EAPOL) */
+	[6] = BIT(2) | GENMASK(15, 4),	/* LACP, LLDP and others */
+};
+
 int ksz9477_enable_stp_addr(struct ksz_device *dev)
 {
 	u8 i, ports, update;
@@ -1525,6 +1600,7 @@ int ksz9477_enable_stp_addr(struct ksz_device *dev)
 	int ret;
 
 	masks = dev->info->masks;
+	dev->link_local_to_cpu = 0;
 
 	/* Enable Reserved multicast table */
 	ksz_cfg(dev, REG_SW_LUE_CTRL_0, SW_RESV_MCAST_ENABLE, true);
@@ -1610,6 +1686,14 @@ int ksz9477_enable_stp_addr(struct ksz_device *dev)
 			if (ret < 0)
 				return ret;
 		}
+
+		/* Record entry i only after it is written, so that the bitmap
+		 * matches the switch if a later write fails.
+		 */
+		if (update == BIT(dev->cpu_port)) {
+			dev->link_local_to_cpu |=
+				ksz9477_resv_mcast_link_local[i];
+		}
 	}
 
 	return 0;
@@ -1672,7 +1756,6 @@ static int ksz9477_setup(struct dsa_switch *ds)
 	struct ksz_device *dev = ds->priv;
 	u16 storm_mask, storm_rate;
 	struct dsa_port *dp;
-	struct ksz_port *p;
 	const u16 *regs;
 	int ret;
 
@@ -1754,13 +1837,7 @@ static int ksz9477_setup(struct dsa_switch *ds)
 	if (ret < 0)
 		return ret;
 
-	/* Start with learning disabled on standalone user ports, and enabled
-	 * on the CPU port. In lack of other finer mechanisms, learning on the
-	 * CPU port will avoid flooding bridge local addresses on the network
-	 * in some cases.
-	 */
-	p = &dev->ports[dev->cpu_port];
-	p->learning = true;
+	ds->assisted_learning_on_cpu_port = true;
 
 	if (dev->irq > 0) {
 		ret = ksz_girq_setup(dev);
@@ -1859,6 +1936,29 @@ static int ksz9477_tc_cbs_set_cinc(struct ksz_device *dev, int port, u32 val)
  */
 #define KSZ9477_SUPPORTED_HSR_FEATURES (NETIF_F_HW_HSR_DUP | NETIF_F_HW_HSR_FWD)
 
+/* The HSR ports are in no bridge, so DSA adds no static entry for the HSR
+ * MAC address on the CPU port. Let the CPU port learn it while HSR is
+ * offloaded, so that frames to that address are not flooded to the other
+ * ring port.
+ */
+static void ksz9477_hsr_cpu_learning(struct dsa_switch *ds, int port,
+				     bool learning)
+{
+	struct ksz_device *dev = ds->priv;
+	struct ksz_port *p;
+	int cpu_port;
+
+	cpu_port = dsa_upstream_port(ds, port);
+	p = &dev->ports[cpu_port];
+
+	p->learning = learning;
+	ksz_port_stp_state_set(ds, cpu_port, p->stp_state);
+
+	/* Drop what the CPU port learned while HSR was offloaded */
+	if (!learning)
+		ksz9477_flush_dyn_mac_table(ds, cpu_port);
+}
+
 static int ksz9477_hsr_join(struct dsa_switch *ds, int port,
 			    struct net_device *hsr,
 			    struct netlink_ext_ack *extack)
@@ -1899,6 +1999,17 @@ static int ksz9477_hsr_join(struct dsa_switch *ds, int port,
 		return -EOPNOTSUPP;
 	}
 
+	/* The CPU port learns while HSR is offloaded, so it would also learn
+	 * the senders of frames that an offloaded bridge forwards in software.
+	 */
+	dsa_switch_for_each_user_port(hsr_dp, ds) {
+		if (dsa_port_bridge_dev_get(hsr_dp)) {
+			NL_SET_ERR_MSG_MOD(extack,
+					   "HSR offload not supported while a bridge is offloaded - using software HSR");
+			return -EOPNOTSUPP;
+		}
+	}
+
 	/* Self MAC address filtering, to avoid frames traversing
 	 * the HSR ring more than once.
 	 */
@@ -1925,6 +2036,8 @@ static int ksz9477_hsr_join(struct dsa_switch *ds, int port,
 		data |= HSR_DUPLICATE_DISCARD;
 		data &= ~HSR_NODE_UNICAST;
 		ksz_write8(dev, REG_HSR_ALU_CTRL_0__1, data);
+
+		ksz9477_hsr_cpu_learning(ds, port, true);
 	}
 
 	/* Enable per port self-address filtering.
@@ -1960,8 +2073,10 @@ static int ksz9477_hsr_leave(struct dsa_switch *ds, int port,
 	ksz_port_cfg(dev, port, REG_PORT_LUE_CTRL, PORT_SRC_ADDR_FILTER, false);
 
 	dev->hsr_ports &= ~BIT(port);
-	if (!dev->hsr_ports)
+	if (!dev->hsr_ports) {
 		dev->hsr_dev = NULL;
+		ksz9477_hsr_cpu_learning(ds, port, false);
+	}
 
 	ksz_switch_macaddr_put(ds);
 
@@ -2012,6 +2127,7 @@ static int ksz9477_connect_tag_protocol(struct dsa_switch *ds,
 
 	tagger_data = ksz_tagger_data(ds);
 	tagger_data->xmit_work_fn = ksz_port_deferred_xmit;
+	ksz_tagger_set_link_local_to_cpu(ds);
 
 	return 0;
 }

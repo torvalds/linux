@@ -360,6 +360,7 @@ enum NXPWIFI_802_11_PRIVACY_FILTER {
 #define HOST_CMD_802_11_SUBSCRIBE_EVENT            0x0075
 #define HOST_CMD_802_11_TX_RATE_QUERY              0x007f
 #define HOST_CMD_MEM_ACCESS                        0x0086
+#define HOST_CMD_MFG_COMMAND                       0x0089
 #define HOST_CMD_CFG_DATA                          0x008f
 #define HOST_CMD_VERSION_EXT                       0x0097
 #define HOST_CMD_MEF_CFG                           0x009a
@@ -385,6 +386,7 @@ enum NXPWIFI_802_11_PRIVACY_FILTER {
 #define HOST_CMD_ROBUST_COEX                       0x00e0
 #define HOST_CMD_802_11_PS_MODE_ENH                0x00e4
 #define HOST_CMD_802_11_HS_CFG_ENH                 0x00e5
+#define HOST_CMD_P2P_MODE_CFG                      0x00eb
 #define HOST_CMD_CAU_REG_ACCESS                    0x00ed
 #define HOST_CMD_SET_BSS_MODE                      0x00f7
 #define HOST_CMD_PCIE_DESC_DETAILS                 0x00fa
@@ -433,6 +435,13 @@ enum ENH_PS_MODES {
 	GET_PS = 0,
 	EN_AUTO_PS = 0xff,
 	DIS_AUTO_PS = 0xfe,
+};
+
+enum nxpwifi_p2p_mode {
+	NXPWIFI_P2P_MODE_DISABLE = 0,
+	NXPWIFI_P2P_MODE_DEVICE = 1,
+	NXPWIFI_P2P_MODE_GO = 2,
+	NXPWIFI_P2P_MODE_CLIENT = 3,
 };
 
 enum nxpwifi_channel_flags {
@@ -1138,6 +1147,7 @@ struct hw_spec_api_rev {
 struct hw_spec_max_conn {
 	struct nxpwifi_ie_types_header header;
 	u8 reserved;
+	u8 max_p2p_conn;
 	u8 max_sta_conn;
 } __packed;
 
@@ -2369,6 +2379,12 @@ struct host_cmd_ds_802_11_net_monitor {
 	struct nxpwifi_ie_types_chan_band_list monitor_chan;
 } __packed;
 
+/* P2P mode configuration command. */
+struct host_cmd_ds_p2p_mode_cfg {
+	__le16 action;
+	__le16 mode;
+} __packed;
+
 struct host_cmd_twt_cfg {
 	__le16 action;
 	__le16 sub_id;
@@ -2382,6 +2398,117 @@ struct host_cmd_ds_802_11_cfg_data {
 	__le16 type;
 	__le16 data_len;
 	u8 data[];
+} __packed;
+
+struct host_cmd_mfg_generic {
+	__le32 data1;
+	__le32 data2;
+	__le32 data3;
+} __packed;
+
+struct host_cmd_mfg_tx_cont {
+	__le32 enable_tx;
+	__le32 cw_mode;
+	__le32 payload_pattern;
+	__le32 cs_mode;
+	__le32 act_sub_ch;
+	__le32 tx_rate;
+	__le32 reserved;
+} __packed;
+
+struct host_cmd_mfg_tx_frame {
+	__le32 enable;
+	__le32 data_rate;
+	__le32 frame_pattern;
+	__le32 frame_length;
+	u8 bssid[ETH_ALEN];
+	__le16 adjust_burst_sifs;
+	__le32 burst_sifs_in_us;
+	__le32 short_preamble;
+	__le32 act_sub_ch;
+	__le32 short_gi;
+	__le32 adv_coding;
+	__le32 tx_bf;
+	__le32 gf_mode;
+	__le32 stbc;
+	__le32 reserved;
+	__le32 signal_bw;
+	__le32 num_pkt;
+	__le32 max_pe;
+	__le32 beam_change;
+	__le32 dcm;
+	__le32 doppler;
+	__le32 midp;
+	__le32 qnum;
+} __packed;
+
+struct host_cmd_mfg_he_tb_tx {
+	__le16 enable;
+	__le16 qnum;
+	__le16 aid;
+	__le16 axq_mu_timer;
+	__le16 tx_power;
+} __packed;
+
+/* Trigger frame common info, IEEE 802.11ax */
+#define MFG_TRIG_COMM_TRIGGER_TYPE	GENMASK_ULL(3, 0)
+#define MFG_TRIG_COMM_UL_LEN		GENMASK_ULL(15, 4)
+#define MFG_TRIG_COMM_MORE_TF		BIT_ULL(16)
+#define MFG_TRIG_COMM_CS_REQUIRED	BIT_ULL(17)
+#define MFG_TRIG_COMM_UL_BW		GENMASK_ULL(19, 18)
+#define MFG_TRIG_COMM_LTF_TYPE		GENMASK_ULL(21, 20)
+#define MFG_TRIG_COMM_LTF_MODE		BIT_ULL(22)
+#define MFG_TRIG_COMM_LTF_SYMBOL	GENMASK_ULL(25, 23)
+#define MFG_TRIG_COMM_UL_STBC		BIT_ULL(26)
+#define MFG_TRIG_COMM_LDPC_ESS		BIT_ULL(27)
+#define MFG_TRIG_COMM_AP_TX_PWR		GENMASK_ULL(33, 28)
+#define MFG_TRIG_COMM_PRE_FEC_PAD	GENMASK_ULL(35, 34)
+#define MFG_TRIG_COMM_PE_DISAMBIG	BIT_ULL(36)
+#define MFG_TRIG_COMM_SPATIAL_REUSE	GENMASK_ULL(52, 37)
+#define MFG_TRIG_COMM_DOPPLER		BIT_ULL(53)
+#define MFG_TRIG_COMM_HE_SIG2		GENMASK_ULL(62, 54)
+
+/* Trigger frame user info, bits 0-31 and bits 32-39 */
+#define MFG_TRIG_USER_AID12		GENMASK(11, 0)
+#define MFG_TRIG_USER_RU_ALLOC_REG	BIT(12)
+#define MFG_TRIG_USER_RU_ALLOC		GENMASK(19, 13)
+#define MFG_TRIG_USER_UL_CODING		BIT(20)
+#define MFG_TRIG_USER_UL_MCS		GENMASK(24, 21)
+#define MFG_TRIG_USER_UL_DCM		BIT(25)
+#define MFG_TRIG_USER_SS_ALLOC		GENMASK(31, 26)
+#define MFG_TRIG_USER_UL_TARGET_RSSI	GENMASK(6, 0)
+
+/* Basic trigger frame user info */
+#define MFG_TRIG_BASIC_MPDU_MU_SF	GENMASK(1, 0)
+#define MFG_TRIG_BASIC_TID_AL		GENMASK(4, 2)
+#define MFG_TRIG_BASIC_AC_PL		BIT(5)
+#define MFG_TRIG_BASIC_PREF_AC		GENMASK(7, 6)
+
+struct host_cmd_mfg_trigger_frame {
+	__le32 enable_tx;
+	__le32 standalone_hetb;
+	__le16 frame_ctrl;
+	__le16 duration;
+	u8 dest_addr[ETH_ALEN];
+	u8 src_addr[ETH_ALEN];
+	__le64 common_info;
+	__le32 user_info;
+	u8 user_info_rssi;
+	u8 basic_user_info;
+} __packed;
+
+struct host_cmd_ds_mfg_cmd {
+	__le32 mfg_cmd;
+	__le16 action;
+	__le16 device_id;
+	__le32 error;
+	union {
+		struct host_cmd_mfg_generic generic;
+		struct host_cmd_mfg_tx_cont tx_cont;
+		struct host_cmd_mfg_tx_frame tx_frame;
+		struct host_cmd_mfg_he_tb_tx he_tb_tx;
+		struct host_cmd_mfg_trigger_frame trigger_frame;
+	} param;
 } __packed;
 
 struct host_cmd_ds_command {
@@ -2459,6 +2586,8 @@ struct host_cmd_ds_command {
 		struct host_cmd_11ax_cmd ax_cmd;
 		struct host_cmd_ds_802_11_net_monitor net_mon;
 		struct host_cmd_twt_cfg twt_cfg;
+		struct host_cmd_ds_p2p_mode_cfg mode_cfg;
+		struct host_cmd_ds_mfg_cmd mfg_cmd;
 	} params;
 } __packed;
 

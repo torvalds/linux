@@ -82,6 +82,10 @@ A test case has four stages:
   - verify
   - teardown
 
+Before them, the commands of dependsOn, if any, check that tc and the
+kernel support what the test needs (the probe stage, which plugins see as
+'probe'). They run in the base namespace, not the test's.
+
 The setup and teardown stages can run zero or more commands.  The setup
 stage does some setup if the test needs it.  The teardown stage undoes
 the setup and returns the system to a "neutral" state so any other test
@@ -168,6 +172,7 @@ of the command.
 The stages are identified by the following strings:
 
   - pre  (pre-suite)
+  - probe (dependsOn, before setup)
   - setup
   - command
   - verify

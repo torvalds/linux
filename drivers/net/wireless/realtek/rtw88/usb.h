@@ -59,6 +59,7 @@ struct rx_usb_ctrl_block {
 
 struct rtw_usb_tx_data {
 	u8 sn;
+	bool drv_frame;
 };
 
 struct rtw_usb {
@@ -97,7 +98,7 @@ static inline struct rtw_usb_tx_data *rtw_usb_get_tx_data(struct sk_buff *skb)
 	return (struct rtw_usb_tx_data *)info->status.status_driver_data;
 }
 
-int rtw_usb_probe(struct usb_interface *intf, const struct usb_device_id *id);
+int rtw_usb_probe(struct usb_interface *intf, const struct rtw_chip_info *info);
 void rtw_usb_disconnect(struct usb_interface *intf);
 
 #endif

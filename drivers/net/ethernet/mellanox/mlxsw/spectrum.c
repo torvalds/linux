@@ -1183,10 +1183,7 @@ static int mlxsw_sp_port_hwtstamp_get(struct net_device *dev,
 
 static inline void mlxsw_sp_port_ptp_clear(struct mlxsw_sp_port *mlxsw_sp_port)
 {
-	struct kernel_hwtstamp_config config = {};
-
-	mlxsw_sp_port->mlxsw_sp->ptp_ops->hwtstamp_set(mlxsw_sp_port, &config,
-						       NULL);
+	mlxsw_sp_port->mlxsw_sp->ptp_ops->hwtstamp_clr(mlxsw_sp_port);
 }
 
 static const struct net_device_ops mlxsw_sp_port_netdev_ops = {
@@ -1683,6 +1680,7 @@ static int mlxsw_sp_port_create(struct mlxsw_sp *mlxsw_sp, u16 local_port,
 
 	INIT_DELAYED_WORK(&mlxsw_sp_port->ptp.shaper_dw,
 			  mlxsw_sp->ptp_ops->shaper_work);
+	mutex_init(&mlxsw_sp_port->ptp.shaper_lock);
 
 	mlxsw_sp->ports[local_port] = mlxsw_sp_port;
 
@@ -1705,6 +1703,7 @@ static int mlxsw_sp_port_create(struct mlxsw_sp *mlxsw_sp, u16 local_port,
 
 err_register_netdev:
 err_port_overheat_init_val_set:
+	mutex_destroy(&mlxsw_sp_port->ptp.shaper_lock);
 	mlxsw_sp_port_vlan_classification_set(mlxsw_sp_port, true, true);
 err_port_vlan_classification_set:
 	mlxsw_sp->ports[local_port] = NULL;
@@ -1757,6 +1756,7 @@ static void mlxsw_sp_port_remove(struct mlxsw_sp *mlxsw_sp, u16 local_port)
 	cancel_delayed_work_sync(&mlxsw_sp_port->ptp.shaper_dw);
 	unregister_netdev(mlxsw_sp_port->dev); /* This calls ndo_stop */
 	mlxsw_sp_port_ptp_clear(mlxsw_sp_port);
+	mutex_destroy(&mlxsw_sp_port->ptp.shaper_lock);
 	mlxsw_sp_port_vlan_classification_set(mlxsw_sp_port, true, true);
 	mlxsw_sp->ports[local_port] = NULL;
 	mlxsw_sp_port_vlan_flush(mlxsw_sp_port, true);
@@ -2654,6 +2654,7 @@ static const struct mlxsw_sp_ptp_ops mlxsw_sp1_ptp_ops = {
 	.transmitted	= mlxsw_sp1_ptp_transmitted,
 	.hwtstamp_get	= mlxsw_sp1_ptp_hwtstamp_get,
 	.hwtstamp_set	= mlxsw_sp1_ptp_hwtstamp_set,
+	.hwtstamp_clr	= mlxsw_sp1_ptp_hwtstamp_clr,
 	.shaper_work	= mlxsw_sp1_ptp_shaper_work,
 #if IS_REACHABLE(CONFIG_PTP_1588_CLOCK)
 	.get_ts_info	= mlxsw_sp1_ptp_get_ts_info,
@@ -2672,6 +2673,7 @@ static const struct mlxsw_sp_ptp_ops mlxsw_sp2_ptp_ops = {
 	.transmitted	= mlxsw_sp2_ptp_transmitted,
 	.hwtstamp_get	= mlxsw_sp2_ptp_hwtstamp_get,
 	.hwtstamp_set	= mlxsw_sp2_ptp_hwtstamp_set,
+	.hwtstamp_clr	= mlxsw_sp2_ptp_hwtstamp_clr,
 	.shaper_work	= mlxsw_sp2_ptp_shaper_work,
 #if IS_REACHABLE(CONFIG_PTP_1588_CLOCK)
 	.get_ts_info	= mlxsw_sp2_ptp_get_ts_info,
@@ -2691,6 +2693,7 @@ static const struct mlxsw_sp_ptp_ops mlxsw_sp4_ptp_ops = {
 	.transmitted	= mlxsw_sp2_ptp_transmitted,
 	.hwtstamp_get	= mlxsw_sp2_ptp_hwtstamp_get,
 	.hwtstamp_set	= mlxsw_sp2_ptp_hwtstamp_set,
+	.hwtstamp_clr	= mlxsw_sp2_ptp_hwtstamp_clr,
 	.shaper_work	= mlxsw_sp2_ptp_shaper_work,
 #if IS_REACHABLE(CONFIG_PTP_1588_CLOCK)
 	.get_ts_info	= mlxsw_sp2_ptp_get_ts_info,
@@ -4048,22 +4051,39 @@ out_unlock:
 	return err;
 }
 
-void mlxsw_sp_parsing_depth_dec(struct mlxsw_sp *mlxsw_sp)
+static int __mlxsw_sp_parsing_depth_dec(struct mlxsw_sp *mlxsw_sp, bool force)
 {
 	char mprs_pl[MLXSW_REG_MPRS_LEN];
+	int err = 0;
 
 	mutex_lock(&mlxsw_sp->parsing.lock);
 
-	if (!refcount_dec_and_test(&mlxsw_sp->parsing.parsing_depth_ref))
+	if (refcount_dec_not_one(&mlxsw_sp->parsing.parsing_depth_ref))
 		goto out_unlock;
 
 	mlxsw_reg_mprs_pack(mprs_pl, MLXSW_SP_DEFAULT_PARSING_DEPTH,
 			    mlxsw_sp->parsing.vxlan_udp_dport);
-	mlxsw_reg_write(mlxsw_sp->core, MLXSW_REG(mprs), mprs_pl);
+	err = mlxsw_reg_write(mlxsw_sp->core, MLXSW_REG(mprs), mprs_pl);
+	if (err && !force)
+		goto out_unlock;
+
 	mlxsw_sp->parsing.parsing_depth = MLXSW_SP_DEFAULT_PARSING_DEPTH;
+	refcount_set(&mlxsw_sp->parsing.parsing_depth_ref, 0);
 
 out_unlock:
 	mutex_unlock(&mlxsw_sp->parsing.lock);
+	return err;
+}
+
+int mlxsw_sp_parsing_depth_dec_try(struct mlxsw_sp *mlxsw_sp)
+{
+	return __mlxsw_sp_parsing_depth_dec(mlxsw_sp, false);
+}
+
+void mlxsw_sp_parsing_depth_dec(struct mlxsw_sp *mlxsw_sp)
+{
+	if (__mlxsw_sp_parsing_depth_dec(mlxsw_sp, true))
+		dev_err(mlxsw_sp->bus_info->dev, "Failed to decrease parsing depth\n");
 }
 
 int mlxsw_sp_parsing_vxlan_udp_dport_set(struct mlxsw_sp *mlxsw_sp,
@@ -4515,11 +4535,26 @@ err_col_port_disable:
 	return err;
 }
 
+static int mlxsw_sp_port_lag_col_enable(struct mlxsw_sp_port *mlxsw_sp_port)
+{
+	int err;
+
+	err = mlxsw_sp_lag_dist_port_remove(mlxsw_sp_port,
+					    mlxsw_sp_port->lag_id);
+	if (err)
+		return err;
+
+	return mlxsw_sp_lag_col_port_enable(mlxsw_sp_port,
+					    mlxsw_sp_port->lag_id);
+}
+
 static int mlxsw_sp_port_lag_changed(struct mlxsw_sp_port *mlxsw_sp_port,
 				     struct netdev_lag_lower_state_info *info)
 {
 	if (info->tx_enabled)
 		return mlxsw_sp_port_lag_col_dist_enable(mlxsw_sp_port);
+	else if (info->rx_enabled)
+		return mlxsw_sp_port_lag_col_enable(mlxsw_sp_port);
 	else
 		return mlxsw_sp_port_lag_col_dist_disable(mlxsw_sp_port);
 }

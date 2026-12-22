@@ -102,16 +102,16 @@ void iwl_construct_mld(struct iwl_mld *mld, struct iwl_trans *trans,
 }
 EXPORT_SYMBOL_IF_IWLWIFI_KUNIT(iwl_construct_mld);
 
-static void __acquires(&mld->wiphy->mtx)
-iwl_mld_fwrt_dump_start(void *ctx)
+static void
+iwl_mld_fwrt_dump_start(void *ctx) __acquires(&((struct iwl_mld *)ctx)->wiphy->mtx)
 {
 	struct iwl_mld *mld = ctx;
 
 	wiphy_lock(mld->wiphy);
 }
 
-static void __releases(&mld->wiphy->mtx)
-iwl_mld_fwrt_dump_end(void *ctx)
+static void
+iwl_mld_fwrt_dump_end(void *ctx) __releases(&((struct iwl_mld *)ctx)->wiphy->mtx)
 {
 	struct iwl_mld *mld = ctx;
 
@@ -249,6 +249,7 @@ static const struct iwl_hcmd_names iwl_mld_mac_conf_names[] = {
 	HCMD_NAME(NAN_CFG_CMD),
 	HCMD_NAME(NAN_SCHEDULE_CMD),
 	HCMD_NAME(NAN_PEER_CMD),
+	HCMD_NAME(UHR_OMP_STATUS_NOTIF),
 	HCMD_NAME(NAN_ULW_ATTR_NOTIF),
 	HCMD_NAME(NAN_SCHED_UPDATE_COMPLETED_NOTIF),
 	HCMD_NAME(NAN_DW_END_NOTIF),
@@ -374,15 +375,19 @@ iwl_mld_configure_trans(struct iwl_op_mode *op_mode)
 		trans->conf.ext_32khz_clock_valid = !!eckv_value;
 
 	trans->conf.rx_buf_size = iwl_amsdu_size_to_rxb_size();
+
+	if (trans->info.rx_split_rb)
+		trans->conf.rx_buf_size = IWL_AMSDU_2K;
+
 	trans->conf.command_groups = iwl_mld_groups;
 	trans->conf.command_groups_size = ARRAY_SIZE(iwl_mld_groups);
 	trans->conf.fw_reset_handshake = true;
-	trans->conf.queue_alloc_cmd_ver =
-		iwl_fw_lookup_cmd_ver(mld->fw, WIDE_ID(DATA_PATH_GROUP,
-						       SCD_QUEUE_CONFIG_CMD),
-				      0);
 	trans->conf.cb_data_offs = offsetof(struct ieee80211_tx_info,
 					    driver_data[2]);
+	trans->conf.fseq_img = &mld->fw->fseq;
+	trans->conf.fragmented_pnvm =
+		fw_has_capa(&mld->fw->ucode_capa,
+			    IWL_UCODE_TLV_CAPA_FRAGMENTED_PNVM_IMG);
 	BUILD_BUG_ON(sizeof(no_reclaim_cmds) >
 		     sizeof(trans->conf.no_reclaim_cmds));
 	memcpy(trans->conf.no_reclaim_cmds, no_reclaim_cmds,
@@ -438,8 +443,6 @@ iwl_op_mode_mld_start(struct iwl_trans *trans, const struct iwl_rf_cfg *cfg,
 
 	iwl_mld_tx_gp2_init(mld);
 
-	/* needed for regulatory init */
-	rtnl_lock();
 	/* Needed for sending commands */
 	wiphy_lock(mld->wiphy);
 
@@ -461,7 +464,6 @@ iwl_op_mode_mld_start(struct iwl_trans *trans, const struct iwl_rf_cfg *cfg,
 		/* wiphy memory is about to be freed, we should cancel any pending work */
 		wiphy_work_cancel(mld->wiphy, &mld->async_handlers_wk);
 		wiphy_unlock(mld->wiphy);
-		rtnl_unlock();
 		goto err;
 	}
 
@@ -473,7 +475,6 @@ iwl_op_mode_mld_start(struct iwl_trans *trans, const struct iwl_rf_cfg *cfg,
 	iwl_mld_stop_fw(mld);
 
 	wiphy_unlock(mld->wiphy);
-	rtnl_unlock();
 
 	ret = iwl_mld_leds_init(mld);
 	if (ret)
@@ -671,14 +672,9 @@ iwl_mld_nic_error(struct iwl_op_mode *op_mode,
 		  enum iwl_fw_error_type type)
 {
 	struct iwl_mld *mld = IWL_OP_MODE_GET_MLD(op_mode);
-	bool trans_dead = iwl_trans_is_dead(mld->trans);
 
 	if (type == IWL_ERR_TYPE_CMD_QUEUE_FULL)
 		IWL_ERR(mld, "Command queue full!\n");
-	else if (!trans_dead && !mld->fw_status.do_not_dump_once)
-		iwl_fwrt_dump_error_logs(&mld->fwrt);
-
-	mld->fw_status.do_not_dump_once = false;
 
 	/* It is necessary to abort any os scan here because mac80211 requires
 	 * having the scan cleared before restarting.
@@ -709,6 +705,17 @@ iwl_mld_nic_error(struct iwl_op_mode *op_mode,
 	iwl_mld_cancel_async_notifications(mld);
 }
 
+static void iwl_mld_dump_error_logs(struct iwl_mld *mld,
+				    enum iwl_fw_error_type type)
+{
+	if (type != IWL_ERR_TYPE_CMD_QUEUE_FULL &&
+	    !iwl_trans_is_dead(mld->trans) &&
+	    !mld->fw_status.do_not_dump_once)
+		iwl_fwrt_dump_error_logs(&mld->fwrt);
+
+	mld->fw_status.do_not_dump_once = false;
+}
+
 static void iwl_mld_dump_error(struct iwl_op_mode *op_mode,
 			       struct iwl_fw_error_dump_mode *mode)
 {
@@ -717,11 +724,14 @@ static void iwl_mld_dump_error(struct iwl_op_mode *op_mode,
 	/* if we come in from opmode we have the mutex held */
 	if (mode->context == IWL_ERR_CONTEXT_FROM_OPMODE) {
 		lockdep_assert_wiphy(mld->wiphy);
+		iwl_mld_dump_error_logs(mld, mode->type);
 		iwl_fw_error_collect(&mld->fwrt);
 	} else {
 		wiphy_lock(mld->wiphy);
-		if (mode->context != IWL_ERR_CONTEXT_ABORT)
+		if (mode->context != IWL_ERR_CONTEXT_ABORT) {
+			iwl_mld_dump_error_logs(mld, mode->type);
 			iwl_fw_error_collect(&mld->fwrt);
+		}
 		wiphy_unlock(mld->wiphy);
 	}
 }

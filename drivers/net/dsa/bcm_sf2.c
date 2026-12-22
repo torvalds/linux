@@ -330,8 +330,11 @@ static int bcm_sf2_port_setup(struct dsa_switch *ds, int port,
 	if (port == priv->moca_port)
 		bcm_sf2_port_intr_enable(priv, port);
 
-	/* Set per-queue pause threshold to 32 */
-	core_writel(priv, 32, CORE_TXQ_THD_PAUSE_QN_PORT(port));
+	/* Set per-queue pause threshold to 32, except on BCM4908: see
+	 * bcm_sf2_4908_txq_thresholds()
+	 */
+	if (priv->type != BCM4908_DEVICE_ID)
+		core_writel(priv, 32, CORE_TXQ_THD_PAUSE_QN_PORT(port));
 
 	/* Set ACB threshold to 24 */
 	for (i = 0; i < SF2_NUM_EGRESS_QUEUES; i++) {
@@ -518,6 +521,10 @@ static void bcm_sf2_crossbar_setup(struct bcm_sf2_priv *priv)
 	reg = reg_readl(priv, REG_CROSSBAR);
 	switch (priv->type) {
 	case BCM4908_DEVICE_ID:
+		/* Nothing to route when the device tree does not use port 7 */
+		if (priv->port_sts[7].mode == PHY_INTERFACE_MODE_NA)
+			return;
+
 		shift = CROSSBAR_BCM4908_INT_P7 * priv->num_crossbar_ext_bits;
 		reg &= ~(mask << shift);
 		if (0) /* FIXME */
@@ -947,6 +954,41 @@ static void bcm_sf2_enable_acb(struct dsa_switch *ds)
 	acb_writel(priv, reg, ACB_CONTROL);
 }
 
+/* On BCM4908 the flow control thresholds are per egress queue and shared by
+ * all ports, in sets chosen by where a frame enters the switch: page 0x0B for
+ * the frames received on the user ports and page 0x0D for the frames sent by
+ * the CPU on port 8 (IMP0). A queue over its pause threshold drops what a port
+ * without flow control sends to it, and the 32 pages that
+ * bcm_sf2_port_setup() writes on other switches would land on the page 0x0B
+ * queues numbered like the user ports, queue 0 among them, which carries the
+ * traffic to the CPU. Pause each queue at 800 pages and all of them together
+ * at 1300, and resume 32 pages below each level. The drop thresholds keep
+ * their defaults.
+ */
+#define BCM4908_TXQ_PAUSE_THD	800
+#define BCM4908_TXQ_HYST_THD	(BCM4908_TXQ_PAUSE_THD - 32)
+#define BCM4908_TOTAL_PAUSE_THD	1300
+#define BCM4908_TOTAL_HYST_THD	(BCM4908_TOTAL_PAUSE_THD - 32)
+
+static void bcm_sf2_4908_txq_thresholds(struct bcm_sf2_priv *priv)
+{
+	static const u32 pages[] = { CORE_FC_LAN_TXQ, CORE_FC_IMP0_TXQ };
+	unsigned int i, q;
+
+	for (i = 0; i < ARRAY_SIZE(pages); i++) {
+		for (q = 0; q < SF2_NUM_EGRESS_QUEUES; q++) {
+			core_writel(priv, BCM4908_TXQ_PAUSE_THD,
+				    pages[i] + FC_TXQ_THD_PAUSE(q));
+			core_writel(priv, BCM4908_TXQ_HYST_THD,
+				    pages[i] + FC_TXQ_THD_HYST(q));
+			core_writel(priv, BCM4908_TOTAL_PAUSE_THD,
+				    pages[i] + FC_TOTAL_THD_PAUSE(q));
+			core_writel(priv, BCM4908_TOTAL_HYST_THD,
+				    pages[i] + FC_TOTAL_THD_HYST(q));
+		}
+	}
+}
+
 static int bcm_sf2_sw_suspend(struct dsa_switch *ds)
 {
 	struct bcm_sf2_priv *priv = bcm_sf2_to_priv(ds);
@@ -1078,6 +1120,8 @@ static int bcm_sf2_sw_setup(struct dsa_switch *ds)
 
 	b53_configure_vlan(ds);
 	bcm_sf2_enable_acb(ds);
+	if (priv->type == BCM4908_DEVICE_ID)
+		bcm_sf2_4908_txq_thresholds(priv);
 
 	ret = b53_enable_mcast_snooping(priv->dev);
 	if (ret)
@@ -1471,28 +1515,18 @@ static int bcm_sf2_sw_probe(struct platform_device *pdev)
 		base++;
 	}
 
-	priv->clk = devm_clk_get_optional(&pdev->dev, "sw_switch");
+	priv->clk = devm_clk_get_optional_enabled(&pdev->dev, "sw_switch");
 	if (IS_ERR(priv->clk))
 		return PTR_ERR(priv->clk);
 
-	ret = clk_prepare_enable(priv->clk);
-	if (ret)
-		return ret;
-
-	priv->clk_mdiv = devm_clk_get_optional(&pdev->dev, "sw_switch_mdiv");
-	if (IS_ERR(priv->clk_mdiv)) {
-		ret = PTR_ERR(priv->clk_mdiv);
-		goto out_clk;
-	}
-
-	ret = clk_prepare_enable(priv->clk_mdiv);
-	if (ret)
-		goto out_clk;
+	priv->clk_mdiv = devm_clk_get_optional_enabled(&pdev->dev, "sw_switch_mdiv");
+	if (IS_ERR(priv->clk_mdiv))
+		return PTR_ERR(priv->clk_mdiv);
 
 	ret = bcm_sf2_sw_rst(priv);
 	if (ret) {
 		pr_err("unable to software reset switch: %d\n", ret);
-		goto out_clk_mdiv;
+		return ret;
 	}
 
 	bcm_sf2_crossbar_setup(priv);
@@ -1502,7 +1536,7 @@ static int bcm_sf2_sw_probe(struct platform_device *pdev)
 	ret = bcm_sf2_mdio_register(ds);
 	if (ret) {
 		pr_err("failed to register MDIO bus\n");
-		goto out_clk_mdiv;
+		return ret;
 	}
 
 	bcm_sf2_gphy_enable_set(priv->dev->ds, false);
@@ -1569,10 +1603,6 @@ static int bcm_sf2_sw_probe(struct platform_device *pdev)
 
 out_mdio:
 	bcm_sf2_mdio_unregister(priv);
-out_clk_mdiv:
-	clk_disable_unprepare(priv->clk_mdiv);
-out_clk:
-	clk_disable_unprepare(priv->clk);
 	return ret;
 }
 
@@ -1589,8 +1619,7 @@ static void bcm_sf2_sw_remove(struct platform_device *pdev)
 	dsa_unregister_switch(priv->dev->ds);
 	bcm_sf2_cfp_exit(priv->dev->ds);
 	bcm_sf2_mdio_unregister(priv);
-	clk_disable_unprepare(priv->clk_mdiv);
-	clk_disable_unprepare(priv->clk);
+
 	if (priv->type == BCM7278_DEVICE_ID)
 		reset_control_assert(priv->rcdev);
 }

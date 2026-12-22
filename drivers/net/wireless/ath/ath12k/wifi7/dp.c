@@ -10,6 +10,7 @@
 #include "hal_desc.h"
 #include "../dp_mon.h"
 #include "dp_mon.h"
+#include "dp_peer.h"
 #include "../dp_cmn.h"
 #include "dp_rx.h"
 #include "dp.h"
@@ -153,6 +154,8 @@ static const struct ath12k_dp_arch_ops ath12k_wifi7_dp_arch_ops = {
 	.peer_rx_tid_qref_setup = ath12k_wifi7_peer_rx_tid_qref_setup,
 	.peer_rx_tid_qref_reset = ath12k_wifi7_peer_rx_tid_qref_reset,
 	.rx_tid_delete_handler = ath12k_wifi7_dp_rx_tid_delete_handler,
+	.peer_create = ath12k_wifi7_dp_peer_create,
+	.peer_delete = ath12k_wifi7_dp_peer_delete,
 };
 
 /* TODO: remove export once this file is built with wifi7 ko */
@@ -171,6 +174,7 @@ struct ath12k_dp *ath12k_wifi7_dp_device_alloc(struct ath12k_base *ab)
 	dp->hal = &ab->hal;
 
 	dp->ops = &ath12k_wifi7_dp_arch_ops;
+	dp->global_peer_id_supported = false;
 
 	return dp;
 }

@@ -230,7 +230,7 @@ static int mall_change(struct net *net, struct sk_buff *in_skb,
 
 	tcf_proto_update_usesw(tp, new->flags);
 
-	*arg = head;
+	*arg = new;
 	rcu_assign_pointer(tp->root, new);
 	return 0;
 

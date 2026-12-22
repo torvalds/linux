@@ -39,6 +39,7 @@
 #include <linux/lapb.h>
 #include <linux/init.h>
 
+#include <net/hotdata.h>
 #include <net/netdev_lock.h>
 #include <net/x25device.h>
 
@@ -133,11 +134,14 @@ static int lapbeth_rcv(struct sk_buff *skb, struct net_device *dev,
 		goto drop_unlock;
 
 	len = skb->data[0] + skb->data[1] * 256;
-	dev->stats.rx_packets++;
-	dev->stats.rx_bytes += len;
 
 	skb_pull(skb, 2);	/* Remove the length bytes */
-	skb_trim(skb, len);	/* Set the length of the data */
+	/* Drop frames that are shorter than their length field */
+	if (len > skb->len || pskb_trim(skb, len))
+		goto drop_unlock;
+
+	dev->stats.rx_packets++;
+	dev->stats.rx_bytes += len;
 
 	err = lapb_data_received(lapbeth->axdev, skb);
 	if (err != LAPB_OK) {
@@ -158,9 +162,56 @@ drop:
 	return 0;
 }
 
-static int lapbeth_data_indication(struct net_device *dev, struct sk_buff *skb)
+/* Queue an indication for the X.25 layer.
+ *
+ * A data frame is refused once the queue is longer than netdev_max_backlog.
+ * LAPB then leaves the frame unacknowledged and the peer sends it again.
+ *
+ * A link state change is never refused. It replaces the link state changes
+ * at the tail of the queue that no longer matter once it is delivered, so
+ * that those cannot pile up either.
+ */
+static int lapbeth_queue_rx(struct net_device *dev, struct sk_buff *skb)
 {
 	struct lapbethdev *lapbeth = netdev_priv(dev);
+	struct sk_buff_head replaced, *queue;
+	u8 type = skb->data[0];
+	struct sk_buff *tail;
+	unsigned long flags;
+
+	queue = &lapbeth->rx_queue;
+	__skb_queue_head_init(&replaced);
+
+	spin_lock_irqsave(&queue->lock, flags);
+	if (type == X25_IFACE_DATA) {
+		if (skb_queue_len(queue) > READ_ONCE(net_hotdata.max_backlog)) {
+			spin_unlock_irqrestore(&queue->lock, flags);
+			DEV_STATS_INC(dev, rx_dropped);
+			kfree_skb(skb);
+			return NET_RX_DROP;
+		}
+	} else {
+		/* A disconnect replaces any link state change, a connect
+		 * only another connect.
+		 */
+		while ((tail = skb_peek_tail(queue)) &&
+		       (tail->data[0] == X25_IFACE_CONNECT ||
+			(tail->data[0] == X25_IFACE_DISCONNECT &&
+			 type == X25_IFACE_DISCONNECT))) {
+			__skb_unlink(tail, queue);
+			__skb_queue_tail(&replaced, tail);
+		}
+	}
+	__skb_queue_tail(queue, skb);
+	spin_unlock_irqrestore(&queue->lock, flags);
+
+	__skb_queue_purge(&replaced);
+	napi_schedule(&lapbeth->napi);
+	return NET_RX_SUCCESS;
+}
+
+static int lapbeth_data_indication(struct net_device *dev, struct sk_buff *skb)
+{
 	unsigned char *ptr;
 
 	if (skb_cow(skb, 1)) {
@@ -175,9 +226,7 @@ static int lapbeth_data_indication(struct net_device *dev, struct sk_buff *skb)
 
 	skb->protocol = x25_type_trans(skb, dev);
 
-	skb_queue_tail(&lapbeth->rx_queue, skb);
-	napi_schedule(&lapbeth->napi);
-	return NET_RX_SUCCESS;
+	return lapbeth_queue_rx(dev, skb);
 }
 
 /*	Send a LAPB frame via an ethernet interface
@@ -262,7 +311,6 @@ static void lapbeth_data_transmit(struct net_device *ndev, struct sk_buff *skb)
 
 static void lapbeth_connected(struct net_device *dev, int reason)
 {
-	struct lapbethdev *lapbeth = netdev_priv(dev);
 	unsigned char *ptr;
 	struct sk_buff *skb = __dev_alloc_skb(1, GFP_ATOMIC | __GFP_NOMEMALLOC);
 
@@ -274,13 +322,11 @@ static void lapbeth_connected(struct net_device *dev, int reason)
 
 	skb->protocol = x25_type_trans(skb, dev);
 
-	skb_queue_tail(&lapbeth->rx_queue, skb);
-	napi_schedule(&lapbeth->napi);
+	lapbeth_queue_rx(dev, skb);
 }
 
 static void lapbeth_disconnected(struct net_device *dev, int reason)
 {
-	struct lapbethdev *lapbeth = netdev_priv(dev);
 	unsigned char *ptr;
 	struct sk_buff *skb = __dev_alloc_skb(1, GFP_ATOMIC | __GFP_NOMEMALLOC);
 
@@ -292,8 +338,7 @@ static void lapbeth_disconnected(struct net_device *dev, int reason)
 
 	skb->protocol = x25_type_trans(skb, dev);
 
-	skb_queue_tail(&lapbeth->rx_queue, skb);
-	napi_schedule(&lapbeth->napi);
+	lapbeth_queue_rx(dev, skb);
 }
 
 /*	Set AX.25 callsign
@@ -313,6 +358,7 @@ static const struct lapb_register_struct lapbeth_callbacks = {
 	.disconnect_indication   = lapbeth_disconnected,
 	.data_indication         = lapbeth_data_indication,
 	.data_transmit           = lapbeth_data_transmit,
+	.defer_transmit          = true,
 };
 
 /* open/close a device
@@ -352,6 +398,7 @@ static int lapbeth_close(struct net_device *dev)
 		pr_err("lapb_unregister error: %d\n", err);
 
 	napi_disable(&lapbeth->napi);
+	skb_queue_purge(&lapbeth->rx_queue);
 
 	return 0;
 }

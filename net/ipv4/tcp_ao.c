@@ -445,7 +445,7 @@ static void tcp_v4_ao_calc_key(struct tcp_ao_key *mkt, u8 *key,
 	/* See RFC5926 3.1.1 */
 	struct kdf_input_block {
 		u8                      counter;
-		u8                      label[6];
+		u8			label[6] __nonstring;
 		struct tcp4_ao_context	ctx;
 		__be16                  outlen;
 	} __packed input = {

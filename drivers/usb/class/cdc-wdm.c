@@ -937,15 +937,24 @@ static void wdm_wwan_init(struct wdm_device *desc)
 		return;
 	}
 
-	port = wwan_create_port(&intf->dev, desc->wwanp_type, &wdm_wwan_port_ops,
-				NULL, desc);
-	if (IS_ERR(port)) {
-		dev_err(&intf->dev, "%s: Unable to create WWAN port\n",
-			dev_name(intf->usb_dev));
-		return;
-	}
+	port = wwan_alloc_port(&intf->dev, desc->wwanp_type, &wdm_wwan_port_ops,
+			       NULL, desc);
+	if (IS_ERR(port))
+		goto err;
 
 	desc->wwanp = port;
+
+	if (wwan_register_port(port)) {
+		desc->wwanp = NULL;
+		wwan_release_port(port);
+		goto err;
+	}
+
+	return;
+
+err:
+	dev_err(&intf->dev, "%s: Unable to create WWAN port\n",
+		dev_name(intf->usb_dev));
 }
 
 static void wdm_wwan_deinit(struct wdm_device *desc)

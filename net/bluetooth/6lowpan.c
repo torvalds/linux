@@ -80,6 +80,7 @@ struct lowpan_btle_dev {
 
 	struct work_struct delete_netdev;
 	struct delayed_work notify_peers;
+	bool closing;
 };
 
 static inline struct lowpan_btle_dev *
@@ -221,20 +222,26 @@ static struct lowpan_peer *lookup_peer(struct l2cap_conn *conn)
 	return peer;
 }
 
-static struct lowpan_btle_dev *lookup_dev(struct l2cap_conn *conn)
+static struct lowpan_btle_dev *__lookup_dev(struct l2cap_conn *conn)
 {
 	struct lowpan_btle_dev *entry;
-	struct lowpan_btle_dev *dev = NULL;
-
-	rcu_read_lock();
 
 	list_for_each_entry_rcu(entry, &bt_6lowpan_devices, list) {
-		if (conn->hcon->hdev == entry->hdev) {
-			dev = entry;
-			break;
-		}
+		if (conn->hcon->hdev == entry->hdev)
+			return entry;
 	}
 
+	return NULL;
+}
+
+static struct lowpan_btle_dev *lookup_dev_get(struct l2cap_conn *conn)
+{
+	struct lowpan_btle_dev *dev;
+
+	rcu_read_lock();
+	dev = __lookup_dev(conn);
+	if (dev)
+		dev_hold(dev->netdev);
 	rcu_read_unlock();
 
 	return dev;
@@ -270,14 +277,17 @@ static int recv_pkt(struct sk_buff *skb, struct net_device *dev,
 	if (!netif_running(dev))
 		goto drop;
 
-	if (dev->type != ARPHRD_6LOWPAN || !skb->len)
+	if (dev->type != ARPHRD_6LOWPAN)
 		goto drop;
-
-	skb_reset_network_header(skb);
 
 	skb = skb_share_check(skb, GFP_ATOMIC);
 	if (!skb)
 		goto drop;
+
+	if (!pskb_may_pull(skb, 1))
+		goto drop;
+
+	skb_reset_network_header(skb);
 
 	/* check that it's our buffer */
 	if (lowpan_is_ipv6(*skb_network_header(skb))) {
@@ -360,15 +370,21 @@ static int chan_recv_cb(struct l2cap_chan *chan, struct sk_buff *skb)
 	/* The skb is always consumed, so never return an error that would
 	 * make the caller free it again.
 	 */
-	peer = lookup_peer(chan->conn);
-	if (!peer)
+	rcu_read_lock();
+	dev = __lookup_dev(chan->conn);
+	if (!dev || !dev->netdev) {
+		rcu_read_unlock();
 		goto drop;
+	}
 
-	dev = lookup_dev(chan->conn);
-	if (!dev || !dev->netdev)
+	peer = __peer_lookup_conn(dev, chan->conn);
+	if (!peer) {
+		rcu_read_unlock();
 		goto drop;
+	}
 
 	err = recv_pkt(skb, dev->netdev, peer);
+	rcu_read_unlock();
 	if (err)
 		BT_DBG("recv pkt %d", err);
 
@@ -388,6 +404,10 @@ static int setup_header(struct sk_buff *skb, struct net_device *netdev,
 	struct lowpan_peer *peer;
 	u8 *daddr;
 	int err, status = 0;
+
+	if (skb_network_offset(skb) < 0 ||
+	    !pskb_may_pull(skb, skb_network_offset(skb) + sizeof(*hdr)))
+		return -EINVAL;
 
 	hdr = ipv6_hdr(skb);
 
@@ -598,9 +618,12 @@ static void ifup(struct net_device *netdev)
 	int err;
 
 	rtnl_lock();
-	err = dev_open(netdev, NULL);
-	if (err < 0)
-		BT_INFO("iface %s cannot be opened (%d)", netdev->name, err);
+	if (netdev->reg_state == NETREG_REGISTERED) {
+		err = dev_open(netdev, NULL);
+		if (err < 0)
+			BT_INFO("iface %s cannot be opened (%d)",
+				netdev->name, err);
+	}
 	rtnl_unlock();
 }
 
@@ -647,15 +670,14 @@ static struct l2cap_chan *chan_create(void)
 	return chan;
 }
 
-static struct l2cap_chan *add_peer_chan(struct l2cap_chan *chan,
-					struct lowpan_btle_dev *dev,
-					bool new_netdev)
+static int add_peer_chan(struct l2cap_chan *chan,
+			 struct lowpan_btle_dev *dev)
 {
 	struct lowpan_peer *peer;
 
 	peer = kzalloc_obj(*peer, GFP_ATOMIC);
 	if (!peer)
-		return NULL;
+		return -ENOMEM;
 
 	peer->chan = chan;
 
@@ -664,17 +686,21 @@ static struct l2cap_chan *add_peer_chan(struct l2cap_chan *chan,
 	lowpan_iphc_uncompress_eui48_lladdr(&peer->peer_addr, peer->lladdr);
 
 	spin_lock(&devices_lock);
+	if (dev->closing) {
+		spin_unlock(&devices_lock);
+		kfree(peer);
+		return -ENODEV;
+	}
 	INIT_LIST_HEAD(&peer->list);
 	peer_add(dev, peer);
+	/* Notifying peers about us needs to be done without locks held */
+	schedule_delayed_work(&dev->notify_peers, msecs_to_jiffies(100));
 	spin_unlock(&devices_lock);
 
-	/* Notifying peers about us needs to be done without locks held */
-	if (new_netdev)
-		INIT_DELAYED_WORK(&dev->notify_peers, do_notify_peers);
-	schedule_delayed_work(&dev->notify_peers, msecs_to_jiffies(100));
-
-	return peer->chan;
+	return 0;
 }
+
+static void delete_netdev(struct work_struct *work);
 
 static int setup_netdev(struct l2cap_chan *chan, struct lowpan_btle_dev **dev)
 {
@@ -700,22 +726,22 @@ static int setup_netdev(struct l2cap_chan *chan, struct lowpan_btle_dev **dev)
 	(*dev)->netdev = netdev;
 	(*dev)->hdev = chan->conn->hcon->hdev;
 	INIT_LIST_HEAD(&(*dev)->peers);
-
-	spin_lock(&devices_lock);
 	INIT_LIST_HEAD(&(*dev)->list);
-	list_add_rcu(&(*dev)->list, &bt_6lowpan_devices);
-	spin_unlock(&devices_lock);
+	INIT_DELAYED_WORK(&(*dev)->notify_peers, do_notify_peers);
+	INIT_WORK(&(*dev)->delete_netdev, delete_netdev);
 
 	err = lowpan_register_netdev(netdev, LOWPAN_LLTYPE_BTLE);
 	if (err < 0) {
 		BT_INFO("register_netdev failed %d", err);
-		spin_lock(&devices_lock);
-		list_del_rcu(&(*dev)->list);
-		spin_unlock(&devices_lock);
-		synchronize_rcu();
 		free_netdev(netdev);
 		goto out;
 	}
+
+	dev_hold(netdev);
+
+	spin_lock(&devices_lock);
+	list_add_rcu(&(*dev)->list, &bt_6lowpan_devices);
+	spin_unlock(&devices_lock);
 
 	BT_DBG("ifindex %d peer bdaddr %pMR type %d my addr %pMR type %d",
 	       netdev->ifindex, &chan->dst, chan->dst_type,
@@ -733,25 +759,52 @@ static inline void chan_ready_cb(struct l2cap_chan *chan)
 	__must_hold(&chan->conn->lock)
 {
 	struct lowpan_btle_dev *dev;
-	bool new_netdev = false;
+	bool new_netdev;
+	int err;
 
-	dev = lookup_dev(chan->conn);
+	if (!try_module_get(THIS_MODULE))
+		return;
+
+retry:
+	new_netdev = false;
+	dev = lookup_dev_get(chan->conn);
 
 	BT_DBG("chan %p conn %p dev %p", chan, chan->conn, dev);
 
 	if (!dev) {
 		if (setup_netdev(chan, &dev) < 0) {
+			module_put(THIS_MODULE);
 			l2cap_chan_del(chan, -ENOENT);
 			return;
 		}
 		new_netdev = true;
 	}
 
-	if (!try_module_get(THIS_MODULE))
+	err = add_peer_chan(chan, dev);
+	if (err == -ENODEV) {
+		dev_put(dev->netdev);
+		goto retry;
+	}
+	if (err) {
+		if (new_netdev) {
+			spin_lock(&devices_lock);
+			if (!dev->closing && !atomic_read(&dev->peer_count)) {
+				dev->closing = true;
+				list_del_rcu(&dev->list);
+				spin_unlock(&devices_lock);
+				schedule_work(&dev->delete_netdev);
+			} else {
+				spin_unlock(&devices_lock);
+			}
+		}
+		dev_put(dev->netdev);
+		module_put(THIS_MODULE);
+		l2cap_chan_del(chan, err);
 		return;
+	}
 
-	add_peer_chan(chan, dev, new_netdev);
 	ifup(dev->netdev);
+	dev_put(dev->netdev);
 }
 
 static void unregister_dev(struct lowpan_btle_dev *dev)
@@ -815,13 +868,14 @@ static void chan_close_cb(struct l2cap_chan *chan)
 	}
 
 	if (!err && last && dev && !atomic_read(&dev->peer_count)) {
+		entry->closing = true;
+		list_del_rcu(&entry->list);
 		spin_unlock(&devices_lock);
 
 		cancel_delayed_work_sync(&dev->notify_peers);
 
 		ifdown(dev->netdev);
 
-		INIT_WORK(&entry->delete_netdev, delete_netdev);
 		schedule_work(&entry->delete_netdev);
 	} else {
 		spin_unlock(&devices_lock);
@@ -856,11 +910,11 @@ static void chan_suspend_cb(struct l2cap_chan *chan)
 
 	BT_DBG("chan %p suspend", chan);
 
-	dev = lookup_dev(chan->conn);
-	if (!dev || !dev->netdev)
-		return;
-
-	netif_stop_queue(dev->netdev);
+	rcu_read_lock();
+	dev = __lookup_dev(chan->conn);
+	if (dev && dev->netdev)
+		netif_stop_queue(dev->netdev);
+	rcu_read_unlock();
 }
 
 static void chan_resume_cb(struct l2cap_chan *chan)
@@ -869,11 +923,11 @@ static void chan_resume_cb(struct l2cap_chan *chan)
 
 	BT_DBG("chan %p resume", chan);
 
-	dev = lookup_dev(chan->conn);
-	if (!dev || !dev->netdev)
-		return;
-
-	netif_wake_queue(dev->netdev);
+	rcu_read_lock();
+	dev = __lookup_dev(chan->conn);
+	if (dev && dev->netdev)
+		netif_wake_queue(dev->netdev);
+	rcu_read_unlock();
 }
 
 static long chan_get_sndtimeo_cb(struct l2cap_chan *chan)
@@ -1231,38 +1285,27 @@ static const struct file_operations lowpan_control_fops = {
 
 static void disconnect_devices(void)
 {
-	struct lowpan_btle_dev *entry, *tmp, *new_dev;
-	struct list_head devices;
+	struct lowpan_btle_dev *entry;
 
-	INIT_LIST_HEAD(&devices);
+	for (;;) {
+		spin_lock(&devices_lock);
+		entry = list_first_entry_or_null(&bt_6lowpan_devices,
+						 struct lowpan_btle_dev, list);
+		if (entry) {
+			entry->closing = true;
+			list_del_rcu(&entry->list);
+		}
+		spin_unlock(&devices_lock);
 
-	/* We make a separate list of devices because the unregister_netdev()
-	 * will call device_event() which will also want to modify the same
-	 * devices list.
-	 */
-
-	rcu_read_lock();
-
-	list_for_each_entry_rcu(entry, &bt_6lowpan_devices, list) {
-		new_dev = kmalloc_obj(*new_dev, GFP_ATOMIC);
-		if (!new_dev)
+		if (!entry)
 			break;
 
-		new_dev->netdev = entry->netdev;
-		new_dev->hdev = entry->hdev;
-		INIT_LIST_HEAD(&new_dev->list);
-
-		list_add_rcu(&new_dev->list, &devices);
-	}
-
-	rcu_read_unlock();
-
-	list_for_each_entry_safe(entry, tmp, &devices, list) {
+		synchronize_rcu();
+		cancel_delayed_work_sync(&entry->notify_peers);
 		ifdown(entry->netdev);
 		BT_DBG("Unregistering netdev %s %p",
 		       entry->netdev->name, entry->netdev);
 		unregister_dev(entry);
-		kfree(entry);
 	}
 }
 
@@ -1282,6 +1325,7 @@ static int device_event(struct notifier_block *unused,
 			if (entry->netdev == netdev) {
 				BT_DBG("Unregistered netdev %s %p",
 				       netdev->name, netdev);
+				entry->closing = true;
 				list_del_rcu(&entry->list);
 				break;
 			}

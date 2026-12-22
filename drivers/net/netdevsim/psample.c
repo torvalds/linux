@@ -6,6 +6,7 @@
 #include <linux/etherdevice.h>
 #include <linux/inet.h>
 #include <linux/kernel.h>
+#include <linux/mutex.h>
 #include <linux/random.h>
 #include <linux/slab.h>
 #include <net/devlink.h>
@@ -24,6 +25,7 @@ struct nsim_dev_psample {
 	struct delayed_work psample_dw;
 	struct dentry *ddir;
 	struct psample_group *group;
+	struct mutex lock; /* protects is_active and group */
 	u32 rate;
 	u32 group_num;
 	u32 trunc_size;
@@ -180,10 +182,12 @@ static ssize_t nsim_dev_psample_enable_write(struct file *file,
 	if (err)
 		return err;
 
+	mutex_lock(&nsim_dev->psample->lock);
 	if (enable)
 		err = nsim_dev_psample_enable(nsim_dev);
 	else
 		err = nsim_dev_psample_disable(nsim_dev);
+	mutex_unlock(&nsim_dev->psample->lock);
 
 	return err ? err : count;
 }
@@ -205,6 +209,7 @@ int nsim_dev_psample_init(struct nsim_dev *nsim_dev)
 		return -ENOMEM;
 	nsim_dev->psample = psample;
 
+	mutex_init(&psample->lock);
 	INIT_DELAYED_WORK(&psample->psample_dw, nsim_dev_psample_report_work);
 
 	psample->ddir = debugfs_create_dir("psample", nsim_dev->ddir);
@@ -250,6 +255,7 @@ int nsim_dev_psample_init(struct nsim_dev *nsim_dev)
 	return 0;
 
 err_psample_free:
+	mutex_destroy(&psample->lock);
 	kfree(nsim_dev->psample);
 	return err;
 }
@@ -261,5 +267,6 @@ void nsim_dev_psample_exit(struct nsim_dev *nsim_dev)
 		cancel_delayed_work_sync(&nsim_dev->psample->psample_dw);
 		psample_group_put(nsim_dev->psample->group);
 	}
+	mutex_destroy(&nsim_dev->psample->lock);
 	kfree(nsim_dev->psample);
 }

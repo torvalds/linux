@@ -252,6 +252,19 @@ int devlink_rel_devlink_handle_put(struct sk_buff *msg, struct devlink *devlink,
 	return err;
 }
 
+size_t devlink_rel_devlink_handle_size(u32 rel_index)
+{
+	struct devlink *rel_devlink;
+	size_t size;
+
+	rel_devlink = devlink_rel_devlink_get(rel_index);
+	if (!rel_devlink)
+		return 0;
+	size = devlink_nl_nested_handle_size(rel_devlink);
+	devlink_put(rel_devlink);
+	return size;
+}
+
 void *devlink_priv(struct devlink *devlink)
 {
 	return &devlink->priv;

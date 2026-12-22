@@ -71,6 +71,7 @@ struct ovs_conntrack_info {
 	struct md_mark mark;
 	struct md_labels labels;
 	char timeout[CTNL_TIMEOUT_NAME_MAX];
+	/* Identity token only; do not dereference. */
 	struct nf_ct_timeout *nf_ct_timeout;
 #if IS_ENABLED(CONFIG_NF_NAT)
 	struct nf_nat_range2 range;  /* Only present for SRC NAT and DST NAT. */
@@ -592,7 +593,7 @@ static bool skb_nfct_cached(struct net *net,
 
 		timeout_ext = nf_ct_timeout_find(ct);
 		if (!timeout_ext || info->nf_ct_timeout !=
-		    rcu_dereference(timeout_ext->timeout))
+		    rcu_access_pointer(timeout_ext->timeout))
 			return false;
 	}
 	/* Force conntrack entry direction to the current packet? */
@@ -1432,8 +1433,8 @@ int ovs_ct_copy_action(struct net *net, const struct nlattr *attr,
 				  "Failed to associated timeout policy '%s'",
 				  ct_info.timeout);
 		else
-			ct_info.nf_ct_timeout = rcu_dereference(
-				nf_ct_timeout_find(ct_info.ct)->timeout);
+			ct_info.nf_ct_timeout =
+				rcu_access_pointer(nf_ct_timeout_find(ct_info.ct)->timeout);
 
 	}
 
@@ -1633,7 +1634,8 @@ static int ovs_ct_limit_init(struct net *net, struct ovs_net *ovs_net)
 
 static void *ovs_ct_limit_exit_start(struct ovs_net *ovs_net)
 {
-	return rcu_replace_pointer(ovs_net->ct_limit_info, NULL,
+	return rcu_replace_pointer(ovs_net->ct_limit_info,
+				   (struct ovs_ct_limit_info *)NULL,
 				   lockdep_ovsl_is_held());
 }
 

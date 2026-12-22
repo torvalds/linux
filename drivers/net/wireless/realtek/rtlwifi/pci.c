@@ -681,6 +681,7 @@ static void _rtl_pci_rx_interrupt(struct ieee80211_hw *hw)
 	/*RX NORMAL PKT */
 	while (count--) {
 		struct ieee80211_hdr *hdr;
+		u32 reserve;
 		__le16 fc;
 		u16 len;
 		/*rx buffer descriptor */
@@ -736,18 +737,17 @@ static void _rtl_pci_rx_interrupt(struct ieee80211_hw *hw)
 		len = rtlpriv->cfg->ops->get_desc(hw, (u8 *)pdesc, false,
 						  HW_DESC_RXPKT_LEN);
 
-		if (skb->end - skb->tail > len) {
+		reserve = stats.rx_drvinfo_size + stats.rx_bufshift;
+		if (rtlpriv->use_new_trx_flow)
+			reserve += 24;
+
+		if (likely(reserve + len <= rtlpci->rxbuffersize)) {
 			skb_put(skb, len);
-			if (rtlpriv->use_new_trx_flow)
-				skb_reserve(skb, stats.rx_drvinfo_size +
-					    stats.rx_bufshift + 24);
-			else
-				skb_reserve(skb, stats.rx_drvinfo_size +
-					    stats.rx_bufshift);
+			skb_reserve(skb, reserve);
 		} else {
 			rtl_dbg(rtlpriv, COMP_ERR, DBG_WARNING,
-				"skb->end - skb->tail = %d, len is %d\n",
-				skb->end - skb->tail, len);
+				"oversized RX packet: %u, buffer size %u\n",
+				reserve + len, rtlpci->rxbuffersize);
 			dev_kfree_skb_any(skb);
 			goto new_trx_end;
 		}

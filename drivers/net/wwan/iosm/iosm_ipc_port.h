@@ -31,15 +31,26 @@ struct iosm_cdev {
 };
 
 /**
- * ipc_port_init - Allocate IPC port & register to wwan subsystem for AT/MBIM
- *		   communication.
+ * ipc_port_init - Allocate IPC port for AT/MBIM communication.
  * @ipc_imem:		Pointer to iosm_imem structure
  * @ipc_port_cfg:	IPC Port Config
  *
- * Returns: 0 on success & NULL on failure
+ * The port must then be registered with ipc_port_register().
+ *
+ * Returns: Pointer to the IPC port on success & NULL on failure
  */
 struct iosm_cdev *ipc_port_init(struct iosm_imem *ipc_imem,
 				struct ipc_chnl_cfg ipc_port_cfg);
+
+/**
+ * ipc_port_register - Register IPC port to wwan subsystem.
+ * @ipc_port:	Pointer to the IPC port allocated with ipc_port_init()
+ *
+ * The IPC port is freed on failure.
+ *
+ * Returns: 0 on success & negative error code on failure
+ */
+int ipc_port_register(struct iosm_cdev *ipc_port);
 
 /**
  * ipc_port_deinit - Free IPC port & unregister port with wwan subsystem.

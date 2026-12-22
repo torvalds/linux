@@ -105,6 +105,41 @@ static struct lapb_cb *lapb_devtostruct(struct net_device *dev)
 
 	return rc;
 }
+
+/* The TX recursion level at which a frame was queued. */
+#define LAPB_TX_DEPTH(skb) ((skb)->cb[0])
+
+/* Pass up to @quota queued frames to the driver, each at the TX recursion
+ * level it was queued at, so that a frame looping through LAPB still runs
+ * into XMIT_RECURSION_LIMIT. The callers are the transmit work and
+ * lapb_device_event() while it has the work disabled, so the driver sees
+ * one data_transmit() call at a time and the frames stay in order.
+ */
+static void lapb_xmit_queued(struct lapb_cb *lapb, int quota)
+{
+	struct sk_buff *skb;
+
+	while (quota-- > 0 && (skb = skb_dequeue(&lapb->tx_queue))) {
+		int depth = LAPB_TX_DEPTH(skb);
+		int i;
+
+		for (i = 0; i < depth; i++)
+			dev_xmit_recursion_inc();
+		lapb->callbacks->data_transmit(lapb->dev, skb);
+		for (i = 0; i < depth; i++)
+			dev_xmit_recursion_dec();
+	}
+}
+
+static void lapb_tx_work(struct work_struct *work)
+{
+	struct lapb_cb *lapb = container_of(work, struct lapb_cb, tx_work);
+
+	lapb_xmit_queued(lapb, LAPB_TX_QUOTA);
+	if (!skb_queue_empty_lockless(&lapb->tx_queue))
+		queue_work(system_bh_wq, &lapb->tx_work);
+}
+
 /*
  *	Create an empty LAPB control block.
  */
@@ -117,6 +152,8 @@ static struct lapb_cb *lapb_create_cb(void)
 
 	skb_queue_head_init(&lapb->write_queue);
 	skb_queue_head_init(&lapb->ack_queue);
+	skb_queue_head_init(&lapb->tx_queue);
+	INIT_WORK(&lapb->tx_work, lapb_tx_work);
 
 	timer_setup(&lapb->t1timer, NULL, 0);
 	timer_setup(&lapb->t2timer, NULL, 0);
@@ -179,9 +216,11 @@ int lapb_unregister(struct net_device *dev)
 	if (!lapb)
 		goto out;
 	lapb_put(lapb);
+	__lapb_remove_cb(lapb);
+	write_unlock_bh(&lapb_list_lock);
 
 	/* Wait for other refs to "lapb" to drop */
-	while (refcount_read(&lapb->refcnt) > 2)
+	while (refcount_read(&lapb->refcnt) > 1)
 		usleep_range(1, 10);
 
 	spin_lock_bh(&lapb->lock);
@@ -197,10 +236,12 @@ int lapb_unregister(struct net_device *dev)
 	timer_delete_sync(&lapb->t1timer);
 	timer_delete_sync(&lapb->t2timer);
 
-	__lapb_remove_cb(lapb);
+	/* Stop the transmit work and drop what it has not sent */
+	disable_work_sync(&lapb->tx_work);
+	skb_queue_purge(&lapb->tx_queue);
 
 	lapb_put(lapb);
-	rc = LAPB_OK;
+	return LAPB_OK;
 out:
 	write_unlock_bh(&lapb_list_lock);
 	return rc;
@@ -439,16 +480,28 @@ int lapb_data_indication(struct lapb_cb *lapb, struct sk_buff *skb)
 	return NET_RX_SUCCESS; /* For now; must be != NET_RX_DROP */
 }
 
+/* Returns 0 if the frame was not taken. */
 int lapb_data_transmit(struct lapb_cb *lapb, struct sk_buff *skb)
 {
-	int used = 0;
+	lockdep_assert_held(&lapb->lock);
 
-	if (lapb->callbacks->data_transmit) {
+	if (!lapb->callbacks->data_transmit)
+		return 0;
+
+	if (!lapb->callbacks->defer_transmit) {
 		lapb->callbacks->data_transmit(lapb->dev, skb);
-		used = 1;
+		return 1;
 	}
 
-	return used;
+	if (skb_queue_len_lockless(&lapb->tx_queue) >= LAPB_TX_QUEUE_MAX) {
+		DEV_STATS_INC(lapb->dev, tx_dropped);
+		return 0;
+	}
+
+	LAPB_TX_DEPTH(skb) = dev_recursion_level();
+	skb_queue_tail(&lapb->tx_queue, skb);
+	queue_work(system_bh_wq, &lapb->tx_work);
+	return 1;
 }
 
 /* Handle device status changes. */
@@ -488,8 +541,14 @@ static int lapb_device_event(struct notifier_block *this, unsigned long event,
 		}
 		break;
 	case NETDEV_GOING_DOWN:
-		if (netif_carrier_ok(dev))
-			__lapb_disconnect_request(lapb);
+		if (!netif_carrier_ok(dev))
+			break;
+		/* Keep room for the DISC */
+		if (skb_queue_len_lockless(&lapb->tx_queue) >= LAPB_TX_QUEUE_MAX) {
+			kfree_skb(skb_dequeue_tail(&lapb->tx_queue));
+			DEV_STATS_INC(dev, tx_dropped);
+		}
+		__lapb_disconnect_request(lapb);
 		break;
 	case NETDEV_DOWN:
 		lapb_dbg(0, "(%p) Interface down: %s\n", dev, dev->name);
@@ -525,6 +584,18 @@ static int lapb_device_event(struct notifier_block *this, unsigned long event,
 	}
 
 	spin_unlock_bh(&lapb->lock);
+
+	if (event == NETDEV_GOING_DOWN && lapb->callbacks->defer_transmit) {
+		/* Pass the queued frames, such as the DISC, to the driver
+		 * before the device closes.
+		 */
+		disable_work_sync(&lapb->tx_work);
+		local_bh_disable();
+		lapb_xmit_queued(lapb, LAPB_TX_QUEUE_MAX);
+		local_bh_enable();
+		enable_and_queue_work(system_bh_wq, &lapb->tx_work);
+	}
+
 	lapb_put(lapb);
 	return NOTIFY_DONE;
 }

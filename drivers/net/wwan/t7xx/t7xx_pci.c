@@ -496,12 +496,6 @@ static void t7xx_pcie_interrupt_reinit(struct t7xx_pci_dev *t7xx_dev)
 
 static int t7xx_pcie_reinit(struct t7xx_pci_dev *t7xx_dev, bool is_d3)
 {
-	int ret;
-
-	ret = pcim_enable_device(t7xx_dev->pdev);
-	if (ret)
-		return ret;
-
 	t7xx_pcie_mac_atr_init(t7xx_dev);
 	t7xx_pcie_interrupt_reinit(t7xx_dev);
 

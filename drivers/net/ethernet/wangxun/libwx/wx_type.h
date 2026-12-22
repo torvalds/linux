@@ -1288,6 +1288,7 @@ enum wx_flags {
 	WX_FLAG_NEED_MODULE_RESET,
 	WX_FLAG_NEED_UPDATE_LINK,
 	WX_FLAG_NEED_DO_RESET,
+	WX_FLAG_NEED_REOPEN,
 	WX_FLAG_RX_MERGE_ENABLED,
 	WX_FLAG_TXHEAD_WB_ENABLED,
 	WX_FLAG_NEED_PCIE_RECOVERY,
@@ -1303,6 +1304,12 @@ struct wx {
 	u8 __iomem *hw_addr;
 	u8 __iomem *b4_addr; /* vf only */
 	struct pci_dev *pdev;
+	/* Whether this instance drives a VF. The VF drivers set it before the
+	 * hardware is touched: pci_dev::is_virtfn is only set for the VFs the
+	 * host's SR-IOV implementation enumerates, so it stays clear for a VF
+	 * probed inside a guest.
+	 */
+	bool is_vf;
 	struct net_device *netdev;
 	struct wx_bus_info bus;
 	struct wx_mbx_info mbx;
@@ -1359,8 +1366,16 @@ struct wx {
 	u32 tx_ring_count;
 	u32 rx_ring_count;
 
-	struct wx_ring *tx_ring[64] ____cacheline_aligned_in_smp;
-	struct wx_ring *rx_ring[64];
+	/* Ring pointers are published and cleared by the interrupt scheme
+	 * setup and teardown paths with RCU pointer operations. Control-path
+	 * readers use rtnl_dereference() while holding RTNL. Lockless readers
+	 * (such as xmit, stats, and watchdog paths) must use rcu_dereference()
+	 * inside an RCU read-side critical section and NULL-check the result.
+	 * RCU protects pointer lifetime; fields initialized after publication
+	 * need their own ordering guarantees.
+	 */
+	struct wx_ring __rcu *tx_ring[64] ____cacheline_aligned_in_smp;
+	struct wx_ring __rcu *rx_ring[64];
 	struct wx_q_vector *q_vector[64];
 	int num_rx_pools;
 	int num_rx_queues_per_pool;

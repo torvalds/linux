@@ -1486,6 +1486,7 @@ operations:
             - dev-stats
             - nested-devlink
       dump:
+        pre: devlink-nl-get-pre-dumpit
         reply: *get-reply
 
     -

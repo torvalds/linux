@@ -300,7 +300,7 @@ static int sd_lag_state_show(struct seq_file *file, void *priv)
 {
 	struct mlx5_core_dev *dev = file->private;
 	struct mlx5_lag *ldev;
-	struct lag_func *pf;
+	struct lag_fn *fn;
 	bool active = false;
 	int i;
 
@@ -310,9 +310,9 @@ static int sd_lag_state_show(struct seq_file *file, void *priv)
 
 	mutex_lock(&ldev->lock);
 	mlx5_ldev_for_each(i, 0, ldev) {
-		pf = mlx5_lag_pf(ldev, i);
-		if (pf->dev == dev) {
-			active = pf->sd_fdb_active;
+		fn = mlx5_lag_fn(ldev, i);
+		if (fn->dev == dev) {
+			active = fn->sd_fdb_active;
 			break;
 		}
 	}
@@ -334,7 +334,7 @@ static void sd_lag_init(struct mlx5_core_dev *dev)
 	struct mlx5_sd *sd = mlx5_get_sd(primary);
 	struct mlx5_core_dev *pos, *to;
 	struct mlx5_lag *ldev;
-	struct lag_func *pf;
+	struct lag_fn *fn;
 	int err;
 	int i;
 
@@ -346,14 +346,14 @@ static void sd_lag_init(struct mlx5_core_dev *dev)
 	}
 
 	mutex_lock(&ldev->lock);
-	pf = mlx5_lag_pf_by_dev(ldev, primary);
-	if (!pf) {
+	fn = mlx5_lag_fn_by_dev(ldev, primary);
+	if (!fn) {
 		sd_warn(primary, "%s: primary not registered in ldev, skipping\n",
 			__func__);
 		goto out;
 	}
 
-	pf->group_id = sd->group_id;
+	fn->group_id = sd->group_id;
 
 	mlx5_sd_for_each_secondary(i, primary, pos) {
 		err = mlx5_ldev_add_mdev(ldev, pos, sd->group_id);
@@ -372,7 +372,7 @@ err:
 	to = pos;
 	mlx5_sd_for_each_secondary_to(i, primary, to, pos)
 		mlx5_ldev_remove_mdev(ldev, pos);
-	pf->group_id = 0;
+	fn->group_id = 0;
 	mutex_unlock(&ldev->lock);
 }
 
@@ -381,7 +381,7 @@ static void sd_lag_cleanup(struct mlx5_core_dev *dev)
 	struct mlx5_core_dev *primary = mlx5_sd_get_primary(dev);
 	struct mlx5_core_dev *pos;
 	struct mlx5_lag *ldev;
-	struct lag_func *pf;
+	struct lag_fn *fn;
 	int i;
 
 	ldev = mlx5_lag_dev(primary);
@@ -392,9 +392,9 @@ static void sd_lag_cleanup(struct mlx5_core_dev *dev)
 	mlx5_sd_for_each_secondary(i, primary, pos)
 		mlx5_ldev_remove_mdev(ldev, pos);
 
-	pf = mlx5_lag_pf_by_dev(ldev, primary);
-	if (pf)
-		pf->group_id = 0;
+	fn = mlx5_lag_fn_by_dev(ldev, primary);
+	if (fn)
+		fn->group_id = 0;
 	mutex_unlock(&ldev->lock);
 }
 
@@ -639,13 +639,13 @@ static void sd_cmd_unset_primary(struct mlx5_core_dev *primary)
 	mlx5_destroy_flow_table(sd->tx_ft);
 }
 
-static int sd_secondary_create_alias_ft(struct mlx5_core_dev *secondary,
-					struct mlx5_core_dev *primary,
-					struct mlx5_flow_table *ft,
-					u32 *obj_id, u8 *alias_key)
+static int sd_create_alias_ft(struct mlx5_core_dev *dev,
+			      struct mlx5_core_dev *owner,
+			      struct mlx5_flow_table *ft,
+			      u32 *obj_id, u8 *alias_key)
 {
 	u32 aliased_object_id = (ft->type << FT_ID_FT_TYPE_OFFSET) | ft->id;
-	u16 vhca_id_to_be_accessed = MLX5_CAP_GEN(primary, vhca_id);
+	u16 vhca_id_to_be_accessed = MLX5_CAP_GEN(owner, vhca_id);
 	struct mlx5_cmd_alias_obj_create_attr alias_attr = {};
 	int ret;
 
@@ -653,9 +653,9 @@ static int sd_secondary_create_alias_ft(struct mlx5_core_dev *secondary,
 	alias_attr.obj_id = aliased_object_id;
 	alias_attr.obj_type = MLX5_GENERAL_OBJECT_TYPES_FLOW_TABLE_ALIAS;
 	alias_attr.vhca_id = vhca_id_to_be_accessed;
-	ret = mlx5_cmd_alias_obj_create(secondary, &alias_attr, obj_id);
+	ret = mlx5_cmd_alias_obj_create(dev, &alias_attr, obj_id);
 	if (ret) {
-		mlx5_core_err(secondary, "Failed to create alias object err=%d\n",
+		mlx5_core_err(dev, "Failed to create alias object err=%d\n",
 			      ret);
 		return ret;
 	}
@@ -670,6 +670,74 @@ static void sd_secondary_destroy_alias_ft(struct mlx5_core_dev *secondary)
 	mlx5_cmd_alias_obj_destroy(secondary, sd->alias_obj_id,
 				   MLX5_GENERAL_OBJECT_TYPES_FLOW_TABLE_ALIAS);
 }
+
+static bool ft_miss_alias_supported(struct mlx5_core_dev *dev)
+{
+	u64 obj_allowed = MLX5_CAP_GEN_2_64(dev, allowed_object_for_other_vhca_access);
+	u32 obj_supp = MLX5_CAP_GEN_2(dev, cross_vhca_object_to_object_supported);
+
+	if (!(obj_supp &
+	    MLX5_CROSS_VHCA_OBJ_TO_OBJ_SUPPORTED_LOCAL_FLOW_TABLE_TO_REMOTE_FLOW_TABLE_MISS))
+		return false;
+
+	return obj_allowed & MLX5_ALLOWED_OBJ_FOR_OTHER_VHCA_ACCESS_FLOW_TABLE;
+}
+
+/*
+ * Firmware lets a table be opened to another vHCA only once, so call this once
+ * per remote_ft. After a failure, remote_ft can't be aliased until recreated.
+ */
+struct mlx5_flow_table *
+mlx5_create_dest_alias_ft(struct mlx5_flow_namespace *ns,
+			  struct mlx5_flow_table_attr *ft_attr,
+			  struct mlx5_flow_table *remote_ft, u32 *alias_id)
+{
+	struct mlx5_core_dev *remote = find_root(&remote_ft->node)->dev;
+	struct mlx5_cmd_allow_other_vhca_access_attr allow_attr = {};
+	struct mlx5_core_dev *dev = find_root(&ns->node)->dev;
+	struct mlx5_flow_table_attr attr = *ft_attr;
+	struct mlx5_flow_table next_ft = {};
+	struct mlx5_flow_table *ft;
+	int err;
+
+	if (!ft_miss_alias_supported(dev) || !ft_miss_alias_supported(remote))
+		return ERR_PTR(-EOPNOTSUPP);
+
+	get_random_bytes(allow_attr.access_key, ACCESS_KEY_LEN);
+	allow_attr.uid = remote_ft->uid;
+	allow_attr.obj_type = MLX5_GENERAL_OBJECT_TYPES_FLOW_TABLE_ALIAS;
+	allow_attr.obj_id = (remote_ft->type << FT_ID_FT_TYPE_OFFSET) |
+			    remote_ft->id;
+	err = mlx5_cmd_allow_other_vhca_access(remote, &allow_attr);
+	if (err)
+		return ERR_PTR(err);
+
+	err = sd_create_alias_ft(dev, remote, remote_ft, alias_id,
+				 allow_attr.access_key);
+	if (err)
+		return ERR_PTR(err);
+
+	next_ft.id = *alias_id;
+	attr.next_ft = &next_ft;
+	attr.flags |= MLX5_FLOW_TABLE_UNMANAGED;
+	ft = mlx5_create_flow_table(ns, &attr);
+	if (IS_ERR(ft))
+		mlx5_cmd_alias_obj_destroy(dev, *alias_id,
+					   MLX5_GENERAL_OBJECT_TYPES_FLOW_TABLE_ALIAS);
+
+	return ft;
+}
+EXPORT_SYMBOL(mlx5_create_dest_alias_ft);
+
+void mlx5_destroy_dest_alias_ft(struct mlx5_flow_table *ft, u32 alias_id)
+{
+	struct mlx5_core_dev *dev = find_root(&ft->node)->dev;
+
+	mlx5_destroy_flow_table(ft);
+	mlx5_cmd_alias_obj_destroy(dev, alias_id,
+				   MLX5_GENERAL_OBJECT_TYPES_FLOW_TABLE_ALIAS);
+}
+EXPORT_SYMBOL(mlx5_destroy_dest_alias_ft);
 
 static int mlx5_sd_secondary_conf_tx_root(struct mlx5_core_dev *secondary,
 					  bool disconnect)
@@ -708,8 +776,8 @@ static int sd_cmd_set_secondary(struct mlx5_core_dev *secondary,
 			return err;
 	}
 
-	err = sd_secondary_create_alias_ft(secondary, primary, primary_sd->tx_ft,
-					   &sd->alias_obj_id, alias_key);
+	err = sd_create_alias_ft(secondary, primary, primary_sd->tx_ft,
+				 &sd->alias_obj_id, alias_key);
 	if (err)
 		goto err_unset_silent;
 
@@ -989,7 +1057,7 @@ static void mlx5_sd_activate_shared_fdb(struct mlx5_core_dev *primary)
 	struct mlx5_sd *sd = mlx5_get_sd(primary);
 	struct mlx5_core_dev *pos;
 	struct mlx5_lag *ldev;
-	struct lag_func *pf;
+	struct lag_fn *fn;
 	int err;
 	int i;
 
@@ -1009,8 +1077,8 @@ static void mlx5_sd_activate_shared_fdb(struct mlx5_core_dev *primary)
 
 	/* Check if SD FDB is already active for this group */
 	mlx5_lag_for_each(i, 0, ldev, sd->group_id) {
-		pf = mlx5_lag_pf(ldev, i);
-		if (pf->sd_fdb_active)
+		fn = mlx5_lag_fn(ldev, i);
+		if (fn->sd_fdb_active)
 			goto unlock;
 		break;
 	}

@@ -120,7 +120,7 @@ void rds_ib_ring_free(struct rds_ib_work_ring *ring, u32 val)
 	atomic_add(val, &ring->w_free_ctr);
 
 	if (__rds_ib_ring_empty(ring) &&
-	    waitqueue_active(&rds_ib_ring_empty_wait))
+	    wq_has_sleeper(&rds_ib_ring_empty_wait))
 		wake_up(&rds_ib_ring_empty_wait);
 }
 

@@ -793,13 +793,13 @@ static int cpsw_ndo_open(struct net_device *ndev)
 	ret = netif_set_real_num_tx_queues(ndev, cpsw->tx_ch_num);
 	if (ret) {
 		dev_err(priv->dev, "cannot set real number of tx queues\n");
-		goto err_cleanup;
+		goto pm_cleanup;
 	}
 
 	ret = netif_set_real_num_rx_queues(ndev, cpsw->rx_ch_num);
 	if (ret) {
 		dev_err(priv->dev, "cannot set real number of rx queues\n");
-		goto err_cleanup;
+		goto pm_cleanup;
 	}
 
 	reg = cpsw->version;
@@ -888,6 +888,7 @@ err_cleanup:
 	}
 
 	for_each_slave(priv, cpsw_slave_stop, cpsw);
+pm_cleanup:
 	pm_runtime_put_sync(cpsw->dev);
 	netif_carrier_off(priv->ndev);
 	return ret;

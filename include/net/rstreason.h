@@ -13,7 +13,6 @@
 	FN(TCP_TOO_OLD_ACK)		\
 	FN(TCP_ACK_UNSENT_DATA)		\
 	FN(TCP_FLAGS)			\
-	FN(TCP_OLD_ACK)			\
 	FN(TCP_ABORT_ON_DATA)		\
 	FN(TCP_TIMEWAIT_SOCKET)		\
 	FN(INVALID_SYN)			\
@@ -23,6 +22,7 @@
 	FN(TCP_STATE)			\
 	FN(TCP_KEEPALIVE_TIMEOUT)	\
 	FN(TCP_DISCONNECT_WITH_DATA)	\
+	FN(TCP_LISTEN_OVERFLOW)		\
 	FN(MPTCP_RST_EUNSPEC)		\
 	FN(MPTCP_RST_EMPTCP)		\
 	FN(MPTCP_RST_ERESOURCE)		\
@@ -72,8 +72,6 @@ enum sk_rst_reason {
 	SK_RST_REASON_TCP_ACK_UNSENT_DATA,
 	/** @SK_RST_REASON_TCP_FLAGS: TCP flags invalid */
 	SK_RST_REASON_TCP_FLAGS,
-	/** @SK_RST_REASON_TCP_OLD_ACK: TCP ACK is old, but in window */
-	SK_RST_REASON_TCP_OLD_ACK,
 	/**
 	 * @SK_RST_REASON_TCP_ABORT_ON_DATA: abort on data
 	 * corresponding to LINUX_MIB_TCPABORTONDATA
@@ -123,6 +121,12 @@ enum sk_rst_reason {
 	 * disconnecting, so we have to send an RST.
 	 */
 	SK_RST_REASON_TCP_DISCONNECT_WITH_DATA,
+	/**
+	 * @SK_RST_REASON_TCP_LISTEN_OVERFLOW: child socket could not be
+	 * created, e.g. accept queue is full. Only sent when
+	 * net.ipv4.tcp_abort_on_overflow is set.
+	 */
+	SK_RST_REASON_TCP_LISTEN_OVERFLOW,
 
 	/* Copy from include/uapi/linux/mptcp.h.
 	 * These reset fields will not be changed since they adhere to
@@ -209,8 +213,6 @@ sk_rst_convert_drop_reason(enum skb_drop_reason reason)
 		return SK_RST_REASON_TCP_ACK_UNSENT_DATA;
 	case SKB_DROP_REASON_TCP_FLAGS:
 		return SK_RST_REASON_TCP_FLAGS;
-	case SKB_DROP_REASON_TCP_OLD_ACK:
-		return SK_RST_REASON_TCP_OLD_ACK;
 	case SKB_DROP_REASON_TCP_ABORT_ON_DATA:
 		return SK_RST_REASON_TCP_ABORT_ON_DATA;
 	default:

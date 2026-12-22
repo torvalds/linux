@@ -262,9 +262,10 @@ static void batadv_tp_batctl_error_notify(enum batadv_tp_meter_reason reason,
  * Look for a tp_vars object matching dst as end_point and return it after
  * having increment the refcounter. Return NULL is not found
  *
- * Return: matching tp_vars or NULL when no tp_vars with @dst was found
+ * Return: matching tp_vars or NULL when no tp_vars with @dst was found.
+ * The returned object has an increased refcounter.
  */
-static struct batadv_tp_sender *
+static struct batadv_tp_sender * __must_check
 batadv_tp_list_find_sender(struct batadv_priv *bat_priv, const u8 *dst)
 {
 	struct batadv_tp_sender *tp_vars = NULL;
@@ -327,9 +328,10 @@ static bool batadv_tp_list_active(struct batadv_priv *bat_priv, const u8 *dst)
  * session and return it after having increment the refcounter. Return NULL
  * is not found
  *
- * Return: matching tp_vars or NULL when no tp_vars was found
+ * Return: matching tp_vars or NULL when no tp_vars was found.
+ * The returned object has an increased refcounter.
  */
-static struct batadv_tp_sender *
+static struct batadv_tp_sender * __must_check
 batadv_tp_list_find_sender_session(struct batadv_priv *bat_priv, const u8 *dst,
 				   const u8 *session)
 {
@@ -411,7 +413,7 @@ static bool batadv_tp_list_detach(struct batadv_tp_vars_common *tp_vars)
 }
 
 /**
- * batadv_tp_sender_cleanup() - cleanup sender data and drop and timer
+ * batadv_tp_sender_cleanup() - cleanup sender data and drop timer
  * @tp_vars: the private data of the current TP meter session to cleanup
  */
 static void batadv_tp_sender_cleanup(struct batadv_tp_sender *tp_vars)
@@ -1210,9 +1212,10 @@ out_put_orig_node:
  * session and return it after having increment the refcounter. Return NULL
  * is not found
  *
- * Return: matching tp_vars or NULL when no tp_vars was found
+ * Return: matching tp_vars or NULL when no tp_vars was found.
+ * The returned object has an increased refcounter.
  */
-static struct batadv_tp_receiver *
+static struct batadv_tp_receiver * __must_check
 batadv_tp_list_find_receiver_session(struct batadv_priv *bat_priv, const u8 *dst,
 				     const u8 *session)
 {
@@ -1419,7 +1422,7 @@ out:
  * packets are kept in this list so that they can be ACKed at once as soon as
  * all the previous packets have been received
  *
- * Return: true if the packed has been successfully processed, false otherwise
+ * Return: true if the packet has been successfully processed, false otherwise
  */
 static bool batadv_tp_handle_out_of_order(struct batadv_tp_receiver *tp_vars,
 					  u32 seqno, u32 payload_len)
@@ -1567,9 +1570,10 @@ static void batadv_tp_ack_unordered(struct batadv_tp_receiver *tp_vars)
  * @bat_priv: the bat priv with all the mesh interface information
  * @icmp: received icmp tp msg
  *
- * Return: corresponding tp_vars or NULL on errors
+ * Return: corresponding tp_vars or NULL on errors.
+ * The returned object has an increased refcounter.
  */
-static struct batadv_tp_receiver *
+static struct batadv_tp_receiver * __must_check
 batadv_tp_init_recv(struct batadv_priv *bat_priv,
 		    const struct batadv_icmp_tp_packet *icmp)
 {

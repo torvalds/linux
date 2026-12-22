@@ -1209,7 +1209,7 @@ static int ftmac100_probe(struct platform_device *pdev)
 err_register_netdev:
 	iounmap(priv->base);
 err_ioremap:
-	release_resource(priv->res);
+	release_mem_region(res->start, resource_size(res));
 err_req_mem:
 	netif_napi_del(&priv->napi);
 defer_get_mac:
@@ -1229,7 +1229,7 @@ static void ftmac100_remove(struct platform_device *pdev)
 	unregister_netdev(netdev);
 
 	iounmap(priv->base);
-	release_resource(priv->res);
+	release_mem_region(priv->res->start, resource_size(priv->res));
 
 	netif_napi_del(&priv->napi);
 	free_netdev(netdev);

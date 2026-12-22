@@ -453,8 +453,22 @@ static int mlxbf_gige_probe(struct platform_device *pdev)
 	}
 
 	priv->error_irq = platform_get_irq(pdev, MLXBF_GIGE_ERROR_INTR_IDX);
+	if (priv->error_irq < 0) {
+		err = priv->error_irq;
+		goto out;
+	}
+
 	priv->rx_irq = platform_get_irq(pdev, MLXBF_GIGE_RECEIVE_PKT_INTR_IDX);
+	if (priv->rx_irq < 0) {
+		err = priv->rx_irq;
+		goto out;
+	}
+
 	priv->llu_plu_irq = platform_get_irq(pdev, MLXBF_GIGE_LLU_PLU_INTR_IDX);
+	if (priv->llu_plu_irq < 0) {
+		err = priv->llu_plu_irq;
+		goto out;
+	}
 
 	phy_irq = acpi_dev_gpio_irq_get_by(ACPI_COMPANION(&pdev->dev), "phy", 0);
 	if (phy_irq == -EPROBE_DEFER) {

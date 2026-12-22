@@ -62,6 +62,9 @@
 /* PHYSCR Register Fields */
 #define DP83822_PHYSCR_INT_OE		BIT(0) /* Interrupt Output Enable */
 #define DP83822_PHYSCR_INTEN		BIT(1) /* Interrupt Enable */
+#define DP83826_PHYSCR_POWER_SAVE_MASK	GENMASK(14, 12)
+#define DP83826_PHYSCR_ACTIVE_SLEEP	(BIT(14) | BIT(13))
+#define DP83826_EDPD_TX_MSECS		1400
 
 /* MISR1 bits */
 #define DP83822_RX_ERR_HF_INT_EN	BIT(0)
@@ -203,6 +206,7 @@ struct dp83822_private {
 	u16 fx_sd_enable;
 	u8 cfg_dac_minus;
 	u8 cfg_dac_plus;
+	bool edpd_enabled;
 	struct ethtool_wolinfo wol;
 	bool set_gpio2_clk_out;
 	u32 gpio2_clk_out;
@@ -664,6 +668,67 @@ static int dp8382x_config_rmii_mode(struct phy_device *phydev)
 	return 0;
 }
 
+static int dp83826_config_edpd(struct phy_device *phydev, bool enable)
+{
+	return phy_modify(phydev, MII_DP83822_PHYSCR,
+			  DP83826_PHYSCR_POWER_SAVE_MASK,
+			  enable ? DP83826_PHYSCR_ACTIVE_SLEEP : 0);
+}
+
+static int dp83826_get_tunable(struct phy_device *phydev,
+			       struct ethtool_tunable *tuna, void *data)
+{
+	int val;
+
+	switch (tuna->id) {
+	case ETHTOOL_PHY_EDPD:
+		val = phy_read(phydev, MII_DP83822_PHYSCR);
+		if (val < 0)
+			return val;
+
+		if ((val & DP83826_PHYSCR_POWER_SAVE_MASK) ==
+		    DP83826_PHYSCR_ACTIVE_SLEEP)
+			*(u16 *)data = DP83826_EDPD_TX_MSECS;
+		else
+			*(u16 *)data = ETHTOOL_PHY_EDPD_DISABLE;
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
+static int dp83826_set_tunable(struct phy_device *phydev,
+			       struct ethtool_tunable *tuna, const void *data)
+{
+	struct dp83822_private *dp83822 = phydev->priv;
+	bool enable;
+	int ret;
+
+	switch (tuna->id) {
+	case ETHTOOL_PHY_EDPD:
+		switch (*(const u16 *)data) {
+		case ETHTOOL_PHY_EDPD_DISABLE:
+			enable = false;
+			break;
+		case ETHTOOL_PHY_EDPD_DFLT_TX_MSECS:
+		case DP83826_EDPD_TX_MSECS:
+			enable = true;
+			break;
+		default:
+			return -EINVAL;
+		}
+
+		ret = dp83826_config_edpd(phydev, enable);
+		if (ret)
+			return ret;
+
+		dp83822->edpd_enabled = enable;
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
 static int dp83826_config_init(struct phy_device *phydev)
 {
 	struct dp83822_private *dp83822 = phydev->priv;
@@ -713,6 +778,10 @@ static int dp83826_config_init(struct phy_device *phydev)
 		if (ret)
 			return ret;
 	}
+
+	ret = dp83826_config_edpd(phydev, dp83822->edpd_enabled);
+	if (ret)
+		return ret;
 
 	return dp83822_config_wol(phydev, &dp83822->wol);
 }
@@ -1225,6 +1294,8 @@ static int dp83822_led_hw_control_get(struct phy_device *phydev, u8 index,
 		.probe          = dp83826_probe,		\
 		.soft_reset	= dp83822_phy_reset,		\
 		.config_init	= dp83826_config_init,		\
+		.get_tunable = dp83826_get_tunable,		\
+		.set_tunable = dp83826_set_tunable,		\
 		.get_wol = dp83822_get_wol,			\
 		.set_wol = dp83822_set_wol,			\
 		.config_intr = dp83822_config_intr,		\

@@ -853,6 +853,7 @@ static int bnxt_set_ringparam(struct net_device *dev,
 {
 	u8 tcp_data_split = kernel_ering->tcp_data_split;
 	struct bnxt *bp = netdev_priv(dev);
+	bool irq_re_init = false;
 	u8 hds_config_mod;
 	int rc;
 
@@ -876,8 +877,13 @@ static int bnxt_set_ringparam(struct net_device *dev,
 		return -EINVAL;
 	}
 
+	if (hds_config_mod &&
+	    tcp_data_split == ETHTOOL_TCP_DATA_SPLIT_ENABLED &&
+	    !(bp->flags & BNXT_FLAG_AGG_RINGS))
+		irq_re_init = true;
+
 	if (netif_running(dev))
-		bnxt_close_nic(bp, false, false);
+		bnxt_close_nic(bp, irq_re_init, false);
 
 	if (hds_config_mod) {
 		if (tcp_data_split == ETHTOOL_TCP_DATA_SPLIT_ENABLED)
@@ -891,7 +897,7 @@ static int bnxt_set_ringparam(struct net_device *dev,
 	bnxt_set_ring_params(bp);
 
 	if (netif_running(dev)) {
-		rc = bnxt_open_nic(bp, false, false);
+		rc = bnxt_open_nic(bp, irq_re_init, false);
 		if (rc)
 			return rc;
 	}
@@ -943,13 +949,9 @@ static void bnxt_get_channels(struct net_device *dev,
 	channel->max_other = 0;
 	if (bp->flags & BNXT_FLAG_SHARED_RINGS) {
 		channel->combined_count = bp->rx_nr_rings;
-		if (BNXT_CHIP_TYPE_NITRO_A0(bp))
-			channel->combined_count--;
 	} else {
-		if (!BNXT_CHIP_TYPE_NITRO_A0(bp)) {
-			channel->rx_count = bp->rx_nr_rings;
-			channel->tx_count = bp->tx_nr_rings_per_tc;
-		}
+		channel->rx_count = bp->rx_nr_rings;
+		channel->tx_count = bp->tx_nr_rings_per_tc;
 	}
 }
 
@@ -972,10 +974,6 @@ static int bnxt_set_channels(struct net_device *dev,
 
 	if (channel->combined_count &&
 	    (channel->rx_count || channel->tx_count))
-		return -EINVAL;
-
-	if (BNXT_CHIP_TYPE_NITRO_A0(bp) && (channel->rx_count ||
-					    channel->tx_count))
 		return -EINVAL;
 
 	if (channel->combined_count)
@@ -2080,8 +2078,14 @@ static int bnxt_set_rxfh(struct net_device *dev,
 	bnxt_modify_rss(bp, NULL, NULL, rxfh);
 
 	if (netif_running(bp->dev)) {
+		/* The ethtool core marks the table as user configured only
+		 * after we return, so don't let the reopen rebuild it.
+		 */
+		if (rxfh->indir)
+			set_bit(BNXT_STATE_RSS_TBL_PENDING, &bp->state);
 		bnxt_close_nic(bp, false, false);
 		rc = bnxt_open_nic(bp, false, false);
+		clear_bit(BNXT_STATE_RSS_TBL_PENDING, &bp->state);
 	}
 	return rc;
 }

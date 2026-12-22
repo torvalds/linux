@@ -93,6 +93,7 @@ void eea_ering_sq_commit_desc(struct eea_ring *ering);
 void eea_ering_sq_cancel(struct eea_ring *ering);
 
 void eea_ering_cq_ack_desc(struct eea_ring *ering, u32 num);
+void eea_ering_cq_skip_desc(struct eea_ring *ering, u32 num);
 
 void eea_ering_irq_active(struct eea_ring *ering, struct eea_ring *tx_ering);
 void *eea_ering_cq_get_desc(const struct eea_ring *ering);

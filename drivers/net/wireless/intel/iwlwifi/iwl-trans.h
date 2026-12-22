@@ -9,6 +9,7 @@
 
 #include <linux/ieee80211.h>
 #include <linux/mm.h> /* for page_address */
+#include <linux/skbuff.h>
 #include <linux/lockdep.h>
 #include <linux/kernel.h>
 
@@ -166,10 +167,9 @@ struct iwl_device_tx_cmd {
 	(TFD_MAX_PAYLOAD_SIZE - sizeof(struct iwl_cmd_header_wide))
 
 /*
- * number of transfer buffers (fragments) per transmit frame descriptor;
- * this is just the driver's idea, the hardware supports 20
+ * number of transfer buffers (fragments) per hcmd;
  */
-#define IWL_MAX_CMD_TBS_PER_TFD	2
+#define IWL_MAX_CMD_CHUNKS_PER_HCMD	2
 
 /**
  * enum iwl_hcmd_dataflag - flag for each one of the chunks of the command
@@ -215,15 +215,15 @@ enum iwl_error_event_table_status {
  *	version and group as well
  */
 struct iwl_host_cmd {
-	const void *data[IWL_MAX_CMD_TBS_PER_TFD];
+	const void *data[IWL_MAX_CMD_CHUNKS_PER_HCMD];
 	struct iwl_rx_packet *resp_pkt;
 	unsigned long _rx_page_addr;
 	u32 _rx_page_order;
 
 	u32 flags;
 	u32 id;
-	u16 len[IWL_MAX_CMD_TBS_PER_TFD];
-	u8 dataflags[IWL_MAX_CMD_TBS_PER_TFD];
+	u16 len[IWL_MAX_CMD_CHUNKS_PER_HCMD];
+	u8 dataflags[IWL_MAX_CMD_CHUNKS_PER_HCMD];
 };
 
 static inline void iwl_free_resp(struct iwl_host_cmd *cmd)
@@ -231,34 +231,104 @@ static inline void iwl_free_resp(struct iwl_host_cmd *cmd)
 	free_pages(cmd->_rx_page_addr, cmd->_rx_page_order);
 }
 
+/* Fits max MPDU size across 2k RBs (AMSDUs are not split when sniffing) */
+#define IWL_RX_MAX_SPLIT_RBS	6
+static_assert(IWL_RX_MAX_SPLIT_RBS <= MAX_SKB_FRAGS);
+
+/**
+ * struct iwl_rx_cmd_buffer - an RX packet handed over to the op mode
+ * @_pages_stolen: the op mode took ownership of @_page and the @_frags pages
+ * @_rx_page_order: page order of the pages referenced in @_frags
+ * @truesize: true size of each buffer fragment
+ * @_frags: List of fragments, page is NULL if there are no further fragments.
+ *	Only has more than one fragment for MPDUs when an SKB will be built
+ *	using iwl_rxb_add_frags.
+ */
 struct iwl_rx_cmd_buffer {
-	struct page *_page;
-	int _offset;
-	bool _page_stolen;
+	bool _pages_stolen;
 	u32 _rx_page_order;
 	unsigned int truesize;
+
+	struct {
+		struct page *page;
+		u32 offset;
+	} _frags[IWL_RX_MAX_SPLIT_RBS];
 };
 
 static inline void *rxb_addr(struct iwl_rx_cmd_buffer *r)
 {
-	return (void *)((unsigned long)page_address(r->_page) + r->_offset);
+	return (void *)((unsigned long)page_address(r->_frags[0].page) +
+						    r->_frags[0].offset);
 }
 
 static inline int rxb_offset(struct iwl_rx_cmd_buffer *r)
 {
-	return r->_offset;
+	return r->_frags[0].offset;
 }
 
 static inline struct page *rxb_steal_page(struct iwl_rx_cmd_buffer *r)
 {
-	r->_page_stolen = true;
-	get_page(r->_page);
-	return r->_page;
+	r->_pages_stolen = true;
+
+	get_page(r->_frags[0].page);
+
+	return r->_frags[0].page;
+}
+
+static inline bool rxb_is_split(struct iwl_rx_cmd_buffer *r)
+{
+	return !!r->_frags[1].page;
+}
+
+/**
+ * iwl_rxb_add_frags - add received data to an SKB as paged fragments
+ * @rxb: the RX buffer
+ * @skb: the SKB to add the data to
+ * @offset: offset within @rxb's first page of the first byte to add
+ * @len: number of bytes to add
+ */
+static inline void iwl_rxb_add_frags(struct iwl_rx_cmd_buffer *rxb,
+				     struct sk_buff *skb,
+				     unsigned int offset, unsigned int len)
+{
+	rxb->_pages_stolen = true;
+
+	for (unsigned int i = 0; len && i < ARRAY_SIZE(rxb->_frags); i++) {
+		/*
+		 * Only AX210 HW will put multiple commands into one buffer
+		 * and only then is _frags[0].offset % rxb->truesize != 0
+		 */
+		unsigned int fraglen =
+			min(len, rxb->truesize - offset -
+				 rxb->_frags[i].offset % rxb->truesize);
+		struct page *page = rxb->_frags[i].page;
+		u32 frag_offset = rxb->_frags[i].offset + offset;
+
+		if (WARN_ON_ONCE(!page))
+			break;
+
+		if (i > 0 && page == rxb->_frags[i - 1].page &&
+		    frag_offset == rxb->_frags[i - 1].offset + rxb->truesize) {
+			skb_coalesce_rx_frag(skb, skb_shinfo(skb)->nr_frags - 1,
+					     fraglen, rxb->truesize);
+		} else {
+			get_page(page);
+
+			skb_add_rx_frag(skb, skb_shinfo(skb)->nr_frags,
+					page, frag_offset, fraglen,
+					rxb->truesize);
+		}
+		len -= fraglen;
+		offset = 0;
+	}
 }
 
 static inline void iwl_free_rxb(struct iwl_rx_cmd_buffer *r)
 {
-	__free_pages(r->_page, r->_rx_page_order);
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(r->_frags) && r->_frags[i].page; i++)
+		__free_pages(r->_frags[i].page, r->_rx_page_order);
 }
 
 #define MAX_NO_RECLAIM_CMDS	6
@@ -397,9 +467,6 @@ struct iwl_dump_sanitize_ops {
  * @cb_data_offs: offset inside skb->cb to store transport data at, must have
  *	space for at least two pointers
  * @fw_reset_handshake: firmware supports reset flow handshake
- * @queue_alloc_cmd_ver: queue allocation command version, set to 0
- *	for using the older SCD_QUEUE_CFG, set to the version of
- *	SCD_QUEUE_CONFIG_CMD otherwise.
  * @wide_cmd_header: true when ucode supports wide command header format
  * @rx_mpdu_cmd: MPDU RX command ID, must be assigned by opmode before
  *	starting the firmware, used for tracing
@@ -410,6 +477,9 @@ struct iwl_dump_sanitize_ops {
  * @mbx_addr_0_step: step address data 0
  * @mbx_addr_1_step: step address data 1
  * @ext_32khz_clock_valid: if true, the external 32 KHz clock can be used
+ * @fragmented_pnvm: the firmware supports a fragmented PNVM image, i.e.
+ *	the PNVM and reduced power tables can be split into several DRAM
+ *	sections
  */
 struct iwl_trans_config {
 	u8 cmd_queue;
@@ -424,17 +494,22 @@ struct iwl_trans_config {
 
 	u8 cb_data_offs;
 	bool fw_reset_handshake;
-	u8 queue_alloc_cmd_ver;
 
 	bool wide_cmd_header;
 	u8 rx_mpdu_cmd, rx_mpdu_cmd_hdr_size;
 
 	u8 dsbr_urm_fw_dependent:1,
 	   dsbr_urm_permanent:1,
-	   ext_32khz_clock_valid:1;
+	   ext_32khz_clock_valid:1,
+	   fragmented_pnvm:1;
 
 	u32 mbx_addr_0_step;
 	u32 mbx_addr_1_step;
+
+	/**
+	 * @fseq_img: external FSEQ image
+	 */
+	const struct fw_img *fseq_img;
 };
 
 struct iwl_trans_dump_data {
@@ -720,6 +795,7 @@ struct iwl_cmd_meta {
  * @pcie_link_speed: current PCIe link speed (%PCI_EXP_LNKSTA_CLS_*),
  *	only valid for discrete (not integrated) NICs
  * @num_rxqs: number of RX queues allocated by the transport
+ * @rx_split_rb: the device may be able to create split RBs
  */
 struct iwl_trans_info {
 	const char *name;
@@ -732,6 +808,7 @@ struct iwl_trans_info {
 	u32 hw_id;
 	u8 pcie_link_speed;
 	u8 num_rxqs;
+	bool rx_split_rb;
 };
 
 struct iwl_trans_ops;
@@ -750,11 +827,11 @@ struct iwl_trans_ops;
  * @status: a bit-mask of transport status flags
  * @dev: pointer to struct device * that represents the device
  * @info: device information for use by other layers
- * @pnvm_loaded: indicates PNVM was loaded
+ * @pnvm_allocated: indicates PNVM was allocated
  * @suppress_cmd_error_once: suppress "FW error in SYNC CMD" once,
  *	e.g. for testing
  * @fail_to_parse_pnvm_image: set to true if pnvm parsing failed
- * @reduce_power_loaded: indicates reduced power section was loaded
+ * @reduce_power_allocated: indicates reduced power section was allocated
  * @failed_to_load_reduce_power_image: set to true if pnvm loading failed
  * @dbgfs_dir: iwlwifi debugfs base dir for this device
  * @sync_cmd_lockdep_map: lockdep map for checking sync commands
@@ -771,6 +848,9 @@ struct iwl_trans_ops;
  *	worker that should be scheduled (with appropriate reason)
  * @do_top_reset: indication to the (PCIe) transport/context-info
  *	to do the TOP reset
+ * @uefi_tables_lock_status: the status of the WIFI GUID UEFI variables lock,
+ *	see &enum iwl_uefi_cnv_guid_status.
+ *	Trust the UEFI variables if locked or in test mode.
  */
 struct iwl_trans {
 	bool csme_own;
@@ -790,9 +870,9 @@ struct iwl_trans {
 	bool step_urm;
 	bool suppress_cmd_error_once;
 
-	u8 pnvm_loaded:1;
+	u8 pnvm_allocated:1;
 	u8 fail_to_parse_pnvm_image:1;
-	u8 reduce_power_loaded:1;
+	u8 reduce_power_allocated:1;
 	u8 failed_to_load_reduce_power_image:1;
 
 	struct dentry *dbgfs_dir;
@@ -812,6 +892,7 @@ struct iwl_trans {
 
 	u8 request_top_reset:1,
 	   do_top_reset:1;
+	u8 uefi_tables_lock_status;
 
 	/* pointer to trans specific struct */
 	/*Ensure that this pointer will always be aligned to sizeof pointer */
@@ -870,8 +951,53 @@ int iwl_trans_get_rxq_dma_data(struct iwl_trans *trans, int queue,
 
 void iwl_trans_txq_free(struct iwl_trans *trans, int queue);
 
-int iwl_trans_txq_alloc(struct iwl_trans *trans, u32 flags, u32 sta_mask,
-			u8 tid, int size, unsigned int wdg_timeout);
+/**
+ * struct iwl_txq_alloc_info - info about a dynamically allocated TX queue
+ *
+ * Transport specific parameters needed by the op_mode for the txq allocation
+ *	command.
+ *
+ * @tfdq_dram_addr: DRAM address of the TFD circular buffer
+ * @bc_dram_addr: DRAM address of the byte count table
+ * @cb_size: size code of the TFD cyclic buffer (value is exponent - 3)
+ */
+struct iwl_txq_alloc_info {
+	dma_addr_t tfdq_dram_addr;
+	dma_addr_t bc_dram_addr;
+	u32 cb_size;
+};
+
+/**
+ * struct iwl_txq_alloc_result - The response from the firmware to the queue allocation command
+ *
+ * Filled in by the op_mode's queue allocation callback.
+ *
+ * @qid: queue ID assigned by the firmware
+ * @wr_ptr: initial write pointer of the queue
+ */
+struct iwl_txq_alloc_result {
+	u16 qid;
+	u16 wr_ptr;
+};
+
+/**
+ * iwl_trans_txq_alloc - allocate a TX queue.
+ * @trans: the transport
+ * @size: requested queue size
+ * @wdg_timeout: queue watchdog timeout
+ * @add_txq_cmd: op_mode callback that sends the queue allocation command to
+ *	the firmware based on @info and fills @result from the response
+ * @data: opaque data passed to @add_txq_cmd
+ *
+ * Return: the queue ID on success, a negative error code otherwise.
+ */
+int iwl_trans_txq_alloc(struct iwl_trans *trans, int size,
+			unsigned int wdg_timeout,
+			int (*add_txq_cmd)(struct iwl_op_mode *op_mode,
+					   const struct iwl_txq_alloc_info *info,
+					   struct iwl_txq_alloc_result *result,
+					   void *data),
+			void *data);
 
 void iwl_trans_txq_set_shared_mode(struct iwl_trans *trans,
 				   int txq_id, bool shared_mode);
@@ -918,9 +1044,14 @@ void iwl_trans_write32(struct iwl_trans *trans, u32 ofs, u32 val);
 
 u32 iwl_trans_read32(struct iwl_trans *trans, u32 ofs);
 
-u32 iwl_trans_read_prph_no_grab(struct iwl_trans *trans, u32 ofs);
+/* held between successful iwl_trans_grab_nic_access() and release */
+token_context_lock(iwl_nic_access);
 
-void iwl_trans_write_prph_no_grab(struct iwl_trans *trans, u32 ofs, u32 val);
+u32 iwl_trans_read_prph_no_grab(struct iwl_trans *trans, u32 ofs)
+	__must_hold(iwl_nic_access);
+
+void iwl_trans_write_prph_no_grab(struct iwl_trans *trans, u32 ofs, u32 val)
+	__must_hold(iwl_nic_access);
 
 int iwl_trans_read_mem(struct iwl_trans *trans, u32 addr,
 		       void *buf, int dwords);
@@ -931,7 +1062,8 @@ int iwl_trans_read_mem(struct iwl_trans *trans, u32 addr,
  * not release NIC access.
  */
 int iwl_trans_read_mem_no_grab(struct iwl_trans *trans, u32 addr,
-			       void *buf, u32 dwords);
+			       void *buf, u32 dwords)
+	__must_hold(iwl_nic_access);
 
 int iwl_trans_read_config32(struct iwl_trans *trans, u32 ofs,
 			    u32 *val);
@@ -947,6 +1079,7 @@ int iwl_trans_read_config32(struct iwl_trans *trans, u32 ofs,
 static inline int
 iwl_trans_read_mem_bytes_no_grab(struct iwl_trans *trans,
 				 u32 addr, void *buf, u32 bufsize)
+	__must_hold(iwl_nic_access)
 {
 	return iwl_trans_read_mem_no_grab(trans, addr, buf,
 					  bufsize / sizeof(u32));
@@ -1025,6 +1158,7 @@ static inline u32 iwl_trans_umac_prph(struct iwl_trans *trans, u32 ofs)
 }
 
 static inline u32 iwl_trans_read_umac_prph_no_grab(struct iwl_trans *trans, u32 ofs)
+	__must_hold(iwl_nic_access)
 {
 	return iwl_trans_read_prph_no_grab(trans, ofs +
 					   trans->mac_cfg->umac_prph_offset);
@@ -1041,7 +1175,8 @@ static inline void iwl_trans_write_umac_prph(struct iwl_trans *trans, u32 ofs,
 	iwl_trans_write_prph(trans, ofs + trans->mac_cfg->umac_prph_offset, val);
 }
 
-bool iwl_trans_grab_nic_access(struct iwl_trans *trans);
+bool iwl_trans_grab_nic_access(struct iwl_trans *trans)
+	__cond_acquires(true, iwl_nic_access);
 
 /**
  * iwl_trans_resched_with_nic_access - reschedule while holding NIC access
@@ -1052,9 +1187,11 @@ bool iwl_trans_grab_nic_access(struct iwl_trans *trans);
  * but a lot of processing is happening and the CPU may need to be
  * released. In practice, this is only during FW dump.
  */
-void iwl_trans_resched_with_nic_access(struct iwl_trans *trans);
+void iwl_trans_resched_with_nic_access(struct iwl_trans *trans)
+	__must_hold(iwl_nic_access);
 
-void iwl_trans_release_nic_access(struct iwl_trans *trans);
+void iwl_trans_release_nic_access(struct iwl_trans *trans)
+	__releases(iwl_nic_access);
 
 static inline void iwl_trans_schedule_reset(struct iwl_trans *trans,
 					    enum iwl_fw_error_type type)
@@ -1118,19 +1255,11 @@ void iwl_trans_sync_nmi(struct iwl_trans *trans);
 
 void iwl_trans_force_nmi(struct iwl_trans *trans);
 
-int iwl_trans_load_pnvm(struct iwl_trans *trans,
-			const struct iwl_pnvm_image *pnvm_data,
-			const struct iwl_ucode_capabilities *capa);
+int iwl_trans_alloc_pnvm(struct iwl_trans *trans,
+			 const struct iwl_pnvm_image *payloads,
+			 bool reduce_power);
 
-void iwl_trans_set_pnvm(struct iwl_trans *trans,
-			const struct iwl_ucode_capabilities *capa);
-
-int iwl_trans_load_reduce_power(struct iwl_trans *trans,
-				const struct iwl_pnvm_image *payloads,
-				const struct iwl_ucode_capabilities *capa);
-
-void iwl_trans_set_reduce_power(struct iwl_trans *trans,
-				const struct iwl_ucode_capabilities *capa);
+void iwl_trans_kick_pnvm(struct iwl_trans *trans);
 
 static inline bool iwl_trans_dbg_ini_valid(struct iwl_trans *trans)
 {
@@ -1272,10 +1401,9 @@ void iwl_trans_fw_reset_handshake(struct iwl_trans *trans);
  * @txq_alloc: allocate a TX queue (gen2)
  * @txq_free: free a TX queue allocated by @txq_alloc
  * @rxq_dma_data: get the DMA addresses of an RX queue
- * @load_pnvm: load the PNVM image
- * @set_pnvm: tell the firmware to use the loaded PNVM
- * @load_reduce_power: load the reduced power table
- * @set_reduce_power: tell the firmware to use the reduced power table
+ * @alloc_pnvm: allocate and store a copy of the PNVM image, or of the
+ *	reduced power table if @reduce_power is set
+ * @kick_pnvm: tell the firmware that the PNVM is ready
  * @is_pm_supported: whether bus power management is supported
  * @is_ltr_enabled: whether LTR is enabled on the bus
  * @activate_nic: bring the NIC out of low power and make it accessible
@@ -1343,22 +1471,21 @@ struct iwl_trans_ops {
 	void (*txq_set_shared_mode)(struct iwl_trans *trans, u32 txq_id,
 				    bool shared_mode);
 	void (*set_q_ptrs)(struct iwl_trans *trans, int queue, int ptr);
-	int (*txq_alloc)(struct iwl_trans *trans, u32 flags, u32 sta_mask,
-			 u8 tid, int size, unsigned int wdg_timeout);
+	int (*txq_alloc)(struct iwl_trans *trans, int size,
+			 unsigned int wdg_timeout,
+			 int (*add_txq_cmd)(struct iwl_op_mode *op_mode,
+					    const struct iwl_txq_alloc_info *info,
+					    struct iwl_txq_alloc_result *result,
+					    void *data),
+			 void *data);
 	void (*txq_free)(struct iwl_trans *trans, int queue);
 	int (*rxq_dma_data)(struct iwl_trans *trans, int queue,
 			    struct iwl_trans_rxq_dma_data *data);
 
-	int (*load_pnvm)(struct iwl_trans *trans,
-			 const struct iwl_pnvm_image *pnvm_data,
-			 const struct iwl_ucode_capabilities *capa);
-	void (*set_pnvm)(struct iwl_trans *trans,
-			 const struct iwl_ucode_capabilities *capa);
-	int (*load_reduce_power)(struct iwl_trans *trans,
-				 const struct iwl_pnvm_image *payloads,
-				 const struct iwl_ucode_capabilities *capa);
-	void (*set_reduce_power)(struct iwl_trans *trans,
-				 const struct iwl_ucode_capabilities *capa);
+	int (*alloc_pnvm)(struct iwl_trans *trans,
+			  const struct iwl_pnvm_image *payloads,
+			  bool reduce_power);
+	void (*kick_pnvm)(struct iwl_trans *trans);
 
 	bool (*is_pm_supported)(struct iwl_trans *trans);
 	bool (*is_ltr_enabled)(struct iwl_trans *trans);

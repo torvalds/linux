@@ -3804,6 +3804,7 @@ static int nix_setup_txvlan(struct rvu *rvu, struct nix_hw *nix_hw)
 
 free_mem:
 	kfree(vlan->rsrc.bmap);
+	vlan->rsrc.bmap = NULL;
 	return -ENOMEM;
 }
 

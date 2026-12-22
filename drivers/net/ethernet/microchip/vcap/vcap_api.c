@@ -4,6 +4,8 @@
  * Copyright (c) 2022 Microchip Technology Inc. and its subsidiaries.
  */
 
+#include <linux/lcm.h>
+#include <linux/math.h>
 #include <linux/types.h>
 
 #include "vcap_api_private.h"
@@ -920,18 +922,16 @@ int vcap_set_rule_set_actionset(struct vcap_rule *rule,
 }
 EXPORT_SYMBOL_GPL(vcap_set_rule_set_actionset);
 
-/* Check if a rule with this id exists */
-static bool vcap_rule_exists(struct vcap_control *vctrl, u32 id)
-{
-	struct vcap_rule_internal *ri;
-	struct vcap_admin *admin;
+#define VCAP_RULE_RESERVED 1
 
-	/* Look for the rule id in all vcaps */
-	list_for_each_entry(admin, &vctrl->list, list)
-		list_for_each_entry(ri, &admin->rules, list)
-			if (ri->data.id == id)
-				return true;
-	return false;
+static struct vcap_rule_internal *vcap_rule_load(struct vcap_control *vctrl,
+						 u32 id)
+{
+	void *entry = xa_load(&vctrl->rules, id);
+
+	if (xa_pointer_tag(entry) == VCAP_RULE_RESERVED)
+		return NULL;
+	return entry;
 }
 
 void vcap_lock(struct vcap_admin *admin)
@@ -949,17 +949,12 @@ static struct vcap_rule_internal *
 vcap_get_locked_rule(struct vcap_control *vctrl, u32 id)
 {
 	struct vcap_rule_internal *ri;
-	struct vcap_admin *admin;
 
-	/* Look for the rule id in all vcaps */
-	list_for_each_entry(admin, &vctrl->list, list) {
-		vcap_lock(admin);
-		list_for_each_entry(ri, &admin->rules, list)
-			if (ri->data.id == id)
-				return ri;
-		vcap_unlock(admin);
-	}
-	return NULL;
+	mutex_lock(&vctrl->lock);
+	ri = vcap_rule_load(vctrl, id);
+	if (!ri)
+		mutex_unlock(&vctrl->lock);
+	return ri;
 }
 
 /* Find a rule id with a provided cookie */
@@ -1329,9 +1324,7 @@ static void vcap_rule_alloc_keyfield(struct vcap_rule_internal *ri,
 	list_add_tail(&field->ctrl.list, &ri->data.keyfields);
 }
 
-/* Read key data from a VCAP address and discover if there is a rule keyset
- * here
- */
+/* Check the type_id in an action stream against an actionset */
 static bool
 vcap_verify_actionstream_actionset(struct vcap_control *vctrl,
 				   enum vcap_type vt,
@@ -1339,8 +1332,11 @@ vcap_verify_actionstream_actionset(struct vcap_control *vctrl,
 				   enum vcap_actionfield_set actionset)
 {
 	const struct vcap_typegroup *tgt;
+	const struct vcap_field *typefld;
 	const struct vcap_field *fields;
+	struct vcap_stream_iter iter;
 	const struct vcap_set *info;
+	u8 value = 0;
 
 	if (vcap_actionfield_count(vctrl, vt, actionset) == 0)
 		return false;
@@ -1363,8 +1359,12 @@ vcap_verify_actionstream_actionset(struct vcap_control *vctrl,
 	if (!fields)
 		return false;
 
-	/* Later this will be expanded with a check of the type id */
-	return true;
+	typefld = &fields[VCAP_AF_TYPE];
+	vcap_iter_init(&iter, vctrl->vcaps[vt].act_width, tgt,
+		       typefld->offset);
+	vcap_decode_field(actionstream, &iter, typefld->width, &value);
+
+	return value == info->type_id;
 }
 
 /* Find the subword width of the action typegroup that matches the stream data
@@ -1710,8 +1710,9 @@ EXPORT_SYMBOL_GPL(vcap_is_next_lookup);
 static int vcap_rule_space(struct vcap_admin *admin, int size)
 {
 	if (admin->last_used_addr - size < admin->first_valid_addr) {
-		pr_err("%s:%d: No room for rule size: %u, %u\n",
-		       __func__, __LINE__, size, admin->first_valid_addr);
+		pr_err_ratelimited("%s:%d: No room for rule size: %u, %u\n",
+				   __func__, __LINE__, size,
+				   admin->first_valid_addr);
 		return -ENOSPC;
 	}
 	return 0;
@@ -2091,28 +2092,78 @@ static u32 vcap_next_rule_addr(u32 addr, struct vcap_rule_internal *ri)
 	return ((addr - ri->size) /  ri->size) * ri->size;
 }
 
-/* Assign a unique rule id and autogenerate one if id == 0 */
-static u32 vcap_set_rule_id(struct vcap_rule_internal *ri)
+static void vcap_move_from_block(u32 base_addr,
+				 struct vcap_rule_internal *block_first,
+				 struct vcap_rule_internal *block_last,
+				 int block_lcm, struct vcap_rule_move *move)
 {
-	if (ri->data.id != 0)
-		return ri->data.id;
+	int unaligned_offset;
 
-	for (u32 next_id = 1; next_id < ~0; ++next_id) {
-		if (!vcap_rule_exists(ri->vctrl, next_id)) {
-			ri->data.id = next_id;
+	if (!block_first || !block_last)
+		return;
+
+	move->addr = block_last->addr;
+	move->count = block_first->addr + block_first->size - block_last->addr;
+	unaligned_offset = (block_first->addr + block_first->size) - base_addr;
+	if (unaligned_offset > 0)
+		move->offset = roundup(unaligned_offset, block_lcm);
+	else
+		move->offset = (unaligned_offset / block_lcm) * block_lcm;
+}
+
+static void vcap_move_rules_sw(struct vcap_admin *admin,
+			       struct vcap_rule_internal *pos,
+			       const struct vcap_rule_move *move)
+{
+	if (move->count == 0 || move->offset == 0)
+		return;
+
+	list_for_each_entry_continue(pos, &admin->rules, list)
+		pos->addr -= move->offset;
+}
+
+static int vcap_find_move_block_lcm(struct vcap_admin *admin,
+				    struct vcap_rule_internal *pos)
+{
+	int block_lcm = 1;
+
+	list_for_each_entry_continue(pos, &admin->rules, list) {
+		block_lcm = lcm(block_lcm, pos->size);
+		if (pos->size <= 2)
 			break;
-		}
 	}
-	return ri->data.id;
+
+	return block_lcm;
+}
+
+/* The rule id was reserved against the caller's rule in vcap_alloc_rule().
+ * Move the id to the installed copy so that id lookups resolve to the rule
+ * that actually lives in the list.
+ */
+static int vcap_install_rule_id(struct vcap_rule_internal *ri,
+				struct vcap_rule_internal *duprule)
+{
+	int err;
+
+	err = xa_err(xa_store(&ri->vctrl->rules, ri->data.id, duprule,
+			      GFP_KERNEL));
+	if (err) {
+		list_del(&duprule->list);
+		vcap_free_rule(&duprule->data);
+	}
+	return err;
 }
 
 static int vcap_insert_rule(struct vcap_rule_internal *ri,
 			    struct vcap_rule_move *move)
 {
+	struct vcap_rule_internal *duprule, *iter, *block_first = NULL,
+						   *block_last;
 	int sw_count = ri->vctrl->vcaps[ri->admin->vtype].sw_count;
-	struct vcap_rule_internal *duprule, *iter, *elem = NULL;
 	struct vcap_admin *admin = ri->admin;
+	int block_lcm;
 	u32 addr;
+	int err;
 
 	ri->sort_key = vcap_sort_key(sw_count, ri->size, ri->data.user,
 				     ri->data.priority);
@@ -2124,14 +2175,16 @@ static int vcap_insert_rule(struct vcap_rule_internal *ri,
 	 */
 	list_for_each_entry(iter, &admin->rules, list) {
 		if (ri->sort_key < iter->sort_key) {
-			elem = iter;
+			block_first = iter;
 			break;
 		}
 	}
 
-	if (!elem) {
+	if (!block_first) {
+		if (vcap_rule_space(admin, ri->size))
+			return -ENOSPC;
+
 		ri->addr = vcap_next_rule_addr(admin->last_used_addr, ri);
-		admin->last_used_addr = ri->addr;
 
 		/* Add a copy of the rule to the VCAP list */
 		duprule = vcap_dup_rule(ri, ri->state == VCAP_RS_DISABLED);
@@ -2139,13 +2192,21 @@ static int vcap_insert_rule(struct vcap_rule_internal *ri,
 			return PTR_ERR(duprule);
 
 		list_add_tail(&duprule->list, &admin->rules);
+
+		err = vcap_install_rule_id(ri, duprule);
+		if (err)
+			return err;
+		admin->last_used_addr = ri->addr;
 		return 0;
 	}
 
-	/* Reuse the space of the current rule */
-	addr = elem->addr + elem->size;
+	block_last = list_last_entry(&admin->rules, typeof(*ri), list);
+
+	/* Reuse the space and padding of the current rule */
+	addr = admin->last_valid_addr + 1;
+	if (!list_is_first(&block_first->list, &admin->rules))
+		addr = list_prev_entry(block_first, list)->addr;
 	ri->addr = vcap_next_rule_addr(addr, ri);
-	addr = ri->addr;
 
 	/* Add a copy of the rule to the VCAP list */
 	duprule = vcap_dup_rule(ri, ri->state == VCAP_RS_DISABLED);
@@ -2153,29 +2214,37 @@ static int vcap_insert_rule(struct vcap_rule_internal *ri,
 		return PTR_ERR(duprule);
 
 	/* Add before the current entry */
-	list_add_tail(&duprule->list, &elem->list);
+	list_add_tail(&duprule->list, &block_first->list);
 
-	/* Update the current rule */
-	elem->addr = vcap_next_rule_addr(addr, elem);
-	addr = elem->addr;
+	/* Collect block move info in struct move, to update VCAP HW later */
+	block_lcm = vcap_find_move_block_lcm(admin, duprule);
+	vcap_move_from_block(ri->addr, block_first, block_last, block_lcm,
+			     move);
 
-	/* Update the address in the remaining rules in the list */
-	list_for_each_entry_continue(elem, &admin->rules, list) {
-		elem->addr = vcap_next_rule_addr(addr, elem);
-		addr = elem->addr;
+	if ((int)block_last->addr - move->offset < admin->first_valid_addr) {
+		list_del(&duprule->list);
+		vcap_free_rule(&duprule->data);
+		return -ENOSPC;
 	}
 
-	/* Update the move info */
-	move->addr = admin->last_used_addr;
-	move->count = ri->addr - addr;
-	move->offset = admin->last_used_addr - addr;
-	admin->last_used_addr = addr;
+	err = vcap_install_rule_id(ri, duprule);
+	if (err)
+		return err;
+
+	/* Apply move to SW */
+	vcap_move_rules_sw(admin, duprule, move);
+	admin->last_used_addr =
+		list_last_entry(&admin->rules, typeof(*ri), list)->addr;
+
 	return 0;
 }
 
 static void vcap_move_rules(struct vcap_rule_internal *ri,
 			    struct vcap_rule_move *move)
 {
+	if (move->count == 0 || move->offset == 0)
+		return;
+
 	ri->vctrl->ops->move(ri->ndev, ri->admin, move->addr,
 			 move->offset, move->count);
 }
@@ -2281,12 +2350,11 @@ int vcap_add_rule(struct vcap_rule *rule)
 	vcap_rule_set_state(ri);
 	ret = vcap_insert_rule(ri, &move);
 	if (ret < 0) {
-		pr_err("%s:%d: could not insert rule in vcap list: %d\n",
-		       __func__, __LINE__, ret);
+		pr_err_ratelimited("%s:%d: could not insert rule in vcap list: %d\n",
+				   __func__, __LINE__, ret);
 		goto out;
 	}
-	if (move.count > 0)
-		vcap_move_rules(ri, &move);
+	vcap_move_rules(ri, &move);
 
 	/* Set the counter to zero */
 	ret = vcap_write_counter(ri, &ctr);
@@ -2317,6 +2385,19 @@ out:
 }
 EXPORT_SYMBOL_GPL(vcap_add_rule);
 
+/* Validate and add rule to a VCAP instance */
+int vcap_val_add_rule(struct vcap_rule *rule, u16 l3_proto)
+{
+	int err;
+
+	err = vcap_val_rule(rule, l3_proto);
+	if (err)
+		return err;
+
+	return vcap_add_rule(rule);
+}
+EXPORT_SYMBOL_GPL(vcap_val_add_rule);
+
 /* Allocate a new rule with the provided arguments */
 struct vcap_rule *vcap_alloc_rule(struct vcap_control *vctrl,
 				  struct net_device *ndev, int vcap_chain_id,
@@ -2341,12 +2422,6 @@ struct vcap_rule *vcap_alloc_rule(struct vcap_control *vctrl,
 		return ERR_PTR(-EINVAL);
 
 	vcap_lock(admin);
-	/* Check if a rule with this id already exists */
-	if (vcap_rule_exists(vctrl, id)) {
-		err = -EINVAL;
-		goto out_unlock;
-	}
-
 	/* Check if there is room for the rule in the block(s) of the VCAP */
 	maxsize = vctrl->vcaps[admin->vtype].sw_count; /* worst case rule size */
 	if (vcap_rule_space(admin, maxsize)) {
@@ -2374,9 +2449,26 @@ struct vcap_rule *vcap_alloc_rule(struct vcap_control *vctrl,
 	ri->admin = admin; /* refer to the vcap instance */
 	ri->vctrl = vctrl; /* refer to the client */
 
-	if (vcap_set_rule_id(ri) == 0) {
-		err = -EINVAL;
-		goto out_free;
+	/* Reserve the rule id in the control wide index. The slot holds this
+	 * rule as a tagged pointer until vcap_add_rule() stores the installed
+	 * copy in it (see vcap_insert_rule()). Id lookups skip tagged entries,
+	 * so they only ever find installed rules.
+	 */
+	if (id == 0) {
+		err = xa_alloc(&vctrl->rules, &id,
+			       xa_tag_pointer(ri, VCAP_RULE_RESERVED),
+			       XA_LIMIT(1, INT_MAX), GFP_KERNEL);
+		if (err < 0)
+			goto out_free;
+		ri->data.id = id;
+	} else {
+		err = xa_insert(&vctrl->rules, id,
+				xa_tag_pointer(ri, VCAP_RULE_RESERVED),
+				GFP_KERNEL);
+		if (err == -EBUSY)
+			err = -EEXIST;
+		if (err)
+			goto out_free;
 	}
 
 	vcap_unlock(admin);
@@ -2397,6 +2489,19 @@ void vcap_free_rule(struct vcap_rule *rule)
 	struct vcap_rule_internal *ri = to_intrule(rule);
 	struct vcap_client_actionfield *caf, *next_caf;
 	struct vcap_client_keyfield *ckf, *next_ckf;
+
+	/* A rule id is shared by the caller's rule, the copy installed in the
+	 * list and any decoded copy from vcap_get_rule(), but the index slot
+	 * holds only one of them: the caller's rule as a tagged pointer until
+	 * it is added, then the installed copy. Release the id only when
+	 * freeing the rule that the slot holds, so freeing the other copies is
+	 * a no-op.
+	 */
+	if (ri->vctrl) {
+		xa_cmpxchg(&ri->vctrl->rules, ri->data.id,
+			   xa_tag_pointer(ri, VCAP_RULE_RESERVED), NULL, 0);
+		xa_cmpxchg(&ri->vctrl->rules, ri->data.id, ri, NULL, 0);
+	}
 
 	/* Deallocate the list of keys and actions */
 	list_for_each_entry_safe(ckf, next_ckf, &ri->data.keyfields, ctrl.list) {
@@ -2501,59 +2606,51 @@ out:
 }
 EXPORT_SYMBOL_GPL(vcap_mod_rule);
 
-/* Return the alignment offset for a new rule address */
-static int vcap_valid_rule_move(struct vcap_rule_internal *el, int offset)
-{
-	return (el->addr + offset) % el->size;
-}
-
-/* Update the rule address with an offset */
-static void vcap_adjust_rule_addr(struct vcap_rule_internal *el, int offset)
-{
-	el->addr += offset;
-}
-
 /* Rules needs to be moved to fill the gap of the deleted rule */
 static int vcap_fill_rule_gap(struct vcap_rule_internal *ri)
 {
+	struct vcap_rule_internal *block_first = NULL, *block_last = NULL;
 	struct vcap_admin *admin = ri->admin;
-	struct vcap_rule_internal *elem;
-	struct vcap_rule_move move;
-	int gap = 0, offset = 0;
+	struct net_device *ndev = ri->ndev;
+	struct vcap_rule_move move = {};
+	int block_lcm, addr;
 
-	/* If the first rule is deleted: Move other rules to the top */
-	if (list_is_first(&ri->list, &admin->rules))
-		offset = admin->last_valid_addr + 1 - ri->addr - ri->size;
+	if (!list_is_last(&ri->list, &admin->rules)) {
+		block_first = list_next_entry(ri, list);
+		block_last = list_last_entry(&admin->rules, typeof(*ri), list);
+	}
 
-	/* Locate gaps between odd size rules and adjust the move */
-	elem = ri;
-	list_for_each_entry_continue(elem, &admin->rules, list)
-		gap += vcap_valid_rule_move(elem, ri->size);
+	addr = admin->last_valid_addr + 1;
+	if (!list_is_first(&ri->list, &admin->rules))
+		addr = list_prev_entry(ri, list)->addr;
 
-	/* Update the address in the remaining rules in the list */
-	elem = ri;
-	list_for_each_entry_continue(elem, &admin->rules, list)
-		vcap_adjust_rule_addr(elem, ri->size + gap + offset);
+	block_lcm = vcap_find_move_block_lcm(admin, ri);
+	vcap_move_from_block(addr, block_first, block_last, block_lcm, &move);
 
-	/* Update the move info */
-	move.addr = admin->last_used_addr;
-	move.count = ri->addr - admin->last_used_addr - gap;
-	move.offset = -(ri->size + gap + offset);
+	/* Apply move to SW representation */
+	vcap_move_rules_sw(admin, ri, &move);
 
-	/* Do the actual move operation */
+	/* Initialize space used by ri, as it may not be overwritten by move */
+	ri->vctrl->ops->init(ndev, admin, ri->addr, ri->size);
+
+	/* Apply move to HW. Move operations disable the rules they move, as
+	 * VCAP_UPDATE_CTRL documents, so the vacated positions need no init.
+	 */
 	vcap_move_rules(ri, &move);
 
-	return gap + offset;
+	if (block_last)
+		return block_last->addr;
+
+	return addr;
 }
 
 /* Delete rule in a VCAP instance */
 int vcap_del_rule(struct vcap_control *vctrl, struct net_device *ndev, u32 id)
 {
-	struct vcap_rule_internal *ri, *elem;
+	struct vcap_rule_internal *ri;
 	struct vcap_admin *admin;
-	int gap = 0, err;
+	int err;
 
-	/* This will later also handle rule moving */
 	if (!ndev)
 		return -ENODEV;
 	err = vcap_api_check(vctrl);
@@ -2566,22 +2663,11 @@ int vcap_del_rule(struct vcap_control *vctrl, struct net_device *ndev, u32 id)
 
 	admin = ri->admin;
 
-	if (ri->addr > admin->last_used_addr)
-		gap = vcap_fill_rule_gap(ri);
+	admin->last_used_addr = vcap_fill_rule_gap(ri);
 
 	/* Delete the rule from the list of rules and the cache */
 	list_del(&ri->list);
-	vctrl->ops->init(ndev, admin, admin->last_used_addr, ri->size + gap);
 	vcap_free_rule(&ri->data);
-
-	/* Update the last used address, set to default when no rules */
-	if (list_empty(&admin->rules)) {
-		admin->last_used_addr = admin->last_valid_addr + 1;
-	} else {
-		elem = list_last_entry(&admin->rules, struct vcap_rule_internal,
-				       list);
-		admin->last_used_addr = elem->addr;
-	}
 
 	vcap_unlock(admin);
 	return err;

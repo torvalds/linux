@@ -102,9 +102,15 @@ def _unload_drop_monitor():
 
 def bind_before_family(ctrl) -> None:
     """A free ID joined with bind() stays unjoined when a family takes it."""
-    names = [fam['family-name'] for fam in ctrl.getfamily({}, dump=True)]
-    if 'NET_DM' in names:
-        raise KsftSkipEx("NET_DM is already registered")
+    def _registered():
+        return any(fam['family-name'] == 'NET_DM'
+                   for fam in ctrl.getfamily({}, dump=True))
+
+    if _registered():
+        # Likely loaded by another test, e.g. drop_monitor_tests.sh
+        _unload_drop_monitor()
+        if _registered():
+            raise KsftSkipEx("NET_DM is registered and cannot be unloaded")
 
     free = _free_ids(ctrl)
     with _sock() as sk:

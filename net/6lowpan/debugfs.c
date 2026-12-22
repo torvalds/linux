@@ -211,9 +211,7 @@ static int lowpan_short_addr_get(void *data, u64 *val)
 {
 	struct wpan_dev *wdev = data;
 
-	rtnl_lock();
-	*val = le16_to_cpu(wdev->short_addr);
-	rtnl_unlock();
+	*val = le16_to_cpu(READ_ONCE(wdev->short_addr));
 
 	return 0;
 }

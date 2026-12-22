@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0
+// Test that sk_forward_alloc does not become negative when an incoming
+// skb replaces smaller skbs in the out of order queue.
+//
+// tcp_data_queue_ofo() schedules memory for the new skb, then frees
+// the skbs it covers, then charges the new skb. Freeing the covered skbs
+// can reclaim the memory that was scheduled for the new skb.
+
+--mss=1000
+
+`./defaults.sh`
+
+   +0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
+   +0 setsockopt(3, SOL_SOCKET, SO_REUSEADDR, [1], 4) = 0
+   +0 bind(3, ..., ...) = 0
+   +0 listen(3, 1) = 0
+
+   +0 < S 0:0(0) win 65535 <mss 1000,nop,nop,sackOK,nop,wscale 7>
+   +0 > S. 0:0(0) ack 1 <...>
+  +.1 < . 1:1(0) ack 1 win 257
+
+   +0 accept(3, ..., ...) = 4
+
+// Small out of order skb.
+   +0 < . 2001:2101(100) ack 1 win 257
+   +0 > . 1:1(0) ack 1 <nop,nop,sack 2001:2101>
+
+// Bigger skb with the same starting sequence: it replaces the small one.
+   +0 < . 2001:22001(20000) ack 1 win 257
+   +0 > . 1:1(0) ack 1 <nop,nop,sack 2001:2101 2001:22001>
+
+   +0 %{ assert 0 <= SK_MEMINFO_FWD_ALLOC < 2**31, SK_MEMINFO_FWD_ALLOC }%
+
+// Another small out of order skb.
+   +0 < . 31001:31101(100) ack 1 win 257
+   +0 > . 1:1(0) ack 1 <nop,nop,sack 31001:31101 2001:22001>
+
+// Bigger skb with a lower starting sequence: the small one is covered
+// and removed.
+   +0 < . 30001:50001(20000) ack 1 win 257
+   +0 > . 1:1(0) ack 1 <nop,nop,sack 31001:31101 30001:50001 2001:22001>
+
+   +0 %{ assert 0 <= SK_MEMINFO_FWD_ALLOC < 2**31, SK_MEMINFO_FWD_ALLOC }%
+
+// Fill the holes, everything must be delivered.
+   +0 < . 1:2001(2000) ack 1 win 257
+   +0 > . 1:1(0) ack 22001 <nop,nop,sack 30001:50001>
+   +0 < . 22001:30001(8000) ack 1 win 257
+   +0 > . 1:1(0) ack 50001
+
+   +0 read(4, ..., 100000) = 50000
+
+   +0 %{ assert 0 <= SK_MEMINFO_FWD_ALLOC < 2**31, SK_MEMINFO_FWD_ALLOC }%

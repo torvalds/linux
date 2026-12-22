@@ -171,6 +171,16 @@ nla_put_failure:
 	return -EMSGSIZE;
 }
 
+/* upper bound of what devlink_nl_put_nested_handle() puts */
+size_t devlink_nl_nested_handle_size(struct devlink *devlink)
+{
+	return nla_total_size(0) +
+	       nla_total_size(strlen(devlink_bus_name(devlink)) + 1) +
+	       nla_total_size(strlen(devlink_dev_name(devlink)) + 1) +
+	       nla_total_size(sizeof(u64)) +	/* DEVLINK_ATTR_INDEX */
+	       nla_total_size(sizeof(s32));	/* DEVLINK_ATTR_NETNS_ID */
+}
+
 int devlink_nl_msg_reply_and_new(struct sk_buff **msg, struct genl_info *info)
 {
 	int err;
@@ -401,7 +411,7 @@ static int devlink_nl_inst_single_dumpit(struct sk_buff *msg,
 	devl_unlock(devlink);
 	devlink_put(devlink);
 
-	if (err != -EMSGSIZE)
+	if (err != -EMSGSIZE || !msg->len)
 		return err;
 	return msg->len;
 }
@@ -437,7 +447,7 @@ static int devlink_nl_inst_iter_dumpit(struct sk_buff *msg,
 		state->port_ctx.index_valid = false;
 	}
 
-	if (err != -EMSGSIZE)
+	if (err != -EMSGSIZE || !msg->len)
 		return err;
 	return msg->len;
 }

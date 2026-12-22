@@ -6,3 +6,5 @@ iwlmei-$(CONFIG_IWLWIFI_DEVICE_TRACING) += trace.o
 CFLAGS_trace.o := -I$(src)
 
 ccflags-y += -I $(src)/../
+
+CONTEXT_ANALYSIS := y

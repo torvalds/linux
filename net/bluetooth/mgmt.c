@@ -863,6 +863,9 @@ static u32 get_supported_settings(struct hci_dev *hdev)
 	if (le_sci_capable(hdev))
 		settings |= MGMT_SETTING_SCI;
 
+	if (hdt_capable(hdev))
+		settings |= MGMT_SETTING_HDT;
+
 	settings |= MGMT_SETTING_PHY_CONFIGURATION;
 
 	return settings;
@@ -956,6 +959,9 @@ static u32 get_current_settings(struct hci_dev *hdev)
 
 	if (le_sci_enabled(hdev))
 		settings |= MGMT_SETTING_SCI;
+
+	if (hdt_enabled(hdev))
+		settings |= MGMT_SETTING_HDT;
 
 	return settings;
 }
@@ -1052,7 +1058,10 @@ static void rpa_expired(struct work_struct *work)
 	hci_cmd_sync_queue(hdev, rpa_expired_sync, NULL, NULL);
 }
 
-static int set_discoverable_sync(struct hci_dev *hdev, void *data);
+static int discov_off_sync(struct hci_dev *hdev, void *data)
+{
+	return hci_update_discoverable_sync(hdev);
+}
 
 static void discov_off(struct work_struct *work)
 {
@@ -1072,7 +1081,7 @@ static void discov_off(struct work_struct *work)
 	hci_dev_clear_flag(hdev, HCI_DISCOVERABLE);
 	hdev->discov_timeout = 0;
 
-	hci_cmd_sync_queue(hdev, set_discoverable_sync, NULL, NULL);
+	hci_cmd_sync_queue(hdev, discov_off_sync, NULL, NULL);
 
 	mgmt_new_settings(hdev);
 
@@ -9068,7 +9077,7 @@ static int read_adv_features(struct sock *sk, struct hci_dev *hdev,
 	instance = rp->instance;
 	list_for_each_entry(adv_instance, &hdev->adv_instances, list) {
 		/* Only instances 1-le_num_of_adv_sets are externally visible */
-		if (adv_instance->instance <= hdev->adv_instance_cnt) {
+		if (adv_instance->instance <= hdev->le_num_of_adv_sets) {
 			*instance = adv_instance->instance;
 			instance++;
 		} else {
@@ -10401,9 +10410,12 @@ void mgmt_device_connected(struct hci_dev *hdev, struct hci_conn *conn,
 	/* Connections that negotiated encryption as part of setup (e.g. via
 	 * an existing link key) had their security level change suppressed
 	 * since userspace did not know about them yet, so report it now.
-	 * Unencrypted connections have no change to report.
+	 * Unencrypted connections have no change to report, and those still
+	 * waiting for the encryption key size to be validated have it
+	 * reported by hci_conn_enc_key_size_set() instead.
 	 */
-	if (test_bit(HCI_CONN_ENCRYPT, conn->flags))
+	if (test_bit(HCI_CONN_ENCRYPT, conn->flags) &&
+	    !test_bit(HCI_CONN_ENC_KEY_SIZE_PEND, conn->flags))
 		mgmt_security_level_changed(conn);
 }
 

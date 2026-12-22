@@ -62,6 +62,9 @@ static void mm81x_fw_parse_info(struct mm81x *mors, const u8 *data, int length)
 		case MM81X_FW_INFO_TLV_BCF_ADDR:
 			mors->bcf_address = get_unaligned_le32(tlv->val);
 			break;
+		case MM81X_FW_INFO_TLV_BCF_SIZE:
+			mors->bcf_size = get_unaligned_le32(tlv->val);
+			break;
 		default:
 			break;
 		}
@@ -167,6 +170,7 @@ static int mm81x_fw_load_fw(struct mm81x *mors, const struct firmware *fw)
 		}
 	}
 
+	mors->bcf_size = BCF_DEFAULT_SIZE;
 	for (i = 0; i < ehdr.e_shnum; i++) {
 		if (mm81x_fw_get_section_header(fw->data, &ehdr, &shdr, i))
 			continue;
@@ -195,7 +199,7 @@ static int __mm81x_fw_load_bcf(struct mm81x *mors, unsigned int addr,
 
 	if (rounded > scratch_cap)
 		return -EINVAL;
-	if (rounded > BCF_DATABASE_SIZE)
+	if (rounded > mors->bcf_size)
 		return -EFBIG;
 
 	memcpy(scratch, src, src_len);
@@ -286,7 +290,7 @@ static int mm81x_fw_load_bcf(struct mm81x *mors, const struct firmware *bcf,
 		goto out_free;
 
 	reg_len_rounded = ROUND_BYTES_TO_WORD(reg_len);
-	if ((cfg_len_rounded + reg_len_rounded) > BCF_DATABASE_SIZE) {
+	if ((cfg_len_rounded + reg_len_rounded) > mors->bcf_size) {
 		ret = -EFBIG;
 		goto out_free;
 	}
@@ -380,7 +384,7 @@ static int mm81x_fw_get_flags(struct mm81x *mors)
 
 static int mm81x_fw_check_compatibility(struct mm81x *mors)
 {
-	int ret = 0;
+	int ret;
 	u32 fw_version;
 	u32 major;
 	u32 minor;
@@ -393,23 +397,30 @@ static int mm81x_fw_check_compatibility(struct mm81x *mors)
 						fw_version_number),
 			       &fw_version);
 	mm81x_release_bus(mors);
+	if (ret)
+		return ret;
 
 	major = MM81X_SEMVER_GET_MAJOR(fw_version);
 	minor = MM81X_SEMVER_GET_MINOR(fw_version);
 	patch = MM81X_SEMVER_GET_PATCH(fw_version);
 
+	dev_info(mors->dev, "Firmware API version %u.%u.%u\n", major, minor,
+		 patch);
+
 	/* Firmware on device must match the firmware file we requested */
-	if (ret == 0 && major != mors->fw_major) {
+	if (major != mors->fw_major) {
 		dev_err(mors->dev,
 			"Incompatible FW version: (Requested) v%u, (Chip) %d.%d.%d\n",
 			mors->fw_major, major, minor, patch);
-		ret = -EPERM;
-	} else if (ret == 0 && major != HOST_CMD_SEMVER_MAJOR) {
+		return -EPERM;
+	}
+
+	if (major != HOST_CMD_SEMVER_MAJOR) {
 		dev_warn(
 			mors->dev,
 			"Running FW v%d.%d.%d, driver supports up to v%d, some features might not be supported",
 			major, minor, patch, HOST_CMD_SEMVER_MAJOR);
-	} else if (ret == 0 && minor != HOST_CMD_SEMVER_MINOR) {
+	} else if (minor != HOST_CMD_SEMVER_MINOR) {
 		dev_warn(
 			mors->dev,
 			"FW version mismatch, some features might not be supported: (Driver) %d.%d.%d, (Chip) %d.%d.%d",
@@ -417,7 +428,7 @@ static int mm81x_fw_check_compatibility(struct mm81x *mors)
 			HOST_CMD_SEMVER_PATCH, major, minor, patch);
 	}
 
-	return ret;
+	return 0;
 }
 
 static int mm81x_fw_invalidate_host_ptr(struct mm81x *mors)

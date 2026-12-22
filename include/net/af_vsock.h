@@ -250,7 +250,8 @@ struct vsock_tap {
 
 int vsock_add_tap(struct vsock_tap *vt);
 int vsock_remove_tap(struct vsock_tap *vt);
-void vsock_deliver_tap(struct sk_buff *build_skb(void *opaque), void *opaque);
+void vsock_deliver_tap(struct sk_buff *build_skb(void *opaque), void *opaque,
+		       struct net *net);
 int __vsock_connectible_recvmsg(struct socket *sock, struct msghdr *msg, size_t len,
 				int flags);
 int vsock_connectible_recvmsg(struct socket *sock, struct msghdr *msg, size_t len,
@@ -330,5 +331,15 @@ static inline bool vsock_net_check_mode(struct net *ns0, struct net *ns1)
 	 * global mode.
 	 */
 	return mode0 == VSOCK_NET_MODE_GLOBAL && mode0 == mode1;
+}
+
+static inline bool vsock_connected_match(struct vsock_sock *vsk,
+					 const struct sockaddr_vm *src,
+					 const struct sockaddr_vm *dst,
+					 struct net *net)
+{
+	return vsock_addr_equals_addr(src, &vsk->remote_addr) &&
+	       dst->svm_port == vsk->local_addr.svm_port &&
+	       vsock_net_check_mode(sock_net(sk_vsock(vsk)), net);
 }
 #endif /* __AF_VSOCK_H__ */

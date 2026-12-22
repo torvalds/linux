@@ -36,6 +36,12 @@ struct lapb_register_struct {
 	void (*disconnect_indication)(struct net_device *dev, int reason);
 	int  (*data_indication)(struct net_device *dev, struct sk_buff *skb);
 	void (*data_transmit)(struct net_device *dev, struct sk_buff *skb);
+	/* Set this if data_transmit() passes the frame to another network
+	 * device, for example with dev_queue_xmit(), from where it can come
+	 * back into LAPB. LAPB then queues the frames and calls
+	 * data_transmit() later, without its lock held.
+	 */
+	bool defer_transmit;
 };
 
 struct lapb_parms_struct {

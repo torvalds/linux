@@ -397,8 +397,10 @@ static int mv88e6xxx_irq_poll_setup(struct mv88e6xxx_chip *chip)
 				  mv88e6xxx_irq_poll);
 
 	chip->kworker = kthread_run_worker(0, "%s", dev_name(chip->dev));
-	if (IS_ERR(chip->kworker))
+	if (IS_ERR(chip->kworker)) {
+		mv88e6xxx_g1_irq_free_common(chip);
 		return PTR_ERR(chip->kworker);
+	}
 
 	kthread_queue_delayed_work(chip->kworker, &chip->irq_poll_work,
 				   msecs_to_jiffies(100));

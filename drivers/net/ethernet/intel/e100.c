@@ -2945,10 +2945,6 @@ static int e100_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	pci_pme_active(pdev, false);
 
 	strcpy(netdev->name, "eth%d");
-	if ((err = register_netdev(netdev))) {
-		netif_err(nic, probe, nic->netdev, "Cannot register net device, aborting\n");
-		goto err_out_free;
-	}
 	nic->cbs_pool = dma_pool_create(netdev->name,
 			   &nic->pdev->dev,
 			   nic->params.cbs.max * sizeof(struct cb),
@@ -2957,6 +2953,11 @@ static int e100_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (!nic->cbs_pool) {
 		netif_err(nic, probe, nic->netdev, "Cannot create DMA pool, aborting\n");
 		err = -ENOMEM;
+		goto err_out_free;
+	}
+	err = register_netdev(netdev);
+	if (err) {
+		netif_err(nic, probe, nic->netdev, "Cannot register net device, aborting\n");
 		goto err_out_pool;
 	}
 	netif_info(nic, probe, nic->netdev,
@@ -2967,7 +2968,8 @@ static int e100_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	return 0;
 
 err_out_pool:
-	unregister_netdev(netdev);
+	dma_pool_destroy(nic->cbs_pool);
+	nic->cbs_pool = NULL;
 err_out_free:
 	e100_free(nic);
 err_out_iounmap:

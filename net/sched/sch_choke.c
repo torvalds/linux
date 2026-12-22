@@ -42,7 +42,7 @@
 
  */
 
-/* Upper bound on size of sk_buff table (packets) */
+/* Upper bound on configured queue length (packets) */
 #define CHOKE_MAX_QUEUE	(128*1024 - 1)
 
 struct choke_sched_data {
@@ -75,6 +75,27 @@ struct choke_sched_data {
 static unsigned int choke_len(const struct choke_sched_data *q)
 {
 	return (q->tail - q->head) & q->tab_mask;
+}
+
+/* Remove holes from the ring without changing packet order. */
+static void choke_compress(struct choke_sched_data *q)
+{
+	unsigned int write = q->head;
+	unsigned int read = q->head;
+
+	while (read != q->tail) {
+		struct sk_buff *skb = q->tab[read];
+
+		if (skb) {
+			if (read != write) {
+				q->tab[write] = skb;
+				q->tab[read] = NULL;
+			}
+			write = (write + 1) & q->tab_mask;
+		}
+		read = (read + 1) & q->tab_mask;
+	}
+	q->tail = write;
 }
 
 /* Is ECN parameter configured */
@@ -269,6 +290,8 @@ static int choke_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 
 	/* Admit new packet */
 	if (sch->q.qlen < q->limit) {
+		if (choke_len(q) == q->tab_mask)
+			choke_compress(q);
 		q->tab[q->tail] = skb;
 		q->tail = (q->tail + 1) & q->tab_mask;
 		qdisc_qlen_inc(sch);
@@ -342,11 +365,12 @@ static int choke_change(struct Qdisc *sch, struct nlattr *opt,
 	struct choke_sched_data *q = qdisc_priv(sch);
 	struct nlattr *tb[TCA_CHOKE_MAX + 1];
 	const struct tc_red_qopt *ctl;
-	int err;
 	struct sk_buff **old = NULL;
+	unsigned int resize_limit;
 	unsigned int mask;
 	u32 max_P;
 	u8 *stab;
+	int err;
 
 	if (opt == NULL)
 		return -EINVAL;
@@ -370,7 +394,9 @@ static int choke_change(struct Qdisc *sch, struct nlattr *opt,
 	if (ctl->limit > CHOKE_MAX_QUEUE)
 		return -EINVAL;
 
-	mask = roundup_pow_of_two(ctl->limit + 1) - 1;
+	resize_limit = roundup_pow_of_two(ctl->limit + 1) - 1;
+	/* Leave room for holes before compressing the ring. */
+	mask = roundup_pow_of_two(2 * ctl->limit + 1) - 1;
 	if (mask != q->tab_mask) {
 		struct sk_buff **ntab;
 
@@ -390,7 +416,7 @@ static int choke_change(struct Qdisc *sch, struct nlattr *opt,
 				q->head = (q->head + 1) & q->tab_mask;
 				if (!skb)
 					continue;
-				if (tail < mask) {
+				if (tail < resize_limit) {
 					ntab[tail++] = skb;
 					continue;
 				}

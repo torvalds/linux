@@ -46,7 +46,6 @@ try_modprobe cls_u32
 try_modprobe em_canid
 try_modprobe em_cmp
 try_modprobe em_ipset
-try_modprobe em_ipt
 try_modprobe em_meta
 try_modprobe em_nbyte
 try_modprobe em_text

@@ -184,7 +184,7 @@ static int phylink_is_empty_linkmode(const unsigned long *linkmode)
 
 static const char *phylink_an_mode_str(unsigned int mode)
 {
-	static const char *modestr[] = {
+	static const char * const modestr[] = {
 		[MLO_AN_PHY] = "phy",
 		[MLO_AN_FIXED] = "fixed",
 		[MLO_AN_INBAND] = "inband",
@@ -1616,6 +1616,26 @@ static bool phylink_link_is_up(struct phylink *pl)
 	return pl->netdev ? netif_carrier_ok(pl->netdev) : pl->old_link_state;
 }
 
+/**
+ * phylink_mac_interrupt() - wrapper for phy_mac_interrupt()
+ * @pl: a pointer to a &struct phylink returned from phylink_create()
+ *
+ * Passes a link-change interrupt received by the MAC to phylib.
+ * This function may be called in interrupt context, and therefore cannot take
+ * a mutex. However, it is safe to assume that the reference to phy does not
+ * disappear during the call, as only an SFP module may be unplugged to make a
+ * PHY disappear. SFP modules however do not support interrupts.
+ */
+void phylink_mac_interrupt(struct phylink *pl)
+{
+	struct phy_device *phy;
+
+	phy = pl->phydev;
+	if (phy)
+		phy_mac_interrupt(phy);
+}
+EXPORT_SYMBOL_GPL(phylink_mac_interrupt);
+
 static void phylink_resolve(struct work_struct *w)
 {
 	struct phylink *pl = container_of(w, struct phylink, resolve);
@@ -1624,6 +1644,7 @@ static void phylink_resolve(struct work_struct *w)
 	bool retrigger = false;
 	struct phy_device *phy;
 	bool cur_link_state;
+	bool disabled;
 
 	mutex_lock(&pl->phydev_mutex);
 	phy = pl->phydev;
@@ -1632,7 +1653,8 @@ static void phylink_resolve(struct work_struct *w)
 	mutex_lock(&pl->state_mutex);
 	cur_link_state = phylink_link_is_up(pl);
 
-	if (pl->phylink_disable_state) {
+	disabled = pl->phylink_disable_state;
+	if (disabled) {
 		pl->link_failed = false;
 		link_state = pl->link_config;
 		link_state.link = false;
@@ -1701,7 +1723,7 @@ static void phylink_resolve(struct work_struct *w)
 		phylink_apply_manual_flow(pl, &link_state);
 
 	if ((mac_config && link_state.interface != pl->link_config.interface) ||
-	    pl->force_major_config) {
+	    (!disabled && pl->force_major_config)) {
 		/* The interface has changed or a forced major configuration
 		 * was requested, so force the link down and then reconfigure.
 		 */
@@ -2703,13 +2725,19 @@ void phylink_stop(struct phylink *pl)
 		sfp_upstream_stop(pl->sfp_bus);
 	if (pl->phydev)
 		phy_stop(pl->phydev);
-	timer_delete_sync(&pl->link_poll);
 	if (pl->link_irq) {
 		free_irq(pl->link_irq, pl);
 		pl->link_irq = 0;
 	}
 
+	/* Synchronize with any major config already in progress */
+	mutex_lock(&pl->state_mutex);
+	pl->force_major_config = false;
+	mutex_unlock(&pl->state_mutex);
+
 	phylink_run_resolve_and_disable(pl, PHYLINK_DISABLE_STOPPED);
+	timer_delete_sync(&pl->link_poll);
+	flush_work(&pl->resolve);
 
 	pl->pcs_state = PCS_STATE_DOWN;
 
@@ -2822,6 +2850,9 @@ void phylink_suspend(struct phylink *pl, bool mac_wol)
 
 		/* Stop the resolver bringing the link up */
 		__set_bit(PHYLINK_DISABLE_MAC_WOL, &pl->phylink_disable_state);
+
+		/* Resume reapplies the MAC and PCS configuration. */
+		pl->force_major_config = false;
 
 		pl->suspend_link_up = phylink_link_is_up(pl);
 		if (pl->suspend_link_up) {
@@ -3151,7 +3182,7 @@ int phylink_ethtool_ksettings_get(struct phylink *pl,
 EXPORT_SYMBOL_GPL(phylink_ethtool_ksettings_get);
 
 static bool phylink_validate_pcs_inband_autoneg(struct phylink *pl,
-					        phy_interface_t interface,
+						phy_interface_t interface,
 						unsigned long *adv)
 {
 	unsigned int inband = phylink_inband_caps(pl, interface);
@@ -4080,11 +4111,11 @@ static int phylink_sfp_module_start(void *upstream)
 	if (pl->phydev) {
 		phy_start(pl->phydev);
 		return 0;
-	} else {
-		ret = phylink_add_sfp_mod_port(pl);
-		if (ret)
-			return ret;
 	}
+
+	ret = phylink_add_sfp_mod_port(pl);
+	if (ret)
+		return ret;
 
 	/* If the module may have a PHY but we didn't detect one we
 	 * need to configure the MAC here.
@@ -4207,6 +4238,7 @@ void phylink_resolve_c73(struct phylink_link_state *state)
 
 	for (i = 0; i < ARRAY_SIZE(phylink_c73_priority_resolution); i++) {
 		int bit = phylink_c73_priority_resolution[i].bit;
+
 		if (linkmode_test_bit(bit, state->advertising) &&
 		    linkmode_test_bit(bit, state->lp_advertising))
 			break;
@@ -4623,11 +4655,13 @@ EXPORT_SYMBOL_GPL(phylink_replay_link_begin);
  * Both the own driver's mac_config() and mac_link_up() methods, as well as the
  * pcs_config() and pcs_link_up() method of the split PCS (if any), are called.
  *
+ * Replay is deferred while the SFP link is disabled.
+ *
  * This is similar to phylink_start(), except it does not alter the state of
  * the phylib PHY.
  *
  * One must call this method only within the same rtnl_lock() critical section
- * as a previous phylink_replay_link_start().
+ * as a previous phylink_replay_link_begin().
  */
 void phylink_replay_link_end(struct phylink *pl)
 {
@@ -4635,11 +4669,17 @@ void phylink_replay_link_end(struct phylink *pl)
 
 	if (WARN(!test_bit(PHYLINK_DISABLE_REPLAY,
 			   &pl->phylink_disable_state),
-		 "phylink_replay_link_end() called without a prior phylink_replay_link_begin()\n"))
+		 "%s called without a prior phylink_replay_link_begin()\n",
+		 __func__))
 		return;
 
-	pl->force_major_config = true;
+	mutex_lock(&pl->state_mutex);
+	if (!test_bit(PHYLINK_DISABLE_STOPPED, &pl->phylink_disable_state) &&
+	    !test_bit(PHYLINK_DISABLE_MAC_WOL, &pl->phylink_disable_state))
+		pl->force_major_config = true;
+
 	phylink_enable_and_run_resolve(pl, PHYLINK_DISABLE_REPLAY);
+	mutex_unlock(&pl->state_mutex);
 	flush_work(&pl->resolve);
 }
 EXPORT_SYMBOL_GPL(phylink_replay_link_end);

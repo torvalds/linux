@@ -45,9 +45,17 @@ rds_transition_frwr_state(struct rds_ib_mr *ibmr,
 		 */
 		smp_mb__before_atomic();
 		atomic_dec(&ibmr->ic->i_fastreg_inuse_count);
-		if (waitqueue_active(&rds_ib_ring_empty_wait))
-			wake_up(&rds_ib_ring_empty_wait);
 	}
+}
+
+/* Return an i_fastreg_wrs slot and wake rds_ib_conn_path_shutdown(), which
+ * waits for all slots to be back.
+ */
+static void rds_ib_put_fastreg_wr(struct rds_ib_connection *ic)
+{
+	atomic_inc(&ic->i_fastreg_wrs);
+	if (wq_has_sleeper(&rds_ib_ring_empty_wait))
+		wake_up(&rds_ib_ring_empty_wait);
 }
 
 static struct rds_ib_mr *rds_ib_alloc_frmr(struct rds_ib_device *rds_ibdev,
@@ -184,7 +192,7 @@ static int rds_ib_post_reg_frmr(struct rds_ib_mr *ibmr)
 	return ret;
 
 out_inc:
-	atomic_inc(&ibmr->ic->i_fastreg_wrs);
+	rds_ib_put_fastreg_wr(ibmr->ic);
 	return ret;
 }
 
@@ -301,7 +309,7 @@ static int rds_ib_post_inv(struct rds_ib_mr *ibmr)
 		 * before incrementing i_fastreg_wrs
 		 */
 		smp_mb__before_atomic();
-		atomic_inc(&ibmr->ic->i_fastreg_wrs);
+		rds_ib_put_fastreg_wr(ibmr->ic);
 		pr_err("RDS/IB: %s returned error(%d)\n", __func__, ret);
 		goto out;
 	}
@@ -354,7 +362,7 @@ void rds_ib_mr_cqe_handler(struct rds_ib_connection *ic, struct ib_wc *wc)
 	 * before incrementing i_fastreg_wrs
 	 */
 	smp_mb__before_atomic();
-	atomic_inc(&ic->i_fastreg_wrs);
+	rds_ib_put_fastreg_wr(ic);
 }
 
 void rds_ib_unreg_frmr(struct list_head *list, unsigned int *nfreed,

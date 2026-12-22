@@ -322,6 +322,17 @@ enum bcm_sf2_reg_offs {
 #define CORE_TXQ_THD_PAUSE_QN_PORT(x)	(CORE_TXQ_THD_PAUSE_QN_PORT_0 + \
 					(x) * 0x8)
 
+/* Flow control pages with per egress queue thresholds, shared by all ports,
+ * in 256-byte buffer pages: 0x0B for frames received on the user ports, 0x0D
+ * for frames sent by the CPU (IMP0)
+ */
+#define CORE_FC_LAN_TXQ			0x2c00
+#define CORE_FC_IMP0_TXQ		0x3400
+#define  FC_TXQ_THD_HYST(q)		(0x040 + (q) * 0x8)
+#define  FC_TXQ_THD_PAUSE(q)		(0x080 + (q) * 0x8)
+#define  FC_TOTAL_THD_HYST(q)		(0x100 + (q) * 0x8)
+#define  FC_TOTAL_THD_PAUSE(q)		(0x140 + (q) * 0x8)
+
 #define CORE_DEFAULT_1Q_TAG_P(x)	(0xd040 + ((x) * 8))
 #define  CFI_SHIFT			12
 #define  PRI_SHIFT			13

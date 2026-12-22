@@ -801,7 +801,7 @@ int ethtool_check_max_channel(struct net_device *dev,
 {
 	u64 max_rxnfc_in_use;
 	u32 max_rxfh_in_use;
-	int max_mp_in_use;
+	u32 min_mp_channels;
 
 	/* ensure the new Rx count fits within the configured Rx flow
 	 * indirection table/rxnfc settings
@@ -820,10 +820,10 @@ int ethtool_check_max_channel(struct net_device *dev,
 		return -EINVAL;
 	}
 
-	max_mp_in_use = dev_get_min_mp_channel_count(dev);
-	if (channels.combined_count + channels.rx_count <= max_mp_in_use) {
+	min_mp_channels = dev_get_min_mp_channel_count(dev);
+	if (channels.combined_count + channels.rx_count < min_mp_channels) {
 		if (info)
-			GENL_SET_ERR_MSG_FMT(info, "requested channel counts are too low for existing memory provider setting (%d)", max_mp_in_use);
+			GENL_SET_ERR_MSG_FMT(info, "requested channel counts are too low for existing memory provider setting (%u)", min_mp_channels);
 		return -EINVAL;
 	}
 

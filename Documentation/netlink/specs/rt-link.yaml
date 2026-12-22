@@ -848,6 +848,15 @@ definitions:
       - p2p
       - mp
   -
+    name: amt-mode
+    enum-name: ifla-amt-mode
+    name-prefix: amt-mode-
+    header: linux/amt.h
+    type: enum
+    entries:
+      - gateway
+      - relay
+  -
     name: br-stp-mode
     type: enum
     enum-name: br-stp-mode
@@ -2368,6 +2377,44 @@ attribute-sets:
         name: mode
         type: u8
         enum: ovpn-mode
+  -
+    name: linkinfo-amt-attrs
+    name-prefix: ifla-amt-
+    header: linux/amt.h
+    attributes:
+      -
+        name: mode
+        type: u32
+        enum: amt-mode
+      -
+        name: relay-port
+        type: u16
+        byte-order: big-endian
+      -
+        name: gateway-port
+        type: u16
+        byte-order: big-endian
+      -
+        name: link
+        type: u32
+      -
+        name: local-ip
+        type: u32
+        byte-order: big-endian
+        display-hint: ipv4
+      -
+        name: remote-ip
+        type: u32
+        byte-order: big-endian
+        display-hint: ipv4
+      -
+        name: discovery-ip
+        type: u32
+        byte-order: big-endian
+        display-hint: ipv4
+      -
+        name: max-tunnels
+        type: u32
 
 sub-messages:
   -
@@ -2427,6 +2474,9 @@ sub-messages:
       -
         value: ovpn
         attribute-set: linkinfo-ovpn-attrs
+      -
+        value: amt
+        attribute-set: linkinfo-amt-attrs
   -
     name: linkinfo-member-data-msg
     formats:

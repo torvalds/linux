@@ -1075,7 +1075,7 @@ int rtl8168_led_mod_ctrl(struct rtl8169_private *tp, u16 mask, u16 val)
 	RTL_W16(tp, LED_CTRL, (RTL_R16(tp, LED_CTRL) & ~mask) | val);
 	mutex_unlock(&tp->led_lock);
 
-	pm_runtime_put_sync(dev);
+	pm_runtime_put_autosuspend(dev);
 
 	return 0;
 }
@@ -1091,7 +1091,7 @@ int rtl8168_get_led_mode(struct rtl8169_private *tp)
 
 	ret = RTL_R16(tp, LED_CTRL);
 
-	pm_runtime_put_sync(dev);
+	pm_runtime_put_autosuspend(dev);
 
 	return ret;
 }
@@ -1119,7 +1119,7 @@ int rtl8125_set_led_mode(struct rtl8169_private *tp, int index, u16 mode)
 	RTL_W16(tp, reg, val | mode);
 	mutex_unlock(&tp->led_lock);
 
-	pm_runtime_put_sync(dev);
+	pm_runtime_put_autosuspend(dev);
 
 	return 0;
 }
@@ -1136,7 +1136,7 @@ int rtl8125_get_led_mode(struct rtl8169_private *tp, int index)
 
 	ret = RTL_R16(tp, reg);
 
-	pm_runtime_put_sync(dev);
+	pm_runtime_put_autosuspend(dev);
 
 	return ret;
 }
@@ -5789,7 +5789,7 @@ static int rtl8169_close(struct net_device *dev)
 	tp->TxDescArray = NULL;
 	rtl8169_free_rx_desc(tp);
 
-	pm_runtime_put_sync(&pdev->dev);
+	pm_runtime_put_autosuspend(&pdev->dev);
 
 	return 0;
 }
@@ -5849,7 +5849,7 @@ static int rtl_open(struct net_device *dev)
 	rtl8169_init_counter_offsets(tp);
 	netif_start_queue(dev);
 out:
-	pm_runtime_put_sync(&pdev->dev);
+	pm_runtime_put_autosuspend(&pdev->dev);
 
 	return retval;
 
@@ -5992,23 +5992,9 @@ static int rtl8169_runtime_suspend(struct device *device)
 	return 0;
 }
 
-static int rtl8169_runtime_idle(struct device *device)
-{
-	struct rtl8169_private *tp = dev_get_drvdata(device);
-
-	if (tp->dash_enabled)
-		return -EBUSY;
-
-	if (!netif_running(tp->dev) || !netif_carrier_ok(tp->dev))
-		pm_schedule_suspend(device, 10000);
-
-	return -EBUSY;
-}
-
 static const struct dev_pm_ops rtl8169_pm_ops = {
 	SYSTEM_SLEEP_PM_OPS(rtl8169_suspend, rtl8169_resume)
-	RUNTIME_PM_OPS(rtl8169_runtime_suspend, rtl8169_runtime_resume,
-		       rtl8169_runtime_idle)
+	RUNTIME_PM_OPS(rtl8169_runtime_suspend, rtl8169_runtime_resume, NULL)
 };
 
 static void rtl_shutdown(struct pci_dev *pdev)
@@ -6043,8 +6029,10 @@ static void rtl_remove_one(struct pci_dev *pdev)
 {
 	struct rtl8169_private *tp = pci_get_drvdata(pdev);
 
-	if (pci_dev_run_wake(pdev))
+	if (pci_dev_run_wake(pdev) && !tp->dash_enabled) {
 		pm_runtime_get_noresume(&pdev->dev);
+		pm_runtime_dont_use_autosuspend(&pdev->dev);
+	}
 
 	disable_work_sync(&tp->wk.work);
 
@@ -6420,7 +6408,7 @@ static void rtl_mac_link_down(struct phylink_config *config, unsigned int mode,
 						  phylink_config);
 
 	tp->speed = SPEED_UNKNOWN;
-	pm_runtime_idle(tp_to_dev(tp));
+	pm_runtime_put_autosuspend(tp_to_dev(tp));
 }
 
 static void rtl_mac_link_up(struct phylink_config *config,
@@ -6446,7 +6434,7 @@ static void rtl_mac_link_up(struct phylink_config *config,
 	 * handles it automatically based on PHY result; if autoneg is OFF,
 	 * hardware forces pause to be disabled. No software override exists.
 	 */
-	pm_request_resume(d);
+	pm_runtime_get(d);
 }
 
 static struct phylink_pcs *rtl_mac_select_pcs(struct phylink_config *config,
@@ -7063,8 +7051,11 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (rtl_is_8116af(tp))
 		rtl_lowpower_hidden_functions(tp->pci_dev);
 
-	if (pci_dev_run_wake(pdev))
-		pm_runtime_put_sync(&pdev->dev);
+	if (pci_dev_run_wake(pdev) && !tp->dash_enabled) {
+		pm_runtime_set_autosuspend_delay(&pdev->dev, 10000);
+		pm_runtime_use_autosuspend(&pdev->dev);
+		pm_runtime_put_autosuspend(&pdev->dev);
+	}
 
 	return 0;
 

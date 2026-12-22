@@ -2166,7 +2166,7 @@ struct mlx5_ifc_cmd_hca_cap_bits {
 	u8	   min_dynamic_vf_msix_table_size[0x4];
 	u8	   reserved_at_750[0x2];
 	u8	   data_direct[0x1];
-	u8	   reserved_at_753[0x1];
+	u8	   sd_rdma_qpn_split[0x1];
 	u8	   max_dynamic_vf_msix_table_size[0xc];
 
 	u8         reserved_at_760[0x3];

@@ -47,12 +47,13 @@ of the LAPB module::
 		void (*disconnect_indication)(int token, int reason);
 		int  (*data_indication)(int token, struct sk_buff *skb);
 		void (*data_transmit)(int token, struct sk_buff *skb);
+		bool defer_transmit;
 	};
 
-Each member of this structure corresponds to a function in the device driver
-that is called when a particular event in the LAPB module occurs. These will
-be described in detail below. If a callback is not required (!!) then a NULL
-may be substituted.
+Each member of this structure except the last corresponds to a function in
+the device driver that is called when a particular event in the LAPB module
+occurs. These will be described in detail below. If a callback is not
+required (!!) then a NULL may be substituted.
 
 
 LAPB Parameter Structure
@@ -303,3 +304,16 @@ This is called by the LAPB module when data is to be transmitted to the
 remote system by the device driver. The skbuff becomes the property of the
 device driver and the LAPB module will not perform any more actions on it.
 The skb->data pointer will be pointing to the first byte of the LAPB header.
+
+::
+
+    bool defer_transmit;
+
+This is not a callback. A device driver whose data_transmit passes the frame
+to another network device, for example by calling dev_queue_xmit(), sets it
+to true, because such a frame can come back into the LAPB module. LAPB then
+does not call data_transmit with its internal lock held. It queues each frame
+and calls data_transmit later, with bottom halves disabled, one frame at a
+time and in the order the frames were queued. Up to 256 frames can wait for
+the driver; a frame beyond that is dropped, like a frame lost on the line.
+Frames that are still waiting when the driver calls lapb_unregister are freed.

@@ -297,6 +297,7 @@ struct ethnl_tsinfo_dump_ctx {
 	bool				netdev_dump_done;
 	unsigned long			pos_phyindex;
 	enum hwtstamp_provider_qualifier pos_phcqualifier;
+	int				req_ifindex;
 };
 
 static void *ethnl_tsinfo_prepare_dump(struct sk_buff *skb,
@@ -476,10 +477,12 @@ int ethnl_tsinfo_dumpit(struct sk_buff *skb, struct netlink_callback *cb)
 	struct net *net = sock_net(skb->sk);
 	int ret = 0;
 
-	if (ctx->req_info->base.dev) {
-		struct net_device *dev = ctx->req_info->base.dev;
+	if (ctx->req_ifindex) {
+		struct net_device *dev;
 
-		netdev_lock_ops_compat(dev);
+		dev = netdev_get_by_index_lock_ops_compat(net, ctx->req_ifindex);
+		if (!dev)
+			return -ENODEV;
 		ret = ethnl_tsinfo_dump_one_net_topo(skb, dev, cb);
 		netdev_unlock_ops_compat(dev);
 		return ret;
@@ -528,6 +531,12 @@ int ethnl_tsinfo_start(struct netlink_callback *cb)
 		NL_SET_ERR_MSG(cb->extack, "stats not supported in dump");
 		ret = -EOPNOTSUPP;
 		goto err_dev_put;
+	}
+
+	if (req_info->base.dev) {
+		ctx->req_ifindex = req_info->base.dev->ifindex;
+		ethnl_parse_header_dev_put(&req_info->base);
+		req_info->base.dev = NULL;
 	}
 
 	ctx->req_info = req_info;

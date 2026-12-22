@@ -161,11 +161,10 @@ The start_xmit function always accepts and queues the packet which it
 is asked to transmit.
 
 Transmit packets are dequeued from the PPP unit transmit queue and
-then subjected to TCP/IP header compression and packet compression
-(Deflate or BSD-Compress compression), as appropriate.  After this
-point the packets can no longer be reordered, as the decompression
-algorithms rely on receiving compressed packets in the same order that
-they were generated.
+then subjected to TCP/IP header compression and packet compression, as
+appropriate.  After this point the packets can no longer be reordered,
+as the decompression algorithms rely on receiving compressed packets in
+the same order that they were generated.
 
 If multilink is not in use, this packet is then passed to the attached
 channel's start_xmit() function.  If the channel refuses to take
@@ -453,4 +452,4 @@ an interface unit are:
   fragments is disabled.  This ioctl is only available if the
   CONFIG_PPP_MULTILINK option is selected.
 
-Last modified: 7-feb-2002
+Last modified: 11-dec-2026

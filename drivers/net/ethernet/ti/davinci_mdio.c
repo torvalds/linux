@@ -534,6 +534,11 @@ static const struct mdiobb_ops davinci_mdiobb_ops = {
 	.get_mdio_data = davinci_get_mdio_data,
 };
 
+static void davinci_mdio_free_bitbang(void *bus)
+{
+	free_mdio_bitbang(bus);
+}
+
 static int davinci_mdio_probe(struct platform_device *pdev)
 {
 	struct mdio_platform_data *pdata = dev_get_platdata(&pdev->dev);
@@ -571,6 +576,13 @@ static int davinci_mdio_probe(struct platform_device *pdev)
 	if (!data->bus) {
 		dev_err(dev, "failed to alloc mii bus\n");
 		return -ENOMEM;
+	}
+
+	if (data->manual_mode) {
+		ret = devm_add_action_or_reset(dev, davinci_mdio_free_bitbang,
+					       data->bus);
+		if (ret)
+			return ret;
 	}
 
 	if (IS_ENABLED(CONFIG_OF) && dev->of_node) {
@@ -662,12 +674,7 @@ static void davinci_mdio_remove(struct platform_device *pdev)
 {
 	struct davinci_mdio_data *data = platform_get_drvdata(pdev);
 
-	if (data->bus) {
-		mdiobus_unregister(data->bus);
-
-		if (data->manual_mode)
-			free_mdio_bitbang(data->bus);
-	}
+	mdiobus_unregister(data->bus);
 
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);

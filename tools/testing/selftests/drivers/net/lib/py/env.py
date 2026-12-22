@@ -93,18 +93,18 @@ class NetDrvEnv(NetDrvEnvBase):
     """
     Class for a single NIC / host env, with no remote end
     """
-    def __init__(self, src_path, nsim_test=None, **kwargs):
+    def __init__(self, src_path, sw_test=None, **kwargs):
         super().__init__(src_path)
 
         self._ns = None
 
         if 'NETIF' in self.env:
-            if nsim_test is True:
+            if sw_test is True:
                 raise KsftXfailEx("Test only works on netdevsim")
 
             self.dev = ip("-d link show dev " + self.env['NETIF'], json=True)[0]
         else:
-            if nsim_test is False:
+            if sw_test is False:
                 raise KsftXfailEx("Test does not work on netdevsim")
 
             self._ns = NetdevSimDev(**kwargs)
@@ -125,15 +125,20 @@ class NetDrvEpEnv(NetDrvEnvBase):
     which can be used to send traffic in.
 
     For local testing it creates two network namespaces and a pair
-    of netdevsim devices.
+    of sw_drv devices, netdevsim by default or veth. The sw_drv
+    attribute holds the driver of that pair, and is None with NETIF.
     """
 
     # Network prefixes used for local tests
-    nsim_v4_pfx = "192.0.2."
-    nsim_v6_pfx = "2001:db8::"
+    sw_v4_pfx = "192.0.2."
+    sw_v6_pfx = "2001:db8::"
 
-    def __init__(self, src_path, nsim_test=None, queue_count=None):
+    def __init__(self, src_path, sw_test=None, queue_count=None,
+                 sw_drv="netdevsim"):
         super().__init__(src_path)
+
+        if sw_drv not in ("netdevsim", "veth"):
+            raise ValueError(f"Unsupported sw_drv: {sw_drv}")
 
         self._stats_settle_time = None
         self._queue_count = queue_count
@@ -144,13 +149,15 @@ class NetDrvEpEnv(NetDrvEnvBase):
         self._netns = None
         self._ns = None
         self._ns_peer = None
+        self._veth = None
+        self.sw_drv = None
 
         self.addr_v        = { "4": None, "6": None }
         self.remote_addr_v = { "4": None, "6": None }
 
         if "NETIF" in self.env:
-            if nsim_test is True:
-                raise KsftXfailEx("Test only works on netdevsim")
+            if sw_test is True:
+                raise KsftXfailEx(f"Test only works on {sw_drv}")
             self._check_env()
 
             self.dev = ip("-d link show dev " + self.env['NETIF'], json=True)[0]
@@ -162,17 +169,21 @@ class NetDrvEpEnv(NetDrvEnvBase):
             kind = self.env["REMOTE_TYPE"]
             args = self.env["REMOTE_ARGS"]
         else:
-            if nsim_test is False:
-                raise KsftXfailEx("Test does not work on netdevsim")
+            if sw_test is False:
+                raise KsftXfailEx(f"Test does not work on {sw_drv}")
 
-            self.create_local()
+            self.sw_drv = sw_drv
+            if sw_drv == "veth":
+                self.create_local_veth()
+                self.dev = ip("-d link show dev " + self._veth, json=True)[0]
+            else:
+                self.create_local()
+                self.dev = self._ns.nsims[0].dev
 
-            self.dev = self._ns.nsims[0].dev
-
-            self.addr_v["4"] = self.nsim_v4_pfx + "1"
-            self.addr_v["6"] = self.nsim_v6_pfx + "1"
-            self.remote_addr_v["4"] = self.nsim_v4_pfx + "2"
-            self.remote_addr_v["6"] = self.nsim_v6_pfx + "2"
+            self.addr_v["4"] = self.sw_v4_pfx + "1"
+            self.addr_v["6"] = self.sw_v6_pfx + "1"
+            self.remote_addr_v["4"] = self.sw_v4_pfx + "2"
+            self.remote_addr_v["6"] = self.sw_v6_pfx + "2"
             kind = "netns"
             args = self._netns.name
 
@@ -208,13 +219,34 @@ class NetDrvEpEnv(NetDrvEnvBase):
             NetdevSimDev.ctrl_write('link_device',
                                     f'{nsfd0.fileno()}:{ifi0} {nsfd1.fileno()}:{ifi1}')
 
-        ip(f"   addr add dev {self._ns.nsims[0].ifname} {self.nsim_v4_pfx}1/24")
-        ip(f"-6 addr add dev {self._ns.nsims[0].ifname} {self.nsim_v6_pfx}1/64 nodad")
-        ip(f"   link set dev {self._ns.nsims[0].ifname} up")
+        self._setup_sw_ifaces(self._ns.nsims[0].ifname,
+                              self._ns_peer.nsims[0].ifname)
 
-        ip(f"   addr add dev {self._ns_peer.nsims[0].ifname} {self.nsim_v4_pfx}2/24", ns=self._netns)
-        ip(f"-6 addr add dev {self._ns_peer.nsims[0].ifname} {self.nsim_v6_pfx}2/64 nodad", ns=self._netns)
-        ip(f"   link set dev {self._ns_peer.nsims[0].ifname} up", ns=self._netns)
+    def create_local_veth(self):
+        """Create a veth pair, with the peer in a network namespace."""
+        self._netns = NetNS()
+
+        queues = ""
+        if self._queue_count:
+            queues = (f" numtxqueues {self._queue_count}"
+                      f" numrxqueues {self._queue_count}")
+        # The peer takes the same name in its own network namespace.
+        veth = "veth" + self._netns.name
+        ip(f"link add {veth}{queues} type veth "
+           f"peer name {veth}{queues} netns {self._netns.name}")
+        self._veth = veth
+
+        self._setup_sw_ifaces(veth, veth)
+
+    def _setup_sw_ifaces(self, ifname, peer_ifname):
+        """Address and bring up a local interface and its peer in _netns."""
+        ip(f"   addr add dev {ifname} {self.sw_v4_pfx}1/24")
+        ip(f"-6 addr add dev {ifname} {self.sw_v6_pfx}1/64 nodad")
+        ip(f"   link set dev {ifname} up")
+
+        ip(f"   addr add dev {peer_ifname} {self.sw_v4_pfx}2/24", ns=self._netns)
+        ip(f"-6 addr add dev {peer_ifname} {self.sw_v6_pfx}2/64 nodad", ns=self._netns)
+        ip(f"   link set dev {peer_ifname} up", ns=self._netns)
 
     def _check_env(self):
         vars_needed = [
@@ -278,6 +310,9 @@ class NetDrvEpEnv(NetDrvEnvBase):
         if self._ns_peer:
             self._ns_peer.remove()
             self._ns_peer = None
+        if self._veth:
+            cmd(f"ip link del dev {self._veth}", fail=False)
+            self._veth = None
         if self._netns:
             del self._netns
             self._netns = None

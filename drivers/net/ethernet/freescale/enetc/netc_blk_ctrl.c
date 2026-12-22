@@ -32,12 +32,11 @@
 #define  IO_VAR(port, var)		(((var) & 0xf) << ((port) << 2))
 
 #define IMX95_CFG_LINK_MII_PROT		0x4
-#define CFG_LINK_MII_PORT_0		GENMASK(3, 0)
-#define CFG_LINK_MII_PORT_1		GENMASK(7, 4)
 #define  MII_PROT_MII			0x0
 #define  MII_PROT_RMII			0x1
 #define  MII_PROT_RGMII			0x2
 #define  MII_PROT_SERIAL		0x3
+#define  MII_PROT_MASK(port)		(GENMASK(3, 0) << ((port) << 2))
 #define  MII_PROT(port, prot)		(((prot) & 0xf) << ((port) << 2))
 
 #define IMX95_CFG_LINK_PCS_PROT(a)	(0x8 + (a) * 4)
@@ -67,6 +66,8 @@
 #define IERB_EMDIOFAUXR			0x344
 #define IERB_T0FAUXR			0x444
 #define IERB_ETBCR(a)			(0x300c + 0x100 * (a))
+#define IERB_ETXHPTBCR(a)		(0x3070 + 0x100 * (a))
+#define IERB_ETXLPTBCR(a)		(0x3074 + 0x100 * (a))
 #define IERB_LBCR(a)			(0x1010 + 0x40 * (a))
 #define  LBCR_MDIO_PHYAD_PRTAD(addr)	(((addr) & 0x1f) << 8)
 
@@ -85,9 +86,14 @@
 #define IMX94_TIMER0_BUS_DEVFN		0x1
 #define IMX94_TIMER1_BUS_DEVFN		0x101
 #define IMX94_TIMER2_BUS_DEVFN		0x181
-#define IMX94_ENETC0_LINK		3
-#define IMX94_ENETC1_LINK		4
-#define IMX94_ENETC2_LINK		5
+
+#define IMX952_ENETC0_BUS_DEVFN		0x0
+#define IMX952_ENETC1_BUS_DEVFN		0x100
+#define IMX952_TX_BYTE_CREDIT		0xc35
+
+#define NETC_ENETC_LINK(a)		(a)
+/* On i.MX94, links 0 to 2 are switch ports. */
+#define IMX94_ENETC_LINK(a)		(3 + (a))
 
 #define NETC_ENETC_ID(a)		(a)
 #define NETC_TIMER_ID(a)		(a)
@@ -95,8 +101,15 @@
 /* Flags for different platforms */
 #define NETC_HAS_NETCMIX		BIT(0)
 
+struct netc_enetc_link {
+	u32 bus_devfn;
+	u8 link_id;
+};
+
 struct netc_devinfo {
 	u32 flags;
+	const struct netc_enetc_link *links;
+	unsigned int num_links;
 	int (*netcmix_init)(struct platform_device *pdev);
 	int (*ierb_init)(struct platform_device *pdev);
 };
@@ -156,18 +169,43 @@ static int netc_get_link_mii_protocol(phy_interface_t interface)
 	}
 }
 
-static int imx95_netcmix_init(struct platform_device *pdev)
+static int netc_of_get_link_mii_protocol(struct device_node *np)
 {
-	struct netc_blk_ctrl *priv = platform_get_drvdata(pdev);
-	struct device_node *np = pdev->dev.of_node;
 	phy_interface_t interface;
-	int bus_devfn, mii_proto;
-	u32 val;
-	int err;
 
-	/* Default setting of MII protocol */
-	val = MII_PROT(0, MII_PROT_RGMII) | MII_PROT(1, MII_PROT_RGMII) |
-	      MII_PROT(2, MII_PROT_SERIAL);
+	/* The node may be disabled and does not have a 'phy-mode'
+	 * or 'phy-connection-type' property.
+	 */
+	if (of_get_phy_mode(np, &interface))
+		return -ENODEV;
+
+	return netc_get_link_mii_protocol(interface);
+}
+
+static int netc_of_get_enetc_link_id(struct netc_blk_ctrl *priv,
+				     struct device_node *np)
+{
+	const struct netc_devinfo *devinfo = priv->devinfo;
+	unsigned int i;
+	int bus_devfn;
+
+	bus_devfn = netc_of_pci_get_bus_devfn(np);
+	if (bus_devfn < 0)
+		return bus_devfn;
+
+	for (i = 0; i < devinfo->num_links; i++) {
+		if (devinfo->links[i].bus_devfn == bus_devfn)
+			return devinfo->links[i].link_id;
+	}
+
+	return -EINVAL;
+}
+
+static int imx95_netcmix_get_mii_prot(struct netc_blk_ctrl *priv, u32 *val)
+{
+	struct device_node *np = priv->pdev->dev.of_node;
+	int link_id, mii_proto;
+	u32 reg = *val;
 
 	/* Update the link MII protocol through parsing phy-mode */
 	for_each_available_child_of_node_scoped(np, child) {
@@ -175,35 +213,39 @@ static int imx95_netcmix_init(struct platform_device *pdev)
 			if (!of_device_is_compatible(gchild, "pci1131,e101"))
 				continue;
 
-			bus_devfn = netc_of_pci_get_bus_devfn(gchild);
-			if (bus_devfn < 0)
-				return -EINVAL;
+			link_id = netc_of_get_enetc_link_id(priv, gchild);
+			if (link_id < 0)
+				return link_id;
 
-			if (bus_devfn == IMX95_ENETC2_BUS_DEVFN)
+			mii_proto = netc_of_get_link_mii_protocol(gchild);
+			if (mii_proto == -ENODEV)
 				continue;
-
-			err = of_get_phy_mode(gchild, &interface);
-			if (err)
-				continue;
-
-			mii_proto = netc_get_link_mii_protocol(interface);
 			if (mii_proto < 0)
-				return -EINVAL;
+				return mii_proto;
 
-			switch (bus_devfn) {
-			case IMX95_ENETC0_BUS_DEVFN:
-				val = u32_replace_bits(val, mii_proto,
-						       CFG_LINK_MII_PORT_0);
-				break;
-			case IMX95_ENETC1_BUS_DEVFN:
-				val = u32_replace_bits(val, mii_proto,
-						       CFG_LINK_MII_PORT_1);
-				break;
-			default:
-				return -EINVAL;
-			}
+			reg &= ~MII_PROT_MASK(link_id);
+			reg |= MII_PROT(link_id, mii_proto);
 		}
 	}
+
+	*val = reg;
+
+	return 0;
+}
+
+static int imx95_netcmix_init(struct platform_device *pdev)
+{
+	struct netc_blk_ctrl *priv = platform_get_drvdata(pdev);
+	u32 val;
+	int err;
+
+	/* Default setting of MII protocol */
+	val = MII_PROT(0, MII_PROT_RGMII) | MII_PROT(1, MII_PROT_RGMII) |
+	      MII_PROT(2, MII_PROT_SERIAL);
+
+	err = imx95_netcmix_get_mii_prot(priv, &val);
+	if (err)
+		return err;
 
 	/* Configure Link I/O variant */
 	netc_reg_write(priv->netcmix, IMX95_CFG_LINK_IO_VAR,
@@ -216,37 +258,15 @@ static int imx95_netcmix_init(struct platform_device *pdev)
 	return 0;
 }
 
-static int imx94_enetc_get_link_id(struct device_node *np)
-{
-	int bus_devfn = netc_of_pci_get_bus_devfn(np);
-
-	/* Parse ENETC link number */
-	switch (bus_devfn) {
-	case IMX94_ENETC0_BUS_DEVFN:
-		return IMX94_ENETC0_LINK;
-	case IMX94_ENETC1_BUS_DEVFN:
-		return IMX94_ENETC1_LINK;
-	case IMX94_ENETC2_BUS_DEVFN:
-		return IMX94_ENETC2_LINK;
-	default:
-		return -EINVAL;
-	}
-}
-
 static int imx94_link_config(struct netc_blk_ctrl *priv,
 			     struct device_node *np, int link_id)
 {
-	phy_interface_t interface;
 	int mii_proto;
 	u32 val;
 
-	/* The node may be disabled and does not have a 'phy-mode'
-	 * or 'phy-connection-type' property.
-	 */
-	if (of_get_phy_mode(np, &interface))
+	mii_proto = netc_of_get_link_mii_protocol(np);
+	if (mii_proto == -ENODEV)
 		return 0;
-
-	mii_proto = netc_get_link_mii_protocol(interface);
 	if (mii_proto < 0)
 		return mii_proto;
 
@@ -264,12 +284,12 @@ static int imx94_enetc_link_config(struct netc_blk_ctrl *priv,
 				   struct device_node *np,
 				   bool *enetc0_en)
 {
-	int link_id = imx94_enetc_get_link_id(np);
+	int link_id = netc_of_get_enetc_link_id(priv, np);
 
 	if (link_id < 0)
 		return link_id;
 
-	if (link_id == IMX94_ENETC0_LINK && of_device_is_available(np))
+	if (link_id == IMX94_ENETC_LINK(0) && of_device_is_available(np))
 		*enetc0_en = true;
 
 	return imx94_link_config(priv, np, link_id);
@@ -368,6 +388,24 @@ static int imx94_netcmix_init(struct platform_device *pdev)
 	return 0;
 }
 
+static int imx952_netcmix_init(struct platform_device *pdev)
+{
+	struct netc_blk_ctrl *priv = platform_get_drvdata(pdev);
+	u32 val;
+	int err;
+
+	/* Default setting of MII protocol */
+	val = MII_PROT(0, MII_PROT_RGMII) | MII_PROT(1, MII_PROT_RGMII);
+
+	err = imx95_netcmix_get_mii_prot(priv, &val);
+	if (err)
+		return err;
+
+	netc_reg_write(priv->netcmix, IMX95_CFG_LINK_MII_PROT, val);
+
+	return 0;
+}
+
 static bool netc_ierb_is_locked(struct netc_blk_ctrl *priv)
 {
 	return !!(netc_reg_read(priv->prb, PRB_NETCRR) & NETCRR_LOCK);
@@ -462,13 +500,57 @@ static int netc_get_emdio_phy_mask(struct device_node *np, u32 *phy_mask)
 	return 0;
 }
 
-static int imx95_enetc_mdio_phyaddr_config(struct platform_device *pdev)
+static int netc_port_mdio_phyaddr_config(struct netc_blk_ctrl *priv,
+					 struct device_node *np,
+					 u32 link_id, u32 phy_mask)
+{
+	struct device *dev = &priv->pdev->dev;
+	int addr;
+
+	addr = netc_get_phy_addr(np);
+	if (addr < 0) {
+		if (addr == -ENODEV)
+			return 0;
+
+		dev_err(dev, "Failed to get PHY address for %pOF: %d\n",
+			np, addr);
+		return addr;
+	}
+
+	if (phy_mask & BIT(addr)) {
+		dev_err(dev, "PHY address %d for %pOF conflicts with EMDIO\n",
+			addr, np);
+		return -EINVAL;
+	}
+
+	netc_reg_write(priv->ierb, IERB_LBCR(link_id),
+		       LBCR_MDIO_PHYAD_PRTAD(addr));
+
+	return 0;
+}
+
+static int netc_enetc_mdio_phyaddr_config(struct netc_blk_ctrl *priv,
+					  struct device_node *np,
+					  u32 phy_mask)
+{
+	int link_id;
+
+	link_id = netc_of_get_enetc_link_id(priv, np);
+	if (link_id < 0) {
+		dev_err(&priv->pdev->dev, "Failed to get link ID\n");
+		return link_id;
+	}
+
+	return netc_port_mdio_phyaddr_config(priv, np, link_id, phy_mask);
+}
+
+static int netc_ierb_enetc_mdio_phyaddr_config(struct platform_device *pdev)
 {
 	struct netc_blk_ctrl *priv = platform_get_drvdata(pdev);
 	struct device_node *np = pdev->dev.of_node;
 	struct device *dev = &pdev->dev;
-	int bus_devfn, addr, err;
 	u32 phy_mask = 0;
+	int err;
 
 	err = netc_get_emdio_phy_mask(np, &phy_mask);
 	if (err) {
@@ -485,43 +567,10 @@ static int imx95_enetc_mdio_phyaddr_config(struct platform_device *pdev)
 			if (!of_device_is_compatible(gchild, "pci1131,e101"))
 				continue;
 
-			bus_devfn = netc_of_pci_get_bus_devfn(gchild);
-			if (bus_devfn < 0) {
-				dev_err(dev, "Failed to get BDF number\n");
-				return bus_devfn;
-			}
-
-			addr = netc_get_phy_addr(gchild);
-			if (addr < 0) {
-				if (addr == -ENODEV)
-					continue;
-
-				dev_err(dev, "Failed to get PHY address\n");
-				return addr;
-			}
-
-			if (phy_mask & BIT(addr)) {
-				dev_err(dev,
-					"Find same PHY address in EMDIO and ENETC node\n");
-				return -EINVAL;
-			}
-
-			switch (bus_devfn) {
-			case IMX95_ENETC0_BUS_DEVFN:
-				netc_reg_write(priv->ierb, IERB_LBCR(0),
-					       LBCR_MDIO_PHYAD_PRTAD(addr));
-				break;
-			case IMX95_ENETC1_BUS_DEVFN:
-				netc_reg_write(priv->ierb, IERB_LBCR(1),
-					       LBCR_MDIO_PHYAD_PRTAD(addr));
-				break;
-			case IMX95_ENETC2_BUS_DEVFN:
-				netc_reg_write(priv->ierb, IERB_LBCR(2),
-					       LBCR_MDIO_PHYAD_PRTAD(addr));
-				break;
-			default:
-				break;
-			}
+			err = netc_enetc_mdio_phyaddr_config(priv, gchild,
+							     phy_mask);
+			if (err)
+				return err;
 		}
 	}
 
@@ -555,7 +604,7 @@ static int imx95_ierb_init(struct platform_device *pdev)
 	/* NETC TIMER */
 	netc_reg_write(priv->ierb, IERB_T0FAUXR, 7);
 
-	return imx95_enetc_mdio_phyaddr_config(pdev);
+	return netc_ierb_enetc_mdio_phyaddr_config(pdev);
 }
 
 static int imx94_get_enetc_id(struct device_node *np)
@@ -630,54 +679,6 @@ end:
 	return 0;
 }
 
-static int imx94_enetc_mdio_phyaddr_config(struct netc_blk_ctrl *priv,
-					   struct device_node *np,
-					   u32 phy_mask)
-{
-	struct device *dev = &priv->pdev->dev;
-	int bus_devfn, addr;
-
-	bus_devfn = netc_of_pci_get_bus_devfn(np);
-	if (bus_devfn < 0) {
-		dev_err(dev, "Failed to get BDF number\n");
-		return bus_devfn;
-	}
-
-	addr = netc_get_phy_addr(np);
-	if (addr < 0) {
-		if (addr == -ENODEV)
-			return 0;
-
-		dev_err(dev, "Failed to get PHY address\n");
-		return addr;
-	}
-
-	if (phy_mask & BIT(addr)) {
-		dev_err(dev,
-			"Find same PHY address in EMDIO and ENETC node\n");
-		return -EINVAL;
-	}
-
-	switch (bus_devfn) {
-	case IMX94_ENETC0_BUS_DEVFN:
-		netc_reg_write(priv->ierb, IERB_LBCR(IMX94_ENETC0_LINK),
-			       LBCR_MDIO_PHYAD_PRTAD(addr));
-		break;
-	case IMX94_ENETC1_BUS_DEVFN:
-		netc_reg_write(priv->ierb, IERB_LBCR(IMX94_ENETC1_LINK),
-			       LBCR_MDIO_PHYAD_PRTAD(addr));
-		break;
-	case IMX94_ENETC2_BUS_DEVFN:
-		netc_reg_write(priv->ierb, IERB_LBCR(IMX94_ENETC2_LINK),
-			       LBCR_MDIO_PHYAD_PRTAD(addr));
-		break;
-	default:
-		break;
-	}
-
-	return 0;
-}
-
 static int imx94_ierb_enetc_init(struct netc_blk_ctrl *priv,
 				 struct device_node *np,
 				 u32 phy_mask)
@@ -688,37 +689,18 @@ static int imx94_ierb_enetc_init(struct netc_blk_ctrl *priv,
 	if (err)
 		return err;
 
-	return imx94_enetc_mdio_phyaddr_config(priv, np, phy_mask);
+	return netc_enetc_mdio_phyaddr_config(priv, np, phy_mask);
 }
 
 static int imx94_switch_mdio_phyaddr_config(struct netc_blk_ctrl *priv,
 					    struct device_node *np,
 					    u32 port_id, u32 phy_mask)
 {
-	int addr;
-
 	/* The switch has 3 external ports at most */
 	if (port_id > 2)
 		return 0;
 
-	addr = netc_get_phy_addr(np);
-	if (addr < 0) {
-		if (addr == -ENODEV)
-			return 0;
-
-		return addr;
-	}
-
-	if (phy_mask & BIT(addr)) {
-		dev_err(&priv->pdev->dev,
-			"Found same PHY address in EMDIO and switch node\n");
-		return -EINVAL;
-	}
-
-	netc_reg_write(priv->ierb, IERB_LBCR(port_id),
-		       LBCR_MDIO_PHYAD_PRTAD(addr));
-
-	return 0;
+	return netc_port_mdio_phyaddr_config(priv, np, port_id, phy_mask);
 }
 
 static int imx94_ierb_switch_init(struct netc_blk_ctrl *priv,
@@ -781,6 +763,19 @@ static int imx94_ierb_init(struct platform_device *pdev)
 	}
 
 	return 0;
+}
+
+static int imx952_ierb_init(struct platform_device *pdev)
+{
+	struct netc_blk_ctrl *priv = platform_get_drvdata(pdev);
+
+	/* The reset value of ENETC 0 Tx byte credits is too small for
+	 * jumbo frames, so use the same value as ENETC 1.
+	 */
+	netc_reg_write(priv->ierb, IERB_ETXHPTBCR(0), IMX952_TX_BYTE_CREDIT);
+	netc_reg_write(priv->ierb, IERB_ETXLPTBCR(0), IMX952_TX_BYTE_CREDIT);
+
+	return netc_ierb_enetc_mdio_phyaddr_config(pdev);
 }
 
 static int netc_ierb_init(struct platform_device *pdev)
@@ -870,21 +865,51 @@ static int netc_prb_check_error(struct netc_blk_ctrl *priv)
 	return 0;
 }
 
+static const struct netc_enetc_link imx95_links[] = {
+	{ IMX95_ENETC0_BUS_DEVFN, NETC_ENETC_LINK(0) },
+	{ IMX95_ENETC1_BUS_DEVFN, NETC_ENETC_LINK(1) },
+	{ IMX95_ENETC2_BUS_DEVFN, NETC_ENETC_LINK(2) },
+};
+
+static const struct netc_enetc_link imx94_links[] = {
+	{ IMX94_ENETC0_BUS_DEVFN, IMX94_ENETC_LINK(0) },
+	{ IMX94_ENETC1_BUS_DEVFN, IMX94_ENETC_LINK(1) },
+	{ IMX94_ENETC2_BUS_DEVFN, IMX94_ENETC_LINK(2) },
+};
+
+static const struct netc_enetc_link imx952_links[] = {
+	{ IMX952_ENETC0_BUS_DEVFN, NETC_ENETC_LINK(0) },
+	{ IMX952_ENETC1_BUS_DEVFN, NETC_ENETC_LINK(1) },
+};
+
 static const struct netc_devinfo imx95_devinfo = {
 	.flags = NETC_HAS_NETCMIX,
+	.links = imx95_links,
+	.num_links = ARRAY_SIZE(imx95_links),
 	.netcmix_init = imx95_netcmix_init,
 	.ierb_init = imx95_ierb_init,
 };
 
 static const struct netc_devinfo imx94_devinfo = {
 	.flags = NETC_HAS_NETCMIX,
+	.links = imx94_links,
+	.num_links = ARRAY_SIZE(imx94_links),
 	.netcmix_init = imx94_netcmix_init,
 	.ierb_init = imx94_ierb_init,
+};
+
+static const struct netc_devinfo imx952_devinfo = {
+	.flags = NETC_HAS_NETCMIX,
+	.links = imx952_links,
+	.num_links = ARRAY_SIZE(imx952_links),
+	.netcmix_init = imx952_netcmix_init,
+	.ierb_init = imx952_ierb_init,
 };
 
 static const struct of_device_id netc_blk_ctrl_match[] = {
 	{ .compatible = "nxp,imx95-netc-blk-ctrl", .data = &imx95_devinfo },
 	{ .compatible = "nxp,imx94-netc-blk-ctrl", .data = &imx94_devinfo },
+	{ .compatible = "nxp,imx952-netc-blk-ctrl", .data = &imx952_devinfo },
 	{},
 };
 MODULE_DEVICE_TABLE(of, netc_blk_ctrl_match);
