@@ -273,8 +273,7 @@ int omap_vout_prepare_vrfb(struct omap_vout_device *vout,
 		return -EINVAL;
 	}
 
-	tx->callback = omap_vout_vrfb_dma_tx_callback;
-	tx->callback_param = &vout->vrfb_dma_tx;
+	dmaengine_desc_set_callback(tx, omap_vout_vrfb_dma_tx_callback, NULL, &vout->vrfb_dma_tx);
 
 	cookie = dmaengine_submit(tx);
 	if (dma_submit_error(cookie)) {

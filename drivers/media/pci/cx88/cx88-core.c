@@ -522,6 +522,9 @@ void cx88_wakeup(struct cx88_core *core,
 {
 	struct cx88_buffer *buf;
 
+	if (list_empty(&q->active))
+		return;
+
 	buf = list_entry(q->active.next,
 			 struct cx88_buffer, list);
 	buf->vb.vb2_buf.timestamp = ktime_get_ns();

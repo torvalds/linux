@@ -6,6 +6,7 @@ config VIDEO_INTEL_CVS
 	depends on IPU_BRIDGE || !IPU_BRIDGE
 	default VIDEO_INTEL_IPU6
 	select MEDIA_CONTROLLER
+	select NVMEM
 	select VIDEO_V4L2_SUBDEV_API
 	select V4L2_FWNODE
 	help

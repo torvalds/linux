@@ -976,7 +976,7 @@ static int ivtv_probe(struct pci_dev *pdev, const struct pci_device_id *pci_id)
 	}
 	retval = cx2341x_handler_init(&itv->cxhdl, 50);
 	if (retval)
-		goto err;
+		goto free_worker;
 	itv->v4l2_dev.ctrl_handler = &itv->cxhdl.hdl;
 	itv->cxhdl.ops = &ivtv_cxhdl_ops;
 	itv->cxhdl.priv = itv;

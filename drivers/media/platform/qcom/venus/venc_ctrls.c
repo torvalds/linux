@@ -40,7 +40,7 @@ static int venc_calc_bpframes(u32 gop_size, u32 conseq_b, u32 *bf, u32 *pf)
 
 	b = p = half;
 
-	for (; b <= gop_size - 1; b++, p--) {
+	for (; b <= gop_size - 1 && p; b++, p--) {
 		if (b % p)
 			continue;
 

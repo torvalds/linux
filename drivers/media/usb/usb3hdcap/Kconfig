@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_USB3HDCAP
+	tristate "StarTech USB3HDCAP video capture support"
+	depends on VIDEO_DEV && I2C && SND
+	depends on GPIOLIB && PM
+	select SND_PCM
+	select VIDEOBUF2_VMALLOC
+	select VIDEO_MST3367
+	select VIDEO_TW9900
+	help
+	  This is a video4linux2 driver for the StarTech USB3HDCAP and
+	  Micomsoft XCAPTURE-1 USB 3.0 HD video capture devices.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called usb3hdcap

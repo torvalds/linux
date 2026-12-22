@@ -192,6 +192,16 @@ logical address types are already defined will return with error ``EBUSY``.
       - If this flag is set, then the CEC device failed to claim a free logical
         address and is in the unconfigured state. This can never happen if
 	``CEC_LOG_ADDRS_FL_ALLOW_UNREG_FALLBACK`` was set as well.
+    * .. _`CEC-LOG-ADDRS-FL-HPD-PRESENT`:
+
+      - ``CEC_LOG_ADDRS_FL_HPD_PRESENT``
+      - 16
+      - If this flag is set, then the HPD (Hotplug Detect) is present. This
+	 helps tell apart the case where the Physical Address is f.f.f.f
+	 because no HPD is present, and the case where it is f.f.f.f because the
+	 EDID does not provide a valid Physical Address. This flag can only be
+	 used if ``CEC_CAP_HAS_HPD_PRESENT`` is set in the adapter
+	 capabilities.
 
 .. tabularcolumns:: |p{7.8cm}|p{1.0cm}|p{8.5cm}|
 

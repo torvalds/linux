@@ -832,16 +832,18 @@ static int pxa_init_dma_channel(struct pxa_camera_dev *pcdev,
 		goto fail;
 	}
 
-	tx->callback_param = pcdev;
 	switch (channel) {
 	case 0:
-		tx->callback = pxa_camera_dma_irq_y;
+		dmaengine_desc_set_callback(tx, pxa_camera_dma_irq_y, NULL,
+					    pcdev);
 		break;
 	case 1:
-		tx->callback = pxa_camera_dma_irq_u;
+		dmaengine_desc_set_callback(tx, pxa_camera_dma_irq_u, NULL,
+					    pcdev);
 		break;
 	case 2:
-		tx->callback = pxa_camera_dma_irq_v;
+		dmaengine_desc_set_callback(tx, pxa_camera_dma_irq_v, NULL,
+					    pcdev);
 		break;
 	}
 
@@ -901,7 +903,7 @@ static void pxa_dma_add_tail_buf(struct pxa_camera_dev *pcdev,
 		buf->cookie[i] = dmaengine_submit(buf->descs[i]);
 		dev_dbg(pcdev_to_dev(pcdev),
 			"%s (channel=%d) : submit vb=%p cookie=%d\n",
-			__func__, i, buf, buf->descs[i]->cookie);
+			__func__, i, buf, buf->cookie[i]);
 	}
 }
 
@@ -1160,6 +1162,11 @@ static void pxa_camera_eof_bh_work(struct work_struct *t)
 	/* Reset the FIFOs */
 	cifr = __raw_readl(pcdev->base + CIFR) | CIFR_RESET_F;
 	__raw_writel(cifr, pcdev->base + CIFR);
+
+	if (list_empty(&pcdev->capture)) {
+		pxa_camera_stop_capture(pcdev);
+		return;
+	}
 
 	pcdev->active = list_first_entry(&pcdev->capture,
 					 struct pxa_buffer, queue);

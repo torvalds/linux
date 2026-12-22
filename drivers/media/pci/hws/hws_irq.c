@@ -154,8 +154,17 @@ static void hws_video_handle_vdone(struct hws_video *v)
 			ch, done, vb2v->sequence, v->half_seen,
 			v->last_buf_half_toggle);
 
-		if (!promoted)
-			v->active = NULL;	/* channel no longer owns this buffer */
+		if (!promoted) {
+			/*
+			 * The monitor kthread may have re-armed v->active
+			 * while we were completing the buffer; only clear it
+			 * if it still points at the buffer we finished.
+			 */
+			spin_lock_irqsave(&v->irq_lock, flags);
+			if (v->active == done)
+				v->active = NULL;
+			spin_unlock_irqrestore(&v->irq_lock, flags);
+		}
 		vb2_buffer_done(&vb2v->vb2_buf, VB2_BUF_STATE_DONE);
 	}
 

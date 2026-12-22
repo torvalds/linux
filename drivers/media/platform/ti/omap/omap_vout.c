@@ -1436,6 +1436,8 @@ static int __init omap_vout_setup_video_bufs(struct platform_device *pdev,
 	return ret;
 }
 
+static void omap_vout_cleanup_device(struct omap_vout_device *vout);
+
 /* Create video out devices */
 static int __init omap_vout_create_video_devices(struct platform_device *pdev)
 {
@@ -1455,7 +1457,8 @@ static int __init omap_vout_create_video_devices(struct platform_device *pdev)
 		vout = kzalloc_obj(struct omap_vout_device);
 		if (!vout) {
 			dev_err(&pdev->dev, ": could not allocate memory\n");
-			return -ENOMEM;
+			ret = -ENOMEM;
+			goto error_previous;
 		}
 
 		vout->vid = k;
@@ -1490,6 +1493,8 @@ static int __init omap_vout_create_video_devices(struct platform_device *pdev)
 			goto error;
 		}
 
+		vfd = vout->vfd;
+
 		/* Allocate default number of buffers for the video streaming
 		 * and reserve the VRFB space for rotation
 		 */
@@ -1500,7 +1505,6 @@ static int __init omap_vout_create_video_devices(struct platform_device *pdev)
 
 		/* Register the Video device with V4L2
 		 */
-		vfd = vout->vfd;
 		if (video_register_device(vfd, VFL_TYPE_VIDEO, -1) < 0) {
 			dev_err(&pdev->dev,
 				": Could not register Video for Linux device\n");
@@ -1524,6 +1528,12 @@ error1:
 		video_device_release(vfd);
 error:
 		kfree(vout);
+		vid_dev->vouts[k] = NULL;
+error_previous:
+		while (k--) {
+			omap_vout_cleanup_device(vid_dev->vouts[k]);
+			vid_dev->vouts[k] = NULL;
+		}
 		return ret;
 	}
 

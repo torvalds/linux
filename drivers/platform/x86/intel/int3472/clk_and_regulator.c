@@ -10,6 +10,9 @@
 #include <linux/regulator/driver.h>
 #include <linux/slab.h>
 
+#include <asm/cpu_device_id.h>
+#include <asm/intel-family.h>
+
 /*
  * 82c0d13a-78c5-4244-9bb1-eb8b539a8d11
  * This _DSM GUID allows controlling the sensor clk when it is not controlled
@@ -18,6 +21,40 @@
 static const guid_t img_clk_guid =
 	GUID_INIT(0x82c0d13a, 0x78c5, 0x4244,
 		  0x9b, 0xb1, 0xeb, 0x8b, 0x53, 0x9a, 0x8d, 0x11);
+
+/*
+ * The third argument to the _DSM method selects the clock frequency. 1 is
+ * 19.2MHz everywhere. 24MHz is 0 where the frequency field is one bit wide
+ * (Tiger Lake, Jasper Lake, Alder Lake, Raptor Lake) and 3 where it is two
+ * bits wide (Meteor Lake and later).
+ */
+#define INT3472_DSM_CLK_FREQ_19M2	1
+#define INT3472_DSM_CLK_FREQ_24M	3
+#define INT3472_DSM_CLK_FREQ_24M_1BIT	0
+
+static const struct x86_cpu_id int3472_dsm_clk_freq_1bit_ids[] = {
+	X86_MATCH_VFM(INTEL_TIGERLAKE_L, NULL),
+	X86_MATCH_VFM(INTEL_TIGERLAKE, NULL),
+	X86_MATCH_VFM(INTEL_ATOM_TREMONT_L, NULL),
+	X86_MATCH_VFM(INTEL_ALDERLAKE, NULL),
+	X86_MATCH_VFM(INTEL_ALDERLAKE_L, NULL),
+	X86_MATCH_VFM(INTEL_ATOM_GRACEMONT, NULL),
+	X86_MATCH_VFM(INTEL_RAPTORLAKE, NULL),
+	X86_MATCH_VFM(INTEL_RAPTORLAKE_P, NULL),
+	X86_MATCH_VFM(INTEL_RAPTORLAKE_S, NULL),
+	{}
+};
+
+static u32 skl_int3472_dsm_clk_freq(struct int3472_clock *clk)
+{
+	if (clk->frequency != 24000000)
+		return INT3472_DSM_CLK_FREQ_19M2;
+
+	if (x86_match_cpu(int3472_dsm_clk_freq_1bit_ids))
+		return INT3472_DSM_CLK_FREQ_24M_1BIT;
+
+	return INT3472_DSM_CLK_FREQ_24M;
+}
 
 static void skl_int3472_enable_clk(struct int3472_clock *clk, int enable)
 {
@@ -35,7 +72,7 @@ static void skl_int3472_enable_clk(struct int3472_clock *clk, int enable)
 	args[1].integer.type = ACPI_TYPE_INTEGER;
 	args[1].integer.value = enable;
 	args[2].integer.type = ACPI_TYPE_INTEGER;
-	args[2].integer.value = 1;
+	args[2].integer.value = skl_int3472_dsm_clk_freq(clk);
 
 	argv4.type = ACPI_TYPE_PACKAGE;
 	argv4.package.count = 3;

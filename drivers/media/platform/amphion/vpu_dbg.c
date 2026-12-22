@@ -382,8 +382,12 @@ static ssize_t vpu_dbg_core_write(struct file *file,
 {
 	struct seq_file *s = file->private_data;
 	struct vpu_core *core = s->private;
+	int ret;
 
-	pm_runtime_resume_and_get(core->dev);
+	ret = pm_runtime_resume_and_get(core->dev);
+	if (ret < 0)
+		return ret;
+
 	mutex_lock(&core->lock);
 	if (vpu_iface_get_power_state(core) && !core->request_count) {
 		dev_info(core->dev, "reset\n");

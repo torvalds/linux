@@ -43,6 +43,23 @@ properties:
   ovdd-supply:
     description: I/O supply voltage
 
+  '#sound-dai-cells':
+    const: 0
+
+  ite,i2s-data-lanes:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 1
+    maxItems: 8
+    uniqueItems: true
+    items:
+      enum: [ 0, 1, 2, 3, 4, 5, 6, 7 ]
+    description:
+      I2S audio data pins (SD0 - SD7) that are connected to the audio
+      receiver, in HDMI channel-pair order. The first entry is the pin
+      carrying HDMI channels 1 and 2, the second the pin carrying channels 3
+      and 4, and so on. The bridge drives the I2S bit and frame clocks. If
+      the property is absent, only SD0 is connected.
+
   ports:
     $ref: /schemas/graph.yaml#/properties/ports
     properties:
@@ -111,6 +128,7 @@ required:
   - ovdd-supply
 
 allOf:
+  - $ref: /schemas/sound/dai-common.yaml#
   - if:
       properties:
         compatible:
@@ -131,7 +149,7 @@ allOf:
                   required:
                     - bus-type
 
-additionalProperties: false
+unevaluatedProperties: false
 
 examples:
   - |
@@ -142,9 +160,9 @@ examples:
       #address-cells = <1>;
       #size-cells = <0>;
 
-      hdmi-bridge@4c {
+      hdmi-bridge@59 {
         compatible = "ite,it6625";
-        reg = <0x4c>;
+        reg = <0x59>;
         interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
 
         reset-gpios = <&gpio 2 GPIO_ACTIVE_LOW>;
@@ -152,6 +170,9 @@ examples:
         vcc10-supply = <&vcc10_reg>;
         vdd33-supply = <&vdd33_reg>;
         ovdd-supply = <&ovdd_reg>;
+
+        #sound-dai-cells = <0>;
+        ite,i2s-data-lanes = <0 1 2 3>;
 
         ports {
           #address-cells = <1>;

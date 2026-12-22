@@ -1373,11 +1373,13 @@ static int imx214_parse_fwnode(struct imx214 *imx214)
 			break;
 	}
 
-	if (i == bus_cfg->nr_of_link_frequencies)
+	if (i == bus_cfg->nr_of_link_frequencies) {
 		ret = dev_err_probe(dev, -EINVAL,
 				    "link-frequencies %lld not supported, please review your DT\n",
 				    bus_cfg->nr_of_link_frequencies ?
 				    bus_cfg->link_frequencies[0] : 0);
+		goto error;
+	}
 
 	return 0;
 

@@ -2149,13 +2149,10 @@ static int ov5648_s_stream(struct v4l2_subdev *subdev, int enable)
 		state->streaming = !!enable;
 	mutex_unlock(&sensor->mutex);
 
-	if (ret)
-		return ret;
-
-	if (!enable)
+	if (!enable || ret)
 		pm_runtime_put(sensor->dev);
 
-	return 0;
+	return ret;
 }
 
 static const struct v4l2_subdev_video_ops ov5648_subdev_video_ops = {

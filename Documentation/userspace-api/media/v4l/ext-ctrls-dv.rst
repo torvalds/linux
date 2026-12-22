@@ -158,3 +158,39 @@ enum v4l2_dv_it_content_type -
     from a computer as opposed to content from a TV broadcast or an
     analog source. See ``V4L2_CID_DV_TX_IT_CONTENT_TYPE`` for the
     available content types.
+
+``V4L2_CID_DV_RX_AUDIO_SAMPLING_RATE (integer)``
+    Reads the sampling rate, in Hz, of the audio that is present on the
+    receiver's input. It is 0 if audio is present but the receiver cannot
+    determine the sampling rate. The value is only meaningful while
+    ``V4L2_CID_DV_RX_AUDIO_PRESENT`` is set. This read-only control is
+    applicable to HDMI and DisplayPort connectors.
+
+``V4L2_CID_DV_RX_AUDIO_PRESENT (boolean)``
+    Detects whether the receiver receives audio from the source. This
+    read-only control is applicable to HDMI and DisplayPort connectors.
+
+``V4L2_CID_DV_RX_AUDIO_TYPE``
+    (enum)
+
+enum v4l2_dv_rx_audio_type -
+    Reads how the source sends the audio that the receiver receives. It
+    describes the kind of audio stream, not the codec of compressed
+    audio. The value is only meaningful while
+    ``V4L2_CID_DV_RX_AUDIO_PRESENT`` is set. This read-only control is
+    applicable to HDMI and DisplayPort connectors. Possible values are:
+
+.. flat-table::
+    :header-rows:  0
+    :stub-columns: 0
+
+    * - ``V4L2_DV_RX_AUDIO_TYPE_LPCM``
+      - Linear PCM audio.
+    * - ``V4L2_DV_RX_AUDIO_TYPE_IEC61937``
+      - Compressed audio carried as IEC 61937 data, for example AC-3 or
+	DTS. The codec is identified by the IEC 61937 data itself.
+    * - ``V4L2_DV_RX_AUDIO_TYPE_HBR``
+      - High bit rate compressed audio, carried as IEC 61937 data in HDMI
+	High Bit Rate audio packets.
+    * - ``V4L2_DV_RX_AUDIO_TYPE_ONE_BIT``
+      - One bit audio (DSD).

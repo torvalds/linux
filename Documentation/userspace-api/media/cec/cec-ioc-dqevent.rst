@@ -224,6 +224,16 @@ it is guaranteed that the state did change in between the two events.
       - 2
       - Set if one or more events of the given event type have been dropped.
         This is an indication that the application cannot keep up.
+    * .. _`CEC-EVENT-FL-STATE-HPD-PRESENT`:
+
+      - ``CEC_EVENT_FL_STATE_HPD_PRESENT``
+      - 4
+      - Only set for the ``CEC_EVENT_STATE_CHANGE`` event type.
+        If this flag is set, then an HPD is present. This helps tell apart the
+        case where the Physical Address is f.f.f.f because no HPD (Hotplug
+        Detect) is present, and the case where it is f.f.f.f because the EDID
+        does not provide a valid Physical Address. This flag can only be used
+        if ``CEC_CAP_HAS_HPD_PRESENT`` is set in the adapter capabilities.
 
 
 Return Value

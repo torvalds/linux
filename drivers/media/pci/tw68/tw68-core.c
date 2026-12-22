@@ -394,9 +394,9 @@ static int tw68_resume(struct device *dev_d)
 
 	/*resume unfinished buffer(s)*/
 	spin_lock_irqsave(&dev->slock, flags);
-	buf = container_of(dev->active.next, struct tw68_buf, list);
-
-	tw68_video_start_dma(dev, buf);
+	buf = list_first_entry_or_null(&dev->active, struct tw68_buf, list);
+	if (buf)
+		tw68_video_start_dma(dev, buf);
 
 	spin_unlock_irqrestore(&dev->slock, flags);
 

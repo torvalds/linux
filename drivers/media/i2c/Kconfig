@@ -324,16 +324,49 @@ config VIDEO_IMX576
 config VIDEO_IMX678
 	tristate "Sony IMX678 sensor support"
 	depends on GPIOLIB
+	select VIDEO_SONY_STARVIS2
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX678 camera. This sensor is now supported by the common
+	  Sony Starvis 2 sensor driver.
+
+config VIDEO_IMX908
+	tristate "Sony IMX908 sensor support"
+	depends on GPIOLIB
 	select V4L2_CCI_I2C
 	help
 	  This is a Video4Linux2 sensor driver for the Sony
-	  IMX678 camera.
+	  IMX908 CMOS image sensor.
 
 	  To compile this driver as a module, choose M here: the
-	  module will be called imx678.
+	  module will be called imx908.
+
+config VIDEO_MIRA016
+	tristate "ams OSRAM MIRA016 sensor support"
+	depends on I2C && VIDEO_DEV
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the ams OSRAM
+	  MIRA016 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called mira016.
 
 config VIDEO_MAX9271_LIB
 	tristate
+
+config VIDEO_MIRA220
+	tristate "ams OSRAM MIRA220 sensor support"
+	depends on I2C && VIDEO_DEV
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the ams OSRAM
+	  MIRA220 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called mira220.
 
 config VIDEO_MT9M001
 	tristate "mt9m001 support"
@@ -879,6 +912,17 @@ config VIDEO_S5KJN5
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5kjn5.
 
+config VIDEO_SONY_STARVIS2
+	tristate "Sony Starvis 2 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony Starvis
+	  2 image sensors.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called sony-starvis2.
+
 config VIDEO_T4KA3
 	tristate "Toshiba T4KA3 sensor support"
 	depends on ACPI || COMPILE_TEST
@@ -1358,6 +1402,7 @@ config VIDEO_IT6625
 	tristate "IT6625 HDMI to MIPI CSI bridge"
 	depends on VIDEO_DEV && I2C
 	depends on OF
+	depends on SND_SOC || !SND_SOC
 	select CEC_CORE
 	select HDMI
 	select MEDIA_CONTROLLER
@@ -1420,6 +1465,18 @@ config VIDEO_ML86V7667
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called ml86v7667.
+
+config VIDEO_MST3367
+	tristate "MStar MST3367 HDMI receiver and component ADC"
+	depends on VIDEO_DEV && I2C
+	select HDMI
+	select MEDIA_CONTROLLER
+	help
+	  Support for the MStar MST3367 HDMI receiver, component video
+	  ADC and scaler.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called mst3367.
 
 config VIDEO_SAA7110
 	tristate "Philips SAA7110 video decoder"

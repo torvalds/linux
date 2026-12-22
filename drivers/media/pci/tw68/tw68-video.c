@@ -16,6 +16,7 @@
  *  Copyright (C) 2014 Hans Verkuil <hverkuil@kernel.org>
  */
 
+#include <linux/interrupt.h>
 #include <linux/module.h>
 #include <media/v4l2-common.h>
 #include <media/v4l2-event.h>
@@ -505,16 +506,23 @@ static int tw68_start_streaming(struct vb2_queue *q, unsigned int count)
 static void tw68_stop_streaming(struct vb2_queue *q)
 {
 	struct tw68_dev *dev = vb2_get_drv_priv(q);
+	unsigned long flags;
 
 	/* Stop risc & fifo */
 	tw_clearl(TW68_DMAC, TW68_DMAP_EN | TW68_FIFO_EN);
+	dev->pci_irqmask &= ~dev->board_virqmask;
+	tw_clearl(TW68_INTMASK, dev->board_virqmask);
+	synchronize_irq(dev->pci->irq);
+
+	spin_lock_irqsave(&dev->slock, flags);
 	while (!list_empty(&dev->active)) {
 		struct tw68_buf *buf =
-			container_of(dev->active.next, struct tw68_buf, list);
+			list_first_entry(&dev->active, struct tw68_buf, list);
 
 		list_del(&buf->list);
 		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_ERROR);
 	}
+	spin_unlock_irqrestore(&dev->slock, flags);
 }
 
 static const struct vb2_ops tw68_video_qops = {
@@ -982,13 +990,17 @@ void tw68_irq_video_done(struct tw68_dev *dev, unsigned long status)
 		struct tw68_buf *buf;
 
 		spin_lock(&dev->slock);
-		buf = list_entry(dev->active.next, struct tw68_buf, list);
-		list_del(&buf->list);
+		buf = list_first_entry_or_null(&dev->active, struct tw68_buf,
+					       list);
+		if (buf)
+			list_del(&buf->list);
 		spin_unlock(&dev->slock);
-		buf->vb.vb2_buf.timestamp = ktime_get_ns();
-		buf->vb.field = dev->field;
-		buf->vb.sequence = dev->seqnr++;
-		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+		if (buf) {
+			buf->vb.vb2_buf.timestamp = ktime_get_ns();
+			buf->vb.field = dev->field;
+			buf->vb.sequence = dev->seqnr++;
+			vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
+		}
 		status &= ~(TW68_DMAPI);
 		if (0 == status)
 			return;

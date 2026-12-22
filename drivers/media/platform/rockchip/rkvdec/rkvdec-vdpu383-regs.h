@@ -42,6 +42,22 @@
 #define VDPU383_STA_INT_SOFTRESET_RDY	(BIT(10) | BIT(11))
 #define VDPU383_STA_INT_ALL		0x3ff
 
+/* Reference read cache, in the "cache" register region */
+#define VDPU383_CACHE_CLR_CACHE0	0x10
+#define VDPU383_CACHE_MAX_READS		0x18
+#define VDPU383_CACHE_CACHE0_CFG	0x1c
+#define VDPU383_CACHE_CFG_CACHEABLE	BIT(0)
+#define VDPU383_CACHE_CFG_READ_ALLOCATE	BIT(1)
+#define VDPU383_CACHE_CFG_LINE_64B	BIT(4)
+
+/*
+ * Maximum outstanding reads, a 5-bit field. Its meaning is not documented;
+ * 0x1c is the vendor driver's default. On RK3576, H.264 decoding stops
+ * getting faster from 16 upwards, and is several times slower at 0, which
+ * is what the register holds after some power-ups.
+ */
+#define VDPU383_CACHE_MAX_READS_DEFAULT	0x1c
+
 struct vdpu383_regs_common {
 	u32 reg008_dec_mode;
 
