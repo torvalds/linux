@@ -8,7 +8,7 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: GPIO charlieplex keypad
 
 maintainers:
-  - Hugo Villeneuve <hvilleneuve@dimonoff.com>
+  - Hugo Villeneuve <hugo@hugovil.com>
 
 description: |
   The charlieplex keypad supports (N^2)-N different key combinations (where N is

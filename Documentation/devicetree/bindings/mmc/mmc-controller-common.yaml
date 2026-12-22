@@ -334,7 +334,7 @@ properties:
       power sequence must be maintained while initializing the card.
 
 patternProperties:
-  "^.*@[0-9]+$":
+  "^.*@[0-7]$":
     type: object
     description: |
       On embedded systems the cards connected to a host may need

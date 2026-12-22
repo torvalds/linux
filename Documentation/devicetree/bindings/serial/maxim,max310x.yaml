@@ -7,7 +7,7 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: Maxim MAX310X Advanced Universal Asynchronous Receiver-Transmitter (UART)
 
 maintainers:
-  - Hugo Villeneuve <hvilleneuve@dimonoff.com>
+  - Hugo Villeneuve <hugo@hugovil.com>
 
 description:
   The MAX310X is a family of SPI/I2C UARTs with one (max3107, max3108),
