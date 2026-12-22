@@ -692,7 +692,7 @@ config MMC_SPI
 
 config MMC_SDRICOH_CS
 	tristate "MMC/SD driver for Ricoh Bay1Controllers"
-	depends on PCI && PCMCIA
+	depends on PCI && PCMCIA && CARDBUS
 	help
 	  Say Y here if your Notebook reports a Ricoh Bay1Controller PCMCIA
 	  card whenever you insert a MMC or SD card into the card slot.

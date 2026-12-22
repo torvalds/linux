@@ -73,7 +73,7 @@ comment "PC-card bridges"
 config YENTA
 	tristate "CardBus yenta-compatible bridge support"
 	depends on PCI
-	select CARDBUS if !EXPERT
+	select CARDBUS
 	select PCCARD_NONSTATIC if PCMCIA != n
 	help
 	  This option enables support for CardBus host bridges.  Virtually
