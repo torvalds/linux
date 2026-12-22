@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+menuconfig ATTESTATION
+	tristate "Attestation and root of trust devices"
+	select CONFIGFS_FS
+	select CRYPTO_HASH_INFO
+	help
+	  Attestation and root of trust (RoT) devices include a range of
+	  hardware used in machine attestation. Typically, this hardware
+	  protects a private key and can generate signed evidence to report
+	  its state. A root of trust often has measurement registers used to
+	  create a tamper-proof log.
+
+	  The subsystem supports drivers for devices of this class and provides
+	  uAPIs to get the information out to userspace.
+
+	  If you are unsure, say N.
+
+if ATTESTATION
+source "drivers/attestation/amd/Kconfig"
+source "drivers/attestation/arm/Kconfig"
+source "drivers/attestation/intel/Kconfig"
+endif # ATTESTATION

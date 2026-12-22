@@ -158,7 +158,7 @@ exit_migrate_enable:
 }
 
 static const struct tsm_report_ops arm_cca_tsm_report_ops = {
-	.name = KBUILD_MODNAME,
+	.name = "arm_cca_guest",
 	.report_new = arm_cca_report_new,
 };
 

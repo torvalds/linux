@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config ATTESTATION_ARM_CCA_GUEST
+	tristate "Arm CCA Realm Token Attestation Driver"
+	depends on ARM_RMM_RSI
+	depends on HAVE_ARM_SMCCC_DISCOVERY
+	help
+	  Driver for the Realm Token provided by the Root of Trust inside
+	  the Realm Management Monitor (RMM) through an RSI.
+
+	  Reports are available in user-created directories under
+	  /sys/kernel/config/tsm/report/ with provider "arm_cca_guest".
+	  This driver does not expose TSM measurement registers.
