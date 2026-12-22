@@ -1116,6 +1116,13 @@ int qman_alloc_fq_table(u32 _num_fqids)
 	return 0;
 }
 
+void qman_free_fq_table(void)
+{
+	vfree(fq_table);
+	fq_table = NULL;
+	num_fqids = 0;
+}
+
 static struct qman_fq *idx_to_fq(u32 idx)
 {
 	struct qman_fq *fq;

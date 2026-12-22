@@ -246,6 +246,7 @@ Hardware Monitoring Kernel Drivers
    q54sj108a2
    qnap-mcu-hwmon
    raspberrypi-hwmon
+   raspberrypi-pmic-hwmon
    razer_pwm_pc_fan_controller
    rtq2886b
    sbrmi

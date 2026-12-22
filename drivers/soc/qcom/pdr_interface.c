@@ -432,6 +432,13 @@ static int pdr_locate_service(struct pdr_handle *pdr, struct pdr_service *pds)
 		if (resp->domain_list_len > resp->total_domains)
 			resp->domain_list_len = resp->total_domains;
 
+		/*
+		 * A zero-length page that still claims more domains would
+		 * otherwise spin forever without advancing domains_read.
+		 */
+		if (!resp->domain_list_len)
+			break;
+
 		domains_read += resp->domain_list_len;
 	} while (domains_read < resp->total_domains);
 

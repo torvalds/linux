@@ -24,7 +24,6 @@
 #define SYS_I2C1_CFG			0x410
 #define SYS_I2C2_CFG			0x420
 #define SYS_I2C3_CFG			0x430
-#define SYS_I3C_CFG			0x440
 #define SYS_PWRRDY_N			0xd70
 #define SYS_IPCONT_SEL_CLONECH		0xe2c
 
@@ -41,7 +40,6 @@ static bool rzg3l_regmap_readable_writeable_reg(unsigned int reg)
 	case SYS_I2C1_CFG:
 	case SYS_I2C2_CFG:
 	case SYS_I2C3_CFG:
-	case SYS_I3C_CFG:
 	case SYS_PWRRDY_N:
 	case SYS_IPCONT_SEL_CLONECH:
 		return true;
@@ -77,6 +75,7 @@ static const struct rz_sysc_soc_id_init_data rzg3l_sysc_soc_id_init_data __initc
 	.revision_mask = GENMASK(31, 28),
 	.specific_id_mask = GENMASK(27, 0),
 	.pwrrdy_pwrseq = true,
+	.pwrseq_aux_devname = "pwrseq-pwrrdy",
 };
 
 const struct rz_sysc_init_data rzg3l_sysc_init_data __initconst = {

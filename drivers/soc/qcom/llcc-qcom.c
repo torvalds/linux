@@ -439,7 +439,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.slice_id = 1,
 		.max_cap = 7680,
 		.priority = 1,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 		.activate_on_init = true,
@@ -449,7 +449,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 512,
 		.priority = 3,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 	}, {
@@ -458,7 +458,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 1024,
 		.priority = 1,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 	}, {
@@ -467,7 +467,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 512,
 		.priority = 3,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 	}, {
@@ -476,7 +476,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 7680,
 		.priority = 1,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 	}, {
@@ -485,7 +485,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 512,
 		.priority = 1,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 	}, {
@@ -493,7 +493,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.slice_id = 9,
 		.max_cap = 7680,
 		.priority = 1,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.write_scid_en = true,
 		.write_scid_cacheable_en = true,
@@ -505,7 +505,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 768,
 		.priority = 1,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 		.activate_on_init = true,
@@ -515,7 +515,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 1024,
 		.priority = 1,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 	}, {
@@ -524,7 +524,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 64,
 		.priority = 3,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 	}, {
@@ -533,7 +533,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 1536,
 		.priority = 1,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 		.activate_on_init = true,
@@ -543,7 +543,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 256,
 		.priority = 3,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 	}, {
@@ -552,7 +552,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 768,
 		.priority = 3,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.alloc_oneway_en = true,
 		.vict_prio = true,
@@ -563,7 +563,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 3072,
 		.priority = 1,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.cache_mode = 2,
 		.vict_prio = true,
@@ -582,7 +582,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 256,
 		.priority = 3,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 	}, {
@@ -590,7 +590,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.slice_id = 5,
 		.max_cap = 512,
 		.priority = 1,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 	}, {
@@ -608,7 +608,7 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 256,
 		.priority = 1,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 		.activate_on_init = true,
@@ -618,19 +618,19 @@ static const struct llcc_slice_config glymur_data[] = {
 		.max_cap = 256,
 		.priority = 3,
 		.fixed_size = true,
-		.bonus_ways = 0xFFF,
+		.bonus_ways = 0xfff,
 		.res_ways = 0x0,
 		.vict_prio = true,
 	}
 };
 
-static const struct llcc_slice_config ipq5424_data[] =  {
+static const struct llcc_slice_config ipq5424_data[] = {
 	{
 		.usecase_id = LLCC_PPE_RXDESC,
 		.slice_id = 1,
 		.max_cap = 128,
 		.priority = 3,
-		.bonus_ways = 0x0FFF,
+		.bonus_ways = 0xfff,
 		.retain_on_pc = true,
 		.activate_on_init = true,
 		.write_scid_cacheable_en = true,
@@ -647,7 +647,7 @@ static const struct llcc_slice_config ipq5424_data[] =  {
 		.max_cap = 768,
 		.priority = 1,
 		.fixed_size = true,
-		.bonus_ways = 0x0FFF,
+		.bonus_ways = 0xfff,
 		.retain_on_pc = true,
 		.activate_on_init = true,
 		.write_scid_cacheable_en = true,
@@ -659,7 +659,7 @@ static const struct llcc_slice_config ipq5424_data[] =  {
 		.slice_id = 5,
 		.max_cap = 128,
 		.priority = 3,
-		.bonus_ways = 0x0FFF,
+		.bonus_ways = 0xfff,
 		.retain_on_pc = true,
 		.activate_on_init = true,
 		.write_scid_cacheable_en = true,
@@ -675,7 +675,7 @@ static const struct llcc_slice_config ipq5424_data[] =  {
 		.slice_id = 6,
 		.max_cap = 128,
 		.priority = 3,
-		.bonus_ways = 0xC000,
+		.bonus_ways = 0xc000,
 		.retain_on_pc = true,
 		.activate_on_init = true,
 		.write_scid_cacheable_en = true,
@@ -688,6 +688,66 @@ static const struct llcc_slice_config ipq5424_data[] =  {
 		.max_cap = 128,
 		.priority = 3,
 		.bonus_ways = 0x3000,
+		.retain_on_pc = true,
+		.activate_on_init = true,
+		.write_scid_cacheable_en = true,
+		.stale_en = true,
+		.stale_cap_en = true,
+	},
+};
+
+static const struct llcc_slice_config ipq9650_data[] = {
+	{
+		.usecase_id = LLCC_PPE_RXFILL,
+		.slice_id = 1,
+		.max_cap = 128,
+		.priority = 1,
+		.bonus_ways = 0x007f,
+		.retain_on_pc = true,
+		.activate_on_init = true,
+		.write_scid_cacheable_en = true,
+		.stale_en = true,
+		.stale_cap_en = true,
+		.alloc_oneway_en = true,
+		.ovcap_en = true,
+		.ovcap_prio = true,
+		.vict_prio = true,
+	},
+	{
+		.usecase_id = LLCC_CPUSS,
+		.slice_id = 2,
+		.max_cap = 384,
+		.priority = 3,
+		.fixed_size = true,
+		.bonus_ways = 0x007f,
+		.retain_on_pc = true,
+		.activate_on_init = true,
+		.write_scid_cacheable_en = true,
+		.stale_en = true,
+		.stale_cap_en = true,
+	},
+	{
+		.usecase_id = LLCC_PPE_RXDESC,
+		.slice_id = 5,
+		.max_cap = 192,
+		.priority = 3,
+		.bonus_ways = 0x0380,
+		.retain_on_pc = true,
+		.activate_on_init = true,
+		.write_scid_cacheable_en = true,
+		.stale_en = true,
+		.stale_cap_en = true,
+		.alloc_oneway_en = true,
+		.ovcap_en = true,
+		.ovcap_prio = true,
+		.vict_prio = true,
+	},
+	{
+		.usecase_id = LLCC_WLAN_2G,
+		.slice_id = 8,
+		.max_cap = 384,
+		.priority = 3,
+		.bonus_ways = 0xfc00,
 		.retain_on_pc = true,
 		.activate_on_init = true,
 		.write_scid_cacheable_en = true,
@@ -1176,7 +1236,7 @@ static const struct llcc_slice_config nord_data[] = {
 	},
 };
 
-static const struct llcc_slice_config sa8775p_data[] =  {
+static const struct llcc_slice_config sa8775p_data[] = {
 	{
 		.usecase_id = LLCC_CPUSS,
 		.slice_id = 1,
@@ -1724,7 +1784,7 @@ static const struct llcc_slice_config sar2130p_data[] = {
 	},
 };
 
-static const struct llcc_slice_config sc7180_data[] =  {
+static const struct llcc_slice_config sc7180_data[] = {
 	{
 		.usecase_id = LLCC_CPUSS,
 		.slice_id = 1,
@@ -1761,7 +1821,7 @@ static const struct llcc_slice_config sc7180_data[] =  {
 	},
 };
 
-static const struct llcc_slice_config sc7280_data[] =  {
+static const struct llcc_slice_config sc7280_data[] = {
 	{
 		.usecase_id = LLCC_CPUSS,
 		.slice_id = 1,
@@ -2283,7 +2343,8 @@ static const struct llcc_slice_config sdm670_data[] = {
 	},
 };
 
-static const struct llcc_slice_config sdm845_data[] =  {{
+static const struct llcc_slice_config sdm845_data[] = {
+	{
 		.usecase_id = LLCC_CPUSS,
 		.slice_id = 1,
 		.max_cap = 2816,
@@ -2481,7 +2542,7 @@ static const struct llcc_slice_config shikra_data[] = {
 	},
 };
 
-static const struct llcc_slice_config sm6350_data[] =  {
+static const struct llcc_slice_config sm6350_data[] = {
 	{
 		.usecase_id = LLCC_CPUSS,
 		.slice_id = 1,
@@ -2544,7 +2605,7 @@ static const struct llcc_slice_config sm6350_data[] =  {
 	},
 };
 
-static const struct llcc_slice_config sm7150_data[] =  {
+static const struct llcc_slice_config sm7150_data[] = {
 	{
 		.usecase_id = LLCC_CPUSS,
 		.slice_id = 1,
@@ -2591,7 +2652,7 @@ static const struct llcc_slice_config sm7150_data[] =  {
 	},
 };
 
-static const struct llcc_slice_config sm8150_data[] =  {
+static const struct llcc_slice_config sm8150_data[] = {
 	{
 		.usecase_id = LLCC_CPUSS,
 		.slice_id = 1,
@@ -2784,7 +2845,7 @@ static const struct llcc_slice_config sm8150_data[] =  {
 	},
 };
 
-static const struct llcc_slice_config sm8250_data[] =  {
+static const struct llcc_slice_config sm8250_data[] = {
 	{
 		.usecase_id = LLCC_CPUSS,
 		.slice_id = 1,
@@ -2925,7 +2986,7 @@ static const struct llcc_slice_config sm8250_data[] =  {
 	},
 };
 
-static const struct llcc_slice_config sm8350_data[] =  {
+static const struct llcc_slice_config sm8350_data[] = {
 	{
 		.usecase_id = LLCC_CPUSS,
 		.slice_id = 1,
@@ -3098,7 +3159,7 @@ static const struct llcc_slice_config sm8350_data[] =  {
 	},
 };
 
-static const struct llcc_slice_config sm8450_data[] =  {
+static const struct llcc_slice_config sm8450_data[] = {
 	{
 		.usecase_id = LLCC_CPUSS,
 		.slice_id = 1,
@@ -3307,7 +3368,7 @@ static const struct llcc_slice_config sm8450_data[] =  {
 	},
 };
 
-static const struct llcc_slice_config sm8550_data[] =  {
+static const struct llcc_slice_config sm8550_data[] = {
 	{
 		.usecase_id = LLCC_CPUSS,
 		.slice_id = 1,
@@ -3869,7 +3930,8 @@ static const struct llcc_slice_config sm8750_data[] = {
 		.priority = 5,
 		.fixed_size = true,
 		.bonus_ways = 0xffffffff,
-		.vict_prio = true,
+		.ovcap_en = true,
+		.parent_slice_id = 33,
 	}, {
 		.usecase_id = LLCC_MODPE,
 		.slice_id = 29,
@@ -3923,7 +3985,7 @@ static const struct llcc_slice_config sm8750_data[] = {
 		.max_cap = 7936,
 		.priority = 7,
 		.fixed_size = true,
-		.bonus_ways = 0x7fffffff,
+		.res_ways = 0x7fffffff,
 	}, {
 		.usecase_id = LLCC_DISP_WB,
 		.slice_id = 23,
@@ -3946,7 +4008,7 @@ static const struct llcc_slice_config sm8750_data[] = {
 		.fixed_size = true,
 		.bonus_ways = 0xffffffff,
 		.cache_mode = 2,
-		.ovcap_prio = true,
+		.ovcap_en = true,
 		.parent_slice_id = 33,
 	}, {
 		.usecase_id = LLCC_CAMOFE,
@@ -3956,7 +4018,7 @@ static const struct llcc_slice_config sm8750_data[] = {
 		.fixed_size = true,
 		.bonus_ways = 0xffffffff,
 		.stale_en = true,
-		.ovcap_prio = true,
+		.ovcap_en = true,
 		.parent_slice_id = 33,
 	}, {
 		.usecase_id = LLCC_CAMRTIP,
@@ -3966,7 +4028,7 @@ static const struct llcc_slice_config sm8750_data[] = {
 		.fixed_size = true,
 		.bonus_ways = 0xffffffff,
 		.stale_en = true,
-		.ovcap_prio = true,
+		.ovcap_en = true,
 		.parent_slice_id = 33,
 	}, {
 		.usecase_id = LLCC_CAMSRTIP,
@@ -3976,17 +4038,17 @@ static const struct llcc_slice_config sm8750_data[] = {
 		.fixed_size = true,
 		.bonus_ways = 0xffffffff,
 		.stale_en = true,
-		.ovcap_prio = true,
+		.ovcap_en = true,
 		.parent_slice_id = 33,
 	}, {
 		.usecase_id = LLCC_CAMRTRF,
 		.slice_id = 7,
 		.max_cap = 3584,
-		.priority = 1,
+		.priority = 3,
 		.fixed_size = true,
 		.bonus_ways = 0xffffffff,
 		.stale_en = true,
-		.ovcap_prio = true,
+		.ovcap_en = true,
 		.parent_slice_id = 33,
 	}, {
 		.usecase_id = LLCC_CAMSRTRF,
@@ -3996,7 +4058,7 @@ static const struct llcc_slice_config sm8750_data[] = {
 		.fixed_size = true,
 		.bonus_ways = 0xffffffff,
 		.stale_en = true,
-		.ovcap_prio = true,
+		.ovcap_en = true,
 		.parent_slice_id = 33,
 	}, {
 		.usecase_id = LLCC_CPUSSMPAM,
@@ -4673,6 +4735,16 @@ static const struct qcom_llcc_config ipq5424_cfg[] = {
 	},
 };
 
+static const struct qcom_llcc_config ipq9650_cfg[] = {
+	{
+		.sct_data       = ipq9650_data,
+		.size           = ARRAY_SIZE(ipq9650_data),
+		.reg_offset	= llcc_v6_reg_offset,
+		.edac_reg_offset = &llcc_v6_edac_reg_offset,
+		.no_broadcast_register = true,
+	},
+};
+
 static const struct qcom_llcc_config sa8775p_cfg[] = {
 	{
 		.sct_data	= sa8775p_data,
@@ -4907,6 +4979,11 @@ static const struct qcom_sct_config qdu1000_cfgs = {
 static const struct qcom_sct_config ipq5424_cfgs = {
 	.llcc_config	= ipq5424_cfg,
 	.num_config	= ARRAY_SIZE(ipq5424_cfg),
+};
+
+static const struct qcom_sct_config ipq9650_cfgs = {
+	.llcc_config	= ipq9650_cfg,
+	.num_config	= ARRAY_SIZE(ipq9650_cfg),
 };
 
 static const struct qcom_sct_config sa8775p_cfgs = {
@@ -5672,6 +5749,11 @@ static struct regmap *qcom_llcc_init_mmio(struct platform_device *pdev, u8 index
 	return devm_regmap_init_mmio(&pdev->dev, base, &llcc_regmap_config);
 }
 
+static void qcom_llcc_unregister_edac(void *data)
+{
+	platform_device_unregister(data);
+}
+
 static int qcom_llcc_probe(struct platform_device *pdev)
 {
 	u32 num_banks;
@@ -5795,9 +5877,11 @@ static int qcom_llcc_probe(struct platform_device *pdev)
 	}
 
 	drv_data->ecc_irq = platform_get_irq_optional(pdev, 0);
-	if (drv_data->ecc_irq < 0 && drv_data->ecc_irq != -ENXIO)
-		return dev_err_probe(&pdev->dev, drv_data->ecc_irq,
-				     "failed to get IRQ resource\n");
+	if (drv_data->ecc_irq < 0 && drv_data->ecc_irq != -ENXIO) {
+		ret = dev_err_probe(&pdev->dev, drv_data->ecc_irq,
+				    "failed to get IRQ resource\n");
+		goto err;
+	}
 
 	drv_data->edac_reg_offset = cfg->edac_reg_offset;
 	drv_data->ecc_irq_configured = cfg->irq_configured;
@@ -5813,15 +5897,21 @@ static int qcom_llcc_probe(struct platform_device *pdev)
 		llcc_edac = platform_device_register_data(&pdev->dev,
 						"qcom_llcc_edac", -1, drv_data,
 						sizeof(*drv_data));
-		if (IS_ERR(llcc_edac))
+		if (IS_ERR(llcc_edac)) {
 			dev_err(dev, "Failed to register LLCC EDAC driver\n");
+		} else {
+			ret = devm_add_action_or_reset(dev, qcom_llcc_unregister_edac,
+						       llcc_edac);
+			if (ret)
+				goto err;
+		}
 	}
 
 	platform_set_drvdata(pdev, drv_data);
 
 	return 0;
 err:
-	drv_data = ERR_PTR(-ENODEV);
+	drv_data = ERR_PTR(ret == -EPROBE_DEFER ? -EPROBE_DEFER : -ENODEV);
 	return ret;
 }
 
@@ -5830,6 +5920,7 @@ static const struct of_device_id qcom_llcc_of_match[] = {
 	{ .compatible = "qcom,glymur-llcc", .data = &glymur_cfgs },
 	{ .compatible = "qcom,hawi-llcc", .data = &hawi_sct_cfgs },
 	{ .compatible = "qcom,ipq5424-llcc", .data = &ipq5424_cfgs},
+	{ .compatible = "qcom,ipq9650-llcc", .data = &ipq9650_cfgs},
 	{ .compatible = "qcom,kaanapali-llcc", .data = &kaanapali_cfgs},
 	{ .compatible = "qcom,nord-llcc", .data = &nord_cfgs},
 	{ .compatible = "qcom,qcs615-llcc", .data = &qcs615_cfgs},

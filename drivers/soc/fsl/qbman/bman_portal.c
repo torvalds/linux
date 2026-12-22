@@ -216,6 +216,7 @@ MODULE_DEVICE_TABLE(of, bman_portal_ids);
 static struct platform_driver bman_portal_driver = {
 	.driver = {
 		.name = KBUILD_MODNAME,
+		.suppress_bind_attrs = true,
 		.of_match_table = bman_portal_ids,
 	},
 	.probe = bman_portal_probe,

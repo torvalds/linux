@@ -466,6 +466,7 @@ static struct platform_driver qe_ic_driver =
 {
 	.driver	= {
 		.name		= "qe-ic",
+		.suppress_bind_attrs = true,
 		.of_match_table	= qe_ic_ids,
 	},
 	.probe	= qe_ic_init,

@@ -25,7 +25,6 @@
 #define SYS_I2C1_CFG			0x410
 #define SYS_I2C2_CFG			0x420
 #define SYS_I2C3_CFG			0x430
-#define SYS_I3C_CFG			0x440
 #define SYS_USB_PWRRDY			0xd70
 #define SYS_PCIE_RST_RSM_B		0xd74
 
@@ -50,7 +49,6 @@ static bool rzg3s_regmap_readable_writeable_reg(unsigned int reg)
 	case SYS_I2C1_CFG:
 	case SYS_I2C2_CFG:
 	case SYS_I2C3_CFG:
-	case SYS_I3C_CFG:
 	case SYS_USB_PWRRDY:
 	case SYS_PCIE_RST_RSM_B:
 		return true;

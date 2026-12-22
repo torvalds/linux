@@ -294,12 +294,14 @@ int sunxi_sram_claim(struct device *dev)
 	return 0;
 
 err:
+	of_node_put(it.node);
 	while (count--) {
 		struct of_phandle_args args;
 
 		of_parse_phandle_with_fixed_args(dev->of_node, SUNXI_SRAM_PROP,
 						 SUNXI_SRAM_CELLS, count, &args);
 		sunxi_sram_release_one(args.np, args.args[0]);
+		of_node_put(args.np);
 	}
 
 	return err;
