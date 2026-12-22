@@ -72,6 +72,7 @@ static int ping_v6_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 	struct rt6_info *rt;
 	struct pingfakehdr pfh;
 	struct ipcm6_cookie ipc6;
+	struct ip6_flowlabel *flowlabel = NULL;
 
 	err = ping_common_sendmsg(AF_INET6, msg, len, &user_icmph,
 				  sizeof(user_icmph));
@@ -131,10 +132,17 @@ static int ping_v6_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 		if (err < 0)
 			return err;
 
-		/* Changes to txoptions and flow info are not implemented, yet.
+		/* Changes to txoptions are not implemented, yet.
 		 * Drop the options.
 		 */
 		ipc6.opt = NULL;
+	}
+
+	if ((msg->msg_name || msg->msg_controllen) &&
+	    (fl6.flowlabel & IPV6_FLOWLABEL_MASK)) {
+		flowlabel = fl6_sock_lookup(sk, fl6.flowlabel);
+		if (IS_ERR(flowlabel))
+			return -EINVAL;
 	}
 
 	fl6.flowi6_proto = IPPROTO_ICMPV6;
@@ -149,8 +157,10 @@ static int ping_v6_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 	fl6.flowlabel = ip6_make_flowinfo(ipc6.tclass, fl6.flowlabel);
 
 	dst = ip6_sk_dst_lookup_flow(sk, &fl6, daddr, false);
-	if (IS_ERR(dst))
-		return PTR_ERR(dst);
+	if (IS_ERR(dst)) {
+		err = PTR_ERR(dst);
+		goto out;
+	}
 	rt = dst_rt6_info(dst);
 
 	if (!fl6.flowi6_oif && ipv6_addr_is_multicast(&fl6.daddr))
@@ -187,6 +197,8 @@ static int ping_v6_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 
 	dst_release(dst);
 
+out:
+	fl6_sock_release(flowlabel);
 	if (err)
 		return err;
 
