@@ -17,6 +17,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/reset.h>
+#include <linux/units.h>
 
 /* Register offsets for the I2C device. */
 #define CDNS_I2C_CR_OFFSET		0x00 /* Control Register, RW */
@@ -1602,8 +1603,8 @@ static int cdns_i2c_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_clk_notifier_unregister;
 
-	dev_info(&pdev->dev, "%u kHz mmio %08lx irq %d\n",
-		 id->i2c_clk / 1000, (unsigned long)r_mem->start, irq);
+	dev_info(&pdev->dev, "%lu kHz %pR irq %d\n",
+		 id->i2c_clk / HZ_PER_KHZ, r_mem, irq);
 
 	return 0;
 

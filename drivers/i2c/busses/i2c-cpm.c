@@ -16,7 +16,6 @@
  * (C) 2007,2008 Jochen Friedrich <jochen@scram.de>
  */
 
-#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/delay.h>
 #include <linux/slab.h>
@@ -30,6 +29,7 @@
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
+#include <linux/units.h>
 #include <sysdev/fsl_soc.h>
 #include <asm/cpm.h>
 
@@ -504,7 +504,7 @@ static int cpm_i2c_setup(struct cpm_i2c *cpm)
 	if (data && len == 4)
 		cpm->freq = *data;
 	else
-		cpm->freq = 60000; /* use 60kHz i2c clock by default */
+		cpm->freq = 60 * HZ_PER_KHZ; /* use 60kHz i2c clock by default */
 
 	/*
 	 * Allocate space for CPM_MAXBD transmit and receive buffer

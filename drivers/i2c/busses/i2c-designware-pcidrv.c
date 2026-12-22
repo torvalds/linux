@@ -15,7 +15,6 @@
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
-#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/pm.h>
@@ -23,6 +22,7 @@
 #include <linux/power_supply.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
+#include <linux/units.h>
 
 #include "i2c-designware-core.h"
 #include "i2c-ccgx-ucsi.h"
@@ -97,7 +97,7 @@ static struct dw_scl_sda_cfg navi_amd_config = {
 
 static u32 mfld_get_clk_rate_khz(struct dw_i2c_dev *dev)
 {
-	return 25000;
+	return 25 * KHZ_PER_MHZ;
 }
 
 static int mfld_setup(struct pci_dev *pdev, struct dw_pci_controller *c)
@@ -142,12 +142,12 @@ static int mrfld_setup(struct pci_dev *pdev, struct dw_pci_controller *c)
 
 static u32 ehl_get_clk_rate_khz(struct dw_i2c_dev *dev)
 {
-	return 100000;
+	return 100 * KHZ_PER_MHZ;
 }
 
 static u32 navi_amd_get_clk_rate_khz(struct dw_i2c_dev *dev)
 {
-	return 100000;
+	return 100 * KHZ_PER_MHZ;
 }
 
 static int navi_amd_setup(struct pci_dev *pdev, struct dw_pci_controller *c)

@@ -33,6 +33,7 @@ properties:
               - qcom,qcs8300-cci
               - qcom,sa8775p-cci
               - qcom,sc7280-cci
+              - qcom,sc8180x-cci
               - qcom,sc8280xp-cci
               - qcom,sdm670-cci
               - qcom,sdm845-cci
@@ -257,6 +258,7 @@ allOf:
           contains:
             enum:
               - qcom,sa8775p-cci
+              - qcom,sc8180x-cci
               - qcom,sm6150-cci
               - qcom,sm8550-cci
               - qcom,sm8650-cci

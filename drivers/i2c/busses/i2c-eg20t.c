@@ -4,7 +4,6 @@
  */
 
 #include <linux/module.h>
-#include <linux/kernel.h>
 #include <linux/delay.h>
 #include <linux/errno.h>
 #include <linux/i2c.h>
@@ -17,10 +16,11 @@
 #include <linux/mutex.h>
 #include <linux/ktime.h>
 #include <linux/slab.h>
+#include <linux/units.h>
 
 #define PCH_EVENT_SET	0	/* I2C Interrupt Event Set Status */
 #define PCH_EVENT_NONE	1	/* I2C Interrupt Event Clear Status */
-#define PCH_MAX_CLK		100000	/* Maximum Clock speed in MHz */
+#define PCH_MAX_CLK	(100 * KHZ_PER_MHZ)	/* Maximum Clock speed in kHz */
 #define PCH_BUFFER_MODE_ENABLE	0x0002	/* flag for Buffer mode enable */
 #define PCH_EEPROM_SW_RST_MODE_ENABLE	0x0008	/* EEPROM SW RST enable flag */
 
@@ -159,7 +159,7 @@ struct adapter_info {
 
 
 static int pch_i2c_speed = 100; /* I2C bus speed in Kbps */
-static int pch_clk = 50000;	/* specifies I2C clock speed in KHz */
+static int pch_clk = 50 * KHZ_PER_MHZ;	/* specifies I2C clock speed in KHz */
 static wait_queue_head_t pch_event;
 static DEFINE_MUTEX(pch_mutex);
 

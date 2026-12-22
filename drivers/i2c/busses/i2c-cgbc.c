@@ -11,6 +11,7 @@
 #include <linux/mfd/cgbc.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/units.h>
 
 #define CGBC_I2C_PRIMARY_BUS_ID	0
 #define CGBC_I2C_PM_BUS_ID	4
@@ -35,8 +36,8 @@
  * 1kHz is not functional (minimal working freq is 50kHz).
  * So use these values as limits.
  */
-#define CGBC_I2C_FREQ_MIN_HZ	50000	/* 50 kHz */
-#define CGBC_I2C_FREQ_MAX_HZ	1000000 /* 1 MHz */
+#define CGBC_I2C_FREQ_MIN_HZ	(50 * HZ_PER_KHZ)	/* 50 kHz */
+#define CGBC_I2C_FREQ_MAX_HZ	(1 * HZ_PER_MHZ)	/* 1 MHz */
 
 #define CGBC_I2C_FREQ_UNIT_1KHZ		0x40
 #define CGBC_I2C_FREQ_UNIT_10KHZ	0x80
@@ -90,12 +91,12 @@ static u8 cgbc_i2c_freq_to_reg(unsigned int bus_frequency)
 {
 	u8 reg;
 
-	if (bus_frequency <= 10000)
-		reg = CGBC_I2C_FREQ_UNIT_1KHZ | (bus_frequency / 1000);
-	else if (bus_frequency <= 100000)
-		reg = CGBC_I2C_FREQ_UNIT_10KHZ | (bus_frequency / 10000);
+	if (bus_frequency <= (10 * HZ_PER_KHZ))
+		reg = CGBC_I2C_FREQ_UNIT_1KHZ | (bus_frequency / (1 * HZ_PER_KHZ));
+	else if (bus_frequency <= (100 * HZ_PER_KHZ))
+		reg = CGBC_I2C_FREQ_UNIT_10KHZ | (bus_frequency / (10 * HZ_PER_KHZ));
 	else
-		reg = CGBC_I2C_FREQ_UNIT_100KHZ | (bus_frequency / 100000);
+		reg = CGBC_I2C_FREQ_UNIT_100KHZ | (bus_frequency / (100 * HZ_PER_KHZ));
 
 	return reg;
 }
@@ -106,11 +107,11 @@ static unsigned int cgbc_i2c_reg_to_freq(u8 reg)
 	u8 unit = reg & CGBC_I2C_FREQ_UNIT_MASK;
 
 	if (unit == CGBC_I2C_FREQ_UNIT_100KHZ)
-		return freq * 100000;
+		return freq * 100 * HZ_PER_KHZ;
 	else if (unit == CGBC_I2C_FREQ_UNIT_10KHZ)
-		return freq * 10000;
+		return freq * 10 * HZ_PER_KHZ;
 	else
-		return freq * 1000;
+		return freq * 1 * HZ_PER_KHZ;
 }
 
 static int cgbc_i2c_get_status(struct i2c_adapter *adap)

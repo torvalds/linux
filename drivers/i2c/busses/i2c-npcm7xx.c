@@ -13,12 +13,12 @@
 #include <linux/iopoll.h>
 #include <linux/irq.h>
 #include <linux/jiffies.h>
-#include <linux/kernel.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/units.h>
 
 enum i2c_mode {
 	I2C_MASTER,
@@ -260,8 +260,8 @@ static const int npcm_i2caddr[I2C_NUM_OWN_ADDR] = {
 #define SCLFRQ_7_TO_8			GENMASK(8, 7)
 
 /* supported clk settings. values in Hz. */
-#define I2C_FREQ_MIN_HZ			10000
-#define I2C_FREQ_MAX_HZ			I2C_MAX_FAST_MODE_PLUS_FREQ
+#define I2C_FREQ_MIN_HZ			(10 * HZ_PER_KHZ)
+#define I2C_FREQ_MAX_HZ			(100 * HZ_PER_KHZ)
 
 struct smb_timing_t {
 	u32 core_clk;

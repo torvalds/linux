@@ -75,13 +75,13 @@
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
-#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/timer.h>
+#include <linux/units.h>
 
 /* Register offsets */
 
@@ -1188,8 +1188,8 @@ static int img_i2c_init(struct img_i2c *i2c)
 		i2c->bitrate = timing.max_bitrate;
 	}
 
-	bitrate_khz = i2c->bitrate / 1000;
-	clk_khz = clk_get_rate(i2c->scb_clk) / 1000;
+	bitrate_khz = i2c->bitrate / HZ_PER_KHZ;
+	clk_khz = clk_get_rate(i2c->scb_clk) / HZ_PER_KHZ;
 
 	/* Find the prescale that would give us that inc (approx delay = 0) */
 	prescale = SCB_OPT_INC * clk_khz / (256 * 16 * bitrate_khz);
@@ -1207,16 +1207,16 @@ static int img_i2c_init(struct img_i2c *i2c)
 	 * If it's between the 20-40 MHz range, there's no need to divide
 	 * the clock to get a filter.
 	 */
-	if (clk_khz < 20000) {
+	if (clk_khz < (20 * KHZ_PER_MHZ)) {
 		filt = SCB_FILT_DISABLE;
-	} else if (clk_khz < 40000) {
+	} else if (clk_khz < (40 * KHZ_PER_MHZ)) {
 		filt = SCB_FILT_BYPASS;
 	} else {
 		/* Calculate filter clock */
-		filt = (64000 / ((clk_khz / 1000) * SCB_FILT_GLITCH));
+		filt = (64000 / ((clk_khz / KHZ_PER_MHZ) * SCB_FILT_GLITCH));
 
 		/* Scale up if needed */
-		if (64000 % ((clk_khz / 1000) * SCB_FILT_GLITCH))
+		if (64000 % ((clk_khz / KHZ_PER_MHZ) * SCB_FILT_GLITCH))
 			inc++;
 
 		if (filt > SCB_FILT_INC_MASK)

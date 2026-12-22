@@ -18,13 +18,13 @@
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
-#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/string_choices.h>
+#include <linux/units.h>
 
 /* Transmit operation:                                                      */
 /*                                                                          */
@@ -267,8 +267,6 @@ static int sh_mobile_i2c_init(struct sh_mobile_i2c_data *pd)
 	unsigned long i2c_clk_khz;
 	u32 tHIGH, tLOW, tf;
 
-	i2c_clk_khz = clk_get_rate(pd->clk) / 1000 / pd->clks_per_count;
-
 	if (pd->bus_speed == I2C_MAX_STANDARD_MODE_FREQ) {
 		tLOW	= 47;	/* tLOW = 4.7 us */
 		tHIGH	= 40;	/* tHD;STA = tHIGH = 4.0 us */
@@ -282,6 +280,8 @@ static int sh_mobile_i2c_init(struct sh_mobile_i2c_data *pd)
 			pd->bus_speed);
 		return -EINVAL;
 	}
+
+	i2c_clk_khz = clk_get_rate(pd->clk) / HZ_PER_KHZ / pd->clks_per_count;
 
 	pd->iccl = sh_mobile_i2c_iccl(i2c_clk_khz, tLOW, tf);
 	pd->icch = sh_mobile_i2c_icch(i2c_clk_khz, tHIGH, tf);
@@ -546,8 +546,7 @@ static void sh_mobile_i2c_xfer_dma(struct sh_mobile_i2c_data *pd)
 		return;
 	}
 
-	txdesc->callback = sh_mobile_i2c_dma_callback;
-	txdesc->callback_param = pd;
+	dmaengine_desc_set_callback(txdesc, sh_mobile_i2c_dma_callback, NULL, pd);
 
 	cookie = dmaengine_submit(txdesc);
 	if (dma_submit_error(cookie)) {

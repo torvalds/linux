@@ -377,6 +377,13 @@ static const struct acpi_device_id i2c_acpi_force_100khz_device_ids[] = {
 	{ .id = "ELAN0678" },
 	{ .id = "ELAN06FA" },
 	{ .id = "ELAN1300" },
+	{ .id = "ELAN2514" },
+	/*
+	 * This is non-standard ACPI ID used by some Dell XPS 17 9720
+	 * systems. They do have the same issue when used with 400 kHz so
+	 * force 100 kHz.
+	 */
+	{ .id = "VEN_04F3" },
 	{ }
 };
 

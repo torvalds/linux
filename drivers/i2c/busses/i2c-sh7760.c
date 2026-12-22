@@ -17,6 +17,7 @@
 #include <linux/slab.h>
 #include <linux/io.h>
 #include <linux/module.h>
+#include <linux/units.h>
 
 #include <asm/clock.h>
 #include <asm/i2c-sh7760.h>
@@ -408,7 +409,7 @@ static int calc_CCR(unsigned long scl_hz)
 	scgdm = cdfm = m1 = 0;
 	for (cdf = 3; cdf >= 0; cdf--) {
 		iclk = mck / (1 + cdf);
-		if (iclk >= 20000000)
+		if (iclk >= (20 * HZ_PER_MHZ))
 			continue;
 		scgds = ((iclk / scl_hz) - 20) >> 3;
 		for (scgd = scgds; (scgd < 63) && scgd <= scgds + 1; scgd++) {
@@ -496,7 +497,7 @@ static int sh7760_i2c_probe(struct platform_device *pdev)
 	OUT32(id, I2CFCR, FCR_RFRST | FCR_TFRST);
 	OUT32(id, I2CFSR, 0);
 
-	ret = calc_CCR(pd->speed_khz * 1000);
+	ret = calc_CCR(pd->speed_khz * HZ_PER_KHZ);
 	if (ret < 0) {
 		dev_err(&pdev->dev, "invalid SCL clock: %dkHz\n",
 			pd->speed_khz);

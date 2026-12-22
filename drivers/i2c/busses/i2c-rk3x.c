@@ -6,7 +6,6 @@
  * based on the patches by Rockchip Inc.
  */
 
-#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
@@ -78,7 +77,6 @@ enum {
 
 /* Constants */
 #define WAIT_TIMEOUT      1000 /* ms */
-#define DEFAULT_SCL_RATE  (100 * 1000) /* Hz */
 
 /**
  * struct i2c_spec_values - I2C specification values for various modes
@@ -587,8 +585,8 @@ static int rk3x_i2c_v0_calc_timings(unsigned long clk_rate,
 		t->bus_freq_hz = I2C_MAX_FAST_MODE_FREQ;
 
 	/* prevent scl_rate_khz from becoming 0 */
-	if (WARN_ON(t->bus_freq_hz < 1000))
-		t->bus_freq_hz = 1000;
+	if (WARN_ON(t->bus_freq_hz < (1 * HZ_PER_KHZ)))
+		t->bus_freq_hz = 1 * HZ_PER_KHZ;
 
 	/*
 	 * min_low_ns:  The minimum number of ns we need to hold low to
@@ -624,8 +622,8 @@ static int rk3x_i2c_v0_calc_timings(unsigned long clk_rate,
 	min_total_ns = min_low_ns + min_high_ns;
 
 	/* Adjust to avoid overflow */
-	clk_rate_khz = DIV_ROUND_UP(clk_rate, 1000);
-	scl_rate_khz = t->bus_freq_hz / 1000;
+	clk_rate_khz = DIV_ROUND_UP(clk_rate, HZ_PER_KHZ);
+	scl_rate_khz = t->bus_freq_hz / HZ_PER_KHZ;
 
 	/*
 	 * We need the total div to be >= this number
@@ -766,8 +764,8 @@ static int rk3x_i2c_v1_calc_timings(unsigned long clk_rate,
 		t->bus_freq_hz = I2C_MAX_FAST_MODE_PLUS_FREQ;
 
 	/* prevent scl_rate_khz from becoming 0 */
-	if (WARN_ON(t->bus_freq_hz < 1000))
-		t->bus_freq_hz = 1000;
+	if (WARN_ON(t->bus_freq_hz < (1 * HZ_PER_KHZ)))
+		t->bus_freq_hz = 1 * HZ_PER_KHZ;
 
 	/*
 	 * min_low_ns: The minimum number of ns we need to hold low to
@@ -778,8 +776,8 @@ static int rk3x_i2c_v1_calc_timings(unsigned long clk_rate,
 	spec = rk3x_i2c_get_spec(t->bus_freq_hz);
 
 	/* calculate min-divh and min-divl */
-	clk_rate_khz = DIV_ROUND_UP(clk_rate, 1000);
-	scl_rate_khz = t->bus_freq_hz / 1000;
+	clk_rate_khz = DIV_ROUND_UP(clk_rate, HZ_PER_KHZ);
+	scl_rate_khz = t->bus_freq_hz / HZ_PER_KHZ;
 	min_total_div = DIV_ROUND_UP(clk_rate_khz, scl_rate_khz * 8);
 
 	min_high_ns = t->scl_rise_ns + spec->min_high_ns;

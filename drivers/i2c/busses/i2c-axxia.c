@@ -16,8 +16,8 @@
 #include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/io.h>
-#include <linux/kernel.h>
 #include <linux/platform_device.h>
+#include <linux/units.h>
 
 #define SCL_WAIT_TIMEOUT_NS 25000000
 #define I2C_XFER_TIMEOUT    (msecs_to_jiffies(250))
@@ -178,7 +178,7 @@ static u32 ns_to_clk(u64 ns, u32 clk_mhz)
 static int axxia_i2c_init(struct axxia_i2c_dev *idev)
 {
 	u32 divisor = clk_get_rate(idev->i2c_clk) / idev->bus_clk_rate;
-	u32 clk_mhz = clk_get_rate(idev->i2c_clk) / 1000000;
+	u32 clk_mhz = clk_get_rate(idev->i2c_clk) / HZ_PER_MHZ;
 	u32 t_setup;
 	u32 t_high, t_low;
 	u32 tmo_clk;
