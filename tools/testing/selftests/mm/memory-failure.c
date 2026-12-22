@@ -17,6 +17,7 @@
 #include <sys/vfs.h>
 #include <linux/magic.h>
 #include <errno.h>
+#include <stdlib.h>
 
 #include "vm_util.h"
 
@@ -221,6 +222,9 @@ static void cleanup(struct __test_metadata *_metadata, FIXTURE_DATA(memory_failu
 
 FIXTURE_TEARDOWN(memory_failure)
 {
+	truncate("./dirty-page-cache-test-file", 0);
+	unlink("./clean-page-cache-test-file");
+	unlink("./dirty-page-cache-test-file");
 	/*
 	 * Injection may poison the page before failing or delivering SIGBUS, so
 	 * clean up after every injection attempt.
@@ -264,13 +268,30 @@ TEST_F(memory_failure, anon)
 static int prepare_file(const char *fname, unsigned long size)
 {
 	int fd;
+	char *zeros;
+	ssize_t written;
 
-	fd = open(fname, O_RDWR | O_CREAT, 0664);
-	if (fd >= 0) {
-		unlink(fname);
-		ftruncate(fd, size);
-	}
+	fd = open(fname, O_RDWR | O_CREAT | O_TRUNC, 0664);
+	if (fd < 0)
+		return fd;
+
+	/*
+	 * HPFS cannot grow files with ftruncate(), and OMFS does not support
+	 * holes. Write the whole page so OMFS allocates its blocks before
+	 * mmap(). A write of only the last byte loses data after eviction.
+	 */
+	zeros = calloc(size, 1);
+	if (!zeros)
+		goto failed;
+	written = pwrite(fd, zeros, size, 0);
+	free(zeros);
+	if (written != (ssize_t)size)
+		goto failed;
 	return fd;
+failed:
+	close(fd);
+	unlink(fname);
+	return -1;
 }
 
 static int prepare_shmem(const char *fname, unsigned long size)
@@ -300,26 +321,54 @@ static int get_fs_type(int fd)
 	return ret ? 0 : (int)fs.f_type;
 }
 
+/*
+ * The page-cache tests need a filesystem which keeps its data on backing
+ * store.  When a clean page is poisoned the kernel drops it and the data is
+ * read back in.  When a dirty page is poisoned the data is lost, and the
+ * kernel records -EIO in the mapping for fsync() to report.
+ *
+ * tmpfs and ramfs keep their data only in the page cache.  The poisoned
+ * page cannot be dropped and read back, and their fsync() does nothing, so
+ * neither expectation holds.  hugetlbfs is the same, and it also poisons a
+ * whole huge page.  shmem has its own tests below.
+ */
+static bool fs_has_backing_store(int fs_type)
+{
+	switch ((unsigned int)fs_type) {
+	case 0:
+	case TMPFS_MAGIC:
+	case RAMFS_MAGIC:
+	case HUGETLBFS_MAGIC:
+		return false;
+	}
+	return true;
+}
+
 TEST_F(memory_failure, clean_pagecache)
 {
 	int fd;
 	char *addr;
 	int ret;
 	int fs_type;
+	const char *fname = "./clean-page-cache-test-file";
 
-	fd = prepare_file("./clean-page-cache-test-file", self->page_size);
+	fd = prepare_file(fname, self->page_size);
 	if (fd < 0)
 		SKIP(return, "failed to open test file.\n");
 	fs_type = get_fs_type(fd);
-	if (!fs_type || fs_type == TMPFS_MAGIC) {
+	if (!fs_has_backing_store(fs_type)) {
+		unlink(fname);
 		close(fd);
 		SKIP(return, "unsupported filesystem :%x\n", fs_type);
 	}
 
 	addr = mmap(0, self->page_size, PROT_READ | PROT_WRITE,
 		    MAP_SHARED, fd, 0);
-	if (addr == MAP_FAILED)
+	if (addr == MAP_FAILED) {
+		unlink(fname);
+		close(fd);
 		SKIP(return, "mmap failed, not enough memory.\n");
+	}
 	memset(addr, 0xce, self->page_size);
 	fsync(fd);
 
@@ -339,6 +388,7 @@ TEST_F(memory_failure, clean_pagecache)
 
 	ASSERT_EQ(munmap(addr, self->page_size), 0);
 
+	unlink(fname);
 	ASSERT_EQ(close(fd), 0);
 }
 
@@ -348,26 +398,43 @@ TEST_F(memory_failure, dirty_pagecache)
 	char *addr;
 	int ret;
 	int fs_type;
+	const char *fname = "./dirty-page-cache-test-file";
 
-	fd = prepare_file("./dirty-page-cache-test-file", self->page_size);
+	fd = prepare_file(fname, self->page_size);
 	if (fd < 0)
 		SKIP(return, "failed to open test file.\n");
 	fs_type = get_fs_type(fd);
-	/*
-	 * MADV_HARD poisoning of dirty page-cache data records an expected
-	 * -EIO in the file mapping. NFS reports this error on close(), so
-	 * skip this variant.
-	 */
-	if (!fs_type || fs_type == TMPFS_MAGIC ||
-	    (fs_type == NFS_SUPER_MAGIC && variant->type == MADV_HARD)) {
+	if (!fs_has_backing_store(fs_type)) {
+		unlink(fname);
 		close(fd);
 		SKIP(return, "unsupported filesystem :%x\n", fs_type);
+	}
+	/*
+	 * nilfs2 does not check the mapping error in nilfs_sync_file().
+	 * Remove this skip when its fsync() reports poisoned dirty data.
+	 */
+	if (fs_type == NILFS_SUPER_MAGIC && variant->type == MADV_HARD) {
+		unlink(fname);
+		close(fd);
+		SKIP(return, "nilfs2 fsync() does not report poisoned dirty data\n");
+	}
+	/*
+	 * ceph_fsync() loses the writeback error recorded for a poisoned
+	 * dirty page. Remove this skip when it preserves that error.
+	 */
+	if (fs_type == CEPH_SUPER_MAGIC && variant->type == MADV_HARD) {
+		unlink(fname);
+		close(fd);
+		SKIP(return, "cephfs fsync() does not report poisoned dirty data\n");
 	}
 
 	addr = mmap(0, self->page_size, PROT_READ | PROT_WRITE,
 		    MAP_SHARED, fd, 0);
-	if (addr == MAP_FAILED)
+	if (addr == MAP_FAILED) {
+		unlink(fname);
+		close(fd);
 		SKIP(return, "mmap failed, not enough memory.\n");
+	}
 	memset(addr, 0xce, self->page_size);
 
 	prepare(_metadata, self, addr);
@@ -386,7 +453,34 @@ TEST_F(memory_failure, dirty_pagecache)
 
 	ASSERT_EQ(munmap(addr, self->page_size), 0);
 
-	ASSERT_EQ(close(fd), 0);
+	if (variant->type == MADV_HARD) {
+		ASSERT_EQ(fsync(fd), -1);
+		ASSERT_EQ(errno, EIO);
+		/*
+		 * A filesystem which could not remove the poisoned page from
+		 * its page cache (FUSE, for one) keeps it until the inode is
+		 * evicted, which can be after close() returns.  Remove it now
+		 * so that teardown can unpoison the page.
+		 */
+		ASSERT_EQ(ftruncate(fd, 0), 0);
+	}
+
+	/*
+	 * OrangeFS writes dirty pages from close(). Unlinking first removes
+	 * the server's file handle, so writeback returns -ENOENT and close()
+	 * fails. Close while the file is still linked. Remove the name
+	 * before checking the result so a failed close cannot leave a file
+	 * for the next test.
+	 *
+	 * With a virtiofs upper, overlayfs can also report -EIO from close()
+	 * after fsync() has reported the poisoned dirty page. Accept this
+	 * second error only for the hard-poison test and only if it is -EIO.
+	 */
+	ret = close(fd);
+	if (ret < 0 && variant->type == MADV_HARD)
+		ret = errno == EIO ? 0 : ret;
+	unlink(fname);
+	ASSERT_EQ(ret, 0);
 }
 
 TEST_F(memory_failure, dirty_shmem)

@@ -99,7 +99,7 @@ static int __init check_early_ioremap_leak(void)
 		if (prev_map[i])
 			count++;
 
-	if (WARN(count, KERN_WARNING
+	if (WARN(count,
 		 "Debug warning: early ioremap leak of %d areas detected.\n"
 		 "please boot with early_ioremap_debug and report the dmesg.\n",
 		 count))

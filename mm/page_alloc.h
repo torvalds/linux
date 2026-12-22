@@ -9,6 +9,7 @@
 #include <linux/mm.h>
 #include <linux/mmzone.h>
 #include <linux/nodemask.h>
+#include <linux/sched/sysctl.h>
 #include <linux/seqlock.h>
 #include <linux/types.h>
 
@@ -62,6 +63,18 @@
 
 /* Flags that mean GFP_ATOMIC */
 #define ALLOC_MASK_ATOMIC (ALLOC_NON_BLOCK|ALLOC_MIN_RESERVE)
+
+/*
+ * Under ALLOC_NOFRAGMENT, a request may not take part of another
+ * migratetype's pageblock: that would mix types in the block.  It may
+ * take another migratetype's free page only by claiming a whole free
+ * block, i.e. at pageblock_order or above.
+ */
+static inline bool no_partial_pageblock_steal(unsigned int alloc_flags,
+					      unsigned int order)
+{
+	return (alloc_flags & ALLOC_NOFRAGMENT) && order < pageblock_order;
+}
 
 /*
  * Structure for holding the mostly immutable allocation parameters passed
@@ -234,6 +247,14 @@ extern bool free_pages_prepare(struct page *page, unsigned int order);
 
 extern int user_min_free_kbytes;
 
+bool __zone_watermark_ok(struct zone *z, unsigned int order, unsigned long mark,
+			 int highest_zoneidx, unsigned int alloc_flags,
+			 long free_pages);
+bool __zone_watermark_ok_mt(struct zone *z, unsigned int order,
+			    unsigned long mark, int highest_zoneidx,
+			    unsigned int alloc_flags, long free_pages,
+			    int migratetype);
+
 struct page *__alloc_frozen_pages_noprof(gfp_t gfp, unsigned int order, int nid,
 		nodemask_t *nodemask, unsigned int alloc_flags);
 #define __alloc_frozen_pages(...) \
@@ -324,6 +345,17 @@ static inline int gfp_migratetype(const gfp_t gfp_flags)
 }
 #undef GFP_MOVABLE_MASK
 #undef GFP_MOVABLE_SHIFT
+
+/*
+ * The watermark kswapd reclaims zones up to. With NUMA balancing memory
+ * tiering, kswapd keeps room above the high watermark for promotions.
+ */
+static inline unsigned long kswapd_wmark_pages(const struct zone *zone)
+{
+	if (sysctl_numa_balancing_mode & NUMA_BALANCING_MEMORY_TIERING)
+		return promo_wmark_pages(zone);
+	return high_wmark_pages(zone);
+}
 
 bool decay_pcp_high(struct zone *zone, struct per_cpu_pages *pcp);
 void drain_zone_pages(struct zone *zone, struct per_cpu_pages *pcp);

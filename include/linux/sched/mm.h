@@ -34,7 +34,7 @@ extern struct mm_struct *mm_alloc(void);
  */
 static inline void mmgrab(struct mm_struct *mm)
 {
-	atomic_inc(&mm->mm_count);
+	atomic_long_inc(&mm->mm_count);
 }
 
 static inline void smp_mb__after_mmgrab(void)
@@ -47,11 +47,11 @@ extern void __mmdrop(struct mm_struct *mm);
 static inline void mmdrop(struct mm_struct *mm)
 {
 	/*
-	 * The implicit full barrier implied by atomic_dec_and_test() is
+	 * The implicit full barrier implied by atomic_long_dec_and_test() is
 	 * required by the membarrier system call before returning to
 	 * user-space, after storing to rq->curr.
 	 */
-	if (unlikely(atomic_dec_and_test(&mm->mm_count)))
+	if (unlikely(atomic_long_dec_and_test(&mm->mm_count)))
 		__mmdrop(mm);
 }
 
@@ -74,7 +74,7 @@ static inline void __mmdrop_delayed(struct rcu_head *rhp)
 static inline void mmdrop_sched(struct mm_struct *mm)
 {
 	/* Provides a full memory barrier. See mmdrop() */
-	if (atomic_dec_and_test(&mm->mm_count))
+	if (atomic_long_dec_and_test(&mm->mm_count))
 		call_rcu(&mm->delayed_drop, __mmdrop_delayed);
 }
 #else

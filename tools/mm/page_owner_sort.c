@@ -134,6 +134,9 @@ int read_block(char *buf, char *ext_buf, int buf_size, FILE *fin)
 		curr += strlen(curr);
 	}
 
+	if (feof(fin) && curr != buf)
+		return curr - buf;
+
 	return -1; /* EOF or no space left in buf. */
 }
 
@@ -489,7 +492,8 @@ static int get_allocator(const char *buf, const char *migrate_info)
 
 	if (strstr(migrate_info, "CMA"))
 		allocator |= ALLOCATOR_CMA;
-	if (strstr(migrate_info, "slab"))
+	if (strstr(migrate_info, "slab") || strstr(buf, "new_slab") ||
+	    strstr(buf, "allocate_slab"))
 		allocator |= ALLOCATOR_SLAB;
 	tmp = strstr(buf, "__vmalloc_node_range");
 	if (tmp) {
@@ -1019,6 +1023,11 @@ int main(int argc, char **argv)
 				fprintf(fout, ":\n%s", list[i].stacktrace);
 			fprintf(fout, "\n");
 		}
+	}
+
+	if (ferror(fout) || fclose(fout)) {
+		perror("write output");
+		exit(1);
 	}
 
 out_free:

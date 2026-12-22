@@ -117,7 +117,7 @@ enum {
 	/* Page-ranges managed without "struct page", just pure PFN */
 	DECLARE_VMA_BIT(PFNMAP, 10),
 	DECLARE_VMA_BIT(MAYBE_GUARD, 11),
-	DECLARE_VMA_BIT(UFFD_WP, 12),	/* wrprotect pages tracking */
+	DECLARE_VMA_BIT(MAYBE_UFFD_POISON, 12),
 	DECLARE_VMA_BIT(LOCKED, 13),
 	DECLARE_VMA_BIT(IO, 14),	/* Memory mapped I/O or similar */
 	DECLARE_VMA_BIT(SEQ_READ, 15),	/* App will access data sequentially */
@@ -160,6 +160,7 @@ enum {
 #endif
 	DECLARE_VMA_BIT(UFFD_MINOR, 41),
 	DECLARE_VMA_BIT(SEALED, 42),
+	DECLARE_VMA_BIT(UFFD_WP, 44),	/* wrprotect pages tracking */
 	/* Flags that reuse flags above. */
 	DECLARE_VMA_BIT_ALIAS(PKEY_BIT0, HIGH_ARCH_0),
 	DECLARE_VMA_BIT_ALIAS(PKEY_BIT1, HIGH_ARCH_1),
@@ -218,7 +219,12 @@ enum {
 #endif
 #define VM_PFNMAP	INIT_VM_FLAG(PFNMAP)
 #define VM_MAYBE_GUARD	INIT_VM_FLAG(MAYBE_GUARD)
+#define VM_MAYBE_UFFD_POISON	INIT_VM_FLAG(MAYBE_UFFD_POISON)
+#ifdef CONFIG_HAVE_ARCH_USERFAULTFD_WP
 #define VM_UFFD_WP	INIT_VM_FLAG(UFFD_WP)
+#else
+#define VM_UFFD_WP	VM_NONE
+#endif
 #define VM_LOCKED	INIT_VM_FLAG(LOCKED)
 #define VM_IO		INIT_VM_FLAG(IO)
 #define VM_SEQ_READ	INIT_VM_FLAG(SEQ_READ)
@@ -367,7 +373,8 @@ enum {
 #define VMA_LOCKED_MASK	mk_vma_flags(VMA_LOCKED_BIT, VMA_LOCKONFAULT_BIT)
 
 /* These flags can be updated atomically via VMA/mmap read lock. */
-#define VMA_ATOMIC_SET_ALLOWED mk_vma_flags(VMA_MAYBE_GUARD_BIT)
+#define VMA_ATOMIC_SET_ALLOWED mk_vma_flags(VMA_MAYBE_GUARD_BIT, \
+					    VMA_MAYBE_UFFD_POISON_BIT)
 
 #define RLIMIT_STACK		3	/* max stack size */
 #define RLIMIT_MEMLOCK		8	/* max locked-in-memory address space */
@@ -375,14 +382,17 @@ enum {
 #define CAP_IPC_LOCK         14
 
 #ifdef CONFIG_MEM_SOFT_DIRTY
-#define VMA_STICKY_FLAGS mk_vma_flags(VMA_SOFTDIRTY_BIT, VMA_MAYBE_GUARD_BIT)
+#define VMA_STICKY_FLAGS mk_vma_flags(VMA_SOFTDIRTY_BIT, VMA_MAYBE_GUARD_BIT, \
+				      VMA_MAYBE_UFFD_POISON_BIT)
 #else
-#define VMA_STICKY_FLAGS mk_vma_flags(VMA_MAYBE_GUARD_BIT)
+#define VMA_STICKY_FLAGS mk_vma_flags(VMA_MAYBE_GUARD_BIT, \
+				      VMA_MAYBE_UFFD_POISON_BIT)
 #endif
 
 #define VMA_IGNORE_MERGE_FLAGS VMA_STICKY_FLAGS
 
-#define VM_COPY_ON_FORK (VM_PFNMAP | VM_MIXEDMAP | VM_UFFD_WP | VM_MAYBE_GUARD)
+#define VM_COPY_ON_FORK (VM_PFNMAP | VM_MIXEDMAP | VM_UFFD_WP | \
+			 VM_MAYBE_GUARD | VM_MAYBE_UFFD_POISON)
 
 #define pgprot_val(x)		((x).pgprot)
 #define __pgprot(x)		((pgprot_t) { (x) } )
@@ -435,6 +445,12 @@ struct vma_iterator {
 #define DECLARE_BITMAP(name, bits) \
 	unsigned long name[BITS_TO_LONGS(bits)]
 
+#define NUM_VMA_FLAG_WORDS BITS_TO_LONGS(NUM_VMA_FLAG_BITS)
+/* Iterate over VMA flag system words, unrolled to permit constant-folding. */
+#define for_each_vma_flag_word(i) \
+	unrolled_full \
+	for (i = 0; i < NUM_VMA_FLAG_WORDS; i++)
+
 #define EMPTY_VMA_FLAGS ((vma_flags_t){ })
 
 #define MAPCOUNT_ELF_CORE_MARGIN	(5)
@@ -444,7 +460,12 @@ static __always_inline bool vma_flags_empty(const vma_flags_t *flags)
 {
 	const unsigned long *bitmap = flags->__vma_flags;
 
-	return bitmap_empty(bitmap, NUM_VMA_FLAG_BITS);
+	unsigned long acc = 0;
+	int i;
+
+	for_each_vma_flag_word(i)
+		acc |= bitmap[i];
+	return !acc;
 }
 
 /* What action should be taken after an .mmap_prepare call is complete? */
@@ -875,12 +896,13 @@ static __always_inline void vma_flags_set_flag(vma_flags_t *flags,
 {
 	unsigned long *bitmap = ACCESS_PRIVATE(flags, __vma_flags);
 
-	__set_bit((__force int)bit, bitmap);
+	/* x86 arch___set_bit() is inline asm, preventing constant-folding. */
+	generic___set_bit((__force int)bit, bitmap);
 }
 
 /* Use when VMA is not part of the VMA tree and needs no locking */
-static inline void vm_flags_init(struct vm_area_struct *vma,
-				 vm_flags_t flags)
+static __always_inline void vm_flags_init(struct vm_area_struct *vma,
+		vm_flags_t flags)
 {
 	vma_flags_clear_all(&vma->flags);
 	vma_flags_overwrite_word(&vma->flags, flags);
@@ -917,6 +939,8 @@ static __always_inline vma_flags_t __mk_vma_flags(vma_flags_t flags,
 {
 	int i;
 
+	/* Unroll so the compiler can constant-fold. */
+	unrolled_full
 	for (i = 0; i < count; i++)
 		vma_flags_set_flag(&flags, bits[i]);
 	return flags;
@@ -932,7 +956,11 @@ static __always_inline int vma_flags_count(const vma_flags_t *flags)
 {
 	const unsigned long *bitmap = flags->__vma_flags;
 
-	return bitmap_weight(bitmap, NUM_VMA_FLAG_BITS);
+	int i, count = 0;
+
+	for_each_vma_flag_word(i)
+		count += hweight_long(bitmap[i]);
+	return count;
 }
 
 static __always_inline bool vma_flags_test(const vma_flags_t *flags,
@@ -950,8 +978,10 @@ static __always_inline vma_flags_t vma_flags_and_mask(const vma_flags_t *flags,
 	unsigned long *bitmap_dst = dst.__vma_flags;
 	const unsigned long *bitmap = flags->__vma_flags;
 	const unsigned long *bitmap_to_and = to_and.__vma_flags;
+	int i;
 
-	bitmap_and(bitmap_dst, bitmap, bitmap_to_and, NUM_VMA_FLAG_BITS);
+	for_each_vma_flag_word(i)
+		bitmap_dst[i] = bitmap[i] & bitmap_to_and[i];
 	return dst;
 }
 
@@ -963,8 +993,12 @@ static __always_inline bool vma_flags_test_any_mask(const vma_flags_t *flags,
 {
 	const unsigned long *bitmap = flags->__vma_flags;
 	const unsigned long *bitmap_to_test = to_test.__vma_flags;
+	unsigned long acc = 0;
+	int i;
 
-	return bitmap_intersects(bitmap_to_test, bitmap, NUM_VMA_FLAG_BITS);
+	for_each_vma_flag_word(i)
+		acc |= bitmap[i] & bitmap_to_test[i];
+	return acc;
 }
 
 #define vma_flags_test_any(flags, ...) \
@@ -975,8 +1009,12 @@ static __always_inline bool vma_flags_test_all_mask(const vma_flags_t *flags,
 {
 	const unsigned long *bitmap = flags->__vma_flags;
 	const unsigned long *bitmap_to_test = to_test.__vma_flags;
+	unsigned long acc = 0;
+	int i;
 
-	return bitmap_subset(bitmap_to_test, bitmap, NUM_VMA_FLAG_BITS);
+	for_each_vma_flag_word(i)
+		acc |= bitmap_to_test[i] & ~bitmap[i];
+	return !acc;
 }
 
 #define vma_flags_test_all(flags, ...) \
@@ -985,7 +1023,17 @@ static __always_inline bool vma_flags_test_all_mask(const vma_flags_t *flags,
 static __always_inline bool vma_flags_test_single_mask(const vma_flags_t *flags,
 						vma_flags_t flagmask)
 {
-	VM_WARN_ON_ONCE(vma_flags_count(&flagmask) > 1);
+	unsigned long seen = 0;
+	bool many = false;
+	int i;
+
+	for_each_vma_flag_word(i) {
+		const unsigned long w = flagmask.__vma_flags[i];
+
+		many |= (w & (w - 1)) || (w && seen);
+		seen |= w;
+	}
+	VM_WARN_ON_ONCE(many);
 
 	return vma_flags_test_any_mask(flags, flagmask);
 }
@@ -994,8 +1042,10 @@ static __always_inline void vma_flags_set_mask(vma_flags_t *flags, vma_flags_t t
 {
 	unsigned long *bitmap = flags->__vma_flags;
 	const unsigned long *bitmap_to_set = to_set.__vma_flags;
+	int i;
 
-	bitmap_or(bitmap, bitmap, bitmap_to_set, NUM_VMA_FLAG_BITS);
+	for_each_vma_flag_word(i)
+		bitmap[i] |= bitmap_to_set[i];
 }
 
 #define vma_flags_set(flags, ...) \
@@ -1005,8 +1055,10 @@ static __always_inline void vma_flags_clear_mask(vma_flags_t *flags, vma_flags_t
 {
 	unsigned long *bitmap = flags->__vma_flags;
 	const unsigned long *bitmap_to_clear = to_clear.__vma_flags;
+	int i;
 
-	bitmap_andnot(bitmap, bitmap, bitmap_to_clear, NUM_VMA_FLAG_BITS);
+	for_each_vma_flag_word(i)
+		bitmap[i] &= ~bitmap_to_clear[i];
 }
 
 #define vma_flags_clear(flags, ...) \
@@ -1019,8 +1071,10 @@ static __always_inline vma_flags_t vma_flags_diff_pair(const vma_flags_t *flags,
 	const unsigned long *bitmap_other = flags_other->__vma_flags;
 	const unsigned long *bitmap = flags->__vma_flags;
 	unsigned long *bitmap_dst = dst.__vma_flags;
+	int i;
 
-	bitmap_xor(bitmap_dst, bitmap, bitmap_other, NUM_VMA_FLAG_BITS);
+	for_each_vma_flag_word(i)
+		bitmap_dst[i] = bitmap[i] ^ bitmap_other[i];
 	return dst;
 }
 
@@ -1094,8 +1148,8 @@ static __always_inline void vma_clear_flags_mask(struct vm_area_struct *vma,
  * Overwrite the VMA's flags with new ones, preserving atomic VMA flags in the
  * process. The write is done once and once only.
  */
-static inline void vma_overwrite_flags(struct vm_area_struct *vma,
-				       vma_flags_t new_flags)
+static __always_inline void vma_overwrite_flags(struct vm_area_struct *vma,
+		vma_flags_t new_flags)
 {
 	vma_flags_t atomic;
 
@@ -1162,23 +1216,23 @@ static __always_inline void vma_desc_clear_flags_mask(struct vm_area_desc *desc,
 #define vma_desc_clear_flags(desc, ...) \
 	vma_desc_clear_flags_mask(desc, mk_vma_flags(__VA_ARGS__))
 
-static inline bool is_shared_maywrite(const vma_flags_t *flags)
+static __always_inline bool is_shared_maywrite(const vma_flags_t *flags)
 {
 	return vma_flags_test_all(flags, VMA_SHARED_BIT, VMA_MAYWRITE_BIT);
 }
 
-static inline bool vma_is_shared_maywrite(struct vm_area_struct *vma)
+static __always_inline bool vma_is_shared_maywrite(struct vm_area_struct *vma)
 {
 	return is_shared_maywrite(&vma->flags);
 }
 
-static inline bool vma_flags_is_cow_mapping(const vma_flags_t *flags)
+static __always_inline bool vma_flags_is_cow_mapping(const vma_flags_t *flags)
 {
 	return vma_flags_test(flags, VMA_MAYWRITE_BIT) &&
 		!vma_flags_test(flags, VMA_SHARED_BIT);
 }
 
-static inline bool vma_is_cow_mapping(const struct vm_area_struct *vma)
+static __always_inline bool vma_is_cow_mapping(const struct vm_area_struct *vma)
 {
 	return vma_flags_is_cow_mapping(&vma->flags);
 }
@@ -1671,17 +1725,17 @@ static inline bool file_is_dev_zero(const struct file *file)
 	return file && file->f_op == &zero_fops;
 }
 
-static inline bool vma_flags_is_mm_managed(const vma_flags_t *flags)
+static __always_inline bool vma_flags_is_mm_managed(const vma_flags_t *flags)
 {
 	return !vma_flags_test_any(flags, VMA_PFNMAP_BIT, VMA_MIXEDMAP_BIT);
 }
 
-static inline bool vma_is_mm_managed(const struct vm_area_struct *vma)
+static __always_inline bool vma_is_mm_managed(const struct vm_area_struct *vma)
 {
 	return vma_flags_is_mm_managed(&vma->flags);
 }
 
-static inline bool vma_flags_is_fixed_mapping(const vma_flags_t *flags)
+static __always_inline bool vma_flags_is_fixed_mapping(const vma_flags_t *flags)
 {
 	/*
 	 * VMA_PFNMAP_BIT should imply VMA_DONTEXPAND_BIT, but some callers set
@@ -1690,18 +1744,18 @@ static inline bool vma_flags_is_fixed_mapping(const vma_flags_t *flags)
 	return vma_flags_test_any(flags, VMA_PFNMAP_BIT, VMA_DONTEXPAND_BIT);
 }
 
-static inline bool vma_is_fixed_mapping(const struct vm_area_struct *vma)
+static __always_inline bool vma_is_fixed_mapping(const struct vm_area_struct *vma)
 {
 	return vma_flags_is_fixed_mapping(&vma->flags);
 }
 
-static inline bool vma_flags_is_hugetlb(const vma_flags_t *flags)
+static __always_inline bool vma_flags_is_hugetlb(const vma_flags_t *flags)
 {
 	return IS_ENABLED(CONFIG_HUGETLB_PAGE) &&
 	       vma_flags_test(flags, VMA_HUGETLB_BIT);
 }
 
-static inline bool vma_flags_is_mm_backed(const vma_flags_t *flags)
+static __always_inline bool vma_flags_is_mm_backed(const vma_flags_t *flags)
 {
 	/* hugetlb is a fixed mapping, but core mm owns it entirely. */
 	if (vma_flags_is_hugetlb(flags))
@@ -1716,12 +1770,12 @@ static inline bool vma_flags_is_mm_backed(const vma_flags_t *flags)
 	return vma_flags_is_mm_managed(flags) && !vma_flags_is_fixed_mapping(flags);
 }
 
-static inline bool vma_is_mm_backed(const struct vm_area_struct *vma)
+static __always_inline bool vma_is_mm_backed(const struct vm_area_struct *vma)
 {
 	return vma_flags_is_mm_backed(&vma->flags);
 }
 
-static inline bool vma_flags_can_merge(const vma_flags_t *flags)
+static __always_inline bool vma_flags_can_merge(const vma_flags_t *flags)
 {
 	/*
 	 * VMA merging assumes that a VMA's flags and fields completely describe
@@ -1742,7 +1796,7 @@ static inline bool vma_flags_can_merge(const vma_flags_t *flags)
 	return !vma_flags_is_hugetlb(flags);
 }
 
-static inline bool vma_can_merge(const struct vm_area_struct *vma)
+static __always_inline bool vma_can_merge(const struct vm_area_struct *vma)
 {
 	return vma_flags_can_merge(&vma->flags);
 }
