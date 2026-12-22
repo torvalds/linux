@@ -106,15 +106,6 @@ static inline void ebitmap_node_set_bit(struct ebitmap_node *n, u32 bit)
 	n->maps[index] |= (EBITMAP_BIT << ofs);
 }
 
-static inline void ebitmap_node_clr_bit(struct ebitmap_node *n, u32 bit)
-{
-	u32 index = EBITMAP_NODE_INDEX(n, bit);
-	u32 ofs = EBITMAP_NODE_OFFSET(n, bit);
-
-	BUG_ON(index >= EBITMAP_UNIT_NUMS);
-	n->maps[index] &= ~(EBITMAP_BIT << ofs);
-}
-
 #define ebitmap_for_each_positive_bit(e, n, bit)      \
 	for ((bit) = ebitmap_start_positive(e, &(n)); \
 	     (bit) < ebitmap_length(e);               \
@@ -128,7 +119,7 @@ int ebitmap_contains(const struct ebitmap *e1, const struct ebitmap *e2,
 		     u32 last_e2bit);
 u32 ebitmap_get_highest_set_bit(const struct ebitmap *e);
 int ebitmap_get_bit(const struct ebitmap *e, u32 bit);
-int ebitmap_set_bit(struct ebitmap *e, u32 bit, int value);
+int ebitmap_set_bit(struct ebitmap *e, u32 bit);
 void ebitmap_destroy(struct ebitmap *e);
 struct policy_file;
 int ebitmap_read(struct ebitmap *e, struct policy_file *fp);

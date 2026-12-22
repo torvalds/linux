@@ -153,17 +153,16 @@ static const struct nlmsg_perm nlmsg_audit_perms[] = {
 static int nlmsg_perm(u16 nlmsg_type, u32 *perm, const struct nlmsg_perm *tab,
 		      size_t tabsize)
 {
-	unsigned int i;
-	int err = -EINVAL;
+	size_t i;
 
-	for (i = 0; i < tabsize / sizeof(struct nlmsg_perm); i++)
+	for (i = 0; i < tabsize; i++) {
 		if (nlmsg_type == tab[i].nlmsg_type) {
 			*perm = tab[i].perm;
-			err = 0;
-			break;
+			return 0;
 		}
+	}
 
-	return err;
+	return -EINVAL;
 }
 
 int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm)
@@ -189,16 +188,14 @@ int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm)
 			return 0;
 		}
 		return nlmsg_perm(nlmsg_type, perm, nlmsg_route_perms,
-				  sizeof(nlmsg_route_perms));
-		break;
+				  ARRAY_SIZE(nlmsg_route_perms));
 	case SECCLASS_NETLINK_TCPDIAG_SOCKET:
 		if (selinux_policycap_netlink_xperm()) {
 			*perm = NETLINK_TCPDIAG_SOCKET__NLMSG;
 			return 0;
 		}
 		return nlmsg_perm(nlmsg_type, perm, nlmsg_tcpdiag_perms,
-				  sizeof(nlmsg_tcpdiag_perms));
-		break;
+				  ARRAY_SIZE(nlmsg_tcpdiag_perms));
 	case SECCLASS_NETLINK_XFRM_SOCKET:
 		/* If the BUILD_BUG_ON() below fails you must update the
 		 * structures at the top of this file with the new mappings
@@ -211,8 +208,7 @@ int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm)
 			return 0;
 		}
 		return nlmsg_perm(nlmsg_type, perm, nlmsg_xfrm_perms,
-				  sizeof(nlmsg_xfrm_perms));
-		break;
+				  ARRAY_SIZE(nlmsg_xfrm_perms));
 	case SECCLASS_NETLINK_AUDIT_SOCKET:
 		if (selinux_policycap_netlink_xperm()) {
 			*perm = NETLINK_AUDIT_SOCKET__NLMSG;
@@ -225,8 +221,7 @@ int selinux_nlmsg_lookup(u16 sclass, u16 nlmsg_type, u32 *perm)
 			return 0;
 		}
 		return nlmsg_perm(nlmsg_type, perm, nlmsg_audit_perms,
-				  sizeof(nlmsg_audit_perms));
-		break;
+				  ARRAY_SIZE(nlmsg_audit_perms));
 	}
 
 	/* No messaging from userspace, or class unknown/unhandled */

@@ -296,7 +296,8 @@ int selinux_xfrm_policy_clone(struct xfrm_sec_ctx *old_ctx,
 	if (!old_ctx)
 		return 0;
 
-	new_ctx = kmemdup(old_ctx, sizeof(*old_ctx) + old_ctx->ctx_len,
+	new_ctx = kmemdup(old_ctx,
+			  struct_size(old_ctx, ctx_str, old_ctx->ctx_len),
 			  GFP_ATOMIC);
 	if (!new_ctx)
 		return -ENOMEM;
