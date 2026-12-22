@@ -210,6 +210,7 @@ static struct rpmsg_driver rpmsg_ctrldev_driver = {
 	.remove = rpmsg_ctrldev_remove,
 	.drv = {
 		.name = "rpmsg_ctrl",
+		.support_driver_override = true,
 	},
 };
 

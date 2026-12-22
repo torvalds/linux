@@ -87,7 +87,7 @@ static inline void *devm_kcalloc(struct device *dev, size_t n, size_t size, gfp_
  * devm_kmalloc_obj - Device-managed allocation of a single typed object
  * @DEV: Device to scope the allocation lifetime to.
  * @VAR_OR_TYPE: Variable or type to allocate.
- * @GFP: Optional GFP flags (defaults to %GFP_KERNEL).
+ * @...: Optional GFP flags (defaults to %GFP_KERNEL).
  *
  * Device-managed counterpart of kmalloc_obj(): the allocation is sized from
  * @VAR_OR_TYPE and returned as a pointer to that type, not void *.
@@ -104,7 +104,7 @@ static inline void *devm_kcalloc(struct device *dev, size_t n, size_t size, gfp_
  * @DEV: Device to scope the allocation lifetime to.
  * @VAR_OR_TYPE: Variable or type to allocate an array of.
  * @COUNT: How many elements in the array.
- * @GFP: Optional GFP flags (defaults to %GFP_KERNEL).
+ * @...: Optional GFP flags (defaults to %GFP_KERNEL).
  *
  * Returns: newly allocated pointer to an array of @VAR_OR_TYPE on success, or
  * NULL on failure (including when the total size overflows).
@@ -144,7 +144,7 @@ static inline void *devm_kcalloc(struct device *dev, size_t n, size_t size, gfp_
  * @VAR_OR_TYPE: Variable or type to allocate (with its flexible array).
  * @FAM: The name of the flexible array member of the structure.
  * @COUNT: How many flexible array member elements to allocate.
- * @GFP: Optional GFP flags (defaults to %GFP_KERNEL).
+ * @...: Optional GFP flags (defaults to %GFP_KERNEL).
  *
  * Returns: newly allocated pointer to @VAR_OR_TYPE on success, or NULL on
  * failure. If @FAM has been annotated with __counted_by(), its counter is set

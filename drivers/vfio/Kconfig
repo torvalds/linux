@@ -14,6 +14,14 @@ menuconfig VFIO
 	  If you don't know what to do here, say N.
 
 if VFIO
+
+config RUST_VFIO_ABSTRACTIONS
+	bool "Rust VFIO abstractions"
+	depends on RUST && VFIO=y
+	help
+	  This enables the Rust abstractions for the VFIO API, used by Rust
+	  drivers that expose devices to userspace through VFIO.
+
 config VFIO_DEVICE_CDEV
 	bool "Support for the VFIO cdev /dev/vfio/devices/vfioX"
 	depends on IOMMUFD && !SPAPR_TCE_IOMMU

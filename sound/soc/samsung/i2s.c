@@ -1740,6 +1740,7 @@ static struct platform_driver samsung_i2s_driver = {
 		.name = "samsung-i2s",
 		.of_match_table = of_match_ptr(exynos_i2s_match),
 		.pm = pm_ptr(&samsung_i2s_pm),
+		.support_driver_override = true,
 	},
 };
 

@@ -191,14 +191,15 @@ struct auxiliary_device {
  *         };
  */
 struct auxiliary_driver {
-	int (*probe)(struct auxiliary_device *auxdev, const struct auxiliary_device_id *id);
+	int (*probe)(struct auxiliary_device *auxdev,
+		     const struct auxiliary_device_id *id) __must_init;
 	void (*remove)(struct auxiliary_device *auxdev);
 	void (*shutdown)(struct auxiliary_device *auxdev);
 	int (*suspend)(struct auxiliary_device *auxdev, pm_message_t state);
 	int (*resume)(struct auxiliary_device *auxdev);
 	const char *name;
 	struct device_driver driver;
-	const struct auxiliary_device_id *id_table;
+	const struct auxiliary_device_id *id_table __must_init;
 };
 
 static inline void *auxiliary_get_drvdata(struct auxiliary_device *auxdev)

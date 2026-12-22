@@ -866,6 +866,7 @@ static struct spi_driver spidev_spi_driver = {
 		.name =		"spidev",
 		.of_match_table = spidev_dt_ids,
 		.acpi_match_table = spidev_acpi_ids,
+		.support_driver_override = true,
 	},
 	.probe =	spidev_probe,
 	.remove =	spidev_remove,

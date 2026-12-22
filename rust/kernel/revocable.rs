@@ -150,6 +150,11 @@ impl<T> Revocable<T> {
         self.try_access().map(|t| f(&*t))
     }
 
+    /// Returns whether the wrapped object is still available (i.e., has not been revoked).
+    pub(crate) fn is_available(&self) -> bool {
+        self.is_available.load(Relaxed)
+    }
+
     /// Directly access the revocable wrapped object.
     ///
     /// # Safety
