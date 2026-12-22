@@ -38,17 +38,17 @@ static void polyval_withtestkey(const u8 *data, size_t len,
  */
 static void test_polyval_rfc8452_testvec(struct kunit *test)
 {
-	static const u8 raw_key[POLYVAL_BLOCK_SIZE] =
+	static const u8 raw_key[POLYVAL_BLOCK_SIZE] __nonstring =
 		"\x31\x07\x28\xd9\x91\x1f\x1f\x38"
 		"\x37\xb2\x43\x16\xc3\xfa\xb9\xa0";
-	static const u8 data[48] =
+	static const u8 data[48] __nonstring =
 		"\x65\x78\x61\x6d\x70\x6c\x65\x00"
 		"\x00\x00\x00\x00\x00\x00\x00\x00"
 		"\x48\x65\x6c\x6c\x6f\x20\x77\x6f"
 		"\x72\x6c\x64\x00\x00\x00\x00\x00"
 		"\x38\x00\x00\x00\x00\x00\x00\x00"
 		"\x58\x00\x00\x00\x00\x00\x00\x00";
-	static const u8 expected_hash[POLYVAL_BLOCK_SIZE] =
+	static const u8 expected_hash[POLYVAL_BLOCK_SIZE] __nonstring =
 		"\xad\x7f\xcf\x0b\x51\x69\x85\x16"
 		"\x62\x67\x2f\x3c\x5f\x95\x13\x8f";
 	u8 hash[POLYVAL_BLOCK_SIZE];

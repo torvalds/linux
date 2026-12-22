@@ -28,8 +28,24 @@ def rand_bytes(length):
 # pairs concatenated to each other; and print the checksum as a C struct.
 def gen_monte_carlo_checksum(alg):
     blake2s = hashlib.blake2s()
-    for data_len in range(1025):
-        ad_len = data_len % 293
+    extra_lens = [
+        4096,
+        4111,
+        8192,
+        16384,
+        16400,
+        32752,
+        32767,
+        32768,
+        32769,
+        32784,
+        49152,
+        65520,
+        65535,
+        65536,
+    ]
+    for data_len in list(range(1025)) + extra_lens:
+        ad_len = data_len % 293 if data_len <= 1024 else data_len
         pt = rand_bytes(data_len)
         ad = rand_bytes(ad_len)
         if alg == "aes-ccm":
