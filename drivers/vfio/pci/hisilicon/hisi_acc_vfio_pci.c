@@ -973,8 +973,11 @@ hisi_acc_vf_stop_copy(struct hisi_acc_vf_core_device *hisi_acc_vdev, bool open)
 	}
 
 	ret = vf_qm_state_save(hisi_acc_vdev, migf);
-	if (ret)
+	if (ret) {
+		if (open)
+			fput(migf->filp);
 		return ERR_PTR(ret);
+	}
 
 	return open ? migf : NULL;
 }
@@ -1212,7 +1215,7 @@ static int hisi_acc_vf_qm_init(struct hisi_acc_vf_core_device *hisi_acc_vdev)
 		 * But unnecessarily exposing the migration BAR region to the Guest
 		 * has the potential to prevent/corrupt the Guest migration. Hence,
 		 * we restrict access to the migration control space from
-		 * Guest(Please see mmap/ioctl/read/write override functions).
+		 * Guest (please see hisi_acc_get_bar_len()).
 		 *
 		 * Please note that it is OK to expose the entire VF BAR if migration
 		 * is not supported or required as this cannot affect the ACC PF
@@ -1268,122 +1271,33 @@ static struct hisi_qm *hisi_acc_get_pf_qm(struct pci_dev *pdev)
 	return !IS_ERR(pf_qm) ? pf_qm : NULL;
 }
 
-static size_t hisi_acc_get_resource_len(struct vfio_pci_core_device *vdev,
-					unsigned int index)
+static resource_size_t hisi_acc_get_bar_len(struct vfio_pci_core_device *vdev,
+					    int bar)
 {
 	struct hisi_acc_vf_core_device *hisi_acc_vdev =
-			hisi_acc_drvdata(vdev->pdev);
+		container_of(vdev, struct hisi_acc_vf_core_device, core_device);
+	resource_size_t len = pci_resource_len(vdev->pdev, bar);
 
 	/*
 	 * On the old HW_ACC_MIG_VF_CTRL mode device, the ACC VF device
 	 * BAR2 region encompasses both functional register space
 	 * and migration control register space.
 	 * only the functional region should be report to Guest.
-	 */
-	if (hisi_acc_vdev->drv_mode == HW_ACC_MIG_VF_CTRL)
-		return (pci_resource_len(vdev->pdev, index) >> 1);
-	/*
+	 *
 	 * On the new HW device, the migration control register
 	 * has been moved to the PF device BAR2 region.
 	 * The VF device BAR2 is entirely functional register space.
 	 */
-	return pci_resource_len(vdev->pdev, index);
+	if (bar == VFIO_PCI_BAR2_REGION_INDEX &&
+	    hisi_acc_vdev->drv_mode == HW_ACC_MIG_VF_CTRL)
+		return len >> 1;
+
+	return len;
 }
 
-static int hisi_acc_pci_rw_access_check(struct vfio_device *core_vdev,
-					size_t count, loff_t *ppos,
-					size_t *new_count)
-{
-	unsigned int index = VFIO_PCI_OFFSET_TO_INDEX(*ppos);
-	struct vfio_pci_core_device *vdev =
-		container_of(core_vdev, struct vfio_pci_core_device, vdev);
-
-	if (index == VFIO_PCI_BAR2_REGION_INDEX) {
-		loff_t pos = *ppos & VFIO_PCI_OFFSET_MASK;
-		resource_size_t end;
-
-		end = hisi_acc_get_resource_len(vdev, index);
-		/* Check if access is for migration control region */
-		if (pos >= end)
-			return -EINVAL;
-
-		*new_count = min(count, (size_t)(end - pos));
-	}
-
-	return 0;
-}
-
-static int hisi_acc_vfio_pci_mmap(struct vfio_device *core_vdev,
-				  struct vm_area_struct *vma)
-{
-	struct vfio_pci_core_device *vdev =
-		container_of(core_vdev, struct vfio_pci_core_device, vdev);
-	unsigned int index;
-
-	index = vma->vm_pgoff >> (VFIO_PCI_OFFSET_SHIFT - PAGE_SHIFT);
-	if (index == VFIO_PCI_BAR2_REGION_INDEX) {
-		u64 req_len, pgoff, req_start;
-		resource_size_t end;
-
-		end = hisi_acc_get_resource_len(vdev, index);
-		req_len = vma->vm_end - vma->vm_start;
-		pgoff = vma->vm_pgoff &
-			((1U << (VFIO_PCI_OFFSET_SHIFT - PAGE_SHIFT)) - 1);
-		req_start = pgoff << PAGE_SHIFT;
-
-		if (req_start + req_len > end)
-			return -EINVAL;
-	}
-
-	return vfio_pci_core_mmap(core_vdev, vma);
-}
-
-static ssize_t hisi_acc_vfio_pci_write(struct vfio_device *core_vdev,
-				       const char __user *buf, size_t count,
-				       loff_t *ppos)
-{
-	size_t new_count = count;
-	int ret;
-
-	ret = hisi_acc_pci_rw_access_check(core_vdev, count, ppos, &new_count);
-	if (ret)
-		return ret;
-
-	return vfio_pci_core_write(core_vdev, buf, new_count, ppos);
-}
-
-static ssize_t hisi_acc_vfio_pci_read(struct vfio_device *core_vdev,
-				      char __user *buf, size_t count,
-				      loff_t *ppos)
-{
-	size_t new_count = count;
-	int ret;
-
-	ret = hisi_acc_pci_rw_access_check(core_vdev, count, ppos, &new_count);
-	if (ret)
-		return ret;
-
-	return vfio_pci_core_read(core_vdev, buf, new_count, ppos);
-}
-
-static int hisi_acc_vfio_ioctl_get_region(struct vfio_device *core_vdev,
-					  struct vfio_region_info *info,
-					  struct vfio_info_cap *caps)
-{
-	struct vfio_pci_core_device *vdev =
-		container_of(core_vdev, struct vfio_pci_core_device, vdev);
-
-	if (info->index != VFIO_PCI_BAR2_REGION_INDEX)
-		return vfio_pci_ioctl_get_region_info(core_vdev, info, caps);
-
-	info->offset = VFIO_PCI_INDEX_TO_OFFSET(info->index);
-
-	info->size = hisi_acc_get_resource_len(vdev, info->index);
-
-	info->flags = VFIO_REGION_INFO_FLAG_READ | VFIO_REGION_INFO_FLAG_WRITE |
-		     VFIO_REGION_INFO_FLAG_MMAP;
-	return 0;
-}
+static const struct vfio_pci_device_ops hisi_acc_vfio_pci_dev_ops = {
+	.get_bar_len = hisi_acc_get_bar_len,
+};
 
 static int hisi_acc_vf_debug_check(struct seq_file *seq, struct vfio_device *vdev)
 {
@@ -1578,11 +1492,11 @@ static const struct vfio_device_ops hisi_acc_vfio_pci_migrn_ops = {
 	.open_device = hisi_acc_vfio_pci_open_device,
 	.close_device = hisi_acc_vfio_pci_close_device,
 	.ioctl = vfio_pci_core_ioctl,
-	.get_region_info_caps = hisi_acc_vfio_ioctl_get_region,
+	.get_region_info_caps = vfio_pci_ioctl_get_region_info,
 	.device_feature = vfio_pci_core_ioctl_feature,
-	.read = hisi_acc_vfio_pci_read,
-	.write = hisi_acc_vfio_pci_write,
-	.mmap = hisi_acc_vfio_pci_mmap,
+	.read = vfio_pci_core_read,
+	.write = vfio_pci_core_write,
+	.mmap = vfio_pci_core_mmap,
 	.request = vfio_pci_core_request,
 	.match = vfio_pci_core_match,
 	.match_token_uuid = vfio_pci_core_match_token_uuid,
@@ -1694,6 +1608,9 @@ static int hisi_acc_vfio_pci_probe(struct pci_dev *pdev, const struct pci_device
 		return PTR_ERR(hisi_acc_vdev);
 
 	hisi_acc_vdev->drv_mode = drv_mode;
+	/* Only the migration ops hide the migration control registers */
+	if (ops == &hisi_acc_vfio_pci_migrn_ops)
+		hisi_acc_vdev->core_device.pci_ops = &hisi_acc_vfio_pci_dev_ops;
 
 	dev_set_drvdata(&pdev->dev, hisi_acc_vdev);
 	ret = vfio_pci_core_register_device(&hisi_acc_vdev->core_device);

@@ -346,11 +346,14 @@ static long vfio_fops_unl_ioctl(struct file *filep,
 		ret = vfio_ioctl_set_iommu(container, arg);
 		break;
 	default:
+		/* Keep the backend alive until the ioctl completes. */
+		down_read(&container->group_lock);
 		driver = container->iommu_driver;
 		data = container->iommu_data;
 
 		if (driver) /* passthrough all unrecognized ioctls */
 			ret = driver->ops->ioctl(data, cmd, arg);
+		up_read(&container->group_lock);
 	}
 
 	return ret;

@@ -918,8 +918,8 @@ static ssize_t virtiovf_resume_write(struct file *filp, const char __user *buf,
 				     size_t len, loff_t *pos)
 {
 	struct virtiovf_migration_file *migf = filp->private_data;
-	struct virtiovf_data_buffer *vhca_buf = migf->buf;
-	struct virtiovf_data_buffer *vhca_buf_header = migf->buf_header;
+	struct virtiovf_data_buffer *vhca_buf;
+	struct virtiovf_data_buffer *vhca_buf_header;
 	unsigned int orig_length;
 	bool has_work = false;
 	ssize_t done = 0;
@@ -929,13 +929,18 @@ static ssize_t virtiovf_resume_write(struct file *filp, const char __user *buf,
 		return -ESPIPE;
 
 	pos = &filp->f_pos;
-	if (*pos < vhca_buf->start_pos)
-		return -EINVAL;
 
 	mutex_lock(&migf->virtvdev->state_mutex);
 	mutex_lock(&migf->lock);
 	if (migf->state == VIRTIOVF_MIGF_STATE_ERROR) {
 		done = -ENODEV;
+		goto out_unlock;
+	}
+
+	vhca_buf = migf->buf;
+	vhca_buf_header = migf->buf_header;
+	if (*pos < vhca_buf->start_pos) {
+		done = -EINVAL;
 		goto out_unlock;
 	}
 

@@ -31,9 +31,19 @@ Some VFIO selftests require a device with a supported driver implementation in
 the selftests library (see `Driver Framework`_), while other tests (such as
 basic PCI configuration space or reset tests) can use any arbitrary PCI device.
 
-This section will be expanded in the future to guide developers on how to find
-a device with a supported driver. In the meantime, the selftests library
-includes driver support for the following devices:
+Run ``list_supported_devices.sh`` to find devices on the host that have a
+supported selftest driver:
+
+.. code-block:: sh
+
+    tools/testing/selftests/vfio/scripts/list_supported_devices.sh
+
+The script prints each matching device's PCI address, name, selftest driver
+path, and current kernel driver binding, grouped by whether the device can be
+used with ``vfio-pci``. Pass ``-q`` to print only the PCI addresses of usable
+devices, or ``-q -a`` to include unusable devices.
+
+The selftests library includes driver support for the following devices:
 
 - Intel IGB Gigabit Ethernet controllers
 - Intel IOAT (I/O Acceleration Technology) DMA engines
@@ -48,12 +58,13 @@ Setting up Devices
 
 .. code-block:: sh
 
-    tools/testing/selftests/vfio/scripts/setup.sh 0000:01:00.0
+    tools/testing/selftests/vfio/scripts/setup.sh [-f] 0000:01:00.0
 
 The script handles unbinding the device from its current driver and binding it
-to ``vfio-pci``. Metadata about this device is stored in
-``/tmp/vfio-selftests-devices`` so that the device can be cleaned up later
-(bound back to its original driver).
+to ``vfio-pci``. If a device is currently bound to a driver other than
+``vfio-pci``, ``setup.sh`` refuses to unbind it unless ``-f`` is passed.
+Metadata about this device is stored in ``/tmp/vfio-selftests-devices`` so that
+the device can be cleaned up later (bound back to its original driver).
 
 Execution
 ---------

@@ -787,10 +787,10 @@ nvgrace_gpu_map_and_read(struct nvgrace_gpu_pci_core_device *nvdev,
 		ret = vfio_pci_core_do_io_rw(&nvdev->core_device, false,
 					     nvdev->resmem.ioaddr,
 					     buf, offset, mem_count,
-					     0, 0, false, VFIO_PCI_IO_WIDTH_8);
+					     NULL, false, VFIO_PCI_IO_WIDTH_8);
 	}
 
-	return ret;
+	return ret < 0 ? ret : 0;
 }
 
 /*
@@ -925,10 +925,10 @@ nvgrace_gpu_map_and_write(struct nvgrace_gpu_pci_core_device *nvdev,
 		ret = vfio_pci_core_do_io_rw(&nvdev->core_device, false,
 					     nvdev->resmem.ioaddr,
 					     (char __user *)buf, pos, mem_count,
-					     0, 0, true, VFIO_PCI_IO_WIDTH_8);
+					     NULL, true, VFIO_PCI_IO_WIDTH_8);
 	}
 
-	return ret;
+	return ret < 0 ? ret : 0;
 }
 
 /*
