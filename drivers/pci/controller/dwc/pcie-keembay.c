@@ -261,23 +261,6 @@ static void keembay_pcie_msi_irq_handler(struct irq_desc *desc)
 	chained_irq_exit(chip, desc);
 }
 
-static int keembay_pcie_setup_msi_irq(struct keembay_pcie *pcie)
-{
-	struct dw_pcie *pci = &pcie->pci;
-	struct device *dev = pci->dev;
-	struct platform_device *pdev = to_platform_device(dev);
-	int irq;
-
-	irq = platform_get_irq_byname(pdev, "pcie");
-	if (irq < 0)
-		return irq;
-
-	irq_set_chained_handler_and_data(irq, keembay_pcie_msi_irq_handler,
-					 pcie);
-
-	return 0;
-}
-
 static int keembay_pcie_ep_init(struct dw_pcie_ep *ep)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_ep(ep);
@@ -340,14 +323,14 @@ static int keembay_pcie_add_pcie_port(struct keembay_pcie *pcie,
 	struct dw_pcie_rp *pp = &pci->pp;
 	struct device *dev = &pdev->dev;
 	u32 val;
-	int ret;
+	int irq, ret;
 
 	pp->ops = &keembay_pcie_host_ops;
 	pp->msi_irq[0] = -ENODEV;
 
-	ret = keembay_pcie_setup_msi_irq(pcie);
-	if (ret)
-		return ret;
+	irq = platform_get_irq_byname(pdev, "pcie");
+	if (irq < 0)
+		return irq;
 
 	pcie->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(pcie->reset))
@@ -371,8 +354,11 @@ static int keembay_pcie_add_pcie_port(struct keembay_pcie *pcie,
 	writel(val | PCIE_RSTN, pcie->apb_base + PCIE_REGS_PCIE_CFG);
 	keembay_ep_reset_deassert(pcie);
 
+	irq_set_chained_handler_and_data(irq, keembay_pcie_msi_irq_handler,
+					 pcie);
 	ret = dw_pcie_host_init(pp);
 	if (ret) {
+		irq_set_chained_handler_and_data(irq, NULL, NULL);
 		keembay_ep_reset_assert(pcie);
 		dev_err(dev, "Failed to initialize host: %d\n", ret);
 		return ret;
