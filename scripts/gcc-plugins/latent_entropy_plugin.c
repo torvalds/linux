@@ -402,16 +402,12 @@ static bool handle_tail_calls(basic_block bb, tree local_entropy)
 	return false;
 }
 
-static void perturb_latent_entropy(tree local_entropy)
+static void perturb_latent_entropy(basic_block last_bb, tree local_entropy)
 {
 	edge_iterator ei;
-	edge e, last_bb_e;
-	basic_block last_bb;
+	edge e;
 
-	gcc_assert(single_pred_p(EXIT_BLOCK_PTR_FOR_FN(cfun)));
-	last_bb_e = single_pred_edge(EXIT_BLOCK_PTR_FOR_FN(cfun));
-
-	FOR_EACH_EDGE(e, ei, last_bb_e->src->preds) {
+	FOR_EACH_EDGE(e, ei, last_bb->preds) {
 		if (ENTRY_BLOCK_PTR_FOR_FN(cfun) == e->src)
 			continue;
 		if (EXIT_BLOCK_PTR_FOR_FN(cfun) == e->src)
@@ -420,7 +416,6 @@ static void perturb_latent_entropy(tree local_entropy)
 		handle_tail_calls(e->src, local_entropy);
 	}
 
-	last_bb = single_pred(EXIT_BLOCK_PTR_FOR_FN(cfun));
 	if (!handle_tail_calls(last_bb, local_entropy)) {
 		gimple_stmt_iterator gsi = gsi_last_bb(last_bb);
 
@@ -500,6 +495,8 @@ static bool create_latent_entropy_decl(void)
 
 static unsigned int latent_entropy_execute(void)
 {
+	edge_iterator ei;
+	edge e;
 	basic_block bb;
 	tree local_entropy;
 
@@ -533,7 +530,9 @@ static unsigned int latent_entropy_execute(void)
 	}
 
 	/* 4. mix local entropy into the global entropy variable */
-	perturb_latent_entropy(local_entropy);
+	FOR_EACH_EDGE(e, ei, EXIT_BLOCK_PTR_FOR_FN(cfun)->preds)
+		perturb_latent_entropy(e->src, local_entropy);
+
 	return 0;
 }
 
