@@ -181,7 +181,7 @@ static inline int ea_packed_size(const struct ea_attr *p_ea)
 	return 5 + p_ea->ea_name_length + le16_to_cpu(p_ea->ea_value_length);
 }
 
-/* Unlike ntfs_attr_exist(), preserve lookup errors. */
+/* Return -ENOENT when the attribute is absent. */
 static int ntfs_ea_attr_lookup(struct ntfs_inode *ni, __le32 type)
 {
 	struct ntfs_attr_search_ctx *ctx;
@@ -192,8 +192,9 @@ static int ntfs_ea_attr_lookup(struct ntfs_inode *ni, __le32 type)
 	if (IS_ERR(mrec))
 		return PTR_ERR(mrec);
 	ctx = ntfs_attr_get_search_ctx(ni, mrec);
-	if (!ctx) {
-		err = -ENOMEM;
+	if (IS_ERR(ctx)) {
+		err = PTR_ERR(ctx);
+		ctx = NULL;
 		goto out;
 	}
 	err = ntfs_attr_lookup(type, AT_UNNAMED, 0, CASE_SENSITIVE,
@@ -684,8 +685,9 @@ static int ntfs_new_attr_flags(struct ntfs_inode *ni, __le32 fattr)
 		return PTR_ERR(m);
 
 	ctx = ntfs_attr_get_search_ctx(ni, m);
-	if (!ctx) {
-		err = -ENOMEM;
+	if (IS_ERR(ctx)) {
+		err = PTR_ERR(ctx);
+		ctx = NULL;
 		goto err_out;
 	}
 
@@ -702,12 +704,12 @@ static int ntfs_new_attr_flags(struct ntfs_inode *ni, __le32 fattr)
 	if (fattr & FILE_ATTR_SPARSE_FILE)
 		new_aflags |= ATTR_IS_SPARSE;
 	else
-		new_aflags &= ~ATTR_IS_SPARSE;
+		new_aflags &= cpu_to_le16(U16_MAX) ^ ATTR_IS_SPARSE;
 
 	if (fattr & FILE_ATTR_COMPRESSED)
 		new_aflags |= ATTR_IS_COMPRESSED;
 	else
-		new_aflags &= ~ATTR_IS_COMPRESSED;
+		new_aflags &= cpu_to_le16(U16_MAX) ^ ATTR_IS_COMPRESSED;
 
 	if (new_aflags == a->flags) {
 		err = 0;
@@ -923,6 +925,15 @@ static int ntfs_setxattr(const struct xattr_handler *handler,
 	if (ntfs_is_reserved_lxattr(name) && !capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
+	/*
+	 * VFS leaves authorization of system.* attributes to the filesystem.
+	 * Changing system attributes can alter file flags and POSIX write
+	 * permissions, so require metadata ownership or CAP_FOWNER.
+	 */
+	if (!strncmp(name, XATTR_SYSTEM_PREFIX, XATTR_SYSTEM_PREFIX_LEN) &&
+	    !inode_owner_or_capable(idmap, inode))
+		return -EPERM;
+
 	if (!strcmp(name, SYSTEM_DOS_ATTRIB)) {
 		if (sizeof(u8) != size) {
 			err = -EINVAL;
@@ -966,12 +977,14 @@ set_fattr:
 		if (err)
 			goto out;
 
-		if (ni->flags != fattr) {
-			ni->flags = fattr;
+		if ((ni->flags ^ fattr) & FILE_ATTR_READONLY) {
 			if (fattr & FILE_ATTR_READONLY)
 				inode->i_mode &= ~0222;
 			else
 				inode->i_mode |= 0222;
+		}
+		if (ni->flags != fattr) {
+			ni->flags = fattr;
 			NInoSetFileNameDirty(ni);
 			mark_inode_dirty(inode);
 		}
@@ -1011,20 +1024,17 @@ const struct xattr_handler * const ntfs_xattr_handlers[] = {
 // clang-format on
 
 #ifdef CONFIG_NTFS_FS_POSIX_ACL
-struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
-			       int type)
+struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu)
 {
-	struct inode *inode = d_inode(dentry);
 	struct ntfs_inode *ni = NTFS_I(inode);
 	const char *name;
 	size_t name_len;
 	struct posix_acl *acl;
 	int err;
-	void *buf;
+	void *buf = NULL;
 
-	buf = kmalloc(PATH_MAX, GFP_KERNEL);
-	if (!buf)
-		return ERR_PTR(-ENOMEM);
+	if (rcu)
+		return ERR_PTR(-ECHILD);
 
 	/* Possible values of 'type' was already checked above. */
 	if (type == ACL_TYPE_ACCESS) {
@@ -1036,7 +1046,14 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap, struct dentry *den
 	}
 
 	mutex_lock(&ni->mrec_lock);
-	err = ntfs_get_ea(inode, name, name_len, buf, PATH_MAX);
+	err = ntfs_get_ea(inode, name, name_len, NULL, 0);
+	if (err > 0) {
+		buf = kmalloc(err, GFP_NOFS);
+		if (!buf)
+			err = -ENOMEM;
+		else
+			err = ntfs_get_ea(inode, name, name_len, buf, err);
+	}
 	mutex_unlock(&ni->mrec_lock);
 
 	/* Translate extended attribute to acl. */
@@ -1046,9 +1063,6 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap, struct dentry *den
 		acl = NULL;
 	else
 		acl = ERR_PTR(err);
-
-	if (!IS_ERR(acl))
-		set_cached_acl(inode, type, acl);
 
 	kfree(buf);
 

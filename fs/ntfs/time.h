@@ -82,6 +82,7 @@ static inline struct timespec64 ntfs2utc(const __le64 time)
 	 */
 	ts.tv_sec = div_s64_rem(t, 10000000, &t32);
 	ts.tv_nsec = t32 * 100;
+	set_normalized_timespec64(&ts, ts.tv_sec, ts.tv_nsec);
 	return ts;
 }
 #endif /* _LINUX_NTFS_TIME_H */

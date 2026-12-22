@@ -87,8 +87,7 @@ int ntfs_rl_truncate_nolock(const struct ntfs_volume *vol,
 		struct runlist *const runlist, const s64 new_length);
 int ntfs_rl_sparse(struct runlist_element *rl);
 s64 ntfs_rl_get_compressed_size(struct ntfs_volume *vol, struct runlist_element *rl);
-struct runlist_element *ntfs_rl_insert_range(struct runlist_element *dst_rl, int dst_cnt,
-		struct runlist_element *src_rl, int src_cnt, size_t *new_cnt);
+int ntfs_rl_insert_hole(struct runlist *runlist, s64 vcn, s64 len);
 struct runlist_element *ntfs_rl_punch_hole(struct runlist_element *dst_rl, int dst_cnt,
 		s64 start_vcn, s64 len, struct runlist_element **punch_rl,
 		size_t *new_rl_cnt);

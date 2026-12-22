@@ -182,6 +182,7 @@ struct ntfs_inode {
  * NI_HasEA			ntfs inode has EA attribute.
  * NI_RunlistDirty		runlist need to be updated.
  * NI_StreamUnlinked		Named stream is unlinked but still open.
+ * NI_ExtendSys			Inode is a system file in $Extend.
  */
 enum {
 	NI_Dirty,
@@ -204,6 +205,7 @@ enum {
 	NI_HasEA,
 	NI_RunlistDirty,
 	NI_StreamUnlinked,
+	NI_ExtendSys,
 };
 
 /*
@@ -265,6 +267,7 @@ NINO_FNS(BeingDeleted)
 NINO_FNS(HasEA)
 NINO_FNS(RunlistDirty)
 NINO_FNS(StreamUnlinked)
+NINO_FNS(ExtendSys)
 
 /*
  * The full structure containing a ntfs_inode and a vfs struct inode. Used for
@@ -377,6 +380,8 @@ static inline void ntfs_commit_inode(struct inode *vi)
 }
 
 int ntfs_inode_sync_filename(struct ntfs_inode *ni);
+int __ntfs_extend_initialized_size(struct inode *vi, const loff_t offset,
+				   const loff_t new_size);
 int ntfs_extend_initialized_size(struct inode *vi, const loff_t offset,
 		const loff_t new_size);
 void ntfs_set_vfs_operations(struct inode *inode, mode_t mode, dev_t dev);

@@ -46,7 +46,8 @@ bool ntfs_stream_unlinked(struct ntfs_inode *base_ni,
 		const __le16 *name, u32 name_len);
 int ntfs_stream_put(struct inode *inode);
 int ntfs_remove_named_stream(struct ntfs_inode *ni, __le16 *name,
-		u32 name_len, struct inode *expected_inode);
+		u32 name_len, struct inode *expected_inode,
+		struct inode *locked_dir);
 
 int ntfs_stream_validate_for_mutation(struct inode *inode, bool nowait);
 long ntfs_ioctl_stream_read(struct file *file, unsigned long arg);
@@ -66,6 +67,7 @@ int ntfs_file_release(struct inode *inode, struct file *file);
 int ntfs_file_fsync(struct file *file, loff_t start, loff_t end,
 		int datasync);
 int ntfs_setattr_size(struct inode *inode, struct iattr *attr);
+void ntfs_pagecache_zero_eof(struct inode *vi, loff_t to);
 loff_t ntfs_file_llseek(struct file *file, loff_t offset, int whence);
 ssize_t ntfs_file_read_iter(struct kiocb *iocb, struct iov_iter *to);
 ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from);

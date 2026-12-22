@@ -1788,124 +1788,74 @@ static inline bool ntfs_rle_contain(struct runlist_element *rle, s64 vcn)
 		return false;
 }
 
-struct runlist_element *ntfs_rl_insert_range(struct runlist_element *dst_rl, int dst_cnt,
-				      struct runlist_element *src_rl, int src_cnt,
-				      size_t *new_rl_cnt)
+/*
+ * Insert a hole into a fully mapped runlist under its write lock.
+ * On error the caller retains the original runlist and count.
+ */
+int ntfs_rl_insert_hole(struct runlist *runlist, s64 vcn, s64 len)
 {
-	struct runlist_element *i_rl, *new_rl, *src_rl_origin = src_rl;
-	struct runlist_element dst_rl_split;
-	s64 start_vcn;
-	int new_1st_cnt, new_2nd_cnt, new_3rd_cnt, new_cnt;
+	struct runlist_element *rl = runlist->rl;
+	size_t count = runlist->count, pos = 0, i;
+	s64 end = 0;
 
-	if (!dst_rl || !src_rl || !new_rl_cnt)
-		return ERR_PTR(-EINVAL);
-	if (dst_cnt <= 0 || src_cnt <= 0)
-		return ERR_PTR(-EINVAL);
-	if (!(dst_rl[dst_cnt - 1].lcn == LCN_ENOENT &&
-	      dst_rl[dst_cnt - 1].length == 0) ||
-	    src_rl[src_cnt - 1].lcn < LCN_HOLE)
-		return ERR_PTR(-EINVAL);
+	if (!rl || !count)
+		return -EIO;
 
-	start_vcn = src_rl[0].vcn;
+	/* Locate the insertion point and validate before extending a hole. */
+	for (i = 0; i < count - 1; i++) {
+		if (rl[i].vcn != end || rl[i].length <= 0 ||
+		    rl[i].lcn < LCN_HOLE ||
+		    check_add_overflow(end, rl[i].length, &end))
+			return -EIO;
+		if (end <= vcn)
+			pos = i + 1;
+	}
+	if (rl[i].vcn != end || rl[i].length || rl[i].lcn != LCN_ENOENT)
+		return -EIO;
+	if (vcn < 0 || vcn > end || len <= 0 || end > S64_MAX - len)
+		return -EINVAL;
 
-	i_rl = ntfs_rl_find_vcn_nolock(dst_rl, start_vcn);
-	if (!i_rl ||
-	    (i_rl->lcn == LCN_ENOENT && i_rl->vcn != start_vcn) ||
-	    (i_rl->lcn != LCN_ENOENT && !ntfs_rle_contain(i_rl, start_vcn)))
-		return ERR_PTR(-EINVAL);
-
-	new_1st_cnt = (int)(i_rl - dst_rl);
-	if (new_1st_cnt > dst_cnt)
-		return ERR_PTR(-EINVAL);
-	new_3rd_cnt = dst_cnt - new_1st_cnt;
-	if (new_3rd_cnt < 1)
-		return ERR_PTR(-EINVAL);
-
-	if (i_rl[0].vcn != start_vcn) {
-		if (i_rl[0].lcn == LCN_HOLE && src_rl[0].lcn == LCN_HOLE)
-			goto merge_src_rle;
-
-		/* split @i_rl[0] and create @dst_rl_split */
-		dst_rl_split.vcn = i_rl[0].vcn;
-		dst_rl_split.length = start_vcn - i_rl[0].vcn;
-		dst_rl_split.lcn = i_rl[0].lcn;
-
-		i_rl[0].vcn = start_vcn;
-		i_rl[0].length -= dst_rl_split.length;
-		i_rl[0].lcn += dst_rl_split.length;
+	if (pos && rl[pos].vcn == vcn && rl[pos - 1].lcn == LCN_HOLE)
+		pos--;
+	if (rl[pos].lcn == LCN_HOLE) {
+		rl[pos].length += len;
 	} else {
-		struct runlist_element *dst_rle, *src_rle;
-merge_src_rle:
+		struct runlist_element *new_rl, *tail;
+		s64 offset = vcn - rl[pos].vcn;
+		size_t extra = offset ? 2 : 1;
 
-		/* not split @i_rl[0] */
-		dst_rl_split.lcn = LCN_ENOENT;
+		if (rl[pos].lcn > S64_MAX - offset)
+			return -EIO;
+		new_rl = kvmalloc_objs(*new_rl, size_add(count, extra), GFP_NOFS);
+		if (!new_rl)
+			return -ENOMEM;
 
-		/* merge @src_rl's first run and @i_rl[0]'s left run if possible */
-		dst_rle = &dst_rl[new_1st_cnt - 1];
-		src_rle = &src_rl[0];
-		if (new_1st_cnt > 0 && ntfs_rle_lcn_contiguous(dst_rle, src_rle)) {
-			WARN_ON(dst_rle->vcn + dst_rle->length != src_rle->vcn);
-			dst_rle->length += src_rle->length;
-			src_rl++;
-			src_cnt--;
-		} else {
-			/* merge @src_rl's last run and @i_rl[0]'s right if possible */
-			dst_rle = &dst_rl[new_1st_cnt];
-			src_rle = &src_rl[src_cnt - 1];
-
-			if (ntfs_rle_lcn_contiguous(dst_rle, src_rle)) {
-				dst_rle->length += src_rle->length;
-				src_cnt--;
-			}
+		tail = new_rl + pos + extra;
+		memcpy(new_rl, rl, pos * sizeof(*rl));
+		memcpy(tail, rl + pos, (count - pos) * sizeof(*rl));
+		if (offset) {
+			new_rl[pos] = rl[pos];
+			new_rl[pos].length = offset;
+			pos++;
+			tail->vcn = vcn;
+			tail->length -= offset;
+			if (tail->lcn >= 0)
+				tail->lcn += offset;
 		}
+		new_rl[pos].vcn = vcn;
+		new_rl[pos].lcn = LCN_HOLE;
+		new_rl[pos].length = len;
+		kvfree(rl);
+		rl = new_rl;
+		runlist->rl = rl;
+		runlist->count += extra;
 	}
 
-	new_2nd_cnt = src_cnt;
-	new_cnt = new_1st_cnt + new_2nd_cnt + new_3rd_cnt;
-	new_cnt += dst_rl_split.lcn >= LCN_HOLE ? 1 : 0;
-	new_rl = kvzalloc_objs(*new_rl, new_cnt, GFP_NOFS);
-	if (!new_rl)
-		return ERR_PTR(-ENOMEM);
-
-	/* Copy the @dst_rl's first half to @new_rl */
-	ntfs_rl_mc(new_rl, 0, dst_rl, 0, new_1st_cnt);
-	if (dst_rl_split.lcn >= LCN_HOLE) {
-		ntfs_rl_mc(new_rl, new_1st_cnt, &dst_rl_split, 0, 1);
-		new_1st_cnt++;
-	}
-	/* Copy the @src_rl to @new_rl */
-	ntfs_rl_mc(new_rl, new_1st_cnt, src_rl, 0, new_2nd_cnt);
-	/* Copy the @dst_rl's second half to @new_rl */
-	if (new_3rd_cnt >= 1) {
-		struct runlist_element *rl, *rl_3rd;
-		int dst_1st_cnt = dst_rl_split.lcn >= LCN_HOLE ?
-			new_1st_cnt - 1 : new_1st_cnt;
-
-		ntfs_rl_mc(new_rl, new_1st_cnt + new_2nd_cnt,
-			   dst_rl, dst_1st_cnt, new_3rd_cnt);
-		/* Update vcn of the @dst_rl's second half runs to reflect
-		 * appended @src_rl.
-		 */
-		if (new_1st_cnt + new_2nd_cnt == 0) {
-			rl_3rd = &new_rl[new_1st_cnt + new_2nd_cnt + 1];
-			rl = &new_rl[new_1st_cnt + new_2nd_cnt];
-		} else {
-			rl_3rd = &new_rl[new_1st_cnt + new_2nd_cnt];
-			rl = &new_rl[new_1st_cnt + new_2nd_cnt - 1];
-		}
-		do {
-			rl_3rd->vcn = rl->vcn + rl->length;
-			if (rl_3rd->length <= 0)
-				break;
-			rl = rl_3rd;
-			rl_3rd++;
-		} while (1);
-	}
-	*new_rl_cnt = new_1st_cnt + new_2nd_cnt + new_3rd_cnt;
-
-	kvfree(dst_rl);
-	kvfree(src_rl_origin);
-	return new_rl;
+	/* Shift the following runs, including the terminator. */
+	for (i = pos + 1; i < runlist->count; i++)
+		rl[i].vcn += len;
+	runlist->rl_hint = -1;
+	return 0;
 }
 
 struct runlist_element *ntfs_rl_punch_hole(struct runlist_element *dst_rl, int dst_cnt,

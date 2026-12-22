@@ -134,13 +134,6 @@ static inline u64 ntfs_mft_no_to_poff(const struct ntfs_volume *vol,
 	return ((u64)mft_no << vol->mft_record_size_bits) & ~PAGE_MASK;
 }
 
-/* Convert folio index to cluster number. */
-static inline u64 ntfs_pidx_to_cluster(const struct ntfs_volume *vol,
-		pgoff_t idx)
-{
-	return ((u64)idx << PAGE_SHIFT) >> vol->cluster_size_bits;
-}
-
 /* Convert cluster number to folio index. */
 static inline pgoff_t ntfs_cluster_to_pidx(const struct ntfs_volume *vol,
 		u64 clu)

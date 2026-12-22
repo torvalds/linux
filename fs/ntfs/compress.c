@@ -200,10 +200,11 @@ do_next_sb:
 			cb - cb_start);
 	/*
 	 * Have we reached the end of the compression block or the end of the
-	 * decompressed data?  The latter can happen for example if the current
-	 * position in the compression block is one byte before its end so the
-	 * first two checks do not detect it.
+	 * decompressed data?
 	 */
+	if (cb != cb_end && cb_end - cb < sizeof(__le16))
+		goto return_overflow;
+
 	if (cb == cb_end || !le16_to_cpup((__le16 *)cb) ||
 			(*dest_index == dest_max_index &&
 			*dest_ofs == dest_max_ofs)) {
@@ -317,7 +318,9 @@ finalize_page:
 	/* Forward to the first tag in the sub-block. */
 	cb += 2;
 do_next_tag:
-	if (cb == cb_sb_end) {
+	if (cb == cb_sb_end || dp_addr == dp_sb_end) {
+		/* Output full: skip the sub-block's remaining input. */
+		cb = cb_sb_end;
 		/* Check if the decompressed sub-block was not full-length. */
 		if (dp_addr < dp_sb_end) {
 			int nr_bytes = do_sb_end - *dest_ofs;
@@ -350,7 +353,9 @@ do_next_tag:
 		u8 *dp_back_addr;
 
 		/* Check if we are done / still in range. */
-		if (cb >= cb_sb_end || dp_addr >= dp_sb_end)
+		if (cb > cb_sb_end || dp_addr > dp_sb_end)
+			goto return_overflow;
+		if (cb == cb_sb_end || dp_addr == dp_sb_end)
 			break;
 
 		/* Determine token type and parse appropriately.*/
@@ -384,6 +389,10 @@ do_next_tag:
 		for (i = *dest_ofs - do_sb_start - 1; i >= 0x10; i >>= 1)
 			lg++;
 
+		/* Make sure the phrase token is fully within the sub-block. */
+		if (cb_sb_end - cb < sizeof(__le16))
+			goto return_overflow;
+
 		/* Get the phrase token into i. */
 		pt = le16_to_cpup((__le16 *)cb);
 
@@ -399,9 +408,8 @@ do_next_tag:
 		/* Now calculate the length of the byte sequence. */
 		length = (pt & (0xfff >> lg)) + 3;
 
-		/* Advance destination position and verify it is in range. */
-		*dest_ofs += length;
-		if (*dest_ofs > do_sb_end)
+		/* Verify destination is in range. */
+		if (*dest_ofs + length > do_sb_end)
 			goto return_overflow;
 
 		/* The number of non-overlapping bytes. */
@@ -423,10 +431,13 @@ do_next_tag:
 			memcpy(dp_addr, dp_back_addr, max_non_overlap);
 			dp_addr += max_non_overlap;
 			dp_back_addr += max_non_overlap;
-			length -= max_non_overlap;
-			while (length--)
+			i = length - max_non_overlap;
+			while (i--)
 				*dp_addr++ = *dp_back_addr++;
 		}
+
+		/* Advance destination offset after the copy succeeds. */
+		*dest_ofs += length;
 
 		/* Advance source position and continue with the next token. */
 		cb += 2;
@@ -472,6 +483,7 @@ int ntfs_read_compressed_block(struct folio *folio)
 	struct runlist_element *rl;
 	unsigned long flags;
 	u8 *cb, *cb_pos, *cb_end;
+	u32 cb_filled;
 	unsigned long offset, index = folio->index;
 	u32 cb_size = ni->itype.compressed.block_size;
 	u64 cb_size_mask = cb_size - 1UL;
@@ -597,8 +609,15 @@ do_next_cb:
 	cb_end = cb + cb_size;
 
 	rl = NULL;
-	for (vcn = start_vcn, start_vcn += cb_clusters; vcn < start_vcn;
-			vcn++) {
+	vcn = start_vcn;
+	start_vcn += cb_clusters;
+	/*
+	 * A cb starting at or after EOF may be unallocated, so treat it
+	 * as sparse rather than failing the runlist lookup below.
+	 */
+	if (ntfs_cluster_to_bytes(vol, vcn) >= i_size)
+		goto sparse_cb;
+	for (; vcn < start_vcn; vcn++) {
 		bool is_retry = false;
 
 		if (!rl) {
@@ -657,6 +676,7 @@ lock_retry_remap:
 		cb_pos += vol->cluster_size;
 	}
 
+sparse_cb:
 	/* Release the lock if we took it. */
 	if (rl)
 		up_read(&ni->runlist.lock);
@@ -664,6 +684,11 @@ lock_retry_remap:
 	/* Just a precaution. */
 	if (cb_pos + 2 <= cb + cb_size)
 		*(u16 *)cb_pos = 0;
+
+	/* Valid input is only the filled data plus the terminator, if any. */
+	cb_filled = cb_pos - cb;
+	if (cb_pos + 2 <= cb + cb_size)
+		cb_filled += 2;
 
 	/* Reset cb_pos back to the beginning. */
 	cb_pos = cb;
@@ -691,6 +716,8 @@ lock_retry_remap:
 			page = pages[cur_page];
 			if (page) {
 				memzero_page(page, cur_ofs, PAGE_SIZE - cur_ofs);
+				handle_bounds_compressed_page(page, i_size,
+							      initialized_size);
 				SetPageUptodate(page);
 				unlock_page(page);
 				if (cur_page == xpage)
@@ -777,7 +804,7 @@ lock_retry_remap:
 		ntfs_debug("Found compressed compression block.");
 		err = ntfs_lznt1_codec_ops.decompress_pages(pages, completed_pages, &cur_page,
 				&cur_ofs, cb_max_page, cb_max_ofs, xpage,
-				&xpage_done, cb_pos, cb_size - (cb_pos - cb),
+				&xpage_done, cb_pos, cb_filled,
 				i_size, initialized_size);
 		/*
 		 * We can sleep from now on, lock already dropped by
@@ -785,7 +812,7 @@ lock_retry_remap:
 		 */
 		if (err) {
 			ntfs_error(vol->sb,
-				"ntfs_decompress() failed in inode 0x%llx with error code %i. Skipping this compression block.",
+				"ntfs_decompress() failed in inode 0x%llx with error code %i.",
 				ni->mft_no, -err);
 			/* Release the unfinished pages. */
 			for (; prev_cur_page < cur_page; prev_cur_page++) {
@@ -798,6 +825,7 @@ lock_retry_remap:
 					pages[prev_cur_page] = NULL;
 				}
 			}
+			nr_cbs = 0;
 		}
 	}
 
