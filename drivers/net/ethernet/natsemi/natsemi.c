@@ -650,56 +650,6 @@ static int netdev_get_regs(struct net_device *dev, u8 *buf);
 static int netdev_get_eeprom(struct net_device *dev, u8 *buf);
 static const struct ethtool_ops ethtool_ops;
 
-#define NATSEMI_ATTR(_name) \
-static ssize_t natsemi_show_##_name(struct device *dev, \
-         struct device_attribute *attr, char *buf); \
-	 static ssize_t natsemi_set_##_name(struct device *dev, \
-		struct device_attribute *attr, \
-	        const char *buf, size_t count); \
-	 static DEVICE_ATTR(_name, 0644, natsemi_show_##_name, natsemi_set_##_name)
-
-#define NATSEMI_CREATE_FILE(_dev, _name) \
-         device_create_file(&_dev->dev, &dev_attr_##_name)
-#define NATSEMI_REMOVE_FILE(_dev, _name) \
-         device_remove_file(&_dev->dev, &dev_attr_##_name)
-
-NATSEMI_ATTR(dspcfg_workaround);
-
-static ssize_t natsemi_show_dspcfg_workaround(struct device *dev,
-				  	      struct device_attribute *attr,
-					      char *buf)
-{
-	struct netdev_private *np = netdev_priv(to_net_dev(dev));
-
-	return sprintf(buf, "%s\n", np->dspcfg_workaround ? "on" : "off");
-}
-
-static ssize_t natsemi_set_dspcfg_workaround(struct device *dev,
-					     struct device_attribute *attr,
-					     const char *buf, size_t count)
-{
-	struct netdev_private *np = netdev_priv(to_net_dev(dev));
-	int new_setting;
-	unsigned long flags;
-
-        /* Find out the new setting */
-        if (!strncmp("on", buf, count - 1) || !strncmp("1", buf, count - 1))
-                new_setting = 1;
-        else if (!strncmp("off", buf, count - 1) ||
-                 !strncmp("0", buf, count - 1))
-		new_setting = 0;
-	else
-                 return count;
-
-	spin_lock_irqsave(&np->lock, flags);
-
-	np->dspcfg_workaround = new_setting;
-
-	spin_unlock_irqrestore(&np->lock, flags);
-
-	return count;
-}
-
 static inline void __iomem *ns_ioaddr(struct net_device *dev)
 {
 	struct netdev_private *np = netdev_priv(dev);
@@ -951,9 +901,6 @@ static int natsemi_probe1(struct pci_dev *pdev, const struct pci_device_id *ent)
 	i = register_netdev(dev);
 	if (i)
 		goto err_register_netdev;
-	i = NATSEMI_CREATE_FILE(pdev, dspcfg_workaround);
-	if (i)
-		goto err_create_file;
 
 	if (netif_msg_drv(np)) {
 		printk(KERN_INFO "natsemi %s: %s at %#08llx "
@@ -969,9 +916,6 @@ static int natsemi_probe1(struct pci_dev *pdev, const struct pci_device_id *ent)
 			printk(", port MII, phy ad %d.\n", np->phy_addr_external);
 	}
 	return 0;
-
- err_create_file:
-	unregister_netdev(dev);
 
  err_register_netdev:
 	iounmap(ioaddr);
@@ -1781,7 +1725,7 @@ static void init_registers(struct net_device *dev)
  *    and there exist boards that aren't quite right.  An unexpected voltage
  *    drop can cause the PHY to get itself in a weird state (basically reset).
  *    NOTE: this only seems to affect revC chips.  The user can disable
- *    this check via dspcfg_workaround sysfs option.
+ *    this check via dspcfg_workaround module parameter.
  * 3) check of death of the RX path due to OOM
  */
 static void netdev_timer(struct timer_list *t)
@@ -3236,7 +3180,6 @@ static void natsemi_remove1(struct pci_dev *pdev)
 	struct net_device *dev = pci_get_drvdata(pdev);
 	void __iomem * ioaddr = ns_ioaddr(dev);
 
-	NATSEMI_REMOVE_FILE(pdev, dspcfg_workaround);
 	unregister_netdev (dev);
 	iounmap(ioaddr);
 	free_netdev (dev);
