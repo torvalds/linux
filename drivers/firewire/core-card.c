@@ -548,7 +548,7 @@ static void bm_work(struct work_struct *work)
 		 * may treat it as two, causing a gap count inconsistency
 		 * again. Using a long bus reset prevents this.
 		 */
-		reset_bus(card, card_gap_count != 0);
+		reset_bus(card, card_gap_count != GAP_COUNT_MISMATCHED);
 		/* Will allocate broadcast channel after the reset. */
 	} else {
 		struct fw_device *root_device = fw_node_get_device(root_node);
@@ -894,6 +894,6 @@ int fw_card_read_cycle_time(struct fw_card *card, u32 *cycle_time)
 }
 EXPORT_SYMBOL_GPL(fw_card_read_cycle_time);
 
-#ifdef CONFIG_FIREWIRE_KUNIT_CONFIG_ROM_PARSER_AND_GENERATOR_TEST
+#if IS_REACHABLE(CONFIG_FIREWIRE_KUNIT_CONFIG_ROM_PARSER_AND_GENERATOR_TEST)
 #include "config-rom-generator-test.c"
 #endif
