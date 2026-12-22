@@ -45,6 +45,11 @@
  * @word_delay_usecs: If nonzero, how long to wait between words within one
  *	transfer. This property needs explicit support in the SPI controller,
  *	otherwise it is silently ignored.
+ * @pad: Alias of @flags, kept for source compatibility.
+ * @flags: Bitmask of SPI_IOC_XFER_* flags, only honoured by
+ *	SPI_IOC_MESSAGE_FLAGS, which rejects unknown flags. SPI_IOC_XFER_DTR
+ *	requests a Double Transfer Rate transfer and needs explicit support in
+ *	the SPI controller, otherwise the message is rejected.
  *
  * This structure is mapped directly to the kernel spi_transfer structure;
  * the fields have the same meanings, except of course that the pointers
@@ -60,6 +65,10 @@
  *	struct spi_ioc_transfer mesg[4];
  *	...
  *	status = ioctl(fd, SPI_IOC_MESSAGE(4), mesg);
+ *
+ * SPI_IOC_MESSAGE ignores @flags. Use SPI_IOC_MESSAGE_FLAGS to have them
+ * honoured; kernels that do not support it fail with ENOTTY instead of
+ * silently ignoring the flags.
  *
  * So for example one transfer might send a nine bit command (right aligned
  * in a 16-bit word), the next could read a block of 8-bit data before
@@ -80,10 +89,13 @@ struct spi_ioc_transfer {
 	__u8		tx_nbits;
 	__u8		rx_nbits;
 	__u8		word_delay_usecs;
-	__u8		pad;
+	union {
+		__u8	pad;
+		__u8	flags;
+	};
 
 	/* If the contents of 'struct spi_ioc_transfer' ever change
-	 * incompatibly, then the ioctl number (currently 0) must change;
+	 * incompatibly, then the ioctl numbers (currently 0 and 6) must change;
 	 * ioctls with constant size fields get a bit more in the way of
 	 * error checking than ones (like this) where that field varies.
 	 *
@@ -91,11 +103,16 @@ struct spi_ioc_transfer {
 	 */
 };
 
+/* Flags for spi_ioc_transfer.flags */
+#define SPI_IOC_XFER_DTR		_BITUL(0)	/* Double Transfer Rate */
+
 /* not all platforms use <asm-generic/ioctl.h> or _IOC_TYPECHECK() ... */
 #define SPI_MSGSIZE(N) \
 	((((N)*(sizeof (struct spi_ioc_transfer))) < (1 << _IOC_SIZEBITS)) \
 		? ((N)*(sizeof (struct spi_ioc_transfer))) : 0)
 #define SPI_IOC_MESSAGE(N) _IOW(SPI_IOC_MAGIC, 0, char[SPI_MSGSIZE(N)])
+/* Same as SPI_IOC_MESSAGE, but spi_ioc_transfer.flags is honoured */
+#define SPI_IOC_MESSAGE_FLAGS(N) _IOW(SPI_IOC_MAGIC, 6, char[SPI_MSGSIZE(N)])
 
 
 /* Read / Write of SPI mode (SPI_MODE_0..SPI_MODE_3) (limited to 8 bits) */

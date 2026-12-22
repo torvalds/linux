@@ -112,7 +112,7 @@ would expect.
 Standard read() and write() operations are obviously only half-duplex, and
 the chipselect is deactivated between those operations.  Full-duplex access,
 and composite operation without chipselect de-activation, is available using
-the SPI_IOC_MESSAGE(N) request.
+the SPI_IOC_MESSAGE(N) and SPI_IOC_MESSAGE_FLAGS(N) requests.
 
 Several ioctl() requests let your driver read or override the device's current
 settings for data transfer parameters:
@@ -189,3 +189,11 @@ and bitrate for each transfer segment.)
 
 To make a full duplex request, provide both rx_buf and tx_buf for the
 same transfer.  It's even OK if those are the same buffer.
+
+Each transfer can also request a Double Transfer Rate (DTR) transfer by
+setting SPI_IOC_XFER_DTR in the flags field of struct spi_ioc_transfer.
+The flags field is only honoured by the SPI_IOC_MESSAGE_FLAGS(N) request,
+which otherwise behaves like SPI_IOC_MESSAGE(N); SPI_IOC_MESSAGE(N) ignores
+it.  SPI_IOC_MESSAGE_FLAGS(N) fails with EINVAL if a transfer sets an
+unknown flag or requests DTR from a controller that does not support it,
+and with ENOTTY on kernels that do not support the request.

@@ -435,7 +435,20 @@ out_unlock:
 	return ret;
 }
 
+static bool sg2044_spifmc_supports_op(struct spi_mem *mem,
+				      const struct spi_mem_op *op)
+{
+	if (!spi_mem_default_supports_op(mem, op))
+		return false;
+
+	if (op->dummy.nbytes && op->dummy.buswidth != 1)
+		return false;
+
+	return true;
+}
+
 static const struct spi_controller_mem_ops sg2044_spifmc_mem_ops = {
+	.supports_op = sg2044_spifmc_supports_op,
 	.exec_op = sg2044_spifmc_exec_op,
 };
 

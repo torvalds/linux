@@ -135,7 +135,7 @@
 #define SFC_DATA_OOB			BIT(4)
 #define SFC_AUTO_OOB			BIT(5)
 #define SFC_RAW_RW			BIT(6)
-#define SFC_XFER_MDOE_MASK		GENMASK(6, 2)
+#define SFC_XFER_MODE_MASK		GENMASK(6, 2)
 
 #define SFC_DATABUF_SIZE		8192
 #define SFC_INFOBUF_SIZE		256
@@ -1019,7 +1019,7 @@ static int aml_sfc_ecc_prepare_io_req(struct nand_device *nand,
 	struct aml_sfc *sfc = nand_to_aml_sfc(nand);
 	struct spinand_device *spinand = nand_to_spinand(nand);
 
-	sfc->flags &= ~SFC_XFER_MDOE_MASK;
+	sfc->flags &= ~SFC_XFER_MODE_MASK;
 
 	if (req->datalen && !req->ooblen)
 		sfc->flags |= SFC_DATA_ONLY;

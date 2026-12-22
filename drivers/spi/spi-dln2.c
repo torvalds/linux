@@ -71,6 +71,7 @@
 #define DLN2_SPI_GET_MAX_DELAY_BETWEEN_FRAMES	DLN2_SPI_CMD(0x4C)
 
 #define DLN2_SPI_MAX_XFER_SIZE			256
+#define DLN2_SPI_MAX_FRAME_SIZE			32
 #define DLN2_SPI_BUF_SIZE			(DLN2_SPI_MAX_XFER_SIZE + 16)
 #define DLN2_SPI_ATTR_LEAVE_SS_LOW		BIT(0)
 #define DLN2_TRANSFERS_WAIT_COMPLETE		1
@@ -336,12 +337,17 @@ static int dln2_spi_get_supported_frame_sizes(struct dln2_spi *dln2,
 		return ret;
 	if (rx_len < sizeof(*rx))
 		return -EPROTO;
-	if (rx->count > ARRAY_SIZE(rx->frame_sizes))
+	if (!rx->count || rx->count > ARRAY_SIZE(rx->frame_sizes))
 		return -EPROTO;
 
 	*bpw_mask = 0;
-	for (i = 0; i < rx->count; i++)
-		*bpw_mask |= BIT(rx->frame_sizes[i] - 1);
+	for (i = 0; i < rx->count; i++) {
+		if (!rx->frame_sizes[i] ||
+		    rx->frame_sizes[i] > DLN2_SPI_MAX_FRAME_SIZE)
+			return -EPROTO;
+
+		*bpw_mask |= SPI_BPW_MASK(rx->frame_sizes[i]);
+	}
 
 	dev_dbg(&dln2->pdev->dev, "bpw_mask = 0x%X\n", *bpw_mask);
 

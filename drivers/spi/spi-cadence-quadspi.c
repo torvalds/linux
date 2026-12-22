@@ -91,6 +91,7 @@ struct cqspi_st {
 	void __iomem		*ahb_base;
 	resource_size_t		ahb_size;
 	struct completion	transfer_complete;
+	int			irq;
 
 	struct dma_chan		*rx_chan;
 	struct completion	rx_dma_complete;
@@ -1395,8 +1396,7 @@ static int cqspi_direct_read_execute(struct cqspi_flash_pdata *f_pdata,
 		goto err_unmap;
 	}
 
-	tx->callback = cqspi_rx_dma_callback;
-	tx->callback_param = cqspi;
+	dmaengine_desc_set_callback(tx, cqspi_rx_dma_callback, NULL, cqspi);
 	cookie = dmaengine_submit(tx);
 	reinit_completion(&cqspi->rx_dma_complete);
 
@@ -1614,8 +1614,13 @@ static int cqspi_of_get_pdata(struct cqspi_st *cqspi)
 		}
 	}
 
-	if (of_property_read_u32(np, "num-cs", &cqspi->num_chipselect))
+	if (of_property_read_u32(np, "num-cs", &cqspi->num_chipselect)) {
 		cqspi->num_chipselect = CQSPI_MAX_CHIPSELECT;
+	} else if (cqspi->num_chipselect > CQSPI_MAX_CHIPSELECT) {
+		dev_err(dev, "num-cs (%u) exceeds maximum (%u)\n",
+			cqspi->num_chipselect, CQSPI_MAX_CHIPSELECT);
+		return -EINVAL;
+	}
 
 	cqspi->rclk_en = of_property_read_bool(np, "cdns,rclk-en");
 
@@ -1739,12 +1744,14 @@ static const struct spi_controller_mem_ops cqspi_mem_ops = {
 static const struct spi_controller_mem_caps cqspi_mem_caps = {
 	.dtr = true,
 	.per_op_freq = true,
+	.dqs = true,
 };
 
 static const struct spi_controller_mem_caps cqspi_am654_mem_caps = {
 	.dtr = true,
 	.per_op_freq = true,
 	.no_cs_assertion = true,
+	.dqs = true,
 };
 
 static int cqspi_setup_flash(struct cqspi_st *cqspi)
@@ -1752,7 +1759,8 @@ static int cqspi_setup_flash(struct cqspi_st *cqspi)
 	struct platform_device *pdev = cqspi->pdev;
 	struct device *dev = &pdev->dev;
 	struct cqspi_flash_pdata *f_pdata;
-	int ret, cs, max_cs = -1;
+	int ret, max_cs = -1;
+	u32 cs;
 
 	/* Get flash device data */
 	for_each_available_child_of_node_scoped(dev->of_node, np) {
@@ -1763,7 +1771,7 @@ static int cqspi_setup_flash(struct cqspi_st *cqspi)
 		}
 
 		if (cs >= cqspi->num_chipselect) {
-			dev_err(dev, "Chip select %d out of range.\n", cs);
+			dev_err(dev, "Chip select %u out of range.\n", cs);
 			return -EINVAL;
 		}
 
@@ -1795,7 +1803,7 @@ static int cqspi_probe(struct platform_device *pdev)
 	struct spi_controller *host;
 	struct resource *res_ahb;
 	struct cqspi_st *cqspi;
-	int ret, irq;
+	int ret;
 
 	host = devm_spi_alloc_host(&pdev->dev, sizeof(*cqspi));
 	if (!host)
@@ -1863,8 +1871,8 @@ static int cqspi_probe(struct platform_device *pdev)
 	init_completion(&cqspi->transfer_complete);
 
 	/* Obtain IRQ line. */
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
+	cqspi->irq = platform_get_irq(pdev, 0);
+	if (cqspi->irq < 0)
 		return -ENXIO;
 
 	ret = clk_bulk_prepare_enable(CLK_QSPI_NUM, cqspi->clks);
@@ -1896,7 +1904,11 @@ static int cqspi_probe(struct platform_device *pdev)
 			goto disable_clks;
 		}
 		reset_control_assert(rstc_ref);
-		reset_control_deassert(rstc_ref);
+		ret = reset_control_deassert(rstc_ref);
+		if (ret) {
+			dev_err_probe(dev, ret, "Failed to deassert QSPI REF reset\n");
+			goto disable_clks;
+		}
 	}
 
 	reset_control_assert(rstc);
@@ -1949,7 +1961,7 @@ static int cqspi_probe(struct platform_device *pdev)
 	refcount_set(&cqspi->refcount, 1);
 	refcount_set(&cqspi->inflight_ops, 1);
 
-	ret = devm_request_irq(dev, irq, cqspi_irq_handler, 0,
+	ret = devm_request_irq(dev, cqspi->irq, cqspi_irq_handler, 0,
 			       pdev->name, cqspi);
 	if (ret) {
 		dev_err(dev, "Cannot request IRQ.\n");
@@ -2001,7 +2013,6 @@ disable_rpm:
 	pm_runtime_disable(dev);
 	pm_runtime_set_suspended(dev);
 	pm_runtime_put_noidle(dev);
-	pm_runtime_dont_use_autosuspend(dev);
 
 	cqspi_controller_enable(cqspi, 0);
 disable_clks:
@@ -2037,7 +2048,6 @@ static void cqspi_remove(struct platform_device *pdev)
 	pm_runtime_disable(&pdev->dev);
 	pm_runtime_set_suspended(&pdev->dev);
 	pm_runtime_put_noidle(&pdev->dev);
-	pm_runtime_dont_use_autosuspend(&pdev->dev);
 }
 
 static int cqspi_runtime_suspend(struct device *dev)
@@ -2047,6 +2057,56 @@ static int cqspi_runtime_suspend(struct device *dev)
 	cqspi_controller_enable(cqspi, 0);
 	clk_bulk_disable_unprepare(CLK_QSPI_NUM, cqspi->clks);
 	return 0;
+}
+
+static void cqspi_shutdown(struct platform_device *pdev)
+{
+	struct cqspi_st *cqspi = platform_get_drvdata(pdev);
+	const struct cqspi_driver_platdata *ddata = cqspi->ddata;
+	struct device *dev = &pdev->dev;
+	int ret;
+
+	/*
+	 * Take the bus lock so that a memory operation in flight completes
+	 * and no new one starts while the controller is being stopped.
+	 */
+	spi_bus_lock(cqspi->host);
+
+	/*
+	 * Fail any later operation, including panic writes that do not take
+	 * the bus lock, instead of touching a stopped controller.
+	 */
+	refcount_set(&cqspi->refcount, 0);
+
+	if (pm_runtime_suspended(dev))
+		goto out_unlock;
+
+	ret = cqspi_wait_idle(cqspi);
+	if (ret)
+		dev_warn(dev, "controller did not go idle: %d\n", ret);
+
+	writel(0, cqspi->iobase + CQSPI_REG_IRQMASK);
+	/* Versal has a separate DMA done interrupt. */
+	if (cqspi->use_dma_read && ddata && ddata->get_dma_status)
+		writel(CQSPI_REG_VERSAL_DMA_DST_DONE_MASK,
+		       cqspi->iobase + CQSPI_REG_VERSAL_DMA_DST_I_DIS);
+	/* The interrupt handler accesses controller registers. */
+	disable_irq(cqspi->irq);
+	writel(CQSPI_IRQ_STATUS_MASK, cqspi->iobase + CQSPI_REG_IRQSTATUS);
+	if (cqspi->use_dma_read && ddata && ddata->get_dma_status)
+		ddata->get_dma_status(cqspi);
+
+	/*
+	 * Runtime PM is disabled on these platforms so that a warm reset
+	 * finds the controller powered. Leave it that way for the next stage.
+	 */
+	if (ddata && (ddata->quirks & CQSPI_DISABLE_RUNTIME_PM))
+		goto out_unlock;
+
+	cqspi_runtime_suspend(dev);
+
+out_unlock:
+	spi_bus_unlock(cqspi->host);
 }
 
 static int cqspi_runtime_resume(struct device *dev)
@@ -2125,7 +2185,7 @@ static const struct cqspi_driver_platdata socfpga_qspi = {
 static const struct cqspi_driver_platdata versal_ospi = {
 	.hwcaps_mask = CQSPI_SUPPORTS_OCTAL,
 	.quirks = CQSPI_DISABLE_DAC_MODE | CQSPI_SUPPORT_EXTERNAL_DMA |
-		  CQSPI_DMA_SET_MASK,
+		  CQSPI_DMA_SET_MASK | CQSPI_DISABLE_STIG_MODE,
 	.indirect_read_dma = cqspi_versal_indirect_read_dma,
 	.get_dma_status = cqspi_get_versal_dma_status,
 };
@@ -2133,7 +2193,8 @@ static const struct cqspi_driver_platdata versal_ospi = {
 static const struct cqspi_driver_platdata versal2_ospi = {
 	.hwcaps_mask = CQSPI_SUPPORTS_OCTAL,
 	.quirks = CQSPI_DISABLE_DAC_MODE | CQSPI_SUPPORT_EXTERNAL_DMA |
-		  CQSPI_DMA_SET_MASK | CQSPI_SUPPORT_DEVICE_RESET,
+		  CQSPI_DMA_SET_MASK | CQSPI_DISABLE_STIG_MODE |
+		  CQSPI_SUPPORT_DEVICE_RESET,
 	.indirect_read_dma = cqspi_versal_indirect_read_dma,
 	.get_dma_status = cqspi_get_versal_dma_status,
 };
@@ -2211,6 +2272,7 @@ MODULE_DEVICE_TABLE(of, cqspi_dt_ids);
 static struct platform_driver cqspi_platform_driver = {
 	.probe = cqspi_probe,
 	.remove = cqspi_remove,
+	.shutdown = cqspi_shutdown,
 	.driver = {
 		.name = CQSPI_NAME,
 		.pm = pm_ptr(&cqspi_dev_pm_ops),

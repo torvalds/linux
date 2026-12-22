@@ -644,7 +644,9 @@ static int rzv2m_csi_probe(struct platform_device *pdev)
 	 * of Linux. Therefore, all we can do is make sure the reset is
 	 * deasserted.
 	 */
-	reset_control_deassert(rstc);
+	ret = reset_control_deassert(rstc);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to deassert reset\n");
 
 	/* Make sure the IP is in SW reset state */
 	ret = rzv2m_csi_sw_reset(csi, 1);

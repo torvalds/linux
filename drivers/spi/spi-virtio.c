@@ -5,24 +5,29 @@
  * Copyright (C) 2025 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/cleanup.h>
 #include <linux/completion.h>
+#include <linux/device-id/virtio.h>
+#include <linux/device.h>
 #include <linux/dma-mapping.h>
-#include <linux/interrupt.h>
-#include <linux/io.h>
+#include <linux/err.h>
+#include <linux/errno.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/pm.h>
+#include <linux/scatterlist.h>
+#include <linux/slab.h>
 #include <linux/spi/spi.h>
-#include <linux/stddef.h>
+#include <linux/types.h>
 #include <linux/virtio.h>
-#include <linux/virtio_ring.h>
+#include <linux/virtio_config.h>
+#include <linux/virtio_ids.h>
 #include <linux/virtio_spi.h>
 
-#define VIRTIO_SPI_MODE_MASK \
-	(SPI_MODE_X_MASK | SPI_CS_HIGH | SPI_LSB_FIRST)
+#include <asm/byteorder.h>
 
 struct virtio_spi_req {
 	struct completion completion;
-	const u8 *tx_buf;
-	u8 *rx_buf;
 	struct spi_transfer_head transfer_head;
 
 	__dma_from_device_group_begin();
@@ -31,8 +36,6 @@ struct virtio_spi_req {
 };
 
 struct virtio_spi_priv {
-	/* The virtio device we're associated with */
-	struct virtio_device *vdev;
 	/* Pointer to the virtqueue */
 	struct virtqueue *vq;
 };
@@ -145,6 +148,22 @@ static int virtio_spi_set_delays(struct spi_transfer_head *th,
 	return 0;
 }
 
+static u8 virtio_spi_translate_nbits(u8 spi_nbits)
+{
+	switch (spi_nbits) {
+	case SPI_NBITS_SINGLE:
+		return 1;
+	case SPI_NBITS_DUAL:
+		return 2;
+	case SPI_NBITS_QUAD:
+		return 4;
+	case SPI_NBITS_OCTAL:
+		return 8;
+	default:
+		return 0;
+	}
+}
+
 static int virtio_spi_transfer_one(struct spi_controller *ctrl,
 				   struct spi_device *spi,
 				   struct spi_transfer *xfer)
@@ -156,6 +175,7 @@ static int virtio_spi_transfer_one(struct spi_controller *ctrl,
 	struct scatterlist *sgs[4];
 	unsigned int outcnt = 0;
 	unsigned int incnt = 0;
+	u32 mode = 0;
 	int ret;
 
 	struct virtio_spi_req *spi_req __free(kfree) = kzalloc_obj(*spi_req);
@@ -168,34 +188,29 @@ static int virtio_spi_transfer_one(struct spi_controller *ctrl,
 	th->chip_select_id = spi_get_chipselect(spi, 0);
 	th->bits_per_word = xfer->bits_per_word;
 	th->cs_change = xfer->cs_change;
-	th->tx_nbits = xfer->tx_nbits;
-	th->rx_nbits = xfer->rx_nbits;
+	th->tx_nbits = virtio_spi_translate_nbits(xfer->tx_nbits);
+	th->rx_nbits = virtio_spi_translate_nbits(xfer->rx_nbits);
 	th->reserved[0] = 0;
 	th->reserved[1] = 0;
 	th->reserved[2] = 0;
 
-	static_assert(VIRTIO_SPI_CPHA == SPI_CPHA,
-		      "VIRTIO_SPI_CPHA must match SPI_CPHA");
-	static_assert(VIRTIO_SPI_CPOL == SPI_CPOL,
-		      "VIRTIO_SPI_CPOL must match SPI_CPOL");
-	static_assert(VIRTIO_SPI_CS_HIGH == SPI_CS_HIGH,
-		      "VIRTIO_SPI_CS_HIGH must match SPI_CS_HIGH");
-	static_assert(VIRTIO_SPI_MODE_LSB_FIRST == SPI_LSB_FIRST,
-		      "VIRTIO_SPI_MODE_LSB_FIRST must match SPI_LSB_FIRST");
-
-	th->mode = cpu_to_le32(spi->mode & VIRTIO_SPI_MODE_MASK);
+	if (spi->mode & SPI_CPHA)
+		mode |= VIRTIO_SPI_CPHA;
+	if (spi->mode & SPI_CPOL)
+		mode |= VIRTIO_SPI_CPOL;
+	if (spi->mode & SPI_CS_HIGH)
+		mode |= VIRTIO_SPI_CS_HIGH;
+	if (spi->mode & SPI_LSB_FIRST)
+		mode |= VIRTIO_SPI_MODE_LSB_FIRST;
 	if (spi->mode & SPI_LOOP)
-		th->mode |= cpu_to_le32(VIRTIO_SPI_MODE_LOOP);
+		mode |= VIRTIO_SPI_MODE_LOOP;
+	th->mode = cpu_to_le32(mode);
 
 	th->freq = cpu_to_le32(xfer->speed_hz);
 
 	ret = virtio_spi_set_delays(th, spi, xfer);
 	if (ret)
-		goto msg_done;
-
-	/* Set buffers */
-	spi_req->tx_buf = xfer->tx_buf;
-	spi_req->rx_buf = xfer->rx_buf;
+		return ret;
 
 	/* Prepare sending of virtio message */
 	init_completion(&spi_req->completion);
@@ -204,27 +219,26 @@ static int virtio_spi_transfer_one(struct spi_controller *ctrl,
 	sgs[outcnt] = &sg_out_head;
 	outcnt++;
 
-	if (spi_req->tx_buf) {
-		sg_init_one(&sg_out_payload, spi_req->tx_buf, xfer->len);
+	if (xfer->tx_buf) {
+		sg_init_one(&sg_out_payload, xfer->tx_buf, xfer->len);
 		sgs[outcnt] = &sg_out_payload;
 		outcnt++;
 	}
 
-	if (spi_req->rx_buf) {
-		sg_init_one(&sg_in_payload, spi_req->rx_buf, xfer->len);
+	if (xfer->rx_buf) {
+		sg_init_one(&sg_in_payload, xfer->rx_buf, xfer->len);
 		sgs[outcnt] = &sg_in_payload;
 		incnt++;
 	}
 
-	sg_init_one(&sg_in_result, &spi_req->result,
-		    sizeof(struct spi_transfer_result));
+	sg_init_one(&sg_in_result, &spi_req->result, sizeof(spi_req->result));
 	sgs[outcnt + incnt] = &sg_in_result;
 	incnt++;
 
 	ret = virtqueue_add_sgs(priv->vq, sgs, outcnt, incnt, spi_req,
 				GFP_KERNEL);
 	if (ret)
-		goto msg_done;
+		return ret;
 
 	/* Simple implementation: There can be only one transfer in flight */
 	virtqueue_kick(priv->vq);
@@ -236,21 +250,13 @@ static int virtio_spi_transfer_one(struct spi_controller *ctrl,
 	case VIRTIO_SPI_TRANS_OK:
 		break;
 	case VIRTIO_SPI_PARAM_ERR:
-		ret = -EINVAL;
-		break;
+		return -EINVAL;
 	case VIRTIO_SPI_TRANS_ERR:
-		ret = -EIO;
-		break;
 	default:
-		ret = -EIO;
-		break;
+		return -EIO;
 	}
 
-msg_done:
-	if (ret)
-		ctrl->cur_msg->status = ret;
-
-	return ret;
+	return 0;
 }
 
 static void virtio_spi_read_config(struct virtio_device *vdev)
@@ -261,14 +267,13 @@ static void virtio_spi_read_config(struct virtio_device *vdev)
 	u8 tx_nbits_supported;
 	u8 rx_nbits_supported;
 
-	cs_max_number = virtio_cread8(vdev, offsetof(struct virtio_spi_config,
-						     cs_max_number));
+	virtio_cread_le(vdev, struct virtio_spi_config, cs_max_number,
+			&cs_max_number);
 	ctrl->num_chipselect = cs_max_number;
 
 	/* Set the mode bits which are understood by this driver */
-	mode_func_supported =
-		virtio_cread32(vdev, offsetof(struct virtio_spi_config,
-					      mode_func_supported));
+	virtio_cread_le(vdev, struct virtio_spi_config, mode_func_supported,
+			&mode_func_supported);
 	ctrl->mode_bits = 0;
 	if (mode_func_supported & VIRTIO_SPI_MF_SUPPORT_CS_HIGH)
 		ctrl->mode_bits |= SPI_CS_HIGH;
@@ -280,18 +285,18 @@ static void virtio_spi_read_config(struct virtio_device *vdev)
 		ctrl->mode_bits |= SPI_LSB_FIRST;
 	if (mode_func_supported & VIRTIO_SPI_MF_SUPPORT_LOOPBACK)
 		ctrl->mode_bits |= SPI_LOOP;
-	tx_nbits_supported =
-		virtio_cread8(vdev, offsetof(struct virtio_spi_config,
-					     tx_nbits_supported));
+
+	virtio_cread_le(vdev, struct virtio_spi_config, tx_nbits_supported,
+			&tx_nbits_supported);
 	if (tx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_DUAL)
 		ctrl->mode_bits |= SPI_TX_DUAL;
 	if (tx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_QUAD)
 		ctrl->mode_bits |= SPI_TX_QUAD;
 	if (tx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_OCTAL)
 		ctrl->mode_bits |= SPI_TX_OCTAL;
-	rx_nbits_supported =
-		virtio_cread8(vdev, offsetof(struct virtio_spi_config,
-					     rx_nbits_supported));
+
+	virtio_cread_le(vdev, struct virtio_spi_config, rx_nbits_supported,
+			&rx_nbits_supported);
 	if (rx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_DUAL)
 		ctrl->mode_bits |= SPI_RX_DUAL;
 	if (rx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_QUAD)
@@ -299,27 +304,19 @@ static void virtio_spi_read_config(struct virtio_device *vdev)
 	if (rx_nbits_supported & VIRTIO_SPI_RX_TX_SUPPORT_OCTAL)
 		ctrl->mode_bits |= SPI_RX_OCTAL;
 
-	ctrl->bits_per_word_mask =
-		virtio_cread32(vdev, offsetof(struct virtio_spi_config,
-					      bits_per_word_mask));
+	virtio_cread_le(vdev, struct virtio_spi_config, bits_per_word_mask,
+			&ctrl->bits_per_word_mask);
 
-	ctrl->max_speed_hz =
-		virtio_cread32(vdev, offsetof(struct virtio_spi_config,
-					      max_freq_hz));
+	virtio_cread_le(vdev, struct virtio_spi_config, max_freq_hz,
+			&ctrl->max_speed_hz);
 }
 
-static int virtio_spi_find_vqs(struct virtio_spi_priv *priv)
+static struct virtqueue *virtio_spi_find_vq(struct virtio_device *vdev)
 {
-	struct virtqueue *vq;
-
-	vq = virtio_find_single_vq(priv->vdev, virtio_spi_msg_done, "spi-rq");
-	if (IS_ERR(vq))
-		return PTR_ERR(vq);
-	priv->vq = vq;
-	return 0;
+	return virtio_find_single_vq(vdev, virtio_spi_msg_done, "spi-rq");
 }
 
-/* Function must not be called before virtio_spi_find_vqs() has been run */
+/* Function must not be called before virtio_spi_find_vq() has been run */
 static void virtio_spi_del_vq(struct virtio_device *vdev)
 {
 	virtio_reset_device(vdev);
@@ -337,8 +334,6 @@ static int virtio_spi_probe(struct virtio_device *vdev)
 		return -ENOMEM;
 
 	priv = spi_controller_get_devdata(ctrl);
-	priv->vdev = vdev;
-	vdev->priv = priv;
 
 	dev_set_drvdata(&vdev->dev, ctrl);
 
@@ -346,9 +341,10 @@ static int virtio_spi_probe(struct virtio_device *vdev)
 
 	ctrl->transfer_one = virtio_spi_transfer_one;
 
-	ret = virtio_spi_find_vqs(priv);
-	if (ret)
-		return dev_err_probe(&vdev->dev, ret, "Cannot setup virtqueues\n");
+	priv->vq = virtio_spi_find_vq(vdev);
+	if (IS_ERR(priv->vq))
+		return dev_err_probe(&vdev->dev, PTR_ERR(priv->vq),
+				     "Cannot setup virtqueue\n");
 
 	virtio_device_ready(vdev);
 
@@ -370,60 +366,58 @@ static void virtio_spi_remove(struct virtio_device *vdev)
 	virtio_spi_del_vq(vdev);
 }
 
-static int virtio_spi_freeze(struct device *dev)
+static int virtio_spi_freeze(struct virtio_device *vdev)
 {
-	struct spi_controller *ctrl = dev_get_drvdata(dev);
-	struct virtio_device *vdev = dev_to_virtio(dev);
+	struct spi_controller *ctrl = dev_get_drvdata(&vdev->dev);
 	int ret;
 
 	ret = spi_controller_suspend(ctrl);
 	if (ret) {
-		dev_warn(dev, "cannot suspend controller (%d)\n", ret);
+		dev_err(&vdev->dev, "Cannot suspend controller: %pe\n", ERR_PTR(ret));
 		return ret;
 	}
 
 	virtio_spi_del_vq(vdev);
+
 	return 0;
 }
 
-static int virtio_spi_restore(struct device *dev)
+static int virtio_spi_restore(struct virtio_device *vdev)
 {
-	struct spi_controller *ctrl = dev_get_drvdata(dev);
-	struct virtio_device *vdev = dev_to_virtio(dev);
+	struct spi_controller *ctrl = dev_get_drvdata(&vdev->dev);
+	struct virtio_spi_priv *priv = spi_controller_get_devdata(ctrl);
 	int ret;
 
-	ret = virtio_spi_find_vqs(vdev->priv);
-	if (ret) {
-		dev_err(dev, "problem starting vqueue (%d)\n", ret);
-		return ret;
+	priv->vq = virtio_spi_find_vq(vdev);
+	if (IS_ERR(priv->vq)) {
+		dev_err(&vdev->dev, "Cannot setup virtqueue: %pe\n", priv->vq);
+		return PTR_ERR(priv->vq);
 	}
+
+	virtio_device_ready(vdev);
 
 	ret = spi_controller_resume(ctrl);
 	if (ret)
-		dev_err(dev, "problem resuming controller (%d)\n", ret);
+		dev_err(&vdev->dev, "Cannot resume controller: %pe\n", ERR_PTR(ret));
 
 	return ret;
 }
 
-static struct virtio_device_id virtio_spi_id_table[] = {
+static const struct virtio_device_id virtio_spi_id_table[] = {
 	{ VIRTIO_ID_SPI, VIRTIO_DEV_ANY_ID },
 	{}
 };
 MODULE_DEVICE_TABLE(virtio, virtio_spi_id_table);
 
-static const struct dev_pm_ops virtio_spi_pm_ops = {
-	.freeze = pm_sleep_ptr(virtio_spi_freeze),
-	.restore = pm_sleep_ptr(virtio_spi_restore),
-};
-
 static struct virtio_driver virtio_spi_driver = {
 	.driver = {
 		.name = KBUILD_MODNAME,
-		.pm = &virtio_spi_pm_ops,
 	},
 	.id_table = virtio_spi_id_table,
 	.probe = virtio_spi_probe,
 	.remove = virtio_spi_remove,
+	.freeze = pm_sleep_ptr(virtio_spi_freeze),
+	.restore = pm_sleep_ptr(virtio_spi_restore),
 };
 module_virtio_driver(virtio_spi_driver);
 

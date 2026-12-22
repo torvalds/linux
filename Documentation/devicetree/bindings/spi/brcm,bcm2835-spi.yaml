@@ -30,6 +30,16 @@ properties:
   clocks:
     maxItems: 1
 
+  dmas:
+    items:
+      - description: TX DMA channel
+      - description: RX DMA channel
+
+  dma-names:
+    items:
+      - const: tx
+      - const: rx
+
 required:
   - compatible
   - reg
@@ -45,6 +55,8 @@ examples:
         reg = <0x7e204000 0x1000>;
         interrupts = <2 22>;
         clocks = <&clk_spi>;
+        dmas = <&dma 6>, <&dma 7>;
+        dma-names = "tx", "rx";
         #address-cells = <1>;
         #size-cells = <0>;
     };

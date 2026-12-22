@@ -419,6 +419,22 @@ static void omap2_mcspi_tx_callback(void *data)
 	complete(&mcspi_dma->dma_tx_completion);
 }
 
+/*
+ * In host full duplex with the FIFO enabled the RX completion proves that
+ * every TX word was shifted out, so TX needs neither a callback nor
+ * k3-udma's peer drain check, which it defers to a kworker. Without the
+ * FIFO the RX DMA stops one word short and omap2_mcspi_rx_dma() reads the
+ * last word by PIO, so keep the TX callback and its wait.
+ */
+static bool omap2_mcspi_tx_duplex(struct spi_device *spi,
+				  struct spi_transfer *xfer)
+{
+	struct omap2_mcspi *mcspi = spi_controller_get_devdata(spi->controller);
+
+	return mcspi->fifo_depth > 0 && xfer->tx_buf && xfer->rx_buf &&
+	       !spi_controller_is_target(spi->controller);
+}
+
 static int omap2_mcspi_tx_dma(struct spi_device *spi,
 			      struct spi_transfer *xfer,
 			      struct dma_slave_config cfg)
@@ -427,6 +443,7 @@ static int omap2_mcspi_tx_dma(struct spi_device *spi,
 	struct omap2_mcspi	*mcspi;
 	struct omap2_mcspi_dma  *mcspi_dma;
 	struct dma_async_tx_descriptor *tx;
+	unsigned long flags = DMA_PREP_INTERRUPT | DMA_CTRL_ACK;
 
 	mcspi = spi_controller_get_devdata(spi->controller);
 	mcspi_dma = &mcspi->dma_channels[spi_get_chipselect(spi, 0)];
@@ -435,15 +452,18 @@ static int omap2_mcspi_tx_dma(struct spi_device *spi,
 	if (ret)
 		return ret;
 
+	if (omap2_mcspi_tx_duplex(spi, xfer))
+		flags = DMA_CTRL_ACK;
+
 	tx = dmaengine_prep_slave_sg(mcspi_dma->dma_tx, xfer->tx_sg.sgl,
 				     xfer->tx_sg.nents,
-				     DMA_MEM_TO_DEV,
-				     DMA_PREP_INTERRUPT | DMA_CTRL_ACK);
+				     DMA_MEM_TO_DEV, flags);
 	if (!tx)
 		return -EIO;
 
-	tx->callback = omap2_mcspi_tx_callback;
-	tx->callback_param = spi;
+	if (flags & DMA_PREP_INTERRUPT)
+		dmaengine_desc_set_callback(tx, omap2_mcspi_tx_callback, NULL,
+					    spi);
 
 	return dma_submit_error(dmaengine_submit(tx));
 }
@@ -531,8 +551,7 @@ omap2_mcspi_rx_dma(struct spi_device *spi, struct spi_transfer *xfer,
 		goto out_free_sg;
 	}
 
-	tx->callback = omap2_mcspi_rx_callback;
-	tx->callback_param = spi;
+	dmaengine_desc_set_callback(tx, omap2_mcspi_rx_callback, NULL, spi);
 	ret = dma_submit_error(dmaengine_submit(tx));
 	if (ret)
 		goto out_free_sg;
@@ -680,6 +699,8 @@ static int omap2_mcspi_txrx_dma(struct spi_device *spi,
 					 &rx_submitted, &dma_started);
 		if (ret)
 			goto out;
+		if (omap2_mcspi_tx_duplex(spi, xfer))
+			omap2_mcspi_set_dma_req(spi, 0, 0);
 	} else if (tx) {
 		if (mcspi->target_aborted) {
 			ret = -EINTR;
@@ -694,9 +715,12 @@ static int omap2_mcspi_txrx_dma(struct spi_device *spi,
 	}
 
 	if (tx) {
-		ret = mcspi_wait_for_completion(mcspi, &mcspi_dma->dma_tx_completion);
-		if (ret || mcspi->target_aborted)
-			goto out;
+		if (!omap2_mcspi_tx_duplex(spi, xfer)) {
+			ret = mcspi_wait_for_completion(mcspi,
+							&mcspi_dma->dma_tx_completion);
+			if (ret || mcspi->target_aborted)
+				goto out;
+		}
 
 		if (spi_controller_is_target(mcspi->ctlr)) {
 			ret = mcspi_wait_for_completion(mcspi, &mcspi->txdone);

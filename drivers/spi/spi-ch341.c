@@ -63,6 +63,11 @@ static void ch341_set_cs(struct spi_device *spi, bool is_high)
 			"error sending USB message for setting CS (%d)\n", err);
 }
 
+static size_t ch341_max_transfer_size(struct spi_device *spi)
+{
+	return CH341_PACKET_LENGTH - 1;
+}
+
 static int ch341_transfer_one(struct spi_controller *host,
 			      struct spi_device *spi,
 			      struct spi_transfer *trans)
@@ -187,6 +192,7 @@ static int ch341_probe(struct usb_interface *intf,
 	ctrl->bus_num = -1;
 	ctrl->mode_bits = SPI_CPHA;
 	ctrl->transfer_one = ch341_transfer_one;
+	ctrl->max_transfer_size = ch341_max_transfer_size;
 	ctrl->set_cs = ch341_set_cs;
 	ctrl->auto_runtime_pm = false;
 	/*

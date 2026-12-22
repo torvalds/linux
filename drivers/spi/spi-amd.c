@@ -459,6 +459,9 @@ static bool amd_spi_supports_op(struct spi_mem *mem,
 	if (op->cmd.buswidth > 1 || op->addr.buswidth > 4)
 		return false;
 
+	if (op->dummy.nbytes && op->dummy.buswidth != op->data.buswidth)
+		return false;
+
 	/* AMD SPI controllers support quad mode only for read operations */
 	if (amd_is_spi_read_cmd(op->cmd.opcode) || amd_is_spi_write_cmd(op->cmd.opcode)) {
 		if (op->data.buswidth > 4)

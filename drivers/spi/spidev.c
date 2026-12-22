@@ -66,6 +66,9 @@ static_assert(N_SPI_MINORS > 0 && N_SPI_MINORS <= 256);
 				| SPI_RX_CPHA_FLIP | SPI_3WIRE_HIZ \
 				| SPI_MOSI_IDLE_LOW)
 
+/* Flags userspace may set in spi_ioc_transfer.flags */
+#define SPIDEV_XFER_VALID_FLAGS	(SPI_IOC_XFER_DTR)
+
 struct spidev_data {
 	dev_t			devt;
 	struct mutex		spi_lock;
@@ -202,7 +205,8 @@ err_spi_removed:
 }
 
 static int spidev_message(struct spidev_data *spidev,
-		struct spi_ioc_transfer *u_xfers, unsigned n_xfers)
+		struct spi_ioc_transfer *u_xfers, unsigned int n_xfers,
+		bool use_flags)
 {
 	struct spi_message	msg;
 	struct spi_transfer	*k_xfers;
@@ -233,6 +237,11 @@ static int spidev_message(struct spidev_data *spidev,
 		 * DMA alignment requirements.
 		 */
 		unsigned int len_aligned = ALIGN(u_tmp->len, ARCH_DMA_MINALIGN);
+
+		if (use_flags && (u_tmp->flags & ~SPIDEV_XFER_VALID_FLAGS)) {
+			status = -EINVAL;
+			goto done;
+		}
 
 		k_tmp->len = u_tmp->len;
 
@@ -275,6 +284,8 @@ static int spidev_message(struct spidev_data *spidev,
 		k_tmp->cs_change = !!u_tmp->cs_change;
 		k_tmp->tx_nbits = u_tmp->tx_nbits;
 		k_tmp->rx_nbits = u_tmp->rx_nbits;
+		if (use_flags)
+			k_tmp->dtr_mode = u_tmp->flags & SPI_IOC_XFER_DTR;
 		k_tmp->bits_per_word = u_tmp->bits_per_word;
 		k_tmp->delay.value = u_tmp->delay_usecs;
 		k_tmp->delay.unit = SPI_DELAY_UNIT_USECS;
@@ -285,11 +296,12 @@ static int spidev_message(struct spidev_data *spidev,
 			k_tmp->speed_hz = spidev->speed_hz;
 #ifdef VERBOSE
 		dev_dbg(&spidev->spi->dev,
-			"  xfer len %u %s%s%s%dbits %u usec %u usec %uHz\n",
+			"  xfer len %u %s%s%s%s%dbits %u usec %u usec %uHz\n",
 			k_tmp->len,
 			k_tmp->rx_buf ? "rx " : "",
 			k_tmp->tx_buf ? "tx " : "",
 			k_tmp->cs_change ? "cs " : "",
+			k_tmp->dtr_mode ? "dtr " : "",
 			k_tmp->bits_per_word ? : spidev->spi->bits_per_word,
 			k_tmp->delay.value,
 			k_tmp->word_delay.value,
@@ -322,6 +334,19 @@ done:
 	return status;
 }
 
+static bool spidev_is_message_ioc(unsigned int cmd)
+{
+	return _IOC_TYPE(cmd) == SPI_IOC_MAGIC &&
+	       _IOC_DIR(cmd) == _IOC_WRITE &&
+	       (_IOC_NR(cmd) == _IOC_NR(SPI_IOC_MESSAGE(0)) ||
+		_IOC_NR(cmd) == _IOC_NR(SPI_IOC_MESSAGE_FLAGS(0)));
+}
+
+static bool spidev_ioc_uses_flags(unsigned int cmd)
+{
+	return _IOC_NR(cmd) == _IOC_NR(SPI_IOC_MESSAGE_FLAGS(0));
+}
+
 static struct spi_ioc_transfer *
 spidev_get_ioc_message(unsigned int cmd, struct spi_ioc_transfer __user *u_ioc,
 		unsigned *n_ioc)
@@ -329,9 +354,7 @@ spidev_get_ioc_message(unsigned int cmd, struct spi_ioc_transfer __user *u_ioc,
 	u32	tmp;
 
 	/* Check type, command number and direction */
-	if (_IOC_TYPE(cmd) != SPI_IOC_MAGIC
-			|| _IOC_NR(cmd) != _IOC_NR(SPI_IOC_MESSAGE(0))
-			|| _IOC_DIR(cmd) != _IOC_WRITE)
+	if (!spidev_is_message_ioc(cmd))
 		return ERR_PTR(-ENOTTY);
 
 	tmp = _IOC_SIZE(cmd);
@@ -491,7 +514,8 @@ spidev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			break;	/* n_ioc is also 0 */
 
 		/* translate to spi_message, execute */
-		retval = spidev_message(spidev, ioc, n_ioc);
+		retval = spidev_message(spidev, ioc, n_ioc,
+					spidev_ioc_uses_flags(cmd));
 		kfree(ioc);
 		break;
 	}
@@ -542,7 +566,8 @@ spidev_compat_ioc_message(struct file *filp, unsigned int cmd,
 	}
 
 	/* translate to spi_message, execute */
-	retval = spidev_message(spidev, ioc, n_ioc);
+	retval = spidev_message(spidev, ioc, n_ioc,
+				spidev_ioc_uses_flags(cmd));
 	kfree(ioc);
 
 done:
@@ -554,9 +579,7 @@ done:
 static long
 spidev_compat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
-	if (_IOC_TYPE(cmd) == SPI_IOC_MAGIC
-			&& _IOC_NR(cmd) == _IOC_NR(SPI_IOC_MESSAGE(0))
-			&& _IOC_DIR(cmd) == _IOC_WRITE)
+	if (spidev_is_message_ioc(cmd))
 		return spidev_compat_ioc_message(filp, cmd, arg);
 
 	return spidev_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));

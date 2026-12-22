@@ -71,6 +71,8 @@ properties:
         const: microchip,sparx5-spi
       - description: Amazon Alpine SPI Controller
         const: amazon,alpine-dw-apb-ssi
+      - description: Ambarella CV75 SPI Controller
+        const: ambarella,cv75-spi
       - description: Vendor controllers which use snps,dw-apb-ssi as fallback
         items:
           - enum:

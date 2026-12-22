@@ -145,7 +145,8 @@ static int ath79_exec_mem_op(struct spi_mem *mem,
 
 	/* Only use for fast-read op. */
 	if (op->cmd.opcode != 0x0b || op->data.dir != SPI_MEM_DATA_IN ||
-	    op->addr.nbytes != 3 || op->dummy.nbytes != 1)
+	    op->addr.nbytes != 3 || op->dummy.nbytes != 1 ||
+	    op->dummy.buswidth != 1)
 		return -EOPNOTSUPP;
 
 	/* disable GPIO mode */

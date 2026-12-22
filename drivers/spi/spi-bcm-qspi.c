@@ -1605,6 +1605,9 @@ int bcm_qspi_probe(struct platform_device *pdev,
 
 	qspi->max_speed_hz = qspi->base_clk / (bcm_qspi_spbr_min(qspi) * 2);
 
+	init_completion(&qspi->mspi_done);
+	init_completion(&qspi->bspi_done);
+
 	/*
 	 * On SW resets it is possible to have the mask still enabled
 	 * Need to disable the mask and clear the status while we init
@@ -1623,6 +1626,9 @@ int bcm_qspi_probe(struct platform_device *pdev,
 		}
 
 		if (irq  >= 0) {
+			qspi->dev_ids[val].dev = qspi;
+			qspi->dev_ids[val].irqp = &qspi_irq_tab[val];
+
 			ret = devm_request_irq(&pdev->dev, irq,
 					       qspi_irq_tab[val].irq_handler, 0,
 					       name,
@@ -1632,8 +1638,6 @@ int bcm_qspi_probe(struct platform_device *pdev,
 				goto qspi_unprepare_err;
 			}
 
-			qspi->dev_ids[val].dev = qspi;
-			qspi->dev_ids[val].irqp = &qspi_irq_tab[val];
 			num_ints++;
 			dev_dbg(&pdev->dev, "registered IRQ %s %d\n",
 				qspi_irq_tab[val].irq_name,
@@ -1648,8 +1652,6 @@ int bcm_qspi_probe(struct platform_device *pdev,
 	}
 
 	bcm_qspi_hw_init(qspi);
-	init_completion(&qspi->mspi_done);
-	init_completion(&qspi->bspi_done);
 	qspi->curr_cs = -1;
 
 	platform_set_drvdata(pdev, qspi);

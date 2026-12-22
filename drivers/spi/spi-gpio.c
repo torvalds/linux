@@ -215,6 +215,23 @@ static void spi_gpio_set_mosi_idle(struct spi_device *spi)
 				 !!(spi->mode & SPI_MOSI_IDLE_HIGH));
 }
 
+static int spi_gpio_prepare_message(struct spi_controller *host,
+				    struct spi_message *msg)
+{
+	struct spi_gpio *spi_gpio = spi_to_spi_gpio(msg->spi);
+
+	/*
+	 * The core asserts a GPIO chip select before it calls
+	 * spi_gpio_chipselect(), which moves SCK to the idle level of the
+	 * mode. Do it here instead, before the device is selected: with
+	 * SCK low, a CPOL=1 device sees a rising edge while selected and
+	 * shifts in one bit too many.
+	 */
+	gpiod_set_value_cansleep(spi_gpio->sck, !!(msg->spi->mode & SPI_CPOL));
+
+	return 0;
+}
+
 static int spi_gpio_setup(struct spi_device *spi)
 {
 	struct gpio_desc	*cs;
@@ -378,6 +395,7 @@ static int spi_gpio_probe(struct platform_device *pdev)
 
 	host->bus_num = pdev->id;
 	host->setup = spi_gpio_setup;
+	host->prepare_message = spi_gpio_prepare_message;
 	host->cleanup = spi_gpio_cleanup;
 
 	bb = &spi_gpio->bitbang;

@@ -487,6 +487,9 @@ static bool atmel_qspi_supports_op(struct spi_mem *mem,
 	if (!spi_mem_default_supports_op(mem, op))
 		return false;
 
+	if (!op->addr.dtr && op->data.dtr)
+		return false;
+
 	if (aq->caps->octal) {
 		if (atmel_qspi_sama7g5_find_mode(op) < 0)
 			return false;
@@ -712,7 +715,7 @@ static int atmel_qspi_sama7g5_set_cfg(struct atmel_qspi *aq,
 					      op->dummy.buswidth);
 	}
 
-	if (op->addr.buswidth && op->addr.nbytes) {
+	if (op->addr.nbytes) {
 		ifr |= FIELD_PREP(QSPI_IFR_ADDRL_SAMA7G5, op->addr.nbytes - 1) |
 		       QSPI_IFR_ADDREN;
 		iar = FIELD_PREP(QSPI_IAR_ADDR, op->addr.val);
@@ -790,8 +793,7 @@ static int atmel_qspi_dma_xfer(struct atmel_qspi *aq, struct dma_chan *chan,
 	}
 
 	reinit_completion(&aq->dma_completion);
-	tx->callback = atmel_qspi_dma_callback;
-	tx->callback_param = aq;
+	dmaengine_desc_set_callback(tx, atmel_qspi_dma_callback, NULL, aq);
 	cookie = dmaengine_submit(tx);
 	ret = dma_submit_error(cookie);
 	if (ret) {
@@ -1426,6 +1428,7 @@ static int atmel_qspi_probe(struct platform_device *pdev)
 	ctrl->mode_bits = SPI_RX_DUAL | SPI_RX_QUAD | SPI_TX_DUAL | SPI_TX_QUAD;
 	if (aq->caps->octal)
 		ctrl->mode_bits |= SPI_RX_OCTAL | SPI_TX_OCTAL;
+	ctrl->dtr_caps = aq->caps->octal;
 
 	if (aq->caps->has_gclk)
 		aq->ops = &atmel_qspi_sama7g5_ops;

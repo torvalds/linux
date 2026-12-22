@@ -233,6 +233,10 @@ static bool zynq_qspi_supports_op(struct spi_mem *mem,
 	 */
 	if (op->addr.nbytes > 4)
 		return false;
+
+	if (op->dummy.nbytes && op->dummy.buswidth != op->data.buswidth)
+		return false;
+
 	return true;
 }
 

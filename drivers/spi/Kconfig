@@ -120,6 +120,7 @@ config SPI_AMLOGIC_SPISG
 	tristate "Amlogic SPISG controller"
 	depends on COMMON_CLK
 	depends on ARCH_MESON || COMPILE_TEST
+	select REGMAP_MMIO
 	help
 	  This enables master mode support for the SPISG (SPI scatter-gather
 	  communication controller), which is available on platforms such as
@@ -153,6 +154,7 @@ config SPI_ARMADA_3700
 config SPI_ATCSPI200
 	tristate "Andes ATCSPI200 SPI controller"
 	depends on ARCH_ANDES || COMPILE_TEST
+	select REGMAP_MMIO
 	help
 	  SPI driver for Andes ATCSPI200 SPI controller.
 	  ATCSPI200 controller supports DMA and PIO modes. When DMA
@@ -538,6 +540,7 @@ config SPI_IMX
 config SPI_INGENIC
 	tristate "Ingenic SoCs SPI controller"
 	depends on MACH_INGENIC || COMPILE_TEST
+	select REGMAP_MMIO
 	help
 	  This enables support for the Ingenic SoCs SPI controller.
 
@@ -634,6 +637,22 @@ config SPI_LM70_LLP
 config SPI_LOONGSON_CORE
 	tristate
 	depends on LOONGARCH || COMPILE_TEST
+
+config SPI_LOONGSON_IO
+	tristate "Loongson SPI-IO Controller Driver"
+	depends on LOONGARCH || COMPILE_TEST
+	depends on OF
+	help
+	  This enables support for the Loongson SPI-IO controller, which is
+	  a separate SPI IP block found on Loongson-2K0300 SPI2/SPI3.
+
+	  It is a generic SPI master for externally connected SPI
+	  peripherals. It does not provide memory-mapped SPI flash
+	  access (no spi-mem support). Transfers can be interrupt-driven
+	  or DMA-driven, with runtime-selectable 8/16/32-bit frame widths
+
+	  This driver can also be built as a module. If so, the module
+	  will be called spi-loongson-io.
 
 config SPI_LOONGSON_PCI
 	tristate "Loongson SPI Controller PCI Driver Support"
@@ -741,6 +760,17 @@ config SPI_MPC512x_PSC
 	  This enables using the Freescale MPC5121 Programmable Serial
 	  Controller in SPI master mode.
 
+config SPI_MSC313_QSPI
+	tristate "MStar/SigmaStar SPI flash controller"
+	depends on ARCH_MSTARV7 || COMPILE_TEST
+	depends on SPI_MEM
+	help
+	  This enables the controller of the boot SPI flash of the SigmaStar
+	  SSD201 and SSD202D SoCs.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called spi-msc313-qspi.
+
 config SPI_MT65XX
 	tristate "MediaTek SPI controller"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
@@ -804,6 +834,7 @@ config SPI_NPCM_FIU
 	tristate "Nuvoton NPCM FLASH Interface Unit"
 	depends on ARCH_NPCM || COMPILE_TEST
 	depends on OF && HAS_IOMEM
+	select REGMAP_MMIO
 	help
 	  This enables support for the Flash Interface Unit SPI controller
 	  in master mode.
@@ -936,7 +967,7 @@ config SPI_PXA2XX_PCI
 config SPI_REALTEK_SNAND
 	tristate "Realtek SPI-NAND Flash Controller"
 	depends on MACH_REALTEK_RTL || COMPILE_TEST
-	select REGMAP
+	select REGMAP_MMIO
 	help
 	  This enables support for the SPI-NAND Flash controller on
 	  Realtek SoCs.
@@ -1141,6 +1172,7 @@ config SPI_STM32
 	tristate "STMicroelectronics STM32 SPI controller"
 	depends on ARCH_STM32 || COMPILE_TEST
 	select SPI_SLAVE
+	select GENERIC_ALLOCATOR
 	help
 	  SPI driver for STMicroelectronics STM32 SoCs.
 
@@ -1257,6 +1289,18 @@ config SPI_TI_QSPI
 	  QSPI master controller for DRA7xxx used for flash devices.
 	  This device supports single, dual and quad read support, while
 	  it only supports single write mode.
+
+config SPI_TI_QSPI_KUNIT_TEST
+	bool "KUnit test for TI QSPI controller driver" if !KUNIT_ALL_TESTS
+	depends on KUNIT=y && SPI_TI_QSPI=y
+	default KUNIT_ALL_TESTS
+	help
+	  This option builds the KUnit test suite for the TI QSPI controller
+	  driver. It verifies that a transfer timeout finalizes the message
+	  with -ETIMEDOUT and writes QSPI_INVAL to end the frame. The test
+	  runs only where MMIO can be emulated (UML) and is skipped elsewhere.
+
+	  If unsure, say N.
 
 config SPI_TLE62X0
 	tristate "Infineon TLE62X0 (for power switching)"
@@ -1395,6 +1439,19 @@ config SPI_DMA_KUNIT_TEST
 	  unwound, and check that the current DMA devices identify the owner of
 	  those mappings when the error is returned. They also cover a
 	  successful mapping and a message which requires no mapping.
+
+	  If unsure say N.
+
+config SPI_CORE_KUNIT_TEST
+	tristate "KUnit tests for SPI core message optimize state" if !KUNIT_ALL_TESTS
+	depends on KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  Build KUnit tests for the SPI core message optimize state. The tests
+	  register a fake controller and check that spi_async() and spi_sync()
+	  undo the optimization of a message they fail to queue, that a
+	  message optimized by the peripheral driver is left alone, and that a
+	  successful transfer optimizes and unoptimizes exactly once.
 
 	  If unsure say N.
 

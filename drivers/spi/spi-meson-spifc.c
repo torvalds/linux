@@ -168,7 +168,7 @@ static void meson_spifc_setup_speed(struct meson_spifc *spifc, u32 speed)
 	int n;
 
 	parent = clk_get_rate(spifc->clk);
-	n = max_t(int, parent / speed - 1, 1);
+	n = max_t(int, DIV_ROUND_UP(parent, speed) - 1, 1);
 
 	dev_dbg(spifc->dev, "parent %lu, speed %u, n %d\n", parent,
 		speed, n);
@@ -320,8 +320,8 @@ static int meson_spifc_probe(struct platform_device *pdev)
 	host->bits_per_word_mask = SPI_BPW_MASK(8);
 	host->auto_runtime_pm = true;
 	host->transfer_one = meson_spifc_transfer_one;
-	host->min_speed_hz = rate >> 6;
-	host->max_speed_hz = rate >> 1;
+	host->min_speed_hz = DIV_ROUND_UP(rate, 64);
+	host->max_speed_hz = DIV_ROUND_UP(rate, 2);
 
 	meson_spifc_hw_init(spifc);
 

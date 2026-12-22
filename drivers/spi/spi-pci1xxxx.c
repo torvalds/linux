@@ -713,7 +713,7 @@ static irqreturn_t pci1xxxx_spi_isr_io(int irq, void *dev)
 			writel(p->hw_inst, p->parent->dma_offset_bar +
 			       SPI_DMA_WR_DOORBELL_REG);
 		else
-			complete(&p->parent->spi_int[p->hw_inst]->spi_xfer_done);
+			complete(&p->spi_xfer_done);
 		spi_int_fired = IRQ_HANDLED;
 	}
 	writel(regval, p->parent->reg_base + SPI_MST_EVENT_REG_OFFSET(p->hw_inst));

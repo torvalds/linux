@@ -808,7 +808,7 @@ static bool pch_spi_filter(struct dma_chan *chan, void *slave)
 	struct pch_dma_slave *param = slave;
 
 	if ((chan->chan_id == param->chan_id) &&
-	    (param->dma_dev == chan->device->dev)) {
+	    (param->dma_dev == dmaengine_get_provider_device(chan))) {
 		chan->private = param;
 		return true;
 	} else {
@@ -934,9 +934,10 @@ static void pch_spi_handle_dma(struct pch_spi_data *data, int *bpw)
 	}
 	data->bpw_len = data->cur_trans->len / (*bpw / 8);
 
-	if (data->bpw_len > PCH_BUF_SIZE) {
-		data->bpw_len = PCH_BUF_SIZE;
-		data->cur_trans->len -= PCH_BUF_SIZE;
+	/* DMA buffers are PCH_BUF_SIZE bytes, bpw_len is in words */
+	if (data->bpw_len > PCH_BUF_SIZE / (*bpw / 8)) {
+		data->bpw_len = PCH_BUF_SIZE / (*bpw / 8);
+		data->cur_trans->len -= data->bpw_len * (*bpw / 8);
 	}
 
 	/* copy Tx Data */
@@ -946,11 +947,13 @@ static void pch_spi_handle_dma(struct pch_spi_data *data, int *bpw)
 			tx_dma_buf = dma->tx_buf_virt;
 			for (i = 0; i < data->bpw_len; i++)
 				*tx_dma_buf++ = *tx_buf++;
+			data->cur_trans->tx_buf = tx_buf;
 		} else {
 			tx_sbuf = data->cur_trans->tx_buf;
 			tx_dma_sbuf = dma->tx_buf_virt;
 			for (i = 0; i < data->bpw_len; i++)
 				*tx_dma_sbuf++ = *tx_sbuf++;
+			data->cur_trans->tx_buf = tx_sbuf;
 		}
 	}
 
@@ -1021,8 +1024,7 @@ static void pch_spi_handle_dma(struct pch_spi_data *data, int *bpw)
 		return;
 	}
 	dma_sync_sg_for_device(&data->host->dev, sg, num, DMA_FROM_DEVICE);
-	desc_rx->callback = pch_dma_rx_complete;
-	desc_rx->callback_param = data;
+	dmaengine_desc_set_callback(desc_rx, pch_dma_rx_complete, NULL, data);
 	dma->nent = num;
 	dma->desc_rx = desc_rx;
 
@@ -1083,8 +1085,7 @@ static void pch_spi_handle_dma(struct pch_spi_data *data, int *bpw)
 		return;
 	}
 	dma_sync_sg_for_device(&data->host->dev, sg, num, DMA_TO_DEVICE);
-	desc_tx->callback = NULL;
-	desc_tx->callback_param = data;
+	dmaengine_desc_set_callback(desc_tx, NULL, NULL, data);
 	dma->nent = num;
 	dma->desc_tx = desc_tx;
 
@@ -1181,10 +1182,12 @@ static void pch_spi_process_messages(struct work_struct *pwork)
 		if (data->use_dma) {
 			int i;
 			char *save_rx_buf = data->cur_trans->rx_buf;
+			const void *save_tx_buf = data->cur_trans->tx_buf;
 
 			for (i = 0; i < cnt; i++) {
 				pch_spi_handle_dma(data, &bpw);
 				if (!pch_spi_start_transfer(data)) {
+					data->cur_trans->tx_buf = save_tx_buf;
 					data->transfer_complete = true;
 					data->current_msg->status = -EIO;
 					data->current_msg->complete
@@ -1197,6 +1200,7 @@ static void pch_spi_process_messages(struct work_struct *pwork)
 				pch_spi_copy_rx_data_for_dma(data, bpw);
 			}
 			data->cur_trans->rx_buf = save_rx_buf;
+			data->cur_trans->tx_buf = save_tx_buf;
 		} else {
 			pch_spi_set_tx(data, &bpw);
 			pch_spi_set_ir(data);
