@@ -22,7 +22,7 @@
 
 #define XEN_9PFS_NUM_RINGS 2
 #define XEN_9PFS_RING_ORDER 9
-#define XEN_9PFS_RING_SIZE(ring)  XEN_FLEX_RING_SIZE(ring->intf->ring_order)
+#define XEN_9PFS_RING_SIZE(ring)  XEN_FLEX_RING_SIZE((ring)->ring_order)
 
 struct xen_9pfs_header {
 	uint32_t size;
@@ -38,6 +38,8 @@ struct xen_9pfs_dataring {
 
 	struct xen_9pfs_data_intf *intf;
 	grant_ref_t ref;
+	/* intf->ring_order is backend-writable */
+	unsigned int ring_order;
 	int evtchn;
 	int irq;
 	/* protect a ring from concurrent accesses */
@@ -299,7 +301,7 @@ static void xen_9pfs_front_free(struct xen_9pfs_front_priv *priv)
 		cancel_work_sync(&ring->work);
 
 		if (ring->data.in) {
-			for (j = 0; j < (1 << ring->intf->ring_order); j++) {
+			for (j = 0; j < (1 << ring->ring_order); j++) {
 				grant_ref_t ref;
 
 				ref = ring->intf->ref[j];
@@ -307,7 +309,7 @@ static void xen_9pfs_front_free(struct xen_9pfs_front_priv *priv)
 				ring->intf->ref[j] = INVALID_GRANT_REF;
 			}
 			free_pages_exact(ring->data.in,
-					 1UL << (ring->intf->ring_order +
+					 1UL << (ring->ring_order +
 						 XEN_PAGE_SHIFT));
 			ring->data.in = NULL;
 			ring->data.out = NULL;
@@ -380,6 +382,7 @@ static int xen_9pfs_front_alloc_dataring(struct xenbus_device *dev,
 		ring->intf->ref[i] = ret;
 	}
 	ring->intf->ring_order = order;
+	ring->ring_order = order;
 	ring->data.in = bytes;
 	ring->data.out = bytes + XEN_FLEX_RING_SIZE(order);
 
