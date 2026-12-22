@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* pci-pf-stub - simple stub driver for PCI SR-IOV PF device
  *
- * This driver is meant to act as a "whitelist" for devices that provide
+ * This driver is meant to act as an "allowlist" for devices that provide
  * SR-IOV functionality while at the same time not actually needing a
  * driver of their own.
  */
@@ -10,19 +10,19 @@
 #include <linux/pci.h>
 
 /*
- * pci_pf_stub_whitelist - White list of devices to bind pci-pf-stub onto
+ * pci_pf_stub_allowlist - Allowlist of devices to bind pci-pf-stub onto
  *
  * This table provides the list of IDs this driver is supposed to bind
  * onto.  You could think of this as a list of "quirked" devices where we
  * are adding support for SR-IOV here since there are no other drivers
  * that they would be running under.
  */
-static const struct pci_device_id pci_pf_stub_whitelist[] = {
+static const struct pci_device_id pci_pf_stub_allowlist[] = {
 	{ PCI_VDEVICE(AMAZON, 0x0053) },
 	/* required last entry */
 	{ 0 }
 };
-MODULE_DEVICE_TABLE(pci, pci_pf_stub_whitelist);
+MODULE_DEVICE_TABLE(pci, pci_pf_stub_allowlist);
 
 static int pci_pf_stub_probe(struct pci_dev *dev,
 			     const struct pci_device_id *id)
@@ -33,7 +33,7 @@ static int pci_pf_stub_probe(struct pci_dev *dev,
 
 static struct pci_driver pf_stub_driver = {
 	.name			= "pci-pf-stub",
-	.id_table		= pci_pf_stub_whitelist,
+	.id_table		= pci_pf_stub_allowlist,
 	.probe			= pci_pf_stub_probe,
 	.sriov_configure	= pci_sriov_configure_simple,
 };
