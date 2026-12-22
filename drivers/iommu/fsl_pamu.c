@@ -979,7 +979,7 @@ static __init int fsl_pamu_init(void)
 
 	ret = pamu_domain_init();
 	if (ret)
-		goto error_device_add;
+		goto error_domain_init;
 
 	ret = platform_device_add(pdev);
 	if (ret) {
@@ -990,6 +990,9 @@ static __init int fsl_pamu_init(void)
 	return 0;
 
 error_device_add:
+	pamu_domain_exit();
+
+error_domain_init:
 	platform_device_put(pdev);
 
 error_device_alloc:

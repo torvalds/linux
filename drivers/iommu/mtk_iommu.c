@@ -1265,6 +1265,7 @@ static int mtk_iommu_mm_dts_parse(struct device *dev, struct component_match **m
 
 	pcommdev = of_find_device_by_node(frst_avail_smicomm_node);
 	of_node_put(frst_avail_smicomm_node);
+	frst_avail_smicomm_node = NULL;
 	if (!pcommdev) {
 		ret = -ENODEV;
 		goto err_larbdev_put;
@@ -1282,6 +1283,7 @@ static int mtk_iommu_mm_dts_parse(struct device *dev, struct component_match **m
 	return 0;
 
 err_larbdev_put:
+	of_node_put(frst_avail_smicomm_node);
 	/* id mapping may not be linear, loop the whole array */
 	for (i = 0; i < MTK_LARB_NR_MAX; i++)
 		put_device(data->larb_imu[i].dev);
