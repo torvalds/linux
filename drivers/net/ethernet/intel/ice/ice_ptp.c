@@ -1761,7 +1761,8 @@ static int ice_ptp_write_perout(struct ice_hw *hw, unsigned int chan,
 	wr32(hw, GLTSYN_AUX_OUT(chan, tmr_idx), val);
 
 	/* 4. write GPIO CTL reg */
-	val = GLGEN_GPIO_CTL_PIN_DIR_M;
+	/* TRI_CTL=1 drives SDPs high instead of tristating them */
+	val = GLGEN_GPIO_CTL_PIN_DIR_M | GLGEN_GPIO_CTL_TRI_CTL_M;
 	if (!!period)
 		val |= FIELD_PREP(GLGEN_GPIO_CTL_PIN_FUNC_M,
 				  8 + chan + (tmr_idx * 4));
