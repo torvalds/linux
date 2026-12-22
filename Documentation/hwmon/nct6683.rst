@@ -49,6 +49,78 @@ The driver has only been tested with the Intel firmware, and by default
 only instantiates on Intel boards. To enable it on non-Intel boards,
 set the 'force' module parameter to 1.
 
+Fan Control
+-----------
+
+Fan control is supported on MSI boards with an NCT6687D-R (customer ID
+0x20d). pwm1 and pwm2 control the CPU and pump fan headers, and pwm11 to
+pwm16 control the system fan headers that are present. pwmN controls the
+fan reported by fanN_input.
+
+It is also supported on MSI boards with an NCT6687D (customer IDs 0x200,
+0x201 and 0x207), where pwm1 to pwm8 control the fan headers reported by
+fan1 to fan8, on the ASRock B850 Steel Legend WiFi (NCT6686D, customer ID
+0x164a), where pwm1 to pwm6 control the fan headers reported by fan1 to
+fan6, and on the ASRock BC-250 (NCT6686D, customer ID 0x162b).
+
+pwmN_enable selects the fan control mode:
+
+  * 1: manual mode, the duty cycle is set with pwmN
+  * 2: automatic mode, using the current fan curve
+
+pwmN can only be written in manual mode. Switching to manual mode keeps the
+current duty cycle. Fans which were set to manual mode through the driver
+are switched back to automatic mode when the driver is unloaded.
+
+On the MSI boards with an NCT6687D-R, the fan curve of each fan with a
+pwmN_enable attribute is reported with the following attributes, if the
+curve sets a duty cycle:
+
+  * pwmN_auto_point[1-7]_temp: temperature of the curve point, in
+    millidegrees Celsius
+  * pwmN_auto_point[1-7]_pwm: duty cycle of the curve point (0-255)
+  * pwmN_auto_channels_temp: temperature channels used by the curve, as a
+    bitmap (1 is temp1, 2 is temp2, 4 is temp3 etc.)
+  * pwmN_step_up_time: Step Up Time set in the BIOS setup, in milliseconds
+  * pwmN_step_down_time: Step Down Time set in the BIOS setup, in
+    milliseconds
+
+The fan curve is initially the one configured in the BIOS setup. A fan with
+Smart Fan disabled in the BIOS setup has a flat curve, with its fixed duty
+cycle at all points. The curve is read from the EC on each access. Reading
+pwmN_auto_channels_temp returns -ENODATA if the curve uses a temperature
+source which the driver does not report.
+
+The curve points are writable if, when the driver is loaded, the
+temperatures and the duty cycles of the curve do not decrease and the
+temperatures are at most 127 degrees Celsius; otherwise they are
+read-only. They can be written in manual and in automatic mode. In manual
+mode, a new curve is used after switching to automatic mode. Writing a
+point returns -EBUSY if the curve no longer sets a duty cycle or no longer
+meets these conditions, and -EIO if the EC does not take the new curve.
+Temperatures are clamped to 0-127 degrees Celsius and duty cycles to
+0-255, and both to the values of the adjacent points, so the points have
+to be written from point 7 to point 1 to raise a curve and from point 1 to
+point 7 to lower it.
+
+pwmN_auto_channels_temp is writable if, when the driver is loaded, the
+curve uses a single temperature which can be selected; otherwise it is
+read-only. A temperature can be selected if it is reported by the driver
+and measured on one of the first eight monitoring channels of the chip; on
+the MSI MAG B850M MORTAR WIFI, these are temp1 to temp4. Writing a value
+which does not have exactly one bit set, or a temperature which cannot be
+selected, returns -EINVAL. Writing returns -EBUSY if the curve no longer
+uses a single temperature which can be selected, and -EIO if the EC does
+not take the new temperature. It can be written in manual and in automatic
+mode. In manual mode, the new temperature is used after switching to
+automatic mode.
+
+pwmN_step_up_time and pwmN_step_down_time are read-only.
+
+The BIOS may restore its own settings when resuming from suspend, so the
+driver restores the curves written and the temperatures selected through
+it. They are kept when the driver is unloaded.
+
 Tested Boards and Firmware Versions
 -----------------------------------
 
@@ -66,11 +138,15 @@ ASRock X570			NCT6683D EC firmware version 1.0 build 06/28/19
 ASRock X670E			NCT6686D EC firmware version 1.0 build 05/19/22
 ASRock B650 Steel Legend WiFi	NCT6686D EC firmware version 1.0 build 11/09/23
 ASRock Z590 Taichi		NCT6686D EC firmware version 1.0 build 01/25/21
+ASRock Z790 PG-ITX/TB4		NCT6686D EC firmware version 1.0 build 01/22/21
+ASRock B850 Steel Legend WiFi	NCT6686D EC firmware version 1.0 build 10/29/24
+ASRock X600DC-ITX		NCT6686D EC firmware version 1.0 build 12/23/25
 MSI B550			NCT6687D EC firmware version 1.0 build 05/07/20
 MSI B550M			NCT6687D EC firmware version 1.0 build 05/07/20
 MSI B650			NCT6687D EC firmware version 0.0 build 09/27/22
 MSI B650M			NCT6687D EC firmware version 0.0 build 09/27/22
 MSI B850M			NCT6687D EC firmware version 0.0 build 03/10/25
+MSI B850-P			NCT6687D EC firmware version 0.0 build 04/18/25
 MSI X670-P			NCT6687D EC firmware version 0.0 build 09/27/22
 MSI X870E			NCT6687D EC firmware version 0.0 build 11/13/24
 ===============================	===============================================

@@ -132,6 +132,15 @@ config SENSORS_DELTA_AHE50DC_FAN
 	  This driver can also be built as a module. If so, the module
 	  will be called delta-ahe50dc-fan.
 
+config SENSORS_FS1412
+	tristate "TDK FS1412 and FS1525"
+	help
+	  If you say yes here you get hardware monitoring support for the TDK
+	  FS1412 and FS1525 uPOL regulators.
+
+	  This driver can also be built as a module. If so, the module will
+	  be called fs1412.
+
 config SENSORS_FSP_3Y
 	tristate "FSP/3Y-Power power supplies"
 	help
@@ -306,9 +315,10 @@ config SENSORS_LTC2978_REGULATOR
 	depends on SENSORS_LTC2978 && REGULATOR
 	help
 	  If you say yes here you get regulator support for Linear Technology
-	  LT7170, LT7171, LTC3880, LTC3883, LTC3884, LTC3886, LTC3887, LTC3889,
-	  LTC7841, LTC7880, LTM4644, LTM4673, LTM4675, LTM4676, LTM4677,
-	  LTM4678, LTM4680, LTM4686, and LTM4700.
+	  LT7170, LT7170L, LT7171, LT7171L, LT7175, LT7176P, LTC3880, LTC3883,
+	  LTC3884, LTC3886, LTC3887, LTC3889, LTC7841, LTC7880, LTM4644,
+	  LTM4673, LTM4675, LTM4676, LTM4677, LTM4678, LTM4680, LTM4686, and
+	  LTM4700.
 
 config SENSORS_LTC3815
 	tristate "Linear Technologies LTC3815"
@@ -391,7 +401,7 @@ config SENSORS_MAX20751
 	tristate "Maxim MAX20751"
 	help
 	  If you say yes here you get hardware monitoring support for Maxim
-	  MAX20751.
+	  MAX20751 and MAX20754.
 
 	  This driver can also be built as a module. If so, the module will
 	  be called max20751.
@@ -419,7 +429,8 @@ config SENSORS_MAX20830
 	tristate "Analog Devices MAX20830 and compatibles"
 	help
 	  If you say yes here you get hardware monitoring support for Analog
-	  Devices MAX20830, MAX20830C, and MAX20840C.
+	  Devices LTM4739, LTM4740, MAX20810B, MAX20815B, MAX20830, MAX20830C,
+	  and MAX20840C.
 
 	  This driver can also be built as a module. If so, the module will
 	  be called max20830.
@@ -458,7 +469,7 @@ config SENSORS_MAX34440
 	  If you say yes here you get hardware monitoring support for Maxim
 	  MAX34440, MAX34441, MAX34446, MAX34451, MAX34452, MAX34460, and
 	  MAX34461. Other compatible devices are ADPM12160, ADPM12200,
-	  ADPM12250, and ADPM12300.
+	  ADPM12250, ADPM12300, and ADPM12886.
 
 	  This driver can also be built as a module. If so, the module will
 	  be called max34440.
@@ -606,10 +617,10 @@ config SENSORS_MP9941
 	  be called mp9941.
 
 config SENSORS_MP9945
-	tristate "MPS MP9945"
+	tristate "MPS MP9945, MP9946"
 	help
 	  If you say yes here you get hardware monitoring support for MPS
-	  MP9945.
+	  MP9945 and MP9946.
 
 	  This driver can also be built as a module. If so, the module will
 	  be called mp9945.
@@ -730,6 +741,25 @@ config SENSORS_Q54SJ108A2
 
 	  This driver can also be built as a module. If so, the module will
 	  be called q54sj108a2.
+
+config SENSORS_RTQ2886B
+	tristate "Richtek RTQ2886B"
+	help
+	  If you say yes here, you get hardware monitoring support for the
+	  Richtek RTQ2886B and compatible PMBus regulators.
+
+	  This driver can also be built as a module. If so, the module will
+	  be called rtq2886b.
+
+config SENSORS_RTQ2886B_REGULATOR
+	bool "Regulator support for Richtek RTQ2886B and compatible devices"
+	depends on SENSORS_RTQ2886B && REGULATOR
+	help
+	  If you say yes here, the driver registers a regulator device for
+	  the Richtek RTQ2886B through the PMBus regulator framework.
+
+	  This allows the regulator output to be controlled through the
+	  regulator subsystem.
 
 config SENSORS_STEF48H28
 	tristate "ST STEF48H28"

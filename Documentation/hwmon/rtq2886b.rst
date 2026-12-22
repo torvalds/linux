@@ -1,0 +1,58 @@
+.. SPDX-License-Identifier: GPL-2.0-only
+
+====================================
+Kernel driver rtq2886b
+====================================
+
+Supported chips:
+  * Richtek RTQ2886B
+  * Richtek RTQ2882B
+  * Richtek RTQ2880B
+
+Only the B variants are supported by this driver. The corresponding
+RTQ2886A, RTQ2882A, and RTQ2880A devices support analog control only
+and do not provide a PMBus interface.
+
+    Prefix: 'rtq2886b'
+
+    Addresses scanned: -
+
+Author: ChiYuan Huang <cy_huang@richtek.com>
+
+Description
+-----------
+
+The RTQ2886B is a single-output synchronous buck regulator with a PMBus
+interface. It exposes voltage, current, power, and temperature telemetry through
+the standard PMBus hwmon interface.
+
+The primary difference among the devices in this series is their maximum load
+current capability. The RTQ2880B, RTQ2882B, and RTQ2886B support maximum load
+currents of 20 A, 16 A, and 8 A, respectively.
+
+Sysfs entries
+-------------
+
+======================= =======================================================
+curr1_crit		Critical output current limit
+curr1_crit_alarm	Output current critical alarm
+curr1_input		Measured output current
+curr1_label		"iout1"
+
+in1_alarm		Input voltage alarm
+in1_input		Measured input voltage
+in1_label		"vin"
+
+in2_alarm		Output voltage alarm
+in2_input		Measured output voltage
+in2_label		"vout1"
+in2_rated_max           Maximum rated output voltage
+in2_rated_min           Minimum rated output voltage
+
+power1_input		Measured output power
+power1_label		"pout1"
+
+temp1_alarm             Temperature alarm
+temp1_input		Measured chip temperature
+======================= =======================================================
+

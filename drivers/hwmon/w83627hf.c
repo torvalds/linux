@@ -356,7 +356,7 @@ struct w83627hf_data {
 
 	struct mutex update_lock;
 	bool valid;		/* true if following fields are valid */
-	unsigned long last_updated;	/* In jiffies */
+	u64 last_updated;	/* In jiffies */
 
 	u8 in[9];		/* Register value */
 	u8 in_max[9];		/* Register value */
@@ -382,11 +382,9 @@ struct w83627hf_data {
 	u8 vrm;
 	u8 vrm_ovt;		/* Register value, 627THF/637HF/687THF only */
 
-#ifdef CONFIG_PM
 	/* Remember extra register values over suspend/resume */
 	u8 scfg1;
 	u8 scfg2;
-#endif
 };
 
 /* Registers 0x50-0x5f are banked */
@@ -482,8 +480,8 @@ static struct w83627hf_data *w83627hf_update_device(struct device *dev)
 
 	mutex_lock(&data->update_lock);
 
-	if (time_after(jiffies, data->last_updated + HZ + HZ / 2)
-	    || !data->valid) {
+	if (time_after64(get_jiffies_64(), data->last_updated + HZ + HZ / 2) ||
+	    !data->valid) {
 		for (i = 0; i <= 8; i++) {
 			/* skip missing sensors */
 			if (((data->type == w83697hf) && (i == 1)) ||
@@ -559,7 +557,7 @@ static struct w83627hf_data *w83627hf_update_device(struct device *dev)
 		data->beep_mask = (i << 8) |
 		    w83627hf_read_value(data, W83781D_REG_BEEP_INTS1) |
 		    w83627hf_read_value(data, W83781D_REG_BEEP_INTS3) << 16;
-		data->last_updated = jiffies;
+		data->last_updated = get_jiffies_64();
 		data->valid = true;
 	}
 
@@ -568,7 +566,6 @@ static struct w83627hf_data *w83627hf_update_device(struct device *dev)
 	return data;
 }
 
-#ifdef CONFIG_PM
 static int w83627hf_suspend(struct device *dev)
 {
 	struct w83627hf_data *data = w83627hf_update_device(dev);
@@ -624,15 +621,7 @@ static int w83627hf_resume(struct device *dev)
 	return 0;
 }
 
-static const struct dev_pm_ops w83627hf_dev_pm_ops = {
-	.suspend = w83627hf_suspend,
-	.resume = w83627hf_resume,
-};
-
-#define W83627HF_DEV_PM_OPS	(&w83627hf_dev_pm_ops)
-#else
-#define W83627HF_DEV_PM_OPS	NULL
-#endif /* CONFIG_PM */
+static DEFINE_SIMPLE_DEV_PM_OPS(w83627hf_dev_pm_ops, w83627hf_suspend, w83627hf_resume);
 
 static int w83627thf_read_gpio5(struct platform_device *pdev)
 {
@@ -1845,7 +1834,7 @@ static void w83627hf_remove(struct platform_device *pdev)
 static struct platform_driver w83627hf_driver = {
 	.driver = {
 		.name	= DRVNAME,
-		.pm	= W83627HF_DEV_PM_OPS,
+		.pm	= pm_sleep_ptr(&w83627hf_dev_pm_ops),
 	},
 	.probe		= w83627hf_probe,
 	.remove		= w83627hf_remove,

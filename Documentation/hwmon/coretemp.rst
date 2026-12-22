@@ -16,7 +16,8 @@ Supported chips:
 			    - 0x4a (Merrifield Atom), 0x4c (Cherry Trail Atom),
 			    - 0x5a (Moorefield Atom), 0x5c (Apollo Lake Atom),
 			    - 0x7a (Gemini Lake Atom),
-			    - 0x96 (Elkhart Lake Atom), 0x9c (Jasper Lake Atom)
+			    - 0x96 (Elkhart Lake Atom), 0x9c (Jasper Lake Atom),
+			    - 0xcc (Panther Lake), 0xd5 (Wildcat Lake)
 
     Datasheet:
 

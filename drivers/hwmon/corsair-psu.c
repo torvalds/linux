@@ -4,6 +4,7 @@
  * Copyright (C) 2020 Wilken Gottwalt <wilken.gottwalt@posteo.net>
  */
 
+#include <linux/cleanup.h>
 #include <linux/completion.h>
 #include <linux/debugfs.h>
 #include <linux/errno.h>
@@ -12,6 +13,7 @@
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/types.h>
 
@@ -771,9 +773,17 @@ static void corsairpsu_debugfs_init(struct corsairpsu_data *priv)
 
 #endif
 
+/*
+ * Serializes hid_get/set_drvdata() and corsairpsu_resume() against
+ * corsairpsu_probe() and corsairpsu_remove(), since hid_driver_resume() and
+ * hid_driver_reset_resume() do not hold hdev's device or input locks.
+ */
+static DEFINE_MUTEX(corsairpsu_pm_lock);
+
 static int corsairpsu_probe(struct hid_device *hdev, const struct hid_device_id *id)
 {
 	struct corsairpsu_data *priv;
+	struct device *hwmon_dev;
 	int ret;
 
 	priv = devm_kzalloc_obj(&hdev->dev, struct corsairpsu_data);
@@ -797,8 +807,9 @@ static int corsairpsu_probe(struct hid_device *hdev, const struct hid_device_id 
 		goto fail_and_stop;
 
 	priv->hdev = hdev;
-	hid_set_drvdata(hdev, priv);
 	init_completion(&priv->wait_completion);
+	scoped_guard(mutex, &corsairpsu_pm_lock)
+		hid_set_drvdata(hdev, priv);
 
 	hid_device_io_start(hdev);
 
@@ -817,21 +828,25 @@ static int corsairpsu_probe(struct hid_device *hdev, const struct hid_device_id 
 	corsairpsu_get_criticals(priv);
 	corsairpsu_check_cmd_support(priv);
 
-	priv->hwmon_dev = hwmon_device_register_with_info(&hdev->dev, "corsairpsu", priv,
-							  &corsairpsu_chip_info, NULL);
-
-	if (IS_ERR(priv->hwmon_dev)) {
-		ret = PTR_ERR(priv->hwmon_dev);
+	hwmon_dev = hwmon_device_register_with_info(&hdev->dev, "corsairpsu", priv,
+						    &corsairpsu_chip_info, NULL);
+	if (IS_ERR(hwmon_dev)) {
+		ret = PTR_ERR(hwmon_dev);
 		goto fail_and_close;
 	}
+
+	scoped_guard(mutex, &corsairpsu_pm_lock)
+		priv->hwmon_dev = hwmon_dev;
 
 	corsairpsu_debugfs_init(priv);
 
 	return 0;
 
 fail_and_close:
-	hid_hw_close(hdev);
 	hid_device_io_stop(hdev);
+	scoped_guard(mutex, &corsairpsu_pm_lock)
+		hid_set_drvdata(hdev, NULL);
+	hid_hw_close(hdev);
 fail_and_stop:
 	hid_hw_stop(hdev);
 	return ret;
@@ -839,7 +854,12 @@ fail_and_stop:
 
 static void corsairpsu_remove(struct hid_device *hdev)
 {
-	struct corsairpsu_data *priv = hid_get_drvdata(hdev);
+	struct corsairpsu_data *priv;
+
+	scoped_guard(mutex, &corsairpsu_pm_lock) {
+		priv = hid_get_drvdata(hdev);
+		hid_set_drvdata(hdev, NULL);
+	}
 
 	debugfs_remove_recursive(priv->debugfs);
 	hwmon_device_unregister(priv->hwmon_dev);
@@ -861,15 +881,21 @@ static int corsairpsu_raw_event(struct hid_device *hdev, struct hid_report *repo
 	return 0;
 }
 
-#ifdef CONFIG_PM
 static int corsairpsu_resume(struct hid_device *hdev)
 {
-	struct corsairpsu_data *priv = hid_get_drvdata(hdev);
+	struct corsairpsu_data *priv;
+
+	guard(mutex)(&corsairpsu_pm_lock);
+
+	priv = hid_get_drvdata(hdev);
+	if (!priv || !priv->hwmon_dev)
+		return 0;
+
+	guard(hwmon_lock)(priv->hwmon_dev);
 
 	/* some PSUs turn off the microcontroller during standby, so a reinit is required */
 	return corsairpsu_init(priv);
 }
-#endif
 
 static const struct hid_device_id corsairpsu_idtable[] = {
 	{ HID_USB_DEVICE(0x1b1c, 0x1c03) }, /* Corsair HX550i */
@@ -897,10 +923,8 @@ static struct hid_driver corsairpsu_driver = {
 	.probe		= corsairpsu_probe,
 	.remove		= corsairpsu_remove,
 	.raw_event	= corsairpsu_raw_event,
-#ifdef CONFIG_PM
-	.resume		= corsairpsu_resume,
-	.reset_resume	= corsairpsu_resume,
-#endif
+	.resume		= pm_ptr(corsairpsu_resume),
+	.reset_resume	= pm_ptr(corsairpsu_resume),
 };
 
 static int __init corsair_init(void)

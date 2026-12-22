@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/hwmon/pmbus/richtek,rtq2886b.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Richtek RTQ2886B PMBus Buck Regulator
+
+maintainers:
+  - ChiYuan Huang <cy_huang@richtek.com>
+
+description: |
+  The RTQ2886B is a single-output synchronous buck regulator with a
+  PMBus interface.
+
+  The RTQ2880B and RTQ2882B are register-compatible derivatives of the
+  RTQ2886B and are supported through the same driver. The primary
+  difference among these devices is their maximum load current
+  capability and they shall use "richtek,rtq2886b" as a fallback
+  compatible string.
+
+allOf:
+  - $ref: /schemas/regulator/regulator.yaml#
+
+properties:
+  compatible:
+    oneOf:
+      - const: richtek,rtq2886b
+
+      - items:
+          - enum:
+              - richtek,rtq2880b
+              - richtek,rtq2882b
+          - const: richtek,rtq2886b
+
+  reg:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        regulator@5e {
+            compatible = "richtek,rtq2882b", "richtek,rtq2886b";
+            reg = <0x5e>;
+            regulator-name = "vcore";
+            regulator-min-microvolt = <300000>;
+            regulator-max-microvolt = <5500000>;
+            regulator-boot-on;
+        };
+    };
+...

@@ -9,6 +9,7 @@
  * when it receives an OUT report from the host.
  */
 
+#include <linux/cleanup.h>
 #include <linux/completion.h>
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
@@ -17,6 +18,7 @@
 #include <linux/jiffies.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
@@ -252,10 +254,23 @@ static const struct hwmon_chip_info arctic_fan_chip_info = {
 	.info = arctic_fan_info,
 };
 
+/*
+ * Serializes hid_get/set_drvdata() and arctic_fan_reset_resume() against
+ * arctic_fan_probe() and arctic_fan_remove(), since hid_driver_reset_resume()
+ * does not hold hdev's device or input locks.
+ */
+static DEFINE_MUTEX(arctic_fan_pm_lock);
+
 static int arctic_fan_reset_resume(struct hid_device *hdev)
 {
-	struct arctic_fan_data *priv = hid_get_drvdata(hdev);
+	struct arctic_fan_data *priv;
 	unsigned long flags;
+
+	guard(mutex)(&arctic_fan_pm_lock);
+
+	priv = hid_get_drvdata(hdev);
+	if (!priv)
+		return 0;
 
 	/*
 	 * The device resets its PWM channels to the MCU factory default
@@ -292,7 +307,6 @@ static int arctic_fan_probe(struct hid_device *hdev,
 	init_completion(&priv->in_report_received);
 	/* Same MCU factory default as reset_resume(); see ARCTIC_PWM_DEFAULT above. */
 	memset(priv->pwm_duty, ARCTIC_PWM_DEFAULT, sizeof(priv->pwm_duty));
-	hid_set_drvdata(hdev, priv);
 
 	ret = hid_hw_start(hdev, HID_CONNECT_DRIVER);
 	if (ret)
@@ -301,6 +315,9 @@ static int arctic_fan_probe(struct hid_device *hdev,
 	ret = hid_hw_open(hdev);
 	if (ret)
 		goto out_stop;
+
+	scoped_guard(mutex, &arctic_fan_pm_lock)
+		hid_set_drvdata(hdev, priv);
 
 	/*
 	 * Start IO before registering with hwmon. If IO were started after
@@ -330,6 +347,8 @@ static int arctic_fan_probe(struct hid_device *hdev,
 
 out_close:
 	hid_device_io_stop(hdev);
+	scoped_guard(mutex, &arctic_fan_pm_lock)
+		hid_set_drvdata(hdev, NULL);
 	hid_hw_close(hdev);
 out_stop:
 	hid_hw_stop(hdev);
@@ -338,7 +357,12 @@ out_stop:
 
 static void arctic_fan_remove(struct hid_device *hdev)
 {
-	struct arctic_fan_data *priv = hid_get_drvdata(hdev);
+	struct arctic_fan_data *priv;
+
+	scoped_guard(mutex, &arctic_fan_pm_lock) {
+		priv = hid_get_drvdata(hdev);
+		hid_set_drvdata(hdev, NULL);
+	}
 
 	/*
 	 * Unregister hwmon before stopping the HID transport. This removes

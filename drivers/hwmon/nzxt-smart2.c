@@ -5,6 +5,7 @@
  * Copyright (c) 2021 Aleksandr Mezin
  */
 
+#include <linux/cleanup.h>
 #include <linux/hid.h>
 #include <linux/hwmon.h>
 #include <linux/math.h>
@@ -344,7 +345,7 @@ static int nzxt_smart2_hwmon_read(struct device *dev, enum hwmon_sensor_types ty
 	if (type == hwmon_chip) {
 		switch (attr) {
 		case hwmon_chip_update_interval:
-			*val = drvdata->update_interval;
+			*val = READ_ONCE(drvdata->update_interval);
 			return 0;
 
 		default:
@@ -576,7 +577,7 @@ static int set_update_interval(struct drvdata *drvdata, long val)
 	if (ret)
 		return ret;
 
-	drvdata->update_interval = control_byte_to_update_interval(control);
+	WRITE_ONCE(drvdata->update_interval, control_byte_to_update_interval(control));
 	return 0;
 }
 
@@ -704,14 +705,26 @@ static int nzxt_smart2_hid_raw_event(struct hid_device *hdev,
 	return 0;
 }
 
-static int __maybe_unused nzxt_smart2_hid_reset_resume(struct hid_device *hdev)
-{
-	struct drvdata *drvdata = hid_get_drvdata(hdev);
+/*
+ * Serializes hid_get/set_drvdata() and nzxt_smart2_hid_reset_resume() against
+ * nzxt_smart2_hid_probe() and nzxt_smart2_hid_remove(), since
+ * hid_driver_reset_resume() does not hold hdev's device or input locks.
+ */
+static DEFINE_MUTEX(nzxt_smart2_pm_lock);
 
-	/*
-	 * Userspace is still frozen (so no concurrent sysfs attribute access
-	 * is possible), but raw_event can already be called concurrently.
-	 */
+static int nzxt_smart2_hid_reset_resume(struct hid_device *hdev)
+{
+	struct drvdata *drvdata;
+
+	guard(mutex)(&nzxt_smart2_pm_lock);
+
+	drvdata = hid_get_drvdata(hdev);
+	if (!drvdata)
+		return 0;
+
+	guard(mutex)(&drvdata->mutex);
+
+	/* raw_event can already be called concurrently */
 	spin_lock_bh(&drvdata->wq.lock);
 	drvdata->fan_config_received = false;
 	drvdata->pwm_status_received = false;
@@ -732,7 +745,7 @@ static int nzxt_smart2_hid_probe(struct hid_device *hdev,
 		return -ENOMEM;
 
 	drvdata->hid = hdev;
-	hid_set_drvdata(hdev, drvdata);
+	drvdata->update_interval = UPDATE_INTERVAL_DEFAULT_MS;
 
 	init_waitqueue_head(&drvdata->wq);
 
@@ -752,9 +765,13 @@ static int nzxt_smart2_hid_probe(struct hid_device *hdev,
 	if (ret)
 		goto out_hw_stop;
 
+	scoped_guard(mutex, &nzxt_smart2_pm_lock)
+		hid_set_drvdata(hdev, drvdata);
+
 	hid_device_io_start(hdev);
 
-	ret = init_device(drvdata, UPDATE_INTERVAL_DEFAULT_MS);
+	scoped_guard(mutex, &drvdata->mutex)
+		ret = init_device(drvdata, UPDATE_INTERVAL_DEFAULT_MS);
 	if (ret) {
 		dev_err(&hdev->dev, "init_device failed: %d\n", ret);
 		goto out_hw_close;
@@ -771,8 +788,10 @@ static int nzxt_smart2_hid_probe(struct hid_device *hdev,
 	return 0;
 
 out_hw_close:
-	hid_hw_close(hdev);
 	hid_device_io_stop(hdev);
+	scoped_guard(mutex, &nzxt_smart2_pm_lock)
+		hid_set_drvdata(hdev, NULL);
+	hid_hw_close(hdev);
 out_hw_stop:
 	hid_hw_stop(hdev);
 	return ret;
@@ -780,7 +799,12 @@ out_hw_stop:
 
 static void nzxt_smart2_hid_remove(struct hid_device *hdev)
 {
-	struct drvdata *drvdata = hid_get_drvdata(hdev);
+	struct drvdata *drvdata;
+
+	scoped_guard(mutex, &nzxt_smart2_pm_lock) {
+		drvdata = hid_get_drvdata(hdev);
+		hid_set_drvdata(hdev, NULL);
+	}
 
 	hwmon_device_unregister(drvdata->hwmon);
 
@@ -807,9 +831,7 @@ static struct hid_driver nzxt_smart2_hid_driver = {
 	.probe = nzxt_smart2_hid_probe,
 	.remove = nzxt_smart2_hid_remove,
 	.raw_event = nzxt_smart2_hid_raw_event,
-#ifdef CONFIG_PM
-	.reset_resume = nzxt_smart2_hid_reset_resume,
-#endif
+	.reset_resume = pm_ptr(nzxt_smart2_hid_reset_resume),
 };
 
 static int __init nzxt_smart2_init(void)
