@@ -132,6 +132,8 @@ struct modsig;
 
 int integrity_digsig_verify(const unsigned int id, const char *sig, int siglen,
 			    const char *digest, int digestlen, u8 algo);
+int integrity_digsig_v1_verify(struct key *keyring, const char *sig, int siglen,
+			       const char *digest, int digestlen);
 int integrity_modsig_verify(unsigned int id, const struct modsig *modsig);
 
 int __init integrity_init_keyring(const unsigned int id);

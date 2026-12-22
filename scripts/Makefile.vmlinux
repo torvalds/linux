@@ -78,6 +78,10 @@ ifdef CONFIG_BUILDTIME_TABLE_SORT
 vmlinux.unstripped: scripts/sorttable
 endif
 
+ifdef CONFIG_KALLSYMS_LINEINFO
+vmlinux.unstripped: scripts/gen_lineinfo
+endif
+
 # vmlinux
 # ---------------------------------------------------------------------------
 

@@ -9,6 +9,7 @@
 
 #include <linux/capability.h>
 #include <linux/fs.h>
+#include <linux/iomap.h>
 #include <linux/types.h>
 #include <linux/slab.h>
 #include <linux/highmem.h>
@@ -47,6 +48,7 @@
 #include "quota.h"
 #include "refcounttree.h"
 #include "ocfs2_trace.h"
+#include "namei.h"
 
 #include "buffer_head_io.h"
 
@@ -133,6 +135,13 @@ static int ocfs2_file_open(struct inode *inode, struct file *file)
 	}
 
 	file->f_mode |= FMODE_NOWAIT;
+
+	/*
+	 * Direct I/O is served through iomap_dio_rw() from
+	 * ocfs2_file_{read,write}_iter() rather than an a_ops->direct_IO
+	 * method, so advertise O_DIRECT capability explicitly here.
+	 */
+	file->f_mode |= FMODE_CAN_ODIRECT;
 
 leave:
 	return status;
@@ -1194,9 +1203,9 @@ int ocfs2_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 	size_change = S_ISREG(inode->i_mode) && attr->ia_valid & ATTR_SIZE;
 	if (size_change) {
 		/*
-		 * Here we should wait dio to finish before inode lock
-		 * to avoid a deadlock between ocfs2_setattr() and
-		 * ocfs2_dio_end_io_write()
+		 * Here we should wait for in-flight direct I/O to finish
+		 * before taking the inode lock, to avoid a deadlock between
+		 * ocfs2_setattr() and direct I/O completion.
 		 */
 		inode_dio_wait(inode);
 
@@ -1969,7 +1978,7 @@ out:
  */
 static int __ocfs2_change_file_space(struct file *file, struct inode *inode,
 				     loff_t f_pos, unsigned int cmd,
-				     struct ocfs2_space_resv *sr,
+				     struct space_resv *sr,
 				     int change_size)
 {
 	int ret;
@@ -2033,8 +2042,8 @@ static int __ocfs2_change_file_space(struct file *file, struct inode *inode,
 	}
 	size = sr->l_start + sr->l_len;
 
-	if (cmd == OCFS2_IOC_RESVSP || cmd == OCFS2_IOC_RESVSP64 ||
-	    cmd == OCFS2_IOC_UNRESVSP || cmd == OCFS2_IOC_UNRESVSP64) {
+	if (cmd == FS_IOC_RESVSP || cmd == FS_IOC_RESVSP64 ||
+	    cmd == FS_IOC_UNRESVSP || cmd == FS_IOC_UNRESVSP64) {
 		if (sr->l_len <= 0) {
 			ret = -EINVAL;
 			goto out_inode_unlock;
@@ -2051,8 +2060,8 @@ static int __ocfs2_change_file_space(struct file *file, struct inode *inode,
 
 	down_write(&OCFS2_I(inode)->ip_alloc_sem);
 	switch (cmd) {
-	case OCFS2_IOC_RESVSP:
-	case OCFS2_IOC_RESVSP64:
+	case FS_IOC_RESVSP:
+	case FS_IOC_RESVSP64:
 		/*
 		 * This takes unsigned offsets, but the signed ones we
 		 * pass have been checked against overflow above.
@@ -2060,8 +2069,8 @@ static int __ocfs2_change_file_space(struct file *file, struct inode *inode,
 		ret = ocfs2_allocate_unwritten_extents(inode, sr->l_start,
 						       sr->l_len);
 		break;
-	case OCFS2_IOC_UNRESVSP:
-	case OCFS2_IOC_UNRESVSP64:
+	case FS_IOC_UNRESVSP:
+	case FS_IOC_UNRESVSP64:
 		ret = ocfs2_remove_inode_range(inode, di_bh, sr->l_start,
 					       sr->l_len);
 		break;
@@ -2115,16 +2124,16 @@ out:
 }
 
 int ocfs2_change_file_space(struct file *file, unsigned int cmd,
-			    struct ocfs2_space_resv *sr)
+			    struct space_resv *sr)
 {
 	struct inode *inode = file_inode(file);
 	struct ocfs2_super *osb = OCFS2_SB(inode->i_sb);
 	int ret;
 
-	if ((cmd == OCFS2_IOC_RESVSP || cmd == OCFS2_IOC_RESVSP64) &&
+	if ((cmd == FS_IOC_RESVSP || cmd == FS_IOC_RESVSP64) &&
 	    !ocfs2_writes_unwritten_extents(osb))
 		return -ENOTTY;
-	else if ((cmd == OCFS2_IOC_UNRESVSP || cmd == OCFS2_IOC_UNRESVSP64) &&
+	else if ((cmd == FS_IOC_UNRESVSP || cmd == FS_IOC_UNRESVSP64) &&
 		 !ocfs2_sparse_alloc(osb))
 		return -ENOTTY;
 
@@ -2147,9 +2156,9 @@ static long ocfs2_fallocate(struct file *file, int mode, loff_t offset,
 {
 	struct inode *inode = file_inode(file);
 	struct ocfs2_super *osb = OCFS2_SB(inode->i_sb);
-	struct ocfs2_space_resv sr;
+	struct space_resv sr;
 	int change_size = 1;
-	int cmd = OCFS2_IOC_RESVSP64;
+	int cmd = FS_IOC_RESVSP64;
 	int ret = 0;
 
 	if (mode & ~(FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE))
@@ -2166,7 +2175,7 @@ static long ocfs2_fallocate(struct file *file, int mode, loff_t offset,
 	}
 
 	if (mode & FALLOC_FL_PUNCH_HOLE)
-		cmd = OCFS2_IOC_UNRESVSP64;
+		cmd = FS_IOC_UNRESVSP64;
 
 	sr.l_whence = 0;
 	sr.l_start = (s64)offset;
@@ -2399,6 +2408,54 @@ out:
 	return ret;
 }
 
+static bool ocfs2_should_use_dio(struct kiocb *iocb, struct iov_iter *iter,
+				struct inode *inode)
+{
+	struct ocfs2_super *osb = OCFS2_SB(inode->i_sb);
+
+	/*
+	 * Fallback to buffered I/O if we see an inode without
+	 * extents.
+	 */
+	if (OCFS2_I(inode)->ip_dyn_features & OCFS2_INLINE_DATA_FL)
+		return false;
+
+	/* Fallback to buffered I/O if we do not support append dio. */
+	if (iocb->ki_pos + iter->count > i_size_read(inode) &&
+	    !ocfs2_supports_append_dio(osb))
+		return false;
+
+	return true;
+}
+
+/*
+ * A direct write holds the rw lock PR under coherency=buffered, but when it
+ * ends up doing a buffered write, that write has to hold EX like any other
+ * buffered write: with only PR another node's direct write can run at the
+ * same time, and the read-modify-write this one does in the page cache races
+ * with it.  The direct io is finished by now, nothing is in flight, so drop
+ * the PR and take EX instead of upgrading in one request, which can deadlock
+ * in the cluster lock manager when two nodes upgrade at once.
+ */
+static int ocfs2_dio_upgrade_rw_lock(struct inode *inode, int *rw_level)
+{
+	int ret;
+
+	if (*rw_level != 0)
+		return 0;
+
+	ocfs2_rw_unlock(inode, 0);
+	*rw_level = -1;
+
+	ret = ocfs2_rw_lock(inode, 1);
+	if (ret < 0) {
+		mlog_errno(ret);
+		return ret;
+	}
+	*rw_level = 1;
+	return 0;
+}
+
 static ssize_t ocfs2_file_write_iter(struct kiocb *iocb,
 				    struct iov_iter *from)
 {
@@ -2413,9 +2470,14 @@ static ssize_t ocfs2_file_write_iter(struct kiocb *iocb,
 			       OCFS2_MOUNT_COHERENCY_BUFFERED);
 	void *saved_ki_complete = NULL;
 	int append_write = ((iocb->ki_pos + count) >=
-			i_size_read(inode) ? 1 : 0);
+			i_size_read(inode) ? 1 : 0) ||
+			iocb->ki_flags & IOCB_APPEND;
 	int direct_io = iocb->ki_flags & IOCB_DIRECT ? 1 : 0;
 	int nowait = iocb->ki_flags & IOCB_NOWAIT ? 1 : 0;
+	int dio_flags = 0;
+	unsigned int dio_align = bdev_logical_block_size(inode->i_sb->s_bdev);
+	bool use_dio = false;
+	loff_t dio_end = 0;
 
 	if (trace_ocfs2_file_write_iter_enabled()) {
 		struct dentry *dentry = file->f_path.dentry;
@@ -2441,14 +2503,13 @@ static ssize_t ocfs2_file_write_iter(struct kiocb *iocb,
 	} else
 		inode_lock(inode);
 
-	ocfs2_iocb_init_rw_locked(iocb);
-
 	/*
-	 * Concurrent O_DIRECT writes are allowed with
-	 * mount_option "coherency=buffered".
-	 * For append write, we must take rw EX.
+	 * Concurrent O_DIRECT writes are allowed with mount_option
+	 * "coherency=buffered". O_APPEND and a write which is extending at
+	 * this point have to take rw EX.
 	 */
-	rw_level = (!direct_io || full_coherency || append_write);
+	use_dio = direct_io && ocfs2_should_use_dio(iocb, from, inode);
+	rw_level = (!use_dio || full_coherency || append_write);
 
 	if (nowait)
 		ret = ocfs2_try_rw_lock(inode, rw_level);
@@ -2491,11 +2552,134 @@ static ssize_t ocfs2_file_write_iter(struct kiocb *iocb,
 	}
 	count = ret;
 
+	/*
+	 * O_DIRECT requires device-aligned I/O even when it falls back to
+	 * buffered.  Check it once here, before any -EAGAIN rejection and
+	 * before kiocb_modified(), so a misaligned write fails with -EINVAL
+	 * without dirtying the inode and is not mistaken for a transient
+	 * -EAGAIN under IOCB_NOWAIT.
+	 */
+	if (direct_io &&
+	    !IS_ALIGNED(iocb->ki_pos | iov_iter_alignment(from), dio_align)) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	/*
+	 * A buffered write can block on cluster locks, allocation or
+	 * writeback, none of which IOCB_NOWAIT allows.
+	 */
+	if (nowait && !use_dio) {
+		ret = -EAGAIN;
+		goto out;
+	}
+
 	ret = ocfs2_prepare_inode_for_write(file, iocb->ki_pos, count, !nowait);
 	if (ret < 0) {
 		if (ret != -EAGAIN)
 			mlog_errno(ret);
 		goto out;
+	}
+
+	/*
+	 * generic_write_checks() has moved ki_pos to i_size for O_APPEND and
+	 * clamped the length, and ocfs2_prepare_inode_for_write() has
+	 * refreshed i_size and the inode flags under the cluster lock.  The
+	 * decisions taken before them can be stale, take them again with what
+	 * the I/O is actually going to use.
+	 */
+	if (direct_io) {
+		use_dio = ocfs2_should_use_dio(iocb, from, inode);
+
+		/*
+		 * Only now are ki_pos and the length final, so this is where
+		 * a sub-page write can be checked against the blocks it will
+		 * actually touch.  A pure overwrite of written blocks stays
+		 * direct; anything needing zeroing goes buffered.
+		 */
+		if (use_dio && iov_iter_rw(from) == WRITE) {
+			ret = ocfs2_dio_subpage_needs_buffered(inode,
+					iocb->ki_pos, iov_iter_count(from),
+					nowait);
+			if (ret < 0) {
+				if (ret != -EAGAIN)
+					mlog_errno(ret);
+				goto out;
+			}
+			if (ret)
+				use_dio = false;
+		}
+
+		/*
+		 * A demoted NOWAIT write cannot fall back to buffered I/O;
+		 * reject it here, before kiocb_modified() dirties the inode.
+		 * The device alignment was already checked above.
+		 */
+		if (nowait && !use_dio) {
+			ret = -EAGAIN;
+			goto out;
+		}
+
+		/* An extending write has to hold the rw lock EX */
+		if (use_dio && rw_level == 0 && !nowait &&
+		    iocb->ki_pos + count > i_size_read(inode)) {
+			ret = ocfs2_dio_upgrade_rw_lock(inode, &rw_level);
+			if (ret)
+				goto out;
+			/*
+			 * The upgrade dropped the rw lock, so another node may
+			 * have reflinked, punched or extended the range since
+			 * ocfs2_prepare_inode_for_write() ran.  Refresh the
+			 * inode and extent cache and redo any CoW before the
+			 * direct write maps blocks without the inode lock.
+			 */
+			ret = ocfs2_prepare_inode_for_write(file, iocb->ki_pos,
+							    count, 1);
+			if (ret < 0) {
+				if (ret != -EAGAIN)
+					mlog_errno(ret);
+				goto out;
+			}
+			/*
+			 * The inode may have changed across the lock drop, e.g.
+			 * another node truncated it and wrote inline data; take
+			 * the direct/buffered decision again so an inline-data
+			 * inode falls back to buffered I/O instead of failing
+			 * the direct mapping with -ERANGE.
+			 */
+			use_dio = ocfs2_should_use_dio(iocb, from, inode);
+		}
+	}
+
+	/*
+	 * Validate the direct write before kiocb_modified() so a rejected
+	 * write does not dirty the inode or strip capabilities.  Extending
+	 * the file needs cluster locks and transactions, which IOCB_NOWAIT
+	 * forbids.
+	 */
+	if (use_dio) {
+		if (nowait && (iocb->ki_pos + count) > i_size_read(inode)) {
+			ret = -EAGAIN;
+			goto out;
+		}
+		if (iocb->ki_pos > i_size_read(inode) &&
+		    fault_in_iov_iter_readable(from, count)) {
+			ret = -EFAULT;
+			goto out;
+		}
+	}
+
+	/*
+	 * The buffered path (__generic_file_write_iter()) removes privileges
+	 * and updates timestamps itself; only the direct and direct-fallback
+	 * paths, which use generic_perform_write(), need kiocb_modified()
+	 * here.  Calling it for buffered writes too would update mtime/ctime
+	 * and strip capabilities a second time.
+	 */
+	if (direct_io) {
+		ret = kiocb_modified(iocb);
+		if (ret < 0)
+			goto out;
 	}
 
 	if (direct_io && !is_sync_kiocb(iocb) &&
@@ -2506,31 +2690,115 @@ static ssize_t ocfs2_file_write_iter(struct kiocb *iocb,
 		saved_ki_complete = xchg(&iocb->ki_complete, NULL);
 	}
 
-	/* communicate with ocfs2_dio_end_io */
-	ocfs2_iocb_set_rw_locked(iocb, rw_level);
+	if (use_dio) {
+		if ((iocb->ki_pos + count) > i_size_read(inode)) {
+			/*
+			 * Complete before i_rwsem is dropped: i_size is only
+			 * updated by ->end_io(), and the next writer would
+			 * zero the gap between the size it still sees and its
+			 * own write, over the data this one has just written.
+			 */
+			dio_flags |= IOMAP_DIO_FORCE_WAIT;
 
-	written = __generic_file_write_iter(iocb, from);
+			if (ocfs2_clusters_for_bytes(inode->i_sb,
+						     iocb->ki_pos + count) >
+			    ocfs2_clusters_for_bytes(inode->i_sb,
+						     i_size_read(inode))) {
+				/*
+				 * when we are going to alloc extents beyond file
+				 * size, add the inode to orphan dir, so we can
+				 * recall those spaces when system crashed during
+				 * write.
+				 */
+				ret = ocfs2_add_inode_to_orphan(osb, inode);
+				if (ret < 0) {
+					mlog_errno(ret);
+					goto out;
+				}
+				WRITE_ONCE(OCFS2_I(inode)->ip_dio_orphan_pid,
+					   task_pid_nr(current));
+				dio_end = iocb->ki_pos + count;
+			}
+		}
+
+		ret = ocfs2_dio_zero_eof(inode, iocb->ki_pos, count);
+		if (ret < 0)
+			goto out;
+
+		const struct iomap_dio_ops *dops = rw_level ?
+			&ocfs2_iomap_dio_ops_w_ex : &ocfs2_iomap_dio_ops_w_pr;
+		struct iomap_dio *dio;
+
+		/*
+		 * The kiocb is the owner of the unwritten clusters which
+		 * ->iomap_begin() records for ->end_io() to convert, see
+		 * ocfs2_iomap_next().
+		 */
+		dio = __iomap_dio_rw(iocb, from, ocfs2_iomap_next,
+				     dops, dio_flags, iocb, 0);
+		if (dio == NULL) {
+			/* No I/O issued; rw_lock still held. */
+			written = 0;
+		} else if (IS_ERR(dio)) {
+			written = PTR_ERR(dio);
+			/*
+			 * -EIOCBQUEUED: async I/O; end_io will drop the lock on
+			 * completion. Any other error means no I/O started and
+			 * end_io was not called, so the cleanup path below drops
+			 * the lock.
+			 */
+			if (written == -EIOCBQUEUED)
+				rw_level = -1;
+		} else {
+			/*
+			 * Synchronous completion. iomap_dio_complete() runs
+			 * end_io, which drops the lock unless the mapping
+			 * bounced us back to buffered I/O (returns 0, lock
+			 * retained).
+			 */
+			written = iomap_dio_complete(dio);
+			if (written != 0)
+				rw_level = -1;
+		}
+
+		/*
+		 * __iomap_dio_rw() returns -ENOTBLK when it could not
+		 * invalidate the page cache for the DIO range (e.g. racing
+		 * buffered/mmap I/O on the same file). Fall back to a
+		 * buffered write for the remaining data, instead of
+		 * leaking -ENOTBLK to userspace.
+		 */
+		if (written == -ENOTBLK)
+			written = 0;
+		if (written == 0 && iov_iter_count(from)) {
+			if (nowait) {
+				ret = -EAGAIN;
+				goto out;
+			}
+			ret = ocfs2_dio_upgrade_rw_lock(inode, &rw_level);
+			if (ret)
+				goto out;
+			written = direct_write_fallback(iocb, from, 0,
+					generic_perform_write(iocb, from));
+			use_dio = false;
+		}
+	} else if (direct_io) {
+		ret = ocfs2_dio_upgrade_rw_lock(inode, &rw_level);
+		if (ret)
+			goto out;
+		written = direct_write_fallback(iocb, from, 0,
+				generic_perform_write(iocb, from));
+	} else {
+		written = __generic_file_write_iter(iocb, from);
+	}
+
 	/* buffered aio wouldn't have proper lock coverage today */
 	BUG_ON(written == -EIOCBQUEUED && !direct_io);
-
-	/*
-	 * deep in g_f_a_w_n()->ocfs2_direct_IO we pass in a ocfs2_dio_end_io
-	 * function pointer which is called when o_direct io completes so that
-	 * it can unlock our rw lock.
-	 * Unfortunately there are error cases which call end_io and others
-	 * that don't.  so we don't have to unlock the rw_lock if either an
-	 * async dio is going to do it in the future or an end_io after an
-	 * error has already done it.
-	 */
-	if ((written == -EIOCBQUEUED) || (!ocfs2_iocb_is_rw_locked(iocb))) {
-		rw_level = -1;
-	}
 
 	if (unlikely(written <= 0))
 		goto out;
 
-	if (((file->f_flags & O_DSYNC) && !direct_io) ||
-	    IS_SYNC(inode)) {
+	if (((file->f_flags & O_DSYNC) && !use_dio) || IS_SYNC(inode)) {
 		ret = filemap_fdatawrite_range(file->f_mapping,
 					       iocb->ki_pos - written,
 					       iocb->ki_pos - 1);
@@ -2550,11 +2818,42 @@ static ssize_t ocfs2_file_write_iter(struct kiocb *iocb,
 	}
 
 out:
+	/*
+	 * IOMAP_DIO_FORCE_WAIT made an extending dio complete synchronously,
+	 * so its end_io has already updated i_size.
+	 */
 	if (saved_ki_complete)
 		xchg(&iocb->ki_complete, saved_ki_complete);
 
-	if (rw_level != -1)
+	if (rw_level != -1) {
+		/*
+		 * The orphan entry this write added is still there when no io
+		 * was issued at all, or when the write bailed out before
+		 * submitting it. The conversion in ocfs2_dio_end_io_write()
+		 * has removed it on the success path; a failed io is left to
+		 * the recovery. Remove it here only once i_size covers what
+		 * this write allocated (dio_end), or nothing hangs past
+		 * i_size, while the rw_lock is still held.
+		 *
+		 * Clearing it takes the inode cluster lock, which blocks, so
+		 * IOCB_NOWAIT must not go there.  The marker stays for a later
+		 * write or for the recovery.
+		 */
+		if (!nowait)
+			ocfs2_dio_clear_orphan(inode, dio_end);
 		ocfs2_rw_unlock(inode, rw_level);
+	}
+
+	/*
+	 * A failed io leaves the on-disk orphan entry for the recovery: the
+	 * background orphan scan skips dio entries and ocfs2_delete_inode()
+	 * will not wipe an inode that still has OCFS2_DIO_ORPHANED_FL set.
+	 * The in-memory ownership marker is given up instead - end_io zeroes
+	 * it on error and ocfs2_dio_clear_orphan_locked() always zeroes it -
+	 * so a later write by this task cannot remove the entry without the
+	 * truncate recovery in ocfs2_add_inode_to_orphan().  Recovery keys off
+	 * the on-disk flag, not the marker.
+	 */
 
 out_mutex:
 	inode_unlock(inode);
@@ -2588,7 +2887,8 @@ static ssize_t ocfs2_file_read_iter(struct kiocb *iocb,
 	if (!direct_io && nowait)
 		return -EOPNOTSUPP;
 
-	ocfs2_iocb_init_rw_locked(iocb);
+	if (!iov_iter_count(to))
+		return 0; /* skip atime */
 
 	/*
 	 * buffered reads protect themselves in ->read_folio().  O_DIRECT reads
@@ -2606,8 +2906,6 @@ static ssize_t ocfs2_file_read_iter(struct kiocb *iocb,
 			goto bail;
 		}
 		rw_level = 0;
-		/* communicate with ocfs2_dio_end_io */
-		ocfs2_iocb_set_rw_locked(iocb, rw_level);
 	}
 
 	/*
@@ -2628,16 +2926,45 @@ static ssize_t ocfs2_file_read_iter(struct kiocb *iocb,
 	}
 	ocfs2_inode_unlock(inode, lock_level);
 
-	ret = generic_file_read_iter(iocb, to);
+	if (direct_io && ocfs2_should_use_dio(iocb, to, inode)) {
+		/*
+		 * Use the split iomap DIO API so we can tell who owns the
+		 * rw_lock on return; reads always hold it at PR level, dropped
+		 * by ocfs2_iomap_dio_ops_r_pr(). Call it directly rather than
+		 * through generic_file_read_iter(): iomap advances iocb->ki_pos
+		 * itself, so the generic helper would advance ki_pos twice.
+		 */
+		struct iomap_dio *dio;
+
+		dio = __iomap_dio_rw(iocb, to, ocfs2_iomap_next,
+				&ocfs2_iomap_dio_ops_r_pr, 0, NULL, 0);
+		if (dio == NULL) {
+			/* No I/O issued; rw_lock still held. */
+			ret = 0;
+		} else if (IS_ERR(dio)) {
+			ret = PTR_ERR(dio);
+			if (ret == -EIOCBQUEUED)
+				rw_level = -1;
+		} else {
+			ret = iomap_dio_complete(dio);
+			rw_level = -1;
+		}
+		/*
+		 * iomap does not update atime, and calling __iomap_dio_rw()
+		 * directly bypasses generic_file_read_iter(), which would have
+		 * done it for DIO.  Use the struct file: the kiocb may already
+		 * be freed after an async submission (-EIOCBQUEUED).
+		 */
+		file_accessed(filp);
+		/* never fall back to buffered read */
+	} else {
+		iocb->ki_flags &= ~IOCB_DIRECT;
+		ret = generic_file_read_iter(iocb, to);
+	}
 	trace_generic_file_read_iter_ret(ret);
 
 	/* buffered aio wouldn't have proper lock coverage today */
 	BUG_ON(ret == -EIOCBQUEUED && !direct_io);
-
-	/* see ocfs2_file_write_iter */
-	if (ret == -EIOCBQUEUED || !ocfs2_iocb_is_rw_locked(iocb)) {
-		rw_level = -1;
-	}
 
 bail:
 	if (rw_level != -1)
@@ -2792,7 +3119,8 @@ static loff_t ocfs2_remap_file_range(struct file *file_in, loff_t pos_in,
 		up_write(&OCFS2_I(inode_out)->ip_alloc_sem);
 	if (remapped < 0) {
 		ret = remapped;
-		mlog_errno(ret);
+		if (ret != -EOPNOTSUPP)
+			mlog_errno(ret);
 		goto out_unlock;
 	}
 

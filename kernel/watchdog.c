@@ -489,8 +489,8 @@ static u16 get_16bit_precision(u64 data_ns)
 static void update_cpustat(void)
 {
 	int i;
-	u8 util;
-	u16 old_stat, new_stat;
+	unsigned int util;
+	u16 old_stat, new_stat, delta;
 	struct kernel_cpustat kcpustat;
 	u64 *cpustat = kcpustat.cpustat;
 	u8 tail = __this_cpu_read(cpustat_tail);
@@ -501,7 +501,9 @@ static void update_cpustat(void)
 	for (i = 0; i < NUM_STATS_PER_GROUP; i++) {
 		old_stat = __this_cpu_read(cpustat_old[i]);
 		new_stat = get_16bit_precision(cpustat[tracked_stats[i]]);
-		util = DIV_ROUND_UP(100 * (new_stat - old_stat), sample_period_16);
+		/* Take the delta modulo 2^16 before scaling it. */
+		delta = new_stat - old_stat;
+		util = DIV_ROUND_UP(100U * delta, sample_period_16);
 		/*
 		 * Since we use 16-bit precision, the raw data will undergo
 		 * integer division, which may sometimes result in data loss,

@@ -346,7 +346,7 @@ retry:
 		}
 	}
 miss:
-	if (retry_key) {
+	if (retry_key && !keyzero(geo, retry_key)) {
 		longcpy(key, retry_key, geo->keylen);
 		retry_key = NULL;
 		goto retry;
@@ -600,7 +600,7 @@ static void *btree_remove_level(struct btree_head *head, struct btree_geo *geo,
 	node = find_level(head, geo, key, level);
 	pos = getpos(geo, node, key);
 	fill = getfill(geo, node, pos);
-	if ((level == 1) && (keycmp(geo, node, pos, key) != 0))
+	if (level == 1 && (pos == fill || keycmp(geo, node, pos, key) != 0))
 		return NULL;
 	ret = bval(geo, node, pos);
 

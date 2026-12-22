@@ -24,10 +24,9 @@
 /*
  * Ensure each lock is in a separate cacheline.
  */
-static union {
+static struct {
 	arch_spinlock_t lock;
-	char pad[L1_CACHE_BYTES];
-} atomic64_lock[NR_LOCKS] __cacheline_aligned_in_smp = {
+} ____cacheline_aligned_in_smp atomic64_lock[NR_LOCKS] __cacheline_aligned_in_smp = {
 	[0 ... (NR_LOCKS - 1)] = {
 		.lock =  __ARCH_SPIN_LOCK_UNLOCKED,
 	},

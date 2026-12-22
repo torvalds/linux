@@ -183,6 +183,7 @@ run_in_netns()
 	if [ $? -ne 0 ]; then
 		ktap_print_msg "Warning: Create namespace failed for $BASENAME_TEST"
 		ktap_test_fail "selftests: $DIR: $BASENAME_TEST # Create NS failed"
+		return $KSFT_FAIL
 	fi
 	ip -n $netns link set lo up
 

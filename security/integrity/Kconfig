@@ -19,8 +19,9 @@ if INTEGRITY
 config INTEGRITY_SIGNATURE
 	bool "Digital signature verification using multiple keyrings"
 	default n
+	select CRYPTO_LIB_SHA1 # for digsig_v1
 	select KEYS
-	select SIGNATURE
+	select MPILIB # for digsig_v1
 	help
 	  This option enables digital signature verification support
 	  using multiple keyrings. It defines separate keyrings for each

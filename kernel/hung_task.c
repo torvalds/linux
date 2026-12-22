@@ -146,7 +146,7 @@ static bool task_is_hung(struct task_struct *t, unsigned long timeout)
 }
 
 #ifdef CONFIG_DETECT_HUNG_TASK_BLOCKER
-static void debug_show_blocker(struct task_struct *task, unsigned long timeout)
+static void debug_show_blocker(struct task_struct *task)
 {
 	struct task_struct *g, *t;
 	unsigned long owner, blocker, blocker_type;
@@ -223,14 +223,12 @@ static void debug_show_blocker(struct task_struct *task, unsigned long timeout)
 			       t->pid, rwsem_blocked_by);
 			break;
 		}
-		/* Avoid duplicated task dump, skip if the task is also hung. */
-		if (!task_is_hung(t, timeout))
-			sched_show_task(t);
+		sched_show_task(t);
 		return;
 	}
 }
 #else
-static inline void debug_show_blocker(struct task_struct *task, unsigned long timeout)
+static inline void debug_show_blocker(struct task_struct *task)
 {
 }
 #endif
@@ -238,13 +236,12 @@ static inline void debug_show_blocker(struct task_struct *task, unsigned long ti
 /**
  * hung_task_info - Print diagnostic details for a hung task
  * @t: Pointer to the detected hung task.
- * @timeout: Timeout threshold for detecting hung tasks
  * @this_round_count: Count of hung tasks detected in the current iteration
  *
  * Print structured information about the specified hung task, if warnings
  * are enabled or if the panic batch threshold is exceeded.
  */
-static void hung_task_info(struct task_struct *t, unsigned long timeout,
+static void hung_task_info(struct task_struct *t,
 			   unsigned long this_round_count)
 {
 	trace_sched_process_hang(t);
@@ -274,7 +271,7 @@ static void hung_task_info(struct task_struct *t, unsigned long timeout,
 		pr_err("\"echo 0 > /proc/sys/kernel/hung_task_timeout_secs\""
 			" disables this message.\n");
 		sched_show_task(t);
-		debug_show_blocker(t, timeout);
+		debug_show_blocker(t);
 
 		if (!hung_task_warnings_budget && !hung_task_call_panic)
 			pr_info("hung_task: further per-task details suppressed until warning budget is reset (see sysctl kernel.hung_task_warnings)\n");
@@ -351,7 +348,7 @@ static void check_hung_uninterruptible_tasks(unsigned long timeout)
 			 */
 			atomic_long_inc(&sysctl_hung_task_detect_count);
 			this_round_count++;
-			hung_task_info(t, timeout, this_round_count);
+			hung_task_info(t, this_round_count);
 		}
 	}
  unlock:

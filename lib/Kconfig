@@ -455,15 +455,6 @@ config MPILIB
 	  It is used to implement RSA digital signature verification,
 	  which is used by IMA/EVM digital signature extension.
 
-config SIGNATURE
-	tristate
-	depends on KEYS
-	select CRYPTO_LIB_SHA1
-	select MPILIB
-	help
-	  Digital signature verification. Currently only RSA is supported.
-	  Implementation is done using GnuPG MPI library
-
 config DIMLIB
 	tristate
 	depends on NET

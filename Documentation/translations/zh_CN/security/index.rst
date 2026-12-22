@@ -24,7 +24,6 @@
    self-protection
    siphash
    tpm/index
-   digsig
    landlock
 
 TODOLIST:
