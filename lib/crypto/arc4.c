@@ -37,7 +37,7 @@ EXPORT_SYMBOL(arc4_setkey);
 
 void arc4_crypt(struct arc4_ctx *ctx, u8 *out, const u8 *in, unsigned int len)
 {
-	u32 *const S = ctx->S;
+	u8 *const S = ctx->S;
 	u32 x, y, a, b;
 	u32 ty, ta, tb;
 

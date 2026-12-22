@@ -1266,6 +1266,17 @@ do { \
 } while (0)
 #endif
 
+/* Let the compiler use the CPU's widening multiply if it has one. */
+#if !defined(umul_ppmm) && W_TYPE_SIZE == 64 && \
+	defined(CONFIG_ARCH_SUPPORTS_INT128) && defined(__SIZEOF_INT128__)
+#define umul_ppmm(w1, w0, u, v) \
+do { \
+	u128 __ll = (u128)(UWtype)(u) * (UWtype)(v); \
+	(w1) = __ll >> 64; \
+	(w0) = (UWtype)__ll; \
+} while (0)
+#endif
+
 #if !defined(umul_ppmm)
 #define umul_ppmm(w1, w0, u, v) \
 do { \

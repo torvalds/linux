@@ -15,12 +15,14 @@
 
 #include <crypto/internal/skcipher.h>
 #include <crypto/scatterwalk.h>
+#include <linux/bitops.h>
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
+#include <linux/unaligned.h>
 
 #include <crypto/b128ops.h>
 #include <crypto/gf128mul.h>
@@ -31,20 +33,9 @@ struct lrw_tfm_ctx {
 	struct crypto_skcipher *child;
 
 	/*
-	 * optimizes multiplying a random (non incrementing, as at the
-	 * start of a new sector) value with key2, we could also have
-	 * used 4k optimization tables or no optimization at all. In the
-	 * latter case we would have to store key2 here
-	 */
-	struct gf128mul_64k *table;
-
-	/*
-	 * stores:
-	 *  key2*{ 0,0,...0,0,0,0,1 }, key2*{ 0,0,...0,0,0,1,1 },
-	 *  key2*{ 0,0,...0,0,1,1,1 }, key2*{ 0,0,...0,1,1,1,1 }
-	 *  key2*{ 0,0,...1,1,1,1,1 }, etc
-	 * needed for optimized multiplication of incrementing values
-	 * with key2
+	 * mulinc[i] = Key2 * (x^i + ... + 1) in GF(2^128), i.e. the prefix XOR
+	 * sums of Key2 * x^j.  Used to compute the initial tweak Key2 * IV and
+	 * to update the tweak when incrementing the block counter.
 	 */
 	be128 mulinc[128];
 };
@@ -54,15 +45,34 @@ struct lrw_request_ctx {
 	struct skcipher_request subreq;
 };
 
-static inline void lrw_setbit128_bbe(void *b, int bit)
+/*
+ * Compute T = Key2 * IV in GF(2^128) using mulinc[].
+ *
+ * Because mulinc[i] stores the prefix XOR sums of Key2 * x^0 through
+ * Key2 * x^i, any contiguous run of 1 bits in IV from bit a through bit b
+ * contributes mulinc[b] ^ mulinc[a - 1] (or just mulinc[b] if a == 0).
+ * Those endpoints are the bit positions in IV where the next higher bit is
+ * different, i.e. the set bits of IV ^ (IV >> 1).
+ *
+ * This has IV-dependent execution time, which is fine since the IV is public.
+ */
+static void lrw_mul_tweak(be128 *t, const u8 *iv, const be128 mulinc[128])
 {
-	__set_bit(bit ^ (0x80 -
-#ifdef __BIG_ENDIAN
-			 BITS_PER_LONG
-#else
-			 BITS_PER_BYTE
-#endif
-			), b);
+	u64 hi = get_unaligned_be64(&iv[0]);
+	u64 lo = get_unaligned_be64(&iv[8]);
+	u64 diff_hi = hi ^ (hi >> 1);
+	u64 diff_lo = lo ^ (lo >> 1) ^ (hi << 63);
+	be128 res = { 0 };
+
+	while (diff_lo) {
+		be128_xor(&res, &res, &mulinc[__ffs64(diff_lo)]);
+		diff_lo &= diff_lo - 1;
+	}
+	while (diff_hi) {
+		be128_xor(&res, &res, &mulinc[64 + __ffs64(diff_hi)]);
+		diff_hi &= diff_hi - 1;
+	}
+	*t = res;
 }
 
 static int lrw_setkey(struct crypto_skcipher *parent, const u8 *key,
@@ -72,7 +82,7 @@ static int lrw_setkey(struct crypto_skcipher *parent, const u8 *key,
 	struct crypto_skcipher *child = ctx->child;
 	int err, bsize = LRW_BLOCK_SIZE;
 	const u8 *tweak = key + keylen - bsize;
-	be128 tmp = { 0 };
+	be128 power;
 	int i;
 
 	crypto_skcipher_clear_flags(child, CRYPTO_TFM_REQ_MASK);
@@ -82,21 +92,14 @@ static int lrw_setkey(struct crypto_skcipher *parent, const u8 *key,
 	if (err)
 		return err;
 
-	if (ctx->table)
-		gf128mul_free_64k(ctx->table);
-
-	/* initialize multiplication table for Key2 */
-	ctx->table = gf128mul_init_64k_bbe((be128 *)tweak);
-	if (!ctx->table)
-		return -ENOMEM;
-
-	/* initialize optimization table */
-	for (i = 0; i < 128; i++) {
-		lrw_setbit128_bbe(&tmp, i);
-		ctx->mulinc[i] = tmp;
-		gf128mul_64k_bbe(&ctx->mulinc[i], ctx->table);
+	/* Initialize mulinc[i] = Key2 * (x^i + ... + 1) */
+	memcpy(&power, tweak, sizeof(power));
+	ctx->mulinc[0] = power;
+	for (i = 1; i < 128; i++) {
+		gf128mul_x_bbe(&power, &power);
+		be128_xor(&ctx->mulinc[i], &ctx->mulinc[i - 1], &power);
 	}
-
+	memzero_explicit(&power, sizeof(power));
 	return 0;
 }
 
@@ -124,9 +127,9 @@ static int lrw_next_index(u32 *counter)
 	}
 
 	/*
-	 * If we get here, then x == 128 and we are incrementing the counter
+	 * If we get here, then res == 128 and we are incrementing the counter
 	 * from all ones to all zeros. This means we must return index 127, i.e.
-	 * the one corresponding to key2*{ 1,...,1 }.
+	 * the index of mulinc[] that contains Key2 * (x^127 + ... + 1).
 	 */
 	return 127;
 }
@@ -233,11 +236,8 @@ static void lrw_init_crypt(struct skcipher_request *req)
 	skcipher_request_set_crypt(subreq, req->dst, req->dst,
 				   req->cryptlen, req->iv);
 
-	/* calculate first value of T */
-	memcpy(&rctx->t, req->iv, sizeof(rctx->t));
-
-	/* T <- I*Key2 */
-	gf128mul_64k_bbe(&rctx->t, ctx->table);
+	/* Calculate initial tweak: T = Key2 * IV */
+	lrw_mul_tweak(&rctx->t, req->iv, ctx->mulinc);
 }
 
 static int lrw_encrypt(struct skcipher_request *req)
@@ -285,8 +285,6 @@ static void lrw_exit_tfm(struct crypto_skcipher *tfm)
 {
 	struct lrw_tfm_ctx *ctx = crypto_skcipher_ctx(tfm);
 
-	if (ctx->table)
-		gf128mul_free_64k(ctx->table);
 	crypto_free_skcipher(ctx->child);
 }
 

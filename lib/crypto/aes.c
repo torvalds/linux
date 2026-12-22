@@ -578,7 +578,7 @@ static void aes_cbcmac_blocks(u8 h[AES_BLOCK_SIZE],
 int aes_cmac_preparekey(struct aes_cmac_key *key, const u8 *in_key,
 			size_t key_len)
 {
-	u64 hi, lo, mask;
+	u64 hi, lo;
 	int err;
 
 	/* Prepare the AES key. */
@@ -596,9 +596,11 @@ int aes_cmac_preparekey(struct aes_cmac_key *key, const u8 *in_key,
 	hi = be64_to_cpu(key->k_final[0].w[0]);
 	lo = be64_to_cpu(key->k_final[0].w[1]);
 	for (int i = 0; i < 2; i++) {
-		mask = ((s64)hi >> 63) & 0x87;
+		unsigned long mask = (s64)hi >> 63;
+
+		OPTIMIZER_HIDE_VAR(mask);
 		hi = (hi << 1) ^ (lo >> 63);
-		lo = (lo << 1) ^ mask;
+		lo = (lo << 1) ^ (mask & 0x87);
 		key->k_final[i].w[0] = cpu_to_be64(hi);
 		key->k_final[i].w[1] = cpu_to_be64(lo);
 	}
@@ -1481,8 +1483,7 @@ static inline void aes_xts_fips_test(void)
 static bool aes_gcm_encrypt_update_arch(u8 *dst, const u8 *src, size_t len,
 					struct polyval_elem *ghash_acc,
 					const __be32 ctr32[4],
-					const struct aes_enckey *aes_key,
-					const struct ghash_key *ghash_key)
+					const struct aes_gcm_key *key)
 {
 	return false;
 }
@@ -1491,8 +1492,35 @@ static bool aes_gcm_encrypt_update_arch(u8 *dst, const u8 *src, size_t len,
 static bool aes_gcm_decrypt_update_arch(u8 *dst, const u8 *src, size_t len,
 					struct polyval_elem *ghash_acc,
 					const __be32 ctr32[4],
-					const struct aes_enckey *aes_key,
-					const struct ghash_key *ghash_key)
+					const struct aes_gcm_key *key)
+{
+	return false;
+}
+#endif
+
+/*
+ * Hooks for optimized one-shot AES-GCM implementations, overridable by the
+ * architecture to avoid the overhead of the incremental API.
+ *
+ * Returning false causes the incremental implementation to be used instead.
+ *
+ * The decryption hook (if it returns true) must check the auth tag and store
+ * the status (0 or -EBADMSG) at *err.
+ */
+#ifndef aes_gcm_encrypt_arch
+static bool aes_gcm_encrypt_arch(u8 *dst, const u8 *src, size_t data_len,
+				 u8 *authtag, const u8 *ad, size_t ad_len,
+				 const u8 nonce[12],
+				 const struct aes_gcm_key *key)
+{
+	return false;
+}
+#endif
+#ifndef aes_gcm_decrypt_arch
+static bool aes_gcm_decrypt_arch(u8 *dst, const u8 *src, size_t data_len,
+				 const u8 *authtag, const u8 *ad, size_t ad_len,
+				 const u8 nonce[12],
+				 const struct aes_gcm_key *key, int *err)
 {
 	return false;
 }
@@ -1596,7 +1624,7 @@ static __always_inline void aes_gcm_crypt_update(struct aes_gcm_ctx *ctx,
 		if (enc) {
 			if (likely(aes_gcm_encrypt_update_arch(
 				    dst, src, n, &ctx->ghash.acc, ctx->ctr32,
-				    &ctx->key->aes, &ctx->key->ghash))) {
+				    ctx->key))) {
 				be32_add_cpu(&ctx->ctr32[3],
 					     n / AES_BLOCK_SIZE);
 			} else {
@@ -1606,7 +1634,7 @@ static __always_inline void aes_gcm_crypt_update(struct aes_gcm_ctx *ctx,
 		} else {
 			if (likely(aes_gcm_decrypt_update_arch(
 				    dst, src, n, &ctx->ghash.acc, ctx->ctr32,
-				    &ctx->key->aes, &ctx->key->ghash))) {
+				    ctx->key))) {
 				be32_add_cpu(&ctx->ctr32[3],
 					     n / AES_BLOCK_SIZE);
 			} else {
@@ -1704,9 +1732,15 @@ out:
 }
 EXPORT_SYMBOL_GPL(aes_gcm_decrypt_final);
 
-void aes_gcm_encrypt(u8 *dst, const u8 *src, size_t data_len, u8 *authtag,
-		     const u8 *ad, size_t ad_len, const u8 nonce[12],
-		     const struct aes_gcm_key *key)
+#ifdef aes_gcm_encrypt_arch
+/* Keep struct aes_gcm_ctx out of the fast path stack frame. */
+static noinline void
+#else
+static inline void
+#endif
+aes_gcm_encrypt_fallback(u8 *dst, const u8 *src, size_t data_len, u8 *authtag,
+			 const u8 *ad, size_t ad_len, const u8 nonce[12],
+			 const struct aes_gcm_key *key)
 {
 	struct aes_gcm_ctx ctx;
 
@@ -1715,25 +1749,62 @@ void aes_gcm_encrypt(u8 *dst, const u8 *src, size_t data_len, u8 *authtag,
 	aes_gcm_encrypt_update(&ctx, dst, src, data_len);
 	aes_gcm_encrypt_final(&ctx, authtag);
 }
+
+void aes_gcm_encrypt(u8 *dst, const u8 *src, size_t data_len, u8 *authtag,
+		     const u8 *ad, size_t ad_len, const u8 nonce[12],
+		     const struct aes_gcm_key *key)
+{
+	WARN_ON_ONCE((u64)ad_len > AES_GCM_MAX_AD_LEN);
+	WARN_ON_ONCE((u64)data_len > AES_GCM_MAX_DATA_LEN);
+
+	if (likely(aes_gcm_encrypt_arch(dst, src, data_len, authtag, ad, ad_len,
+					nonce, key)))
+		return;
+	aes_gcm_encrypt_fallback(dst, src, data_len, authtag, ad, ad_len, nonce,
+				 key);
+}
 EXPORT_SYMBOL_GPL(aes_gcm_encrypt);
+
+#ifdef aes_gcm_decrypt_arch
+/* Keep struct aes_gcm_ctx out of the fast path stack frame. */
+static noinline int
+#else
+static inline int
+#endif
+aes_gcm_decrypt_fallback(u8 *dst, const u8 *src, size_t data_len,
+			 const u8 *authtag, const u8 *ad, size_t ad_len,
+			 const u8 nonce[12], const struct aes_gcm_key *key)
+{
+	struct aes_gcm_ctx ctx;
+
+	aes_gcm_init(&ctx, nonce, key);
+	aes_gcm_auth_update(&ctx, ad, ad_len);
+	aes_gcm_decrypt_update(&ctx, dst, src, data_len);
+	return aes_gcm_decrypt_final(&ctx, authtag);
+}
 
 int aes_gcm_decrypt(u8 *dst, const u8 *src, size_t data_len, const u8 *authtag,
 		    const u8 *ad, size_t ad_len, const u8 nonce[12],
 		    const struct aes_gcm_key *key)
 {
-	struct aes_gcm_ctx ctx;
 	int err;
 
-	aes_gcm_init(&ctx, nonce, key);
-	aes_gcm_auth_update(&ctx, ad, ad_len);
-	aes_gcm_decrypt_update(&ctx, dst, src, data_len);
-	err = aes_gcm_decrypt_final(&ctx, authtag);
+	if (WARN_ON_ONCE((u64)ad_len > AES_GCM_MAX_AD_LEN) ||
+	    WARN_ON_ONCE((u64)data_len > AES_GCM_MAX_DATA_LEN))
+		return -EBADMSG;
+
+	if (likely(aes_gcm_decrypt_arch(dst, src, data_len, authtag, ad, ad_len,
+					nonce, key, &err)))
+		goto out;
+	err = aes_gcm_decrypt_fallback(dst, src, data_len, authtag, ad, ad_len,
+				       nonce, key);
+out:
 	if (unlikely(err) && data_len) {
 		/*
 		 * Clear the inauthentic decrypted data so that callers won't
 		 * receive it even if they fail to correctly handle errors.
 		 */
-		memset(dst, 0, data_len);
+		memzero_explicit(dst, data_len);
 	}
 	return err;
 }
@@ -2074,7 +2145,7 @@ int aes_ccm_decrypt(u8 *dst, const u8 *src, size_t data_len, const u8 *authtag,
 		 * Clear the inauthentic decrypted data so that callers won't
 		 * receive it even if they fail to correctly handle errors.
 		 */
-		memset(dst, 0, data_len);
+		memzero_explicit(dst, data_len);
 	}
 	return err;
 }
