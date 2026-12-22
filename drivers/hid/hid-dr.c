@@ -196,7 +196,13 @@ static inline int dr_input_configured(struct hid_device *hid,
 /* Size of the original descriptor of the PID 0x0011 joystick */
 #define PID0011_RDESC_ORIG_SIZE	101
 
-/* Fixed report descriptor for PID 0x011 joystick */
+/* Fixed report descriptor for PID 0x011 joystick
+ * Addition:
+ * Some DragonRise PID 0x0011 variants (such as the Retro-bit Legacy16
+ * and similar controllers) feature 12 physical buttons instead of the
+ * restricted 10. Expand button report count and maximum usage to 12 (0x0C)
+ * and adjust trailing constant padding accordingly.
+ */
 static const __u8 pid0011_rdesc_fixed[] = {
 	0x05, 0x01,         /*  Usage Page (Desktop),           */
 	0x09, 0x04,         /*  Usage (Joystick),               */
@@ -215,12 +221,12 @@ static const __u8 pid0011_rdesc_fixed[] = {
 	0x95, 0x04,         /*          Report Count (4),       */
 	0x81, 0x01,         /*          Input (Constant),       */
 	0x25, 0x01,         /*          Logical Maximum (1),    */
-	0x95, 0x0A,         /*          Report Count (10),      */
+	0x95, 0x0C,         /*          Report Count (12),      */
 	0x05, 0x09,         /*          Usage Page (Button),    */
 	0x19, 0x01,         /*          Usage Minimum (01h),    */
-	0x29, 0x0A,         /*          Usage Maximum (0Ah),    */
+	0x29, 0x0C,         /*          Usage Maximum (0Ch),    */
 	0x81, 0x02,         /*          Input (Variable),       */
-	0x95, 0x0A,         /*          Report Count (10),      */
+	0x95, 0x08,         /*          Report Count (8),       */
 	0x81, 0x01,         /*          Input (Constant),       */
 	0xC0,               /*      End Collection,             */
 	0xC0                /*  End Collection                  */

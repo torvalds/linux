@@ -27,8 +27,38 @@
 #include <linux/mutex.h>
 #include <linux/sched/signal.h>
 #include <linux/string.h>
+#include <linux/uio.h>
+#include <uapi/linux/hidraw.h>
 
-#include <linux/hidraw.h>
+#include "hidraw.h"
+
+struct hidraw {
+	unsigned int minor;
+	int exist;
+	int open;
+	wait_queue_head_t wait;
+	struct hid_device *hid;
+	struct device *dev;
+	spinlock_t list_lock;
+	struct list_head list;
+	struct rcu_head rcu;
+};
+
+struct hidraw_report {
+	__u8 *value;
+	int len;
+};
+
+struct hidraw_list {
+	struct hidraw_report buffer[HIDRAW_BUFFER_SIZE];
+	int head;
+	int tail;
+	struct fasync_struct *fasync;
+	struct hidraw *hidraw;
+	struct list_head node;
+	struct mutex read_mutex;
+	bool revoked;
+};
 
 static int hidraw_major;
 static struct cdev hidraw_cdev;
@@ -40,21 +70,37 @@ static DECLARE_RWSEM(minors_rwsem);
 
 static inline bool hidraw_is_revoked(struct hidraw_list *list)
 {
-	return list->revoked;
+	return READ_ONCE(list->revoked);
 }
 
-static ssize_t hidraw_read(struct file *file, char __user *buffer, size_t count, loff_t *ppos)
+static ssize_t hidraw_read_report(struct kiocb *iocb, struct iov_iter *to)
 {
+	struct file *file = iocb->ki_filp;
 	struct hidraw_list *list = file->private_data;
+	bool nonblock = file->f_flags & O_NONBLOCK ||
+			iocb->ki_flags & IOCB_NOWAIT;
+	size_t count = iov_iter_count(to);
 	int ret = 0, len;
 	DECLARE_WAITQUEUE(wait, current);
 
 	if (hidraw_is_revoked(list))
 		return -ENODEV;
+	if (!count)
+		return 0;
 
 	mutex_lock(&list->read_mutex);
 
 	while (ret == 0) {
+		/* checked on every pass, including after sleeping below */
+		if (hidraw_is_revoked(list)) {
+			ret = -ENODEV;
+			goto out;
+		}
+		/* nothing to wait for, so no signal check either */
+		if (list->head == list->tail && nonblock) {
+			ret = list->hidraw->exist ? -EAGAIN : -EIO;
+			goto out;
+		}
 		if (list->head == list->tail) {
 			add_wait_queue(&list->hidraw->wait, &wait);
 			set_current_state(TASK_INTERRUPTIBLE);
@@ -64,15 +110,14 @@ static ssize_t hidraw_read(struct file *file, char __user *buffer, size_t count,
 					ret = -ERESTARTSYS;
 					break;
 				}
+				if (hidraw_is_revoked(list)) {
+					ret = -ENODEV;
+					break;
+				}
 				if (!list->hidraw->exist) {
 					ret = -EIO;
 					break;
 				}
-				if (file->f_flags & O_NONBLOCK) {
-					ret = -EAGAIN;
-					break;
-				}
-
 				/* allow O_NONBLOCK to work well from other threads */
 				mutex_unlock(&list->read_mutex);
 				schedule();
@@ -82,16 +127,16 @@ static ssize_t hidraw_read(struct file *file, char __user *buffer, size_t count,
 
 			set_current_state(TASK_RUNNING);
 			remove_wait_queue(&list->hidraw->wait, &wait);
-		}
 
-		if (ret)
-			goto out;
+			/* re-check revoked before copying a report that just arrived */
+			continue;
+		}
 
 		len = list->buffer[list->tail].len > count ?
 			count : list->buffer[list->tail].len;
 
 		if (list->buffer[list->tail].value) {
-			if (copy_to_user(buffer, list->buffer[list->tail].value, len)) {
+			if (copy_to_iter(list->buffer[list->tail].value, len, to) != len) {
 				ret = -EFAULT;
 				goto out;
 			}
@@ -104,6 +149,44 @@ static ssize_t hidraw_read(struct file *file, char __user *buffer, size_t count,
 	}
 out:
 	mutex_unlock(&list->read_mutex);
+	return ret;
+}
+
+/*
+ * One report is returned per read(), and per segment for readv() as the VFS
+ * calls ->read() once per segment. Do the same here. Once data has been
+ * returned, don't block waiting for further reports; return what we have.
+ */
+static ssize_t hidraw_read(struct kiocb *iocb, struct iov_iter *to)
+{
+	int saved_flags = iocb->ki_flags;
+	ssize_t ret = 0;
+
+	/* only an iovec has segments set by the caller */
+	if (!iter_is_iovec(to) && !iov_iter_is_kvec(to))
+		return hidraw_read_report(iocb, to);
+
+	do {
+		size_t len = iov_iter_single_seg_count(to);
+		struct iov_iter seg = *to;
+		ssize_t nr;
+
+		iov_iter_truncate(&seg, len);
+		nr = hidraw_read_report(iocb, &seg);
+		if (nr < 0) {
+			if (!ret)
+				ret = nr;
+			break;
+		}
+		ret += nr;
+		iov_iter_advance(to, nr);
+		if (nr != len)
+			break;
+		/* never sleep for the remaining segments */
+		iocb->ki_flags |= IOCB_NOWAIT;
+	} while (iov_iter_count(to));
+
+	iocb->ki_flags = saved_flags;
 	return ret;
 }
 
@@ -224,7 +307,7 @@ static ssize_t hidraw_get_report(struct file *file, char __user *buffer, size_t 
 		goto out;
 	}
 
-	buf = kmalloc(count, GFP_KERNEL);
+	buf = kzalloc(count, GFP_KERNEL);
 	if (!buf) {
 		ret = -ENOMEM;
 		goto out;
@@ -319,6 +402,7 @@ static int hidraw_open(struct inode *inode, struct file *file)
 	list_add_tail(&list->node, &hidraw_table[minor]->list);
 	spin_unlock_irqrestore(&hidraw_table[minor]->list_lock, flags);
 	file->private_data = list;
+	file->f_mode |= FMODE_NOWAIT;
 out_unlock:
 	up_write(&minors_rwsem);
 out:
@@ -332,7 +416,11 @@ static int hidraw_fasync(int fd, struct file *file, int on)
 {
 	struct hidraw_list *list = file->private_data;
 
-	if (hidraw_is_revoked(list))
+	/*
+	 * Removal (on == 0) must always go through: the VFS calls this on
+	 * close and the fasync_struct is otherwise leaked.
+	 */
+	if (on && hidraw_is_revoked(list))
 		return -ENODEV;
 
 	return fasync_helper(fd, file, on, &list->fasync);
@@ -354,7 +442,7 @@ static void drop_ref(struct hidraw *hidraw, int exists_bit)
 	if (!hidraw->open) {
 		if (!hidraw->exist) {
 			hidraw_table[hidraw->minor] = NULL;
-			kfree(hidraw);
+			kfree_rcu(hidraw, rcu);
 		} else {
 			/* close device for last reader */
 			hid_hw_close(hidraw->hid);
@@ -389,7 +477,16 @@ static int hidraw_release(struct inode * inode, struct file * file)
 
 static int hidraw_revoke(struct hidraw_list *list)
 {
-	list->revoked = true;
+	/*
+	 * Don't take read_mutex here: a reader holds it across copy_to_iter(),
+	 * which userspace can stall indefinitely, and we run under minors_rwsem.
+	 * Readers check the flag under read_mutex before dequeuing each report,
+	 * so only a report already being copied out can still be returned.
+	 */
+	WRITE_ONCE(list->revoked, true);
+
+	/* kick readers and pollers sleeping on this device */
+	wake_up_interruptible_all(&list->hidraw->wait);
 
 	return 0;
 }
@@ -556,7 +653,7 @@ out:
 
 static const struct file_operations hidraw_ops = {
 	.owner =        THIS_MODULE,
-	.read =         hidraw_read,
+	.read_iter =    hidraw_read,
 	.write =        hidraw_write,
 	.poll =         hidraw_poll,
 	.open =         hidraw_open,
@@ -569,10 +666,23 @@ static const struct file_operations hidraw_ops = {
 
 int hidraw_report_event(struct hid_device *hid, u8 *data, int len)
 {
-	struct hidraw *dev = hid->hidraw;
 	struct hidraw_list *list;
+	struct hidraw *dev;
 	int ret = 0;
 	unsigned long flags;
+
+	/*
+	 * The object is freed by hidraw_disconnect() with nothing excluding
+	 * this path: hid_hw_stop() carries no quiesce requirement and drivers
+	 * call it from workqueue context.  Hold the RCU read side so the
+	 * object cannot go away between the load and the unlock.
+	 */
+	rcu_read_lock();
+	dev = READ_ONCE(hid->hidraw);
+	if (!dev) {
+		rcu_read_unlock();
+		return 0;
+	}
 
 	spin_lock_irqsave(&dev->list_lock, flags);
 	list_for_each_entry(list, &dev->list, node) {
@@ -592,9 +702,9 @@ int hidraw_report_event(struct hid_device *hid, u8 *data, int len)
 	spin_unlock_irqrestore(&dev->list_lock, flags);
 
 	wake_up_interruptible(&dev->wait);
+	rcu_read_unlock();
 	return ret;
 }
-EXPORT_SYMBOL_GPL(hidraw_report_event);
 
 int hidraw_connect(struct hid_device *hid)
 {
@@ -644,26 +754,69 @@ int hidraw_connect(struct hid_device *hid)
 	dev->minor = minor;
 
 	dev->exist = 1;
-	hid->hidraw = dev;
+	/*
+	 * Publish with a release so the initialisation above is visible to
+	 * an RCU reader that picks the pointer up without taking any lock.
+	 */
+	smp_store_release(&hid->hidraw, dev);
 
 	up_write(&minors_rwsem);
 out:
 	return result;
 
 }
-EXPORT_SYMBOL_GPL(hidraw_connect);
 
 void hidraw_disconnect(struct hid_device *hid)
 {
-	struct hidraw *hidraw = hid->hidraw;
+	struct hidraw *hidraw;
 
 	down_write(&minors_rwsem);
 
+	/*
+	 * Claim the object under the lock and detach it before dropping the
+	 * last reference.  Taking it outside lets two concurrent teardowns
+	 * capture the same pointer and both call drop_ref() on it.  Readers
+	 * that have not loaded the pointer yet now see NULL; readers that
+	 * already did are kept safe by the RCU grace period taken by
+	 * kfree_rcu() in drop_ref().
+	 */
+	hidraw = hid->hidraw;
+	if (!hidraw) {
+		up_write(&minors_rwsem);
+		return;
+	}
+
+	WRITE_ONCE(hid->hidraw, NULL);
 	drop_ref(hidraw, 1);
 
 	up_write(&minors_rwsem);
 }
-EXPORT_SYMBOL_GPL(hidraw_disconnect);
+
+/**
+ * hidraw_instance - get hidraw instance minor number for a HID device
+ * @hdev: HID device
+ *
+ * Return: minor number of the hidraw node, or -ENODEV if not connected
+ */
+int hidraw_instance(const struct hid_device *hdev)
+{
+	struct hidraw *hidraw;
+	int minor = -ENODEV;
+
+	/*
+	 * hidraw_disconnect() can clear hdev->hidraw and free the object
+	 * concurrently: load the pointer once and stay in an RCU read-side
+	 * section so it cannot go away under us.
+	 */
+	rcu_read_lock();
+	hidraw = READ_ONCE(hdev->hidraw);
+	if ((hdev->claimed & HID_CLAIMED_HIDRAW) && hidraw)
+		minor = hidraw->minor;
+	rcu_read_unlock();
+
+	return minor;
+}
+EXPORT_SYMBOL_GPL(hidraw_instance);
 
 int __init hidraw_init(void)
 {

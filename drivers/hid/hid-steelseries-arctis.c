@@ -6,6 +6,7 @@
  *  Copyright (c) 2026 Sriman Achanta
  */
 
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/hid.h>
 #include <linux/kref.h>
@@ -111,6 +112,12 @@ static int steelseries_arctis_7_2018_request_status(struct hid_device *hdev)
 	if (ret)
 		return ret;
 
+	/*
+	 * Back-to-back requests may cause the device to return stale buffer
+	 * contents, resulting in incorrect battery reports.
+	 */
+	msleep(10);
+
 	return steelseries_send_output_report(hdev, battery, sizeof(battery));
 }
 
@@ -126,6 +133,25 @@ static int steelseries_arctis_nova_request_status(struct hid_device *hdev)
 	const u8 data[] = { 0x00, 0xb0 };
 
 	return steelseries_send_output_report(hdev, data, sizeof(data));
+}
+
+static int steelseries_arctis_pro_wireless_request_status(struct hid_device *hdev)
+{
+	const u8 connection[] = { 0x00, 0x41, 0xaa };
+	const u8 battery[] = { 0x00, 0x40, 0xaa };
+	int ret;
+
+	ret = steelseries_send_output_report(hdev, connection, sizeof(connection));
+	if (ret)
+		return ret;
+
+	/*
+	 * The base station drops a query that arrives while it is still
+	 * answering the previous one, and may then stop answering at all.
+	 */
+	msleep(100);
+
+	return steelseries_send_output_report(hdev, battery, sizeof(battery));
 }
 
 /*
@@ -255,6 +281,31 @@ static void steelseries_arctis_nova_7_parse_status(struct steelseries_device *sd
 	}
 }
 
+static void steelseries_arctis_pro_wireless_parse_status(struct steelseries_device *sd,
+							 u8 *data, int size)
+{
+	if (size < 2)
+		return;
+
+	/*
+	 * Replies do not echo the request. The second byte tells them apart:
+	 * 0x02 for the connection status reply, 0x00 for the battery reply.
+	 */
+	switch (data[1]) {
+	case 0x02:
+		/* 0x04 means that the headset is connected to the base station. */
+		sd->headset_connected = data[0] == 0x04;
+		break;
+	case 0x00:
+		/* The base station reports a stale level while disconnected. */
+		if (!sd->headset_connected)
+			break;
+
+		sd->battery_capacity = steelseries_map_capacity(data[0], 0, 4);
+		break;
+	}
+}
+
 /*
  * Device info definitions
  */
@@ -294,6 +345,13 @@ static const struct steelseries_device_info arctis_nova_7_info = {
 	.capabilities = SS_CAP_BATTERY,
 	.request_status = steelseries_arctis_nova_request_status,
 	.parse_status = steelseries_arctis_nova_7_parse_status,
+};
+
+static const struct steelseries_device_info arctis_pro_wireless_info = {
+	.sync_interface = 0,
+	.capabilities = SS_CAP_BATTERY,
+	.request_status = steelseries_arctis_pro_wireless_request_status,
+	.parse_status = steelseries_arctis_pro_wireless_parse_status,
 };
 
 /*
@@ -742,6 +800,9 @@ static const struct hid_device_id steelseries_arctis_devices[] = {
 	{ HID_USB_DEVICE(USB_VENDOR_ID_STEELSERIES,
 			 USB_DEVICE_ID_STEELSERIES_ARCTIS_NOVA_7_X_GEN2_3),
 	  .driver_data = (unsigned long)&arctis_nova_info },
+	{ HID_USB_DEVICE(USB_VENDOR_ID_STEELSERIES,
+			 USB_DEVICE_ID_STEELSERIES_ARCTIS_PRO_WIRELESS),
+	  .driver_data = (unsigned long)&arctis_pro_wireless_info },
 	{}
 };
 MODULE_DEVICE_TABLE(hid, steelseries_arctis_devices);
