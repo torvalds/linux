@@ -104,6 +104,8 @@ static vm_fault_t usb_stream_hwdep_vm_fault(struct vm_fault *vmf)
 
 	offset = vmf->pgoff << PAGE_SHIFT;
 	if (offset < PAGE_ALIGN(s->read_size)) {
+		if (vmf->vma->vm_flags & (VM_WRITE | VM_MAYWRITE))
+			return VM_FAULT_SIGBUS;
 		vaddr = (char *)s + offset;
 	} else {
 		offset -= PAGE_ALIGN(s->read_size);

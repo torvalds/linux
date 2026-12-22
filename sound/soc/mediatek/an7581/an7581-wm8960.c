@@ -63,6 +63,11 @@ static struct snd_soc_card an7581_wm8960_card = {
 	.num_links = ARRAY_SIZE(an7581_wm8960_dai_links),
 };
 
+static void an7581_wm8960_of_node_put(void *np)
+{
+	of_node_put(np);
+}
+
 static int an7581_wm8960_machine_probe(struct platform_device *pdev)
 {
 	struct device_node *platform_dai_node, *codec_dai_node;
@@ -83,6 +88,12 @@ static int an7581_wm8960_machine_probe(struct platform_device *pdev)
 			dev_err(&pdev->dev, "Failed to parse platform/sound-dai property\n");
 			return -EINVAL;
 		}
+
+		ret = devm_add_action_or_reset(&pdev->dev,
+					       an7581_wm8960_of_node_put,
+					       platform_dai_node);
+		if (ret)
+			return ret;
 	} else {
 		dev_err(&pdev->dev, "Property 'platform' missing or invalid\n");
 		return -EINVAL;
@@ -106,12 +117,16 @@ static int an7581_wm8960_machine_probe(struct platform_device *pdev)
 		of_node_put(codec);
 
 		if (!codec_dai_node) {
-			of_node_put(platform_dai_node);
 			dev_err(&pdev->dev, "Failed to parse codec/sound-dai property\n");
 			return -EINVAL;
 		}
+
+		ret = devm_add_action_or_reset(&pdev->dev,
+					       an7581_wm8960_of_node_put,
+					       codec_dai_node);
+		if (ret)
+			return ret;
 	} else {
-		of_node_put(platform_dai_node);
 		dev_err(&pdev->dev, "Property 'codec' missing or invalid\n");
 		return -EINVAL;
 	}
@@ -125,20 +140,13 @@ static int an7581_wm8960_machine_probe(struct platform_device *pdev)
 	ret = snd_soc_of_parse_audio_routing(card, "audio-routing");
 	if (ret) {
 		dev_err(&pdev->dev, "Failed to parse audio-routing: %d\n", ret);
-		goto err_of_node_put;
+		return ret;
 	}
 
 	ret = devm_snd_soc_register_card(&pdev->dev, card);
-	if (ret) {
+	if (ret)
 		dev_err_probe(&pdev->dev, ret, "%s snd_soc_register_card fail\n", __func__);
-		goto err_of_node_put;
-	}
 
-	return 0;
-
-err_of_node_put:
-	of_node_put(platform_dai_node);
-	of_node_put(codec_dai_node);
 	return ret;
 }
 

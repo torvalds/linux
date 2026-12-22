@@ -180,9 +180,10 @@ static bool handle_audio_in(struct urb *urb)
 		fsize = fin->actual_length;
 
 		if (fsize > line6pcm->max_packet_size_in) {
-			dev_err(line6pcm->line6->ifcdev,
-				"driver and/or device bug: packet too large (%d > %d)\n",
-				fsize, line6pcm->max_packet_size_in);
+			dev_err_ratelimited(line6pcm->line6->ifcdev,
+					    "driver and/or device bug: packet too large (%d > %d)\n",
+					    fsize, line6pcm->max_packet_size_in);
+			continue;
 		}
 
 		length += fsize;
@@ -284,6 +285,7 @@ const struct snd_pcm_ops snd_line6_capture_ops = {
 	.hw_free = snd_line6_hw_free,
 	.prepare = snd_line6_prepare,
 	.trigger = snd_line6_trigger,
+	.sync_stop = snd_line6_sync_stop,
 	.pointer = snd_line6_pointer,
 };
 

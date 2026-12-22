@@ -2039,19 +2039,6 @@ static int snd_korg1212_create(struct snd_card *card, struct pci_dev *pci)
 	if (!korg1212->iobase)
 		return -ENOMEM;
 
-	err = devm_request_irq(&pci->dev, pci->irq, snd_korg1212_interrupt,
-                          IRQF_SHARED,
-                          KBUILD_MODNAME, korg1212);
-
-        if (err) {
-		dev_err(&pci->dev, "korg1212: unable to grab IRQ %d\n", pci->irq);
-                return -EBUSY;
-        }
-
-        korg1212->irq = pci->irq;
-	card->sync_irq = korg1212->irq;
-	card->private_free = snd_korg1212_free;
-
 	pci_set_master(korg1212->pci);
 
         korg1212->statusRegPtr = (u32 __iomem *) (korg1212->iobase + STATUS_REG_OFFSET);
@@ -2096,6 +2083,16 @@ static int snd_korg1212_create(struct snd_card *card, struct pci_dev *pci)
 		return -ENOMEM;
 	korg1212->sharedBufferPtr = (struct KorgSharedBuffer *)korg1212->dma_shared->area;
 	korg1212->sharedBufferPhy = korg1212->dma_shared->addr;
+	err = devm_request_irq(&pci->dev, pci->irq, snd_korg1212_interrupt,
+			       IRQF_SHARED, KBUILD_MODNAME, korg1212);
+	if (err) {
+		dev_err(&pci->dev, "korg1212: unable to grab IRQ %d\n", pci->irq);
+		return -EBUSY;
+	}
+
+	korg1212->irq = pci->irq;
+	card->sync_irq = korg1212->irq;
+	card->private_free = snd_korg1212_free;
 
         K1212_DEBUG_PRINTK("K1212_DEBUG: Shared Buffer Area = 0x%p (0x%08lx), %d bytes\n", korg1212->sharedBufferPtr, korg1212->sharedBufferPhy, sizeof(struct KorgSharedBuffer));
 

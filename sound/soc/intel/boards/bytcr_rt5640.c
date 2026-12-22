@@ -1502,6 +1502,7 @@ static int byt_rt5640_init(struct snd_soc_pcm_runtime *runtime)
 
 static void byt_rt5640_exit(struct snd_soc_pcm_runtime *runtime)
 {
+	struct snd_soc_component *component = snd_soc_rtd_to_codec(runtime, 0)->component;
 	struct snd_soc_card *card = runtime->card;
 	struct byt_rt5640_private *priv = snd_soc_card_get_drvdata(card);
 
@@ -1509,6 +1510,9 @@ static void byt_rt5640_exit(struct snd_soc_pcm_runtime *runtime)
 		snd_soc_jack_free_gpios(&priv->jack2, 1, &rt5640_jack2_gpio);
 		snd_soc_jack_free_gpios(&priv->jack, 1, &rt5640_jack_gpio);
 	}
+
+	if (BYT_RT5640_JDSRC(byt_rt5640_quirk))
+		snd_soc_component_set_jack(component, NULL, NULL);
 }
 
 static int byt_rt5640_codec_fixup(struct snd_soc_pcm_runtime *rtd,
@@ -1764,6 +1768,7 @@ static int snd_byt_rt5640_mc_probe(struct platform_device *pdev)
 			dev_err(dev, "Error '%s' is not an i2c_client\n",
 				BYT_RT5640_FALLBACK_CODEC_DEV_NAME);
 			put_device(codec_dev);
+			return -ENODEV;
 		}
 
 		/* fixup codec name */

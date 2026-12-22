@@ -9,20 +9,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <alsa/asoundlib.h>
+#include <poll.h>
 #include <time.h>
 
 static int ticked;
-static void async_callback(snd_async_handler_t *ahandler)
-{
-	ticked++;
-}
 
 static char timer_name[64];
 static void bind_to_timer(int device, int subdevice, int timeout)
 {
 	snd_timer_t *handle;
 	snd_timer_params_t *params;
-	snd_async_handler_t *ahandler;
+	snd_timer_read_t tr;
+	struct pollfd pfd;
 
 	time_t end;
 
@@ -44,8 +42,8 @@ static void bind_to_timer(int device, int subdevice, int timeout)
 		exit(EXIT_FAILURE);
 	}
 
-	if (snd_async_add_timer_handler(&ahandler, handle, async_callback, NULL) < 0) {
-		perror("Can't create a handler");
+	if (snd_timer_poll_descriptors(handle, &pfd, 1) != 1) {
+		perror("Can't get the poll descriptor");
 		exit(EXIT_FAILURE);
 	}
 	end = time(NULL) + timeout;
@@ -55,10 +53,10 @@ static void bind_to_timer(int device, int subdevice, int timeout)
 	}
 	printf("Timer has started\n");
 	while (time(NULL) <= end) {
-		/*
-		 * Waiting for the timeout to elapse. Can't use sleep here, as it gets
-		 * constantly interrupted by the signal from the timer (SIGIO)
-		 */
+		if (poll(&pfd, 1, 100) <= 0)
+			continue;
+		while (snd_timer_read(handle, &tr, sizeof(tr)) == sizeof(tr))
+			ticked += tr.ticks;
 	}
 	snd_timer_stop(handle);
 	snd_timer_close(handle);

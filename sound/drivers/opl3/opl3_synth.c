@@ -5,6 +5,7 @@
  *  Routines for OPL2/OPL3/OPL4 control
  */
 
+#include <linux/cleanup.h>
 #include <linux/slab.h>
 #include <linux/export.h>
 #include <linux/nospec.h>
@@ -242,12 +243,27 @@ int snd_opl3_load_patch(struct snd_opl3 *opl3,
 			const unsigned char *ext,
 			const unsigned char *data)
 {
-	struct fm_patch *patch;
+	struct fm_patch *new_patch, *patch;
 	int i;
 
-	patch = snd_opl3_find_patch(opl3, prog, bank, 1);
-	if (!patch)
+	new_patch = kzalloc_obj(*new_patch);
+	if (!new_patch)
 		return -ENOMEM;
+
+	guard(spinlock_irqsave)(&opl3->voice_lock);
+
+	patch = snd_opl3_find_patch(opl3, prog, bank);
+	if (patch) {
+		kfree(new_patch);
+	} else {
+		unsigned int key = (prog + bank) % OPL3_PATCH_HASH_SIZE;
+
+		new_patch->prog = prog;
+		new_patch->bank = bank;
+		new_patch->next = opl3->patch_table[key];
+		opl3->patch_table[key] = new_patch;
+		patch = new_patch;
+	}
 
 	patch->type = type;
 
@@ -295,32 +311,24 @@ int snd_opl3_load_patch(struct snd_opl3 *opl3,
 EXPORT_SYMBOL(snd_opl3_load_patch);
 
 /*
- * find a patch with the given program and bank numbers, returns its pointer
- * if no matching patch is found and create_patch is set, it creates a
- * new patch object.
+ * Find a patch with the given program and bank numbers, returning its
+ * pointer or NULL if no matching patch is found.
  */
-struct fm_patch *snd_opl3_find_patch(struct snd_opl3 *opl3, int prog, int bank,
-				     int create_patch)
+struct fm_patch *snd_opl3_find_patch(struct snd_opl3 *opl3, int prog, int bank)
+	__must_hold(&opl3->voice_lock)
 {
 	/* pretty dumb hash key */
 	unsigned int key = (prog + bank) % OPL3_PATCH_HASH_SIZE;
 	struct fm_patch *patch;
 
+	lockdep_assert_held(&opl3->voice_lock);
+
 	for (patch = opl3->patch_table[key]; patch; patch = patch->next) {
 		if (patch->prog == prog && patch->bank == bank)
 			return patch;
 	}
-	if (!create_patch)
-		return NULL;
 
-	patch = kzalloc_obj(*patch);
-	if (!patch)
-		return NULL;
-	patch->prog = prog;
-	patch->bank = bank;
-	patch->next = opl3->patch_table[key];
-	opl3->patch_table[key] = patch;
-	return patch;
+	return NULL;
 }
 EXPORT_SYMBOL(snd_opl3_find_patch);
 
@@ -329,15 +337,21 @@ EXPORT_SYMBOL(snd_opl3_find_patch);
  */
 void snd_opl3_clear_patches(struct snd_opl3 *opl3)
 {
-	int i;
-	for (i = 0; i <  OPL3_PATCH_HASH_SIZE; i++) {
+	struct fm_patch *patches[OPL3_PATCH_HASH_SIZE];
+
+	scoped_guard(spinlock_irqsave, &opl3->voice_lock) {
+		memcpy(patches, opl3->patch_table, sizeof(patches));
+		memset(opl3->patch_table, 0, sizeof(opl3->patch_table));
+	}
+
+	for (int i = 0; i < OPL3_PATCH_HASH_SIZE; i++) {
 		struct fm_patch *patch, *next;
-		for (patch = opl3->patch_table[i]; patch; patch = next) {
+
+		for (patch = patches[i]; patch; patch = next) {
 			next = patch->next;
 			kfree(patch);
 		}
 	}
-	memset(opl3->patch_table, 0, sizeof(opl3->patch_table));
 }
 #endif /* OPL3_SUPPORT_SYNTH */
 

@@ -72,12 +72,9 @@ EXPORT_SYMBOL_GPL(aoa_codec_register);
 void aoa_codec_unregister(struct aoa_codec *codec)
 {
 	list_del(&codec->list);
-	if (codec->fabric && codec->exit)
-		codec->exit(codec);
-	if (fabric && fabric->remove_codec)
-		fabric->remove_codec(codec);
-	codec->fabric = NULL;
-	module_put(codec->owner);
+
+	if (codec->fabric)
+		aoa_fabric_unlink_codec(codec);
 }
 EXPORT_SYMBOL_GPL(aoa_codec_unregister);
 

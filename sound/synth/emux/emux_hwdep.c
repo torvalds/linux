@@ -129,7 +129,7 @@ snd_emux_init_hwdep(struct snd_emux *emu)
 	hw->ops.ioctl_compat = snd_emux_hwdep_ioctl;
 	hw->exclusive = 1;
 	hw->private_data = emu;
-	err = snd_card_register(emu->card);
+	err = snd_device_register(emu->card, hw);
 	if (err < 0)
 		return err;
 

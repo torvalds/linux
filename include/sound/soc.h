@@ -428,10 +428,6 @@ struct snd_soc_jack_pin;
 #include <sound/soc-dpcm.h>
 #include <sound/soc-topology.h>
 
-int snd_soc_register_card(struct snd_soc_card *card);
-void snd_soc_unregister_card(struct snd_soc_card *card);
-int devm_snd_soc_register_card(struct device *dev, struct snd_soc_card *card);
-#define devm_snd_soc_register_deferrable_card(d, c) devm_snd_soc_register_card(d, c)
 #ifdef CONFIG_PM_SLEEP
 int snd_soc_suspend(struct device *dev);
 int snd_soc_resume(struct device *dev);
@@ -447,17 +443,6 @@ static inline int snd_soc_resume(struct device *dev)
 }
 #endif
 int snd_soc_poweroff(struct device *dev);
-int snd_soc_register_component(struct device *dev,
-			       const struct snd_soc_component_driver *component_driver,
-			       struct snd_soc_dai_driver *dai_drv, int num_dai);
-
-int devm_snd_soc_register_component(struct device *dev,
-			 const struct snd_soc_component_driver *component_driver,
-			 struct snd_soc_dai_driver *dai_drv, int num_dai);
-#define snd_soc_unregister_component(dev) snd_soc_unregister_component_by_driver(dev, NULL)
-void snd_soc_unregister_component_by_driver(struct device *dev,
-			 const struct snd_soc_component_driver *component_driver);
-
 int soc_new_pcm(struct snd_soc_pcm_runtime *rtd);
 #ifdef CONFIG_SND_SOC_COMPRESS
 int snd_soc_new_compress(struct snd_soc_pcm_runtime *rtd);
@@ -467,9 +452,6 @@ static inline int snd_soc_new_compress(struct snd_soc_pcm_runtime *rtd)
 	return 0;
 }
 #endif
-
-struct snd_soc_pcm_runtime *snd_soc_get_pcm_runtime(struct snd_soc_card *card,
-				struct snd_soc_dai_link *dai_link);
 
 bool snd_soc_runtime_ignore_pmdown_time(struct snd_soc_pcm_runtime *rtd);
 
@@ -540,8 +522,6 @@ static inline int snd_soc_set_ac97_ops(struct snd_ac97_bus_ops *ops)
 struct snd_kcontrol *snd_soc_cnew(const struct snd_kcontrol_new *_template,
 				  void *data, const char *long_name,
 				  const char *prefix);
-int snd_soc_add_card_controls(struct snd_soc_card *soc_card,
-	const struct snd_kcontrol_new *controls, int num_controls);
 int snd_soc_info_enum_double(struct snd_kcontrol *kcontrol,
 	struct snd_ctl_elem_info *uinfo);
 int snd_soc_get_enum_double(struct snd_kcontrol *kcontrol,
@@ -1015,7 +995,7 @@ struct snd_soc_card {
 	struct snd_soc_dai_link *dai_link;  /* predefined links only */
 	int num_links;  /* predefined links only */
 
-	struct list_head rtd_list;
+	struct list_head rtd_list_head;
 	int num_rtd;
 
 	/* optional codec specific configuration */
@@ -1028,7 +1008,7 @@ struct snd_soc_card {
 	 */
 	struct snd_soc_aux_dev *aux_dev;
 	int num_aux_devs;
-	struct list_head aux_comp_list;
+	struct list_head aux_list_head;
 
 	const struct snd_kcontrol_new *controls;
 	int num_controls;
@@ -1051,13 +1031,13 @@ struct snd_soc_card {
 	int num_of_ignore_suspend_widgets;
 
 	/* lists of probed devices belonging to this card */
-	struct list_head component_dev_list;
-	struct list_head list;
+	struct list_head component_list_head;
+	struct list_head widget_list_head;
+	struct list_head path_list_head;
+	struct list_head dapm_list_head;
+	struct list_head dapm_dirty_list_head;
 
-	struct list_head widgets;
-	struct list_head paths;
-	struct list_head dapm_list;
-	struct list_head dapm_dirty;
+	struct list_head unbound_list;
 
 	/* Generic DAPM context for the card */
 	struct snd_soc_dapm_context *dapm;
@@ -1076,49 +1056,8 @@ struct snd_soc_card {
 	unsigned int component_chaining:1;
 	struct device *devres_dev;
 
-	void *drvdata;
+	void *priv;
 };
-#define for_each_card_prelinks(card, i, link)				\
-	for ((i) = 0;							\
-	     ((i) < (card)->num_links) && ((link) = &(card)->dai_link[i]); \
-	     (i)++)
-#define for_each_card_pre_auxs(card, i, aux)				\
-	for ((i) = 0;							\
-	     ((i) < (card)->num_aux_devs) && ((aux) = &(card)->aux_dev[i]); \
-	     (i)++)
-
-#define for_each_card_rtds(card, rtd)			\
-	list_for_each_entry(rtd, &(card)->rtd_list, list)
-#define for_each_card_rtds_safe(card, rtd, _rtd)	\
-	list_for_each_entry_safe(rtd, _rtd, &(card)->rtd_list, list)
-
-#define for_each_card_auxs(card, component)			\
-	list_for_each_entry(component, &card->aux_comp_list, card_aux_list)
-#define for_each_card_auxs_safe(card, component, _comp)	\
-	list_for_each_entry_safe(component, _comp,	\
-				 &card->aux_comp_list, card_aux_list)
-
-#define for_each_card_components(card, component)			\
-	list_for_each_entry(component, &(card)->component_dev_list, card_list)
-
-#define for_each_card_dapms(card, dapm)					\
-	list_for_each_entry(dapm, &card->dapm_list, list)
-
-#define for_each_card_widgets(card, w)\
-	list_for_each_entry(w, &card->widgets, list)
-#define for_each_card_widgets_safe(card, w, _w)	\
-	list_for_each_entry_safe(w, _w, &card->widgets, list)
-
-
-static inline int snd_soc_card_is_instantiated(struct snd_soc_card *card)
-{
-	return card && card->instantiated;
-}
-
-static inline struct snd_soc_dapm_context *snd_soc_card_to_dapm(struct snd_soc_card *card)
-{
-	return card->dapm;
-}
 
 /* SoC machine DAI configuration, glues a codec and cpu DAI together */
 struct snd_soc_pcm_runtime {
@@ -1155,7 +1094,7 @@ struct snd_soc_pcm_runtime {
 #endif
 
 	unsigned int id; /* 0-based and monotonic increasing */
-	struct list_head list; /* rtd list of the soc card */
+	struct list_head rtd_list; /* rtd list of the soc card */
 
 	/* function mark */
 	struct snd_pcm_substream *mark_startup;
@@ -1303,11 +1242,6 @@ static inline unsigned int snd_soc_enum_item_to_val(const struct soc_enum *e,
 int snd_soc_util_init(void);
 void snd_soc_util_exit(void);
 
-int snd_soc_of_parse_card_name(struct snd_soc_card *card,
-			       const char *propname);
-int snd_soc_of_parse_audio_simple_widgets(struct snd_soc_card *card,
-					  const char *propname);
-int snd_soc_of_parse_pin_switches(struct snd_soc_card *card, const char *prop);
 int snd_soc_of_get_slot_mask(struct device_node *np,
 			     const char *prop_name,
 			     unsigned int *mask);
@@ -1316,18 +1250,10 @@ int snd_soc_of_parse_tdm_slot(struct device_node *np,
 			      unsigned int *rx_mask,
 			      unsigned int *slots,
 			      unsigned int *slot_width);
-int snd_soc_of_xlate_dai_name(struct snd_soc_component *component,
-			      const struct of_phandle_args *args,
-			      const char **dai_name);
 void snd_soc_of_parse_node_prefix(struct device_node *np,
 				   struct snd_soc_codec_conf *codec_conf,
 				   struct device_node *of_node,
 				   const char *propname);
-
-int snd_soc_of_parse_audio_routing(struct snd_soc_card *card,
-				   const char *propname);
-int snd_soc_of_parse_aux_devs(struct snd_soc_card *card, const char *propname);
-int snd_soc_of_parse_ignore_suspend_widgets(struct snd_soc_card *card, const char *propname);
 
 unsigned int snd_soc_daifmt_clock_provider_flipped(unsigned int dai_fmt);
 unsigned int snd_soc_daifmt_clock_provider_from_bitmap(unsigned int bit_frame);
@@ -1385,37 +1311,6 @@ struct snd_soc_dai *snd_soc_find_dai_with_mutex(
 
 #include <sound/soc-dai.h>
 
-static inline
-int snd_soc_fixup_dai_links_platform_name(struct snd_soc_card *card,
-					  const char *platform_name)
-{
-	struct snd_soc_dai_link *dai_link;
-	const char *name;
-	int i;
-
-	if (!platform_name) /* nothing to do */
-		return 0;
-
-	/* set platform name for each dailink */
-	for_each_card_prelinks(card, i, dai_link) {
-		/* only single platform is supported for now */
-		if (dai_link->num_platforms != 1)
-			return -EINVAL;
-
-		if (!dai_link->platforms)
-			return -EINVAL;
-
-		name = devm_kstrdup(card->dev, platform_name, GFP_KERNEL);
-		if (!name)
-			return -ENOMEM;
-
-		/* only single platform is supported for now */
-		dai_link->platforms->name = name;
-	}
-
-	return 0;
-}
-
 #ifdef CONFIG_DEBUG_FS
 extern struct dentry *snd_soc_debugfs_root;
 #endif
@@ -1430,106 +1325,42 @@ enum snd_soc_dapm_subclass {
 	SND_SOC_DAPM_CLASS_RUNTIME	= 1,
 };
 
-static inline void _snd_soc_dapm_mutex_lock_root_c(struct snd_soc_card *card)
-{
-	mutex_lock_nested(&card->dapm_mutex, SND_SOC_DAPM_CLASS_ROOT);
-}
-
-static inline void _snd_soc_dapm_mutex_lock_c(struct snd_soc_card *card)
-{
-	mutex_lock_nested(&card->dapm_mutex, SND_SOC_DAPM_CLASS_RUNTIME);
-}
-
-static inline void _snd_soc_dapm_mutex_unlock_c(struct snd_soc_card *card)
-{
-	mutex_unlock(&card->dapm_mutex);
-}
-
-static inline void _snd_soc_dapm_mutex_assert_held_c(struct snd_soc_card *card)
-{
-	lockdep_assert_held(&card->dapm_mutex);
-}
+#include <sound/soc-card.h>
 
 static inline void _snd_soc_dapm_mutex_lock_root_d(struct snd_soc_dapm_context *dapm)
 {
-	_snd_soc_dapm_mutex_lock_root_c(snd_soc_dapm_to_card(dapm));
+	snd_soc_card_dapm_mutex_lock_root(snd_soc_dapm_to_card(dapm));
 }
 
 static inline void _snd_soc_dapm_mutex_lock_d(struct snd_soc_dapm_context *dapm)
 {
-	_snd_soc_dapm_mutex_lock_c(snd_soc_dapm_to_card(dapm));
+	snd_soc_card_dapm_mutex_lock(snd_soc_dapm_to_card(dapm));
 }
 
 static inline void _snd_soc_dapm_mutex_unlock_d(struct snd_soc_dapm_context *dapm)
 {
-	_snd_soc_dapm_mutex_unlock_c(snd_soc_dapm_to_card(dapm));
+	snd_soc_card_dapm_mutex_unlock(snd_soc_dapm_to_card(dapm));
 }
 
 static inline void _snd_soc_dapm_mutex_assert_held_d(struct snd_soc_dapm_context *dapm)
 {
-	_snd_soc_dapm_mutex_assert_held_c(snd_soc_dapm_to_card(dapm));
+	snd_soc_card_dapm_mutex_assert_held(snd_soc_dapm_to_card(dapm));
 }
 
 #define snd_soc_dapm_mutex_lock_root(x) _Generic((x),			\
-	struct snd_soc_card * :		_snd_soc_dapm_mutex_lock_root_c, \
+	struct snd_soc_card * :		snd_soc_card_dapm_mutex_lock_root, \
 	struct snd_soc_dapm_context * :	_snd_soc_dapm_mutex_lock_root_d)(x)
 #define snd_soc_dapm_mutex_lock(x) _Generic((x),			\
-	struct snd_soc_card * :		_snd_soc_dapm_mutex_lock_c,	\
+	struct snd_soc_card * :		snd_soc_card_dapm_mutex_lock,	\
 	struct snd_soc_dapm_context * :	_snd_soc_dapm_mutex_lock_d)(x)
 #define snd_soc_dapm_mutex_unlock(x) _Generic((x),			\
-	struct snd_soc_card * :		_snd_soc_dapm_mutex_unlock_c,	\
+	struct snd_soc_card * :		snd_soc_card_dapm_mutex_unlock,	\
 	struct snd_soc_dapm_context * :	_snd_soc_dapm_mutex_unlock_d)(x)
 #define snd_soc_dapm_mutex_assert_held(x) _Generic((x),			\
-	struct snd_soc_card * :		_snd_soc_dapm_mutex_assert_held_c, \
+	struct snd_soc_card * :		snd_soc_card_dapm_mutex_assert_held, \
 	struct snd_soc_dapm_context * :	_snd_soc_dapm_mutex_assert_held_d)(x)
 
-/*
- *	PCM helper functions
- */
-static inline void _snd_soc_dpcm_mutex_lock_c(struct snd_soc_card *card)
-{
-	mutex_lock(&card->pcm_mutex);
-}
-
-static inline void _snd_soc_dpcm_mutex_unlock_c(struct snd_soc_card *card)
-{
-	mutex_unlock(&card->pcm_mutex);
-}
-
-static inline void _snd_soc_dpcm_mutex_assert_held_c(struct snd_soc_card *card)
-{
-	lockdep_assert_held(&card->pcm_mutex);
-}
-
-static inline void _snd_soc_dpcm_mutex_lock_r(struct snd_soc_pcm_runtime *rtd)
-{
-	_snd_soc_dpcm_mutex_lock_c(rtd->card);
-}
-
-static inline void _snd_soc_dpcm_mutex_unlock_r(struct snd_soc_pcm_runtime *rtd)
-{
-	_snd_soc_dpcm_mutex_unlock_c(rtd->card);
-}
-
-static inline void _snd_soc_dpcm_mutex_assert_held_r(struct snd_soc_pcm_runtime *rtd)
-{
-	_snd_soc_dpcm_mutex_assert_held_c(rtd->card);
-}
-
-#define snd_soc_dpcm_mutex_lock(x) _Generic((x),			\
-	 struct snd_soc_card * :	_snd_soc_dpcm_mutex_lock_c,	\
-	 struct snd_soc_pcm_runtime * :	_snd_soc_dpcm_mutex_lock_r)(x)
-
-#define snd_soc_dpcm_mutex_unlock(x) _Generic((x),			\
-	 struct snd_soc_card * :	_snd_soc_dpcm_mutex_unlock_c,	\
-	 struct snd_soc_pcm_runtime * :	_snd_soc_dpcm_mutex_unlock_r)(x)
-
-#define snd_soc_dpcm_mutex_assert_held(x) _Generic((x),		\
-	struct snd_soc_card * :		_snd_soc_dpcm_mutex_assert_held_c, \
-	struct snd_soc_pcm_runtime * :	_snd_soc_dpcm_mutex_assert_held_r)(x)
-
 #include <sound/soc-component.h>
-#include <sound/soc-card.h>
 #include <sound/soc-jack.h>
 
 /*
@@ -1539,5 +1370,17 @@ static inline void _snd_soc_dpcm_mutex_assert_held_r(struct snd_soc_pcm_runtime 
 #define snd_soc_register_dai				snd_soc_dai_register
 #define snd_soc_unregister_dai				snd_soc_dai_unregister
 #define snd_soc_add_component_controls			snd_soc_component_add_controls
+#define snd_soc_add_card_controls			snd_soc_card_add_controls
+#define devm_snd_soc_register_deferrable_card		devm_snd_soc_register_card
+#define snd_soc_of_parse_audio_simple_widgets		snd_soc_card_of_parse_simple_widgets
+#define snd_soc_of_parse_card_name			snd_soc_card_of_parse_name
+#define snd_soc_of_parse_pin_switches			snd_soc_card_of_parse_pin_switches
+#define snd_soc_of_parse_audio_routing			snd_soc_card_of_parse_audio_routing
+#define snd_soc_of_parse_aux_devs			snd_soc_card_of_parse_aux_devs
+#define snd_soc_of_parse_ignore_suspend_widgets		snd_soc_card_of_parse_ignore_suspend_widgets
+#define snd_soc_fixup_dai_links_platform_name		snd_soc_card_fixup_dai_links_platform_name
+
+int snd_soc_register_card(struct snd_soc_card *card);
+void snd_soc_unregister_card(struct snd_soc_card *card);
 
 #endif

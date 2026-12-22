@@ -429,8 +429,8 @@ static void snd_usx2y_disconnect(struct usb_interface *intf)
 		return;
 	usx2y = usx2y(card);
 	usx2y->chip_status = USX2Y_STAT_CHIP_HUP;
-	usx2y_unlinkseq(&usx2y->as04);
 	usb_kill_urb(usx2y->in04_urb);
+	usx2y_unlinkseq(&usx2y->as04);
 	snd_card_disconnect(card);
 
 	/* release the midi resources */

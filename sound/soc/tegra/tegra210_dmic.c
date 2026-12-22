@@ -522,6 +522,10 @@ static int tegra210_dmic_probe(struct platform_device *pdev)
 
 	regcache_cache_only(dmic->regmap, true);
 
+	err = devm_pm_runtime_enable(dev);
+	if (err)
+		return err;
+
 	err = devm_snd_soc_register_component(dev, &tegra210_dmic_compnt,
 					      tegra210_dmic_dais,
 					      ARRAY_SIZE(tegra210_dmic_dais));
@@ -529,14 +533,7 @@ static int tegra210_dmic_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, err,
 				     "can't register DMIC component\n");
 
-	pm_runtime_enable(dev);
-
 	return 0;
-}
-
-static void tegra210_dmic_remove(struct platform_device *pdev)
-{
-	pm_runtime_disable(&pdev->dev);
 }
 
 static const struct dev_pm_ops tegra210_dmic_pm_ops = {
@@ -558,7 +555,6 @@ static struct platform_driver tegra210_dmic_driver = {
 		.pm = pm_ptr(&tegra210_dmic_pm_ops),
 	},
 	.probe = tegra210_dmic_probe,
-	.remove = tegra210_dmic_remove,
 };
 module_platform_driver(tegra210_dmic_driver)
 

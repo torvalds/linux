@@ -233,12 +233,10 @@ static SOC_ENUM_SINGLE_DECL(ak4619_dac_2_digi_fil, DAC_MF, DA2SL_SHIFT, ak4619_d
 static void ak4619_set_deemph(struct snd_soc_component *component)
 {
 	struct ak4619_priv *ak4619 = snd_soc_component_get_drvdata(component);
+	unsigned int rate = ak4619->deemph_en ? ak4619->playback_rate : 0;
 	u8 dem = 0;
 
-	if (!ak4619->deemph_en)
-		return;
-
-	switch (ak4619->playback_rate) {
+	switch (rate) {
 	case 32000:
 		dem |= DEM1_32000 | DEM2_32000;
 		break;
@@ -261,7 +259,7 @@ static int ak4619_put_deemph(struct snd_kcontrol *kcontrol,
 	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
 	struct ak4619_priv *ak4619 = snd_soc_component_get_drvdata(component);
 	int deemph_en = ucontrol->value.integer.value[0];
-	int ret = 0;
+	bool changed;
 
 	switch (deemph_en) {
 	case 0:
@@ -271,13 +269,13 @@ static int ak4619_put_deemph(struct snd_kcontrol *kcontrol,
 		return -EINVAL;
 	}
 
-	if (ak4619->deemph_en != deemph_en)
-		ret = 1; /* The value changed */
+	changed = ak4619->deemph_en != deemph_en;
 
 	ak4619->deemph_en = deemph_en;
-	ak4619_set_deemph(component);
+	if (changed || deemph_en)
+		ak4619_set_deemph(component);
 
-	return ret;
+	return changed;
 }
 
 static int ak4619_get_deemph(struct snd_kcontrol *kcontrol,
@@ -619,7 +617,8 @@ static int ak4619_dai_hw_params(struct snd_pcm_substream *substream,
 
 	if (is_play) {
 		ak4619->playback_rate = rate;
-		ak4619_set_deemph(component);
+		if (ak4619->deemph_en)
+			ak4619_set_deemph(component);
 	}
 
 	return 0;

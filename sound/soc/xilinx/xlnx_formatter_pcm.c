@@ -8,8 +8,10 @@
 
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/module.h>
+#include <linux/property.h>
 #include <linux/sizes.h>
 
 #include <sound/asoundef.h>
@@ -108,7 +110,7 @@ static const struct snd_pcm_hardware xlnx_pcm_hardware = {
 	.formats = SNDRV_PCM_FMTBIT_S8 | SNDRV_PCM_FMTBIT_S16_LE |
 		   SNDRV_PCM_FMTBIT_S24_LE,
 	.channels_min = 2,
-	.channels_max = 2,
+	.channels_max = 8,
 	.rates = SNDRV_PCM_RATE_8000_192000,
 	.rate_min = 8000,
 	.rate_max = 192000,
@@ -594,13 +596,26 @@ static int xlnx_formatter_pcm_probe(struct platform_device *pdev)
 {
 	int ret;
 	u32 val;
+	u32 addr_width;
 	struct xlnx_pcm_drv_data *aud_drv_data;
 	struct device *dev = &pdev->dev;
-	struct clk *axi_clk;
+	struct clk *axi_clk, *aud_mclk, *axis_clk;
+
+	if (device_property_read_u32(dev, "xlnx,addrwidth", &addr_width))
+		addr_width = 32;
+
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(addr_width));
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to set the DMA mask\n");
 
 	axi_clk = devm_clk_get_enabled(dev, "s_axi_lite_aclk");
 	if (IS_ERR(axi_clk))
 		return dev_err_probe(dev, PTR_ERR(axi_clk), "failed to get s_axi_lite_aclk");
+
+	aud_mclk = devm_clk_get_optional_enabled(dev, "aud_mclk");
+	if (IS_ERR(aud_mclk))
+		return dev_err_probe(dev, PTR_ERR(aud_mclk),
+				     "failed to get aud_mclk\n");
 
 	aud_drv_data = devm_kzalloc_obj(dev, *aud_drv_data);
 	if (!aud_drv_data)
@@ -612,6 +627,12 @@ static int xlnx_formatter_pcm_probe(struct platform_device *pdev)
 
 	val = readl(aud_drv_data->mmio + XLNX_AUD_CORE_CONFIG);
 	if (val & AUD_CFG_MM2S_MASK) {
+		axis_clk = devm_clk_get_optional_enabled(dev,
+							 "m_axis_mm2s_aclk");
+		if (IS_ERR(axis_clk))
+			return dev_err_probe(dev, PTR_ERR(axis_clk),
+					     "failed to get m_axis_mm2s_aclk\n");
+
 		aud_drv_data->mm2s_presence = true;
 		ret = xlnx_formatter_pcm_reset(aud_drv_data->mmio +
 					       XLNX_MM2S_OFFSET);
@@ -633,6 +654,12 @@ static int xlnx_formatter_pcm_probe(struct platform_device *pdev)
 			return ret;
 	}
 	if (val & AUD_CFG_S2MM_MASK) {
+		axis_clk = devm_clk_get_optional_enabled(dev,
+							 "s_axis_s2mm_aclk");
+		if (IS_ERR(axis_clk))
+			return dev_err_probe(dev, PTR_ERR(axis_clk),
+					     "failed to get s_axis_s2mm_aclk\n");
+
 		aud_drv_data->s2mm_presence = true;
 		ret = xlnx_formatter_pcm_reset(aud_drv_data->mmio +
 					       XLNX_S2MM_OFFSET);

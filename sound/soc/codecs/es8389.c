@@ -840,10 +840,6 @@ static int es8389_set_bias_level(struct snd_soc_component *component,
 
 		regmap_update_bits(es8389->regmap, ES8389_HPSW, 0x20, 0x20);
 		regmap_write(es8389->regmap, ES8389_ANA_CTL1, 0xD9);
-		regmap_write(es8389->regmap, ES8389_ADC_EN, 0x8F);
-		regmap_write(es8389->regmap, ES8389_CSM_JUMP, 0xE4);
-		regmap_write(es8389->regmap, ES8389_RESET, 0x01);
-		regmap_write(es8389->regmap, ES8389_CLK_OFF1, 0xC3);
 		break;
 	case SND_SOC_BIAS_PREPARE:
 		break;
@@ -875,14 +871,13 @@ static int es8389_mute(struct snd_soc_dai *dai, int mute, int direction)
 		}
 	} else {
 		regmap_read(es8389->regmap, ES8389_CSM_STATE1, &regv);
-		if (regv != ES8389_STATE_ON) {
-			regmap_update_bits(es8389->regmap, ES8389_HPSW, 0x20, 0x20);
-			regmap_write(es8389->regmap, ES8389_ANA_CTL1, 0xD9);
-			regmap_write(es8389->regmap, ES8389_ADC_EN, 0x8F);
+		if ((regv & ES8389_CSM_STATE1_STATE_MASK) != ES8389_STATE_ON) {
+			regmap_write(es8389->regmap, ES8389_DAC_RESET, 0X02);
 			regmap_write(es8389->regmap, ES8389_CSM_JUMP, 0xE4);
-			regmap_write(es8389->regmap, ES8389_RESET, 0x01);
-			regmap_write(es8389->regmap, ES8389_CLK_OFF1, 0xC3);
 		}
+		regmap_write(es8389->regmap, ES8389_RESET, 0x01);
+		regmap_write(es8389->regmap, ES8389_CLK_OFF1, 0xC3);
+		regmap_write(es8389->regmap, ES8389_ADC_EN, 0x8F);
 
 		if (direction == SNDRV_PCM_STREAM_PLAYBACK) {
 			if (!es8389->version) {

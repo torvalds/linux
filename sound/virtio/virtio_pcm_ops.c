@@ -280,9 +280,6 @@ static int virtsnd_pcm_prepare(struct snd_pcm_substream *substream)
 				vss->sid);
 			return -EBADFD;
 		}
-
-		vss->buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
-		vss->hw_ptr = 0;
 	} else {
 		struct snd_pcm_runtime *runtime = substream->runtime;
 		unsigned int buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
@@ -295,6 +292,9 @@ static int virtsnd_pcm_prepare(struct snd_pcm_substream *substream)
 		if (rc)
 			return rc;
 	}
+
+	vss->buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
+	vss->hw_ptr = 0;
 
 	vss->xfer_xrun = false;
 	vss->suspended = false;
@@ -435,17 +435,26 @@ static int virtsnd_pcm_sync_stop(struct snd_pcm_substream *substream)
  *                         substream for playback.
  * @substream: Kernel ALSA substream.
  *
- * Context: Any context.
- * Return: Hardware position in frames inside [0 ... buffer_size) range.
+ * Context: Any context. Takes and releases the VirtIO substream spinlock.
+ * Return: Hardware position in frames inside [0 ... buffer_size) range, or
+ *         SNDRV_PCM_POS_XRUN if the device reported an xrun.
  */
 static snd_pcm_uframes_t
 virtsnd_pcm_pb_pointer(struct snd_pcm_substream *substream)
 {
 	struct virtio_pcm_substream *vss = snd_pcm_substream_chip(substream);
+	size_t hw_ptr;
+
+	scoped_guard(spinlock_irqsave, &vss->lock) {
+		if (vss->xfer_xrun)
+			return SNDRV_PCM_POS_XRUN;
+
+		hw_ptr = vss->hw_ptr;
+	}
 
 	return snd_pcm_indirect_playback_pointer(substream,
 		&vss->pcm_indirect,
-		vss->hw_ptr);
+		hw_ptr);
 }
 
 /**
@@ -453,17 +462,26 @@ virtsnd_pcm_pb_pointer(struct snd_pcm_substream *substream)
  *                         substream for capture.
  * @substream: Kernel ALSA substream.
  *
- * Context: Any context.
- * Return: Hardware position in frames inside [0 ... buffer_size) range.
+ * Context: Any context. Takes and releases the VirtIO substream spinlock.
+ * Return: Hardware position in frames inside [0 ... buffer_size) range, or
+ *         SNDRV_PCM_POS_XRUN if the device reported an xrun.
  */
 static snd_pcm_uframes_t
 virtsnd_pcm_cp_pointer(struct snd_pcm_substream *substream)
 {
 	struct virtio_pcm_substream *vss = snd_pcm_substream_chip(substream);
+	size_t hw_ptr;
+
+	scoped_guard(spinlock_irqsave, &vss->lock) {
+		if (vss->xfer_xrun)
+			return SNDRV_PCM_POS_XRUN;
+
+		hw_ptr = vss->hw_ptr;
+	}
 
 	return snd_pcm_indirect_capture_pointer(substream,
 		&vss->pcm_indirect,
-		vss->hw_ptr);
+		hw_ptr);
 }
 
 static void virtsnd_pcm_trans_copy(struct snd_pcm_substream *substream,

@@ -187,6 +187,8 @@ static void emu8k_pcm_timer_func(struct timer_list *t)
 	bool period_elapsed = false;
 
 	scoped_guard(spinlock, &rec->timer_lock) {
+		if (!rec->timer_running)
+			return;
 		/* update the current pointer */
 		ptr = emu8k_get_curpos(rec, 0);
 		if (ptr < rec->last_ptr)
@@ -246,6 +248,8 @@ static int emu8k_pcm_open(struct snd_pcm_substream *subs)
 static int emu8k_pcm_close(struct snd_pcm_substream *subs)
 {
 	struct snd_emu8k_pcm *rec = subs->runtime->private_data;
+
+	timer_delete_sync(&rec->timer);
 	kfree(rec);
 	subs->runtime->private_data = NULL;
 	return 0;

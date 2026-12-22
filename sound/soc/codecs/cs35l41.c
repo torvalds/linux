@@ -808,12 +808,11 @@ static int cs35l41_get_clk_config(int freq)
 	return -EINVAL;
 }
 
-static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
-					int clk_id, int source,
-					unsigned int freq, int dir)
+static int cs35l41_set_pll(struct cs35l41_private *cs35l41, int clk_id,
+			   unsigned int freq)
 {
-	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
-	int extclk_cfg, clksrc;
+	unsigned int val, pll_mask, pll_val;
+	int extclk_cfg, clksrc, ret;
 
 	switch (clk_id) {
 	case CS35L41_CLKID_SCLK:
@@ -838,6 +837,14 @@ static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
 		return -EINVAL;
 	}
 
+	pll_mask = CS35L41_PLL_OPENLOOP_MASK | CS35L41_REFCLK_FREQ_MASK |
+		   CS35L41_PLL_CLK_EN_MASK | CS35L41_PLL_CLK_SEL_MASK;
+	pll_val = (extclk_cfg << CS35L41_REFCLK_FREQ_SHIFT) |
+		  CS35L41_PLL_CLK_EN_MASK | clksrc;
+	ret = regmap_read(cs35l41->regmap, CS35L41_PLL_CLK_CTRL, &val);
+	if (!ret && (val & pll_mask) == pll_val)
+		return 0;
+
 	regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
 			   CS35L41_PLL_OPENLOOP_MASK,
 			   1 << CS35L41_PLL_OPENLOOP_SHIFT);
@@ -859,6 +866,15 @@ static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
 	return 0;
 }
 
+static int cs35l41_component_set_sysclk(struct snd_soc_component *component,
+					int clk_id, int source,
+					unsigned int freq, int dir)
+{
+	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
+
+	return cs35l41_set_pll(cs35l41, clk_id, freq);
+}
+
 static int cs35l41_dai_set_sysclk(struct snd_soc_dai *dai,
 				  int clk_id, unsigned int freq, int dir)
 {
@@ -866,7 +882,7 @@ static int cs35l41_dai_set_sysclk(struct snd_soc_dai *dai,
 	unsigned int fs1_val;
 	unsigned int fs2_val;
 	unsigned int val;
-	int fsindex;
+	int fsindex, ret;
 
 	fsindex = cs35l41_get_fs_mon_config_index(freq);
 	if (fsindex < 0) {
@@ -875,6 +891,10 @@ static int cs35l41_dai_set_sysclk(struct snd_soc_dai *dai,
 	}
 
 	dev_dbg(cs35l41->dev, "Set DAI sysclk %d\n", freq);
+
+	ret = cs35l41_set_pll(cs35l41, clk_id, freq);
+	if (ret)
+		return ret;
 
 	if (freq <= 6144000) {
 		/* Use the lookup table */

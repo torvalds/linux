@@ -823,23 +823,6 @@ static int check_delayed_register_option(struct snd_usb_audio *chip)
 
 static const struct usb_device_id usb_audio_ids[]; /* defined below */
 
-/* look for the last interface that matches with our ids and remember it */
-static void find_last_interface(struct snd_usb_audio *chip)
-{
-	struct usb_host_config *config = chip->dev->actconfig;
-	struct usb_interface *intf;
-	int i;
-
-	if (!config)
-		return;
-	for (i = 0; i < config->desc.bNumInterfaces; i++) {
-		intf = config->interface[i];
-		if (usb_match_id(intf, usb_audio_ids))
-			chip->last_iface = intf->altsetting[0].desc.bInterfaceNumber;
-	}
-	usb_audio_dbg(chip, "Found last interface = %d\n", chip->last_iface);
-}
-
 /* look for the corresponding quirk */
 static const struct snd_usb_audio_quirk *
 get_alias_quirk(struct usb_interface *intf, unsigned int id)
@@ -862,6 +845,62 @@ get_alias_quirk(struct usb_interface *intf, unsigned int id)
 				p->driver_info;
 	}
 	return NULL;
+}
+
+/*
+ * return the quirk for intf: the alias ID's quirk if a quirk alias
+ * applies, otherwise the one from the matched usb_id
+ */
+static const struct snd_usb_audio_quirk *
+get_iface_quirk(struct usb_interface *intf, const struct usb_device_id *usb_id,
+		bool alias, unsigned int id)
+{
+	if (alias)
+		return get_alias_quirk(intf, id);
+	return (const struct snd_usb_audio_quirk *)usb_id->driver_info;
+}
+
+/*
+ * return 0 if the quirk allows probing interface ifnum, or the error
+ * usb_audio_probe() should return
+ */
+static int check_quirk_ifnum(const struct snd_usb_audio_quirk *quirk,
+			     int ifnum)
+{
+	if (!quirk)
+		return 0;
+	if (quirk->ifnum >= 0 && ifnum != quirk->ifnum)
+		return -ENXIO;
+	if (quirk->ifnum == QUIRK_NODEV_INTERFACE)
+		return -ENODEV;
+	return 0;
+}
+
+/*
+ * look for the last interface that we will probe and remember it;
+ * alias says whether chip->usb_id comes from a quirk alias
+ */
+static void find_last_interface(struct snd_usb_audio *chip, bool alias)
+{
+	struct usb_host_config *config = chip->dev->actconfig;
+	const struct snd_usb_audio_quirk *quirk;
+	const struct usb_device_id *match;
+	struct usb_interface *intf;
+	int i, ifnum;
+
+	if (!config)
+		return;
+	for (i = 0; i < config->desc.bNumInterfaces; i++) {
+		intf = config->interface[i];
+		match = usb_match_id(intf, usb_audio_ids);
+		if (!match)
+			continue;
+		ifnum = intf->altsetting[0].desc.bInterfaceNumber;
+		quirk = get_iface_quirk(intf, match, alias, chip->usb_id);
+		if (!check_quirk_ifnum(quirk, ifnum))
+			chip->last_iface = ifnum;
+	}
+	usb_audio_dbg(chip, "Found last interface = %d\n", chip->last_iface);
 }
 
 /* register card if we reach to the last interface or to the specified
@@ -930,24 +969,23 @@ static int usb_audio_probe(struct usb_interface *intf,
 			   const struct usb_device_id *usb_id)
 {
 	struct usb_device *dev = interface_to_usbdev(intf);
-	const struct snd_usb_audio_quirk *quirk =
-		(const struct snd_usb_audio_quirk *)usb_id->driver_info;
+	const struct snd_usb_audio_quirk *quirk;
 	struct snd_usb_audio *chip;
 	int i, err;
 	struct usb_host_interface *alts;
 	int ifnum;
+	bool alias;
 	u32 id;
 
 	alts = &intf->altsetting[0];
 	ifnum = get_iface_desc(alts)->bInterfaceNumber;
 	id = USB_ID(le16_to_cpu(dev->descriptor.idVendor),
 		    le16_to_cpu(dev->descriptor.idProduct));
-	if (get_alias_id(dev, &id))
-		quirk = get_alias_quirk(intf, id);
-	if (quirk && quirk->ifnum >= 0 && ifnum != quirk->ifnum)
-		return -ENXIO;
-	if (quirk && quirk->ifnum == QUIRK_NODEV_INTERFACE)
-		return -ENODEV;
+	alias = get_alias_id(dev, &id);
+	quirk = get_iface_quirk(intf, usb_id, alias, id);
+	err = check_quirk_ifnum(quirk, ifnum);
+	if (err < 0)
+		return err;
 
 	err = snd_usb_apply_boot_quirk(dev, intf, quirk, id);
 	if (err < 0)
@@ -1004,7 +1042,7 @@ static int usb_audio_probe(struct usb_interface *intf,
 			err = -ENODEV;
 			goto __error;
 		}
-		find_last_interface(chip);
+		find_last_interface(chip, alias);
 	}
 
 	if (chip->num_interfaces >= MAX_CARD_INTERFACES) {
@@ -1148,6 +1186,12 @@ int snd_usb_lock_shutdown(struct snd_usb_audio *chip)
 	int err;
 
 	snd_refcount_get(&chip->usage_count);
+	/*
+	 * Order the usage_count increment before reading shutdown.
+	 * Pairs with atomic_inc_return(&chip->shutdown) in
+	 * __usb_audio_disconnect().
+	 */
+	smp_mb__after_atomic();
 	if (atomic_read(&chip->shutdown)) {
 		err = -EIO;
 		goto error;

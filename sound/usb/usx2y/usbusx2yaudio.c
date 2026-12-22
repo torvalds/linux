@@ -522,7 +522,6 @@ static int usx2y_urbs_start(struct snd_usx2y_substream *subs)
 				if (!i)
 					usx2y->wait_iso_frame = urb->start_frame;
 			}
-			urb->transfer_flags = 0;
 		} else {
 			atomic_set(&subs->state, STATE_STARTING1);
 			break;

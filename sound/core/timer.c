@@ -1838,7 +1838,7 @@ static int snd_timer_user_tselect(struct file *file,
 	struct snd_timer_user *tu;
 	struct snd_timer_select tselect;
 	char str[32];
-	int err = 0;
+	int err;
 
 	tu = file->private_data;
 	if (tu->timeri) {
@@ -1846,18 +1846,15 @@ static int snd_timer_user_tselect(struct file *file,
 		snd_timer_instance_free(tu->timeri);
 		tu->timeri = NULL;
 	}
-	if (copy_from_user(&tselect, _tselect, sizeof(tselect))) {
-		err = -EFAULT;
-		goto __err;
-	}
-	sprintf(str, "application %i", current->pid);
+	if (copy_from_user(&tselect, _tselect, sizeof(tselect)))
+		return -EFAULT;
+
+	scnprintf(str, sizeof(str), "application %i", current->pid);
 	if (tselect.id.dev_class != SNDRV_TIMER_CLASS_SLAVE)
 		tselect.id.dev_sclass = SNDRV_TIMER_SCLASS_APPLICATION;
 	tu->timeri = snd_timer_instance_new(str);
-	if (!tu->timeri) {
-		err = -ENOMEM;
-		goto __err;
-	}
+	if (!tu->timeri)
+		return -ENOMEM;
 
 	tu->timeri->flags |= SNDRV_TIMER_IFLG_FAST;
 	tu->timeri->callback = tu->tread
@@ -1872,7 +1869,6 @@ static int snd_timer_user_tselect(struct file *file,
 		tu->timeri = NULL;
 	}
 
-      __err:
 	return err;
 }
 
@@ -2434,6 +2430,21 @@ static int snd_timer_user_fasync(int fd, struct file * file, int on)
 	return snd_fasync_helper(fd, file, on, &tu->fasync);
 }
 
+static long snd_timer_user_read_unit(struct snd_timer_user *tu)
+{
+	switch (tu->tread) {
+	case TREAD_FORMAT_TIME64:
+		return sizeof(struct snd_timer_tread64);
+	case TREAD_FORMAT_TIME32:
+		return sizeof(struct snd_timer_tread32);
+	case TREAD_FORMAT_NONE:
+		return sizeof(struct snd_timer_read);
+	default:
+		WARN_ONCE(1, "Corrupt snd_timer_user\n");
+		return -ENOTSUPP;
+	}
+}
+
 static ssize_t snd_timer_user_read(struct file *file, char __user *buffer,
 				   size_t count, loff_t *offset)
 {
@@ -2445,25 +2456,19 @@ static ssize_t snd_timer_user_read(struct file *file, char __user *buffer,
 	int err = 0;
 
 	tu = file->private_data;
-	switch (tu->tread) {
-	case TREAD_FORMAT_TIME64:
-		unit = sizeof(struct snd_timer_tread64);
-		break;
-	case TREAD_FORMAT_TIME32:
-		unit = sizeof(struct snd_timer_tread32);
-		break;
-	case TREAD_FORMAT_NONE:
-		unit = sizeof(struct snd_timer_read);
-		break;
-	default:
-		WARN_ONCE(1, "Corrupt snd_timer_user\n");
-		return -ENOTSUPP;
-	}
-
 	mutex_lock(&tu->ioctl_lock);
 	spin_lock_irq(&tu->qlock);
-	while ((long)count - result >= unit) {
-		while (!tu->qused) {
+	for (;;) {
+		/* tu->tread can change whenever ioctl_lock is dropped below */
+		unit = snd_timer_user_read_unit(tu);
+		if (unit < 0) {
+			err = unit;
+			break;
+		}
+		if ((long)count - result < unit)
+			break;
+
+		if (!tu->qused) {
 			wait_queue_entry_t wait;
 
 			if ((file->f_flags & O_NONBLOCK) != 0 || result > 0) {
@@ -2491,6 +2496,7 @@ static ssize_t snd_timer_user_read(struct file *file, char __user *buffer,
 				err = -ERESTARTSYS;
 				goto _error;
 			}
+			continue;
 		}
 
 		qhead = tu->qhead++;

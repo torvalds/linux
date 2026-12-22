@@ -56,6 +56,7 @@ static const struct sof_dev_desc lnl_desc = {
 	.nocodec_tplg_filename = "sof-lnl-nocodec.tplg",
 	.ops = &sof_lnl_ops,
 	.ops_init = sof_lnl_ops_init,
+	.ops_free = hda_ops_free,
 };
 
 /* PCI IDs */

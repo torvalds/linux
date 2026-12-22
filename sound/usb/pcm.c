@@ -697,6 +697,7 @@ static int snd_usb_pcm_prepare(struct snd_pcm_substream *substream)
 		return ret;
 	else if (ret > 0)
 		snd_usb_set_format_quirk(subs, subs->cur_audiofmt);
+	snd_usb_set_pkt_offset_quirk(subs);
 	ret = 0;
 
 	/* reset the pointer */
@@ -1343,6 +1344,8 @@ static void retire_capture_urb(struct snd_usb_substream *subs,
 					     i, bytes, urb->iso_frame_desc[i].length);
 			continue;
 		}
+		/* the bytes skipped by pkt_offset_adj are not frames */
+		bytes -= min(subs->pkt_offset_adj, bytes);
 		if (subs->stream_offset_adj > 0) {
 			unsigned int adj = min(subs->stream_offset_adj, bytes);
 			cp += adj;
@@ -1545,6 +1548,7 @@ static int prepare_playback_urb(struct snd_usb_substream *subs,
 	unsigned int frames, bytes;
 	int counts;
 	unsigned int transfer_done, frame_limit, avail = 0;
+	unsigned int extra = subs->tx_length_quirk ? sizeof(__le32) : 0;
 	int i, stride, period_elapsed = 0;
 
 	stride = ep->stride;
@@ -1577,7 +1581,7 @@ static int prepare_playback_urb(struct snd_usb_substream *subs,
 			 * never carry more than the whole buffer.
 			 */
 			if (counts < 0 ||
-			    (frames + counts) * stride > ctx->buffer_size ||
+			    (frames + counts) * stride + (i + 1) * extra > ctx->buffer_size ||
 			    (frames + counts) * stride > subs->buffer_bytes)
 				break;
 			/* set up descriptor */
@@ -1602,7 +1606,8 @@ static int prepare_playback_urb(struct snd_usb_substream *subs,
 						transfer_done = 0;
 					}
 					i++;
-					if (i < ctx->packets) {
+					if (i < ctx->packets &&
+					    frames * stride + (i + 1) * extra <= ctx->buffer_size) {
 						/* add a transfer delimiter */
 						urb->iso_frame_desc[i].offset =
 							frames * stride;

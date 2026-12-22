@@ -105,17 +105,18 @@ int snd_emux_register(struct snd_emux *emu, struct snd_card *card, int index, ch
 	if (emu->sflist == NULL)
 		return -ENOMEM;
 
-	err = snd_emux_init_hwdep(emu);
-	if (err < 0)
-		return err;
-
 	snd_emux_init_voices(emu);
 
-	snd_emux_init_seq(emu, card, index);
+	if (snd_emux_init_seq(emu, card, index) < 0)
+		return -ENODEV;
 #if IS_ENABLED(CONFIG_SND_SEQUENCER_OSS)
 	snd_emux_init_seq_oss(emu);
 #endif
 	snd_emux_init_virmidi(emu, card);
+
+	err = snd_emux_init_hwdep(emu);
+	if (err < 0)
+		return err;
 
 	snd_emux_proc_init(emu, card, index);
 	return 0;

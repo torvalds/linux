@@ -1306,8 +1306,7 @@ int amd_sof_acp_probe(struct snd_sof_dev *sdev)
 	ret = amd_sof_sdw_probe(sdev);
 	if (ret < 0) {
 		dev_err(sdev->dev, "error: SoundWire probe error\n");
-		free_irq(sdev->ipc_irq, sdev);
-		return ret;
+		goto free_ipc_irq;
 	}
 
 skip_soundwire:
@@ -1586,6 +1585,12 @@ int amd_sof_acp7x_suspend(struct snd_sof_dev *sdev, u32 target_state)
 
 	acp_data = sdev->pdata->hw_pdata;
 
+	/* snd_sof_prepare() can't detect S4 if FW crashed; reload from disk */
+	if (acp_data->asp_carveout_base &&
+	    (sdev->fw_state == SOF_FW_CRASHED ||
+	     sdev->fw_state == SOF_FW_BOOT_FAILED))
+		acp_data->fw_code_carveout_addr = 0;
+
 	if (acp_data->is_sdw_dev && check_acp_sdw_enable_status(sdev)) {
 		snd_sof_dsp_write(sdev, ACP_DSP_BAR, ACP7X_ZSC_DSP_CTRL, 1);
 		return acp_dsp_reset(sdev);
@@ -1655,6 +1660,11 @@ int amd_sof_acp7x_resume(struct snd_sof_dev *sdev)
 	int ret;
 
 	acp_data = sdev->pdata->hw_pdata;
+
+	/* Carveout is unpowered in S4/S5; force a full firmware reload */
+	if (acp_data->asp_carveout_base &&
+	    sdev->system_suspend_target > SOF_SUSPEND_S3)
+		acp_data->fw_code_carveout_addr = 0;
 
 	if (acp_data->sdw_en_stat) {
 		snd_sof_dsp_write(sdev, ACP_DSP_BAR, ACP7X_ZSC_DSP_CTRL, 0);

@@ -510,7 +510,7 @@ struct snd_soc_dapm_path {
 
 	struct list_head list_node[2];
 	struct list_head list_kcontrol;
-	struct list_head list;
+	struct list_head path_list;
 };
 
 /* dapm widget */
@@ -518,7 +518,7 @@ struct snd_soc_dapm_widget {
 	enum snd_soc_dapm_type id;
 	const char *name;			/* widget name */
 	const char *sname;			/* stream name */
-	struct list_head list;
+	struct list_head widget_list;
 	struct snd_soc_dapm_context *dapm;
 
 	void *priv;				/* widget specific data */
@@ -562,7 +562,7 @@ struct snd_soc_dapm_widget {
 	/* used during DAPM updates */
 	struct list_head work_list;
 	struct list_head power_list;
-	struct list_head dirty;
+	struct list_head dapm_dirty_list;
 	int endpoints[2];
 
 	struct clk *clk;

@@ -64,7 +64,8 @@ int aoa_snd_device_new(enum snd_device_type type,
 	struct snd_card *card = aoa_get_card();
 	int err;
 
-	if (!card) return -ENOMEM;
+	if (!card)
+		return -ENODEV;
 
 	err = snd_device_new(card, type, device_data, ops);
 	if (err) {

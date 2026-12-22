@@ -136,7 +136,7 @@ static int hda_acpi_init(struct hda_acpi *hda)
 
 	sname = hda->data->short_name ? hda->data->short_name : KBUILD_MODNAME;
 
-	if (strlen(sname) > sizeof(card->shortname))
+	if (strlen(sname) >= sizeof(card->shortname))
 		dev_info(dev, "truncating shortname for card %s\n", sname);
 	strscpy(card->shortname, sname);
 
@@ -166,7 +166,7 @@ static void hda_acpi_probe_work(struct work_struct *work)
 	if (err < 0)
 		return;
 
-	err = snd_card_register(chip->card);
+	err = snd_hda_card_register(&chip->bus);
 	if (err < 0)
 		return;
 

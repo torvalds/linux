@@ -208,6 +208,11 @@ static int omap_abe_dmic_init(struct snd_soc_pcm_runtime *rtd)
 				ARRAY_SIZE(dmic_audio_map));
 }
 
+static void omap_abe_of_node_put(void *np)
+{
+	of_node_put(np);
+}
+
 static int omap_abe_probe(struct platform_device *pdev)
 {
 	struct device_node *node = pdev->dev.of_node;
@@ -248,6 +253,11 @@ static int omap_abe_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
+	ret = devm_add_action_or_reset(&pdev->dev, omap_abe_of_node_put,
+				       dai_node);
+	if (ret)
+		return ret;
+
 	priv->dai_links[0].name = "DMIC";
 	priv->dai_links[0].stream_name = "TWL6040";
 	priv->dai_links[0].cpus = link0_cpus;
@@ -263,6 +273,11 @@ static int omap_abe_probe(struct platform_device *pdev)
 
 	dai_node = of_parse_phandle(node, "ti,dmic", 0);
 	if (dai_node) {
+		ret = devm_add_action_or_reset(&pdev->dev, omap_abe_of_node_put,
+					       dai_node);
+		if (ret)
+			return ret;
+
 		num_links = 2;
 		priv->dai_links[1].name = "TWL6040";
 		priv->dai_links[1].stream_name = "DMIC Capture";

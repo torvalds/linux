@@ -54,7 +54,7 @@ struct snd_soc_dapm_context {
 
 	/* used during DAPM updates */
 	enum snd_soc_bias_level target_bias_level;
-	struct list_head list;
+	struct list_head dapm_list;
 
 	struct snd_soc_dapm_widget *wcache_sink;
 	struct snd_soc_dapm_widget *wcache_source;
@@ -219,7 +219,7 @@ EXPORT_SYMBOL_GPL(snd_soc_dapm_to_component);
 
 static bool dapm_dirty_widget(struct snd_soc_dapm_widget *w)
 {
-	return !list_empty(&w->dirty);
+	return !list_empty(&w->dapm_dirty_list);
 }
 
 static void dapm_mark_dirty(struct snd_soc_dapm_widget *w, const char *reason)
@@ -231,7 +231,7 @@ static void dapm_mark_dirty(struct snd_soc_dapm_widget *w, const char *reason)
 	if (!dapm_dirty_widget(w)) {
 		dev_vdbg(dev, "Marking %s dirty due to %s\n",
 			 w->name, reason);
-		list_add_tail(&w->dirty, &w->dapm->card->dapm_dirty);
+		list_add_tail(&w->dapm_dirty_list, &w->dapm->card->dapm_dirty_list_head);
 	}
 }
 
@@ -652,7 +652,7 @@ static int dapm_add_path(
 	path->node[SND_SOC_DAPM_DIR_OUT] = wsink;
 
 	path->connected = connected;
-	INIT_LIST_HEAD(&path->list);
+	INIT_LIST_HEAD(&path->path_list);
 	INIT_LIST_HEAD(&path->list_kcontrol);
 
 	if (wsource->is_supply || wsink->is_supply)
@@ -691,7 +691,7 @@ static int dapm_add_path(
 		}
 	}
 
-	list_add(&path->list, &dapm->card->paths);
+	list_add(&path->path_list, &dapm->card->path_list_head);
 
 	dapm_for_each_direction(dir)
 		list_add(&path->list_node[dir], &path->node[dir]->edges[dir]);
@@ -1023,11 +1023,11 @@ static struct snd_soc_dapm_widget *
 dapm_wcache_lookup(struct snd_soc_dapm_widget *w, const char *name)
 {
 	if (w) {
-		struct list_head *wlist = &w->dapm->card->widgets;
+		struct list_head *wlist = &w->dapm->card->widget_list_head;
 		const int depth = 2;
 		int i = 0;
 
-		list_for_each_entry_from(w, wlist, list) {
+		list_for_each_entry_from(w, wlist, widget_list) {
 			if (!strcmp(name, w->name))
 				return w;
 
@@ -1907,11 +1907,14 @@ static void dapm_seq_run_coalesced(struct snd_soc_card *card,
 		WARN_ON(reg != w->reg || dapm != w->dapm);
 		w->power = w->new_power;
 
-		mask |= w->mask << w->shift;
-		if (w->power)
-			value |= w->on_val << w->shift;
-		else
-			value |= w->off_val << w->shift;
+		/* Widgets without a register can use shift for other data */
+		if (reg >= 0) {
+			mask |= w->mask << w->shift;
+			if (w->power)
+				value |= w->on_val << w->shift;
+			else
+				value |= w->off_val << w->shift;
+		}
 
 		dapm_pop_dbg(dev,
 			"pop test : Queue %s: reg=0x%x, 0x%x/0x%x\n",
@@ -2292,7 +2295,7 @@ static int dapm_power_widgets(struct snd_soc_card *card, int event,
 	 * that new widgets may be added to the dirty list while we
 	 * iterate.
 	 */
-	list_for_each_entry(w, &card->dapm_dirty, dirty) {
+	list_for_each_entry(w, &card->dapm_dirty_list_head, dapm_dirty_list) {
 		dapm_power_one_widget(w, &up_list, &down_list);
 	}
 
@@ -2303,7 +2306,7 @@ static int dapm_power_widgets(struct snd_soc_card *card, int event,
 			/* These widgets always need to be powered */
 			break;
 		default:
-			list_del_init(&w->dirty);
+			list_del_init(&w->dapm_dirty_list);
 			break;
 		}
 
@@ -2857,7 +2860,7 @@ static void dapm_free_path(struct snd_soc_dapm_path *path)
 	list_del(&path->list_node[SND_SOC_DAPM_DIR_IN]);
 	list_del(&path->list_node[SND_SOC_DAPM_DIR_OUT]);
 	list_del(&path->list_kcontrol);
-	list_del(&path->list);
+	list_del(&path->path_list);
 	kfree(path);
 }
 
@@ -2876,8 +2879,8 @@ void snd_soc_dapm_free_widget(struct snd_soc_dapm_widget *w)
 	if (!w)
 		return;
 
-	list_del(&w->list);
-	list_del(&w->dirty);
+	list_del(&w->widget_list);
+	list_del(&w->dapm_dirty_list);
 	/*
 	 * remove source and sink paths associated to this widget.
 	 * While removing the path, remove reference to it from both
@@ -2890,20 +2893,18 @@ void snd_soc_dapm_free_widget(struct snd_soc_dapm_widget *w)
 
 	dapm_debugfs_free_widget(w);
 
-	if (w->dapm) {
-		if (w->dapm->card) {
-			for_each_card_dapms(w->dapm->card, d) {
-				if (d->wcache_sink == w)
-					d->wcache_sink = NULL;
-				if (d->wcache_source == w)
-					d->wcache_source = NULL;
-			}
-		} else {
-			if (w->dapm->wcache_sink == w)
-				w->dapm->wcache_sink = NULL;
-			if (w->dapm->wcache_source == w)
-				w->dapm->wcache_source = NULL;
+	if (w->dapm->card) {
+		for_each_card_dapms(w->dapm->card, d) {
+			if (d->wcache_sink == w)
+				d->wcache_sink = NULL;
+			if (d->wcache_source == w)
+				d->wcache_source = NULL;
 		}
+	} else {
+		if (w->dapm->wcache_sink == w)
+			w->dapm->wcache_sink = NULL;
+		if (w->dapm->wcache_source == w)
+			w->dapm->wcache_source = NULL;
 	}
 
 	kfree(w->kcontrols);
@@ -3169,38 +3170,40 @@ static int snd_soc_dapm_add_route(struct snd_soc_dapm_context *dapm,
 	 */
 	for_each_card_widgets(dapm->card, w) {
 		if (!wsink && !(strcmp(w->name, sink))) {
-			wtsink = w;
 			if (w->dapm == dapm) {
 				wsink = w;
 				if (wsource)
 					break;
+			} else {
+				wtsink = w;
+				sink_ref++;
 			}
-			sink_ref++;
-			if (sink_ref > 1)
-				dev_warn(dev,
-					"ASoC: sink widget %s overwritten\n",
-					w->name);
 			continue;
 		}
 		if (!wsource && !(strcmp(w->name, source))) {
-			wtsource = w;
 			if (w->dapm == dapm) {
 				wsource = w;
 				if (wsink)
 					break;
+			} else {
+				wtsource = w;
+				source_ref++;
 			}
-			source_ref++;
-			if (source_ref > 1)
-				dev_warn(dev,
-					"ASoC: source widget %s overwritten\n",
-					w->name);
 		}
 	}
 	/* use widget from another DAPM context if not found from this */
-	if (!wsink)
+	if (!wsink) {
+		if (sink_ref > 1)
+			dev_warn(dev, "ASoC: sink widget %s overwritten\n",
+				 wtsink->name);
 		wsink = wtsink;
-	if (!wsource)
+	}
+	if (!wsource) {
+		if (source_ref > 1)
+			dev_warn(dev, "ASoC: source widget %s overwritten\n",
+				 wtsource->name);
 		wsource = wtsource;
+	}
 
 	ret = -ENODEV;
 	if (!wsource)
@@ -3257,7 +3260,7 @@ static int snd_soc_dapm_del_route(struct snd_soc_dapm_context *dapm,
 	}
 
 	path = NULL;
-	list_for_each_entry(p, &dapm->card->paths, list) {
+	list_for_each_entry(p, &dapm->card->path_list_head, path_list) {
 		if (strcmp(p->source->name, source) != 0)
 			continue;
 		if (strcmp(p->sink->name, sink) != 0)
@@ -3908,10 +3911,10 @@ snd_soc_dapm_new_control_unlocked(struct snd_soc_dapm_context *dapm,
 	}
 
 	w->dapm = dapm;
-	INIT_LIST_HEAD(&w->list);
-	INIT_LIST_HEAD(&w->dirty);
+	INIT_LIST_HEAD(&w->widget_list);
+	INIT_LIST_HEAD(&w->dapm_dirty_list);
 	/* see for_each_card_widgets */
-	list_add_tail(&w->list, &dapm->card->widgets);
+	list_add_tail(&w->widget_list, &dapm->card->widget_list_head);
 
 	dapm_for_each_direction(dir) {
 		INIT_LIST_HEAD(&w->edges[dir]);
@@ -4964,7 +4967,7 @@ void snd_soc_dapm_free(struct snd_soc_dapm_context *dapm)
 {
 	dapm_debugfs_cleanup(dapm);
 	dapm_free_widgets(dapm);
-	list_del(&dapm->list);
+	list_del(&dapm->dapm_list);
 }
 
 void snd_soc_dapm_init(struct snd_soc_dapm_context *dapm,
@@ -4978,9 +4981,9 @@ void snd_soc_dapm_init(struct snd_soc_dapm_context *dapm,
 	if (component)
 		dapm->idle_bias		= component->driver->idle_bias_on;
 
-	INIT_LIST_HEAD(&dapm->list);
+	INIT_LIST_HEAD(&dapm->dapm_list);
 	/* see for_each_card_dapms */
-	list_add(&dapm->list, &card->dapm_list);
+	list_add(&dapm->dapm_list, &card->dapm_list_head);
 }
 
 static void dapm_shutdown(struct snd_soc_dapm_context *dapm)

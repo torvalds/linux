@@ -1759,6 +1759,15 @@ static struct port_info {
 	/* Roland INTEGRA-7 */
 	ROLAND_SYNTH_PORT(0x0582, 0x015b, 0, "%s Synth", 128),
 	CONTROL_PORT(0x0582, 0x015b, 1, "%s Control"),
+	/* Roland FANTOM-6/7/8 */
+	PORT_INFO(0x0582, 0x0220, 0, "%s Synth", 0,
+		  SNDRV_SEQ_PORT_TYPE_MIDI_GENERIC |
+		  SNDRV_SEQ_PORT_TYPE_MIDI_GM2 |
+		  SNDRV_SEQ_PORT_TYPE_HARDWARE |
+		  SNDRV_SEQ_PORT_TYPE_SYNTHESIZER),
+	CONTROL_PORT(0x0582, 0x0220, 1, "%s DAW CTRL"),
+	EXTERNAL_PORT(0x0582, 0x0220, 2, "%s MIDI 1"),
+	EXTERNAL_PORT(0x0582, 0x0220, 3, "%s MIDI 2"),
 	/* M-Audio MidiSport 8x8 */
 	CONTROL_PORT(0x0763, 0x1031, 8, "%s Control"),
 	CONTROL_PORT(0x0763, 0x1033, 8, "%s Control"),
@@ -2283,8 +2292,19 @@ static int snd_usbmidi_detect_roland(struct snd_usb_midi *umidi,
 		    cs_desc[3] == 0x02) {
 			if (cs_desc[4] > 0x10 || cs_desc[5] > 0x10)
 				continue;
-			endpoint->in_cables  = (1 << cs_desc[4]) - 1;
-			endpoint->out_cables = (1 << cs_desc[5]) - 1;
+			/*
+			 * Roland FANTOM-6/7/8 reports only 1 in / 1 out in its
+			 * vendor descriptor, while actually providing 3 in and
+			 * 4 out MIDI cables.
+			 */
+			if (umidi->usb_id == USB_ID(0x0582, 0x0220) &&
+			    cs_desc[4] == 1 && cs_desc[5] == 1) {
+				endpoint->in_cables  = 0x0007;
+				endpoint->out_cables = 0x000f;
+			} else {
+				endpoint->in_cables  = (1 << cs_desc[4]) - 1;
+				endpoint->out_cables = (1 << cs_desc[5]) - 1;
+			}
 			return snd_usbmidi_detect_endpoints(umidi, endpoint, 1);
 		} else if (cs_desc[0] >= 7 &&
 			   cs_desc[1] == USB_DT_CS_INTERFACE &&

@@ -22,12 +22,20 @@ static struct snd_soc_jack_pin soc_jack_pins[] = {
 		.mask   = SND_JACK_HEADPHONE,
 	},
 	{
+		.pin    = "cs42l45 OT 44 LineOut Stereo",
+		.mask   = SND_JACK_LINEOUT,
+	},
+	{
 		.pin    = "cs42l45 OT 45 Headset",
 		.mask   = SND_JACK_HEADPHONE,
 	},
 	{
 		.pin    = "cs42l45 IT 31 Microphone",
 		.mask   = SND_JACK_MICROPHONE,
+	},
+	{
+		.pin    = "cs42l45 IT 32 LineIn Stereo",
+		.mask   = SND_JACK_LINEIN,
 	},
 	{
 		.pin    = "cs42l45 IT 33 Headset",
@@ -49,7 +57,8 @@ int asoc_sdw_cs42l45_hs_rtd_init(struct snd_soc_pcm_runtime *rtd, struct snd_soc
 		return -ENOMEM;
 
 	ret = snd_soc_card_jack_new_pins(card, "Jack", SND_JACK_MECHANICAL |
-					 SND_JACK_HEADSET | SND_JACK_LINEOUT, jack,
+					 SND_JACK_HEADSET | SND_JACK_LINEOUT |
+					 SND_JACK_LINEIN, jack,
 					 soc_jack_pins, ARRAY_SIZE(soc_jack_pins));
 	if (ret) {
 		dev_err(card->dev, "Failed to create jack: %d\n", ret);

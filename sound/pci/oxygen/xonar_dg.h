@@ -30,7 +30,7 @@ struct dg {
 	/* output select: headphone/speakers */
 	unsigned char output_sel;
 	/* volumes for all capture sources */
-	char input_vol[4][2];
+	s8 input_vol[4][2];
 	/* input select: mic/fp mic/line/aux */
 	unsigned char input_sel;
 };

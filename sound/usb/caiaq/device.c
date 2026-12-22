@@ -457,6 +457,7 @@ static int create_card(struct usb_device *usb_dev,
 	spin_lock_init(&cdev->spinlock);
 	spin_lock_init(&cdev->midi_lock);
 	mutex_init(&cdev->ep1_out_mutex);
+	mutex_init(&cdev->stream_mutex);
 
 	*cardp = card;
 	return 0;

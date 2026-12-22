@@ -48,7 +48,7 @@
 #define AUD2HTX_MAXBURST         0x10
 
 /**
- * fsl_aud2htx: AUD2HTX private data
+ * struct fsl_aud2htx: AUD2HTX private data
  *
  * @pdev: platform device pointer
  * @regmap: regmap handler

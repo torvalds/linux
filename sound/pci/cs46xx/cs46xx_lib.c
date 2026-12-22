@@ -303,16 +303,22 @@ static void snd_cs46xx_ac97_write(struct snd_ac97 *ac97,
 
 int snd_cs46xx_download(struct snd_cs46xx *chip,
 			u32 *src,
-                        unsigned long offset,
-                        unsigned long len)
+			unsigned long offset,
+			unsigned long len)
 {
+	struct snd_cs46xx_region *region;
 	void __iomem *dst;
-	unsigned int bank = offset >> 16;
+	unsigned long bank = offset >> 16;
 	offset = offset & 0xffff;
 
 	if (snd_BUG_ON((offset & 3) || (len & 3)))
 		return -EINVAL;
-	dst = chip->region.idx[bank+1].remap_addr + offset;
+	if (bank >= ARRAY_SIZE(chip->region.idx) - 1)
+		return -EINVAL;
+	region = &chip->region.idx[bank + 1];
+	if (len > region->size || offset > region->size - len)
+		return -EINVAL;
+	dst = region->remap_addr + offset;
 	len /= sizeof(u32);
 
 	/* writel already converts 32-bit value to right endianness */
@@ -462,16 +468,22 @@ static int load_firmware(struct snd_cs46xx *chip,
 }
 
 int snd_cs46xx_clear_BA1(struct snd_cs46xx *chip,
-                         unsigned long offset,
-                         unsigned long len) 
+			 unsigned long offset,
+			 unsigned long len)
 {
+	struct snd_cs46xx_region *region;
 	void __iomem *dst;
-	unsigned int bank = offset >> 16;
+	unsigned long bank = offset >> 16;
 	offset = offset & 0xffff;
 
 	if (snd_BUG_ON((offset & 3) || (len & 3)))
 		return -EINVAL;
-	dst = chip->region.idx[bank+1].remap_addr + offset;
+	if (bank >= ARRAY_SIZE(chip->region.idx) - 1)
+		return -EINVAL;
+	region = &chip->region.idx[bank + 1];
+	if (len > region->size || offset > region->size - len)
+		return -EINVAL;
+	dst = region->remap_addr + offset;
 	len /= sizeof(u32);
 
 	/* writel already converts 32-bit value to right endianness */
@@ -1242,7 +1254,10 @@ static int snd_cs46xx_capture_hw_params(struct snd_pcm_substream *substream,
 #ifdef CONFIG_SND_CS46XX_NEW_DSP
 	cs46xx_dsp_pcm_ostream_set_period (chip, params_period_bytes(hw_params));
 #endif
-	if (runtime->periods == CS46XX_FRAGS) {
+	if (params_periods(hw_params) == CS46XX_FRAGS &&
+	    params_buffer_bytes(hw_params) ==
+	    params_period_bytes(hw_params) * CS46XX_FRAGS &&
+	    params_buffer_bytes(hw_params) <= chip->capt.hw_buf.bytes) {
 		if (runtime->dma_area != chip->capt.hw_buf.area)
 			snd_pcm_lib_free_pages(substream);
 		snd_pcm_set_runtime_buffer(substream, &chip->capt.hw_buf);

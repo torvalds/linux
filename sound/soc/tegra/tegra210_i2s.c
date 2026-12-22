@@ -1131,6 +1131,10 @@ static int tegra210_i2s_probe(struct platform_device *pdev)
 		tegra210_i2s_dais[id].capture.channels_max = i2s->soc_data->max_ch;
 	}
 
+	err = devm_pm_runtime_enable(dev);
+	if (err)
+		return err;
+
 	err = devm_snd_soc_register_component(dev, i2s->soc_data->i2s_cmpnt,
 					      tegra210_i2s_dais,
 					      ARRAY_SIZE(tegra210_i2s_dais));
@@ -1138,14 +1142,7 @@ static int tegra210_i2s_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, err,
 				     "can't register I2S component\n");
 
-	pm_runtime_enable(dev);
-
 	return 0;
-}
-
-static void tegra210_i2s_remove(struct platform_device *pdev)
-{
-	pm_runtime_disable(&pdev->dev);
 }
 
 static const struct dev_pm_ops tegra210_i2s_pm_ops = {
@@ -1192,7 +1189,6 @@ static struct platform_driver tegra210_i2s_driver = {
 		.pm = pm_ptr(&tegra210_i2s_pm_ops),
 	},
 	.probe = tegra210_i2s_probe,
-	.remove = tegra210_i2s_remove,
 };
 module_platform_driver(tegra210_i2s_driver)
 

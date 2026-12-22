@@ -888,8 +888,8 @@ static int kmb_plat_dai_probe(struct platform_device *pdev)
 	} else {
 		kmb_i2s->play_dma_data.addr = res->start + I2S_TXDMA;
 		kmb_i2s->capture_dma_data.addr = res->start + I2S_RXDMA;
-		ret = snd_dmaengine_pcm_register(&pdev->dev,
-						 NULL, 0);
+		ret = devm_snd_dmaengine_pcm_register(&pdev->dev,
+						      NULL, 0);
 		if (ret) {
 			dev_err(&pdev->dev, "could not register dmaengine: %d\n",
 				ret);

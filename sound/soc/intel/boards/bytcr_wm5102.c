@@ -375,6 +375,13 @@ static int byt_wm5102_init(struct snd_soc_pcm_runtime *runtime)
 	return 0;
 }
 
+static void byt_wm5102_exit(struct snd_soc_pcm_runtime *runtime)
+{
+	struct snd_soc_component *component = snd_soc_rtd_to_codec(runtime, 0)->component;
+
+	snd_soc_component_set_jack(component, NULL, NULL);
+}
+
 static int byt_wm5102_codec_fixup(struct snd_soc_pcm_runtime *rtd,
 				  struct snd_pcm_hw_params *params)
 {
@@ -490,6 +497,7 @@ static struct snd_soc_dai_link byt_wm5102_dais[] = {
 						| SND_SOC_DAIFMT_CBC_CFC,
 		.be_hw_params_fixup = byt_wm5102_codec_fixup,
 		.init = byt_wm5102_init,
+		.exit = byt_wm5102_exit,
 		SND_SOC_DAILINK_REG(ssp0_port, ssp0_codec, platform),
 	},
 };

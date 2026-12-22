@@ -364,8 +364,8 @@ int snd_opl3_load_patch(struct snd_opl3 *opl3,
 			const char *name,
 			const unsigned char *ext,
 			const unsigned char *data);
-struct fm_patch *snd_opl3_find_patch(struct snd_opl3 *opl3, int prog, int bank,
-				     int create_patch);
+struct fm_patch *snd_opl3_find_patch(struct snd_opl3 *opl3, int prog, int bank)
+	__must_hold(&opl3->voice_lock);
 void snd_opl3_clear_patches(struct snd_opl3 *opl3);
 #else
 #define snd_opl3_write	NULL

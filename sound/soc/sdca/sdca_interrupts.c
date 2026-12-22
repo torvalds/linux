@@ -223,13 +223,17 @@ static irqreturn_t fdl_owner_handler(int irq, void *data)
 	struct sdca_interrupt *interrupt = data;
 	struct device *dev = interrupt->dev;
 	irqreturn_t irqret = IRQ_NONE;
+	bool pm_get;
 	int ret;
 
 	/*
 	 * FDL has to run from the system resume handler, at which point
-	 * we can't wait for the pm runtime.
+	 * we can't wait for the pm runtime. Decide once, so that the put
+	 * below matches the get even if a system PM transition starts or
+	 * ends while the download is running.
 	 */
-	if (no_pm_in_progress(dev)) {
+	pm_get = no_pm_in_progress(dev);
+	if (pm_get) {
 		ret = pm_runtime_get_sync(dev);
 		if (ret < 0) {
 			dev_err(dev, "failed to resume for fdl: %d\n", ret);
@@ -243,7 +247,7 @@ static irqreturn_t fdl_owner_handler(int irq, void *data)
 
 	irqret = IRQ_HANDLED;
 error:
-	if (no_pm_in_progress(dev))
+	if (pm_get)
 		pm_runtime_put(dev);
 	return irqret;
 }

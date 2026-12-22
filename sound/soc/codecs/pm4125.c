@@ -1334,25 +1334,37 @@ static int pm4125_soc_codec_probe(struct snd_soc_component *component)
 	pm4125->hphl_pdm_wd_int = regmap_irq_get_virq(pm4125->irq_chip, PM4125_IRQ_HPHL_PDM_WD_INT);
 
 	/* Request for watchdog interrupts */
-	ret = devm_request_threaded_irq(dev, pm4125->hphr_pdm_wd_int, NULL, pm4125_wd_handle_irq,
-					IRQF_ONESHOT | IRQF_TRIGGER_RISING,
-					"HPHR PDM WDOG INT", pm4125);
-	if (ret)
+	ret = request_threaded_irq(pm4125->hphr_pdm_wd_int, NULL, pm4125_wd_handle_irq,
+				   IRQF_ONESHOT | IRQF_TRIGGER_RISING,
+				   "HPHR PDM WDOG INT", pm4125);
+	if (ret) {
 		dev_err(dev, "Failed to request HPHR wdt interrupt: %d\n", ret);
+		return ret;
+	}
 
-	ret = devm_request_threaded_irq(dev, pm4125->hphl_pdm_wd_int, NULL, pm4125_wd_handle_irq,
-					IRQF_ONESHOT | IRQF_TRIGGER_RISING,
-					"HPHL PDM WDOG INT", pm4125);
-	if (ret)
+	ret = request_threaded_irq(pm4125->hphl_pdm_wd_int, NULL, pm4125_wd_handle_irq,
+				   IRQF_ONESHOT | IRQF_TRIGGER_RISING,
+				   "HPHL PDM WDOG INT", pm4125);
+	if (ret) {
 		dev_err(dev, "Failed to request HPHL wdt interrupt: %d\n", ret);
+		goto err_free_hphr_irq;
+	}
 
 	disable_irq_nosync(pm4125->hphr_pdm_wd_int);
 	disable_irq_nosync(pm4125->hphl_pdm_wd_int);
 
 	ret = pm4125_mbhc_init(component);
-	if (ret)
+	if (ret) {
 		dev_err(component->dev, "mbhc initialization failed\n");
+		goto err_free_hphl_irq;
+	}
 
+	return 0;
+
+err_free_hphl_irq:
+	free_irq(pm4125->hphl_pdm_wd_int, pm4125);
+err_free_hphr_irq:
+	free_irq(pm4125->hphr_pdm_wd_int, pm4125);
 	return ret;
 }
 
@@ -1625,18 +1637,31 @@ static int pm4125_add_slave_components(struct pm4125_priv *pm4125, struct device
 				       struct component_match **matchptr)
 {
 	struct device_node *np = dev->of_node;
+	int ret;
 
 	pm4125->rxnode = of_parse_phandle(np, "qcom,rx-device", 0);
 	if (!pm4125->rxnode)
 		return dev_err_probe(dev, -ENODEV, "Couldn't parse phandle to qcom,rx-device\n");
 	component_match_add_release(dev, matchptr, component_release_of, component_compare_of,
 				    pm4125->rxnode);
+	if (IS_ERR(*matchptr)) {
+		ret = PTR_ERR(*matchptr);
+		of_node_put(pm4125->rxnode);
+		pm4125->rxnode = NULL;
+		return ret;
+	}
 
 	pm4125->txnode = of_parse_phandle(np, "qcom,tx-device", 0);
 	if (!pm4125->txnode)
 		return dev_err_probe(dev, -ENODEV, "Couldn't parse phandle to qcom,tx-device\n");
 	component_match_add_release(dev, matchptr, component_release_of, component_compare_of,
 				    pm4125->txnode);
+	if (IS_ERR(*matchptr)) {
+		ret = PTR_ERR(*matchptr);
+		of_node_put(pm4125->txnode);
+		pm4125->txnode = NULL;
+		return ret;
+	}
 
 	return 0;
 }

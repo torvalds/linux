@@ -418,7 +418,11 @@ int cs46xx_dsp_load_module (struct snd_cs46xx * chip, struct dsp_module_desc * m
 			"dsp_spos: downloading code to chip (%08x-%08x)\n",
 			    doffset,doffset + dsize);   
 
-		module->nfixups = shadow_and_reallocate_code(chip,code->data,code->size,module->overlay_begin_address);
+		err = shadow_and_reallocate_code(chip, code->data, code->size,
+						 module->overlay_begin_address);
+		if (err < 0)
+			return err;
+		module->nfixups = err;
 
 		if (snd_cs46xx_download (chip,(ins->code.data + ins->code.offset),doffset,dsize)) {
 			dev_err(chip->card->dev,

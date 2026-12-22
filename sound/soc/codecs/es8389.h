@@ -142,6 +142,9 @@
 #define ES8389_STATE_ON               (13 << 0)
 #define ES8389_STATE_STANDBY          (7 << 0)
 
+/* CSM_STATE1 register state mask */
+#define ES8389_CSM_STATE1_STATE_MASK	GENMASK(3, 0)
+
 enum ES8389_supplies {
 	ES8389_SUPPLY_VD = 0,
 	ES8389_SUPPLY_VA,

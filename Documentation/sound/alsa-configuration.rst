@@ -109,10 +109,10 @@ It takes the following options which have global effects.
 prealloc_buffer_size_kbytes
     Specify prealloc buffer size in kbytes (default: 512).
 
-Common parameters for top sound card modules
---------------------------------------------
+Common parameters for top-level sound card modules
+--------------------------------------------------
 
-Each of top level sound card module takes the following options.
+Some of the top-level sound card modules take the following options.
 
 index
     index (slot #) of sound card;
@@ -2296,6 +2296,38 @@ skip_validation
     The option is used to ignore the validation errors with the hexdump
     of the unit descriptor instead of a driver probe error, so that we
     can check its details.
+mixer_range
+    Override the raw mixer volume range of a USB Audio Feature Unit.
+    This can be used for devices whose reported volume range includes
+    settings that mute the output instead of attenuating it.
+
+    The option accepts a comma-separated list of entries in the format
+    ``VID:PID:IFACE:UNIT:min=VALUE``.  The vendor and product IDs are
+    four-digit hexadecimal numbers with an optional ``0x`` or ``0X`` prefix;
+    the AudioControl interface number, Feature Unit ID and value are decimal
+    numbers.  The IDs can be obtained from ``/proc/asound/card*/usbmixer``.
+    The value is in USB Audio volume units (1/256 dB), not ALSA mixer steps
+    or percentages.
+
+    For example, ``mixer_range=3302:12c5:0:16:min=-14464`` sets the
+    minimum volume of Feature Unit 16 on AudioControl interface 0 of the
+    device 3302:12c5 to -56.5 dB.  It applies to the master and/or
+    per-channel volume controls of that unit, but not to other controls.
+
+    Overrides are applied after the built-in quirks.  The last matching
+    minimum override takes precedence over earlier entries.  The requested
+    minimum must be at least the reported minimum, below both the reported
+    and effective maximums, and aligned with the mixer resolution.
+    An invalid minimum is ignored with a warning.  Malformed entries are
+    ignored with a warning when the mixer is created.
+
+    Overrides are only supported for ordinary volume controls with
+    standard dB reporting and a range read during device initialization.
+    Controls with device-specific dB mappings or minimum-mute quirks
+    are left unchanged.
+
+    This option can only be set when loading the module or with
+    ``snd_usb_audio.mixer_range=...`` on the kernel command line.
 quirk_flags
     The option provides a refined and flexible control for applying quirk
     flags.  It allows to specify the quirk flags for each device, and can

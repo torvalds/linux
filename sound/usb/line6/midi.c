@@ -48,7 +48,7 @@ static void line6_midi_transmit(struct snd_rawmidi_substream *substream)
 			   LINE6_FALLBACK_MAXPACKETSIZE);
 		done = snd_rawmidi_transmit_peek(substream, chunk, req);
 
-		if (done == 0)
+		if (done <= 0)
 			break;
 
 		line6_midibuf_write(mb, chunk, done);

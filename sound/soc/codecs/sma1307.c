@@ -2010,9 +2010,9 @@ static int sma1307_i2c_probe(struct i2c_client *client)
 
 	i2c_set_clientdata(client, sma1307);
 
-	ret = devm_snd_soc_register_component(&client->dev,
-					      &sma1307_component, sma1307_dai,
-					      1);
+	ret = snd_soc_register_component(&client->dev,
+					 &sma1307_component, sma1307_dai,
+					 1);
 
 	if (ret) {
 		dev_err(&client->dev, "%s: failed to register component\n",
@@ -2030,6 +2030,7 @@ static void sma1307_i2c_remove(struct i2c_client *client)
 	    (struct sma1307_priv *)i2c_get_clientdata(client);
 
 	cancel_delayed_work_sync(&sma1307->check_fault_work);
+	snd_soc_unregister_component(&client->dev);
 }
 
 static const struct i2c_device_id sma1307_i2c_id[] = {

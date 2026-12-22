@@ -449,6 +449,7 @@ static int max9867_set_dai_sysclk(struct snd_soc_dai *codec_dai,
 			freq);
 		return -EINVAL;
 	}
+	max9867->constraints = NULL;
 	if (freq % 48000 == 0)
 		max9867->constraints = &max9867_constraints_48k;
 	else if (freq % 44100 == 0)

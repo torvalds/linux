@@ -268,9 +268,11 @@ err_disable_mclk:
 
 static void byt_cht_es8316_exit(struct snd_soc_pcm_runtime *runtime)
 {
+	struct snd_soc_component *codec = snd_soc_rtd_to_codec(runtime, 0)->component;
 	struct snd_soc_card *card = runtime->card;
 	struct byt_cht_es8316_private *priv = snd_soc_card_get_drvdata(card);
 
+	snd_soc_component_set_jack(codec, NULL, NULL);
 	byt_cht_es8316_disable_mclk(priv);
 }
 

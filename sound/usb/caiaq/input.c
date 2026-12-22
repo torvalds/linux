@@ -528,6 +528,10 @@ static void snd_usb_caiaq_ep4_reply_dispatch(struct urb *urb)
 	if (urb->status || !cdev || urb != cdev->ep4_in_urb)
 		return;
 
+	/* Pairs with smp_store_release() in snd_usb_caiaq_input_init(). */
+	if (!smp_load_acquire(&cdev->input_dev))
+		goto requeue;
+
 	switch (cdev->chip.usb_id) {
 	case USB_ID(USB_VID_NATIVEINSTRUMENTS, USB_PID_TRAKTORKONTROLX1):
 		if (urb->actual_length < 24)
@@ -599,7 +603,8 @@ void snd_usb_caiaq_input_dispatch(struct snd_usb_caiaqdev *cdev,
 				  char *buf,
 				  unsigned int len)
 {
-	if (!cdev->input_dev || len < 1)
+	/* Pairs with smp_store_release() in snd_usb_caiaq_input_init(). */
+	if (!smp_load_acquire(&cdev->input_dev) || len < 1)
 		return;
 
 	switch (buf[0]) {
@@ -854,11 +859,12 @@ int snd_usb_caiaq_input_init(struct snd_usb_caiaqdev *cdev)
 	for (i = 0; i < input->keycodemax; i++)
 		__set_bit(cdev->keycode[i], input->keybit);
 
-	cdev->input_dev = input;
-
 	ret = input_register_device(input);
 	if (ret < 0)
 		goto exit_free_idev;
+
+	/* Pair with smp_load_acquire() in input dispatch handlers. */
+	smp_store_release(&cdev->input_dev, input);
 
 	return 0;
 
@@ -866,7 +872,6 @@ exit_free_idev:
 	usb_free_urb(cdev->ep4_in_urb);
 	cdev->ep4_in_urb = NULL;
 	input_free_device(input);
-	cdev->input_dev = NULL;
 	return ret;
 }
 

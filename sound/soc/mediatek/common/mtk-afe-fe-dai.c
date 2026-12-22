@@ -461,6 +461,11 @@ int mtk_memif_set_channel(struct mtk_base_afe *afe,
 	struct mtk_base_afe_memif *memif = &afe->memif[id];
 	unsigned int mono;
 
+	if (memif->data->ch_num_reg > 0)
+		mtk_regmap_update_bits(afe->regmap, memif->data->ch_num_reg,
+				       memif->data->ch_num_maskbit, channel,
+				       memif->data->ch_num_shift);
+
 	if (memif->data->mono_shift < 0)
 		return 0;
 

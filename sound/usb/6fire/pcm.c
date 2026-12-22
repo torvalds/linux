@@ -460,6 +460,15 @@ static void usb6fire_pcm_in_urb_handler(struct urb *usb_urb)
 	if (period_elapsed)
 		snd_pcm_period_elapsed(sub->instance);
 
+	/*
+	 * The out urb is submitted again from here, but the previous one may
+	 * still be queued in the HCD.  Its transfer buffer is owned by the
+	 * HCD until it completes, so skip it for this period and retry at
+	 * the next capture completion.
+	 */
+	if (atomic_xchg(&out_urb->active, 1))
+		goto submit_in;
+
 	/* setup out urb structure */
 	for (i = 0; i < PCM_N_PACKETS_PER_URB; i++) {
 		unsigned int frames = 0;
@@ -525,8 +534,11 @@ static void usb6fire_pcm_in_urb_handler(struct urb *usb_urb)
 	 * the frames of an out urb that was not submitted never reach the
 	 * transmitter; the next urb continues the block at the same position
 	 */
-	if (usb_submit_urb(out_urb->instance, GFP_ATOMIC) < 0)
+	if (usb_submit_urb(out_urb->instance, GFP_ATOMIC) < 0) {
 		rt->spdif_frame = spdif_frame;
+		atomic_set(&out_urb->active, 0);
+	}
+submit_in:
 	usb_submit_urb(in_urb->instance, GFP_ATOMIC);
 }
 
@@ -534,6 +546,8 @@ static void usb6fire_pcm_out_urb_handler(struct urb *usb_urb)
 {
 	struct pcm_urb *urb = usb_urb->context;
 	struct pcm_runtime *rt = urb->chip->pcm;
+
+	atomic_set(&urb->active, 0);
 
 	if (rt->stream_state == STREAM_STARTING) {
 		rt->stream_wait_cond = true;

@@ -176,7 +176,7 @@ static int hp_mute_put(struct snd_kcontrol *ctl,
 
 /* capture volume for all sources */
 
-static int input_volume_apply(struct oxygen *chip, char left, char right)
+static int input_volume_apply(struct oxygen *chip, s8 left, s8 right)
 {
 	struct dg *data = chip->model_data;
 	int ret;

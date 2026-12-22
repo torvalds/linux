@@ -132,6 +132,11 @@ static const struct of_device_id samsung_wm8994_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, samsung_wm8994_of_match);
 
+static void smdk_of_node_put(void *np)
+{
+	of_node_put(np);
+}
+
 static int smdk_audio_probe(struct platform_device *pdev)
 {
 	int ret;
@@ -141,18 +146,25 @@ static int smdk_audio_probe(struct platform_device *pdev)
 	card->dev = &pdev->dev;
 
 	if (np) {
+		struct device_node *cpu_np;
+
 		smdk_dai[0].cpus->dai_name = NULL;
-		smdk_dai[0].cpus->of_node = of_parse_phandle(np,
-				"samsung,i2s-controller", 0);
-		if (!smdk_dai[0].cpus->of_node) {
+		cpu_np = of_parse_phandle(np, "samsung,i2s-controller", 0);
+		if (!cpu_np) {
 			dev_err(&pdev->dev,
 			   "Property 'samsung,i2s-controller' missing or invalid\n");
-			ret = -EINVAL;
-			return ret;
+			return -EINVAL;
 		}
 
+		/* cpu and platform share this one reference. */
+		ret = devm_add_action_or_reset(&pdev->dev, smdk_of_node_put,
+					       cpu_np);
+		if (ret)
+			return ret;
+
+		smdk_dai[0].cpus->of_node = cpu_np;
 		smdk_dai[0].platforms->name = NULL;
-		smdk_dai[0].platforms->of_node = smdk_dai[0].cpus->of_node;
+		smdk_dai[0].platforms->of_node = cpu_np;
 	}
 
 	ret = devm_snd_soc_register_card(&pdev->dev, card);

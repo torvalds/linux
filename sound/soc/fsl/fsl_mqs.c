@@ -87,7 +87,7 @@ static int fsl_mqs_sm_read(void *context, unsigned int reg, unsigned int *val)
 		return scmi_imx_misc_ctrl_get(mqs_priv->soc->sm_index, &num, val);
 
 	return -EINVAL;
-};
+}
 
 static int fsl_mqs_sm_write(void *context, unsigned int reg, unsigned int val)
 {
@@ -98,7 +98,7 @@ static int fsl_mqs_sm_write(void *context, unsigned int reg, unsigned int val)
 		return scmi_imx_misc_ctrl_set(mqs_priv->soc->sm_index, val);
 
 	return -EINVAL;
-};
+}
 
 static int fsl_mqs_hw_params(struct snd_pcm_substream *substream,
 			     struct snd_pcm_hw_params *params,
@@ -262,10 +262,9 @@ static int fsl_mqs_probe(struct platform_device *pdev)
 
 		mqs_priv->regmap = syscon_node_to_regmap(gpr_np);
 		of_node_put(gpr_np);
-		if (IS_ERR(mqs_priv->regmap)) {
-			dev_err(&pdev->dev, "failed to get gpr regmap\n");
-			return PTR_ERR(mqs_priv->regmap);
-		}
+		if (IS_ERR(mqs_priv->regmap))
+			return dev_err_probe(&pdev->dev, PTR_ERR(mqs_priv->regmap),
+					     "failed to get gpr regmap\n");
 	} else if (mqs_priv->soc->type == TYPE_REG_SM) {
 		mqs_priv->regmap = devm_regmap_init(&pdev->dev,
 						    NULL,
@@ -285,41 +284,28 @@ static int fsl_mqs_probe(struct platform_device *pdev)
 							     "core",
 							     regs,
 							     &fsl_mqs_regmap_config);
-		if (IS_ERR(mqs_priv->regmap)) {
-			dev_err(&pdev->dev, "failed to init regmap: %ld\n",
-				PTR_ERR(mqs_priv->regmap));
-			return PTR_ERR(mqs_priv->regmap);
-		}
+		if (IS_ERR(mqs_priv->regmap))
+			return dev_err_probe(&pdev->dev, PTR_ERR(mqs_priv->regmap),
+					     "failed to init regmap\n");
 
 		mqs_priv->ipg = devm_clk_get(&pdev->dev, "core");
-		if (IS_ERR(mqs_priv->ipg)) {
-			dev_err(&pdev->dev, "failed to get the clock: %ld\n",
-				PTR_ERR(mqs_priv->ipg));
-			return PTR_ERR(mqs_priv->ipg);
-		}
+		if (IS_ERR(mqs_priv->ipg))
+			return dev_err_probe(&pdev->dev, PTR_ERR(mqs_priv->ipg),
+					     "failed to get the core clock\n");
 	}
 
 	mqs_priv->mclk = devm_clk_get(&pdev->dev, "mclk");
-	if (IS_ERR(mqs_priv->mclk)) {
-		dev_err(&pdev->dev, "failed to get the clock: %ld\n",
-			PTR_ERR(mqs_priv->mclk));
-		return PTR_ERR(mqs_priv->mclk);
-	}
+	if (IS_ERR(mqs_priv->mclk))
+		return dev_err_probe(&pdev->dev, PTR_ERR(mqs_priv->mclk),
+				     "failed to get the mclk clock\n");
 
 	dev_set_drvdata(&pdev->dev, mqs_priv);
-	pm_runtime_enable(&pdev->dev);
-
-	ret = devm_snd_soc_register_component(&pdev->dev, &soc_codec_fsl_mqs,
-			&fsl_mqs_dai, 1);
+	ret = devm_pm_runtime_enable(&pdev->dev);
 	if (ret)
 		return ret;
 
-	return 0;
-}
-
-static void fsl_mqs_remove(struct platform_device *pdev)
-{
-	pm_runtime_disable(&pdev->dev);
+	return devm_snd_soc_register_component(&pdev->dev, &soc_codec_fsl_mqs,
+					       &fsl_mqs_dai, 1);
 }
 
 static int fsl_mqs_runtime_resume(struct device *dev)
@@ -469,7 +455,6 @@ MODULE_DEVICE_TABLE(of, fsl_mqs_dt_ids);
 
 static struct platform_driver fsl_mqs_driver = {
 	.probe		= fsl_mqs_probe,
-	.remove		= fsl_mqs_remove,
 	.driver		= {
 		.name	= "fsl-mqs",
 		.of_match_table = fsl_mqs_dt_ids,

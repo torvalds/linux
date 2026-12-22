@@ -340,7 +340,7 @@ void snd_opl3_note_on(void *p, int note, int vel, struct snd_midi_channel *chan)
 	}
 
  __extra_prg:
-	patch = snd_opl3_find_patch(opl3, prg, bank, 0);
+	patch = snd_opl3_find_patch(opl3, prg, bank);
 	if (!patch)
 		return;
 
@@ -383,6 +383,9 @@ void snd_opl3_note_on(void *p, int note, int vel, struct snd_midi_channel *chan)
 		voice_offset = voice - MAX_OPL2_VOICES;
 		connect_mask = (OPL3_RIGHT_4OP_0 << voice_offset) & 0x38;
 	}
+
+	if (instr_4op && voice_offset >= 3)
+		return;
 
 	/* kill voice on channel */
 	vp = &opl3->voices[voice];

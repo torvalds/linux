@@ -116,13 +116,30 @@ menu "CS35L56 driver options"
 config SND_HDA_SCODEC_CS35L56_CAL_DEBUGFS
 	bool "CS35L56 create debugfs for factory calibration"
 	depends on DEBUG_FS
-	select SND_SOC_CS35L56_CAL_DEBUGFS_COMMON
 	help
 	  Create debugfs entries used during factory-line manufacture
 	  for factory calibration.
 
 	  If unsure select "N".
 endmenu
+
+config SND_HDA_SCODEC_MAX98390
+	tristate
+	select SND_HDA_GENERIC
+
+config SND_HDA_SCODEC_MAX98390_I2C
+	tristate "Build MAX98390 HD-audio side codec support for I2C Bus"
+	depends on I2C
+	depends on ACPI
+	imply SERIAL_MULTI_INSTANTIATE
+	select REGMAP_I2C
+	select SND_HDA_SCODEC_MAX98390
+	help
+	  Say Y or M here to include MAX98390 I2C HD-audio side codec support
+	  in snd-hda-intel driver, such as ALC298.
+
+comment "Set to Y if you want auto-loading the side codec driver"
+	depends on SND_HDA=y && SND_HDA_SCODEC_MAX98390_I2C=m
 
 config SND_HDA_SCODEC_TAS2781
 	tristate

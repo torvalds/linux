@@ -213,8 +213,6 @@ static int snd_opl3_seq_probe(struct snd_seq_device *dev)
 	if (opl3 == NULL)
 		return -EINVAL;
 
-	spin_lock_init(&opl3->voice_lock);
-
 	/* Initialize the timer before an attached port can receive events. */
 	timer_setup(&opl3->tlist, snd_opl3_timer_func, 0);
 	spin_lock_init(&opl3->sys_timer_lock);

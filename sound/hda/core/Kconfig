@@ -21,9 +21,9 @@ config SND_HDA_EXT_CORE
        select SND_HDA_CORE
 
 config SND_INTEL_NHLT
-	bool
-	# this config should be selected only for Intel ACPI platforms.
-	# A fallback is provided so that the code compiles in all cases.
+	tristate
+	# Selected by whoever parses an NHLT table.  A fallback is provided so
+	# that the code compiles in all cases.
 
 config SND_INTEL_DSP_CONFIG
 	tristate

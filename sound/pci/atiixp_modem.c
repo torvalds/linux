@@ -35,14 +35,6 @@ MODULE_PARM_DESC(id, "ID string for ATI IXP controller.");
 module_param(ac97_clock, int, 0444);
 MODULE_PARM_DESC(ac97_clock, "AC'97 codec clock (default 48000Hz).");
 
-/* just for backward compatibility */
-static bool enable;
-module_param(enable, bool, 0444);
-
-
-/*
- */
-
 #define ATI_REG_ISR			0x00	/* interrupt source */
 #define  ATI_REG_ISR_MODEM_IN_XRUN	(1U<<0)
 #define  ATI_REG_ISR_MODEM_IN_STATUS	(1U<<1)

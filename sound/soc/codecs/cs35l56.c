@@ -9,6 +9,7 @@
 #include <kunit/visibility.h>
 #include <linux/acpi.h>
 #include <linux/array_size.h>
+#include <linux/cleanup.h>
 #include <linux/completion.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
@@ -19,6 +20,7 @@
 #include <linux/math.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/overflow.h>
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
@@ -32,6 +34,7 @@
 #include <sound/cs-amp-lib.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
+#include <sound/sdca_function.h>
 #include <sound/sdw.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
@@ -39,6 +42,10 @@
 
 #include "wm_adsp.h"
 #include "cs35l56.h"
+
+static bool cs35l56_allow_factory_cal = IS_ENABLED(CONFIG_SND_SOC_CS35L56_CAL_DEBUGFS);
+module_param_named(allow_factory_cal, cs35l56_allow_factory_cal, bool, 0444);
+MODULE_PARM_DESC(allow_factory_cal, "Enable support for factory calibration");
 
 /*
  * snd_soc_register_component() can call component_probe() on all instances
@@ -100,26 +107,6 @@ static void cs35l56_wait_dsp_ready(struct cs35l56_private *cs35l56)
 	flush_work(&cs35l56->dsp_work);
 }
 
-static int cs35l56_dspwait_get_volsw(struct snd_kcontrol *kcontrol,
-				     struct snd_ctl_elem_value *ucontrol)
-{
-	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
-	struct cs35l56_private *cs35l56 = snd_soc_component_get_drvdata(component);
-
-	cs35l56_wait_dsp_ready(cs35l56);
-	return snd_soc_get_volsw(kcontrol, ucontrol);
-}
-
-static int cs35l56_dspwait_put_volsw(struct snd_kcontrol *kcontrol,
-				     struct snd_ctl_elem_value *ucontrol)
-{
-	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
-	struct cs35l56_private *cs35l56 = snd_soc_component_get_drvdata(component);
-
-	cs35l56_wait_dsp_ready(cs35l56);
-	return snd_soc_put_volsw(kcontrol, ucontrol);
-}
-
 static DECLARE_TLV_DB_SCALE(vol_tlv, -10000, 25, 0);
 
 static SOC_ENUM_SINGLE_DECL(cs35l56_cal_set_status_enum, SND_SOC_NOPM, 0,
@@ -135,44 +122,32 @@ static int cs35l56_cal_set_status_ctl_get(struct snd_kcontrol *kcontrol,
 }
 
 static const struct snd_kcontrol_new cs35l56_controls[] = {
-	SOC_SINGLE_EXT("Speaker Switch",
-		       CS35L56_MAIN_RENDER_USER_MUTE, 0, 1, 1,
-		       cs35l56_dspwait_get_volsw, cs35l56_dspwait_put_volsw),
-	SOC_SINGLE_S_EXT_TLV("Speaker Volume",
-			     CS35L56_MAIN_RENDER_USER_VOLUME,
-			     CS35L56_MAIN_RENDER_USER_VOLUME_SHIFT,
-			     CS35L56_MAIN_RENDER_USER_VOLUME_MIN,
-			     CS35L56_MAIN_RENDER_USER_VOLUME_MAX,
-			     CS35L56_MAIN_RENDER_USER_VOLUME_SIGNBIT,
-			     0,
-			     cs35l56_dspwait_get_volsw,
-			     cs35l56_dspwait_put_volsw,
-			     vol_tlv),
-	SOC_SINGLE_EXT("Posture Number", CS35L56_MAIN_POSTURE_NUMBER,
-		       0, 255, 0,
-		       cs35l56_dspwait_get_volsw, cs35l56_dspwait_put_volsw),
+	SOC_SINGLE("Speaker Switch", CS35L56_MAIN_RENDER_USER_MUTE, 0, 1, 1),
+	SOC_SINGLE_S_TLV("Speaker Volume",
+			 CS35L56_MAIN_RENDER_USER_VOLUME,
+			 CS35L56_MAIN_RENDER_USER_VOLUME_SHIFT,
+			 CS35L56_MAIN_RENDER_USER_VOLUME_MIN,
+			 CS35L56_MAIN_RENDER_USER_VOLUME_MAX,
+			 CS35L56_MAIN_RENDER_USER_VOLUME_SIGNBIT,
+			 0,
+			 vol_tlv),
+	SOC_SINGLE("Posture Number", CS35L56_MAIN_POSTURE_NUMBER, 0, 255, 0),
 	SOC_ENUM_EXT_ACC("CAL_SET_STATUS", cs35l56_cal_set_status_enum,
 			 cs35l56_cal_set_status_ctl_get, NULL,
 			 SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE),
 };
 
 static const struct snd_kcontrol_new cs35l63_controls[] = {
-	SOC_SINGLE_EXT("Speaker Switch",
-		       CS35L63_MAIN_RENDER_USER_MUTE, 0, 1, 1,
-		       cs35l56_dspwait_get_volsw, cs35l56_dspwait_put_volsw),
-	SOC_SINGLE_S_EXT_TLV("Speaker Volume",
-			     CS35L63_MAIN_RENDER_USER_VOLUME,
-			     CS35L56_MAIN_RENDER_USER_VOLUME_SHIFT,
-			     CS35L56_MAIN_RENDER_USER_VOLUME_MIN,
-			     CS35L56_MAIN_RENDER_USER_VOLUME_MAX,
-			     CS35L56_MAIN_RENDER_USER_VOLUME_SIGNBIT,
-			     0,
-			     cs35l56_dspwait_get_volsw,
-			     cs35l56_dspwait_put_volsw,
-			     vol_tlv),
-	SOC_SINGLE_EXT("Posture Number", CS35L63_MAIN_POSTURE_NUMBER,
-		       0, 255, 0,
-		       cs35l56_dspwait_get_volsw, cs35l56_dspwait_put_volsw),
+	SOC_SINGLE("Speaker Switch", CS35L63_MAIN_RENDER_USER_MUTE, 0, 1, 1),
+	SOC_SINGLE_S_TLV("Speaker Volume",
+			 CS35L63_MAIN_RENDER_USER_VOLUME,
+			 CS35L56_MAIN_RENDER_USER_VOLUME_SHIFT,
+			 CS35L56_MAIN_RENDER_USER_VOLUME_MIN,
+			 CS35L56_MAIN_RENDER_USER_VOLUME_MAX,
+			 CS35L56_MAIN_RENDER_USER_VOLUME_SIGNBIT,
+			 0,
+			 vol_tlv),
+	SOC_SINGLE("Posture Number", CS35L63_MAIN_POSTURE_NUMBER, 0, 255, 0),
 	SOC_ENUM_EXT_ACC("CAL_SET_STATUS", cs35l56_cal_set_status_enum,
 			 cs35l56_cal_set_status_ctl_get, NULL,
 			 SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE),
@@ -263,42 +238,6 @@ static SOC_VALUE_ENUM_SINGLE_DECL(cs35l56_asp1tx4_enum,
 static const struct snd_kcontrol_new asp1_tx4_mux =
 	SOC_DAPM_ENUM_EXT("ASP1TX4 SRC", cs35l56_asp1tx4_enum,
 			  cs35l56_asp_tx_get, cs35l56_asp_tx_put);
-
-static SOC_VALUE_ENUM_SINGLE_DECL(cs35l56_sdw1tx1_enum,
-				CS35L56_SWIRE_DP3_CH1_INPUT,
-				0, CS35L56_SWIRETXn_SRC_MASK,
-				cs35l56_tx_input_texts,
-				cs35l56_tx_input_values);
-
-static const struct snd_kcontrol_new sdw1_tx1_mux =
-	SOC_DAPM_ENUM("SDW1TX1 SRC", cs35l56_sdw1tx1_enum);
-
-static SOC_VALUE_ENUM_SINGLE_DECL(cs35l56_sdw1tx2_enum,
-				CS35L56_SWIRE_DP3_CH2_INPUT,
-				0, CS35L56_SWIRETXn_SRC_MASK,
-				cs35l56_tx_input_texts,
-				cs35l56_tx_input_values);
-
-static const struct snd_kcontrol_new sdw1_tx2_mux =
-	SOC_DAPM_ENUM("SDW1TX2 SRC", cs35l56_sdw1tx2_enum);
-
-static SOC_VALUE_ENUM_SINGLE_DECL(cs35l56_sdw1tx3_enum,
-				CS35L56_SWIRE_DP3_CH3_INPUT,
-				0, CS35L56_SWIRETXn_SRC_MASK,
-				cs35l56_tx_input_texts,
-				cs35l56_tx_input_values);
-
-static const struct snd_kcontrol_new sdw1_tx3_mux =
-	SOC_DAPM_ENUM("SDW1TX3 SRC", cs35l56_sdw1tx3_enum);
-
-static SOC_VALUE_ENUM_SINGLE_DECL(cs35l56_sdw1tx4_enum,
-				CS35L56_SWIRE_DP3_CH4_INPUT,
-				0, CS35L56_SWIRETXn_SRC_MASK,
-				cs35l56_tx_input_texts,
-				cs35l56_tx_input_values);
-
-static const struct snd_kcontrol_new sdw1_tx4_mux =
-	SOC_DAPM_ENUM("SDW1TX4 SRC", cs35l56_sdw1tx4_enum);
 
 static int cs35l56_play_event(struct snd_soc_dapm_widget *w,
 			      struct snd_kcontrol *kcontrol, int event)
@@ -404,11 +343,6 @@ static const struct snd_soc_dapm_widget cs35l56_dapm_widgets[] = {
 	SND_SOC_DAPM_MUX("ASP1 TX3 Source", SND_SOC_NOPM, 0, 0, &asp1_tx3_mux),
 	SND_SOC_DAPM_MUX("ASP1 TX4 Source", SND_SOC_NOPM, 0, 0, &asp1_tx4_mux),
 
-	SND_SOC_DAPM_MUX("SDW1 TX1 Source", SND_SOC_NOPM, 0, 0, &sdw1_tx1_mux),
-	SND_SOC_DAPM_MUX("SDW1 TX2 Source", SND_SOC_NOPM, 0, 0, &sdw1_tx2_mux),
-	SND_SOC_DAPM_MUX("SDW1 TX3 Source", SND_SOC_NOPM, 0, 0, &sdw1_tx3_mux),
-	SND_SOC_DAPM_MUX("SDW1 TX4 Source", SND_SOC_NOPM, 0, 0, &sdw1_tx4_mux),
-
 	SND_SOC_DAPM_SIGGEN("VMON ADC"),
 	SND_SOC_DAPM_SIGGEN("IMON ADC"),
 	SND_SOC_DAPM_SIGGEN("ERRVOL ADC"),
@@ -417,6 +351,7 @@ static const struct snd_soc_dapm_widget cs35l56_dapm_widgets[] = {
 	SND_SOC_DAPM_SIGGEN("VBSTMON ADC"),
 	SND_SOC_DAPM_SIGGEN("TEMPMON ADC"),
 	SND_SOC_DAPM_SIGGEN("OT25 Reference"),
+	SND_SOC_DAPM_SIGGEN("OT127 Source"),
 
 	SND_SOC_DAPM_INPUT("Calibrate"),
 };
@@ -473,14 +408,7 @@ static const struct snd_soc_dapm_route cs35l56_audio_map[] = {
 	{ "ASP1 Capture", NULL, "ASP1TX3" },
 	{ "ASP1 Capture", NULL, "ASP1TX4" },
 
-	CS35L56_SRC_ROUTE("SDW1 TX1")
-	CS35L56_SRC_ROUTE("SDW1 TX2")
-	CS35L56_SRC_ROUTE("SDW1 TX3")
-	CS35L56_SRC_ROUTE("SDW1 TX4")
-	{ "SDW1 Capture", NULL, "SDW1 TX1 Source" },
-	{ "SDW1 Capture", NULL, "SDW1 TX2 Source" },
-	{ "SDW1 Capture", NULL, "SDW1 TX3 Source" },
-	{ "SDW1 Capture", NULL, "SDW1 TX4 Source" },
+	{ "OT127", NULL, "OT127 Source" },
 
 	{ "OT25", NULL, "OT25 Reference" },
 };
@@ -732,29 +660,17 @@ static void cs35l56_sdw_dai_shutdown(struct snd_pcm_substream *substream,
 	snd_soc_dai_set_dma_data(dai, substream, NULL);
 }
 
-static int cs35l56_sdw_dai_set_tdm_slot(struct snd_soc_dai *dai, unsigned int tx_mask,
-					unsigned int rx_mask, int slots, int slot_width)
-{
-	struct cs35l56_private *cs35l56 = snd_soc_component_get_drvdata(dai->component);
-
-	/* rx/tx are from point of view of the CPU end so opposite to our rx/tx */
-	cs35l56->rx_mask = tx_mask;
-	cs35l56->tx_mask = rx_mask;
-
-	return 0;
-}
-
 static int cs35l56_sdw_dai_hw_params(struct snd_pcm_substream *substream,
 				     struct snd_pcm_hw_params *params,
 				     struct snd_soc_dai *dai)
 {
 	struct cs35l56_private *cs35l56 = snd_soc_component_get_drvdata(dai->component);
 	struct sdw_stream_runtime *sdw_stream = snd_soc_dai_get_dma_data(dai, substream);
-	struct sdw_stream_config sconfig;
-	struct sdw_port_config pconfig;
+	struct sdw_stream_config sconfig = { };
+	struct sdw_port_config pconfig = { };
 	int ret;
 
-	dev_dbg(cs35l56->base.dev, "%s: rate %d\n", __func__, params_rate(params));
+	dev_dbg(cs35l56->base.dev, "%s: rate %d\n", dai->name, params_rate(params));
 
 	if (!cs35l56->base.init_done)
 		return -ENODEV;
@@ -762,33 +678,13 @@ static int cs35l56_sdw_dai_hw_params(struct snd_pcm_substream *substream,
 	if (!sdw_stream)
 		return -EINVAL;
 
-	memset(&sconfig, 0, sizeof(sconfig));
-	memset(&pconfig, 0, sizeof(pconfig));
-
-	sconfig.frame_rate = params_rate(params);
-	sconfig.bps = snd_pcm_format_width(params_format(params));
-
-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
-		sconfig.direction = SDW_DATA_DIR_RX;
-		pconfig.num = CS35L56_SDW1_PLAYBACK_PORT;
-		pconfig.ch_mask = cs35l56->rx_mask;
-	} else {
-		sconfig.direction = SDW_DATA_DIR_TX;
-		pconfig.num = CS35L56_SDW1_CAPTURE_PORT;
-		pconfig.ch_mask = cs35l56->tx_mask;
-	}
-
-	if (pconfig.ch_mask == 0) {
-		sconfig.ch_count = params_channels(params);
-		pconfig.ch_mask = GENMASK(sconfig.ch_count - 1, 0);
-	} else {
-		sconfig.ch_count = hweight32(pconfig.ch_mask);
-	}
+	snd_sdw_params_to_config(substream, params, &sconfig, &pconfig);
+	pconfig.num = dai->driver->base;
 
 	ret = sdw_stream_add_slave(cs35l56->sdw_peripheral, &sconfig, &pconfig,
 				   1, sdw_stream);
 	if (ret) {
-		dev_err(dai->dev, "Failed to add sdw stream: %d\n", ret);
+		dev_err(dai->dev, "%s: Failed to add stream: %d\n", dai->name, ret);
 		return ret;
 	}
 
@@ -817,48 +713,9 @@ static int cs35l56_sdw_dai_set_stream(struct snd_soc_dai *dai,
 	return 0;
 }
 
-static int cs35l56_ot25_dai_hw_params(struct snd_pcm_substream *substream,
-				      struct snd_pcm_hw_params *params,
-				      struct snd_soc_dai *dai)
-{
-	struct cs35l56_private *cs35l56 = snd_soc_component_get_drvdata(dai->component);
-	struct sdw_stream_runtime *sdw_stream = snd_soc_dai_get_dma_data(dai, substream);
-	struct sdw_stream_config sconfig = { };
-	struct sdw_port_config pconfig = { };
-	int ret;
-
-	dev_dbg(cs35l56->base.dev, "%s: rate %d\n", __func__, params_rate(params));
-
-	if (!cs35l56->base.init_done)
-		return -ENODEV;
-
-	if (!sdw_stream)
-		return -EINVAL;
-
-	snd_sdw_params_to_config(substream, params, &sconfig, &pconfig);
-	pconfig.num = CS35L56_OT25_CAPTURE_PORT;
-
-	ret = sdw_stream_add_slave(cs35l56->sdw_peripheral, &sconfig, &pconfig,
-				   1, sdw_stream);
-	if (ret) {
-		dev_err(dai->dev, "Failed to add OT25 stream: %d\n", ret);
-		return ret;
-	}
-
-	return 0;
-}
-
 static const struct snd_soc_dai_ops cs35l56_sdw_dai_ops = {
-	.set_tdm_slot = cs35l56_sdw_dai_set_tdm_slot,
 	.shutdown = cs35l56_sdw_dai_shutdown,
 	.hw_params = cs35l56_sdw_dai_hw_params,
-	.hw_free = cs35l56_sdw_dai_hw_free,
-	.set_stream = cs35l56_sdw_dai_set_stream,
-};
-
-static const struct snd_soc_dai_ops cs35l56_ot25_dai_ops = {
-	.shutdown = cs35l56_sdw_dai_shutdown,
-	.hw_params = cs35l56_ot25_dai_hw_params,
 	.hw_free = cs35l56_sdw_dai_hw_free,
 	.set_stream = cs35l56_sdw_dai_set_stream,
 };
@@ -888,6 +745,7 @@ static struct snd_soc_dai_driver cs35l56_dai[] = {
 	{
 		.name = "cs35l56-sdw1",
 		.id = 1,
+		.base = CS35L56_IT21_PLAYBACK_PORT,
 		.playback = {
 			.stream_name = "SDW1 Playback",
 			.channels_min = 1,
@@ -895,25 +753,25 @@ static struct snd_soc_dai_driver cs35l56_dai[] = {
 			.rates = CS35L56_RATES,
 			.formats = CS35L56_RX_FORMATS,
 		},
-		.symmetric_rate = 1,
 		.ops = &cs35l56_sdw_dai_ops,
 	},
 	{
-		.name = "cs35l56-sdw1c",
+		.name = "cs35l56-ot127",
 		.id = 2,
+		.base = CS35L56_OT127_CAPTURE_PORT,
 		.capture = {
-			.stream_name = "SDW1 Capture",
+			.stream_name = "OT127",
 			.channels_min = 1,
 			.channels_max = 4,
 			.rates = CS35L56_RATES,
 			.formats = CS35L56_TX_FORMATS,
 		},
-		.symmetric_rate = 1,
 		.ops = &cs35l56_sdw_dai_ops,
 	},
 	{
 		.name = "cs35l56-ot25",
 		.id = 3,
+		.base = CS35L56_OT25_CAPTURE_PORT,
 		.capture = {
 			.stream_name = "OT25",
 			.channels_min = 1,
@@ -921,7 +779,7 @@ static struct snd_soc_dai_driver cs35l56_dai[] = {
 			.rates = CS35L56_RATES,
 			.formats = CS35L56_TX_FORMATS,
 		},
-		.ops = &cs35l56_ot25_dai_ops,
+		.ops = &cs35l56_sdw_dai_ops,
 	},
 };
 
@@ -1478,6 +1336,9 @@ VISIBLE_IF_KUNIT int cs35l56_set_fw_name(struct snd_soc_component *component)
 {
 	struct cs35l56_private *cs35l56 = snd_soc_component_get_drvdata(component);
 	unsigned short vendor, device;
+	char ssid[9] = "";
+	char fe[10] = "";
+	const char *separator = "";
 	int ret;
 
 	if ((cs35l56->speaker_id < 0) && cs35l56->base.num_onchip_spkid_gpios) {
@@ -1497,20 +1358,38 @@ VISIBLE_IF_KUNIT int cs35l56_set_fw_name(struct snd_soc_component *component)
 		cs35l56->speaker_id = ret;
 	}
 
-	if (!cs35l56->dsp.system_name &&
-	    (snd_soc_card_get_pci_ssid(component->card, &vendor, &device) == 0)) {
+	if (!cs35l56->dsp.system_name) {
+		if (cs35l56->feid < 0x8000) {
+			if (snd_soc_card_get_pci_ssid(component->card, &vendor, &device) == 0) {
+				snprintf(ssid, sizeof(ssid), "%04x%04x", vendor, device);
+				separator = "-";
+			} else if (cs35l56->feid) {
+				dev_err(cs35l56->base.dev, "SSID required but not available\n");
+
+				/* Don't return error: allow falling back to default firmware */
+				return 0;
+			} else {
+				return 0;
+			}
+		}
+
+		if (cs35l56->feid) {
+			snprintf(fe, sizeof(fe), "%sf%xv%x", separator,
+				 cs35l56->feid, cs35l56->fev);
+		}
+
 		/* Append a speaker qualifier if there is a speaker ID */
 		if (cs35l56->speaker_id >= 0) {
 			cs35l56->dsp.system_name = devm_kasprintf(cs35l56->base.dev,
 								  GFP_KERNEL,
-								  "%04x%04x-spkid%d",
-								  vendor, device,
+								  "%s%s-spkid%d",
+								  ssid, fe,
 								  cs35l56->speaker_id);
 		} else {
 			cs35l56->dsp.system_name = devm_kasprintf(cs35l56->base.dev,
 								  GFP_KERNEL,
-								  "%04x%04x",
-								  vendor, device);
+								  "%s%s",
+								  ssid, fe);
 		}
 		if (!cs35l56->dsp.system_name)
 			return -ENOMEM;
@@ -1587,7 +1466,7 @@ static int _cs35l56_component_probe(struct snd_soc_component *component)
 	if (ret)
 		return ret;
 
-	if (IS_ENABLED(CONFIG_SND_SOC_CS35L56_CAL_DEBUGFS))
+	if (cs35l56_allow_factory_cal)
 		cs35l56_create_cal_debugfs(&cs35l56->base, &cs35l56_cal_debugfs_fops);
 
 	queue_work(cs35l56->dsp_wq, &cs35l56->dsp_work);
@@ -1665,14 +1544,14 @@ static const struct snd_soc_component_driver soc_component_dev_cs35l56 = {
 	.suspend_bias_off = 1, /* see cs35l56_system_resume() */
 };
 
-static int __maybe_unused cs35l56_runtime_suspend_i2c_spi(struct device *dev)
+static int cs35l56_runtime_suspend_i2c_spi(struct device *dev)
 {
 	struct cs35l56_private *cs35l56 = dev_get_drvdata(dev);
 
 	return cs35l56_runtime_suspend_common(&cs35l56->base);
 }
 
-static int __maybe_unused cs35l56_runtime_resume_i2c_spi(struct device *dev)
+static int cs35l56_runtime_resume_i2c_spi(struct device *dev)
 {
 	struct cs35l56_private *cs35l56 = dev_get_drvdata(dev);
 
@@ -1961,31 +1840,128 @@ static int cs35l56_process_xu_onchip_speaker_id(struct cs35l56_private *cs35l56,
 	return 0;
 }
 
+static int cs35l56_read_subproperty_control_dc(struct cs35l56_private *cs35l56,
+					       struct fwnode_handle *node,
+					       const char *subname,
+					       int width)
+{
+	static const char * const control_dc_value_prop_name = "mipi-sdca-control-dc-value";
+	u8 val8 = 0;
+	u16 val16 = 0;
+	u32 val32;
+	int ret;
+
+	struct fwnode_handle *subnode __free(fwnode_handle) =
+		fwnode_get_named_child_node(node, subname);
+	if (!subnode)
+		return -EINVAL;
+
+	switch (width) {
+	case 8:
+		ret = fwnode_property_read_u8(subnode, control_dc_value_prop_name, &val8);
+		val32 = val8;
+		break;
+	case 16:
+		ret = fwnode_property_read_u16(subnode, control_dc_value_prop_name, &val16);
+		val32 = val16;
+		break;
+	default:
+		ret = fwnode_property_read_u32(subnode, control_dc_value_prop_name, &val32);
+		break;
+	}
+
+	if (ret == -EINVAL)
+		return ret;
+
+	if (ret < 0) {
+		dev_warn(cs35l56->base.dev, "Failed to get dc-value for %s: %d\n",
+			 subname, ret);
+		return ret;
+	}
+
+	/* None of the values we need are this big */
+	if (overflows_type(val32, int))
+		return -EINVAL;
+
+	return (int)val32;
+}
+
+static int cs35l56_process_feid_fev(struct cs35l56_private *cs35l56,
+				    struct fwnode_handle *node)
+{
+	int ret;
+
+	/* Either property overrides default of 0. This matches Windows behavior */
+	ret = cs35l56_read_subproperty_control_dc(cs35l56, node,
+						  "mipi-sdca-control-0x9-subproperties",
+						  16);
+	if (ret >= 0) {
+		cs35l56->feid = (u16)ret;
+		dev_dbg(cs35l56->base.dev, "FEID=%#x\n", cs35l56->feid);
+	} else if (ret != -EINVAL) {
+		return ret;
+	}
+
+	ret = cs35l56_read_subproperty_control_dc(cs35l56, node,
+						  "mipi-sdca-control-0xA-subproperties",
+						  8);
+	if (ret >= 0) {
+		cs35l56->fev = (u8)ret;
+		dev_dbg(cs35l56->base.dev, "FEV=%#x\n", cs35l56->fev);
+	} else if (ret != -EINVAL) {
+		return ret;
+	}
+
+	return 0;
+}
+
+static int cs35l56_process_disco_control5(struct cs35l56_private *cs35l56,
+					  struct fwnode_handle *node)
+{
+	int ret;
+
+	/*
+	 * Don't fail probe because of a malformed property.
+	 * It might be a property we are not interested in anyway.
+	 */
+	ret = cs35l56_read_subproperty_control_dc(cs35l56, node,
+						  "mipi-sdca-control-0x5-subproperties",
+						  32);
+	if (ret < 0)
+		return 0;
+
+	if (ret != SDCA_FUNCTION_TYPE_SMART_AMP)
+		return 0;
+
+	return cs35l56_process_feid_fev(cs35l56, node);
+}
+
 VISIBLE_IF_KUNIT int cs35l56_process_xu_properties(struct cs35l56_private *cs35l56)
 {
-	struct fwnode_handle *ext_node = NULL;
-	struct fwnode_handle *link;
 	int ret;
 
 	if (!cs35l56->sdw_peripheral)
 		return 0;
 
-	fwnode_for_each_child_node(dev_fwnode(cs35l56->base.dev), link) {
-		ext_node = fwnode_get_named_child_node(link,
-						       "mipi-sdca-function-expansion-subproperties");
-		if (ext_node) {
-			fwnode_handle_put(link);
-			break;
+	fwnode_for_each_child_node_scoped(dev_fwnode(cs35l56->base.dev), link) {
+		ret = cs35l56_process_disco_control5(cs35l56, link);
+		if (ret)
+			return ret;
+
+		if (!cs35l56->base.num_onchip_spkid_gpios) {
+			struct fwnode_handle *ext_node __free(fwnode_handle) =
+				fwnode_get_named_child_node(link,
+							    "mipi-sdca-function-expansion-subproperties");
+
+			if (ext_node) {
+				ret = cs35l56_process_xu_onchip_speaker_id(cs35l56, ext_node);
+				if (ret)
+					return ret;
+			}
 		}
 	}
 
-	if (!ext_node)
-		return 0;
-
-	ret = cs35l56_process_xu_onchip_speaker_id(cs35l56, ext_node);
-	fwnode_handle_put(ext_node);
-
-	return ret;
+	return 0;
 }
 EXPORT_SYMBOL_IF_KUNIT(cs35l56_process_xu_properties);
 
@@ -2390,14 +2366,12 @@ void cs35l56_remove(struct cs35l56_private *cs35l56)
 }
 EXPORT_SYMBOL_NS_GPL(cs35l56_remove, "SND_SOC_CS35L56_CORE");
 
-#if IS_ENABLED(CONFIG_SND_SOC_CS35L56_I2C) || IS_ENABLED(CONFIG_SND_SOC_CS35L56_SPI)
 EXPORT_NS_GPL_DEV_PM_OPS(cs35l56_pm_ops_i2c_spi, SND_SOC_CS35L56_CORE) = {
-	SET_RUNTIME_PM_OPS(cs35l56_runtime_suspend_i2c_spi, cs35l56_runtime_resume_i2c_spi, NULL)
+	RUNTIME_PM_OPS(cs35l56_runtime_suspend_i2c_spi, cs35l56_runtime_resume_i2c_spi, NULL)
 	SYSTEM_SLEEP_PM_OPS(cs35l56_system_suspend, cs35l56_system_resume)
 	LATE_SYSTEM_SLEEP_PM_OPS(cs35l56_system_suspend_late, cs35l56_system_resume_early)
 	NOIRQ_SYSTEM_SLEEP_PM_OPS(cs35l56_system_suspend_no_irq, cs35l56_system_resume_no_irq)
 };
-#endif
 
 static int cs35l56_reboot_notify(struct notifier_block *nb,
 				 unsigned long action, void *data)

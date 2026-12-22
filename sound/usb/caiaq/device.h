@@ -79,6 +79,7 @@ struct snd_usb_caiaqdev {
 	struct caiaq_device_spec spec;
 	spinlock_t spinlock;	/* for PCM audio */
 	spinlock_t midi_lock;	/* midi_x_stream, midi_out_active */
+	struct mutex stream_mutex;	/* protects the audio stream state */
 	wait_queue_head_t ep1_wait_queue;
 	wait_queue_head_t prepare_wait_queue;
 	int spec_received, audio_parm_answer;

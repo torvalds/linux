@@ -117,20 +117,29 @@ static int usx2y_hwdep_urb_play_prepare(struct snd_usx2y_substream *subs,
 
 	count = 0;
 	for (pack = 0; pack < nr_of_packs(); pack++) {
+		int head = READ_ONCE(shm->playback_iso_head);
+		int offset, length;
+
+		if (head < 0 || head >= ARRAY_SIZE(shm->captured_iso))
+			return -EPIPE;
+		offset = READ_ONCE(shm->captured_iso[head].offset);
+		length = READ_ONCE(shm->captured_iso[head].length);
 		/* calculate the size of a packet */
-		counts = shm->captured_iso[shm->playback_iso_head].length / usx2y->stride;
+		counts = length / usx2y->stride;
 		if (counts < 43 || counts > 50) {
 			dev_err(&usx2y->dev->dev, "should not be here with counts=%i\n", counts);
 			return -EPIPE;
 		}
+		if (offset < 0 || offset > SSS - length)
+			return -EPIPE;
 		/* set up descriptor */
-		urb->iso_frame_desc[pack].offset = shm->captured_iso[shm->playback_iso_head].offset;
-		urb->iso_frame_desc[pack].length = shm->captured_iso[shm->playback_iso_head].length;
+		urb->iso_frame_desc[pack].offset = offset;
+		urb->iso_frame_desc[pack].length = length;
 		if (atomic_read(&subs->state) != STATE_RUNNING)
-			memset((char *)urb->transfer_buffer + urb->iso_frame_desc[pack].offset, 0,
-			       urb->iso_frame_desc[pack].length);
-		if (++shm->playback_iso_head >= ARRAY_SIZE(shm->captured_iso))
-			shm->playback_iso_head = 0;
+			memset((char *)urb->transfer_buffer + offset, 0, length);
+		if (++head >= ARRAY_SIZE(shm->captured_iso))
+			head = 0;
+		shm->playback_iso_head = head;
 		count += counts;
 	}
 	urb->transfer_buffer_length = count * usx2y->stride;
@@ -193,7 +202,7 @@ static int usx2y_usbpcm_usbframe_complete(struct snd_usx2y_substream *capsubs,
 		err = usx2y_hwdep_urb_play_prepare(playbacksubs, urb);
 		if (err)
 			return err;
-		err = usx2y_hwdep_urb_play_prepare(playbacksubs, urb);
+		err = usx2y_urb_submit(playbacksubs, urb, frame);
 		if (err)
 			return err;
 	}
@@ -465,7 +474,6 @@ static int usx2y_usbpcm_urbs_start(struct snd_usx2y_substream *subs)
 					if (!u)
 						usx2y->wait_iso_frame = urb->start_frame;
 				}
-				urb->transfer_flags = 0;
 			} else {
 				atomic_set(&subs->state, STATE_STARTING1);
 				break;

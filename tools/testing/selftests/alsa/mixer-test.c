@@ -490,6 +490,21 @@ static bool strend(const char *haystack, const char *needle)
 	return strcmp(haystack + haystack_len - needle_len, needle) == 0;
 }
 
+static bool ctl_has_db_scale(struct ctl_data *ctl)
+{
+	unsigned int tlv[256];
+	long min, max;
+
+	if (!snd_ctl_elem_info_is_tlv_readable(ctl->info))
+		return false;
+	if (snd_ctl_elem_tlv_read(ctl->card->handle, ctl->id, tlv, sizeof(tlv)) < 0)
+		return false;
+
+	min = snd_ctl_elem_info_get_min(ctl->info);
+	max = snd_ctl_elem_info_get_max(ctl->info);
+	return snd_tlv_get_dB_range(tlv, min, max, &min, &max) == 0;
+}
+
 static void test_ctl_name(struct ctl_data *ctl)
 {
 	bool name_ok = true;
@@ -511,6 +526,16 @@ static void test_ctl_name(struct ctl_data *ctl)
 	    snd_ctl_elem_info_is_writable(ctl->info)) {
 		if (!strend(ctl->name, " Switch")) {
 			ksft_print_msg("%d.%d %s is a writeable boolean but not a Switch\n",
+				       ctl->card->card, ctl->elem, ctl->name);
+			name_ok = false;
+		}
+	}
+
+	/* Writeable integer controls with a dB scale should end in Volume */
+	if (snd_ctl_elem_info_get_type(ctl->info) == SND_CTL_ELEM_TYPE_INTEGER &&
+	    snd_ctl_elem_info_is_writable(ctl->info) && ctl_has_db_scale(ctl)) {
+		if (!strend(ctl->name, " Volume")) {
+			ksft_print_msg("%d.%d %s has a dB scale but is not a Volume\n",
 				       ctl->card->card, ctl->elem, ctl->name);
 			name_ok = false;
 		}

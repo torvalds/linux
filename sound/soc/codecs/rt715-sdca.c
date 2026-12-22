@@ -995,17 +995,16 @@ int rt715_sdca_init(struct device *dev, struct regmap *mbq_regmap,
 	/* make sure the device does not suspend immediately */
 	pm_runtime_mark_last_busy(dev);
 
-	pm_runtime_enable(dev);
 
 	/* important note: the device is NOT tagged as 'active' and will remain
 	 * 'suspended' until the hardware is enumerated/initialized. This is required
 	 * to make sure the ASoC framework use of pm_runtime_get_sync() does not silently
-	 * fail with -EACCESS because of race conditions between card creation and enumeration
+	 * fail with -EACCES because of race conditions between card creation and enumeration
 	 */
 
 	dev_dbg(dev, "%s\n", __func__);
 
-	return ret;
+	return devm_pm_runtime_enable(dev);
 }
 
 int rt715_sdca_io_init(struct device *dev, struct sdw_slave *slave)

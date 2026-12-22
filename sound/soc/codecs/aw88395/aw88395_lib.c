@@ -988,8 +988,17 @@ static int aw_dev_load_cfg_by_hdr_v1(struct aw_device *aw_dev,
 
 int aw88395_dev_cfg_load(struct aw_device *aw_dev, struct aw_container *aw_cfg)
 {
+	struct aw_prof_info *prof_info = &aw_dev->prof_info;
 	struct aw_cfg_hdr *cfg_hdr;
 	int ret;
+
+	/* Drop the result of an earlier load, the parsers start from zero */
+	devm_kfree(aw_dev->dev, prof_info->prof_desc);
+	prof_info->prof_desc = NULL;
+	if (prof_info->prof_name_list != profile_name)
+		devm_kfree(aw_dev->dev, prof_info->prof_name_list);
+	prof_info->prof_name_list = NULL;
+	prof_info->count = 0;
 
 	cfg_hdr = (struct aw_cfg_hdr *)aw_cfg->data;
 

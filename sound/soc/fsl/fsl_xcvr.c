@@ -1470,8 +1470,11 @@ static irqreturn_t irq0_isr(int irq, void *devid)
 	struct regmap *regmap = xcvr->regmap;
 	void __iomem *reg_ctrl, *reg_buff;
 	u32 isr, isr_clr = 0, val, i;
+	int ret;
 
-	regmap_read(regmap, FSL_XCVR_EXT_ISR, &isr);
+	ret = regmap_read(regmap, FSL_XCVR_EXT_ISR, &isr);
+	if (ret < 0)
+		return IRQ_NONE;
 
 	if (isr & FSL_XCVR_IRQ_NEW_CS) {
 		dev_dbg(dev, "Received new CS block\n");

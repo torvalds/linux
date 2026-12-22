@@ -28,6 +28,8 @@ struct pcm_urb {
 	u8 *buffer;
 
 	struct pcm_urb *peer;
+
+	atomic_t active; /* urb is queued in the HCD */
 };
 
 struct pcm_substream {

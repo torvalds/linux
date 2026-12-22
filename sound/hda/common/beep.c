@@ -178,6 +178,8 @@ static int beep_dev_disconnect(struct snd_device *device)
 		input_unregister_device(beep->dev);
 	else
 		input_free_device(beep->dev);
+	/* the work may be queued even while the beep is disabled */
+	cancel_work_sync(&beep->beep_work);
 	if (beep->enabled)
 		turn_off_beep(beep);
 	return 0;

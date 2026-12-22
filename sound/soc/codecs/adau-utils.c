@@ -24,6 +24,9 @@ int adau_calc_pll_cfg(unsigned int freq_in, unsigned int freq_out,
 		m = 0;
 		div = 0;
 	} else {
+		if (!freq_in)
+			return -EINVAL;
+
 		if (freq_out % freq_in != 0) {
 			div = DIV_ROUND_UP(freq_in, 13500000);
 			freq_in /= div;

@@ -45,10 +45,14 @@ allOf:
 
 properties:
   compatible:
-    enum:
-      - everest,es8311
-      - everest,es8316
-      - everest,es8323
+    oneOf:
+      - enum:
+          - everest,es8311
+          - everest,es8316
+          - everest,es8323
+      - items:
+          - const: everest,es8336
+          - const: everest,es8316
 
   reg:
     maxItems: 1

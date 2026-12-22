@@ -25,6 +25,7 @@ static void usb6fire_midi_out_handler(struct urb *urb)
 	int ret;
 
 	guard(spinlock_irqsave)(&rt->out_lock);
+	rt->out_urb_active = false;
 
 	if (rt->out) {
 		ret = snd_rawmidi_transmit(rt->out, rt->out_buffer + 4,
@@ -35,10 +36,13 @@ static void usb6fire_midi_out_handler(struct urb *urb)
 			urb->transfer_buffer_length = ret + 4;
 
 			ret = usb_submit_urb(urb, GFP_ATOMIC);
-			if (ret < 0)
+			if (ret < 0) {
+				rt->out = NULL;
 				dev_err(&urb->dev->dev,
 					"midi out urb submit failed: %d\n",
 					ret);
+			} else
+				rt->out_urb_active = true;
 		} else /* no more data to transmit */
 			rt->out = NULL;
 	}
@@ -74,6 +78,14 @@ static void usb6fire_midi_out_trigger(
 		if (rt->out) /* we are already transmitting so just return */
 			return;
 
+		rt->out = alsa_sub;
+		/*
+		 * The urb is still in flight from the previous transmission;
+		 * the completion handler sends the queued data instead.
+		 */
+		if (rt->out_urb_active)
+			return;
+
 		ret = snd_rawmidi_transmit(alsa_sub, rt->out_buffer + 4,
 				MIDI_BUFSIZE - 4);
 		if (ret > 0) {
@@ -82,13 +94,15 @@ static void usb6fire_midi_out_trigger(
 			urb->transfer_buffer_length = ret + 4;
 
 			ret = usb_submit_urb(urb, GFP_ATOMIC);
-			if (ret < 0)
+			if (ret < 0) {
+				rt->out = NULL;
 				dev_err(&urb->dev->dev,
 					"midi out urb submit failed: %d\n",
 					ret);
-			else
-				rt->out = alsa_sub;
-		}
+			} else
+				rt->out_urb_active = true;
+		} else
+			rt->out = NULL;
 	} else if (rt->out == alsa_sub)
 		rt->out = NULL;
 }

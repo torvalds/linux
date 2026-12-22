@@ -200,9 +200,9 @@ int sst_send_byte_stream_mrfld(struct intel_sst_drv *sst_drv_ctx,
 		}
 	}
 
-	sst_add_to_dispatch_list_and_post(sst_drv_ctx, msg);
 	dev_dbg(sst_drv_ctx->dev, "msg->mrfld_header.p.header_low_payload:%d",
 			msg->mrfld_header.p.header_low_payload);
+	sst_add_to_dispatch_list_and_post(sst_drv_ctx, msg);
 
 	if (bytes_block) {
 		ret = sst_wait_timeout(sst_drv_ctx, block);

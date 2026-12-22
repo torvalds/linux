@@ -10,6 +10,7 @@
 #include <sound/soc.h>
 #include <sound/soc-dai.h>
 #include <sound/soc-link.h>
+#include <sound/soc-component.h>
 #include "soc-internal.h"
 
 #define soc_dai_ret(dai, ret) _soc_dai_ret(dai, __func__, ret)
@@ -44,17 +45,17 @@ void *snd_soc_dai_to_priv(struct snd_soc_dai *dai)
 }
 EXPORT_SYMBOL_GPL(snd_soc_dai_to_priv);
 
-struct snd_soc_dai *snd_soc_dai_from_list(struct list_head *list)
+struct snd_soc_dai *snd_soc_dai_from_dai_list(struct list_head *list)
 {
-	return list_entry(list, struct snd_soc_dai, list);
+	return list_entry(list, struct snd_soc_dai, dai_list);
 }
-EXPORT_SYMBOL_GPL(snd_soc_dai_from_list);
+EXPORT_SYMBOL_GPL(snd_soc_dai_from_dai_list);
 
-struct list_head *snd_soc_dai_to_list(struct snd_soc_dai *dai)
+struct list_head *snd_soc_dai_to_dai_list(struct snd_soc_dai *dai)
 {
-	return &dai->list;
+	return &dai->dai_list;
 }
-EXPORT_SYMBOL_GPL(snd_soc_dai_to_list);
+EXPORT_SYMBOL_GPL(snd_soc_dai_to_dai_list);
 
 /*
  * We might want to check substream by using list.
@@ -713,7 +714,7 @@ void snd_soc_dai_active_update(struct snd_soc_dai *dai, int stream, int action)
 	dai->stream[stream].active	+= action;
 
 	/* see snd_soc_component_active() */
-	dai->component->active		+= action;
+	snd_soc_component_active_update(dai->component, action);
 }
 
 int snd_soc_dai_active(const struct snd_soc_dai *dai)
@@ -1210,7 +1211,7 @@ void snd_soc_dai_unregister(struct snd_soc_dai *dai)
 	lockdep_assert_held(&client_mutex);
 
 	dev_dbg(dai->dev, "ASoC: Unregistered DAI '%s'\n", dai->name);
-	list_del(&dai->list);
+	list_del(&dai->dai_list);
 }
 EXPORT_SYMBOL_GPL(snd_soc_dai_unregister);
 
@@ -1265,8 +1266,7 @@ struct snd_soc_dai *snd_soc_dai_register(struct snd_soc_component *component,
 	dai->driver = dai_drv;
 
 	/* see for_each_component_dais */
-	list_add_tail(&dai->list, &component->dai_list);
-	component->num_dai++;
+	snd_soc_component_connect_dai(component, dai);
 
 	dev_dbg(dev, "ASoC: Registered DAI '%s'\n", dai->name);
 	return dai;

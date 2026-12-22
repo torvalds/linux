@@ -11,6 +11,7 @@
 #include <sound/control.h>
 #include <sound/soc.h>
 #include <sound/soc-component.h>
+#include "soc-internal.h"
 
 enum soc_ops_test_control_layout {
 	SOC_OPS_TEST_SINGLE,
@@ -526,12 +527,185 @@ end:
 	kfree(result);
 }
 
+static const char * const fields_test_texts[] = { "A", "B", "C" };
+static SOC_ENUM_SINGLE_DECL(fields_test_enum, 0x2, 4, fields_test_texts);
+static SOC_ENUM_DOUBLE_DECL(fields_test_enum_double, 0x2, 0, 4, fields_test_texts);
+
+static const struct fields_test_param {
+	struct snd_kcontrol_new kctl;
+	int num;
+	struct snd_soc_control_field fields[2];
+} fields_test_params[] = {
+	{ SOC_SINGLE("Single", 0x1, 2, 0x3f, 0), 1, { { 0x1, 0xfc } } },
+	{ SOC_DOUBLE("Double", 0x1, 0, 8, 0xff, 0), 1, { { 0x1, 0xffff } } },
+	{ SOC_DOUBLE_R("Double R", 0x1, 0x2, 1, 0x7, 0), 2,
+	  { { 0x1, 0xe }, { 0x2, 0xe } } },
+	{ SOC_SINGLE_RANGE("Range", 0x1, 4, 2, 5, 0), 1, { { 0x1, 0x70 } } },
+	{ SOC_SINGLE_S_TLV("Signed", 0x1, 0, -8, 7, 3, 0, NULL), 1,
+	  { { 0x1, 0xf } } },
+	{ SOC_SINGLE_SX_TLV("SX", 0x1, 0, 0x10, 0x20, NULL), 1,
+	  { { 0x1, 0x1f } } },
+	{ SOC_ENUM("Enum", fields_test_enum), 1, { { 0x2, 0x30 } } },
+	{ SOC_ENUM("Enum Double", fields_test_enum_double), 1,
+	  { { 0x2, 0x33 } } },
+	{ SOC_SINGLE_EXT("Ext", 0x1, 0, 1, 0, snd_soc_get_volsw, NULL), 0 },
+};
+
+static void soc_ops_test_fields(struct kunit *test)
+{
+	int i, j, num;
+
+	for (i = 0; i < ARRAY_SIZE(fields_test_params); i++) {
+		const struct fields_test_param *param = &fields_test_params[i];
+		struct snd_kcontrol kctl = {
+			.put = param->kctl.put,
+			.private_value = param->kctl.private_value,
+		};
+		struct snd_soc_control_field fields[2] = {};
+
+		num = snd_soc_control_fields(&kctl, fields);
+		KUNIT_EXPECT_EQ_MSG(test, num, param->num, "%s", param->kctl.name);
+		for (j = 0; j < num && j < param->num; j++) {
+			KUNIT_EXPECT_EQ_MSG(test, fields[j].reg,
+					    param->fields[j].reg, "%s", param->kctl.name);
+			KUNIT_EXPECT_EQ_MSG(test, fields[j].mask,
+					    param->fields[j].mask, "%s", param->kctl.name);
+		}
+	}
+}
+
+KUNIT_DEFINE_ACTION_WRAPPER(soc_ops_test_card_free, snd_card_free,
+			    struct snd_card *);
+
+/*
+ * Add the control to a card that is never registered, so userspace
+ * cannot reach it, and clear its register
+ */
+static struct snd_soc_card *soc_ops_test_limit_card(struct kunit *test,
+						    const struct snd_kcontrol_new *template)
+{
+	struct soc_ops_test_priv *priv = test->priv;
+	struct snd_soc_card *card;
+	struct device *dev;
+	int ret;
+
+	dev = kunit_device_register(test, "soc_ops_test_card");
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev);
+	card = kunit_kzalloc(test, sizeof(*card), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, card);
+	card->dev = dev;
+
+	ret = snd_card_new(dev, -1, NULL, THIS_MODULE, 0, &card->snd_card);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	ret = kunit_add_action_or_reset(test, soc_ops_test_card_free, card->snd_card);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	ret = snd_ctl_add(card->snd_card,
+			  snd_soc_cnew(template, &priv->component, NULL, NULL));
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	ret = regmap_write(priv->component.regmap, 0x0, 0x0);
+	KUNIT_ASSERT_FALSE(test, ret);
+
+	return card;
+}
+
+/*
+ * Limit a control whose range starts below zero to a value above its
+ * max, while it is set higher than the limit
+ */
+static void soc_ops_test_limit_volume(struct kunit *test)
+{
+	struct soc_ops_test_priv *priv = test->priv;
+	struct snd_kcontrol_new template = {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Test Volume",
+		.info = snd_soc_info_volsw,
+		.get = snd_soc_get_volsw,
+		.put = snd_soc_put_volsw,
+	};
+	struct snd_ctl_elem_value *uctl;
+	struct soc_mixer_control *mc;
+	struct snd_kcontrol *kctl;
+	struct snd_soc_card *card;
+	unsigned int val;
+	int ret;
+
+	mc = kunit_kzalloc(test, sizeof(*mc), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, mc);
+	mc->min = -10;
+	mc->max = 10;
+	mc->sign_bit = 4;
+	template.private_value = (unsigned long)mc;
+
+	card = soc_ops_test_limit_card(test, &template);
+	kctl = snd_soc_card_get_kcontrol(card, "Test Volume");
+	KUNIT_ASSERT_NOT_NULL(test, kctl);
+
+	uctl = kunit_kzalloc(test, sizeof(*uctl), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, uctl);
+	uctl->value.integer.value[0] = 18;
+	ret = snd_soc_put_volsw(kctl, uctl);
+	KUNIT_ASSERT_EQ(test, ret, 1);
+
+	ret = snd_soc_limit_volume(card, "Test Volume", 15);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, mc->platform_max, 15);
+
+	/* 15 is 0x05 in the register, as the control starts at -10 */
+	ret = regmap_read(priv->component.regmap, 0x0, &val);
+	KUNIT_ASSERT_FALSE(test, ret);
+	KUNIT_EXPECT_EQ(test, val, 0x05);
+}
+
+/*
+ * Limit an SX control, whose max is a number of steps above min, while
+ * it is at its top step. The range and the limit are those of the
+ * cs42l43 headphone volume on the ASUS UX5406AA
+ */
+static void soc_ops_test_limit_volume_sx(struct kunit *test)
+{
+	struct soc_ops_test_priv *priv = test->priv;
+	struct snd_kcontrol_new template = {
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Test Volume",
+		.info = snd_soc_info_volsw_sx,
+		.get = snd_soc_get_volsw_sx,
+		.put = snd_soc_put_volsw_sx,
+	};
+	struct soc_mixer_control *mc;
+	struct snd_soc_card *card;
+	unsigned int val;
+	int ret;
+
+	mc = kunit_kzalloc(test, sizeof(*mc), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, mc);
+	mc->min = 0x11B;
+	mc->max = 229;
+	template.private_value = (unsigned long)mc;
+
+	/* 0x11B + 229 wraps to 0x000 in 9 bits, so 0x000 is the top step */
+	card = soc_ops_test_limit_card(test, &template);
+
+	ret = snd_soc_limit_volume(card, "Test Volume", 224);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, mc->platform_max, 224);
+
+	/* Step 224 is 0x11B + 224 */
+	ret = regmap_read(priv->component.regmap, 0x0, &val);
+	KUNIT_ASSERT_FALSE(test, ret);
+	KUNIT_EXPECT_EQ(test, val, 0x1FB);
+}
+
 KUNIT_ARRAY_PARAM(all_info_tests, all_info_test_params, info_test_desc);
 KUNIT_ARRAY_PARAM(all_access_tests, all_access_test_params, access_test_desc);
 
 static struct kunit_case soc_ops_test_cases[] = {
 	KUNIT_CASE_PARAM(soc_ops_test_info, all_info_tests_gen_params),
 	KUNIT_CASE_PARAM(soc_ops_test_access, all_access_tests_gen_params),
+	KUNIT_CASE(soc_ops_test_fields),
+	KUNIT_CASE(soc_ops_test_limit_volume),
+	KUNIT_CASE(soc_ops_test_limit_volume_sx),
 	{}
 };
 
@@ -546,3 +720,4 @@ kunit_test_suites(&soc_ops_test_suite);
 
 MODULE_DESCRIPTION("ASoC soc-ops kunit test");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("EXPORTED_FOR_KUNIT_TESTING");

@@ -465,6 +465,11 @@ static int ak5558_i2c_probe(struct i2c_client *i2c)
 		return ret;
 	}
 
+	ret = devm_pm_runtime_enable(&i2c->dev);
+	if (ret)
+		return ret;
+	regcache_cache_only(ak5558->regmap, true);
+
 	dev_id = (uintptr_t)of_device_get_match_data(&i2c->dev);
 	switch (dev_id) {
 	case AK5552:
@@ -486,15 +491,7 @@ static int ak5558_i2c_probe(struct i2c_client *i2c)
 		return ret;
 	}
 
-	pm_runtime_enable(&i2c->dev);
-	regcache_cache_only(ak5558->regmap, true);
-
 	return 0;
-}
-
-static void ak5558_i2c_remove(struct i2c_client *i2c)
-{
-	pm_runtime_disable(&i2c->dev);
 }
 
 static const struct of_device_id ak5558_i2c_dt_ids[] __maybe_unused = {
@@ -511,7 +508,6 @@ static struct i2c_driver ak5558_i2c_driver = {
 		.pm = pm_ptr(&ak5558_pm),
 	},
 	.probe = ak5558_i2c_probe,
-	.remove = ak5558_i2c_remove,
 };
 
 module_i2c_driver(ak5558_i2c_driver);
