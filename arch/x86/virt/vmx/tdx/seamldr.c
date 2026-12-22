@@ -24,8 +24,12 @@
 #define P_SEAMLDR_INFO			0x8000000000000000
 #define P_SEAMLDR_INSTALL		0x8000000000000001
 
-#define SEAMLDR_MAX_NR_MODULE_PAGES	496
-#define SEAMLDR_MAX_NR_SIG_PAGES	1
+#define SEAMLDR_NR_PA_ENTRIES_HEAD_PAGE	495
+#define SEAMLDR_NR_PA_ENTRIES_TAIL_PAGE	511
+
+#define SEAMLDR_MAX_NR_SIG_PAGES	4
+
+#define SEAMLDR_ALLOC_TAIL_PAGES	15
 
 /*
  * The seamldr_params "scenario" field specifies the operation mode:
@@ -46,12 +50,45 @@ struct seamldr_params {
 	u32	version;
 	u32	scenario;
 	u64	sigstruct_pages_pa_list[SEAMLDR_MAX_NR_SIG_PAGES];
-	u8	reserved[104];
+	u8	reserved[80];
 	u64	module_nr_pages;
-	u64	module_pages_pa_list[SEAMLDR_MAX_NR_MODULE_PAGES];
+	u64	module_pages_pa_list[SEAMLDR_NR_PA_ENTRIES_HEAD_PAGE];
+	u64	next_pa; /* Points to the first tail page. */
 } __packed;
 
-static_assert(sizeof(struct seamldr_params) == 4096);
+struct seamldr_tail_page {
+	u64	module_pages_pa_list[SEAMLDR_NR_PA_ENTRIES_TAIL_PAGE];
+	u64	next_pa; /* Points to the next tail page. */
+} __packed;
+
+/*
+ * Linux-defined container for SEAMLDR ABI structures. One of these
+ * structures holds all of the metadata for the P-SEAMLDR to load a
+ * TDX Module. Simplifies allocation during module loading.
+ */
+struct seamldr_alloc {
+	struct seamldr_params	 root;
+	struct seamldr_tail_page tail_pages[SEAMLDR_ALLOC_TAIL_PAGES];
+} __packed;
+
+static_assert(sizeof(struct seamldr_params)	== PAGE_SIZE);
+static_assert(sizeof(struct seamldr_tail_page)	== PAGE_SIZE);
+static_assert(PAGE_ALIGNED(sizeof(struct seamldr_alloc)));
+
+/*
+ * How many pages can a single 'struct seamldr_alloc' hold? This
+ * software limit constrains the maximum loadable TDX module. It can
+ * be raised by bumping SEAMLDR_ALLOC_TAIL_PAGES.
+ */
+static int seamldr_module_pages_limit(void)
+{
+	int root_capacity	 = SEAMLDR_NR_PA_ENTRIES_HEAD_PAGE;
+	int single_tail_capacity = SEAMLDR_NR_PA_ENTRIES_TAIL_PAGE;
+	int nr_tails		 = SEAMLDR_ALLOC_TAIL_PAGES;
+	int total_tail_capacity  = single_tail_capacity * nr_tails;
+
+	return root_capacity + total_tail_capacity;
+}
 
 /*
  * Serialize P-SEAMLDR calls since the hardware only allows a single CPU to
@@ -143,23 +180,86 @@ static void populate_pa_list(u64 *pa_list, const u8 *vmalloc_addr, u32 vmalloc_l
 	}
 }
 
-static void populate_seamldr_params(struct seamldr_params *params,
+/*
+ * Write the physical addresses of all module pages to @head. Use tail
+ * pages if space in @head fills up.
+ * @head: root of P-SEAMLDR ABI, points to all module pages.
+ *	  Links to tail pages if space is required.
+ * @sl_alloc: Used to find the tail page storage.
+ * @mod: Pointer to module image in vmalloc()'d memory.
+ * @mod_nr_pages: Length of the image in pages.
+ *
+ * Caller should guarantee that @sl_alloc has enough space to hold all
+ * module pages. If this runs out of space it will silently truncate
+ * the list rooted in @head.
+ */
+static void populate_module_pa_list(struct seamldr_params *head,
+				    struct seamldr_alloc *sl_alloc,
+				    const u8 *mod, u32 mod_nr_pages)
+{
+	u32 nr_processed, nr;
+	u64 *next_pa;
+	int i;
+
+	/* Fill in the head page list: */
+	nr = min(mod_nr_pages, ARRAY_SIZE(head->module_pages_pa_list));
+	populate_pa_list(head->module_pages_pa_list, mod, nr);
+	nr_processed = nr;
+
+	/*
+	 * Point at the previous page's 'next_pa' field.
+	 * This is filled in later on if a tail page is used.
+	 */
+	next_pa = &head->next_pa;
+
+	/* Fill in tail pages until all module pages are processed: */
+	for (i = 0; i < ARRAY_SIZE(sl_alloc->tail_pages); i++) {
+		struct seamldr_tail_page *cur = &sl_alloc->tail_pages[i];
+		const u8 *pos = mod + nr_processed * PAGE_SIZE;
+
+		nr = min(mod_nr_pages - nr_processed,
+			 ARRAY_SIZE(cur->module_pages_pa_list));
+
+		/* All module pages have been processed. */
+		if (nr == 0)
+			break;
+
+		/* Point the previous page's 'next_pa' to this one. */
+		*next_pa = __pa(cur);
+		next_pa  = &cur->next_pa;
+
+		populate_pa_list(cur->module_pages_pa_list, pos, nr);
+		nr_processed += nr;
+	}
+}
+
+static void populate_seamldr_params(struct seamldr_alloc *sl_alloc,
 				    const u8 *sig, u32 sig_nr_pages,
 				    const u8 *mod, u32 mod_nr_pages)
 {
-	params->version		= 0;
-	params->scenario	= SEAMLDR_SCENARIO_UPDATE;
-	params->module_nr_pages	= mod_nr_pages;
+	struct seamldr_params *head = &sl_alloc->root;
 
-	populate_pa_list(params->sigstruct_pages_pa_list, sig, sig_nr_pages);
-	populate_pa_list(params->module_pages_pa_list,	  mod, mod_nr_pages);
+	head->version		= 0;
+	/*
+	 * Use version 1 only for multi-page sigstructs, to stay
+	 * compatible with old P-SEAMLDRs that lack version 1 support.
+	 */
+	if (sig_nr_pages > 1)
+		head->version	= 1;
+	head->scenario		= SEAMLDR_SCENARIO_UPDATE;
+	head->module_nr_pages	= mod_nr_pages;
+
+	populate_pa_list(head->sigstruct_pages_pa_list, sig, sig_nr_pages);
+	populate_module_pa_list(head, sl_alloc,
+				mod, mod_nr_pages);
 }
 
 /*
  * @image points to a vmalloc()'d 'struct tdx_image'. Transform
- * it into @params which is the P-SEAMLDR ABI format.
+ * it into @sl_alloc which contains the ->root of the P-SEAMLDR ABI
+ * format.
  */
-static int init_seamldr_params(struct seamldr_params *params,
+static int init_seamldr_params(struct seamldr_alloc *sl_alloc,
 			       const struct tdx_image *image,
 			       u32 image_len)
 {
@@ -185,7 +285,7 @@ static int init_seamldr_params(struct seamldr_params *params,
 		return -EINVAL;
 
 	if (header->sigstruct_nr_pages > SEAMLDR_MAX_NR_SIG_PAGES ||
-	    header->module_nr_pages    > SEAMLDR_MAX_NR_MODULE_PAGES)
+	    header->module_nr_pages    > seamldr_module_pages_limit())
 		return -EINVAL;
 
 	if (memcmp(header->signature, "TDX-BLOB", sizeof(header->signature)))
@@ -194,8 +294,9 @@ static int init_seamldr_params(struct seamldr_params *params,
 	if (memchr_inv(header->reserved, 0, sizeof(header->reserved)))
 		return -EINVAL;
 
-	populate_seamldr_params(params, sigstruct_start, header->sigstruct_nr_pages,
-					module_start,    header->module_nr_pages);
+	populate_seamldr_params(sl_alloc,
+				sigstruct_start, header->sigstruct_nr_pages,
+				module_start,    header->module_nr_pages);
 	return 0;
 }
 
@@ -316,7 +417,7 @@ static int do_seamldr_install_module(void *seamldr_params)
  */
 int seamldr_install_module(const u8 *data, u32 data_len)
 {
-	struct seamldr_params *params;
+	struct seamldr_alloc *sl_alloc;
 	const struct tdx_image *image;
 	int ret;
 
@@ -329,24 +430,25 @@ int seamldr_install_module(const u8 *data, u32 data_len)
 
 	image = (const struct tdx_image *)data;
 
-	params = kzalloc_obj(*params);
-	if (!params)
+	sl_alloc = kzalloc_obj(*sl_alloc);
+	if (!sl_alloc)
 		return -ENOMEM;
 
-	/* Populate 'params' from 'image'. */
-	ret = init_seamldr_params(params, image, data_len);
+	/* Populate the fresh allocation from 'image': */
+	ret = init_seamldr_params(sl_alloc, image, data_len);
 	if (ret)
 		goto out;
 
 	/* Ensure a stable set of online CPUs for the update process. */
 	cpus_read_lock();
 	init_state(&update_ctrl);
-	ret = stop_machine_cpuslocked(do_seamldr_install_module, params,
+	ret = stop_machine_cpuslocked(do_seamldr_install_module,
+				      &sl_alloc->root,
 				      cpu_online_mask);
 	cpus_read_unlock();
 
 out:
-	kfree(params);
+	kfree(sl_alloc);
 	return ret;
 }
 EXPORT_SYMBOL_FOR_MODULES(seamldr_install_module, "tdx-host");
