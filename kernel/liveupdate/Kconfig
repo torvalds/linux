@@ -14,6 +14,15 @@ config KEXEC_HANDOVER
 	  to keep data or state alive across the kexec. For this to work,
 	  both source and target kernels need to have this option enabled.
 
+	  KHO is an expert feature for controlled environments where its
+	  impact on the system and workloads is understood and tested.
+	  When activated, it changes how the kernel manages memory and can
+	  affect workloads even if no KHO kexec is performed.
+
+	  See Documentation/admin-guide/mm/kho.rst.
+
+	  If unsure, say N.
+
 config KEXEC_HANDOVER_DEBUG
 	bool "Enable Kexec Handover debug checks"
 	depends on KEXEC_HANDOVER
@@ -45,8 +54,14 @@ config KEXEC_HANDOVER_ENABLE_DEFAULT
 	  features, such as Live Update, ensuring the mechanism is always
 	  active.
 
+	  This option is intended for expert use in controlled environments.
+	  Do not enable it for general-purpose kernels: KHO restricts memory
+	  use even if no KHO kexec is performed.
+
 	  The default behavior can still be overridden at boot time by
 	  passing 'kho=off'.
+
+	  If unsure, say N.
 
 config LIVEUPDATE
 	bool "Live Update Orchestrator"
