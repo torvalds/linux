@@ -1143,6 +1143,15 @@ static int tegra_nand_chips_init(struct device *dev,
 	return 0;
 }
 
+static void tegra_nand_disable_pm(void *data)
+{
+	struct device *dev = data;
+
+	pm_runtime_put_sync_suspend(dev);
+	if (pm_runtime_force_suspend(dev))
+		pm_runtime_disable(dev);
+}
+
 static int tegra_nand_probe(struct platform_device *pdev)
 {
 	struct reset_control *rst;
@@ -1180,13 +1189,19 @@ static int tegra_nand_probe(struct platform_device *pdev)
 	 */
 	pm_runtime_enable(&pdev->dev);
 	err = pm_runtime_resume_and_get(&pdev->dev);
+	if (err) {
+		pm_runtime_disable(&pdev->dev);
+		return err;
+	}
+
+	err = devm_add_action_or_reset(&pdev->dev, tegra_nand_disable_pm, &pdev->dev);
 	if (err)
-		goto err_dis_pm;
+		return err;
 
 	err = reset_control_reset(rst);
 	if (err) {
 		dev_err(ctrl->dev, "Failed to reset HW: %d\n", err);
-		goto err_put_pm;
+		return err;
 	}
 
 	writel_relaxed(HWSTATUS_CMD_DEFAULT, ctrl->regs + HWSTATUS_CMD);
@@ -1197,31 +1212,18 @@ static int tegra_nand_probe(struct platform_device *pdev)
 	init_completion(&ctrl->dma_complete);
 
 	ctrl->irq = platform_get_irq(pdev, 0);
-	if (ctrl->irq < 0) {
-		err = ctrl->irq;
-		goto err_put_pm;
-	}
+	if (ctrl->irq < 0)
+		return ctrl->irq;
 	err = devm_request_irq(&pdev->dev, ctrl->irq, tegra_nand_irq, 0,
 			       dev_name(&pdev->dev), ctrl);
 	if (err) {
 		dev_err(ctrl->dev, "Failed to get IRQ: %d\n", err);
-		goto err_put_pm;
+		return err;
 	}
 
 	writel_relaxed(DMA_MST_CTRL_IS_DONE, ctrl->regs + DMA_MST_CTRL);
 
-	err = tegra_nand_chips_init(ctrl->dev, ctrl);
-	if (err)
-		goto err_put_pm;
-
-	return 0;
-
-err_put_pm:
-	pm_runtime_put_sync_suspend(ctrl->dev);
-	pm_runtime_force_suspend(ctrl->dev);
-err_dis_pm:
-	pm_runtime_disable(&pdev->dev);
-	return err;
+	return tegra_nand_chips_init(ctrl->dev, ctrl);
 }
 
 static void tegra_nand_remove(struct platform_device *pdev)
@@ -1233,9 +1235,6 @@ static void tegra_nand_remove(struct platform_device *pdev)
 	WARN_ON(mtd_device_unregister(mtd));
 
 	nand_cleanup(chip);
-
-	pm_runtime_put_sync_suspend(ctrl->dev);
-	pm_runtime_force_suspend(ctrl->dev);
 }
 
 static int __maybe_unused tegra_nand_runtime_resume(struct device *dev)

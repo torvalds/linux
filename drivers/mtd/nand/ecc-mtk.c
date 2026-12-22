@@ -123,8 +123,7 @@ static int mt7622_ecc_regs[] = {
 	[ECC_DECIRQ_STA] =      0x144,
 };
 
-static inline int mtk_ecc_wait_idle(struct mtk_ecc *ecc,
-				    enum mtk_ecc_operation op)
+static int mtk_ecc_wait_idle(struct mtk_ecc *ecc, enum mtk_ecc_operation op)
 {
 	struct device *dev = ecc->dev;
 	u32 val;

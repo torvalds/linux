@@ -14,11 +14,7 @@
  */
 
 #include <linux/clk.h>
-#include <linux/completion.h>
 #include <linux/delay.h>
-#include <linux/dmaengine.h>
-#include <linux/dma-direction.h>
-#include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -111,11 +107,6 @@ struct fsmc_nand_timings {
 	u8 tset;
 };
 
-enum access_mode {
-	USE_DMA_ACCESS = 1,
-	USE_WORD_ACCESS,
-};
-
 /**
  * struct fsmc_nand_data - structure for FSMC NAND device state
  *
@@ -125,16 +116,10 @@ enum access_mode {
  *
  * @bank:		Bank number for probed device.
  * @dev:		Parent device
- * @mode:		Access mode
  * @clk:		Clock structure for FSMC.
- *
- * @read_dma_chan:	DMA channel for read access
- * @write_dma_chan:	DMA channel for write access to NAND
- * @dma_access_complete: Completion structure
  *
  * @dev_timings:	NAND timings
  *
- * @data_pa:		NAND Physical port for Data.
  * @data_va:		NAND port for Data.
  * @cmd_va:		NAND port for Command.
  * @addr_va:		NAND port for Address.
@@ -147,17 +132,10 @@ struct fsmc_nand_data {
 
 	unsigned int		bank;
 	struct device		*dev;
-	enum access_mode	mode;
 	struct clk		*clk;
-
-	/* DMA related objects */
-	struct dma_chan		*read_dma_chan;
-	struct dma_chan		*write_dma_chan;
-	struct completion	dma_access_complete;
 
 	struct fsmc_nand_timings *dev_timings;
 
-	dma_addr_t		data_pa;
 	void __iomem		*data_va;
 	void __iomem		*cmd_va;
 	void __iomem		*addr_va;
@@ -475,82 +453,6 @@ static int count_written_bits(u8 *buff, int size, int max_bits)
 	return written_bits;
 }
 
-static void dma_complete(void *param)
-{
-	struct fsmc_nand_data *host = param;
-
-	complete(&host->dma_access_complete);
-}
-
-static int dma_xfer(struct fsmc_nand_data *host, void *buffer, int len,
-		    enum dma_data_direction direction)
-{
-	struct dma_chan *chan;
-	struct dma_device *dma_dev;
-	struct dma_async_tx_descriptor *tx;
-	dma_addr_t dma_dst, dma_src, dma_addr;
-	dma_cookie_t cookie;
-	unsigned long flags = DMA_CTRL_ACK | DMA_PREP_INTERRUPT;
-	int ret;
-	unsigned long time_left;
-
-	if (direction == DMA_TO_DEVICE)
-		chan = host->write_dma_chan;
-	else if (direction == DMA_FROM_DEVICE)
-		chan = host->read_dma_chan;
-	else
-		return -EINVAL;
-
-	dma_dev = chan->device;
-	dma_addr = dma_map_single(dma_dev->dev, buffer, len, direction);
-	if (dma_mapping_error(dma_dev->dev, dma_addr))
-		return -EINVAL;
-
-	if (direction == DMA_TO_DEVICE) {
-		dma_src = dma_addr;
-		dma_dst = host->data_pa;
-	} else {
-		dma_src = host->data_pa;
-		dma_dst = dma_addr;
-	}
-
-	tx = dma_dev->device_prep_dma_memcpy(chan, dma_dst, dma_src,
-			len, flags);
-	if (!tx) {
-		dev_err(host->dev, "device_prep_dma_memcpy error\n");
-		ret = -EIO;
-		goto unmap_dma;
-	}
-
-	dmaengine_desc_set_callback(tx, dma_complete, NULL, host);
-	cookie = dmaengine_submit(tx);
-
-	ret = dma_submit_error(cookie);
-	if (ret) {
-		dev_err(host->dev, "dma_submit_error %d\n", cookie);
-		goto unmap_dma;
-	}
-
-	dma_async_issue_pending(chan);
-
-	time_left =
-	wait_for_completion_timeout(&host->dma_access_complete,
-				    msecs_to_jiffies(3000));
-	if (time_left == 0) {
-		dmaengine_terminate_all(chan);
-		dev_err(host->dev, "wait_for_completion_timeout\n");
-		ret = -ETIMEDOUT;
-		goto unmap_dma;
-	}
-
-	ret = 0;
-
-unmap_dma:
-	dma_unmap_single(dma_dev->dev, dma_addr, len, direction);
-
-	return ret;
-}
-
 /*
  * fsmc_write_buf - write buffer to chip
  * @host:	FSMC NAND controller
@@ -599,30 +501,6 @@ static void fsmc_read_buf(struct fsmc_nand_data *host, u8 *buf, int len)
 }
 
 /*
- * fsmc_read_buf_dma - read chip data into buffer
- * @host:	FSMC NAND controller
- * @buf:	buffer to store date
- * @len:	number of bytes to read
- */
-static void fsmc_read_buf_dma(struct fsmc_nand_data *host, u8 *buf,
-			      int len)
-{
-	dma_xfer(host, buf, len, DMA_FROM_DEVICE);
-}
-
-/*
- * fsmc_write_buf_dma - write buffer to chip
- * @host:	FSMC NAND controller
- * @buf:	data buffer
- * @len:	number of bytes to write
- */
-static void fsmc_write_buf_dma(struct fsmc_nand_data *host, const u8 *buf,
-			       int len)
-{
-	dma_xfer(host, (void *)buf, len, DMA_TO_DEVICE);
-}
-
-/*
  * fsmc_exec_op - hook called by the core to execute NAND operations
  *
  * This controller is simple enough and thus does not need to use the parser
@@ -659,22 +537,13 @@ static int fsmc_exec_op(struct nand_chip *chip, const struct nand_operation *op,
 			break;
 
 		case NAND_OP_DATA_IN_INSTR:
-			if (host->mode == USE_DMA_ACCESS)
-				fsmc_read_buf_dma(host, instr->ctx.data.buf.in,
-						  instr->ctx.data.len);
-			else
-				fsmc_read_buf(host, instr->ctx.data.buf.in,
-					      instr->ctx.data.len);
+			fsmc_read_buf(host, instr->ctx.data.buf.in,
+				      instr->ctx.data.len);
 			break;
 
 		case NAND_OP_DATA_OUT_INSTR:
-			if (host->mode == USE_DMA_ACCESS)
-				fsmc_write_buf_dma(host,
-						   instr->ctx.data.buf.out,
-						   instr->ctx.data.len);
-			else
-				fsmc_write_buf(host, instr->ctx.data.buf.out,
-					       instr->ctx.data.len);
+			fsmc_write_buf(host, instr->ctx.data.buf.out,
+				       instr->ctx.data.len);
 			break;
 
 		case NAND_OP_WAITRDY_INSTR:
@@ -856,12 +725,6 @@ static int fsmc_bch8_correct_data(struct nand_chip *chip, u8 *dat,
 	return i;
 }
 
-static bool filter(struct dma_chan *chan, void *slave)
-{
-	chan->private = slave;
-	return true;
-}
-
 static int fsmc_nand_probe_config_dt(struct platform_device *pdev,
 				     struct fsmc_nand_data *host,
 				     struct nand_chip *nand)
@@ -1028,7 +891,6 @@ static int __init fsmc_nand_probe(struct platform_device *pdev)
 	struct nand_chip *nand;
 	struct resource *res;
 	void __iomem *base;
-	dma_cap_mask_t mask;
 	int ret = 0;
 	u32 pid;
 	int i;
@@ -1048,8 +910,6 @@ static int __init fsmc_nand_probe(struct platform_device *pdev)
 	host->data_va = devm_ioremap_resource(&pdev->dev, res);
 	if (IS_ERR(host->data_va))
 		return PTR_ERR(host->data_va);
-
-	host->data_pa = (dma_addr_t)res->start;
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "nand_addr");
 	host->addr_va = devm_ioremap_resource(&pdev->dev, res);
@@ -1092,9 +952,6 @@ static int __init fsmc_nand_probe(struct platform_device *pdev)
 
 	host->dev = &pdev->dev;
 
-	if (host->mode == USE_DMA_ACCESS)
-		init_completion(&host->dma_access_complete);
-
 	/* Link all private pointers */
 	mtd = nand_to_mtd(&host->nand);
 	nand_set_flash_node(nand, pdev->dev.of_node);
@@ -1102,23 +959,6 @@ static int __init fsmc_nand_probe(struct platform_device *pdev)
 	mtd->dev.parent = &pdev->dev;
 
 	nand->badblockbits = 7;
-
-	if (host->mode == USE_DMA_ACCESS) {
-		dma_cap_zero(mask);
-		dma_cap_set(DMA_MEMCPY, mask);
-		host->read_dma_chan = dma_request_channel(mask, filter, NULL);
-		if (!host->read_dma_chan) {
-			dev_err(&pdev->dev, "Unable to get read dma channel\n");
-			ret = -ENODEV;
-			goto disable_fsmc;
-		}
-		host->write_dma_chan = dma_request_channel(mask, filter, NULL);
-		if (!host->write_dma_chan) {
-			dev_err(&pdev->dev, "Unable to get write dma channel\n");
-			ret = -ENODEV;
-			goto release_dma_read_chan;
-		}
-	}
 
 	if (host->dev_timings) {
 		fsmc_nand_setup(host, host->dev_timings);
@@ -1134,7 +974,7 @@ static int __init fsmc_nand_probe(struct platform_device *pdev)
 	 */
 	ret = nand_scan(nand, 1);
 	if (ret)
-		goto release_dma_write_chan;
+		goto disable_fsmc;
 
 	mtd->name = "nand";
 	ret = mtd_device_register(mtd, NULL, 0);
@@ -1148,12 +988,6 @@ static int __init fsmc_nand_probe(struct platform_device *pdev)
 
 cleanup_nand:
 	nand_cleanup(nand);
-release_dma_write_chan:
-	if (host->mode == USE_DMA_ACCESS)
-		dma_release_channel(host->write_dma_chan);
-release_dma_read_chan:
-	if (host->mode == USE_DMA_ACCESS)
-		dma_release_channel(host->read_dma_chan);
 disable_fsmc:
 	fsmc_nand_disable(host);
 
@@ -1175,11 +1009,6 @@ static void fsmc_nand_remove(struct platform_device *pdev)
 		WARN_ON(ret);
 		nand_cleanup(chip);
 		fsmc_nand_disable(host);
-
-		if (host->mode == USE_DMA_ACCESS) {
-			dma_release_channel(host->write_dma_chan);
-			dma_release_channel(host->read_dma_chan);
-		}
 	}
 }
 
