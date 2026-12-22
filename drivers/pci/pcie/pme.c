@@ -276,8 +276,30 @@ static irqreturn_t pcie_pme_irq(int irq, void *context)
 	spin_lock_irqsave(&data->lock, flags);
 	pcie_capability_read_dword(port, PCI_EXP_RTSTA, &rtsta);
 
-	if (PCI_POSSIBLE_ERROR(rtsta) || !(rtsta & PCI_EXP_RTSTA_PME)) {
+	if (PCI_POSSIBLE_ERROR(rtsta)) {
 		spin_unlock_irqrestore(&data->lock, flags);
+		return IRQ_NONE;
+	}
+
+	if (!(rtsta & PCI_EXP_RTSTA_PME)) {
+		spin_unlock_irqrestore(&data->lock, flags);
+
+		/*
+		 * Some Root Ports don't set PME Status for a PME they
+		 * generate for their own hotplug events.  PME shares its
+		 * interrupt with hotplug and the other Port services, so
+		 * only do this while the Port is not in D0.  Then PME is
+		 * the only interrupt it can signal for such events, so
+		 * resume it and let pciehp pick up the event.
+		 */
+		if ((port->dev_flags & PCI_DEV_FLAGS_PME_UNRELIABLE) &&
+		    port->current_state != PCI_D0) {
+			pci_dbg(port, "PME Status clear in %s, resuming Port\n",
+				pci_power_name(port->current_state));
+			pci_wakeup_event(port);
+			pm_request_resume(&port->dev);
+			return IRQ_HANDLED;
+		}
 		return IRQ_NONE;
 	}
 

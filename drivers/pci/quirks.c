@@ -2079,6 +2079,63 @@ DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_AMD, 0x15e0, quirk_ryzen_xhci_d3hot);
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_AMD, 0x15e1, quirk_ryzen_xhci_d3hot);
 DECLARE_PCI_FIXUP_FINAL(PCI_VENDOR_ID_AMD, 0x1639, quirk_ryzen_xhci_d3hot);
 
+/*
+ * The PHY of the PCIe switch on AMD gfx v12 graphics cards cannot lock fast
+ * enough when the link above the switch upstream port [1002:1478] exits L1.
+ * The link enters L1 whenever that port is in D3hot and exits it for any
+ * traffic, so putting the port into D3hot can hang the system.
+ *
+ * Do not put the port into D3 at runtime.  It can still runtime suspend: the
+ * PCI core then saves its config space and sets up wakeup as usual, but
+ * leaves it in D0.  System suspend is not affected and still uses D3.
+ *
+ * The switch has the same device ID on all Navi cards, so the affected ones
+ * are identified by the major and minor revision of the port, which are the
+ * upper and lower nibble of the PCI Revision ID.
+ */
+#define AMD_NAVI_SWUS_REV_MAJOR		GENMASK(7, 4)
+#define AMD_NAVI_SWUS_REV_MINOR		GENMASK(3, 0)
+
+static bool quirk_amd_gfx12_swus_match(struct pci_dev *pdev)
+{
+	u8 major = FIELD_GET(AMD_NAVI_SWUS_REV_MAJOR, pdev->revision);
+	u8 minor = FIELD_GET(AMD_NAVI_SWUS_REV_MINOR, pdev->revision);
+
+	/* gfx v12 sw.us revision id 2.4 - 2.5 */
+	return major == 2 && minor >= 4 && minor <= 5;
+}
+
+/* Only log that the quirk applies, the suspend fixup below handles the flag */
+static void quirk_amd_gfx12_swus_no_d3(struct pci_dev *pdev)
+{
+	if (!quirk_amd_gfx12_swus_match(pdev))
+		return;
+
+	pci_info(pdev,
+		 "Switch upstream port (rev %lu.%lu), disabling runtime D3\n",
+		 FIELD_GET(AMD_NAVI_SWUS_REV_MAJOR, pdev->revision),
+		 FIELD_GET(AMD_NAVI_SWUS_REV_MINOR, pdev->revision));
+}
+DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_ATI, 0x1478, quirk_amd_gfx12_swus_no_d3);
+
+/*
+ * pci_fixup_suspend runs before the PCI core selects the power state, for
+ * runtime suspend as well as for system suspend.  Keep the port out of D3
+ * only for the former.
+ */
+static void quirk_amd_gfx12_swus_suspend(struct pci_dev *pdev)
+{
+	if (!quirk_amd_gfx12_swus_match(pdev))
+		return;
+
+	if (pm_suspend_in_progress())
+		pdev->dev_flags &= ~PCI_DEV_FLAGS_NO_D3;
+	else
+		pdev->dev_flags |= PCI_DEV_FLAGS_NO_D3;
+}
+DECLARE_PCI_FIXUP_SUSPEND(PCI_VENDOR_ID_ATI, 0x1478,
+			  quirk_amd_gfx12_swus_suspend);
+
 #ifdef CONFIG_X86_IO_APIC
 static int dmi_disable_ioapicreroute(const struct dmi_system_id *d)
 {
