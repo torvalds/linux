@@ -410,7 +410,7 @@ static void xencons_disconnect_backend(struct xencons_info *info)
 		xenbus_free_evtchn(info->xbdev, info->evtchn);
 	info->evtchn = 0;
 	if (info->gntref > 0)
-		gnttab_free_grant_references(info->gntref);
+		gnttab_end_foreign_access(info->gntref, NULL);
 	info->gntref = 0;
 }
 
