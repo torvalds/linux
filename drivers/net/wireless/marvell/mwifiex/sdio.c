@@ -2468,7 +2468,16 @@ mwifiex_unregister_dev(struct mwifiex_adapter *adapter)
 	struct sdio_mmc_card *card = adapter->card;
 
 	if (adapter->card) {
-		card->adapter = NULL;
+		/*
+		 * mwifiex_sdio_work() may be running or queued at this point
+		 * (e.g. started by the command timeout handler while the
+		 * firmware init is failing). Tell it that the adapter is gone.
+		 * The adapter itself stays allocated until cleanup_if() has
+		 * returned from cancel_work_sync(), so a pointer the work has
+		 * already read remains valid.
+		 */
+		clear_bit(MWIFIEX_IFACE_WORK_CARD_RESET, &card->work_flags);
+		WRITE_ONCE(card->adapter, NULL);
 		sdio_claim_host(card->func);
 		sdio_disable_func(card->func);
 		sdio_release_host(card->func);
@@ -3020,13 +3029,44 @@ static void mwifiex_sdio_work(struct work_struct *work)
 {
 	struct sdio_mmc_card *card =
 		container_of(work, struct sdio_mmc_card, work);
+	struct mwifiex_adapter *adapter;
+
+	/*
+	 * card->adapter is cleared by mwifiex_unregister_dev() when the
+	 * firmware init fails or the device is removed, which can happen
+	 * at any time while this work runs. Read it only once and bail out
+	 * if the adapter is already gone.
+	 */
+	adapter = READ_ONCE(card->adapter);
+	if (!adapter)
+		return;
 
 	if (test_and_clear_bit(MWIFIEX_IFACE_WORK_DEVICE_DUMP,
 			       &card->work_flags))
-		mwifiex_sdio_device_dump_work(card->adapter);
-	if (test_and_clear_bit(MWIFIEX_IFACE_WORK_CARD_RESET,
-			       &card->work_flags))
-		mwifiex_sdio_card_reset_work(card->adapter);
+		mwifiex_sdio_device_dump_work(adapter);
+
+	if (!test_and_clear_bit(MWIFIEX_IFACE_WORK_CARD_RESET,
+				&card->work_flags))
+		return;
+
+	/*
+	 * mwifiex_shutdown_sw() waits for the firmware init to finish. If
+	 * the init failed, _mwifiex_fw_dpc() only completes fw_done after
+	 * mwifiex_unregister() has called cancel_work_sync() on this work,
+	 * so waiting unconditionally would deadlock. Wait in slices and give
+	 * up once the device has been unregistered: the adapter is about to
+	 * be freed, so there is nothing left to reset.
+	 */
+	while (!wait_for_completion_timeout(adapter->fw_done,
+					    msecs_to_jiffies(100))) {
+		if (!READ_ONCE(card->adapter))
+			return;
+	}
+
+	if (!READ_ONCE(card->adapter))
+		return;
+
+	mwifiex_sdio_card_reset_work(adapter);
 }
 
 /* This function resets the card */
