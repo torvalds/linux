@@ -421,12 +421,21 @@ static ssize_t orangefs_devreq_write_iter(struct kiocb *iocb,
 	}
 
 	if (!copy_from_iter_full(&op->downcall, downcall_size, iter)) {
+		op->downcall.trailer_buf = NULL;
 		gossip_err("%s: failed to copy downcall.\n", __func__);
 		goto Efault;
 	}
 
+	op->downcall.trailer_buf = NULL;
+
 	if (op->downcall.status)
 		goto wakeup;
+
+	if (op->downcall.type != op->upcall.type) {
+		gossip_err("%s: mismatched downcall type (%x != %x)\n",
+			   __func__, op->downcall.type, op->upcall.type);
+		goto Efault;
+	}
 
 	/*
 	 * We've successfully peeled off the head and the downcall.

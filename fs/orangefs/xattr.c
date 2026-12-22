@@ -16,6 +16,7 @@
 #include <linux/posix_acl_xattr.h>
 #include <linux/xattr.h>
 #include <linux/hashtable.h>
+#include <linux/overflow.h>
 
 #define SYSTEM_ORANGEFS_KEY "system.pvfs2."
 #define SYSTEM_ORANGEFS_KEY_LEN 13
@@ -441,18 +442,28 @@ try_again:
 	if (ret != 0)
 		goto done;
 
+	returned_count = new_op->downcall.resp.listxattr.returned_count;
 	if (size == 0) {
+		int probe_total;
+
+		if (returned_count < 0 ||
+		    check_mul_overflow(returned_count,
+				       ORANGEFS_MAX_XATTR_NAMELEN,
+				       &probe_total)) {
+			gossip_err("%s: impossible value for returned_count:%d:\n",
+				   __func__, returned_count);
+			ret = -EIO;
+			goto done;
+		}
 		/*
 		 * This is a bit of a big upper limit, but I did not want to
 		 * spend too much time getting this correct, since users end
 		 * up allocating memory rather than us...
 		 */
-		total = new_op->downcall.resp.listxattr.returned_count *
-			ORANGEFS_MAX_XATTR_NAMELEN;
+		total = probe_total;
 		goto done;
 	}
 
-	returned_count = new_op->downcall.resp.listxattr.returned_count;
 	if (returned_count < 0 ||
 	    returned_count > ORANGEFS_MAX_XATTR_LISTLEN) {
 		gossip_err("%s: impossible value for returned_count:%d:\n",
