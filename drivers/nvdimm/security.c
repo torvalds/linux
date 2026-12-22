@@ -511,35 +511,34 @@ static struct {
 } ops[] = { OPS };
 #undef C
 
-#define SEC_CMD_SIZE 32
-#define KEY_ID_SIZE 10
-
 ssize_t nvdimm_security_store(struct device *dev, const char *buf, size_t len)
 {
 	struct nvdimm *nvdimm = to_nvdimm(dev);
-	ssize_t rc;
-	char cmd[SEC_CMD_SIZE+1], keystr[KEY_ID_SIZE+1],
-		nkeystr[KEY_ID_SIZE+1];
 	unsigned int key, newkey;
-	int i;
+	int argc, i;
+	ssize_t rc;
 
-	rc = sscanf(buf, "%"__stringify(SEC_CMD_SIZE)"s"
-			" %"__stringify(KEY_ID_SIZE)"s"
-			" %"__stringify(KEY_ID_SIZE)"s",
-			cmd, keystr, nkeystr);
-	if (rc < 1)
+	char **argv __free(argv_free) = argv_split(GFP_KERNEL, buf, &argc);
+	if (!argv)
+		return -ENOMEM;
+	if (argc < 1)
 		return -EINVAL;
 	for (i = 0; i < ARRAY_SIZE(ops); i++)
-		if (sysfs_streq(cmd, ops[i].name))
+		if (strcmp(argv[0], ops[i].name) == 0)
 			break;
-	if (i >= ARRAY_SIZE(ops))
+	/* The command word must be followed by exactly the key ids it takes. */
+	if (i >= ARRAY_SIZE(ops) || argc != ops[i].args)
 		return -EINVAL;
-	if (ops[i].args > 1)
-		rc = kstrtouint(keystr, 0, &key);
-	if (rc >= 0 && ops[i].args > 2)
-		rc = kstrtouint(nkeystr, 0, &newkey);
-	if (rc < 0)
-		return rc;
+	if (ops[i].args > 1) {
+		rc = kstrtouint(argv[1], 0, &key);
+		if (rc)
+			return rc;
+	}
+	if (ops[i].args > 2) {
+		rc = kstrtouint(argv[2], 0, &newkey);
+		if (rc)
+			return rc;
+	}
 
 	if (i == OP_FREEZE) {
 		dev_dbg(dev, "freeze\n");
