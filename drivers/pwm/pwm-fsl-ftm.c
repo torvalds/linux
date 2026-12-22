@@ -501,6 +501,7 @@ static int fsl_pwm_resume(struct device *dev)
 {
 	struct pwm_chip *chip = dev_get_drvdata(dev);
 	struct fsl_pwm_chip *fpc = to_fsl_chip(chip);
+	int ret;
 	int i;
 
 	for (i = 0; i < chip->npwm; i++) {
@@ -518,9 +519,20 @@ static int fsl_pwm_resume(struct device *dev)
 		clk_prepare_enable(fpc->clk[FSL_PWM_CLK_CNTEN]);
 	}
 
+	/*
+	 * regmap_mmio only manages ftm_sys, whereas register accesses on SoCs
+	 * with a dedicated IP interface clock also require ipg_clk.  Enable
+	 * ipg_clk around regcache_sync() in case no channels are requested.
+	 */
+	ret = clk_prepare_enable(fpc->ipg_clk);
+	if (ret)
+		return ret;
+
 	/* restore all registers from cache */
 	regcache_cache_only(fpc->regmap, false);
 	regcache_sync(fpc->regmap);
+
+	clk_disable_unprepare(fpc->ipg_clk);
 
 	return 0;
 }

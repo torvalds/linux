@@ -461,18 +461,19 @@ static int ehrpwm_pwm_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	ret = pwmchip_add(chip);
-	if (ret < 0) {
-		dev_err(&pdev->dev, "pwmchip_add() failed: %d\n", ret);
-		goto err_clk_unprepare;
-	}
-
 	platform_set_drvdata(pdev, chip);
 	pm_runtime_enable(&pdev->dev);
 
+	ret = pwmchip_add(chip);
+	if (ret < 0) {
+		dev_err(&pdev->dev, "pwmchip_add() failed: %d\n", ret);
+		goto err_pm_disable;
+	}
+
 	return 0;
 
-err_clk_unprepare:
+err_pm_disable:
+	pm_runtime_disable(&pdev->dev);
 	clk_unprepare(pc->tbclk);
 
 	return ret;
@@ -485,9 +486,9 @@ static void ehrpwm_pwm_remove(struct platform_device *pdev)
 
 	pwmchip_remove(chip);
 
-	clk_unprepare(pc->tbclk);
-
 	pm_runtime_disable(&pdev->dev);
+
+	clk_unprepare(pc->tbclk);
 }
 
 static void ehrpwm_pwm_save_context(struct pwm_chip *chip)
