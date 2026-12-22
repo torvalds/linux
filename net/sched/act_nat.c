@@ -84,7 +84,7 @@ static int tcf_nat_init(struct net *net, struct nlattr *nla, struct nlattr *est,
 	nparm = kzalloc_obj(*nparm);
 	if (!nparm) {
 		err = -ENOMEM;
-		goto release_idr;
+		goto put_chain;
 	}
 
 	nparm->old_addr = parm->old_addr;
@@ -107,6 +107,9 @@ static int tcf_nat_init(struct net *net, struct nlattr *nla, struct nlattr *est,
 		kfree_rcu(oparm, rcu);
 
 	return ret;
+put_chain:
+	if (goto_ch)
+		tcf_chain_put_by_act(goto_ch);
 release_idr:
 	tcf_idr_release(*a, bind);
 	return err;
