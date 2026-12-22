@@ -70,12 +70,8 @@ enum {
 	 */
 	BTRFS_INODE_NO_XATTRS,
 	/*
-	 * Set when we are in a context where we need to start a transaction and
-	 * have dirty pages with the respective file range locked. This is to
-	 * ensure that when reserving space for the transaction, if we are low
-	 * on available space and need to flush delalloc, we will not flush
-	 * delalloc for this inode, because that could result in a deadlock (on
-	 * the file range, inode's io_tree).
+	 * When set, skip delalloc flushing for this inode when flushing is
+	 * triggered from space reclaim context.
 	 */
 	BTRFS_INODE_NO_DELALLOC_FLUSH,
 	/*
@@ -90,15 +86,23 @@ enum {
 	/* Set when there are no capabilities in XATTs for the inode. */
 	BTRFS_INODE_NO_CAP_XATTR,
 	/*
-	 * Set if an error happened when doing a COW write before submitting a
-	 * bio or during writeback. Used for both buffered writes and direct IO
-	 * writes. This is to signal a fast fsync that it has to wait for
-	 * ordered extents to complete and therefore not log extent maps that
-	 * point to unwritten extents (when an ordered extent completes and it
-	 * has the BTRFS_ORDERED_IOERR flag set, it drops extent maps in its
-	 * range).
+	 * Set when a COW write failed, before submitting a bio or during
+	 * writeback, or when a COW ordered extent was truncated. Used for both
+	 * buffered writes and direct IO writes.
+	 *
+	 * The extent maps of what was not written point to blocks that won't be
+	 * written until the ordered extent completes and
+	 * btrfs_finish_one_ordered() drops them. Completion runs in a work
+	 * queue, queued once the IO of the write is finished, and a fast fsync
+	 * does not wait for it, to reduce latency. If a fast fsync logged
+	 * those extent maps, replaying the log would put unwritten extents in
+	 * place of the file's data, so this tells it to wait for the ordered
+	 * extents to complete.
+	 *
+	 * It is set under the inode's ordered_tree_lock, before
+	 * BTRFS_ORDERED_IO_DONE is set.
 	 */
-	BTRFS_INODE_COW_WRITE_ERROR,
+	BTRFS_INODE_INCOMPLETE_COW_WRITE,
 	/*
 	 * Set by reflink while it holds the source's VFS inode lock shared.
 	 * Direct IO writes also take that lock shared; one that finds this bit
@@ -211,7 +215,7 @@ struct btrfs_inode {
 	u64 logged_trans;
 
 	/*
-	 * Log transaction ID when this inode was last modified.
+	 * Log transaction ID when this inode was last modified or logged.
 	 * Protected by 'lock'.
 	 */
 	int last_sub_trans;
@@ -338,6 +342,8 @@ struct btrfs_inode {
 	struct rw_semaphore i_mmap_lock;
 
 	struct inode vfs_inode;
+
+	u64 last_alloc;
 };
 
 static inline u64 btrfs_get_first_dir_index_to_log(const struct btrfs_inode *inode)
@@ -595,7 +601,8 @@ void btrfs_run_delayed_iputs(struct btrfs_fs_info *fs_info);
 int btrfs_wait_on_delayed_iputs(struct btrfs_fs_info *fs_info);
 int btrfs_prealloc_file_range(struct inode *inode, int mode,
 			      u64 start, u64 num_bytes, u64 min_size,
-			      loff_t actual_len, u64 *alloc_hint);
+			      loff_t actual_len, u64 *alloc_hint,
+			      bool update_times);
 int btrfs_run_delalloc_range(struct btrfs_inode *inode, struct folio *locked_folio,
 			     u64 start, u64 end, struct writeback_control *wbc);
 void btrfs_queue_writepage_fixup(struct btrfs_inode *inode, struct folio *folio);

@@ -1568,11 +1568,11 @@ static int __btrfs_inc_extent_ref(struct btrfs_trans_handle *trans,
 	/* now insert the actual backref */
 	if (owner < BTRFS_FIRST_FREE_OBJECTID) {
 		ret = insert_tree_block_ref(trans, path, node, bytenr);
-		if (ret)
+		if (unlikely(ret))
 			btrfs_abort_transaction(trans, ret);
 	} else {
 		ret = insert_extent_data_ref(trans, path, node, bytenr);
-		if (ret)
+		if (unlikely(ret))
 			btrfs_abort_transaction(trans, ret);
 	}
 
@@ -2881,7 +2881,7 @@ static int unpin_extent_range(struct btrfs_fs_info *fs_info,
 		if (cluster && cluster->fragmented &&
 		    total_unpinned > empty_cluster) {
 			spin_lock(&cluster->lock);
-			cluster->fragmented = 0;
+			cluster->fragmented = false;
 			spin_unlock(&cluster->lock);
 		}
 
@@ -3192,7 +3192,7 @@ static int do_free_extent_accounting(struct btrfs_trans_handle *trans,
 	}
 
 	ret = btrfs_update_block_group(trans, bytenr, num_bytes, false);
-	if (ret)
+	if (unlikely(ret))
 		btrfs_abort_transaction(trans, ret);
 
 	return ret;
@@ -3766,6 +3766,11 @@ enum btrfs_loop_type {
 	LOOP_NO_EMPTY_SIZE,
 };
 
+static inline bool want_new_bg(const struct find_free_extent_ctl *ffe_ctl)
+{
+	return ffe_ctl->want_new_bg && ffe_ctl->loop <= LOOP_ALLOC_CHUNK;
+}
+
 static inline void
 btrfs_lock_block_group(struct btrfs_block_group *cache, bool delalloc)
 {
@@ -3956,7 +3961,7 @@ static int find_free_extent_unclustered(struct btrfs_block_group *bg,
 	 */
 	if (unlikely(last_ptr)) {
 		spin_lock(&last_ptr->lock);
-		last_ptr->fragmented = 1;
+		last_ptr->fragmented = true;
 		spin_unlock(&last_ptr->lock);
 	}
 	if (ffe_ctl->cached) {
@@ -4068,7 +4073,8 @@ static int do_allocation_zoned(struct btrfs_block_group *block_group,
 
 	/* Check RO and no space case before trying to activate it */
 	spin_lock(&block_group->lock);
-	if (block_group->ro || btrfs_zoned_bg_is_full(block_group)) {
+	if (block_group->ro || btrfs_zoned_bg_is_full(block_group) ||
+	    (want_new_bg(ffe_ctl) && block_group->alloc_offset)) {
 		ret = 1;
 		/*
 		 * May need to clear fs_info->{treelog,data_reloc}_bg.
@@ -4102,6 +4108,7 @@ static int do_allocation_zoned(struct btrfs_block_group *block_group,
 	       fs_info->data_reloc_bg == 0);
 
 	if (block_group->ro ||
+	    (want_new_bg(ffe_ctl) && block_group->alloc_offset) ||
 	    (!ffe_ctl->for_data_reloc &&
 	     test_bit(BLOCK_GROUP_FLAG_ZONED_DATA_RELOC, &block_group->runtime_flags))) {
 		ret = 1;
@@ -4259,6 +4266,9 @@ static int can_allocate_chunk_zoned(struct btrfs_fs_info *fs_info,
 	if (!(ffe_ctl->flags & BTRFS_BLOCK_GROUP_DATA))
 		return 0;
 
+	if (ffe_ctl->want_new_bg)
+		return !btrfs_can_spare_active_zone(fs_info, ffe_ctl->flags);
+
 	/* If we can activate new zone, just allocate a chunk and use it */
 	if (btrfs_can_activate_zone(fs_info->fs_devices, ffe_ctl->flags))
 		return 0;
@@ -4353,6 +4363,10 @@ static int find_free_extent_update_loop(struct btrfs_fs_info *fs_info,
 		return -ENOSPC;
 
 	ffe_ctl->index = 0;
+
+	if (ffe_ctl->loop == LOOP_ALLOC_CHUNK && ffe_ctl->want_new_bg &&
+	    ffe_ctl->new_bg_retries++ < BTRFS_ZONED_NEW_BG_RETRIES)
+		ffe_ctl->loop--;
 	/*
 	 * We want to skip the LOOP_CACHING_WAIT step if we don't have any
 	 * uncached bgs and we've already done a full search through.
@@ -4387,7 +4401,7 @@ static int find_free_extent_update_loop(struct btrfs_fs_info *fs_info,
 		if (ret == -ENOSPC) {
 			ret = 0;
 			ffe_ctl->loop++;
-		} else if (ret < 0) {
+		} else if (unlikely(ret < 0)) {
 			btrfs_abort_transaction(trans, ret);
 		} else {
 			ret = 0;
@@ -4472,7 +4486,8 @@ static int prepare_allocation_zoned(struct btrfs_fs_info *fs_info,
 				    struct find_free_extent_ctl *ffe_ctl,
 				    struct btrfs_space_info *space_info)
 {
-	struct btrfs_block_group *block_group;
+	struct btrfs_block_group *block_group = NULL, *fallback = NULL, *bg;
+	u64 hint = ffe_ctl->hint_byte;
 
 	if (ffe_ctl->for_treelog) {
 		spin_lock(&fs_info->treelog_bg_lock);
@@ -4494,20 +4509,71 @@ static int prepare_allocation_zoned(struct btrfs_fs_info *fs_info,
 		return 0;
 
 	spin_lock(&fs_info->zone_active_bgs_lock);
-	list_for_each_entry(block_group, &fs_info->zone_active_bgs, active_bg_list) {
+	list_for_each_entry(bg, &fs_info->zone_active_bgs, active_bg_list) {
 		/*
 		 * No lock is OK here because avail is monotonically
 		 * decreasing, and this is just a hint.
 		 */
-		u64 avail = block_group->zone_capacity - block_group->alloc_offset;
+		u64 avail = bg->zone_capacity - bg->alloc_offset;
 
-		if (block_group_bits(block_group, ffe_ctl->flags) &&
-		    block_group->space_info == space_info &&
-		    avail >= ffe_ctl->num_bytes) {
-			ffe_ctl->hint_byte = block_group->start;
+		if (!block_group_bits(bg, ffe_ctl->flags))
+			continue;
+
+		if (bg->space_info != space_info)
+			continue;
+
+		if (test_bit(BLOCK_GROUP_FLAG_ZONED_DATA_RELOC,
+			     &bg->runtime_flags))
+			continue;
+
+		/*
+		 * If we have less space available in the block-group but can
+		 * fit the allocation into the hinted block-group if we shrink
+		 * it, fill up the block-group.
+		 */
+		if (avail < ffe_ctl->num_bytes) {
+			avail = round_down(avail, fs_info->sectorsize);
+			if (avail >= ffe_ctl->min_alloc_size &&
+			    in_range(ffe_ctl->hint_byte, bg->start, bg->length)) {
+				if (ffe_ctl->ram_bytes == ffe_ctl->num_bytes)
+					ffe_ctl->ram_bytes = avail;
+				ffe_ctl->num_bytes = avail;
+				block_group = bg;
+				break;
+			}
+			continue;
+		}
+
+		/*
+		 * Remember the first block-group that fits the allocation. Then
+		 * check if the hint in ffe_ctl::hint_byte is in the active_bgs
+		 * list and has enough space available. If yes pick it. If not,
+		 * use the fallback block-group.
+		 */
+		if (!fallback)
+			fallback = bg;
+
+		if (in_range(ffe_ctl->hint_byte, bg->start, bg->length)) {
+			block_group = bg;
 			break;
 		}
 	}
+
+	if (!block_group) {
+		if (btrfs_can_spare_active_zone(fs_info, ffe_ctl->flags)) {
+			ffe_ctl->want_new_bg = true;
+		} else {
+			block_group = fallback;
+			if (block_group)
+				list_move_tail(&block_group->active_bg_list,
+					       &fs_info->zone_active_bgs);
+		}
+	}
+
+	ffe_ctl->hint_byte = block_group ? block_group->start : 0;
+
+	trace_prepare_allocation_zoned(fs_info, hint, block_group,
+				       ffe_ctl->want_new_bg);
 	spin_unlock(&fs_info->zone_active_bgs_lock);
 
 	return 0;
@@ -4580,6 +4646,8 @@ static noinline int find_free_extent(struct btrfs_root *root,
 	ffe_ctl->cached = 0;
 	ffe_ctl->max_extent_size = 0;
 	ffe_ctl->total_free_space = 0;
+	ffe_ctl->want_new_bg = false;
+	ffe_ctl->new_bg_retries = 0;
 	ffe_ctl->found_offset = 0;
 	ffe_ctl->policy = BTRFS_EXTENT_ALLOC_CLUSTERED;
 	ffe_ctl->size_class = btrfs_calc_block_group_size_class(ffe_ctl->num_bytes);
@@ -5433,6 +5501,7 @@ out_free_buf:
 	free_extent_buffer(buf);
 out_free_reserved:
 	btrfs_free_reserved_extent(fs_info, ins.objectid, ins.offset, false);
+	return ERR_PTR(ret);
 out_unuse:
 	btrfs_unuse_block_rsv(fs_info, block_rsv, blocksize);
 	return ERR_PTR(ret);
@@ -6123,7 +6192,7 @@ static noinline int walk_up_proc(struct btrfs_trans_handle *trans,
 
 	ret = btrfs_free_tree_block(trans, btrfs_root_id(root), eb, parent,
 				    wc->refs[level] == 1);
-	if (ret < 0)
+	if (unlikely(ret < 0))
 		btrfs_abort_transaction(trans, ret);
 out:
 	wc->refs[level] = 0;
@@ -6333,9 +6402,12 @@ int btrfs_drop_snapshot(struct btrfs_root *root, bool update_ref, bool for_reloc
 		btrfs_disk_key_to_cpu(&key, &root_item->drop_progress);
 		memcpy(&wc->update_progress, &key,
 		       sizeof(wc->update_progress));
+		/* keep the resume point until this run drops something itself */
+		memcpy(&wc->drop_progress, &key, sizeof(wc->drop_progress));
 
 		level = btrfs_root_drop_level(root_item);
 		BUG_ON(level == 0);
+		wc->drop_level = level;
 		path->lowest_level = level;
 		ret = btrfs_search_slot(NULL, root, &key, path, 0, 0);
 		path->lowest_level = 0;
@@ -6639,6 +6711,14 @@ static int btrfs_trim_free_extents_throttle(struct btrfs_device *device,
 	 * is still NULL and WRITEABLE is still unset. Skip those here.
 	 */
 	if (!test_bit(BTRFS_DEV_STATE_WRITEABLE, &device->dev_state) || !device->bdev)
+		return 0;
+
+	/*
+	 * The target of a running device replace has nothing in its alloc_state
+	 * until the replace finishes, all of it would look unallocated and we
+	 * would discard what was already copied to it.
+	 */
+	if (test_bit(BTRFS_DEV_STATE_REPLACE_TGT, &device->dev_state))
 		return 0;
 
 	/* Discard not supported = nothing to do. */

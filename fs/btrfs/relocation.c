@@ -1760,7 +1760,7 @@ out:
 
 	if (ret == 0) {
 		ret = insert_dirty_subvol(trans, rc, root);
-		if (ret)
+		if (unlikely(ret))
 			btrfs_abort_transaction(trans, ret);
 	}
 
@@ -2834,7 +2834,7 @@ static noinline_for_stack int prealloc_file_extent_cluster(struct reloc_control 
 		num_bytes = end + 1 - start;
 		ret = btrfs_prealloc_file_range(&inode->vfs_inode, 0, start,
 						num_bytes, num_bytes,
-						end + 1, &alloc_hint);
+						end + 1, &alloc_hint, true);
 		cur_offset = end + 1;
 		btrfs_unlock_extent(&inode->io_tree, start, end, &cached_state);
 		if (ret)
@@ -3045,7 +3045,19 @@ again:
 	folio_unlock(folio);
 	folio_put(folio);
 
-	balance_dirty_pages_ratelimited(inode->i_mapping);
+	/*
+	 * Start writeback of our pages ourselves before balance_dirty_pages()
+	 * makes us wait for the flusher. The flusher skips the filesystem
+	 * while s_umount is held, and both a remount read-only and an unmount
+	 * hold it while they wait for a relocation by the reclaim work to
+	 * finish. Writeback errors are found by btrfs_wait_ordered_range()
+	 * at the end of the stage, as with the flusher.
+	 */
+	if (balance_dirty_pages_ratelimited_flags(inode->i_mapping,
+						  BDP_ASYNC) == -EAGAIN) {
+		filemap_flush(inode->i_mapping);
+		balance_dirty_pages_ratelimited(inode->i_mapping);
+	}
 	btrfs_throttle(fs_info);
 	if (btrfs_should_cancel_balance(fs_info))
 		ret = -ECANCELED;
@@ -3834,7 +3846,7 @@ static void delete_orphan_inode(struct btrfs_trans_handle *trans,
 	}
 	ret = btrfs_del_item(trans, root, path);
 out:
-	if (ret)
+	if (unlikely(ret))
 		btrfs_abort_transaction(trans, ret);
 }
 
@@ -4663,6 +4675,8 @@ static int create_remap_tree_entries(struct btrfs_trans_handle *trans,
 	btrfs_release_path(path);
 
 	mutex_unlock(&bg->free_space_lock);
+	if (ret < 0)
+		goto out;
 
 	max_entries = extent_count + 2;
 	entries = kmalloc_objs(*entries, max_entries, GFP_NOFS);
@@ -5157,26 +5171,26 @@ static int do_remap_reloc_trans(struct btrfs_fs_info *fs_info,
 
 	if (bg_needs_free_space) {
 		ret = btrfs_add_block_group_free_space(trans, dest_bg);
-		if (ret) {
+		if (unlikely(ret)) {
 			btrfs_abort_transaction(trans, ret);
 			goto fail;
 		}
 	}
 
 	ret = copy_remapped_data(fs_info, start, new_addr, length);
-	if (ret) {
+	if (unlikely(ret)) {
 		btrfs_abort_transaction(trans, ret);
 		goto fail;
 	}
 
 	ret = btrfs_remove_from_free_space_tree(trans, new_addr, length);
-	if (ret) {
+	if (unlikely(ret)) {
 		btrfs_abort_transaction(trans, ret);
 		goto fail;
 	}
 
 	ret = add_remap_entry(trans, path, src_bg, start, new_addr, length);
-	if (ret) {
+	if (unlikely(ret)) {
 		btrfs_abort_transaction(trans, ret);
 		goto fail;
 	}
@@ -5501,6 +5515,7 @@ int btrfs_relocate_block_group(struct btrfs_fs_info *fs_info, u64 group_start,
 	if (ret)
 		goto out;
 	bg_is_ro = true;
+	set_bit(BLOCK_GROUP_FLAG_RELOCATING, &rc->block_group->runtime_flags);
 
 	path = btrfs_alloc_path();
 	if (!path) {
@@ -5536,7 +5551,10 @@ int btrfs_relocate_block_group(struct btrfs_fs_info *fs_info, u64 group_start,
 	btrfs_wait_ordered_roots(fs_info, U64_MAX, rc->block_group);
 
 	ret = btrfs_zone_finish(rc->block_group);
-	WARN_ON(ret && ret != -EAGAIN);
+	if (ret && ret != -EAGAIN)
+		btrfs_warn(fs_info,
+			   "zoned: failed to finish zones of block group %llu before relocation: %d",
+			   rc->block_group->start, ret);
 
 	if (should_relocate_using_remap_tree(bg)) {
 		if (bg->remap_bytes != 0) {
@@ -5558,6 +5576,8 @@ int btrfs_relocate_block_group(struct btrfs_fs_info *fs_info, u64 group_start,
 	}
 
 out:
+	if (bg_is_ro)
+		clear_bit(BLOCK_GROUP_FLAG_RELOCATING, &rc->block_group->runtime_flags);
 	if (ret && bg_is_ro)
 		btrfs_dec_block_group_ro(rc->block_group);
 	if (!btrfs_fs_incompat(fs_info, REMAP_TREE))

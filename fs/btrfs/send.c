@@ -4862,7 +4862,8 @@ static int __process_new_xattr(int num, struct btrfs_key *di_key,
 	struct posix_acl_xattr_header dummy_acl;
 
 	/* Capabilities are emitted by finish_inode_if_needed */
-	if (!strncmp(name, XATTR_NAME_CAPS, name_len))
+	if (name_len == strlen(XATTR_NAME_CAPS) &&
+	    memcmp(name, XATTR_NAME_CAPS, name_len) == 0)
 		return 0;
 
 	/*

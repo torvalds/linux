@@ -991,7 +991,7 @@ int btrfs_add_log_tree(struct btrfs_trans_handle *trans,
 	root->log_root = log_root;
 	btrfs_set_root_log_transid(root, 0);
 	root->log_transid_committed = -1;
-	btrfs_set_root_last_log_commit(root, 0);
+	btrfs_set_root_last_log_commit(root, -1);
 	return 0;
 }
 
@@ -1842,7 +1842,12 @@ static void btrfs_stop_all_workers(struct btrfs_fs_info *fs_info)
 	if (fs_info->fixup_workers)
 		destroy_workqueue(fs_info->fixup_workers);
 	btrfs_destroy_workqueue(fs_info->delalloc_workers);
-	btrfs_destroy_workqueue(fs_info->workers);
+	/*
+	 * The async csum work on @workers can queue work on the endio queues
+	 * destroyed below, so @workers must be destroyed before them.
+	 */
+	if (fs_info->workers)
+		destroy_workqueue(fs_info->workers);
 	if (fs_info->endio_workers)
 		destroy_workqueue(fs_info->endio_workers);
 	if (fs_info->rmw_workers)
@@ -2053,8 +2058,7 @@ static int btrfs_init_workqueues(struct btrfs_fs_info *fs_info)
 	unsigned int flags = WQ_MEM_RECLAIM | WQ_FREEZABLE | WQ_UNBOUND;
 	unsigned int ordered_flags = WQ_MEM_RECLAIM | WQ_FREEZABLE;
 
-	fs_info->workers =
-		btrfs_alloc_workqueue(fs_info, "worker", flags, max_active, 16);
+	fs_info->workers = alloc_workqueue("btrfs-worker", flags, max_active);
 
 	fs_info->delalloc_workers =
 		btrfs_alloc_workqueue(fs_info, "delalloc",
@@ -2098,25 +2102,6 @@ static int btrfs_init_workqueues(struct btrfs_fs_info *fs_info)
 	}
 
 	return 0;
-}
-
-static void btrfs_init_csum_hash(struct btrfs_fs_info *fs_info, u16 csum_type)
-{
-	/* Check if the checksum implementation is a fast accelerated one. */
-	switch (csum_type) {
-	case BTRFS_CSUM_TYPE_CRC32:
-		if (crc32_optimizations() & CRC32C_OPTIMIZATION)
-			set_bit(BTRFS_FS_CSUM_IMPL_FAST, &fs_info->flags);
-		break;
-	case BTRFS_CSUM_TYPE_XXHASH:
-		set_bit(BTRFS_FS_CSUM_IMPL_FAST, &fs_info->flags);
-		break;
-	default:
-		break;
-	}
-
-	btrfs_info(fs_info, "using %s checksum algorithm",
-		   btrfs_super_csum_name(csum_type));
 }
 
 static int btrfs_replay_log(struct btrfs_fs_info *fs_info,
@@ -2490,39 +2475,38 @@ int btrfs_validate_super(const struct btrfs_fs_info *fs_info,
 {
 	const u32 nodesize = btrfs_super_nodesize(sb);
 	const u32 sectorsize = btrfs_super_sectorsize(sb);
-	int ret = 0;
 	const bool ignore_flags = btrfs_test_opt(fs_info, IGNORESUPERFLAGS);
+	int ret;
 
 	if (unlikely(btrfs_super_magic(sb) != BTRFS_MAGIC)) {
 		btrfs_err(fs_info, "no valid FS found");
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 	if (unlikely(btrfs_super_flags(sb) & ~BTRFS_SUPER_FLAG_SUPP)) {
 		if (!ignore_flags) {
 			btrfs_err(fs_info,
 			"unrecognized or unsupported super flag 0x%llx",
 				  btrfs_super_flags(sb) & ~BTRFS_SUPER_FLAG_SUPP);
-			ret = -EINVAL;
-		} else {
-			btrfs_info(fs_info,
-			"unrecognized or unsupported super flags: 0x%llx, ignored",
-				   btrfs_super_flags(sb) & ~BTRFS_SUPER_FLAG_SUPP);
+			return -EINVAL;
 		}
+		btrfs_info(fs_info,
+		"unrecognized or unsupported super flags: 0x%llx, ignored",
+			   btrfs_super_flags(sb) & ~BTRFS_SUPER_FLAG_SUPP);
 	}
 	if (unlikely(btrfs_super_root_level(sb) >= BTRFS_MAX_LEVEL)) {
 		btrfs_err(fs_info, "tree_root level too big: %d >= %d",
 				btrfs_super_root_level(sb), BTRFS_MAX_LEVEL);
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 	if (unlikely(btrfs_super_chunk_root_level(sb) >= BTRFS_MAX_LEVEL)) {
 		btrfs_err(fs_info, "chunk_root level too big: %d >= %d",
 				btrfs_super_chunk_root_level(sb), BTRFS_MAX_LEVEL);
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 	if (unlikely(btrfs_super_log_root_level(sb) >= BTRFS_MAX_LEVEL)) {
 		btrfs_err(fs_info, "log_root level too big: %d >= %d",
 				btrfs_super_log_root_level(sb), BTRFS_MAX_LEVEL);
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 
 	/*
@@ -2532,42 +2516,42 @@ int btrfs_validate_super(const struct btrfs_fs_info *fs_info,
 	if (unlikely(!is_power_of_2(sectorsize) || sectorsize < BTRFS_MIN_BLOCKSIZE ||
 		     sectorsize > BTRFS_MAX_METADATA_BLOCKSIZE)) {
 		btrfs_err(fs_info, "invalid sectorsize %u", sectorsize);
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 
 	if (unlikely(!btrfs_supported_blocksize(sectorsize))) {
 		btrfs_err(fs_info,
 			"sectorsize %u not yet supported for page size %lu",
 			sectorsize, PAGE_SIZE);
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 
 	if (unlikely(!is_power_of_2(nodesize) || nodesize < sectorsize ||
 		     nodesize > BTRFS_MAX_METADATA_BLOCKSIZE)) {
 		btrfs_err(fs_info, "invalid nodesize %u", nodesize);
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 	if (unlikely(nodesize != le32_to_cpu(sb->__unused_leafsize))) {
 		btrfs_err(fs_info, "invalid leafsize %u, should be %u",
 			  le32_to_cpu(sb->__unused_leafsize), nodesize);
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 
 	/* Root alignment check */
 	if (unlikely(!IS_ALIGNED(btrfs_super_root(sb), sectorsize))) {
 		btrfs_err(fs_info, "tree_root block unaligned: %llu",
 			  btrfs_super_root(sb));
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 	if (unlikely(!IS_ALIGNED(btrfs_super_chunk_root(sb), sectorsize))) {
 		btrfs_err(fs_info, "chunk_root block unaligned: %llu",
 			   btrfs_super_chunk_root(sb));
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 	if (unlikely(!IS_ALIGNED(btrfs_super_log_root(sb), sectorsize))) {
 		btrfs_err(fs_info, "log_root block unaligned: %llu",
 			  btrfs_super_log_root(sb));
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 
 	if (unlikely(!fs_info->fs_devices->temp_fsid &&
@@ -2575,7 +2559,7 @@ int btrfs_validate_super(const struct btrfs_fs_info *fs_info,
 		btrfs_err(fs_info,
 		"superblock fsid doesn't match fsid of fs_devices: %pU != %pU",
 			  sb->fsid, fs_info->fs_devices->fsid);
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 
 	if (unlikely(memcmp(fs_info->fs_devices->metadata_uuid, btrfs_sb_fsid_ptr(sb),
@@ -2583,7 +2567,7 @@ int btrfs_validate_super(const struct btrfs_fs_info *fs_info,
 		btrfs_err(fs_info,
 "superblock metadata_uuid doesn't match metadata uuid of fs_devices: %pU != %pU",
 			  btrfs_sb_fsid_ptr(sb), fs_info->fs_devices->metadata_uuid);
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 
 	if (unlikely(memcmp(fs_info->fs_devices->metadata_uuid, sb->dev_item.fsid,
@@ -2591,7 +2575,7 @@ int btrfs_validate_super(const struct btrfs_fs_info *fs_info,
 		btrfs_err(fs_info,
 			"dev_item UUID does not match metadata fsid: %pU != %pU",
 			fs_info->fs_devices->metadata_uuid, sb->dev_item.fsid);
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 
 	/*
@@ -2603,7 +2587,7 @@ int btrfs_validate_super(const struct btrfs_fs_info *fs_info,
 		      !btrfs_fs_incompat(fs_info, NO_HOLES)))) {
 		btrfs_err(fs_info,
 		"block-group-tree feature requires free-space-tree and no-holes");
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 
 	if (btrfs_fs_incompat(fs_info, REMAP_TREE)) {
@@ -2616,22 +2600,22 @@ int btrfs_validate_super(const struct btrfs_fs_info *fs_info,
 			     !btrfs_fs_compat_ro(fs_info, BLOCK_GROUP_TREE))) {
 			btrfs_err(fs_info,
 "remap-tree feature requires free-space-tree, no-holes, and block-group-tree");
-			ret = -EINVAL;
+			return -EINVAL;
 		}
 
 		if (unlikely(btrfs_fs_incompat(fs_info, MIXED_GROUPS))) {
 			btrfs_err(fs_info, "remap-tree not supported with mixed-bg");
-			ret = -EINVAL;
+			return -EINVAL;
 		}
 
 		if (unlikely(btrfs_fs_incompat(fs_info, ZONED))) {
 			btrfs_err(fs_info, "remap-tree not supported with zoned devices");
-			ret = -EINVAL;
+			return -EINVAL;
 		}
 
 		if (unlikely(sectorsize > PAGE_SIZE)) {
 			btrfs_err(fs_info, "remap-tree not supported when block size > page size");
-			ret = -EINVAL;
+			return -EINVAL;
 		}
 	}
 
@@ -2642,32 +2626,31 @@ int btrfs_validate_super(const struct btrfs_fs_info *fs_info,
 	if (unlikely(btrfs_super_bytes_used(sb) < 6 * btrfs_super_nodesize(sb))) {
 		btrfs_err(fs_info, "bytes_used is too small %llu",
 			  btrfs_super_bytes_used(sb));
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 	if (unlikely(!is_power_of_2(btrfs_super_stripesize(sb)))) {
 		btrfs_err(fs_info, "invalid stripesize %u",
 			  btrfs_super_stripesize(sb));
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 	if (unlikely(btrfs_super_num_devices(sb) > (1UL << 31)))
 		btrfs_warn(fs_info, "suspicious number of devices: %llu",
 			   btrfs_super_num_devices(sb));
 	if (unlikely(btrfs_super_num_devices(sb) == 0)) {
 		btrfs_err(fs_info, "number of devices is 0");
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 
 	if (unlikely(mirror_num >= 0 &&
 		     btrfs_super_bytenr(sb) != btrfs_sb_offset(mirror_num))) {
 		btrfs_err(fs_info, "super offset mismatch %llu != %llu",
 			  btrfs_super_bytenr(sb), btrfs_sb_offset(mirror_num));
-		ret = -EINVAL;
+		return -EINVAL;
 	}
 
-	if (unlikely(ret))
-		return ret;
-
 	ret = validate_sys_chunk_array(fs_info, sb);
+	if (unlikely(ret < 0))
+		return ret;
 
 	/*
 	 * The generation is a global counter, we'll trust it more than the others
@@ -2685,7 +2668,7 @@ int btrfs_validate_super(const struct btrfs_fs_info *fs_info,
 			btrfs_super_generation(sb),
 			btrfs_super_cache_generation(sb));
 
-	return ret;
+	return 0;
 }
 
 /*
@@ -3368,6 +3351,7 @@ static void invalidate_and_check_btree_folios(struct btrfs_fs_info *fs_info)
 {
 	unsigned long index = 0;
 	struct extent_buffer *eb;
+	bool found_err = false;
 	int ret;
 
 	ret = invalidate_inode_pages2(fs_info->btree_inode->i_mapping);
@@ -3406,17 +3390,18 @@ static void invalidate_and_check_btree_folios(struct btrfs_fs_info *fs_info)
 		 * of the loop, one for the ownership in the buffer tree.
 		 */
 		if (unlikely(refs > 2 || extent_buffer_under_io(eb))) {
-			WARN_ON_ONCE(IS_ENABLED(CONFIG_BTRFS_DEBUG));
 			btrfs_warn(fs_info,
 			"unable to release extent buffer %llu owner %llu gen %llu refs %u flags 0x%lx",
 				   eb->start, btrfs_header_owner(eb),
 				   btrfs_header_generation(eb),
 				   refs, eb->bflags);
+			found_err = true;
 		}
 		free_extent_buffer(eb);
 		rcu_read_lock();
 	}
 	rcu_read_unlock();
+	WARN_ON_ONCE(IS_ENABLED(CONFIG_BTRFS_DEBUG) && found_err);
 	invalidate_inode_pages2(fs_info->btree_inode->i_mapping);
 }
 
@@ -3491,7 +3476,8 @@ int __cold open_ctree(struct super_block *sb, struct btrfs_fs_devices *fs_device
 	fs_info->csum_size = btrfs_super_csum_size(disk_super);
 	fs_info->csum_type = csum_type;
 
-	btrfs_init_csum_hash(fs_info, csum_type);
+	btrfs_info(fs_info, "using %s checksum algorithm",
+		   btrfs_super_csum_name(csum_type));
 
 	/*
 	 * We want to check superblock checksum, the type is stored inside.
@@ -3616,9 +3602,9 @@ int __cold open_ctree(struct super_block *sb, struct btrfs_fs_devices *fs_device
 	 * on-disk UUID directly from the super_copy.
 	 */
 	if (fs_info->fs_devices->temp_fsid)
-		memcpy(&sb->s_uuid, fs_info->super_copy->fsid, BTRFS_FSID_SIZE);
+		super_set_uuid(sb, fs_info->super_copy->fsid, BTRFS_FSID_SIZE);
 	else
-		memcpy(&sb->s_uuid, fs_info->fs_devices->fsid, BTRFS_FSID_SIZE);
+		super_set_uuid(sb, fs_info->fs_devices->fsid, BTRFS_FSID_SIZE);
 
 	mutex_lock(&fs_info->chunk_mutex);
 	ret = btrfs_read_sys_array(fs_info);
@@ -3820,6 +3806,13 @@ int __cold open_ctree(struct super_block *sb, struct btrfs_fs_devices *fs_device
 		ret = PTR_ERR(fs_info->fs_root);
 		btrfs_err(fs_info, "failed to read fs tree: %pe", ERR_PTR(ret));
 		fs_info->fs_root = NULL;
+		goto fail_qgroup;
+	}
+
+	ret = btrfs_sysfs_add_label(fs_info);
+	if (ret) {
+		btrfs_err(fs_info, "failed to init sysfs label interface: %pe",
+			  ERR_PTR(ret));
 		goto fail_qgroup;
 	}
 
@@ -4382,6 +4375,8 @@ void __cold close_ctree(struct btrfs_fs_info *fs_info)
 {
 	int ret;
 
+	btrfs_sysfs_remove_label(fs_info);
+
 	set_bit(BTRFS_FS_CLOSING_START, &fs_info->flags);
 
 	/*
@@ -4481,17 +4476,20 @@ void __cold close_ctree(struct btrfs_fs_info *fs_info)
 	btrfs_flush_workqueue(fs_info->delalloc_workers);
 
 	/*
-	 * We can have ordered extents getting their last reference dropped from
-	 * the fs_info->workers queue because for async writes for data bios we
-	 * queue a work for that queue, at btrfs_wq_submit_bio(), that runs
-	 * run_one_async_done() which calls btrfs_bio_end_io() in case the bio
-	 * has an error, and that later function can do the final
+	 * The fs_info->workers queue runs the async data checksum work, queued
+	 * at btrfs_csum_one_bio(), which calls bio_endio() on the write bio
+	 * after the checksums are calculated. If the device has already
+	 * finished the bio, this is the final bio_endio() which ends up in
+	 * btrfs_finish_ordered_extent(), and that can do the final
 	 * btrfs_put_ordered_extent() on the ordered extent attached to the bio,
 	 * which adds a delayed iput for the inode. So we must flush the queue
 	 * so that we don't have delayed iputs after committing the current
 	 * transaction below and stopping the cleaner and transaction kthreads.
+	 *
+	 * That final bio_endio() can also queue work on the endio queues
+	 * flushed below, so this queue must be flushed before them.
 	 */
-	btrfs_flush_workqueue(fs_info->workers);
+	flush_workqueue(fs_info->workers);
 
 	/*
 	 * When finishing a compressed write bio we schedule a work queue item
@@ -4813,13 +4811,13 @@ static void btrfs_destroy_delalloc_inodes(struct btrfs_root *root)
 		btrfs_inode = list_first_entry(&splice, struct btrfs_inode,
 					       delalloc_inodes);
 		btrfs_del_delalloc_inode(btrfs_inode);
-		spin_unlock(&root->delalloc_lock);
 
 		/*
 		 * Make sure we get a live inode and that it'll not disappear
 		 * meanwhile.
 		 */
 		inode = igrab(&btrfs_inode->vfs_inode);
+		spin_unlock(&root->delalloc_lock);
 		if (inode) {
 			unsigned int nofs_flag;
 
@@ -4981,6 +4979,20 @@ void btrfs_cleanup_one_transaction(struct btrfs_transaction *cur_trans)
 		btrfs_extent_io_tree_release(&root->dirty_log_pages);
 		btrfs_qgroup_clean_swapped_blocks(root);
 	}
+
+	spin_lock(&cur_trans->dropped_roots_lock);
+	while (!list_empty(&cur_trans->dropped_roots)) {
+		struct btrfs_root *root;
+
+		root = list_first_entry(&cur_trans->dropped_roots,
+					struct btrfs_root, root_list);
+		list_del_init(&root->root_list);
+		spin_unlock(&cur_trans->dropped_roots_lock);
+		btrfs_free_log(NULL, root);
+		btrfs_drop_and_free_fs_root(fs_info, root);
+		spin_lock(&cur_trans->dropped_roots_lock);
+	}
+	spin_unlock(&cur_trans->dropped_roots_lock);
 
 	btrfs_destroy_delayed_refs(cur_trans);
 

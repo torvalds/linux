@@ -135,23 +135,8 @@ struct btrfs_bio_ctrl {
 
 	struct readahead_control *ractl;
 
-	/*
-	 * The start offset of the last used extent map by a read operation.
-	 *
-	 * This is for proper compressed read merge.
-	 * U64_MAX means we are starting the read and have made no progress yet.
-	 *
-	 * The current btrfs_bio_is_contig() only uses disk_bytenr as
-	 * the condition to check if the read can be merged with previous
-	 * bio, which is not correct. E.g. two file extents pointing to the
-	 * same extent but with different offset.
-	 *
-	 * So here we need to do extra checks to only merge reads that are
-	 * covered by the same extent map.
-	 * Just extent_map::start will be enough, as they are unique
-	 * inside the same inode.
-	 */
-	u64 last_em_start;
+	/* Referenced extent map of the last compressed range added to a bio. */
+	struct extent_map *compressed_em;
 };
 
 /*
@@ -188,7 +173,7 @@ static void submit_one_bio(struct btrfs_bio_ctrl *bio_ctrl)
 
 	if (btrfs_op(&bbio->bio) == BTRFS_MAP_READ &&
 	    bio_ctrl->compress_type != BTRFS_COMPRESS_NONE)
-		btrfs_submit_compressed_read(bbio);
+		btrfs_submit_compressed_read(bbio, bio_ctrl->compressed_em);
 	else
 		btrfs_submit_bbio(bbio, 0);
 
@@ -491,10 +476,24 @@ void extent_clear_unlock_delalloc(struct btrfs_inode *inode, u64 start, u64 end,
 				  struct extent_state **cached,
 				  u32 clear_bits, unsigned long page_ops)
 {
-	btrfs_clear_extent_bit(&inode->io_tree, start, end, clear_bits, cached);
+	if (clear_bits != 0)
+		btrfs_clear_extent_bit(&inode->io_tree, start, end, clear_bits,
+				       cached);
 
-	__process_folios_contig(inode->vfs_inode.i_mapping, locked_folio, start,
-				end, page_ops);
+	if (page_ops != 0) {
+		/*
+		 * If we only target the locked folio and the only page op is
+		 * PAGE_UNLOCK, we don't have anything to do, so avoid doing
+		 * page cache folio lookup.
+		 */
+		if (page_ops == PAGE_UNLOCK && locked_folio &&
+		    start >= folio_pos(locked_folio) &&
+		    end < folio_next_pos(locked_folio))
+			return;
+
+		__process_folios_contig(inode->vfs_inode.i_mapping, locked_folio,
+					start, end, page_ops);
+	}
 }
 
 static bool btrfs_verify_folio(struct fsverity_info *vi, struct folio *folio,
@@ -1038,7 +1037,6 @@ static int btrfs_do_readpage(struct folio *folio, struct extent_map **em_cached,
 	u64 extent_offset;
 	u64 locked_end;
 	u64 last_byte = i_size_read(inode);
-	struct extent_map *em;
 	int ret = 0;
 	const size_t blocksize = fs_info->sectorsize;
 
@@ -1065,10 +1063,10 @@ static int btrfs_do_readpage(struct folio *folio, struct extent_map **em_cached,
 	for (u64 cur = start; cur <= end; cur += blocksize) {
 		enum btrfs_compression_type compress_type = BTRFS_COMPRESS_NONE;
 		unsigned long pg_offset = offset_in_folio(folio, cur);
-		bool force_bio_submit = false;
 		u64 disk_bytenr;
 		u64 block_start;
 		u64 em_gen;
+		struct extent_map *em;
 
 		ASSERT(IS_ALIGNED(cur, fs_info->sectorsize));
 		if (cur >= last_byte) {
@@ -1118,6 +1116,25 @@ static int btrfs_do_readpage(struct folio *folio, struct extent_map **em_cached,
 		else
 			block_start = btrfs_extent_map_block_start(em);
 
+		/* We've found a hole, just zero and go on. */
+		if (block_start == EXTENT_MAP_HOLE) {
+			btrfs_free_extent_map(em);
+			folio_zero_range(folio, pg_offset, blocksize);
+			end_folio_read(vi, folio, true, cur, blocksize);
+			continue;
+		}
+		/* The get_extent function already copied into the folio. */
+		if (block_start == EXTENT_MAP_INLINE) {
+			btrfs_free_extent_map(em);
+			end_folio_read(vi, folio, true, cur, blocksize);
+			continue;
+		}
+
+		if (bio_ctrl->compress_type != compress_type) {
+			submit_one_bio(bio_ctrl);
+			bio_ctrl->compress_type = compress_type;
+		}
+
 		/*
 		 * If we have a file range that points to a compressed extent
 		 * and it's followed by a consecutive file range that points
@@ -1153,35 +1170,16 @@ static int btrfs_do_readpage(struct folio *folio, struct extent_map **em_cached,
 		 * non-optimal behavior (submitting 2 bios for the same extent).
 		 */
 		if (compress_type != BTRFS_COMPRESS_NONE &&
-		    bio_ctrl->last_em_start != U64_MAX &&
-		    bio_ctrl->last_em_start != em->start)
-			force_bio_submit = true;
-
-		bio_ctrl->last_em_start = em->start;
+		    bio_ctrl->compressed_em != em) {
+			submit_one_bio(bio_ctrl);
+			btrfs_free_extent_map(bio_ctrl->compressed_em);
+			refcount_inc(&em->refs);
+			bio_ctrl->compressed_em = em;
+		}
 
 		em_gen = em->generation;
 		btrfs_free_extent_map(em);
-		em = NULL;
 
-		/* we've found a hole, just zero and go on */
-		if (block_start == EXTENT_MAP_HOLE) {
-			folio_zero_range(folio, pg_offset, blocksize);
-			end_folio_read(vi, folio, true, cur, blocksize);
-			continue;
-		}
-		/* the get_extent function already copied into the folio */
-		if (block_start == EXTENT_MAP_INLINE) {
-			end_folio_read(vi, folio, true, cur, blocksize);
-			continue;
-		}
-
-		if (bio_ctrl->compress_type != compress_type) {
-			submit_one_bio(bio_ctrl);
-			bio_ctrl->compress_type = compress_type;
-		}
-
-		if (force_bio_submit)
-			submit_one_bio(bio_ctrl);
 		ret = submit_one_block(bio_ctrl, disk_bytenr, folio, pg_offset, em_gen);
 		/* Read submission should not fail. */
 		ASSERT(ret == 0);
@@ -1392,7 +1390,6 @@ int btrfs_read_folio(struct file *file, struct folio *folio)
 	struct extent_state *cached_state = NULL;
 	struct btrfs_bio_ctrl bio_ctrl = {
 		.opf = REQ_OP_READ,
-		.last_em_start = U64_MAX,
 	};
 	struct extent_map *em_cached = NULL;
 	struct fsverity_info *vi = NULL;
@@ -1412,6 +1409,7 @@ int btrfs_read_folio(struct file *file, struct folio *folio)
 	 * bio to do the cleanup.
 	 */
 	submit_one_bio(&bio_ctrl);
+	btrfs_free_extent_map(bio_ctrl.compressed_em);
 	return ret;
 }
 
@@ -1746,6 +1744,14 @@ static noinline_for_stack int writepage_delalloc(struct btrfs_inode *inode,
 			u64 start = page_start + (start_bit << fs_info->sectorsize_bits);
 			u32 len = (end_bit - start_bit) << fs_info->sectorsize_bits;
 
+			/*
+			 * The blocks are not going to be submitted, so they
+			 * must not stay dirty. Otherwise they are written back
+			 * later without an ordered extent, or worse, with this
+			 * one if it is still around, and invalidating the folio
+			 * would account for them again.
+			 */
+			btrfs_folio_clamp_finish_io(fs_info, folio, start, len);
 			btrfs_mark_ordered_io_finished(inode, start, len, false);
 		}
 		return ret;
@@ -1909,13 +1915,14 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
 						  loff_t i_size)
 {
 	struct btrfs_fs_info *fs_info = inode->root->fs_info;
-	bool submitted_io = false;
 	int found_error = 0;
+	const u32 sectorsize = fs_info->sectorsize;
 	const u64 end = start + len;
 	const u64 folio_start = folio_pos(folio);
 	const u64 folio_end = folio_start + folio_size(folio);
 	const unsigned int blocks_per_folio = btrfs_blocks_per_folio(fs_info, folio);
 	u64 cur;
+	u64 last_skipped = U64_MAX;
 	int bit;
 	int ret = 0;
 
@@ -1949,20 +1956,17 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
 			struct btrfs_ordered_extent *ordered;
 
 			ordered = btrfs_lookup_first_ordered_range(inode, cur,
-								   fs_info->sectorsize);
+								   sectorsize);
 			/*
 			 * We have just run delalloc before getting here, so
 			 * there must be an ordered extent.
 			 */
 			ASSERT(ordered != NULL);
-			spin_lock(&inode->ordered_tree_lock);
-			set_bit(BTRFS_ORDERED_TRUNCATED, &ordered->flags);
-			ordered->truncated_len = min(ordered->truncated_len,
-						     cur - ordered->file_offset);
-			spin_unlock(&inode->ordered_tree_lock);
+			btrfs_mark_ordered_extent_truncated(ordered,
+							    cur - ordered->file_offset);
 			btrfs_put_ordered_extent(ordered);
 
-			btrfs_mark_ordered_io_finished(inode, cur, fs_info->sectorsize, true);
+			btrfs_mark_ordered_io_finished(inode, cur, sectorsize, true);
 			/*
 			 * This range is beyond i_size, thus we don't need to
 			 * bother writing back.
@@ -1971,7 +1975,8 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
 			 * writeback the sectors with subpage dirty bits,
 			 * causing writeback without ordered extent.
 			 */
-			btrfs_folio_clear_dirty(fs_info, folio, cur, fs_info->sectorsize);
+			btrfs_folio_clear_dirty(fs_info, folio, cur, sectorsize);
+			last_skipped = cur;
 			continue;
 		}
 		ret = submit_write_sector(inode, folio, cur, bio_ctrl, i_size);
@@ -1980,23 +1985,19 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
 				found_error = ret;
 			continue;
 		}
-		submitted_io = true;
 	}
 
 	/*
-	 * If we didn't submitted any sector (>= i_size), folio dirty get
-	 * cleared but PAGECACHE_TAG_DIRTY is not cleared (only cleared
-	 * by folio_start_writeback() if the folio is not dirty).
-	 *
-	 * Here we set writeback and clear for the range. If the full folio
-	 * is no longer dirty then we clear the PAGECACHE_TAG_DIRTY tag.
-	 *
-	 * If we hit any error, the corresponding sector will have its dirty
-	 * flag cleared and writeback finished, thus no need to handle the error case.
+	 * If we skipped any beyond EOF sectors and the folio is now completely
+	 * clean, do a single set/clear writeback on the last skipped sector so
+	 * PAGECACHE_TAG_DIRTY and PAGECACHE_TAG_TOWRITE are cleared from the
+	 * xarray. Doing this once on a single skipped sector avoids per sector
+	 * writeback cycles (and inflated writeout accounting) while leaving any
+	 * in flight bios on earlier sectors untouched.
 	 */
-	if (!submitted_io && !found_error) {
-		btrfs_folio_set_writeback(fs_info, folio, start, len);
-		btrfs_folio_clear_writeback(fs_info, folio, start, len);
+	if (last_skipped != U64_MAX && !folio_test_dirty(folio)) {
+		btrfs_folio_set_writeback(fs_info, folio, last_skipped, sectorsize);
+		btrfs_folio_clear_writeback(fs_info, folio, last_skipped, sectorsize);
 	}
 	return found_error;
 }
@@ -2973,7 +2974,6 @@ void btrfs_readahead(struct readahead_control *rac)
 	struct btrfs_bio_ctrl bio_ctrl = {
 		.opf = REQ_OP_READ | REQ_RAHEAD,
 		.ractl = rac,
-		.last_em_start = U64_MAX,
 	};
 	struct folio *folio;
 	struct inode *vfs_inode = rac->mapping->host;
@@ -3007,6 +3007,7 @@ void btrfs_readahead(struct readahead_control *rac)
 	if (em_cached)
 		btrfs_free_extent_map(em_cached);
 	submit_one_bio(&bio_ctrl);
+	btrfs_free_extent_map(bio_ctrl.compressed_em);
 }
 
 /*
@@ -3035,7 +3036,7 @@ static bool try_release_extent_state(struct extent_io_tree *tree,
 	    !(range_bits & EXTENT_FINISHING_ORDERED))
 		goto out;
 
-	clear_bits = ~(EXTENT_LOCKED | EXTENT_NODATASUM | EXTENT_DELALLOC_NEW |
+	clear_bits = ~(EXTENT_LOCK_BITS | EXTENT_NODATASUM | EXTENT_DELALLOC_NEW |
 		       EXTENT_CTLBITS | EXTENT_QGROUP_RESERVED |
 		       EXTENT_FINISHING_ORDERED);
 	/*
@@ -3155,15 +3156,18 @@ static bool folio_range_has_eb(struct folio *folio)
 static void detach_extent_buffer_folio(const struct extent_buffer *eb, struct folio *folio)
 {
 	struct btrfs_fs_info *fs_info = eb->fs_info;
-	struct address_space *mapping = folio->mapping;
+	struct address_space *mapping = NULL;
 	const bool mapped = !test_bit(EXTENT_BUFFER_UNMAPPED, &eb->bflags);
 
 	/*
 	 * For mapped eb, we're going to change the folio private, which should
-	 * be done under the i_private_lock.
+	 * be done under the i_private_lock. Do not use folio->mapping, the
+	 * folio may have left the page cache, see release_extent_buffer().
 	 */
-	if (mapped)
+	if (mapped) {
+		mapping = fs_info->btree_inode->i_mapping;
 		spin_lock(&mapping->i_private_lock);
+	}
 
 	if (!folio_test_private(folio)) {
 		if (mapped)
@@ -4011,7 +4015,26 @@ static inline void btrfs_release_extent_buffer_rcu(struct rcu_head *head)
 static int release_extent_buffer(struct extent_buffer *eb)
 	__releases(&eb->refs_lock)
 {
+	struct folio *pinned[INLINE_EXTENT_BUFFER_PAGES];
+	int nr_pinned = 0;
+
 	lockdep_assert_held(&eb->refs_lock);
+
+	/*
+	 * Once refs drops to 0 our folios can be taken over and freed, so pin
+	 * them until they are detached. refs only drops below 3 under
+	 * refs_lock, so checking for 1 is enough. Keep the folios in a local
+	 * array: if refs does not hit 0, another holder may free the eb.
+	 */
+	if (refcount_read(&eb->refs) == 1 &&
+	    !test_bit(EXTENT_BUFFER_UNMAPPED, &eb->bflags)) {
+		for (int i = 0; i < INLINE_EXTENT_BUFFER_PAGES; i++) {
+			if (!eb->folios[i])
+				continue;
+			folio_get(eb->folios[i]);
+			pinned[nr_pinned++] = eb->folios[i];
+		}
+	}
 
 	if (refcount_dec_and_test(&eb->refs)) {
 		struct btrfs_fs_info *fs_info = eb->fs_info;
@@ -4039,6 +4062,8 @@ static int release_extent_buffer(struct extent_buffer *eb)
 		btrfs_leak_debug_del_eb(eb);
 		/* Should be safe to release folios at this point. */
 		btrfs_release_extent_buffer_folios(eb);
+		for (int i = 0; i < nr_pinned; i++)
+			folio_put(pinned[i]);
 #ifdef CONFIG_BTRFS_FS_RUN_SANITY_TESTS
 		if (unlikely(test_bit(EXTENT_BUFFER_UNMAPPED, &eb->bflags))) {
 			kmem_cache_free(extent_buffer_cache, eb);
@@ -4049,6 +4074,9 @@ static int release_extent_buffer(struct extent_buffer *eb)
 		return 1;
 	}
 	spin_unlock(&eb->refs_lock);
+
+	for (int i = 0; i < nr_pinned; i++)
+		folio_put(pinned[i]);
 
 	return 0;
 }

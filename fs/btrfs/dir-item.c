@@ -234,7 +234,9 @@ struct btrfs_dir_item *btrfs_lookup_dir_item(struct btrfs_trans_handle *trans,
 	di = btrfs_lookup_match_dir(trans, root, path, &key, name->name,
 				    name->len, mod);
 	if (IS_ERR(di) && PTR_ERR(di) == -ENOENT)
-		return NULL;
+		di = NULL;
+	if (!di)
+		btrfs_release_path(path);
 
 	return di;
 }

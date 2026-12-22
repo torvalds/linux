@@ -317,14 +317,14 @@ struct btrfs_ordered_extent *btrfs_alloc_ordered_extent(
 	 * So here we always pass 0 as offset for NOCOW/PREALLOC ordered extents,
 	 * or btrfs_split_ordered_extent() cannot handle it correctly.
 	 */
-	if (flags & ((1U << BTRFS_ORDERED_NOCOW) | (1U << BTRFS_ORDERED_PREALLOC)))
+	if (flags & ((1U << BTRFS_ORDERED_NOCOW) | (1U << BTRFS_ORDERED_PREALLOC))) {
 		entry = alloc_ordered_extent(inode, file_offset,
 					     file_extent->num_bytes,
 					     file_extent->num_bytes,
 					     file_extent->disk_bytenr + file_extent->offset,
 					     file_extent->num_bytes, 0, flags,
 					     file_extent->compression);
-	else
+	} else {
 		entry = alloc_ordered_extent(inode, file_offset,
 					     file_extent->num_bytes,
 					     file_extent->ram_bytes,
@@ -332,6 +332,9 @@ struct btrfs_ordered_extent *btrfs_alloc_ordered_extent(
 					     file_extent->disk_num_bytes,
 					     file_extent->offset, flags,
 					     file_extent->compression);
+		WRITE_ONCE(inode->last_alloc,
+			file_extent->disk_bytenr + file_extent->disk_num_bytes - 1);
+	}
 	if (!IS_ERR(entry))
 		insert_ordered_extent(entry);
 	return entry;
@@ -367,6 +370,9 @@ void btrfs_mark_ordered_extent_truncated(struct btrfs_ordered_extent *ordered,
 	spin_lock(&inode->ordered_tree_lock);
 	set_bit(BTRFS_ORDERED_TRUNCATED, &ordered->flags);
 	ordered->truncated_len = min(ordered->truncated_len, truncate_len);
+	/* As for a failed write, see can_finish_ordered_extent(). */
+	if (!test_bit(BTRFS_ORDERED_NOCOW, &ordered->flags))
+		set_bit(BTRFS_INODE_INCOMPLETE_COW_WRITE, &inode->runtime_flags);
 	spin_unlock(&inode->ordered_tree_lock);
 }
 
@@ -398,8 +404,18 @@ static bool can_finish_ordered_extent(struct btrfs_ordered_extent *ordered,
 		ordered->bytes_left -= len;
 	}
 
-	if (!uptodate)
+	if (!uptodate) {
 		btrfs_mark_ordered_extent_error(ordered);
+		/*
+		 * The extent maps of a failed COW write point to blocks that
+		 * won't be written until the ordered extent completes and
+		 * drops them. Make a fast fsync wait for that, before
+		 * BTRFS_ORDERED_IO_DONE is set.
+		 */
+		if (!test_bit(BTRFS_ORDERED_NOCOW, &ordered->flags))
+			set_bit(BTRFS_INODE_INCOMPLETE_COW_WRITE,
+				&inode->runtime_flags);
+	}
 
 	if (ordered->bytes_left)
 		return false;
@@ -407,7 +423,13 @@ static bool can_finish_ordered_extent(struct btrfs_ordered_extent *ordered,
 	/*
 	 * All the IO of the ordered extent is finished, we need to queue
 	 * the finish_func to be executed.
+	 *
+	 * Order BTRFS_INODE_INCOMPLETE_COW_WRITE, if set above, before
+	 * BTRFS_ORDERED_IO_DONE, as a fast fsync tests the latter without
+	 * the ordered_tree_lock. Pairs with the test_and_clear_bit() in
+	 * btrfs_sync_file().
 	 */
+	smp_mb__before_atomic();
 	set_bit(BTRFS_ORDERED_IO_DONE, &ordered->flags);
 	cond_wake_up(&ordered->wait);
 	refcount_inc(&ordered->refs);
@@ -435,37 +457,6 @@ void btrfs_finish_ordered_extent(struct btrfs_ordered_extent *ordered,
 	ret = can_finish_ordered_extent(ordered, file_offset, len,
 					uptodate);
 	spin_unlock(&inode->ordered_tree_lock);
-
-	/*
-	 * If this is a COW write it means we created new extent maps for the
-	 * range and they point to unwritten locations if we got an error either
-	 * before submitting a bio or during IO.
-	 *
-	 * We have marked the ordered extent with BTRFS_ORDERED_IOERR, and we
-	 * are queuing its completion below. During completion, at
-	 * btrfs_finish_one_ordered(), we will drop the extent maps for the
-	 * unwritten extents.
-	 *
-	 * However because completion runs in a work queue we can end up having
-	 * a fast fsync running before that. In the case of direct IO, once we
-	 * unlock the inode the fsync might start, and we queue the completion
-	 * before unlocking the inode. In the case of buffered IO when writeback
-	 * finishes (end_bbio_data_write()) we queue the completion, so if the
-	 * writeback was triggered by a fast fsync, the fsync might start
-	 * logging before ordered extent completion runs in the work queue.
-	 *
-	 * The fast fsync will log file extent items based on the extent maps it
-	 * finds, so if by the time it collects extent maps the ordered extent
-	 * completion didn't happen yet, it will log file extent items that
-	 * point to unwritten extents, resulting in a corruption if a crash
-	 * happens and the log tree is replayed. Note that a fast fsync does not
-	 * wait for completion of ordered extents in order to reduce latency.
-	 *
-	 * Set a flag in the inode so that the next fast fsync will wait for
-	 * ordered extents to complete before starting to log.
-	 */
-	if (!uptodate && !test_bit(BTRFS_ORDERED_NOCOW, &ordered->flags))
-		set_bit(BTRFS_INODE_COW_WRITE_ERROR, &inode->runtime_flags);
 
 	if (ret)
 		btrfs_queue_ordered_fn(ordered);
@@ -653,6 +644,7 @@ void btrfs_remove_ordered_extent(struct btrfs_ordered_extent *entry)
 	struct btrfs_root *root = btrfs_inode->root;
 	struct btrfs_fs_info *fs_info = root->fs_info;
 	struct rb_node *node;
+	u64 release;
 	bool pending;
 
 	btrfs_lockdep_acquire(fs_info, btrfs_trans_pending_ordered);
@@ -660,17 +652,13 @@ void btrfs_remove_ordered_extent(struct btrfs_ordered_extent *entry)
 	spin_lock(&btrfs_inode->lock);
 	btrfs_mod_outstanding_extents(btrfs_inode, -1);
 	spin_unlock(&btrfs_inode->lock);
-	if (root != fs_info->tree_root) {
-		u64 release;
 
-		if (test_bit(BTRFS_ORDERED_ENCODED, &entry->flags))
-			release = entry->disk_num_bytes;
-		else
-			release = entry->num_bytes;
-		btrfs_delalloc_release_metadata(btrfs_inode, release,
-						test_bit(BTRFS_ORDERED_IOERR,
-							 &entry->flags));
-	}
+	if (test_bit(BTRFS_ORDERED_ENCODED, &entry->flags))
+		release = entry->disk_num_bytes;
+	else
+		release = entry->num_bytes;
+	btrfs_delalloc_release_metadata(btrfs_inode, release,
+					test_bit(BTRFS_ORDERED_IOERR, &entry->flags));
 
 	percpu_counter_add_batch(&fs_info->ordered_bytes, -entry->num_bytes,
 				 fs_info->delalloc_batch);

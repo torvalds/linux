@@ -126,7 +126,7 @@ static int drop_verity_items(struct btrfs_inode *inode, u8 key_type)
 	BTRFS_PATH_AUTO_FREE(path);
 	struct btrfs_key key;
 	int count = 0;
-	int ret;
+	int ret = 0;
 
 	path = btrfs_alloc_path();
 	if (!path)
@@ -154,8 +154,7 @@ static int drop_verity_items(struct btrfs_inode *inode, u8 key_type)
 				break;
 			path->slots[0]--;
 		} else if (ret < 0) {
-			btrfs_end_transaction(trans);
-			return ret;
+			break;
 		}
 
 		btrfs_item_key_to_cpu(path->nodes[0], &key, path->slots[0]);
@@ -171,16 +170,24 @@ static int drop_verity_items(struct btrfs_inode *inode, u8 key_type)
 		 * items
 		 */
 		ret = btrfs_del_items(trans, root, path, path->slots[0], 1);
-		if (ret) {
-			btrfs_end_transaction(trans);
-			return ret;
-		}
+		if (ret)
+			break;
 		count++;
 		btrfs_release_path(path);
 		btrfs_end_transaction(trans);
 	}
+	/*
+	 * We don't need the path anymore, so free it. We also may be holding
+	 * extent buffer write locks and btrfs_end_transaction() can trigger the
+	 * finishing phase of creating new and pending block groups, which needs
+	 * to update several trees (chunk, device, block group, extent and free
+	 * space trees), lock chunk_mutex and device_list_mutex mutexes, etc,
+	 * creating unnecessary locking dependencies prone to deadlocks.
+	 */
+	btrfs_free_path(path);
+	path = NULL;
 	btrfs_end_transaction(trans);
-	return count;
+	return ret < 0 ? ret : count;
 }
 
 /*
@@ -233,13 +240,14 @@ static int write_key_bytes(struct btrfs_inode *inode, u8 key_type, u64 offset,
 	unsigned long copy_bytes;
 	unsigned long src_offset = 0;
 	void *data;
-	int ret = 0;
 
 	path = btrfs_alloc_path();
 	if (!path)
 		return -ENOMEM;
 
 	while (len > 0) {
+		int ret;
+
 		/* 1 for the new item being inserted */
 		trans = btrfs_start_transaction(root, 1);
 		if (IS_ERR(trans))
@@ -257,8 +265,16 @@ static int write_key_bytes(struct btrfs_inode *inode, u8 key_type, u64 offset,
 
 		ret = btrfs_insert_empty_item(trans, root, path, &key, copy_bytes);
 		if (ret) {
+			/*
+			 * Free the path before ending transaction handle
+			 * because we may be holding locks on a leaf and ending
+			 * the transaction handle can trigger creation of new
+			 * pending block groups (which takes several locks).
+			 */
+			btrfs_free_path(path);
+			path = NULL;
 			btrfs_end_transaction(trans);
-			break;
+			return ret;
 		}
 
 		leaf = path->nodes[0];
@@ -274,7 +290,7 @@ static int write_key_bytes(struct btrfs_inode *inode, u8 key_type, u64 offset,
 		btrfs_end_transaction(trans);
 	}
 
-	return ret;
+	return 0;
 }
 
 /*
@@ -387,6 +403,9 @@ static int read_key_bytes(struct btrfs_inode *inode, u8 key_type, u64 offset,
 		dest_offset += copy_bytes;
 		len -= copy_bytes;
 		copied += copy_bytes;
+
+		if (len == 0)
+			break;
 
 		path->slots[0]++;
 		if (path->slots[0] >= btrfs_header_nritems(path->nodes[0])) {
@@ -551,8 +570,10 @@ static int finish_verity(struct btrfs_inode *inode, const void *desc,
 	if (ret)
 		goto end_trans;
 	ret = del_orphan(trans, inode);
-	if (ret)
+	if (ret) {
+		btrfs_abort_transaction(trans, ret);
 		goto end_trans;
+	}
 	/* Now that rollback is no longer possible, set S_VERITY. */
 	btrfs_sync_inode_flags_to_i_flags(inode);
 	clear_bit(BTRFS_INODE_VERITY_IN_PROGRESS, &inode->runtime_flags);

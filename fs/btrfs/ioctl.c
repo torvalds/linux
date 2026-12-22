@@ -284,7 +284,7 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 	struct btrfs_inode *inode = BTRFS_I(d_inode(dentry));
 	struct btrfs_root *root = inode->root;
 	struct btrfs_fs_info *fs_info = root->fs_info;
-	struct btrfs_trans_handle *trans;
+	struct btrfs_trans_handle *trans = NULL;
 	unsigned int fsflags, old_fsflags;
 	int ret;
 	const char *comp = NULL;
@@ -297,15 +297,30 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 	if (fileattr_has_fsx(fa))
 		return -EOPNOTSUPP;
 
+	/*
+	 * Lock the inode, flush delalloc and wait for any ordered extents
+	 * to complete. Otherwise a concurrent writeback could be modifying
+	 * the inode's flags (such as setting BTRFS_INODE_NOCOMPRESS when
+	 * dellaloc runs and we find the file's data is incompressible).
+	 * VFS already locked the inode's lock, so we only lock the mmap lock
+	 * to avoid races with mmap writes.
+	 */
+	btrfs_assert_inode_locked(inode);
+	down_write(&inode->i_mmap_lock);
+
+	ret = btrfs_wait_ordered_range(inode, 0, U64_MAX);
+	if (ret)
+		goto out;
+
 	fsflags = btrfs_mask_fsflags_for_type(&inode->vfs_inode, fa->flags);
 	old_fsflags = btrfs_inode_flags_to_fsflags(inode);
 	ret = check_fsflags(old_fsflags, fsflags);
 	if (ret)
-		return ret;
+		goto out;
 
 	ret = check_fsflags_compatible(fs_info, fsflags);
 	if (ret)
-		return ret;
+		goto out;
 
 	inode_flags = inode->flags;
 	if (fsflags & FS_SYNC_FL)
@@ -333,8 +348,10 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 	if (!fa->flags_valid) {
 		/* 1 item for the inode */
 		trans = btrfs_start_transaction(root, 1);
-		if (IS_ERR(trans))
-			return PTR_ERR(trans);
+		if (IS_ERR(trans)) {
+			ret = PTR_ERR(trans);
+			goto out;
+		}
 		goto update_flags;
 	}
 
@@ -383,8 +400,10 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 	if (!((fsflags ^ old_fsflags) & (FS_COMPR_FL | FS_NOCOMP_FL))) {
 		/* 1 item for the inode */
 		trans = btrfs_start_transaction(root, 1);
-		if (IS_ERR(trans))
-			return PTR_ERR(trans);
+		if (IS_ERR(trans)) {
+			ret = PTR_ERR(trans);
+			goto out;
+		}
 		goto update_flags;
 	}
 
@@ -399,8 +418,10 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 	} else if (fsflags & FS_COMPR_FL) {
 		enum btrfs_compression_type comp_type;
 
-		if (IS_SWAPFILE(&inode->vfs_inode))
-			return -ETXTBSY;
+		if (IS_SWAPFILE(&inode->vfs_inode)) {
+			ret = -ETXTBSY;
+			goto out;
+		}
 
 		inode_flags |= BTRFS_INODE_COMPRESS;
 		inode_flags &= ~BTRFS_INODE_NOCOMPRESS;
@@ -431,21 +452,23 @@ int btrfs_fileattr_set(const struct mnt_idmap *idmap,
 	 * 1 for property
 	 */
 	trans = btrfs_start_transaction(root, 2);
-	if (IS_ERR(trans))
-		return PTR_ERR(trans);
+	if (IS_ERR(trans)) {
+		ret = PTR_ERR(trans);
+		goto out;
+	}
 
 	if (comp) {
 		ret = btrfs_set_prop(trans, inode, "btrfs.compression",
 				     comp, strlen(comp), 0);
 		if (ret)
-			goto out_end_trans;
+			goto out;
 		prop_set = true;
 	} else {
 		ret = btrfs_set_prop(trans, inode, "btrfs.compression", NULL, 0, 0);
 		prop_set = (ret == 0);
 		/* If ret == -ENODATA ignore and proceed to update inode item. */
 		if (ret && ret != -ENODATA)
-			goto out_end_trans;
+			goto out;
 	}
 
 update_flags:
@@ -462,8 +485,10 @@ update_flags:
 	if (unlikely(ret && prop_set))
 		btrfs_abort_transaction(trans, ret);
 
- out_end_trans:
-	btrfs_end_transaction(trans);
+out:
+	up_write(&inode->i_mmap_lock);
+	if (!IS_ERR_OR_NULL(trans))
+		btrfs_end_transaction(trans);
 	return ret;
 }
 
@@ -506,6 +531,9 @@ static noinline int btrfs_ioctl_fitrim(struct btrfs_fs_info *fs_info,
 	list_for_each_entry_rcu(device, &fs_info->fs_devices->devices,
 				dev_list) {
 		if (!device->bdev || !bdev_max_discard_sectors(device->bdev))
+			continue;
+		/* Trimming skips the target of a device replace. */
+		if (test_bit(BTRFS_DEV_STATE_REPLACE_TGT, &device->dev_state))
 			continue;
 		num_devices++;
 		minlen = min_t(u64, bdev_discard_granularity(device->bdev),
@@ -1296,20 +1324,35 @@ static noinline int btrfs_ioctl_snap_create_v2(struct file *file,
 					 readonly, inherit);
 }
 
+/*
+ * Return the BTRFS_SUBVOL_* flags of a subvolume, as reported by
+ * BTRFS_IOC_SUBVOL_GETFLAGS.  Must be called with subvol_sem held.
+ */
+static u64 btrfs_root_subvol_flags(const struct btrfs_root *root)
+{
+	u64 flags = 0;
+
+	lockdep_assert_held(&root->fs_info->subvol_sem);
+
+	if (btrfs_root_readonly(root))
+		flags |= BTRFS_SUBVOL_RDONLY;
+
+	return flags;
+}
+
 static noinline int btrfs_ioctl_subvol_getflags(struct btrfs_inode *inode,
 						void __user *arg)
 {
 	struct btrfs_root *root = inode->root;
 	struct btrfs_fs_info *fs_info = root->fs_info;
 	int ret = 0;
-	u64 flags = 0;
+	u64 flags;
 
 	if (btrfs_ino(inode) != BTRFS_FIRST_FREE_OBJECTID)
 		return -EINVAL;
 
 	down_read(&fs_info->subvol_sem);
-	if (btrfs_root_readonly(root))
-		flags |= BTRFS_SUBVOL_RDONLY;
+	flags = btrfs_root_subvol_flags(root);
 	up_read(&fs_info->subvol_sem);
 
 	if (copy_to_user(arg, &flags, sizeof(flags)))
@@ -1327,6 +1370,7 @@ static noinline int btrfs_ioctl_subvol_setflags(struct file *file,
 	struct btrfs_trans_handle *trans;
 	u64 root_flags;
 	u64 flags;
+	bool noop;
 	int ret;
 
 	if (!inode_owner_or_capable(file_mnt_idmap(file), inode))
@@ -1351,11 +1395,23 @@ static noinline int btrfs_ioctl_subvol_setflags(struct file *file,
 		goto out_drop_write;
 	}
 
-	down_write(&fs_info->subvol_sem);
+	/*
+	 * Subvolume and snapshot creation hold subvol_sem for read for the
+	 * whole operation, including a transaction commit.  Check for a no-op
+	 * under the read lock, so that such a request neither waits for them
+	 * nor blocks new ones behind a queued writer.
+	 *
+	 * The flags may change before subvol_sem is taken for write.  That is
+	 * fine, the request is then applied as if it came after the concurrent
+	 * change, at worst writing the flags the subvolume already has.
+	 */
+	down_read(&fs_info->subvol_sem);
+	noop = (flags == btrfs_root_subvol_flags(root));
+	up_read(&fs_info->subvol_sem);
+	if (noop)
+		goto out_drop_write;
 
-	/* nothing to do */
-	if (!!(flags & BTRFS_SUBVOL_RDONLY) == btrfs_root_readonly(root))
-		goto out_drop_sem;
+	down_write(&fs_info->subvol_sem);
 
 	root_flags = btrfs_root_flags(&root->root_item);
 	if (flags & BTRFS_SUBVOL_RDONLY) {
@@ -2491,7 +2547,7 @@ static int btrfs_ioctl_defrag(struct file *file, void __user *argp)
 		 * running and allows defrag on files open in read-only mode.
 		 */
 		if (!capable(CAP_SYS_ADMIN) &&
-		    inode_permission(&nop_mnt_idmap, inode, MAY_WRITE)) {
+		    inode_permission(file_mnt_idmap(file), inode, MAY_WRITE)) {
 			ret = -EPERM;
 			goto out;
 		}
@@ -3304,6 +3360,7 @@ static long btrfs_ioctl_logical_to_ino(struct btrfs_fs_info *fs_info,
 	struct btrfs_ioctl_logical_ino_args AUTO_KFREE(loi);
 	struct btrfs_data_container AUTO_KVFREE(inodes);
 	bool ignore_offset;
+	bool search_commit_root;
 
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
@@ -3314,6 +3371,7 @@ static long btrfs_ioctl_logical_to_ino(struct btrfs_fs_info *fs_info,
 
 	if (version == 1) {
 		ignore_offset = false;
+		search_commit_root = false;
 		size = min_t(u32, loi->size, SZ_64K);
 	} else {
 		/* All reserved bits must be 0 for now */
@@ -3321,10 +3379,12 @@ static long btrfs_ioctl_logical_to_ino(struct btrfs_fs_info *fs_info,
 			return -EINVAL;
 
 		/* Only accept flags we have defined so far */
-		if (loi->flags & ~(BTRFS_LOGICAL_INO_ARGS_IGNORE_OFFSET))
+		if (loi->flags & ~(BTRFS_LOGICAL_INO_ARGS_IGNORE_OFFSET |
+				   BTRFS_LOGICAL_INO_ARGS_COMMIT_ROOT))
 			return -EINVAL;
 
 		ignore_offset = loi->flags & BTRFS_LOGICAL_INO_ARGS_IGNORE_OFFSET;
+		search_commit_root = loi->flags & BTRFS_LOGICAL_INO_ARGS_COMMIT_ROOT;
 		size = min_t(u32, loi->size, SZ_16M);
 	}
 
@@ -3332,7 +3392,8 @@ static long btrfs_ioctl_logical_to_ino(struct btrfs_fs_info *fs_info,
 	if (IS_ERR(inodes))
 		return PTR_ERR(inodes);
 
-	ret = iterate_inodes_from_logical(loi->logical, fs_info, inodes, ignore_offset);
+	ret = iterate_inodes_from_logical(loi->logical, fs_info, inodes,
+					  ignore_offset, search_commit_root);
 	if (ret == -EINVAL)
 		return -ENOENT;
 	if (ret < 0)
@@ -4119,9 +4180,10 @@ static int btrfs_ioctl_get_fslabel(struct btrfs_fs_info *fs_info,
 		btrfs_warn(fs_info,
 			   "label is too long, return the first %zu bytes",
 			   --len);
+		label[len] = 0;
 	}
 
-	ret = copy_to_user(arg, label, len);
+	ret = copy_to_user(arg, label, len + 1);
 
 	return ret ? -EFAULT : 0;
 }
@@ -5095,10 +5157,10 @@ static int btrfs_ioctl_subvol_sync(struct btrfs_fs_info *fs_info, void __user *a
 		return 0;
 	case BTRFS_SUBVOL_SYNC_PEEK_FIRST:
 		spin_lock(&fs_info->trans_lock);
-		/* Last in the list was deleted first. */
+		/* The list is in deletion order, the first one is cleaned first. */
 		if (!list_empty(&fs_info->dead_roots)) {
-			root = list_last_entry(&fs_info->dead_roots,
-					       struct btrfs_root, root_list);
+			root = list_first_entry(&fs_info->dead_roots,
+						struct btrfs_root, root_list);
 			args.subvolid = btrfs_root_id(root);
 		} else {
 			args.subvolid = 0;
@@ -5109,10 +5171,10 @@ static int btrfs_ioctl_subvol_sync(struct btrfs_fs_info *fs_info, void __user *a
 		return 0;
 	case BTRFS_SUBVOL_SYNC_PEEK_LAST:
 		spin_lock(&fs_info->trans_lock);
-		/* First in the list was deleted last. */
+		/* The list is in deletion order, the last one was deleted last. */
 		if (!list_empty(&fs_info->dead_roots)) {
-			root = list_first_entry(&fs_info->dead_roots,
-						struct btrfs_root, root_list);
+			root = list_last_entry(&fs_info->dead_roots,
+					       struct btrfs_root, root_list);
 			args.subvolid = btrfs_root_id(root);
 		} else {
 			args.subvolid = 0;
@@ -5148,19 +5210,22 @@ static int btrfs_ioctl_subvol_sync(struct btrfs_fs_info *fs_info, void __user *a
 		up_read(&fs_info->subvol_sem);
 
 		/* Subvolume does not exist. */
-		if (!root)
-			return -ENOENT;
-
-		/* Subvolume not deleted at all. */
-		if (refs > 0)
-			return -EEXIST;
-		/* We've waited and now the subvolume is gone. */
-		if (wait_for_deletion && refs == -1) {
-			/* Return the one we waited for as the last one. */
+		if (!root) {
+			if (!wait_for_deletion)
+				return -ENOENT;
+			/*
+			 * We've waited for the cleaner and the subvolume is
+			 * gone now.  Return the one we waited for as the last
+			 * one.
+			 */
 			if (copy_to_user(argp, &args, sizeof(args)))
 				return -EFAULT;
 			return 0;
 		}
+
+		/* Subvolume not deleted at all. */
+		if (refs > 0)
+			return -EEXIST;
 
 		/* Subvolume not found on the first try (deleted or never existed). */
 		if (refs == -1)
