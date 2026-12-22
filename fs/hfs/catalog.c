@@ -35,14 +35,14 @@ void hfs_cat_build_key(struct super_block *sb, btree_key *key, u32 parent, const
 
 static int hfs_cat_build_record(hfs_cat_rec *rec, u32 cnid, struct inode *inode)
 {
-	__be32 mtime = hfs_mtime();
+	time64_t mtime = inode_get_mtime_sec(inode);
 
 	memset(rec, 0, sizeof(*rec));
 	if (S_ISDIR(inode->i_mode)) {
 		rec->type = HFS_CDR_DIR;
 		rec->dir.DirID = cpu_to_be32(cnid);
-		rec->dir.CrDat = mtime;
-		rec->dir.MdDat = mtime;
+		rec->dir.CrDat = __hfs_u_to_mtime(mtime);
+		hfs_cat_write_mtime(rec, mtime);
 		rec->dir.BkDat = 0;
 		rec->dir.UsrInfo.frView = cpu_to_be16(0xff);
 		return sizeof(struct hfs_cat_dir);
@@ -53,8 +53,8 @@ static int hfs_cat_build_record(hfs_cat_rec *rec, u32 cnid, struct inode *inode)
 		if (!(inode->i_mode & S_IWUSR))
 			rec->file.Flags |= HFS_FIL_LOCK;
 		rec->file.FlNum = cpu_to_be32(cnid);
-		rec->file.CrDat = mtime;
-		rec->file.MdDat = mtime;
+		rec->file.CrDat = __hfs_u_to_mtime(mtime);
+		hfs_cat_write_mtime(rec, mtime);
 		rec->file.BkDat = 0;
 		rec->file.UsrWds.fdType = HFS_SB(inode->i_sb)->s_type;
 		rec->file.UsrWds.fdCreator = HFS_SB(inode->i_sb)->s_creator;
@@ -171,6 +171,7 @@ err2:
 int hfs_cat_keycmp(const btree_key *key1, const btree_key *key2)
 {
 	__be32 k1p, k2p;
+	unsigned int len1, len2;
 
 	k1p = key1->cat.ParID;
 	k2p = key2->cat.ParID;
@@ -178,8 +179,14 @@ int hfs_cat_keycmp(const btree_key *key1, const btree_key *key2)
 	if (k1p != k2p)
 		return be32_to_cpu(k1p) < be32_to_cpu(k2p) ? -1 : 1;
 
-	return hfs_strcmp(key1->cat.CName.name, key1->cat.CName.len,
-			  key2->cat.CName.name, key2->cat.CName.len);
+	if (key1->cat.CName.len > HFS_NAMELEN ||
+	    key2->cat.CName.len > HFS_NAMELEN)
+		pr_err_ratelimited("corrupted catalog key, run fsck.hfs\n");
+
+	len1 = min_t(unsigned int, key1->cat.CName.len, HFS_NAMELEN);
+	len2 = min_t(unsigned int, key2->cat.CName.len, HFS_NAMELEN);
+	return hfs_strcmp(key1->cat.CName.name, len1,
+			  key2->cat.CName.name, len2);
 }
 
 static int hfs_cat_validate_found_cnid(struct hfs_find_data *fd, u32 cnid)

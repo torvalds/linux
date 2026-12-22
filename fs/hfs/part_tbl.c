@@ -9,6 +9,8 @@
  * a patch contributed by Holger Schemel (aeglos@valinor.owl.de).
  */
 
+#include <linux/blkdev.h>
+
 #include "hfs_fs.h"
 
 /*
@@ -50,6 +52,28 @@ struct old_pmap {
 } __packed;
 
 /*
+ * Check that partition @part_index, which starts @entry_start sectors after
+ * @part_start and is @entry_count sectors long, does not overlap the driver
+ * descriptor and the partition map, which take @map_count sectors from
+ * HFS_PMAP_BLK, and ends within the device.
+ */
+static bool hfs_part_valid(struct super_block *sb, sector_t part_start,
+			   int part_index, u32 entry_start, u32 entry_count,
+			   u32 map_count)
+{
+	u64 map_end = (u64)HFS_PMAP_BLK + map_count;
+	sector_t part_end = part_start + entry_start + entry_count;
+
+	if (entry_start >= map_end && entry_count > 0 &&
+	    part_end <= bdev_nr_sectors(sb->s_bdev))
+		return true;
+
+	pr_err("invalid partition %d: entry_start %u, entry_count %u\n",
+	       part_index, entry_start, entry_count);
+	return false;
+}
+
+/*
  * hfs_part_find()
  *
  * Parse the partition map looking for the
@@ -80,9 +104,20 @@ int hfs_part_find(struct super_block *sb,
 			if (p->pdStart && p->pdSize &&
 			    p->pdFSID == cpu_to_be32(0x54465331)/*"TFS1"*/ &&
 			    (HFS_SB(sb)->part < 0 || HFS_SB(sb)->part == i)) {
-				*part_start += be32_to_cpu(p->pdStart);
-				*part_size = be32_to_cpu(p->pdSize);
+				u32 entry_start = be32_to_cpu(p->pdStart);
+				u32 entry_count = be32_to_cpu(p->pdSize);
+
+				/* The old partition map takes one sector. */
+				if (!hfs_part_valid(sb, *part_start, i,
+						    entry_start, entry_count,
+						    1)) {
+					res = -EINVAL;
+					break;
+				}
+				*part_start += entry_start;
+				*part_size = entry_count;
 				res = 0;
+				break;
 			}
 		}
 		break;
@@ -96,9 +131,18 @@ int hfs_part_find(struct super_block *sb,
 		for (i = 0; i < size;) {
 			if (!memcmp(pm->pmPartType,"Apple_HFS", 9) &&
 			    (HFS_SB(sb)->part < 0 || HFS_SB(sb)->part == i)) {
-				*part_start += be32_to_cpu(pm->pmPyPartStart);
-				*part_size = be32_to_cpu(pm->pmPartBlkCnt);
-				res = 0;
+				u32 entry_start = be32_to_cpu(pm->pmPyPartStart);
+				u32 entry_count = be32_to_cpu(pm->pmPartBlkCnt);
+
+				if (hfs_part_valid(sb, *part_start, i,
+						   entry_start, entry_count,
+						   size)) {
+					*part_start += entry_start;
+					*part_size = entry_count;
+					res = 0;
+				} else {
+					res = -EINVAL;
+				}
 				break;
 			}
 			brelse(bh);

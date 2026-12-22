@@ -71,26 +71,25 @@ u8 hfs_bnode_read_u8(struct hfs_bnode *node, u32 off)
 	return data;
 }
 
-void hfs_bnode_read_key(struct hfs_bnode *node, void *key, u32 off)
+int hfs_bnode_read_key(struct hfs_bnode *node, void *key, u16 rec,
+		       u32 key_capacity)
 {
-	struct hfs_btree *tree;
-	u32 key_len;
+	u16 key_len, off;
 
-	tree = node->tree;
-	if (node->type == HFS_NODE_LEAF ||
-	    tree->attributes & HFS_TREE_VARIDXKEYS ||
-	    node->tree->cnid == HFSPLUS_ATTR_CNID)
-		key_len = hfs_bnode_read_u16(node, off) + 2;
-	else
-		key_len = tree->max_key_len + 2;
-
-	if (key_len > sizeof(hfsplus_btree_key) || key_len < 1) {
-		memset(key, 0, sizeof(hfsplus_btree_key));
-		pr_err("hfsplus: Invalid key length: %u\n", key_len);
-		return;
+	key_len = hfs_brec_keylen(node, rec);
+	if (hfs_brec_len_invalid(node, key_len)) {
+		pr_err("invalid key in node %u record %u\n", node->this, rec);
+		return -EIO;
+	}
+	if (key_len > key_capacity) {
+		pr_err("key length %u exceeds key buffer size %u\n",
+		       key_len, key_capacity);
+		return -EIO;
 	}
 
+	hfs_brec_lenoff(node, rec, &off);
 	hfs_bnode_read(node, key, off, key_len);
+	return 0;
 }
 
 void hfs_bnode_write(struct hfs_bnode *node, void *buf, u32 off, u32 len)
@@ -591,7 +590,7 @@ struct hfs_bnode *hfs_bnode_find(struct hfs_btree *tree, u32 num)
 
 	rec_off = tree->node_size - 2;
 	off = hfs_bnode_read_u16(node, rec_off);
-	if (off != sizeof(struct hfs_bnode_desc))
+	if (off != HFS_BNODE_FIRST_REC_OFF)
 		goto node_error;
 	for (i = 1; i <= node->num_recs; off = next_off, i++) {
 		rec_off -= 2;
