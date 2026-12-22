@@ -1820,7 +1820,9 @@ cifs_get_tcp_session(struct smb3_fs_context *ctx,
 
 	tcp_ses->ops = ctx->ops;
 	tcp_ses->vals = ctx->vals;
-	cifs_set_net_ns(tcp_ses, get_net(current->nsproxy->net_ns));
+	cifs_set_net_ns(tcp_ses, get_net(primary_server ?
+					 cifs_net_ns(primary_server) :
+					 current->nsproxy->net_ns));
 
 	tcp_ses->sign = ctx->sign;
 	tcp_ses->conn_id = atomic_inc_return(&tcpSesNextId);
@@ -4065,11 +4067,21 @@ void
 cifs_umount(struct cifs_sb_info *cifs_sb)
 {
 	struct rb_root *root = &cifs_sb->tlink_tree;
+	struct tcon_link *master_tlink;
 	struct rb_node *node;
 	struct tcon_link *tlink;
 	struct cifs_tcon *tcon = NULL;
 
 	cancel_delayed_work_sync(&cifs_sb->prune_tlinks);
+
+	/*
+	 * Pin master_tlink across the loop so master_tcon is put last.
+	 * On multiuser DFS mounts, secondary sessions reference
+	 * master_tcon->ses->dfs_root_ses without a refcount while
+	 * master_tcon->dfs_ses_list holds the references to those root
+	 * sessions.
+	 */
+	master_tlink = cifs_get_tlink(cifs_sb->master_tlink);
 
 	if (cifs_sb->master_tlink) {
 		tcon = cifs_sb->master_tlink->tl_tcon;
@@ -4091,6 +4103,8 @@ cifs_umount(struct cifs_sb_info *cifs_sb)
 		spin_lock(&cifs_sb->tlink_tree_lock);
 	}
 	spin_unlock(&cifs_sb->tlink_tree_lock);
+
+	cifs_put_tlink(master_tlink);
 
 	kfree(cifs_sb->prepath);
 	call_rcu(&cifs_sb->rcu, delayed_free);

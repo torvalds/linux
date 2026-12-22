@@ -25,8 +25,18 @@ static const struct cred *spnego_cred;
 static int
 cifs_spnego_key_instantiate(struct key *key, struct key_preparsed_payload *prep)
 {
-	char *payload = kmemdup(prep->data, prep->datalen, GFP_KERNEL);
+	const struct cifs_spnego_msg *msg = prep->data;
+	char *payload;
+	size_t len;
 
+	if (prep->datalen < sizeof(*msg))
+		return -EINVAL;
+
+	len = prep->datalen - sizeof(*msg);
+	if (msg->sesskey_len > len || msg->secblob_len > len - msg->sesskey_len)
+		return -EINVAL;
+
+	payload = kmemdup(prep->data, prep->datalen, GFP_KERNEL);
 	if (!payload)
 		return -ENOMEM;
 

@@ -1808,7 +1808,7 @@ static int smb3_fs_context_parse_param(struct fs_context *fc,
 		ctx->mand_lock = 1;
 		break;
 	case Opt_setuids:
-		ctx->setuids = result.negated;
+		ctx->setuids = !result.negated;
 		break;
 	case Opt_intr:
 		ctx->intr = !result.negated;

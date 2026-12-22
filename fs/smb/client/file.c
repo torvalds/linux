@@ -8,6 +8,7 @@
  *              Jeremy Allison (jra@samba.org)
  *
  */
+#include <linux/cleanup.h>
 #include <linux/fs.h>
 #include <linux/fs_struct.h>
 #include <linux/filelock.h>
@@ -1651,10 +1652,13 @@ int cifs_open(struct inode *inode, struct file *file)
 			cifs_dbg(FYI, "posix open succeeded\n");
 			posix_open_ok = true;
 		} else if ((rc == -EINVAL) || (rc == -EOPNOTSUPP)) {
-			if (tcon->ses->serverNOS)
-				cifs_dbg(VFS, "server %s of type %s returned unexpected error on SMB posix open, disabling posix open support. Check if server update available.\n",
-					 tcon->ses->ip_addr,
-					 tcon->ses->serverNOS);
+			scoped_guard(spinlock, &tcon->ses->ses_lock) {
+				if (tcon->ses->serverNOS) {
+					cifs_dbg(VFS, "server %s of type %s returned unexpected error on SMB posix open, disabling posix open support. Check if server update available.\n",
+						 tcon->ses->ip_addr,
+						 tcon->ses->serverNOS);
+				}
+			}
 			tcon->broken_posix_open = true;
 		} else if ((rc != -EIO) && (rc != -EREMOTE) &&
 			 (rc != -EOPNOTSUPP)) /* path not found or net err */
@@ -3847,6 +3851,52 @@ cifs_strict_readv(struct kiocb *iocb, struct iov_iter *to)
 		netfs_end_io_read(inode);
 	}
 out:
+	return rc;
+}
+
+ssize_t cifs_strict_splice_read(struct file *in, loff_t *ppos,
+				struct pipe_inode_info *pipe, size_t len,
+				unsigned int flags)
+{
+	struct inode *inode = file_inode(in);
+	struct cifs_sb_info *cifs_sb = CIFS_SB(inode);
+	struct cifsInodeInfo *cinode = CIFS_I(inode);
+	ssize_t rc;
+
+	if (!CIFS_CACHE_READ(cinode))
+		return copy_splice_read(in, ppos, pipe, len, flags);
+
+	rc = netfs_start_io_read(inode);
+	if (rc < 0)
+		return rc;
+
+	if (!CIFS_CACHE_READ(cinode)) {
+		netfs_end_io_read(inode);
+		return copy_splice_read(in, ppos, pipe, len, flags);
+	}
+
+	if (cifs_sb_flags(cifs_sb) & CIFS_MOUNT_NOPOSIXBRL) {
+		struct cifsFileInfo *cfile = in->private_data;
+		struct cifs_tcon *tcon = tlink_tcon(cfile->tlink);
+		struct TCP_Server_Info *server = tcon->ses->server;
+
+		down_read(&cinode->lock_sem);
+		if (!CIFS_CACHE_READ(cinode)) {
+			up_read(&cinode->lock_sem);
+			netfs_end_io_read(inode);
+			return copy_splice_read(in, ppos, pipe, len, flags);
+		}
+		if (cifs_find_lock_conflict(cfile, *ppos, len,
+					    server->vals->shared_lock_type,
+					    0, NULL, NULL, CIFS_READ_OP))
+			rc = -EACCES;
+		else
+			rc = filemap_splice_read(in, ppos, pipe, len, flags);
+		up_read(&cinode->lock_sem);
+	} else {
+		rc = filemap_splice_read(in, ppos, pipe, len, flags);
+	}
+	netfs_end_io_read(inode);
 	return rc;
 }
 
