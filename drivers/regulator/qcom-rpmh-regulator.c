@@ -4,6 +4,7 @@
 
 #define pr_fmt(fmt) "%s: " fmt, __func__
 
+#include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
@@ -69,6 +70,10 @@ static const struct resource_name_formats vreg_rsc_name_lookup[NUM_REGULATOR_TYP
 
 #define RPMH_REGULATOR_REG_VRM_MODE		0x8
 #define RPMH_REGULATOR_MODE_MASK		GENMASK(2, 0)
+
+#define RPMH_REGULATOR_AUX_TYPE_MASK		GENMASK(3, 0)
+#define RPMH_REGULATOR_AUX_TYPE_VRM		1
+#define RPMH_REGULATOR_AUX_TYPE_XOB		2
 
 #define PMIC4_LDO_MODE_RETENTION		4
 #define PMIC4_LDO_MODE_LPM			5
@@ -481,6 +486,11 @@ static const struct regulator_ops rpmh_regulator_xob_ops = {
 	.is_enabled		= rpmh_regulator_is_enabled,
 };
 
+static const struct rpmh_vreg_hw_data rpmh_vreg_xob_hw_data = {
+	.regulator_type = XOB,
+	.ops = &rpmh_regulator_xob_ops,
+};
+
 /**
  * rpmh_regulator_init_vreg() - initialize all attributes of an rpmh-regulator
  * @vreg:		Pointer to the individual rpmh-regulator resource
@@ -504,6 +514,8 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	const struct rpmh_vreg_init_data *rpmh_data;
 	struct regulator_init_data *init_data;
 	struct regulator_dev *rdev;
+	const __le32 *aux_data;
+	size_t aux_len = 0;
 	int ret;
 
 	vreg->dev = dev;
@@ -539,14 +551,33 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	vreg->rdesc.supply_name = rpmh_data->supply_name;
 	vreg->hw_data = rpmh_data->hw_data;
 
+	/*
+	 * In Command DB VRM v1.0+, auxiliary data indicates whether a PMIC
+	 * rail is assigned a full VRM slot (1) or an enable-only XOB slot (2)
+	 * on this board. Switch to XOB ops when firmware assigns an XOB slot
+	 * to avoid unacknowledged TCS accesses to VRM_VOLTAGE or VRM_MODE.
+	 */
+	aux_data = cmd_db_read_aux_data(rpmh_resource_name, &aux_len);
+	if (!IS_ERR(aux_data) && aux_len >= sizeof(*aux_data)) {
+		u32 aux_type = FIELD_GET(RPMH_REGULATOR_AUX_TYPE_MASK,
+					 le32_to_cpup(aux_data));
+
+		if (aux_type == RPMH_REGULATOR_AUX_TYPE_XOB &&
+		    vreg->hw_data->regulator_type != XOB) {
+			dev_dbg(dev, "%pOFn: using XOB for %s per cmd-db\n",
+				node, rpmh_resource_name);
+			vreg->hw_data = &rpmh_vreg_xob_hw_data;
+		}
+	}
+
 	vreg->enabled = -EINVAL;
 	vreg->voltage_selector = -ENOTRECOVERABLE;
 	vreg->mode = REGULATOR_MODE_INVALID;
 
-	if (rpmh_data->hw_data->n_voltages) {
-		vreg->rdesc.linear_ranges = rpmh_data->hw_data->voltage_ranges;
-		vreg->rdesc.n_linear_ranges = rpmh_data->hw_data->n_linear_ranges;
-		vreg->rdesc.n_voltages = rpmh_data->hw_data->n_voltages;
+	if (vreg->hw_data->n_voltages) {
+		vreg->rdesc.linear_ranges = vreg->hw_data->voltage_ranges;
+		vreg->rdesc.n_linear_ranges = vreg->hw_data->n_linear_ranges;
+		vreg->rdesc.n_voltages = vreg->hw_data->n_voltages;
 	}
 
 	vreg->always_wait_for_ack = of_property_read_bool(node,
@@ -561,7 +592,7 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 	if (!init_data)
 		return -ENOMEM;
 
-	if (rpmh_data->hw_data->regulator_type == XOB &&
+	if (vreg->hw_data->regulator_type == XOB &&
 	    init_data->constraints.min_uV &&
 	    init_data->constraints.min_uV == init_data->constraints.max_uV) {
 		vreg->rdesc.fixed_uV = init_data->constraints.min_uV;
@@ -1619,6 +1650,47 @@ static const struct rpmh_vreg_init_data pm6350_vreg_data[] = {
 	RPMH_VREG("ldo22",  LDO,  22, &pmic5_nldo,      "vdd-l15-l19-l22"),
 };
 
+static const struct rpmh_vreg_init_data pm6450_vreg_data[] = {
+	RPMH_VREG("smps1",  SMPS, 1,  &pmic5_ftsmps510, "vdd-s1"),
+	RPMH_VREG("smps2",  SMPS, 2,  &pmic5_ftsmps510, "vdd-s2"),
+	RPMH_VREG("smps3",  SMPS, 3,  &pmic5_ftsmps510, "vdd-s3"),
+	RPMH_VREG("smps4",  SMPS, 4,  &pmic5_ftsmps510, "vdd-s4"),
+	RPMH_VREG("smps5",  SMPS, 5,  &pmic5_ftsmps510, "vdd-s5"),
+	RPMH_VREG("smps6",  SMPS, 6,  &pmic5_ftsmps510, "vdd-s6"),
+	RPMH_VREG("smps7",  SMPS, 7,  &pmic5_ftsmps510, "vdd-s7"),
+	RPMH_VREG("smps8",  SMPS, 8,  &pmic5_hfsmps510, "vdd-s8"),
+	RPMH_VREG("smps9",  SMPS, 9,  &pmic5_hfsmps510, "vdd-s9"),
+	RPMH_VREG("ldo1",   LDO,  1,  &pmic5_nldo,      "vdd-l1-l2"),
+	RPMH_VREG("ldo2",   LDO,  2,  &pmic5_nldo,      "vdd-l1-l2"),
+	RPMH_VREG("ldo3",   LDO,  3,  &pmic5_nldo,      "vdd-l3"),
+	RPMH_VREG("ldo4",   LDO,  4,  &pmic5_nldo,      "vdd-l4-l6-l10"),
+	RPMH_VREG("ldo5",   LDO,  5,  &pmic5_nldo,      "vdd-l5-l7-l9-l11"),
+	RPMH_VREG("ldo6",   LDO,  6,  &pmic5_nldo,      "vdd-l4-l6-l10"),
+	RPMH_VREG("ldo7",   LDO,  7,  &pmic5_nldo,      "vdd-l5-l7-l9-l11"),
+	RPMH_VREG("ldo8",   LDO,  8,  &pmic5_nldo,      "vdd-l8"),
+	RPMH_VREG("ldo9",   LDO,  9,  &pmic5_nldo,      "vdd-l5-l7-l9-l11"),
+	RPMH_VREG("ldo10",  LDO,  10, &pmic5_nldo,      "vdd-l4-l6-l10"),
+	RPMH_VREG("ldo11",  LDO,  11, &pmic5_nldo,      "vdd-l5-l7-l9-l11"),
+	RPMH_VREG("ldo12",  LDO,  12, &pmic5_nldo,      "vdd-l12"),
+	RPMH_VREG("ldo13",  LDO,  13, &pmic5_nldo,      "vdd-l13"),
+	RPMH_VREG("ldo14",  LDO,  14, &pmic5_nldo,      "vdd-l14-l15-l17"),
+	RPMH_VREG("ldo15",  LDO,  15, &pmic5_nldo,      "vdd-l14-l15-l17"),
+	RPMH_VREG("ldo16",  LDO,  16, &pmic5_nldo,      "vdd-l16"),
+	RPMH_VREG("ldo17",  LDO,  17, &pmic5_nldo,      "vdd-l14-l15-l17"),
+	RPMH_VREG("ldo18",  LDO,  18, &pmic5_pldo_lv,   "vdd-l18-l22"),
+	RPMH_VREG("ldo19",  LDO,  19, &pmic5_pldo_lv,   "vdd-l19-l23"),
+	RPMH_VREG("ldo20",  LDO,  20, &pmic5_pldo_lv,   "vdd-l20-l21"),
+	RPMH_VREG("ldo21",  LDO,  21, &pmic5_pldo_lv,   "vdd-l20-l21"),
+	RPMH_VREG("ldo22",  LDO,  22, &pmic5_pldo_lv,   "vdd-l18-l22"),
+	RPMH_VREG("ldo23",  LDO,  23, &pmic5_pldo_lv,   "vdd-l19-l23"),
+	RPMH_VREG("ldo24",  LDO,  24, &pmic5_pldo,      "vdd-l24-l25-l26-l27-l28"),
+	RPMH_VREG("ldo25",  LDO,  25, &pmic5_pldo,      "vdd-l24-l25-l26-l27-l28"),
+	RPMH_VREG("ldo26",  LDO,  26, &pmic5_pldo,      "vdd-l24-l25-l26-l27-l28"),
+	RPMH_VREG("ldo27",  LDO,  27, &pmic5_pldo,      "vdd-l24-l25-l26-l27-l28"),
+	RPMH_VREG("ldo28",  LDO,  28, &pmic5_pldo,      "vdd-l24-l25-l26-l27-l28"),
+	{}
+};
+
 static const struct rpmh_vreg_init_data pmcx0102_vreg_data[] = {
 	RPMH_VREG("smps1",   SMPS, 1,    &pmic5_ftsmps530, "vdd-s1"),
 	RPMH_VREG("smps2",   SMPS, 2,    &pmic5_ftsmps530, "vdd-s2"),
@@ -1961,6 +2033,10 @@ static int rpmh_regulator_probe(struct platform_device *pdev)
 		if (ret < 0)
 			return ret;
 
+		/* Keep a mode already applied by set_machine_constraints() */
+		if (vreg->mode != REGULATOR_MODE_INVALID)
+			continue;
+
 		ret = rpmh_regulator_determine_initial_mode(vreg);
 		if (ret < 0)
 			dev_err(dev, "failed to read initial mode for %s\n",
@@ -2051,6 +2127,10 @@ static const struct of_device_id __maybe_unused rpmh_regulator_match_table[] = {
 	{
 		.compatible = "qcom,pm6350-rpmh-regulators",
 		.data = pm6350_vreg_data,
+	},
+	{
+		.compatible = "qcom,pm6450-rpmh-regulators",
+		.data = pm6450_vreg_data,
 	},
 	{
 		.compatible = "qcom,pmc8180-rpmh-regulators",

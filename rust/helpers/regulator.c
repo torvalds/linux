@@ -26,9 +26,10 @@ __rust_helper struct regulator *rust_helper_regulator_get(struct device *dev,
 	return regulator_get(dev, id);
 }
 
-__rust_helper int rust_helper_regulator_enable(struct regulator *regulator)
+__rust_helper int rust_helper_regulator_enable_and_wait(struct regulator *regulator,
+							unsigned int wait_us)
 {
-	return regulator_enable(regulator);
+	return regulator_enable_and_wait(regulator, wait_us);
 }
 
 __rust_helper int rust_helper_regulator_disable(struct regulator *regulator)
@@ -39,19 +40,6 @@ __rust_helper int rust_helper_regulator_disable(struct regulator *regulator)
 __rust_helper int rust_helper_regulator_is_enabled(struct regulator *regulator)
 {
 	return regulator_is_enabled(regulator);
-}
-
-__rust_helper int rust_helper_devm_regulator_get_enable(struct device *dev,
-							const char *id)
-{
-	return devm_regulator_get_enable(dev, id);
-}
-
-__rust_helper int
-rust_helper_devm_regulator_get_enable_optional(struct device *dev,
-					       const char *id)
-{
-	return devm_regulator_get_enable_optional(dev, id);
 }
 
 #endif

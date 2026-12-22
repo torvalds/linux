@@ -14,25 +14,33 @@ description: |
   regulator will be enabled in situations where the device is required to
   provide power to the connected peripheral.
 
-  The pm8150b variant uses an OTG current-limit selector, supporting limits
-  of 500 mA, 1000 mA, 1500 mA, 2000 mA, 2500 mA and 3000 mA.
+  The pm8150b and pmi8998 variant uses an OTG current-limit selector.
+
+  The pm8550b variant uses a different register layout with an OTG
+  current-limit selector supporting limits of 1000 mA, 1250 mA, 1500 mA,
+  1750 mA, 2000 mA, 2500 mA, 3000 mA and 3500 mA.
 
   The pm4125 variant uses a different register layout with a 2-bit VBOOST
-  voltage selector supporting output voltages of 4.25 V, 4.5 V, 4.75 V
-  and 5.0 V.
+  voltage selector.
 
 properties:
   compatible:
     oneOf:
       - enum:
           - qcom,pm8150b-vbus-reg
+          - qcom,pm8550b-vbus-reg
           - qcom,pm4125-vbus-reg
+          - qcom,pmi8998-vbus-reg
       - items:
           - enum:
               - qcom,pm6150-vbus-reg
               - qcom,pm7250b-vbus-reg
               - qcom,pmi632-vbus-reg
           - const: qcom,pm8150b-vbus-reg
+      - items:
+          - enum:
+              - qcom,pm660-vbus-reg
+          - const: qcom,pmi8998-vbus-reg
 
   reg:
     maxItems: 1
@@ -46,10 +54,45 @@ allOf:
           contains:
             enum:
               - qcom,pm8150b-vbus-reg
+              - qcom,pm8550b-vbus-reg
               - qcom,pm6150-vbus-reg
               - qcom,pm7250b-vbus-reg
               - qcom,pmi632-vbus-reg
     then:
+      properties:
+        regulator-min-microamp:
+          multipleOf: 500000
+          minimum: 500000
+          maximum: 3000000
+
+        regulator-max-microamp:
+          multipleOf: 500000
+          minimum: 500000
+          maximum: 3000000
+
+      required:
+        - regulator-min-microamp
+        - regulator-max-microamp
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - qcom,pm660-vbus-reg
+              - qcom,pmi8998-vbus-reg
+    then:
+      properties:
+        regulator-min-microamp:
+          multipleOf: 250000
+          minimum: 250000
+          maximum: 2000000
+
+        regulator-max-microamp:
+          multipleOf: 250000
+          minimum: 250000
+          maximum: 2000000
+
       required:
         - regulator-min-microamp
         - regulator-max-microamp
@@ -60,6 +103,17 @@ allOf:
           contains:
             const: qcom,pm4125-vbus-reg
     then:
+      properties:
+        regulator-min-microvolt:
+          multipleOf: 250000
+          minimum: 4250000
+          maximum: 5000000
+
+        regulator-max-microvolt:
+          multipleOf: 250000
+          minimum: 4250000
+          maximum: 5000000
+
       required:
         - regulator-min-microvolt
         - regulator-max-microvolt

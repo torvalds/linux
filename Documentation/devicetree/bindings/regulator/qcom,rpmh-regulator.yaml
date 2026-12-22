@@ -37,6 +37,7 @@ description: |
       For PM6150, smps1 - smps5, ldo1 - ldo19
       For PM6150L, smps1 - smps8, ldo1 - ldo11, bob
       For PM6350, smps1 - smps5, ldo1 - ldo22
+      For PM6450, smps1 - smps9, ldo1 - ldo28
       For PM660, smps1 - smps6, ldo1 - ldo3, ldo5 - ldo19
       For PM660L, smps1 - smps3, smps5, ldo1 - ldo8, bob
       For PM7325, smps1 - smps8, ldo1 - ldo19
@@ -72,6 +73,7 @@ properties:
       - qcom,pm6150-rpmh-regulators
       - qcom,pm6150l-rpmh-regulators
       - qcom,pm6350-rpmh-regulators
+      - qcom,pm6450-rpmh-regulators
       - qcom,pm660-rpmh-regulators
       - qcom,pm660l-rpmh-regulators
       - qcom,pm7325-rpmh-regulators
@@ -202,6 +204,29 @@ allOf:
       patternProperties:
         "^vdd-l([14]|1[1367])-supply$": true
         "^vdd-s[1-6]-supply$": true
+
+  - if:
+      properties:
+        compatible:
+          enum:
+            - qcom,pm6450-rpmh-regulators
+    then:
+      properties:
+        vdd-l1-l2-supply: true
+        vdd-l3-supply: true
+        vdd-l4-l6-l10-supply: true
+        vdd-l5-l7-l9-l11-supply: true
+        vdd-l8-supply: true
+        vdd-l12-supply: true
+        vdd-l13-supply: true
+        vdd-l14-l15-l17-supply: true
+        vdd-l16-supply: true
+        vdd-l18-l22-supply: true
+        vdd-l19-l23-supply: true
+        vdd-l20-l21-supply: true
+        vdd-l24-l25-l26-l27-l28-supply: true
+      patternProperties:
+        "^vdd-s[1-9]-supply$": true
 
   - if:
       properties:

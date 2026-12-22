@@ -2006,6 +2006,11 @@ static int spmi_regulator_of_parse(struct device_node *node,
 		vreg->ocp_irq = 0;
 
 	if (vreg->ocp_irq) {
+		ret = devm_delayed_work_autocancel(dev, &vreg->ocp_work,
+						   spmi_regulator_vs_ocp_work);
+		if (ret)
+			return ret;
+
 		ret = devm_request_irq(dev, vreg->ocp_irq,
 			spmi_regulator_vs_ocp_isr, IRQF_TRIGGER_RISING, "ocp",
 			vreg);
@@ -2014,11 +2019,6 @@ static int spmi_regulator_of_parse(struct device_node *node,
 				vreg->ocp_irq, ret);
 			return ret;
 		}
-
-		ret = devm_delayed_work_autocancel(dev, &vreg->ocp_work,
-						   spmi_regulator_vs_ocp_work);
-		if (ret)
-			return ret;
 	}
 
 	return 0;

@@ -97,11 +97,12 @@ static int ux500_regulator_status_show(struct seq_file *s, void *p)
 		info = &rdebug.regulator_array[i];
 
 		/* print status */
-		seq_printf(s, "%20s : %8s : %8s : %8s\n",
-			   info->desc.name,
-			   info->is_enabled ? "enabled" : "disabled",
-			   rdebug.state_before_suspend[i] ? "enabled" : "disabled",
-			   rdebug.state_after_suspend[i] ? "enabled" : "disabled");
+		if (rdebug.state_before_suspend && rdebug.state_after_suspend)
+			seq_printf(s, "%20s : %8s : %8s : %8s\n",
+				   info->desc.name,
+				   info->is_enabled ? "enabled" : "disabled",
+				   rdebug.state_before_suspend[i] ? "enabled" : "disabled",
+				   rdebug.state_after_suspend[i] ? "enabled" : "disabled");
 	}
 
 	return 0;
@@ -139,8 +140,10 @@ ux500_regulator_debug_init(struct platform_device *pdev,
 
 exit_free:
 	kfree(rdebug.state_before_suspend);
+	rdebug.state_before_suspend = NULL;
 exit_destroy_power_state:
 	debugfs_remove_recursive(rdebug.dir);
+	rdebug.dir = NULL;
 	return -ENOMEM;
 }
 

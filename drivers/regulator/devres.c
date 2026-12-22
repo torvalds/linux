@@ -7,6 +7,7 @@
 
 #include <linux/kernel.h>
 #include <linux/err.h>
+#include <linux/gpio/consumer.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/regulator/driver.h>
@@ -469,8 +470,11 @@ struct regulator_dev *devm_regulator_register(struct device *dev,
 
 	ptr = devres_alloc(devm_rdev_release, sizeof(*ptr),
 			   GFP_KERNEL);
-	if (!ptr)
+	if (!ptr) {
+		if (config && config->ena_gpiod)
+			gpiod_put(config->ena_gpiod);
 		return ERR_PTR(-ENOMEM);
+	}
 
 	rdev = regulator_register(dev, regulator_desc, config);
 	if (!IS_ERR(rdev)) {

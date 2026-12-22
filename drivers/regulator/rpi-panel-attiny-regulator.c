@@ -326,6 +326,8 @@ static int attiny_i2c_probe(struct i2c_client *i2c)
 	msleep(30);
 	regmap_write(regmap, REG_PWM, 0);
 
+	state->regmap = regmap;
+
 	config.dev = &i2c->dev;
 	config.regmap = regmap;
 	config.of_node = i2c->dev.of_node;
@@ -340,8 +342,6 @@ static int attiny_i2c_probe(struct i2c_client *i2c)
 
 	props.type = BACKLIGHT_RAW;
 	props.max_brightness = 0xff;
-
-	state->regmap = regmap;
 
 	bl = devm_backlight_device_register(&i2c->dev, dev_name(&i2c->dev),
 					    &i2c->dev, state, &attiny_bl,

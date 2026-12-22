@@ -456,7 +456,10 @@ static int fp9931_probe(struct i2c_client *client)
 				     "failed to request irq\n");
 
 	if (IS_ENABLED(CONFIG_PM)) {
-		devm_pm_runtime_enable(&client->dev);
+		ret = devm_pm_runtime_enable(&client->dev);
+		if (ret)
+			return dev_err_probe(&client->dev, ret,
+					     "failed to enable runtime PM\n");
 		pm_runtime_set_autosuspend_delay(&client->dev, 4000);
 		pm_runtime_use_autosuspend(&client->dev);
 	} else {
@@ -464,7 +467,10 @@ static int fp9931_probe(struct i2c_client *client)
 		if (ret < 0)
 			return ret;
 
-		devm_add_action_or_reset(&client->dev, disable_nopm, data);
+		ret = devm_add_action_or_reset(&client->dev, disable_nopm,
+					       data);
+		if (ret)
+			return ret;
 	}
 
 	ret = setup_timings(data);

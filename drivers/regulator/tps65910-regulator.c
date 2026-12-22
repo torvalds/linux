@@ -271,9 +271,10 @@ static struct tps_info tps65911_regs[] = {
 	},
 };
 
+#define EXT_CONTROL_REG_NONE			(~0U)
 #define EXT_CONTROL_REG_BITS(id, regs_offs, bits) (((regs_offs) << 8) | (bits))
 static unsigned int tps65910_ext_sleep_control[] = {
-	0,
+	EXT_CONTROL_REG_NONE,
 	EXT_CONTROL_REG_BITS(VIO,    1, 0),
 	EXT_CONTROL_REG_BITS(VDD1,   1, 1),
 	EXT_CONTROL_REG_BITS(VDD2,   1, 2),
@@ -286,10 +287,11 @@ static unsigned int tps65910_ext_sleep_control[] = {
 	EXT_CONTROL_REG_BITS(VAUX2,  0, 4),
 	EXT_CONTROL_REG_BITS(VAUX33, 0, 5),
 	EXT_CONTROL_REG_BITS(VMMC,   0, 0),
+	EXT_CONTROL_REG_NONE,
 };
 
 static unsigned int tps65911_ext_sleep_control[] = {
-	0,
+	EXT_CONTROL_REG_NONE,
 	EXT_CONTROL_REG_BITS(VIO,     1, 0),
 	EXT_CONTROL_REG_BITS(VDD1,    1, 1),
 	EXT_CONTROL_REG_BITS(VDD2,    1, 2),
@@ -822,9 +824,22 @@ static int tps65910_set_ext_sleep_config(struct tps65910_reg *pmic,
 		int id, int ext_sleep_config)
 {
 	struct tps65910 *mfd = pmic->mfd;
-	u8 regoffs = (pmic->ext_sleep_control[id] >> 8) & 0xFF;
-	u8 bit_pos = (1 << pmic->ext_sleep_control[id] & 0xFF);
+	u8 regoffs;
+	u8 bit_pos;
 	int ret;
+
+	if (pmic->ext_sleep_control[id] == EXT_CONTROL_REG_NONE) {
+		if (!ext_sleep_config)
+			return 0;
+
+		dev_err(mfd->dev,
+			"External sleep control not supported for regulator %s\n",
+			pmic->info[id]->name);
+		return -EINVAL;
+	}
+
+	regoffs = (pmic->ext_sleep_control[id] >> 8) & 0xFF;
+	bit_pos = BIT(pmic->ext_sleep_control[id] & 0xFF);
 
 	/*
 	 * Regulator can not be control from multiple external input EN1, EN2
@@ -1104,6 +1119,8 @@ static int tps65910_probe(struct platform_device *pdev)
 	switch (tps65910_chip_id(tps65910)) {
 	case TPS65910:
 		BUILD_BUG_ON(TPS65910_NUM_REGS < ARRAY_SIZE(tps65910_regs));
+		BUILD_BUG_ON(ARRAY_SIZE(tps65910_regs) !=
+			     ARRAY_SIZE(tps65910_ext_sleep_control));
 		pmic->get_ctrl_reg = &tps65910_get_ctrl_register;
 		pmic->num_regulators = ARRAY_SIZE(tps65910_regs);
 		pmic->ext_sleep_control = tps65910_ext_sleep_control;
@@ -1117,6 +1134,8 @@ static int tps65910_probe(struct platform_device *pdev)
 		break;
 	case TPS65911:
 		BUILD_BUG_ON(TPS65910_NUM_REGS < ARRAY_SIZE(tps65911_regs));
+		BUILD_BUG_ON(ARRAY_SIZE(tps65911_regs) !=
+			     ARRAY_SIZE(tps65911_ext_sleep_control));
 		pmic->get_ctrl_reg = &tps65911_get_ctrl_register;
 		pmic->num_regulators = ARRAY_SIZE(tps65911_regs);
 		pmic->ext_sleep_control = tps65911_ext_sleep_control;
@@ -1237,6 +1256,19 @@ static void tps65910_shutdown(struct platform_device *pdev)
 		if (!pmic->rdev[i])
 			continue;
 
+		/*
+		 * Keep external control on always-on rails: they power the
+		 * SoC that is still executing this code. On the Microsoft
+		 * Surface RT the CPU rail (VDDCTRL) is controlled by EN1 and
+		 * its sleep voltage is 0, so releasing EN1 here drops the CPU
+		 * supply before the PMIC can be told to power off or restart,
+		 * leaving the system hung with the PMIC still on.
+		 */
+		if (pmic->board_ext_control[i] &&
+		    pmic->rdev[i]->constraints &&
+		    pmic->rdev[i]->constraints->always_on)
+			continue;
+
 		err = tps65910_set_ext_sleep_config(pmic, i, 0);
 		if (err < 0)
 			dev_err(&pdev->dev,
@@ -1252,18 +1284,7 @@ static struct platform_driver tps65910_driver = {
 	.probe = tps65910_probe,
 	.shutdown = tps65910_shutdown,
 };
-
-static int __init tps65910_init(void)
-{
-	return platform_driver_register(&tps65910_driver);
-}
-subsys_initcall(tps65910_init);
-
-static void __exit tps65910_cleanup(void)
-{
-	platform_driver_unregister(&tps65910_driver);
-}
-module_exit(tps65910_cleanup);
+subsys_platform_driver(tps65910_driver);
 
 MODULE_AUTHOR("Graeme Gregory <gg@slimlogic.co.uk>");
 MODULE_DESCRIPTION("TPS65910/TPS65911 voltage regulator driver");
