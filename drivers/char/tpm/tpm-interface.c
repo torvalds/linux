@@ -26,6 +26,7 @@
 #include <linux/spinlock.h>
 #include <linux/suspend.h>
 #include <linux/freezer.h>
+#include <linux/sched/signal.h>
 #include <linux/tpm_eventlog.h>
 
 #include "tpm.h"
@@ -247,6 +248,11 @@ ssize_t tpm_transmit(struct tpm_chip *chip, u8 *buf, size_t bufsiz)
 		if (ret < 0)
 			break;
 		rc = be32_to_cpu(header->return_code);
+		/* A TPM that is already started fails TPM2_Startup this way. */
+		if (rc == TPM2_RC_INITIALIZE && cc != TPM2_CC_STARTUP) {
+			chip->flags |= TPM_CHIP_FLAG_DISABLE;
+			break;
+		}
 		if (rc != TPM2_RC_RETRY && rc != TPM2_RC_TESTING)
 			break;
 		/*
@@ -267,6 +273,20 @@ ssize_t tpm_transmit(struct tpm_chip *chip, u8 *buf, size_t bufsiz)
 		tpm_msleep(delay_msec);
 		delay_msec *= 2;
 		memcpy(buf, save, save_size);
+	}
+
+	if (ret >= 0)
+		chip->flags &= ~TPM_CHIP_FLAG_MISSED_RESPONSE;
+
+	/* Some drivers also return -ETIME when a signal interrupts the wait. */
+	if (ret == -ETIME && !signal_pending(current)) {
+		if (!(chip->flags & TPM_CHIP_FLAG_MISSED_RESPONSE)) {
+			chip->flags |= TPM_CHIP_FLAG_MISSED_RESPONSE;
+		} else if (!(chip->flags & TPM_CHIP_FLAG_DISABLE)) {
+			dev_err(&chip->dev,
+				"two commands in a row timed out, disabling the TPM\n");
+			chip->flags |= TPM_CHIP_FLAG_DISABLE;
+		}
 	}
 	return ret;
 }
@@ -534,8 +554,17 @@ int tpm_get_random(struct tpm_chip *chip, u8 *out, size_t max)
 }
 EXPORT_SYMBOL_GPL(tpm_get_random);
 
+#ifdef CONFIG_ACPI
+u32 tpm2_acpi_start_method = ACPI_TPM2_NOT_ALLOWED;
+EXPORT_SYMBOL_GPL(tpm2_acpi_start_method);
+#endif
+
 static int __init tpm_init(void)
 {
+#ifdef CONFIG_ACPI
+	struct acpi_table_tpm2 *tbl;
+	acpi_status status;
+#endif
 	int rc;
 
 	rc = class_register(&tpm_class);
@@ -561,6 +590,18 @@ static int __init tpm_init(void)
 		pr_err("tpm: failed to allocate char dev region\n");
 		goto out_unreg_chrdev;
 	}
+
+#ifdef CONFIG_ACPI
+	if (!acpi_disabled) {
+		status = acpi_get_table(ACPI_SIG_TPM2, 1, (typeof(tbl->header) **)&tbl);
+		if (ACPI_SUCCESS(status)) {
+			if (tbl->header.length >= sizeof(*tbl))
+				tpm2_acpi_start_method = tbl->start_method;
+			acpi_put_table((struct acpi_table_header *)tbl);
+			pr_info("tpm: TPM2 ACPI start method: 0x%02x\n", tpm2_acpi_start_method);
+		}
+	}
+#endif
 
 	return 0;
 
