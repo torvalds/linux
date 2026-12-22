@@ -47,5 +47,6 @@ struct ksmbd_rpc_command *ksmbd_rpc_ioctl(struct ksmbd_session *sess,
 					  void *payload, size_t payload_sz);
 void ksmbd_ipc_release(void);
 void ksmbd_ipc_soft_reset(void);
+bool ksmbd_ipc_daemon_connected(void);
 int ksmbd_ipc_init(void);
 #endif /* __KSMBD_TRANSPORT_IPC_H__ */

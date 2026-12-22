@@ -11,12 +11,15 @@
 #include "server.h"
 #include "connection.h"
 #include "ksmbd_work.h"
+#include "ksmbd_netlink.h"
 #include "vfs_cache.h"
 #include "mgmt/ksmbd_ida.h"
 
 static struct kmem_cache *work_cache;
 static struct workqueue_struct *ksmbd_wq;
 static struct workqueue_struct *ksmbd_break_wq;
+static struct workqueue_struct *ksmbd_unbound_wq;
+static struct workqueue_struct *ksmbd_req_wq;
 
 static int ksmbd_reserve_iov(struct ksmbd_work *work, int need_iov_cnt)
 {
@@ -65,6 +68,14 @@ struct ksmbd_work *ksmbd_alloc_work_struct(void)
 	return work;
 }
 
+void ksmbd_free_read_buf(void *buf, struct folio *folio)
+{
+	if (folio)
+		folio_put(folio);
+	else
+		kvfree(buf);
+}
+
 void ksmbd_free_work_struct(struct ksmbd_work *work)
 {
 	struct aux_read *ar, *tmp;
@@ -74,7 +85,7 @@ void ksmbd_free_work_struct(struct ksmbd_work *work)
 	kvfree(work->response_buf);
 
 	list_for_each_entry_safe(ar, tmp, &work->aux_read_list, entry) {
-		kvfree(ar->buf);
+		ksmbd_free_read_buf(ar->buf, ar->folio);
 		list_del(&ar->entry);
 		kfree(ar);
 	}
@@ -106,6 +117,57 @@ int ksmbd_work_pool_init(void)
 	return 0;
 }
 
+static int ksmbd_init_unbound_wq(void)
+{
+	struct workqueue_struct *wq;
+	struct workqueue_attrs *attrs;
+	int ret = -ENOMEM;
+
+	/* Reuse the queue on subsequent server starts. */
+	if (ksmbd_unbound_wq)
+		return 0;
+
+	wq = alloc_workqueue("ksmbd-io-unbound", WQ_UNBOUND, 0);
+	if (!wq)
+		return -ENOMEM;
+	attrs = alloc_workqueue_attrs();
+	if (!attrs)
+		goto destroy_unbound_wq;
+	attrs->affn_scope = WQ_AFFN_CPU;
+	attrs->affn_strict = false;
+	ret = apply_workqueue_attrs(wq, attrs);
+	free_workqueue_attrs(attrs);
+	if (ret)
+		goto destroy_unbound_wq;
+
+	/* Set the initial policy before exposing writable sysfs attributes. */
+	ret = workqueue_sysfs_register(wq);
+	if (ret)
+		goto destroy_unbound_wq;
+	ksmbd_unbound_wq = wq;
+	return 0;
+
+destroy_unbound_wq:
+	destroy_workqueue(wq);
+	return ret;
+}
+
+/* Called under ctrl_lock before starting listeners. */
+int ksmbd_prepare_request_wq(void)
+{
+	struct workqueue_struct *wq = ksmbd_wq;
+	int ret;
+
+	if (READ_ONCE(server_conf.request_wq_mode) == KSMBD_WQ_UNBOUND) {
+		ret = ksmbd_init_unbound_wq();
+		if (ret)
+			return ret;
+		wq = ksmbd_unbound_wq;
+	}
+	WRITE_ONCE(ksmbd_req_wq, wq);
+	return 0;
+}
+
 int ksmbd_workqueue_init(void)
 {
 	ksmbd_wq = alloc_workqueue("ksmbd-io", WQ_PERCPU, 0);
@@ -117,20 +179,26 @@ int ksmbd_workqueue_init(void)
 		ksmbd_wq = NULL;
 		return -ENOMEM;
 	}
+	WRITE_ONCE(ksmbd_req_wq, ksmbd_wq);
 	return 0;
 }
 
 void ksmbd_workqueue_destroy(void)
 {
+	WRITE_ONCE(ksmbd_req_wq, NULL);
+	if (ksmbd_unbound_wq) {
+		destroy_workqueue(ksmbd_unbound_wq);
+		ksmbd_unbound_wq = NULL;
+	}
 	destroy_workqueue(ksmbd_wq);
 	ksmbd_wq = NULL;
 	destroy_workqueue(ksmbd_break_wq);
 	ksmbd_break_wq = NULL;
 }
 
-bool ksmbd_queue_work(struct ksmbd_work *work)
+bool ksmbd_queue_request(struct ksmbd_work *work)
 {
-	return queue_work(ksmbd_wq, &work->work);
+	return queue_work(READ_ONCE(ksmbd_req_wq), &work->work);
 }
 
 void ksmbd_queue_io_work(struct work_struct *work)
@@ -151,8 +219,9 @@ static inline void __ksmbd_iov_pin(struct ksmbd_work *work, void *ib,
 	work->iov_cnt++;
 }
 
-static int __ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len,
-			       void *aux_buf, unsigned int aux_size)
+int ksmbd_iov_pin_rsp_read(struct ksmbd_work *work, void *ib, int len,
+			   void *aux_buf, unsigned int aux_size,
+			   struct folio *folio)
 {
 	struct aux_read *ar = NULL;
 	int need_iov_cnt = 1;
@@ -185,6 +254,7 @@ static int __ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len,
 		inc_rfc1001_len(work->iov[0].iov_base, aux_size);
 
 		ar->buf = aux_buf;
+		ar->folio = folio;
 		list_add(&ar->entry, &work->aux_read_list);
 	}
 
@@ -193,13 +263,7 @@ static int __ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len,
 
 int ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len)
 {
-	return __ksmbd_iov_pin_rsp(work, ib, len, NULL, 0);
-}
-
-int ksmbd_iov_pin_rsp_read(struct ksmbd_work *work, void *ib, int len,
-			   void *aux_buf, unsigned int aux_size)
-{
-	return __ksmbd_iov_pin_rsp(work, ib, len, aux_buf, aux_size);
+	return ksmbd_iov_pin_rsp_read(work, ib, len, NULL, 0, NULL);
 }
 
 int allocate_interim_rsp_buf(struct ksmbd_work *work)

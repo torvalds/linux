@@ -146,9 +146,11 @@ static int proc_show_ksmbd_stats(struct seq_file *m, void *v)
 
 	seq_puts(m, "Server\n");
 	seq_printf(m, "state:\t%s\n", ksmbd_server_state_string());
+	mutex_lock(&server_conf_lock);
 	seq_printf(m, "name:\t%s\n", ksmbd_server_string());
 	seq_printf(m, "netbios:\t%s\n", ksmbd_netbios_name());
 	seq_printf(m, "work_group:\t%s\n", ksmbd_work_group());
+	mutex_unlock(&server_conf_lock);
 	seq_printf(m, "min_protocol:\t%s\n", ksmbd_get_protocol_string(server_conf.min_protocol));
 	seq_printf(m, "max_protocol:\t%s\n", ksmbd_get_protocol_string(server_conf.max_protocol));
 	seq_printf(m, "flags:\t0x%08x\n", server_conf.flags);

@@ -91,8 +91,7 @@ int ksmbd_vfs_link(struct ksmbd_work *work,
 int ksmbd_vfs_getattr(const struct path *path, struct kstat *stat);
 int ksmbd_vfs_rename(struct ksmbd_work *work, struct ksmbd_file *old_fp,
 			 char *newname, int flags);
-int ksmbd_vfs_check_rename_share(struct ksmbd_work *work,
-				 const struct path *old_path);
+int ksmbd_vfs_check_rename_share(const struct path *old_path);
 int ksmbd_vfs_truncate(struct ksmbd_work *work,
 		       struct ksmbd_file *fp, loff_t size);
 struct srv_copychunk;
@@ -164,12 +163,11 @@ int ksmbd_vfs_remove_sd_xattrs(const struct mnt_idmap *idmap, const struct path 
 int ksmbd_vfs_set_sd_xattr(struct ksmbd_conn *conn,
 			   const struct mnt_idmap *idmap,
 			   const struct path *path,
-			   struct smb_ntsd *pntsd, int len,
-			   bool get_write);
-int ksmbd_vfs_get_sd_xattr(struct ksmbd_conn *conn,
-			   const struct mnt_idmap *idmap,
-			   struct dentry *dentry,
-			   struct smb_ntsd **pntsd);
+			   const void *pntsd, int len);
+int __must_check ksmbd_vfs_get_sd_xattr(struct ksmbd_conn *conn,
+					const struct mnt_idmap *idmap,
+					struct dentry *dentry,
+					struct ksmbd_sd **sd);
 int ksmbd_vfs_set_dos_attrib_xattr(const struct mnt_idmap *idmap,
 				   const struct path *path,
 				   struct xattr_dos_attrib *da,

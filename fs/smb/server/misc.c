@@ -22,22 +22,22 @@
  * TODO : implement consideration about DOS_DOT, DOS_QM and DOS_STAR
  *
  * @str:	string to compare with a pattern
- * @len:	string length
+ * @len:	string length; @str need not be NUL-terminated
  * @pattern:	pattern string which might include wildcard '*' and '?'
  *
  * Return:	0 if pattern matched with the string, otherwise non zero value
  */
 int match_pattern(const char *str, size_t len, const char *pattern)
 {
+	const char *end = str + len;
 	const char *s = str;
 	const char *p = pattern;
 	bool star = false;
 
-	while (*s && len) {
+	while (s < end && *s) {
 		switch (*p) {
 		case '?':
 			s++;
-			len--;
 			p++;
 			break;
 		case '*':
@@ -50,7 +50,6 @@ int match_pattern(const char *str, size_t len, const char *pattern)
 		default:
 			if (tolower(*s) == tolower(*p)) {
 				s++;
-				len--;
 				p++;
 			} else {
 				if (!star)

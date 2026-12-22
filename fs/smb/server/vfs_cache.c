@@ -254,17 +254,24 @@ static int proc_show_files(struct seq_file *m, void *v)
 	return 0;
 }
 
-static int create_proc_files(void)
+int create_proc_files(void)
 {
 	if (!ksmbd_proc_create("files", proc_show_files, NULL))
 		return -ENOMEM;
 	return 0;
 }
 #else
-static int create_proc_files(void) { return 0; }
+int create_proc_files(void) { return 0; }
 #endif
 
 static bool durable_scavenger_running;
+/*
+ * Set when a disconnect finds the scavenger thread already started. The thread
+ * may be asleep until the deadline of another handle, so the disconnect sets
+ * this flag and wakes the thread. The thread then runs a pass that sees the
+ * newly disconnected handle, and does not stop before that pass.
+ */
+static bool durable_scavenger_launched;
 static DEFINE_MUTEX(durable_scavenger_lock);
 static wait_queue_head_t dh_wq;
 
@@ -345,6 +352,29 @@ struct ksmbd_inode *ksmbd_inode_lookup_lock(struct dentry *d)
 	return ci;
 }
 
+/*
+ * No reference is taken. The inode is freed only after it is unhashed under
+ * the write lock, so it stays valid under the read lock.
+ */
+__le32 ksmbd_inode_fattr(struct dentry *d)
+{
+	struct hlist_head *head = inode_hashtable +
+		inode_hash(d_inode(d)->i_sb, (unsigned long)d);
+	struct ksmbd_inode *ci;
+	__le32 fattr = 0;
+
+	read_lock(&inode_hash_lock);
+	hlist_for_each_entry(ci, head, m_hash) {
+		if (ci->m_de == d) {
+			if (atomic_read(&ci->m_count))
+				fattr = READ_ONCE(ci->m_fattr);
+			break;
+		}
+	}
+	read_unlock(&inode_hash_lock);
+	return fattr;
+}
+
 int ksmbd_query_inode_status(struct dentry *dentry)
 {
 	struct ksmbd_inode *ci;
@@ -367,22 +397,36 @@ int ksmbd_query_inode_status(struct dentry *dentry)
 	return ret;
 }
 
-bool ksmbd_inode_pending_delete(struct ksmbd_file *fp)
+/* Whether the file itself is marked for deletion, not only a stream of it */
+bool ksmbd_inode_file_pending_delete(struct ksmbd_file *fp)
 {
 	struct ksmbd_inode *ci = fp->f_ci;
-	int ret;
+	bool ret;
 
 	down_read(&ci->m_lock);
-	ret = (ci->m_flags & S_DEL_PENDING);
+	ret = ci->m_flags & S_DEL_PENDING;
 	up_read(&ci->m_lock);
-	if (ret || !ksmbd_stream_fd(fp))
-		return ret;
+	return ret;
+}
+
+/* Whether fp is a stream handle that marked its stream for deletion */
+bool ksmbd_fd_stream_pending_delete(struct ksmbd_file *fp)
+{
+	bool ret;
+
+	if (!ksmbd_stream_fd(fp))
+		return false;
 
 	spin_lock(&fp->f_lock);
 	ret = fp->stream_del_pending;
 	spin_unlock(&fp->f_lock);
-
 	return ret;
+}
+
+bool ksmbd_inode_pending_delete(struct ksmbd_file *fp)
+{
+	return ksmbd_inode_file_pending_delete(fp) ||
+	       ksmbd_fd_stream_pending_delete(fp);
 }
 
 void ksmbd_set_inode_pending_delete(struct ksmbd_file *fp)
@@ -663,8 +707,8 @@ static void __ksmbd_remove_durable_fd(struct ksmbd_file *fp)
 	idr_remove(global_ft.idr, fp->persistent_id);
 	/*
 	 * Clear persistent_id so a later __ksmbd_close_fd() that runs from a
-	 * delayed putter (e.g. when a concurrent ksmbd_lookup_fd_inode()
-	 * walker held the final reference) does not re-issue idr_remove() on
+	 * delayed putter (e.g. when another holder of a reference dropped
+	 * the final one) does not re-issue idr_remove() on
 	 * an id that idr_alloc_cyclic() may have already handed out to a new
 	 * durable handle.
 	 */
@@ -1206,17 +1250,31 @@ struct ksmbd_file *ksmbd_lookup_global_fd(unsigned long long id)
 
 struct ksmbd_file *ksmbd_lookup_durable_fd(unsigned long long id)
 {
-	struct ksmbd_file *fp;
+	struct ksmbd_file *fp, *stale = NULL;
 
-	fp = __ksmbd_lookup_fd(&global_ft, id);
+	if (!has_file_id(id))
+		return NULL;
+
+	/*
+	 * session_fd_check() clears fp->conn and sets the deadline under
+	 * global_ft.lock, so check both under the same lock.
+	 */
+	read_lock(&global_ft.lock);
+	fp = idr_find(global_ft.idr, id);
+	if (fp)
+		fp = ksmbd_fp_get(fp);
 	if (fp && (fp->durable_reconnect_disabled ||
 		   fp->conn ||
-		   (fp->durable_scavenger_timeout &&
-		    (fp->durable_scavenger_timeout <
-		     jiffies_to_msecs(jiffies))))) {
-		ksmbd_put_durable_fd(fp);
+		   (fp->durable_timeout &&
+		    time_after64(get_jiffies_64(),
+				 fp->durable_scavenger_timeout)))) {
+		stale = fp;
 		fp = NULL;
 	}
+	read_unlock(&global_ft.lock);
+
+	if (stale)
+		ksmbd_put_durable_fd(stale);
 
 	return fp;
 }
@@ -1377,15 +1435,23 @@ int ksmbd_invalidate_durable_fd(unsigned long long id)
 	if (!fp)
 		return -ENOENT;
 
+	/*
+	 * The reconnect lookup and the scavenger read these fields under
+	 * global_ft.lock. A 64-bit deadline is not written in one store on
+	 * 32-bit systems.
+	 */
+	write_lock(&global_ft.lock);
 	fp->durable_reconnect_disabled = true;
 
 	if (fp->conn) {
+		write_unlock(&global_ft.lock);
 		ksmbd_put_durable_fd(fp);
 		return -ENOENT;
 	}
 
 	fp->durable_timeout = 1;
-	fp->durable_scavenger_timeout = jiffies_to_msecs(jiffies);
+	fp->durable_scavenger_timeout = get_jiffies_64();
+	write_unlock(&global_ft.lock);
 	ksmbd_put_durable_fd(fp);
 	if (waitqueue_active(&dh_wq))
 		wake_up(&dh_wq);
@@ -1412,30 +1478,39 @@ struct ksmbd_file *ksmbd_lookup_fd_cguid(char *cguid)
 	return fp;
 }
 
-struct ksmbd_file *ksmbd_lookup_fd_inode(struct dentry *dentry)
+/*
+ * Returns whether an open handle of the directory @dir blocks the rename of
+ * an entry in it, because the handle has DELETE access or does not share
+ * delete. Only the first handle of @dir on the list is checked, and none if
+ * that handle is being closed. No reference to the handle is taken, so the
+ * check cannot close it and can run under the locks of the rename.
+ */
+bool ksmbd_dir_blocks_rename(struct dentry *dir)
 {
 	struct ksmbd_file	*lfp;
 	struct ksmbd_inode	*ci;
-	struct inode		*inode = d_inode(dentry);
+	struct inode		*inode = d_inode(dir);
+	bool			ret = false;
 
 	read_lock(&inode_hash_lock);
-	ci = __ksmbd_inode_lookup(dentry);
+	ci = __ksmbd_inode_lookup(dir);
 	read_unlock(&inode_hash_lock);
 	if (!ci)
-		return NULL;
+		return false;
 
 	down_read(&ci->m_lock);
 	list_for_each_entry(lfp, &ci->m_fp_list, node) {
-		if (inode == file_inode(lfp->filp)) {
-			lfp = ksmbd_fp_get(lfp);
-			up_read(&ci->m_lock);
-			ksmbd_inode_put(ci);
-			return lfp;
-		}
+		if (inode != file_inode(lfp->filp))
+			continue;
+		if (lfp->f_state == FP_INITED && atomic_read(&lfp->refcount))
+			ret = (lfp->daccess & FILE_DELETE_LE) ||
+			      (!lfp->attrib_only &&
+			       !(lfp->saccess & FILE_SHARE_DELETE_LE));
+		break;
 	}
 	up_read(&ci->m_lock);
 	ksmbd_inode_put(ci);
-	return NULL;
+	return ret;
 }
 
 bool ksmbd_has_other_nonposix_open(struct dentry *dentry)
@@ -1815,6 +1890,35 @@ static bool tree_conn_fd_check(struct ksmbd_tree_connect *tcon,
 	return fp->tcon != tcon;
 }
 
+/* How soon the scavenger looks again at an expired handle that is held */
+#define DURABLE_SCAVENGER_RETRY_MS	1000
+
+/*
+ * Called when the scavenger is about to stop. Return true when a disconnect
+ * found the scavenger running since its last pass. That disconnect did not
+ * start a new scavenger, so this scavenger runs another pass for the handle
+ * that the disconnect left. Otherwise mark the scavenger stopped and return
+ * false.
+ *
+ * A disconnect takes durable_scavenger_lock too. A disconnect before this
+ * check has set durable_scavenger_launched, which this check sees. A
+ * disconnect after this check finds the scavenger stopped and starts a new
+ * one.
+ */
+static bool ksmbd_durable_scavenger_rerun(void)
+{
+	bool rerun;
+
+	mutex_lock(&durable_scavenger_lock);
+	rerun = durable_scavenger_running && durable_scavenger_launched &&
+		!kthread_should_stop();
+	durable_scavenger_launched = false;
+	if (!rerun)
+		durable_scavenger_running = false;
+	mutex_unlock(&durable_scavenger_lock);
+	return rerun;
+}
+
 static bool ksmbd_durable_scavenger_alive(void)
 {
 	if (!durable_scavenger_running)
@@ -1843,9 +1947,9 @@ static void ksmbd_scavenger_dispose_dh(struct ksmbd_file *fp)
 
 	/*
 	 * Drop both the durable lifetime reference and the transient reference
-	 * taken by the scavenger under global_ft.lock.  If a concurrent
-	 * ksmbd_lookup_fd_inode() (or any other m_fp_list walker) snatched fp
-	 * before the unlink above, that holder owns the final close via
+	 * taken by the scavenger under global_ft.lock.  If another holder
+	 * took a reference to fp before the unlink above, that holder owns
+	 * the final close via
 	 * ksmbd_fd_put() -> __ksmbd_close_fd().  Otherwise the scavenger is
 	 * the last putter and finalises fp here.
 	 */
@@ -1865,17 +1969,36 @@ static int ksmbd_durable_scavenger(void *dummy)
 	__module_get(THIS_MODULE);
 
 	set_freezable();
+again:
 	while (ksmbd_durable_scavenger_alive()) {
 		if (try_to_freeze())
 			continue;
 
 		remaining_jiffies = wait_event_interruptible_timeout(dh_wq,
-				   ksmbd_durable_scavenger_alive() == false,
+				   ksmbd_durable_scavenger_alive() == false ||
+				   READ_ONCE(durable_scavenger_launched),
 				   __msecs_to_jiffies(min_timeout));
 		if ((long)remaining_jiffies > 0)
 			min_timeout = jiffies_to_msecs(remaining_jiffies);
 		else
 			min_timeout = DURABLE_HANDLE_MAX_TIMEOUT;
+
+		/*
+		 * Clear durable_scavenger_launched before the pass. The pass
+		 * scans every handle in the table, so the pass covers the
+		 * disconnects that set the flag so far. A disconnect on another
+		 * thread can set the flag again while the pass runs, in
+		 * ksmbd_launch_ksmbd_durable_scavenger(), and the handle of
+		 * that disconnect may come too late for the pass. If the
+		 * scavenger goes on, the wait at the top of this loop sees the
+		 * flag in its condition and ends at once. If the scavenger is
+		 * about to stop, ksmbd_durable_scavenger_rerun() sees the flag,
+		 * and the scavenger runs another pass instead of stopping.
+		 * Without the clear, that wait would end at once every time.
+		 */
+		mutex_lock(&durable_scavenger_lock);
+		durable_scavenger_launched = false;
+		mutex_unlock(&durable_scavenger_lock);
 
 		do {
 			expired_fp = NULL;
@@ -1884,23 +2007,28 @@ static int ksmbd_durable_scavenger(void *dummy)
 			write_lock(&global_ft.lock);
 			idr_for_each_entry(global_ft.idr, fp, id) {
 				unsigned long durable_timeout;
+				u64 now;
 
-				if (!fp->durable_timeout)
+				if (!fp->durable_timeout || fp->conn)
 					continue;
 
-				if (atomic_read(&fp->refcount) > 1 ||
-				    fp->conn)
-					continue;
-
+				/*
+				 * A disconnected handle that a lookup holds
+				 * still waits for its timeout. Count it, so
+				 * that the scavenger does not stop and leave
+				 * it behind.
+				 */
 				found_fp_timeout = true;
-				if (fp->durable_scavenger_timeout <=
-				    jiffies_to_msecs(jiffies)) {
+				now = get_jiffies_64();
+				if (time_after_eq64(now,
+						    fp->durable_scavenger_timeout) &&
+				    atomic_read(&fp->refcount) == 1) {
 					__ksmbd_remove_durable_fd(fp);
 					/*
 					 * Take a transient reference so fp
-					 * cannot be freed by an in-flight
-					 * ksmbd_lookup_fd_inode() that found
-					 * it through f_ci->m_fp_list while we
+					 * cannot be freed by another holder
+					 * that found it through
+					 * f_ci->m_fp_list while we
 					 * drop global_ft.lock and reach the
 					 * m_fp_list unlink in
 					 * ksmbd_scavenger_dispose_dh().
@@ -1910,9 +2038,13 @@ static int ksmbd_durable_scavenger(void *dummy)
 					break;
 				}
 
-				durable_timeout =
-					fp->durable_scavenger_timeout -
-						jiffies_to_msecs(jiffies);
+				if (time_after_eq64(now,
+						    fp->durable_scavenger_timeout))
+					durable_timeout = DURABLE_SCAVENGER_RETRY_MS;
+				else
+					durable_timeout =
+						jiffies64_to_msecs(fp->durable_scavenger_timeout -
+								   now);
 
 				if (min_timeout > durable_timeout)
 					min_timeout = durable_timeout;
@@ -1927,7 +2059,10 @@ static int ksmbd_durable_scavenger(void *dummy)
 			break;
 	}
 
-	durable_scavenger_running = false;
+	if (ksmbd_durable_scavenger_rerun()) {
+		min_timeout = 1;
+		goto again;
+	}
 
 	module_put(THIS_MODULE);
 
@@ -1941,6 +2076,8 @@ void ksmbd_launch_ksmbd_durable_scavenger(void)
 
 	mutex_lock(&durable_scavenger_lock);
 	if (durable_scavenger_running == true) {
+		durable_scavenger_launched = true;
+		wake_up(&dh_wq);
 		mutex_unlock(&durable_scavenger_lock);
 		return;
 	}
@@ -2082,13 +2219,15 @@ static bool session_fd_check(struct ksmbd_tree_connect *tcon,
 		op->session_id = 0;
 	}
 	write_lock(&global_ft.lock);
+	spin_lock(&fp->f_lock);
 	fp->conn = NULL;
 	fp->tcon = NULL;
 	fp->volatile_id = KSMBD_NO_FID;
+	spin_unlock(&fp->f_lock);
 
 	if (fp->durable_timeout)
 		fp->durable_scavenger_timeout =
-			jiffies_to_msecs(jiffies) + fp->durable_timeout;
+			get_jiffies_64() + msecs_to_jiffies(fp->durable_timeout);
 	atomic_dec(&conn->stats.open_files_count);
 	write_unlock(&global_ft.lock);
 	up_write(&ci->m_lock);
@@ -2111,11 +2250,21 @@ void ksmbd_close_session_fds(struct ksmbd_work *work)
 
 int ksmbd_init_global_file_table(void)
 {
+	static struct lock_class_key global_ft_lock_key;
+	int ret;
+
 	INIT_DELAYED_WORK(&oplock_break_timer_work, ksmbd_oplock_break_timer);
 	oplock_break_timer_pending = false;
-	if (create_proc_files())
-		pr_warn("Unable to create files procfs entry\n");
-	return ksmbd_init_file_table(&global_ft);
+	ret = ksmbd_init_file_table(&global_ft);
+	if (ret)
+		return ret;
+
+	/*
+	 * global_ft.lock may be taken while a session file table lock is
+	 * held, never the other way around.
+	 */
+	lockdep_set_class(&global_ft.lock, &global_ft_lock_key);
+	return 0;
 }
 
 void ksmbd_free_global_file_table(void)
@@ -2308,8 +2457,10 @@ int ksmbd_rebind_replay_fd(struct ksmbd_work *work, struct ksmbd_file *fp)
 		goto out;
 
 	write_lock(&global_ft.lock);
+	spin_lock(&fp->f_lock);
 	old_conn = fp->conn;
 	fp->conn = ksmbd_conn_get(work->conn);
+	spin_unlock(&fp->f_lock);
 	atomic_inc(&fp->conn->stats.open_files_count);
 	atomic_dec(&old_conn->stats.open_files_count);
 	write_unlock(&global_ft.lock);

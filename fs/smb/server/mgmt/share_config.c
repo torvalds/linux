@@ -372,3 +372,63 @@ bool ksmbd_share_veto_filename(struct ksmbd_share_config *share,
 	}
 	return false;
 }
+
+/*
+ * match_wildcard() bounded by @len: @name need not be NUL-terminated, as the
+ * names iterate_dir() passes to __query_dir() are not.
+ */
+static bool veto_match(const char *pattern, const char *name, size_t len)
+{
+	const char *end = name + len;
+	const char *s = name;
+	const char *p = pattern;
+	bool star = false;
+
+	while (s < end && *s) {
+		switch (*p) {
+		case '?':
+			s++;
+			p++;
+			break;
+		case '*':
+			star = true;
+			name = s;
+			if (!*++p)
+				return true;
+			pattern = p;
+			break;
+		default:
+			if (*s == *p) {
+				s++;
+				p++;
+			} else {
+				if (!star)
+					return false;
+				name++;
+				s = name;
+				p = pattern;
+			}
+			break;
+		}
+	}
+
+	while (*p == '*')
+		++p;
+	return !*p;
+}
+
+/*
+ * ksmbd_share_veto_filename() for a name of @len bytes that need not be
+ * NUL-terminated.
+ */
+bool ksmbd_share_veto_filename_len(struct ksmbd_share_config *share,
+				   const char *name, size_t len)
+{
+	struct ksmbd_veto_pattern *p;
+
+	list_for_each_entry(p, &share->veto_list, list) {
+		if (veto_match(p->pattern, name, len))
+			return true;
+	}
+	return false;
+}

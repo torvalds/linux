@@ -18,6 +18,7 @@
 #include <crypto/utils.h>
 #include <linux/random.h>
 #include <linux/scatterlist.h>
+#include <linux/unaligned.h>
 
 #include "auth.h"
 #include "glob.h"
@@ -78,6 +79,10 @@ static int calc_ntlmv2_hash(struct ksmbd_conn *conn, struct ksmbd_session *sess,
 	wchar_t *domain = NULL;
 	__le16 *uniname = NULL;
 	struct hmac_md5_ctx ctx;
+
+	/* a short key would be zero padded by HMAC into a guessable one */
+	if (user_passkey_sz(sess->user) < CIFS_ENCPWD_SIZE)
+		return -EINVAL;
 
 	hmac_md5_init_usingrawkey(&ctx, user_passkey(sess->user),
 				  CIFS_ENCPWD_SIZE);
@@ -299,21 +304,30 @@ int ksmbd_decode_ntlmssp_neg_blob(struct negotiate_message *negblob,
 /**
  * ksmbd_build_ntlmssp_challenge_blob() - helper function to construct
  * challenge blob
- * @chgblob: challenge blob source pointer to initialize
- * @conn:	connection
+ * @chgblob: destination for the challenge blob
+ * @conn: connection
+ * @buflen: destination capacity in bytes
  *
+ * Return: The challenge blob length on success, or a negative errno.
  */
-unsigned int
+int
 ksmbd_build_ntlmssp_challenge_blob(struct challenge_message *chgblob,
-				   struct ksmbd_conn *conn)
+				   struct ksmbd_conn *conn, size_t buflen)
 {
+	const unsigned int first_av = NTLMSSP_AV_NB_COMPUTER_NAME;
+	const unsigned int last_av = NTLMSSP_AV_DNS_DOMAIN_NAME;
 	struct target_info *tinfo;
 	wchar_t *name;
 	__u8 *target_name;
-	unsigned int flags, blob_off, blob_len, type, target_info_len = 0;
+	unsigned int flags, type;
+	size_t blob_off, blob_len, av_pair_len, target_info_len;
 	int len, uni_len, conv_len;
 	int cflags = conn->ntlmssp.client_flags;
 
+	if (buflen < sizeof(*chgblob))
+		return -ENOSPC;
+
+	memset(chgblob, 0, sizeof(*chgblob));
 	memcpy(chgblob->Signature, NTLMSSP_SIGNATURE, 8);
 	chgblob->MessageType = NtLmChallenge;
 
@@ -359,6 +373,13 @@ ksmbd_build_ntlmssp_challenge_blob(struct challenge_message *chgblob,
 
 	blob_off = sizeof(struct challenge_message);
 	blob_len = blob_off + uni_len;
+	av_pair_len = sizeof(*tinfo) + uni_len;
+	target_info_len = (last_av - first_av + 1) * av_pair_len +
+			  sizeof(*tinfo);
+	if (blob_len + target_info_len > buflen) {
+		kfree(name);
+		return -ENOSPC;
+	}
 
 	chgblob->TargetName.Length = cpu_to_le16(uni_len);
 	chgblob->TargetName.MaximumLength = cpu_to_le16(uni_len);
@@ -376,27 +397,23 @@ ksmbd_build_ntlmssp_challenge_blob(struct challenge_message *chgblob,
 	memcpy(target_name, name, uni_len);
 	tinfo = (struct target_info *)(target_name + uni_len);
 
-	chgblob->TargetInfoArray.Length = 0;
 	/* Add target info list for NetBIOS/DNS settings */
-	for (type = NTLMSSP_AV_NB_COMPUTER_NAME;
-	     type <= NTLMSSP_AV_DNS_DOMAIN_NAME; type++) {
+	for (type = first_av; type <= last_av; type++) {
 		tinfo->Type = cpu_to_le16(type);
 		tinfo->Length = cpu_to_le16(uni_len);
 		memcpy(tinfo->Content, name, uni_len);
-		tinfo = (struct target_info *)((char *)tinfo + 4 + uni_len);
-		target_info_len += 4 + uni_len;
+		tinfo = (struct target_info *)((char *)tinfo + av_pair_len);
 	}
 
 	/* Add terminator subblock */
 	tinfo->Type = 0;
 	tinfo->Length = 0;
-	target_info_len += 4;
 
 	chgblob->TargetInfoArray.Length = cpu_to_le16(target_info_len);
 	chgblob->TargetInfoArray.MaximumLength = cpu_to_le16(target_info_len);
 	blob_len += target_info_len;
 	kfree(name);
-	ksmbd_debug(AUTH, "NTLMSSP SecurityBufferLength %d\n", blob_len);
+	ksmbd_debug(AUTH, "NTLMSSP SecurityBufferLength %zu\n", blob_len);
 	return blob_len;
 }
 
@@ -504,18 +521,28 @@ void ksmbd_sign_smb2_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
 /**
  * ksmbd_sign_smb3_pdu() - function to generate packet signing
  * @conn:	connection
+ * @signing_algorithm:	signing algorithm the key was generated for
  * @key:	signing key
  * @iov:        buffer iov array
  * @n_vec:	number of iovecs
  * @sig:	signature value generated for client request packet
  *
  */
-void ksmbd_sign_smb3_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
-			 int n_vec, char *sig)
+void ksmbd_sign_smb3_pdu(struct ksmbd_conn *conn, __le16 signing_algorithm,
+			 char *key, struct kvec *iov, int n_vec, char *sig)
 {
 	struct aes_cmac_key cmac_key __cleanup(aes_cmac_zeroize_key);
 	struct aes_cmac_ctx cmac_ctx;
 	int i;
+
+	if (signing_algorithm == SIGNING_ALG_HMAC_SHA256_LE) {
+		u8 mac[SMB2_HMACSHA256_SIZE];
+
+		ksmbd_sign_smb2_pdu(conn, key, iov, n_vec, mac);
+		memcpy(sig, mac, SMB2_SIGNATURE_SIZE);
+		memzero_explicit(mac, sizeof(mac));
+		return;
+	}
 
 	/* This cannot fail, since we always pass a valid key length. */
 	static_assert(SMB2_CMACAES_SIZE == AES_KEYSIZE_128);
@@ -648,7 +675,7 @@ static void generate_smb3encryptionkey(struct ksmbd_conn *conn,
 		     sess->smb3decryptionkey, SMB3_ENC_DEC_KEY_SIZE);
 
 	ksmbd_debug(AUTH, "generated SMB3 encryption/decryption keys\n");
-	ksmbd_debug(AUTH, "Cipher type   %d\n", conn->cipher_type);
+	ksmbd_debug(AUTH, "Cipher type   %d\n", le16_to_cpu(conn->cipher_type));
 	ksmbd_debug(AUTH, "Session Id    %llu\n", sess->id);
 }
 
@@ -713,6 +740,48 @@ int ksmbd_gen_preauth_integrity_hash(struct ksmbd_conn *conn, char *buf,
 	return 0;
 }
 
+/**
+ * ksmbd_new_enc_nonce() - generate the nonce for an encrypted response
+ * @sess: session whose encryption key is used
+ * @cipher_type: cipher of the connection
+ * @nonce: nonce output, 11 bytes for AES-CCM, 12 bytes for AES-GCM
+ *
+ * The nonce must not be used for any other encrypted message within the
+ * session (MS-SMB2 3.1.4.3), this also covers the payload of RDMA reads with
+ * an SMB2_RDMA_TRANSFORM_TYPE_ENCRYPTION transform, which uses the same key.
+ * A random nonce only makes a collision unlikely, but with AES-GCM and
+ * AES-CCM a reused nonce reveals the XOR of the plaintexts and allows
+ * forgeries.
+ *
+ * So, like Samba, the nonce is a 64-bit counter of the session followed by
+ * random bits chosen when the session is created, 32 bits for AES-GCM and
+ * 24 bits for AES-CCM.
+ *
+ * Return: 0 on success, otherwise a negative errno
+ */
+int ksmbd_new_enc_nonce(struct ksmbd_session *sess, __le16 cipher_type,
+			u8 *nonce)
+{
+	u64 low = atomic64_inc_return(&sess->enc_nonce_low);
+	u32 high = sess->enc_nonce_high;
+
+	/* the counter can't wrap in practice, but never reuse a nonce */
+	if (WARN_ON_ONCE(low == 0))
+		return -EIO;
+
+	put_unaligned_le64(low, nonce);
+	if (cipher_type == SMB2_ENCRYPTION_AES128_GCM ||
+	    cipher_type == SMB2_ENCRYPTION_AES256_GCM) {
+		put_unaligned_le32(high, nonce + 8);
+	} else {
+		nonce[8] = high;
+		nonce[9] = high >> 8;
+		nonce[10] = high >> 16;
+	}
+
+	return 0;
+}
+
 static int ksmbd_get_encryption_key(struct ksmbd_work *work, __u64 ses_id,
 				    int enc, u8 *key)
 {
@@ -728,10 +797,15 @@ static int ksmbd_get_encryption_key(struct ksmbd_work *work, __u64 ses_id,
 		 * session validation reject the expired session.  This preserves the
 		 * encrypted STATUS_USER_SESSION_DELETED response without reviving
 		 * the session.
+		 *
+		 * A session that never derived encryption keys has all-zero key
+		 * buffers.  Anyone can encrypt with those, and a decrypted request
+		 * skips the signing checks, so never decrypt with them.
 		 */
 		sess = ksmbd_session_lookup_all_states(work->conn, ses_id);
-		if (sess && sess->state != SMB2_SESSION_VALID &&
-		    (sess->state != SMB2_SESSION_EXPIRED || !sess->enc)) {
+		if (sess && (!sess->enc ||
+			     (sess->state != SMB2_SESSION_VALID &&
+			      sess->state != SMB2_SESSION_EXPIRED))) {
 			ksmbd_user_session_put(sess);
 			sess = NULL;
 		}
