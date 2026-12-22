@@ -208,7 +208,7 @@ nilfs_read_log_header(struct the_nilfs *nilfs, sector_t start_blocknr,
  * Return: 0 on success, or one of the following internal codes on failure:
  * * %NILFS_SEG_FAIL_MAGIC	    - Magic number mismatch.
  * * %NILFS_SEG_FAIL_SEQ	    - Sequence number mismatch.
- * * %NIFLS_SEG_FAIL_CONSISTENCY    - Block count out of range.
+ * * %NILFS_SEG_FAIL_CONSISTENCY    - Block count or summary size out of range.
  * * %NILFS_SEG_FAIL_IO		    - I/O error.
  * * %NILFS_SEG_FAIL_CHECKSUM_FULL  - Full log checksum verification failed.
  */
@@ -217,6 +217,7 @@ static int nilfs_validate_log(struct the_nilfs *nilfs, u64 seg_seq,
 			      struct nilfs_segment_summary *sum)
 {
 	unsigned long nblock;
+	unsigned int header_bytes, summary_bytes;
 	u32 crc;
 	int ret;
 
@@ -232,6 +233,19 @@ static int nilfs_validate_log(struct the_nilfs *nilfs, u64 seg_seq,
 	ret = NILFS_SEG_FAIL_CONSISTENCY;
 	if (unlikely(nblock == 0 || nblock > nilfs->ns_blocks_per_segment))
 		/* This limits the number of blocks read in the CRC check */
+		goto out;
+
+	/*
+	 * Validate header and summary sizes.  Allow the header size down to
+	 * the offset of the ss_cno field for the earlier format lacking it.
+	 */
+	header_bytes = le16_to_cpu(sum->ss_bytes);
+	summary_bytes = le32_to_cpu(sum->ss_sumbytes);
+	if (unlikely(header_bytes < offsetof(struct nilfs_segment_summary,
+					     ss_cno) ||
+		     header_bytes > nilfs->ns_blocksize ||
+		     summary_bytes < header_bytes ||
+		     summary_bytes > (u64)nblock << nilfs->ns_blocksize_bits))
 		goto out;
 
 	ret = NILFS_SEG_FAIL_IO;

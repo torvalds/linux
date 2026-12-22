@@ -1949,8 +1949,7 @@ int nilfs_btree_convert_and_insert(struct nilfs_bmap *btree,
 
 static int nilfs_btree_propagate_p(struct nilfs_bmap *btree,
 				   struct nilfs_btree_path *path,
-				   int level,
-				   struct buffer_head *bh)
+				   int level)
 {
 	while ((++level < nilfs_btree_height(btree) - 1) &&
 	       !buffer_dirty(path[level].bp_bh))
@@ -2068,7 +2067,6 @@ static int nilfs_btree_prepare_propagate_v(struct nilfs_bmap *btree,
 static void nilfs_btree_commit_propagate_v(struct nilfs_bmap *btree,
 					   struct nilfs_btree_path *path,
 					   int minlevel, int maxlevel,
-					   struct buffer_head *bh,
 					   struct inode *dat)
 {
 	int level;
@@ -2082,7 +2080,7 @@ static void nilfs_btree_commit_propagate_v(struct nilfs_bmap *btree,
 
 static int nilfs_btree_propagate_v(struct nilfs_bmap *btree,
 				   struct nilfs_btree_path *path,
-				   int level, struct buffer_head *bh)
+				   int level)
 {
 	int maxlevel = 0, ret;
 	struct nilfs_btree_node *parent;
@@ -2090,8 +2088,6 @@ static int nilfs_btree_propagate_v(struct nilfs_bmap *btree,
 	__u64 ptr;
 	int ncmax;
 
-	get_bh(bh);
-	path[level].bp_bh = bh;
 	ret = nilfs_btree_prepare_propagate_v(btree, path, level, &maxlevel,
 					      dat);
 	if (ret < 0)
@@ -2107,16 +2103,15 @@ static int nilfs_btree_propagate_v(struct nilfs_bmap *btree,
 			goto out;
 	}
 
-	nilfs_btree_commit_propagate_v(btree, path, level, maxlevel, bh, dat);
+	nilfs_btree_commit_propagate_v(btree, path, level, maxlevel, dat);
 
  out:
-	brelse(path[level].bp_bh);
-	path[level].bp_bh = NULL;
 	return ret;
 }
 
 static int nilfs_btree_propagate(struct nilfs_bmap *btree,
-				 struct buffer_head *bh)
+				 struct buffer_head *bh,
+				 struct buffer_head **out_bh)
 {
 	struct nilfs_btree_path *path;
 	struct nilfs_btree_node *node;
@@ -2126,8 +2121,10 @@ static int nilfs_btree_propagate(struct nilfs_bmap *btree,
 	WARN_ON(!buffer_dirty(bh));
 
 	path = nilfs_btree_alloc_path();
-	if (path == NULL)
+	if (unlikely(!path)) {
+		brelse(bh);
 		return -ENOMEM;
+	}
 
 	if (buffer_nilfs_node(bh)) {
 		node = (struct nilfs_btree_node *)bh->b_data;
@@ -2150,20 +2147,45 @@ static int nilfs_btree_propagate(struct nilfs_bmap *btree,
 		goto out;
 	}
 
-	ret = NILFS_BMAP_USE_VBN(btree) ?
-		nilfs_btree_propagate_v(btree, path, level, bh) :
-		nilfs_btree_propagate_p(btree, path, level, bh);
+	if (NILFS_BMAP_USE_VBN(btree)) {
+		/*
+		 * Lend the buffer reference to path[level].bp_bh during the
+		 * nilfs_btree_propagate_v() call and retrieve it for output
+		 * afterward, as the buffer may be replaced due to an update
+		 * for its virtual block number.
+		 */
+		path[level].bp_bh = bh;
+
+		ret = nilfs_btree_propagate_v(btree, path, level);
+
+		bh = path[level].bp_bh;
+		path[level].bp_bh = NULL;
+	} else {
+		ret = nilfs_btree_propagate_p(btree, path, level);
+	}
 
  out:
 	nilfs_btree_free_path(path);
 
+	if (out_bh && likely(!ret))
+		*out_bh = bh;
+	else
+		brelse(bh);
 	return ret;
 }
 
 static int nilfs_btree_propagate_gc(struct nilfs_bmap *btree,
-				    struct buffer_head *bh)
+				    struct buffer_head *bh,
+				    struct buffer_head **out_bh)
 {
-	return nilfs_dat_mark_dirty(nilfs_bmap_get_dat(btree), bh->b_blocknr);
+	int ret = nilfs_dat_mark_dirty(nilfs_bmap_get_dat(btree),
+				       bh->b_blocknr);
+
+	if (out_bh && likely(!ret))
+		*out_bh = bh;
+	else
+		brelse(bh);
+	return ret;
 }
 
 static void nilfs_btree_add_dirty_buffer(struct nilfs_bmap *btree,
@@ -2378,6 +2400,12 @@ static int nilfs_btree_assign_gc(struct nilfs_bmap *btree,
 	return 0;
 }
 
+static void nilfs_btree_undo_assign_gc(struct nilfs_bmap *btree,
+				struct buffer_head *bh)
+{
+	nilfs_dat_undo_move(nilfs_bmap_get_dat(btree), bh->b_blocknr);
+}
+
 static int nilfs_btree_mark(struct nilfs_bmap *btree, __u64 key, int level)
 {
 	struct buffer_head *bh;
@@ -2423,6 +2451,7 @@ static const struct nilfs_bmap_operations nilfs_btree_ops = {
 	.bop_lookup_dirty_buffers =	nilfs_btree_lookup_dirty_buffers,
 
 	.bop_assign		=	nilfs_btree_assign,
+	.bop_undo_assign	=	NULL,
 	.bop_mark		=	nilfs_btree_mark,
 
 	.bop_seek_key		=	nilfs_btree_seek_key,
@@ -2445,6 +2474,7 @@ static const struct nilfs_bmap_operations nilfs_btree_ops_gc = {
 	.bop_lookup_dirty_buffers =	nilfs_btree_lookup_dirty_buffers,
 
 	.bop_assign		=	nilfs_btree_assign_gc,
+	.bop_undo_assign	=	nilfs_btree_undo_assign_gc,
 	.bop_mark		=	NULL,
 
 	.bop_seek_key		=	NULL,

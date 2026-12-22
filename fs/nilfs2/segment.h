@@ -83,7 +83,10 @@ struct nilfs_segsum_pointer {
  * @sc_iput_queue: list of inodes for which iput should be done
  * @sc_iput_work: work struct to defer iput call
  * @sc_freesegs: array of segment numbers to be freed
+ * @sc_freevblks: array of virtual block numbers to be freed
  * @sc_nfreesegs: number of segments on @sc_freesegs
+ * @sc_nfreevblks: number of virtual block numbers on @sc_freevblks
+ * @sc_subuf: buffer used to save segment entries
  * @sc_dsync_inode: inode whose data pages are written for a sync operation
  * @sc_dsync_start: start byte offset of data pages
  * @sc_dsync_end: end byte offset of data pages (inclusive)
@@ -128,7 +131,10 @@ struct nilfs_sc_info {
 	struct work_struct	sc_iput_work;
 
 	__u64		       *sc_freesegs;
+	__u64		       *sc_freevblks;
 	size_t			sc_nfreesegs;
+	size_t			sc_nfreevblks;
+	void		       *sc_subuf;
 
 	struct nilfs_inode_info *sc_dsync_inode;
 	loff_t			sc_dsync_start;
@@ -198,6 +204,7 @@ enum {
 					* Retry count of construction when
 					* destroying segctord
 					*/
+#define NILFS_GC_RETRY_LIMIT	    2  /* Number of internal GC retries */
 
 /*
  * Default values of timeout, in seconds.

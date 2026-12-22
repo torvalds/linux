@@ -702,32 +702,6 @@ static int nilfs_ioctl_delete_checkpoints(struct the_nilfs *nilfs,
 }
 
 /**
- * nilfs_ioctl_free_vblocknrs - free virtual block numbers
- * @nilfs: nilfs object
- * @argv: vector of arguments from userspace
- * @buf: array of virtual block numbers
- *
- * Description: nilfs_ioctl_free_vblocknrs() function frees
- * the virtual block numbers specified by @buf and @argv->v_nmembs.
- *
- * Return: Number of processed virtual block numbers on success, or one of the
- * following negative error codes on failure:
- * * %-EIO	- I/O error.
- * * %-ENOENT	- Unallocated virtual block number.
- * * %-ENOMEM	- Insufficient memory available.
- */
-static int nilfs_ioctl_free_vblocknrs(struct the_nilfs *nilfs,
-				      struct nilfs_argv *argv, void *buf)
-{
-	size_t nmembs = argv->v_nmembs;
-	int ret;
-
-	ret = nilfs_dat_freev(nilfs->ns_dat, buf, nmembs);
-
-	return (ret < 0) ? ret : nmembs;
-}
-
-/**
  * nilfs_ioctl_mark_blocks_dirty - mark blocks dirty
  * @nilfs: nilfs object
  * @argv: vector of arguments from userspace
@@ -809,15 +783,7 @@ int nilfs_ioctl_prepare_clean_segments(struct the_nilfs *nilfs,
 		msg = "cannot delete checkpoints";
 		goto failed;
 	}
-	ret = nilfs_ioctl_free_vblocknrs(nilfs, &argv[2], kbufs[2]);
-	if (ret < 0) {
-		/*
-		 * can safely abort because DAT file is updated atomically
-		 * using a copy-on-write technique.
-		 */
-		msg = "cannot delete virtual blocks from DAT file";
-		goto failed;
-	}
+
 	ret = nilfs_ioctl_mark_blocks_dirty(nilfs, &argv[3], kbufs[3]);
 	if (ret < 0) {
 		/*

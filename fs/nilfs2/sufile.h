@@ -33,22 +33,23 @@ ssize_t nilfs_sufile_get_suinfo(struct inode *, __u64, void *, unsigned int,
 				size_t);
 ssize_t nilfs_sufile_set_suinfo(struct inode *, void *, unsigned int, size_t);
 
-int nilfs_sufile_updatev(struct inode *, __u64 *, size_t, int, size_t *,
+int nilfs_sufile_updatev(struct inode *sufile, __u64 *segnumv, size_t nsegs,
+			 int create, size_t *ndone, void *suv,
 			 void (*dofunc)(struct inode *, __u64,
 					struct buffer_head *,
-					struct buffer_head *));
+					struct buffer_head *, void *));
 int nilfs_sufile_update(struct inode *, __u64, int,
 			void (*dofunc)(struct inode *, __u64,
 				       struct buffer_head *,
-				       struct buffer_head *));
+				       struct buffer_head *, void *));
 void nilfs_sufile_do_scrap(struct inode *, __u64, struct buffer_head *,
-			   struct buffer_head *);
+			   struct buffer_head *, void *);
 void nilfs_sufile_do_free(struct inode *, __u64, struct buffer_head *,
-			  struct buffer_head *);
+			  struct buffer_head *, void *);
 void nilfs_sufile_do_cancel_free(struct inode *, __u64, struct buffer_head *,
-				 struct buffer_head *);
+				 struct buffer_head *, void *);
 void nilfs_sufile_do_set_error(struct inode *, __u64, struct buffer_head *,
-			       struct buffer_head *);
+			       struct buffer_head *, void *);
 
 int nilfs_sufile_resize(struct inode *sufile, __u64 newnsegs);
 int nilfs_sufile_read(struct super_block *sb, size_t susize,
@@ -108,34 +109,36 @@ static inline int nilfs_sufile_free(struct inode *sufile, __u64 segnum)
 
 /**
  * nilfs_sufile_freev - free segments
- * @sufile: inode of segment usage file
+ * @sufile:  inode of segment usage file
  * @segnumv: array of segment numbers
- * @nsegs: size of @segnumv array
- * @ndone: place to store the number of freed segments
+ * @nsegs:   size of @segnumv array
+ * @ndone:   place to store the number of freed segments
+ * @suv:     buffer to save segment usage entries
  *
  * Return: 0 on success, or a negative error code on failure.
  */
 static inline int nilfs_sufile_freev(struct inode *sufile, __u64 *segnumv,
-				     size_t nsegs, size_t *ndone)
+				     size_t nsegs, size_t *ndone, void *suv)
 {
-	return nilfs_sufile_updatev(sufile, segnumv, nsegs, 0, ndone,
+	return nilfs_sufile_updatev(sufile, segnumv, nsegs, 0, ndone, suv,
 				    nilfs_sufile_do_free);
 }
 
 /**
  * nilfs_sufile_cancel_freev - reallocate freeing segments
- * @sufile: inode of segment usage file
+ * @sufile:  inode of segment usage file
  * @segnumv: array of segment numbers
- * @nsegs: size of @segnumv array
- * @ndone: place to store the number of cancelled segments
+ * @nsegs:   size of @segnumv array
+ * @ndone:   place to store the number of cancelled segments
+ * @suv:     buffer containing saved segment usage entries
  *
  * Return: 0 on success, or a negative error code on failure.
  */
 static inline int nilfs_sufile_cancel_freev(struct inode *sufile,
 					    __u64 *segnumv, size_t nsegs,
-					    size_t *ndone)
+					    size_t *ndone, void *suv)
 {
-	return nilfs_sufile_updatev(sufile, segnumv, nsegs, 0, ndone,
+	return nilfs_sufile_updatev(sufile, segnumv, nsegs, 0, ndone, suv,
 				    nilfs_sufile_do_cancel_free);
 }
 

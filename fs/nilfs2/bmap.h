@@ -53,6 +53,7 @@ struct nilfs_bmap_stats {
  *                            mapping root
  * @bop_lookup_dirty_buffers: operation to collect dirty block buffers
  * @bop_assign:               disk block address assignment operation
+ * @bop_undo_assign:          undo disk block address assignment operation
  * @bop_mark:                 operation to mark in-use blocks as dirty for
  *                            relocation by GC
  * @bop_seek_key:             find valid block key operation
@@ -66,7 +67,8 @@ struct nilfs_bmap_operations {
 	int (*bop_delete)(struct nilfs_bmap *bmap, __u64 key, bool deform);
 	void (*bop_clear)(struct nilfs_bmap *);
 
-	int (*bop_propagate)(struct nilfs_bmap *, struct buffer_head *);
+	int (*bop_propagate)(struct nilfs_bmap *bmap, struct buffer_head *bh,
+			     struct buffer_head **out_bh);
 	void (*bop_lookup_dirty_buffers)(struct nilfs_bmap *,
 					 struct list_head *);
 
@@ -74,6 +76,8 @@ struct nilfs_bmap_operations {
 			  struct buffer_head **,
 			  sector_t,
 			  union nilfs_binfo *);
+	void (*bop_undo_assign)(struct nilfs_bmap *bmap,
+				struct buffer_head *bh);
 	int (*bop_mark)(struct nilfs_bmap *, __u64, int);
 
 	int (*bop_seek_key)(const struct nilfs_bmap *, __u64, __u64 *);
@@ -164,7 +168,8 @@ int nilfs_bmap_seek_key(struct nilfs_bmap *bmap, __u64 start, __u64 *keyp);
 int nilfs_bmap_last_key(struct nilfs_bmap *bmap, __u64 *keyp);
 int nilfs_bmap_truncate(struct nilfs_bmap *bmap, __u64 key);
 void nilfs_bmap_clear(struct nilfs_bmap *);
-int nilfs_bmap_propagate(struct nilfs_bmap *, struct buffer_head *);
+int nilfs_bmap_propagate(struct nilfs_bmap *bmap, struct buffer_head *bh,
+			 struct buffer_head **out_bh);
 void nilfs_bmap_lookup_dirty_buffers(struct nilfs_bmap *, struct list_head *);
 int nilfs_bmap_assign(struct nilfs_bmap *, struct buffer_head **,
 		      unsigned long, union nilfs_binfo *);
@@ -180,6 +185,26 @@ static inline int nilfs_bmap_lookup(struct nilfs_bmap *bmap, __u64 key,
 				    __u64 *ptr)
 {
 	return nilfs_bmap_lookup_at_level(bmap, key, 1, ptr);
+}
+
+/**
+ * nilfs_bmap_undo_assign - restore the block number to its original position
+ * @bmap:    bmap
+ * @bh:      buffer head for which the block number should be undone
+ *
+ * nilfs_bmap_undo_assign() undoes the block relocation performed during
+ * garbage collection for the buffer @bh and restores its original block
+ * position.  For regular bmaps where bop_undo_assign is %NULL, this
+ * function is a no-op.
+ */
+static inline void nilfs_bmap_undo_assign(struct nilfs_bmap *bmap,
+					struct buffer_head *bh)
+{
+	if (bmap->b_ops->bop_undo_assign) {
+		down_write(&bmap->b_sem);
+		bmap->b_ops->bop_undo_assign(bmap, bh);
+		up_write(&bmap->b_sem);
+	}
 }
 
 /*

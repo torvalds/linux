@@ -259,35 +259,37 @@ int nilfs_direct_delete_and_convert(struct nilfs_bmap *bmap,
 }
 
 static int nilfs_direct_propagate(struct nilfs_bmap *bmap,
-				  struct buffer_head *bh)
+				  struct buffer_head *bh,
+				  struct buffer_head **out_bh)
 {
 	struct nilfs_palloc_req oldreq, newreq;
 	struct inode *dat;
 	__u64 key;
 	__u64 ptr;
-	int ret;
+	int ret = 0;
 
 	if (!NILFS_BMAP_USE_VBN(bmap))
-		return 0;
+		goto out;
 
+	ret = -EINVAL;
 	if (WARN_ON_ONCE(buffer_nilfs_node(bh)))
-		return -EINVAL;
+		goto out;
 
 	dat = nilfs_bmap_get_dat(bmap);
 	key = nilfs_bmap_data_get_key(bmap, bh);
 	if (WARN_ON_ONCE(key > NILFS_DIRECT_KEY_MAX))
-		return -EINVAL;
+		goto out;
 
 	ptr = nilfs_direct_get_ptr(bmap, key);
 	if (ptr == NILFS_BMAP_INVALID_PTR)
-		return -EINVAL;
+		goto out;
 
 	if (!buffer_nilfs_volatile(bh)) {
 		oldreq.pr_entry_nr = ptr;
 		newreq.pr_entry_nr = ptr;
 		ret = nilfs_dat_prepare_update(dat, &oldreq, &newreq);
 		if (ret < 0)
-			return ret;
+			goto out;
 		nilfs_dat_commit_update(dat, &oldreq, &newreq,
 					bmap->b_ptr_type == NILFS_BMAP_PTR_VS);
 		set_buffer_nilfs_volatile(bh);
@@ -295,6 +297,11 @@ static int nilfs_direct_propagate(struct nilfs_bmap *bmap,
 	} else
 		ret = nilfs_dat_mark_dirty(dat, ptr);
 
+out:
+	if (out_bh && likely(!ret))
+		*out_bh = bh;
+	else
+		brelse(bh);
 	return ret;
 }
 
@@ -375,6 +382,7 @@ static const struct nilfs_bmap_operations nilfs_direct_ops = {
 	.bop_lookup_dirty_buffers	=	NULL,
 
 	.bop_assign		=	nilfs_direct_assign,
+	.bop_undo_assign	=	NULL,
 	.bop_mark		=	NULL,
 
 	.bop_seek_key		=	nilfs_direct_seek_key,

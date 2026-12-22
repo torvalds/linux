@@ -310,23 +310,30 @@ void nilfs_bmap_clear(struct nilfs_bmap *bmap)
 
 /**
  * nilfs_bmap_propagate - propagate dirty state
- * @bmap: bmap
- * @bh: buffer head
+ * @bmap:   bmap
+ * @bh:     buffer head at the point of origin for propagation
+ * @out_bh: location to store the up-to-date buffer head (out)
  *
- * Description: nilfs_bmap_propagate() marks the buffers that directly or
- * indirectly refer to the block specified by @bh dirty.
+ * nilfs_bmap_propagate() marks as dirty any buffers that either directly or
+ * indirectly refer to the block of the buffer head @bh.  The block may be
+ * relocated in the page cache due to an update of its virtual block number.
+ * Regardless of success or failure, the caller's reference to @bh is dropped.
+ * On success, if @out_bh is not %NULL, a pointer to the latest buffer head
+ * (the new one if relocated, or @bh otherwise) is returned via @out_bh with
+ * a reference.
  *
  * Return: 0 on success, or one of the following negative error codes on
  * failure:
  * * %-EIO	- I/O error (including metadata corruption).
  * * %-ENOMEM	- Insufficient memory available.
  */
-int nilfs_bmap_propagate(struct nilfs_bmap *bmap, struct buffer_head *bh)
+int nilfs_bmap_propagate(struct nilfs_bmap *bmap, struct buffer_head *bh,
+			 struct buffer_head **out_bh)
 {
 	int ret;
 
 	down_write(&bmap->b_sem);
-	ret = bmap->b_ops->bop_propagate(bmap, bh);
+	ret = bmap->b_ops->bop_propagate(bmap, bh, out_bh);
 	up_write(&bmap->b_sem);
 
 	return nilfs_bmap_convert_error(bmap, __func__, ret);

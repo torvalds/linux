@@ -11,6 +11,7 @@
 #include <linux/buffer_head.h>
 #include <linux/string.h>
 #include <linux/errno.h>
+#include <linux/math64.h>
 #include "nilfs.h"
 #include "mdt.h"
 #include "alloc.h"
@@ -299,6 +300,7 @@ int nilfs_dat_mark_dirty(struct inode *dat, __u64 vblocknr)
  * @dat: DAT file inode
  * @vblocknrs: array of virtual block numbers
  * @nitems: number of virtual block numbers
+ * @ndone: location to store the number of freed virtual block numbers
  *
  * Description: nilfs_dat_freev() frees the virtual block numbers specified by
  * @vblocknrs and @nitems.
@@ -306,12 +308,127 @@ int nilfs_dat_mark_dirty(struct inode *dat, __u64 vblocknr)
  * Return: 0 on success, or one of the following negative error codes on
  * failure:
  * * %-EIO	- I/O error (including metadata corruption).
- * * %-ENOENT	- The virtual block number have not been allocated.
+ * * %-ENOENT	- An unallocated management block was found.
  * * %-ENOMEM	- Insufficient memory available.
  */
-int nilfs_dat_freev(struct inode *dat, __u64 *vblocknrs, size_t nitems)
+int nilfs_dat_freev(struct inode *dat, __u64 *vblocknrs, size_t nitems,
+		size_t *ndone)
 {
-	return nilfs_palloc_freev(dat, vblocknrs, nitems);
+	unsigned long entries_per_block = NILFS_MDT(dat)->mi_entries_per_block;
+	struct buffer_head *entry_bh = NULL;
+	__u64 start_vblocknr = 0, end_vblocknr = 0;
+	u64 rem;
+	size_t i;
+	int ret;
+
+	/* Save the DAT entries to the shadow mapping before removal */
+	for (i = 0; i < nitems; i++) {
+		if (entry_bh && vblocknrs[i] >= start_vblocknr &&
+			vblocknrs[i] < end_vblocknr)
+			continue;
+
+		brelse(entry_bh);
+		entry_bh = NULL;
+
+		ret = nilfs_palloc_get_entry_block(dat, vblocknrs[i], 0,
+						&entry_bh);
+		if (unlikely(ret < 0)) {
+			if (ret != -ENOENT)
+				goto failed;
+			continue;
+		}
+		if (!buffer_nilfs_redirected(entry_bh)) {
+			ret = nilfs_mdt_freeze_buffer(dat, entry_bh);
+			if (unlikely(ret < 0)) {
+				brelse(entry_bh);
+				goto failed;
+			}
+		}
+
+		div64_u64_rem(vblocknrs[i], entries_per_block, &rem);
+		start_vblocknr = vblocknrs[i] - rem;
+		end_vblocknr = start_vblocknr + entries_per_block;
+	}
+	brelse(entry_bh);
+
+	return nilfs_palloc_freev(dat, vblocknrs, nitems, ndone);
+
+failed:
+	if (ndone)
+		*ndone = 0;
+	return ret;
+}
+
+/**
+ * nilfs_dat_cancel_freev - undo removal of DAT entries
+ * @dat:       DAT file inode
+ * @vblocknrs: array of virtual block numbers
+ * @nitems:    number of virtual block numbers
+ *
+ * nilfs_dat_cancel_freev() restores freed virtual block numbers specified by
+ * @vblocknrs and @nitems from the shadow mapping.
+ */
+void nilfs_dat_cancel_freev(struct inode *dat, __u64 *vblocknrs, size_t nitems)
+{
+	unsigned long entries_per_block = NILFS_MDT(dat)->mi_entries_per_block;
+	unsigned int entry_size = NILFS_MDT(dat)->mi_entry_size;
+	struct buffer_head *entry_bh = NULL, *saved_bh = NULL;
+	struct nilfs_palloc_req req;
+	__u64 start_vblocknr = 0, end_vblocknr = 0;
+	size_t i;
+
+	for (i = 0; i < nitems; i++) {
+		size_t offset;
+		int ret;
+
+		req.pr_entry_nr = vblocknrs[i];
+		ret = nilfs_palloc_prepare_alloc_entry(dat, &req, false);
+		if (ret < 0)
+			continue;
+
+		if (req.pr_entry_nr != vblocknrs[i])
+			goto abort_alloc_entry;
+
+		if (!saved_bh || vblocknrs[i] < start_vblocknr ||
+			vblocknrs[i] >= end_vblocknr) {
+			u64 rem;
+
+			brelse(saved_bh);
+			saved_bh = NULL;
+			brelse(entry_bh);
+			entry_bh = NULL;
+
+			ret = nilfs_dat_prepare_entry(dat, &req, true);
+			if (ret < 0)
+				goto abort_alloc_entry;
+
+			entry_bh = req.pr_entry_bh;
+
+			saved_bh = nilfs_mdt_get_frozen_buffer(dat, entry_bh);
+			if (!saved_bh) {
+				brelse(entry_bh);
+				entry_bh = NULL;
+				goto abort_alloc_entry;
+			}
+
+			div64_u64_rem(vblocknrs[i], entries_per_block, &rem);
+			start_vblocknr = vblocknrs[i] - rem;
+			end_vblocknr = start_vblocknr + entries_per_block;
+		}
+
+		offset = nilfs_palloc_entry_offset(dat,	vblocknrs[i], entry_bh);
+		memcpy_folio(entry_bh->b_folio, offset, saved_bh->b_folio,
+			offset, entry_size);
+		mark_buffer_dirty(entry_bh);
+		nilfs_palloc_commit_alloc_entry(dat, &req);
+		continue;
+
+abort_alloc_entry:
+		nilfs_palloc_abort_alloc_entry(dat, &req);
+	}
+
+	brelse(saved_bh);
+	brelse(entry_bh);
 }
 
 /**
@@ -377,6 +494,64 @@ int nilfs_dat_move(struct inode *dat, __u64 vblocknr, sector_t blocknr)
 	brelse(entry_bh);
 
 	return 0;
+}
+
+/**
+ * nilfs_dat_undo_move - undo the change to the block number
+ * @dat:      DAT file inode
+ * @vblocknr: virtual block number
+ *
+ * nilfs_dat_undo_move() restores the original physical block number for
+ * @vblocknr from the frozen DAT entry buffer in the shadow mapping, if such
+ * a saved buffer exists and is marked uptodate; otherwise, it does nothing.
+ */
+void nilfs_dat_undo_move(struct inode *dat, __u64 vblocknr)
+{
+	struct buffer_head *entry_bh, *saved_bh;
+	int ret;
+
+	if (WARN_ON_ONCE(!nilfs_doing_gc()))
+		return;
+
+	ret = nilfs_palloc_get_entry_block(dat, vblocknr, 0, &entry_bh);
+	if (ret < 0) {
+		if (unlikely(ret != -ENOENT)) {
+			nilfs_warn(dat->i_sb,
+				"%s: error %d loading the entry block for vblocknr = %llu",
+				__func__, ret, (unsigned long long)vblocknr);
+		}
+		return;
+	}
+
+	if (!buffer_nilfs_redirected(entry_bh))
+		goto release_entry_bh;
+
+	saved_bh = nilfs_mdt_get_frozen_buffer(dat, entry_bh);
+	if (!saved_bh)
+		goto release_entry_bh;
+
+	if (likely(buffer_uptodate(saved_bh))) {
+		struct nilfs_dat_entry *entry, *saved_entry;
+		__le64 cur_blocknr, orig_blocknr;
+		size_t offset;
+
+		offset = nilfs_palloc_entry_offset(dat, vblocknr, entry_bh);
+		entry = kmap_local_folio(entry_bh->b_folio, offset);
+		saved_entry = kmap_local_folio(saved_bh->b_folio, offset);
+		cur_blocknr = entry->de_blocknr;
+		entry->de_blocknr = orig_blocknr = saved_entry->de_blocknr;
+		kunmap_local(saved_entry);
+		kunmap_local(entry);
+		if (cur_blocknr != orig_blocknr) {
+			mark_buffer_dirty(entry_bh);
+			nilfs_mdt_mark_dirty(dat);
+		}
+	}
+
+	brelse(saved_bh);
+
+release_entry_bh:
+	brelse(entry_bh);
 }
 
 /**

@@ -107,8 +107,10 @@ static inline int nilfs_sc_cstage_get(struct nilfs_sc_info *sci)
 /* State flags of collection */
 #define NILFS_CF_NODE		0x0001	/* Collecting node blocks */
 #define NILFS_CF_IFILE_STARTED	0x0002	/* IFILE stage has started */
-#define NILFS_CF_SUFREED	0x0004	/* segment usages has been freed */
-#define NILFS_CF_HISTORY_MASK	(NILFS_CF_IFILE_STARTED | NILFS_CF_SUFREED)
+#define NILFS_CF_SUFREED	0x0004	/* segment usages have been freed */
+#define NILFS_CF_VBKFREED	0x0008	/* DAT entries have been freed */
+#define NILFS_CF_HISTORY_MASK	(NILFS_CF_IFILE_STARTED | NILFS_CF_SUFREED | \
+				 NILFS_CF_VBKFREED)
 
 /* Operations depending on the construction mode and file type */
 struct nilfs_sc_operations {
@@ -584,16 +586,18 @@ static int nilfs_segctor_add_file_block(struct nilfs_sc_info *sci,
 static int nilfs_collect_file_data(struct nilfs_sc_info *sci,
 				   struct buffer_head *bh, struct inode *inode)
 {
+	struct buffer_head *out_bh;
 	int err;
 
-	err = nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh);
+	err = nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh, &out_bh);
 	if (err < 0)
 		return err;
 
-	err = nilfs_segctor_add_file_block(sci, bh, inode,
+	err = nilfs_segctor_add_file_block(sci, out_bh, inode,
 					   sizeof(struct nilfs_binfo_v));
 	if (!err)
 		sci->sc_datablk_cnt++;
+	brelse(out_bh);
 	return err;
 }
 
@@ -601,15 +605,19 @@ static int nilfs_collect_file_node(struct nilfs_sc_info *sci,
 				   struct buffer_head *bh,
 				   struct inode *inode)
 {
-	return nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh);
+	return nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh, NULL);
 }
 
 static int nilfs_collect_file_bmap(struct nilfs_sc_info *sci,
 				   struct buffer_head *bh,
 				   struct inode *inode)
 {
+	int err;
+
 	WARN_ON(!buffer_dirty(bh));
-	return nilfs_segctor_add_file_block(sci, bh, inode, sizeof(__le64));
+	err = nilfs_segctor_add_file_block(sci, bh, inode, sizeof(__le64));
+	brelse(bh);
+	return err;
 }
 
 static void nilfs_write_file_data_binfo(struct nilfs_sc_info *sci,
@@ -641,24 +649,30 @@ static const struct nilfs_sc_operations nilfs_sc_file_ops = {
 static int nilfs_collect_dat_data(struct nilfs_sc_info *sci,
 				  struct buffer_head *bh, struct inode *inode)
 {
+	struct buffer_head *out_bh;
 	int err;
 
-	err = nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh);
+	err = nilfs_bmap_propagate(NILFS_I(inode)->i_bmap, bh, &out_bh);
 	if (err < 0)
 		return err;
 
-	err = nilfs_segctor_add_file_block(sci, bh, inode, sizeof(__le64));
+	err = nilfs_segctor_add_file_block(sci, out_bh, inode, sizeof(__le64));
 	if (!err)
 		sci->sc_datablk_cnt++;
+	brelse(out_bh);
 	return err;
 }
 
 static int nilfs_collect_dat_bmap(struct nilfs_sc_info *sci,
 				  struct buffer_head *bh, struct inode *inode)
 {
+	int err;
+
 	WARN_ON(!buffer_dirty(bh));
-	return nilfs_segctor_add_file_block(sci, bh, inode,
-					    sizeof(struct nilfs_binfo_dat));
+	err = nilfs_segctor_add_file_block(sci, bh, inode,
+					   sizeof(struct nilfs_binfo_dat));
+	brelse(bh);
+	return err;
 }
 
 static void nilfs_write_dat_data_binfo(struct nilfs_sc_info *sci,
@@ -930,8 +944,6 @@ static void nilfs_write_root_mdt_inode(struct inode *inode,
 	nilfs_write_inode_common(inode, raw_inode);
 
 	/* zero-fill unused portion of raw_inode */
-	raw_inode->i_xattr = 0;
-	raw_inode->i_pad = 0;
 	memset((void *)raw_inode + sizeof(*raw_inode), 0,
 	       nilfs->ns_inode_size - sizeof(*raw_inode));
 
@@ -1008,7 +1020,6 @@ static int nilfs_segctor_apply_buffers(struct nilfs_sc_info *sci,
 		list_for_each_entry_safe(bh, n, listp, b_assoc_buffers) {
 			list_del_init(&bh->b_assoc_buffers);
 			err = collect(sci, bh, inode);
-			brelse(bh);
 			if (unlikely(err))
 				goto dispose_buffers;
 		}
@@ -1111,6 +1122,7 @@ static int nilfs_segctor_scan_file_dsync(struct nilfs_sc_info *sci,
  * @nilfs:   nilfs object
  * @segnumv: array of segment numbers to be freed
  * @nsegs:   number of segments to be freed in @segnumv
+ * @subuf:   buffer for saving and restoring segment usage entries
  *
  * nilfs_free_segments() wraps nilfs_sufile_freev() and
  * nilfs_sufile_cancel_freev(), and edits the segment usage metadata file
@@ -1129,7 +1141,7 @@ static int nilfs_segctor_scan_file_dsync(struct nilfs_sc_info *sci,
  * * %-ENOMEM	- Insufficient memory available.
  */
 static int nilfs_free_segments(struct the_nilfs *nilfs, __u64 *segnumv,
-			       size_t nsegs)
+			size_t nsegs, void *subuf)
 {
 	size_t ndone;
 	int ret;
@@ -1137,10 +1149,11 @@ static int nilfs_free_segments(struct the_nilfs *nilfs, __u64 *segnumv,
 	if (!nsegs)
 		return 0;
 
-	ret = nilfs_sufile_freev(nilfs->ns_sufile, segnumv, nsegs, &ndone);
+	ret = nilfs_sufile_freev(nilfs->ns_sufile, segnumv, nsegs, &ndone,
+				subuf);
 	if (unlikely(ret)) {
 		nilfs_sufile_cancel_freev(nilfs->ns_sufile, segnumv, ndone,
-					  NULL);
+					NULL, subuf);
 		/*
 		 * If a segment usage of the segments to be freed is in a
 		 * hole block, nilfs_sufile_freev() will return -ENOENT.
@@ -1259,7 +1272,7 @@ static int nilfs_segctor_collect_blocks(struct nilfs_sc_info *sci, int mode)
 		fallthrough;
 	case NILFS_ST_SUFILE:
 		err = nilfs_free_segments(nilfs, sci->sc_freesegs,
-					  sci->sc_nfreesegs);
+					sci->sc_nfreesegs, sci->sc_subuf);
 		if (unlikely(err))
 			break;
 		sci->sc_stage.flags |= NILFS_CF_SUFREED;
@@ -1271,6 +1284,18 @@ static int nilfs_segctor_collect_blocks(struct nilfs_sc_info *sci, int mode)
 		nilfs_sc_cstage_inc(sci);
 		fallthrough;
 	case NILFS_ST_DAT:
+		if (sci->sc_nfreevblks > 0) {
+			size_t ndone;
+
+			err = nilfs_dat_freev(nilfs->ns_dat, sci->sc_freevblks,
+					sci->sc_nfreevblks, &ndone);
+			if (unlikely(err)) {
+				nilfs_dat_cancel_freev(nilfs->ns_dat,
+						sci->sc_freevblks, ndone);
+				break;
+			}
+			sci->sc_stage.flags |= NILFS_CF_VBKFREED;
+		}
  dat_stage:
 		err = nilfs_segctor_scan_file(sci, nilfs->ns_dat,
 					      &nilfs_sc_dat_ops);
@@ -1563,11 +1588,17 @@ static int nilfs_segctor_collect(struct nilfs_sc_info *sci,
 
 		nilfs_clear_logs(&sci->sc_segbufs);
 
+		if (sci->sc_stage.flags & NILFS_CF_VBKFREED) {
+			nilfs_dat_cancel_freev(nilfs->ns_dat,
+					sci->sc_freevblks, sci->sc_nfreevblks);
+			sci->sc_stage.flags &= ~NILFS_CF_VBKFREED;
+		}
+
 		if (sci->sc_stage.flags & NILFS_CF_SUFREED) {
 			err = nilfs_sufile_cancel_freev(nilfs->ns_sufile,
 							sci->sc_freesegs,
 							sci->sc_nfreesegs,
-							NULL);
+							NULL, sci->sc_subuf);
 			nilfs_sufile_warn_on_error(nilfs->ns_sufile, err);
 			sci->sc_stage.flags &= ~NILFS_CF_SUFREED;
 		}
@@ -1862,6 +1893,39 @@ static void nilfs_abort_logs(struct list_head *logs, int err)
 	nilfs_end_folio_io(fs_folio, err);
 }
 
+/**
+ * nilfs_cancel_block_relocation - cancel relocation of GC-targeted blocks
+ * @logs: list of segment buffers whose log write failed or was aborted
+ *
+ * nilfs_cancel_block_relocation() iterates through the payload buffers of
+ * each segment buffer in @logs (excluding the super root block) and calls
+ * nilfs_bmap_undo_assign() to revert the DAT mappings of blocks relocated
+ * by garbage collection.  This is necessary to prevent subsequent data reads
+ * or B-tree lookups from accessing unwritten block locations via the DAT
+ * after GC aborts on error and discards the cached GC inodes.
+ */
+static void nilfs_cancel_block_relocation(struct list_head *logs)
+{
+	struct nilfs_segment_buffer *segbuf;
+	struct buffer_head *bh;
+	struct inode *inode;
+
+	list_for_each_entry(segbuf, logs, sb_list) {
+		list_for_each_entry(bh, &segbuf->sb_payload_buffers,
+				    b_assoc_buffers) {
+			if (bh == segbuf->sb_super_root)
+				break;
+			inode = bh->b_folio->mapping->host;
+			/*
+			 * NILFS_I(inode)->i_bmap points to the primary inode's
+			 * bmap structure, whether the inode serves as a cache
+			 * for B-tree nodes or as the primary inode itself.
+			 */
+			nilfs_bmap_undo_assign(NILFS_I(inode)->i_bmap, bh);
+		}
+	}
+}
+
 static void nilfs_segctor_abort_construction(struct nilfs_sc_info *sci,
 					     struct the_nilfs *nilfs, int err)
 {
@@ -1876,6 +1940,13 @@ static void nilfs_segctor_abort_construction(struct nilfs_sc_info *sci,
 	if (list_empty(&logs))
 		return; /* if the first segment buffer preparation failed */
 
+	if (nilfs_doing_gc())
+		nilfs_cancel_block_relocation(&logs);
+
+	if (sci->sc_stage.flags & NILFS_CF_VBKFREED)
+		nilfs_dat_cancel_freev(nilfs->ns_dat, sci->sc_freevblks,
+				sci->sc_nfreevblks);
+
 	nilfs_cancel_segusage(&logs, nilfs->ns_sufile);
 	nilfs_free_incomplete_logs(&logs, nilfs);
 
@@ -1883,7 +1954,7 @@ static void nilfs_segctor_abort_construction(struct nilfs_sc_info *sci,
 		ret = nilfs_sufile_cancel_freev(nilfs->ns_sufile,
 						sci->sc_freesegs,
 						sci->sc_nfreesegs,
-						NULL);
+						NULL, sci->sc_subuf);
 		nilfs_sufile_warn_on_error(nilfs->ns_sufile, ret);
 	}
 
@@ -2519,10 +2590,24 @@ int nilfs_clean_segments(struct super_block *sb, struct nilfs_argv *argv,
 	struct nilfs_transaction_info ti;
 	int err;
 	size_t i, nfreesegs = argv[4].v_nmembs;
+	size_t susz = NILFS_MDT(nilfs->ns_sufile)->mi_entry_size;
 	__u64 *segnumv = kbufs[4];
+	void *subuf = NULL;
+	unsigned int retries = 0;
 
 	if (unlikely(!sci))
 		return -EROFS;
+
+	if (likely(nfreesegs > 0)) {
+		size_t bytes;
+
+		if (check_mul_overflow(nfreesegs, susz, &bytes))
+			return -EINVAL;
+
+		subuf = kvzalloc(bytes, GFP_KERNEL);
+		if (unlikely(!subuf))
+			return -ENOMEM;
+	}
 
 	nilfs_transaction_lock(sb, &ti, 1);
 
@@ -2557,6 +2642,9 @@ int nilfs_clean_segments(struct super_block *sb, struct nilfs_argv *argv,
 
 	sci->sc_freesegs = kbufs[4];
 	sci->sc_nfreesegs = argv[4].v_nmembs;
+	sci->sc_freevblks = kbufs[2];
+	sci->sc_nfreevblks = argv[2].v_nmembs;
+	sci->sc_subuf = subuf;
 	list_splice_tail_init(&nilfs->ns_gc_inodes, &sci->sc_gc_inodes);
 
 	for (;;) {
@@ -2568,7 +2656,13 @@ int nilfs_clean_segments(struct super_block *sb, struct nilfs_argv *argv,
 
 		nilfs_warn(sb, "error %d cleaning segments", err);
 
-		if (unlikely(err == -EROFS))
+		/*
+		 * Although the log writer should not have any paths returning
+		 * retryable errors (-EAGAIN or -EBUSY), keep a bounded retry
+		 * path conservatively.
+		 */
+		if ((err != -EAGAIN && err != -EBUSY) ||
+			retries++ >= NILFS_GC_RETRY_LIMIT)
 			goto out_unlock;
 
 		set_current_state(TASK_INTERRUPTIBLE);
@@ -2586,11 +2680,16 @@ int nilfs_clean_segments(struct super_block *sb, struct nilfs_argv *argv,
 	}
 
  out_unlock:
+	sci->sc_subuf = NULL;
+	sci->sc_freevblks = NULL;
+	sci->sc_nfreevblks = 0;
 	sci->sc_freesegs = NULL;
 	sci->sc_nfreesegs = 0;
+	list_splice_tail_init(&sci->sc_gc_inodes, &nilfs->ns_gc_inodes);
 	nilfs_mdt_clear_shadow_map(nilfs->ns_dat);
  bail_unlock:
 	nilfs_transaction_unlock(sb);
+	kvfree(subuf);
 	return err;
 }
 
