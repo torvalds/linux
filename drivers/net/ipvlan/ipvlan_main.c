@@ -1046,12 +1046,14 @@ static int ipvlan_add_addr4(struct ipvl_dev *ipvlan, struct in_addr *ip4_addr)
 	int ret = -EINVAL;
 
 	spin_lock_bh(&ipvlan->port->addrs_lock);
-	if (ipvlan_addr_busy(ipvlan->port, ip4_addr, false))
+	if (!ipvlan_addr_busy(ipvlan->port, ip4_addr, false))
+		ret = ipvlan_add_addr(ipvlan, ip4_addr, false);
+	else if (ipvlan_find_addr(ipvlan, ip4_addr, false))
+		ret = 0;
+	else
 		netif_err(ipvlan, ifup, ipvlan->dev,
 			  "Failed to add IPv4=%pI4 on %s intf.\n",
 			  ip4_addr, ipvlan->dev->name);
-	else
-		ret = ipvlan_add_addr(ipvlan, ip4_addr, false);
 	spin_unlock_bh(&ipvlan->port->addrs_lock);
 	return ret;
 }
@@ -1067,6 +1069,7 @@ static int ipvlan_addr4_event(struct notifier_block *unused,
 	struct in_ifaddr *if4 = (struct in_ifaddr *)ptr;
 	struct net_device *dev = (struct net_device *)if4->ifa_dev->dev;
 	struct ipvl_dev *ipvlan = netdev_priv(dev);
+	struct in_ifaddr *other;
 	struct in_addr ip4_addr;
 
 	if (!ipvlan_is_valid_dev(dev))
@@ -1074,13 +1077,19 @@ static int ipvlan_addr4_event(struct notifier_block *unused,
 
 	switch (event) {
 	case NETDEV_UP:
-		ip4_addr.s_addr = if4->ifa_address;
+		ip4_addr.s_addr = if4->ifa_local;
 		if (ipvlan_add_addr4(ipvlan, &ip4_addr))
 			return NOTIFY_BAD;
 		break;
 
 	case NETDEV_DOWN:
-		ip4_addr.s_addr = if4->ifa_address;
+		if (!if4->ifa_dev->dead) {
+			in_dev_for_each_ifa_rtnl(other, if4->ifa_dev) {
+				if (other->ifa_local == if4->ifa_local)
+					return NOTIFY_OK;
+			}
+		}
+		ip4_addr.s_addr = if4->ifa_local;
 		ipvlan_del_addr4(ipvlan, &ip4_addr);
 		break;
 	}
@@ -1102,7 +1111,8 @@ static int ipvlan_addr4_validator_event(struct notifier_block *unused,
 	switch (event) {
 	case NETDEV_UP:
 		spin_lock_bh(&ipvlan->port->addrs_lock);
-		if (ipvlan_addr_busy(ipvlan->port, &ivi->ivi_addr, false)) {
+		if (ipvlan_addr_busy(ipvlan->port, &ivi->ivi_addr, false) &&
+		    !ipvlan_find_addr(ipvlan, &ivi->ivi_addr, false)) {
 			NL_SET_ERR_MSG(ivi->extack,
 				       "Address already assigned to an ipvlan device");
 			ret = notifier_from_errno(-EADDRINUSE);
