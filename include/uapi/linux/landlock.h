@@ -613,13 +613,11 @@ struct landlock_capability_attr {
  * operation is allowed only if each handled permission independently allows it.
  * See Documentation/userspace-api/landlock.rst.
  *
- * - %LANDLOCK_PERMISSION_NAMESPACE_USE: Restrict the use of specific namespace
- *   types: creation (:manpage:`unshare(2)`, :manpage:`clone(2)`,
- *   :manpage:`clone3(2)`), joining (:manpage:`setns(2)`), and acquiring an fd
- *   reference (:manpage:`open_tree(2)`, :manpage:`fsmount(2)`).  A process in a
- *   Landlock domain that handles this permission is denied from using namespace
- *   types that are not explicitly allowed by a %LANDLOCK_RULE_NAMESPACE rule.
- *   Support added in Landlock ABI version 12.
+ * - %LANDLOCK_PERMISSION_NAMESPACE_USE: Restrict namespace creation and
+ *   reassociation (:manpage:`setns(2)`) by type.  This covers creation that
+ *   returns a file descriptor without reassociating the caller.  A domain that
+ *   handles this permission denies these operations for types not allowed by a
+ *   %LANDLOCK_RULE_NAMESPACE rule.  Support added in Landlock ABI version 12.
  * - %LANDLOCK_PERMISSION_CAPABILITY_USE: Restrict the use of specific Linux
  *   capabilities.  A process in a Landlock domain that handles this permission
  *   is denied from exercising capabilities that are not explicitly allowed by a

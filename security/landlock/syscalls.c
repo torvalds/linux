@@ -212,8 +212,11 @@ const int landlock_abi_version = 12;
  *
  * Return: The ruleset file descriptor on success, the Landlock ABI version if
  * %LANDLOCK_CREATE_RULESET_VERSION is set, the errata value if
- * %LANDLOCK_CREATE_RULESET_ERRATA is set, or -errno on failure.  Possible
- * returned errors are:
+ * %LANDLOCK_CREATE_RULESET_ERRATA is set, or -errno on failure.
+ *
+ * For the returned ruleset, the ``FD_CLOEXEC`` flag is set.
+ *
+ * Possible returned errors are:
  *
  * - %EOPNOTSUPP: Landlock is supported by the kernel but disabled at boot time;
  * - %EINVAL: unknown @flags, access, scope, or permission, or too small @size;
@@ -222,7 +225,12 @@ const int landlock_abi_version = 12;
  *   scoped;
  * - %E2BIG: @attr or @size inconsistencies;
  * - %EFAULT: @attr or @size inconsistencies;
- * - %ENOMSG: all handled access, scope, and permission fields are empty.
+ * - %ENOMSG: all handled access, scope, and permission fields are empty;
+ * - %ENOMEM: Out of memory;
+ * - %EMFILE: The per-process limit on the number of open file descriptors
+ *   has been reached;
+ * - %ENFILE: The system-wide limit on the total number of open files has
+ *   been reached.
  *
  * .. kernel-doc:: include/uapi/linux/landlock.h
  *     :identifiers: landlock_create_ruleset_flags
@@ -654,7 +662,10 @@ static int add_rule_capability(struct landlock_ruleset *const ruleset,
  * - %EBADFD: @ruleset_fd is not a ruleset file descriptor, or a member of
  *   @rule_attr is not the expected file descriptor type;
  * - %EPERM: @ruleset_fd has no write access to the underlying ruleset;
- * - %EFAULT: @rule_attr was not a valid address.
+ * - %EFAULT: @rule_attr was not a valid address;
+ * - %E2BIG: Adding a new rule would exceed the maximum number of rules in
+ *   the ruleset (currently 2^32 - 1);
+ * - %ENOMEM: Out of memory.
  *
  * .. kernel-doc:: include/uapi/linux/landlock.h
  *     :identifiers: landlock_add_rule_flags
@@ -725,7 +736,8 @@ SYSCALL_DEFINE4(landlock_add_rule, const int, ruleset_fd,
  *   is not running with no_new_privs and doesn't have %CAP_SYS_ADMIN in its
  *   namespace.
  * - %E2BIG: The maximum number of stacked rulesets is reached for the current
- *   thread.
+ *   thread;
+ * - %ENOMEM: Out of memory.
  *
  * .. kernel-doc:: include/uapi/linux/landlock.h
  *     :identifiers: landlock_restrict_self_flags

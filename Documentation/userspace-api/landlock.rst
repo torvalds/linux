@@ -3,12 +3,14 @@
 .. Copyright © 2019-2020 ANSSI
 .. Copyright © 2021-2022 Microsoft Corporation
 
-=====================================
-Landlock: unprivileged access control
-=====================================
+.. _landlock-unprivileged-access-control:
+
+==========================
+Landlock: Sandboxing guide
+==========================
 
 :Author: Mickaël Salaün
-:Date: November 2026
+:Date: December 2026
 
 The goal of Landlock is to enable restriction of ambient rights (e.g. global
 filesystem or network access) for a set of processes.  Because Landlock
@@ -25,6 +27,19 @@ Developers can also easily check for Landlock support with a
 :ref:`related system call <landlock_abi_versions>`.
 If Landlock is not currently supported, we need to
 :ref:`configure the kernel appropriately <kernel_support>`.
+
+Landlock libraries
+==================
+
+When using Landlock from Rust or Go, we strongly recommend the `Landlock
+crate <https://crates.io/crates/landlock>`_ or the `Go Landlock package
+<https://pkg.go.dev/github.com/landlock-lsm/go-landlock/landlock>`_ rather
+than calling the system calls directly.  The Landlock team maintains these
+libraries and tests them across kernel versions.  They simplify sandbox setup
+and help it work across kernels that support different Landlock features.
+
+See the library documentation for examples.  For guidance on handling
+differences between kernel versions, see `Backward and forward compatibility`_.
 
 Landlock rules
 ==============
@@ -101,13 +116,8 @@ to be explicit about the denied-by-default access rights.
             LANDLOCK_PERMISSION_CAPABILITY_USE,
     };
 
-Because we may not know which kernel version an application will be executed
-on, it is safer to follow a best-effort security approach.  Indeed, we
-should try to protect users as much as possible whatever the kernel they are
-using.
-
 To be compatible with older Linux versions, we detect the available Landlock ABI
-version, and only use the available subset of access rights:
+version and filter out unsupported ruleset features:
 
 .. code-block:: c
 
@@ -284,11 +294,10 @@ process can call :manpage:`chroot(2)` inside a user namespace):
         err = landlock_add_rule(ruleset_fd, LANDLOCK_RULE_CAPABILITY,
                                 &cap_attr, 0);
 
-For namespace access-control, we can add rules that allow using specific
-namespace types (see :manpage:`namespaces(7)` for the list of ``CLONE_NEW*``
-values): creating them via :manpage:`unshare(2)` / :manpage:`clone(2)` /
-:manpage:`clone3(2)`, joining them via :manpage:`setns(2)`, or acquiring an fd
-reference via :manpage:`open_tree(2)` / :manpage:`fsmount(2)`.  For instance,
+For namespace access-control, we can add rules that allow creating or
+reassociating with namespaces of specific types (see :manpage:`namespaces(7)`
+for the list of ``CLONE_NEW*`` values).  Creation is covered even when it
+returns a file descriptor without making the caller a member.  For instance,
 to allow creating user namespaces (which grants all capabilities inside the new
 namespace):
 
@@ -388,10 +397,18 @@ The current thread is now ready to sandbox itself with the ruleset.
 
 If the ``landlock_restrict_self`` system call succeeds, the current thread is
 now restricted and this policy will be enforced on all its subsequently created
-children as well.  Once a thread is landlocked, there is no way to remove its
-security policy; only adding more restrictions is allowed.  These threads are
-now in a new Landlock domain, which is a merger of their parent one (if any)
-with the new ruleset.
+children as well.  Enforcing another ruleset can only add restrictions to the
+calling thread's own policy.  These threads are now in a new Landlock domain,
+which is a merger of their parent one (if any) with the new ruleset.
+
+.. warning::
+
+   Without ``LANDLOCK_RESTRICT_SELF_TSYNC``, enforcing a ruleset leaves
+   existing sibling threads' Landlock policies unchanged.  To sandbox the
+   whole process, use thread synchronization when available (see
+   sys_landlock_restrict_self()), or enforce the ruleset before creating other
+   threads.  Successful thread synchronization replaces sibling policies with
+   the caller's resulting policy rather than adding a layer to theirs.
 
 Full working code can be found in `samples/landlock/sandboxer.c`_.
 
@@ -525,25 +542,23 @@ rights (``handled_access_*``) or cross-domain scopes (``scoped``), per-category
 permissions constrain the sandboxed process's own use of these enums; members
 not allowed by a rule are denied by default.
 
-``LANDLOCK_PERMISSION_NAMESPACE_USE`` gates *acquisition of access* to
-namespaces: creation via :manpage:`unshare(2)` / :manpage:`clone(2)`
-/ :manpage:`clone3(2)`, entry via :manpage:`setns(2)`, and fd-reference
-acquisition via :manpage:`open_tree(2)` / :manpage:`fsmount(2)`.  Namespaces
-the process is already a member of when the domain is enforced are implicitly
-allowed (the process could not continue running otherwise); rules describe
-which new namespace types the process may acquire.
+``LANDLOCK_PERMISSION_NAMESPACE_USE`` restricts which namespace types a
+process may create or reassociate with.  It covers creation even when the
+caller does not join the new namespace, but does not restrict opening an
+existing namespace.  Enforcing this permission does not revoke existing
+namespace membership.
+
 ``LANDLOCK_PERMISSION_CAPABILITY_USE`` gates the exercise of capabilities
 after the domain is enforced, regardless
 of how the capability was obtained (inherited credentials, ``CLONE_NEWUSER``
-grant, ``setuid``/file-cap-bearing :manpage:`execve(2)`, etc.).  Configuring
-both together restricts what privileges are available *and* the namespaces in
-which they take effect, which matters because user namespace creation has no
-capability check and grants all capabilities within the new namespace: gating
-only one of the two leaves a kernel attack-surface widening path open.  When a
-domain handles both permissions, an operation is allowed only if each
-independently allows it: :manpage:`unshare(2)` with ``CLONE_NEWNET`` then
-requires both a rule allowing ``CLONE_NEWNET`` and a rule allowing
-``CAP_SYS_ADMIN``.
+grant, ``setuid``/file-cap-bearing :manpage:`execve(2)`, etc.).
+
+Together, the namespace and capability permissions limit reachable kernel code
+by restricting namespace creation and reassociation separately from capability
+exercise.  An operation must be allowed by every handled permission that
+applies to it.  For example, when both of these permissions are handled,
+:manpage:`unshare(2)` with ``CLONE_NEWNET`` requires rules allowing both
+``CLONE_NEWNET`` and ``CAP_SYS_ADMIN``.
 
 ``LANDLOCK_PERMISSION_CAPABILITY_USE`` complements :manpage:`prctl(2)`
 ``PR_SET_NO_NEW_PRIVS`` but does not replace it.  ``PR_SET_NO_NEW_PRIVS``
@@ -579,25 +594,21 @@ effect, so a rule compiled against future kernel headers loads without error on
 older kernels.  Future kernels gain new members denied by default until a rule
 explicitly allows them.
 
-The single ``LANDLOCK_PERMISSION_NAMESPACE_USE`` bit gates every kernel path
-that grants the calling process access to a namespace of the controlled types,
-whether by becoming a member of the namespace or by holding a file descriptor
-that references it.  The covered syscall paths are:
+Examples of covered namespace creation and reassociation operations include:
 
-* :manpage:`unshare(2)` with ``CLONE_NEW*``: the caller becomes a member of a
-  newly-created namespace.
-* :manpage:`clone(2)` (or :manpage:`clone3(2)`) with ``CLONE_NEW*``: the
-  child becomes a member of a newly-created namespace.
-* :manpage:`setns(2)`: the caller becomes a member of an existing namespace
-  referenced by file descriptor.
+* :manpage:`unshare(2)` with ``CLONE_NEW*``: creates namespaces for the caller.
+* :manpage:`clone(2)` (or :manpage:`clone3(2)`) with ``CLONE_NEW*``: creates
+  namespaces for the child.
+* :manpage:`setns(2)`: requests reassociation with one or more existing
+  namespaces.
 * :manpage:`open_tree(2)` with ``OPEN_TREE_NAMESPACE``: the caller obtains a
   file descriptor referring to a newly-created mount namespace.
 * :manpage:`open_tree(2)` with ``OPEN_TREE_CLONE``: the caller obtains a file
-  descriptor referring to a newly-created anonymous mount namespace.
+  descriptor for a detached mount in a new anonymous mount namespace.
 * :manpage:`fsmount(2)` with ``FSMOUNT_NAMESPACE``: the caller obtains a file
   descriptor referring to a newly-created mount namespace.
 * :manpage:`fsmount(2)` (default): the caller obtains a file descriptor
-  referring to a newly-created anonymous mount namespace.
+  for a detached mount in a new anonymous mount namespace.
 
 Anonymous mount namespaces (created by ``open_tree(OPEN_TREE_CLONE)`` and the
 default :manpage:`fsmount(2)`) are intentionally covered by the bit even though
@@ -669,6 +680,8 @@ for writing, sidestepping the ``LANDLOCK_ACCESS_FS_TRUNCATE`` right.
 
 The truncate right is associated with the opened file (see below).
 
+.. _landlock-fd-rights:
+
 Rights associated with file descriptors
 ---------------------------------------
 
@@ -688,6 +701,33 @@ both before and after the enforcement.  It is also possible to pass such file
 descriptors between processes, keeping their Landlock properties, even when some
 of the involved processes do not have an enforced Landlock ruleset.
 
+.. _landlock-io-uring-credentials:
+
+Sharing io_uring rings
+----------------------
+
+A thread that can submit work to an :manpage:`io_uring(7)` ring may be able to
+use credentials already saved on that ring.  This can let it perform new
+operations that its own Landlock domain would deny, without changing that
+domain.  Do not share a ring with threads (or processes) that should not be
+able to use those credentials.
+
+``IORING_REGISTER_PERSONALITY`` saves the registering thread's
+credentials as a personality on the ring.  Threads submitting to the
+ring can select a registered personality in the submission queue entry.
+
+With ``IORING_SETUP_SQPOLL``, the polling thread uses the credentials
+saved at ring creation when submitting requests, even if no personality
+is selected.
+
+Enforce the intended policy before creating an SQPOLL ring or registering a
+personality, so it applies to the thread whose credentials are saved.  Later
+restrictions do not update the saved credentials.
+
+For deliberate delegation, a sandboxed thread can let another thread open a
+file on its behalf using a registered personality.  Applicable Landlock
+checks on that open use the domain saved at registration.
+
 Compatibility
 =============
 
@@ -701,12 +741,15 @@ handled access rights explicit enables the kernel and user space to have a clear
 contract with each other.  This is required to make sure sandboxing will not
 get stricter with a system update, which could break applications.
 
+Because we may not know which kernel version an application will be executed
+on, it is safer to follow a best-effort security approach.  Indeed, we
+should try to protect users as much as possible whatever the kernel they are
+using.  Use strict enforcement only when specific restrictions must be in place
+before proceeding.
+
 Developers can subscribe to the `Landlock mailing list
 <https://subspace.kernel.org/lists.linux.dev.html>`_ to knowingly update and
-test their applications with the latest available features.  In the interest of
-users, and because they may use different kernel versions, it is strongly
-encouraged to follow a best-effort security approach by checking the Landlock
-ABI version at runtime and only enforcing the supported features.
+test their applications with the latest available features.
 
 .. _landlock_abi_versions:
 
@@ -1047,12 +1090,12 @@ permission flag and ``LANDLOCK_RULE_CAPABILITY`` rule type.
 Namespace (ABI < 12)
 --------------------
 
-Starting with the Landlock ABI version 12, it is possible to restrict namespace
-use (see :manpage:`namespaces(7)`) across creation (:manpage:`unshare(2)`,
-:manpage:`clone(2)`, :manpage:`clone3(2)`), entry (:manpage:`setns(2)`), and
-fd-reference acquisition (:manpage:`open_tree(2)`, :manpage:`fsmount(2)`) with
-the new ``LANDLOCK_PERMISSION_NAMESPACE_USE`` permission flag and
-``LANDLOCK_RULE_NAMESPACE`` rule type.
+Starting with the Landlock ABI version 12, the
+``LANDLOCK_PERMISSION_NAMESPACE_USE`` permission flag and
+``LANDLOCK_RULE_NAMESPACE`` rule type restrict namespace creation and
+reassociation (:manpage:`setns(2)`) by namespace type (see
+:manpage:`namespaces(7)`).  Creation is covered even when it returns a file
+descriptor without reassociating the caller.
 
 .. _kernel_support:
 
