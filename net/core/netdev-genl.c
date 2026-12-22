@@ -891,14 +891,20 @@ nla_put_failure:
 	return -EMSGSIZE;
 }
 
+static int netdev_nl_qstats_check(struct net_device *netdev)
+{
+	if (!netdev || !netif_device_present(netdev))
+		return -ENODEV;
+	if (!netdev->stat_ops)
+		return -EOPNOTSUPP;
+	return 0;
+}
+
 static int
 netdev_nl_qstats_get_dump_one(struct net_device *netdev, unsigned int scope,
 			      struct sk_buff *skb, const struct genl_info *info,
 			      struct netdev_nl_dump_ctx *ctx)
 {
-	if (!netdev->stat_ops)
-		return 0;
-
 	switch (scope) {
 	case 0:
 		return netdev_nl_stats_by_netdev(netdev, skb, info);
@@ -931,20 +937,15 @@ int netdev_nl_qstats_get_dumpit(struct sk_buff *skb,
 
 	if (ifindex) {
 		netdev = netdev_get_by_index_lock_ops_compat(net, ifindex);
-		if (!netdev) {
+		err = netdev_nl_qstats_check(netdev);
+		if (err)
 			NL_SET_BAD_ATTR(info->extack,
 					info->attrs[NETDEV_A_QSTATS_IFINDEX]);
-			return -ENODEV;
-		}
-		if (netdev->stat_ops) {
+		else
 			err = netdev_nl_qstats_get_dump_one(netdev, scope, skb,
 							    info, ctx);
-		} else {
-			NL_SET_BAD_ATTR(info->extack,
-					info->attrs[NETDEV_A_QSTATS_IFINDEX]);
-			err = -EOPNOTSUPP;
-		}
-		netdev_unlock_ops_compat(netdev);
+		if (netdev)
+			netdev_unlock_ops_compat(netdev);
 		return err;
 	}
 
@@ -955,6 +956,9 @@ int netdev_nl_qstats_get_dumpit(struct sk_buff *skb,
 			ctx->rxq_idx = 0;
 			ctx->txq_idx = 0;
 		}
+		if (netdev_nl_qstats_check(netdev))
+			continue;
+
 		err = netdev_nl_qstats_get_dump_one(netdev, scope, skb,
 						    info, ctx);
 		if (err < 0)
