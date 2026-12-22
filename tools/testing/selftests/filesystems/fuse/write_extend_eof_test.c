@@ -268,7 +268,7 @@ static void *server_thread(void *arg)
 		case FUSE_FORGET:
 			break;
 		default:
-			reply(s->fd, ih->unique, -EOPNOTSUPP, NULL, 0);
+			reply(s->fd, ih->unique, -ENOSYS, NULL, 0);
 			break;
 		}
 	}
