@@ -8,23 +8,89 @@
 / {
 	gpio_keys {
 		compatible = "gpio-keys";
-		#address-cells = <1>;
-		#size-cells = <0>;
-		vdd-supply = <&ab8500_ldo_aux1_reg>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&prox_stuib_mode>, <&hall_stuib_mode>;
 
-		button@139 {
+		button-139 {
 			/* Proximity sensor */
 			gpios = <&gpio6 25 GPIO_ACTIVE_HIGH>;
 			linux,code = <11>; /* SW_FRONT_PROXIMITY */
 			label = "SFH7741 Proximity Sensor";
 		};
-		button@145 {
+		button-145 {
 			/* Hall sensor */
 			gpios = <&gpio4 17 GPIO_ACTIVE_HIGH>;
 			linux,code = <0>; /* SW_LID */
 			label = "HED54XXU11 Hall Effect Sensor";
+		};
+	};
+
+	pinctrl {
+		/* Pull up this GPIO pin */
+		stmpe {
+			stmpe_stuib_mode: stmpe_stuib {
+				stuib_cfg {
+					pins = "GPIO218_AH11";
+					ste,config = <&gpio_in_pu>;
+				};
+			};
+		};
+		prox {
+			prox_stuib_mode: prox_stuib {
+				stuib_cfg {
+					pins = "GPIO217_AH12";
+					ste,config = <&gpio_in_pu>;
+				};
+			};
+		};
+		hall {
+			hall_stuib_mode: stuib_tvk {
+				stuib_cfg {
+					pins = "GPIO145_C13";
+					ste,config = <&gpio_in_pu>;
+				};
+			};
+		};
+		accelerometer {
+			accel_stuib_mode: accel_stuib {
+				/* Accelerometer interrupt lines 1 & 2 */
+				stuib_cfg {
+					pins = "GPIO82_C1", "GPIO83_D3";
+					ste,config = <&gpio_in_pu>;
+				};
+			};
+		};
+		magnetometer {
+			magneto_stuib_mode: magneto_stuib {
+				/* Magnetometer uses GPIO 31 and 32, pull these up/down respectively */
+				stuib_cfg1 {
+					pins = "GPIO31_V3";
+					ste,config = <&gpio_in_pu>;
+				};
+				stuib_cfg2 {
+					pins = "GPIO32_V2";
+					ste,config = <&gpio_in_pd>;
+				};
+			};
+		};
+		touch {
+			touch_rohm_mode: touch_rohm {
+				/*
+				 * ROHM touch screen uses GPIO 143 for
+				 * RST1, GPIO 146 for RST2 and
+				 * GPIO 67 for interrupts. Pull-up
+				 * the IRQ line and drive both
+				 * reset signals low.
+				 */
+				stuib_cfg1 {
+					pins = "GPIO143_D12", "GPIO146_D13";
+					ste,config = <&gpio_out_lo>;
+				};
+				stuib_cfg2 {
+					pins = "GPIO67_G2";
+					ste,config = <&gpio_in_pu>;
+				};
+			};
 		};
 	};
 
@@ -91,8 +157,8 @@
 				/* Magnetometer */
 				compatible = "asahi-kasei,ak8974";
 				reg = <0x0f>;
-				vdd-supply = <&ab8500_ldo_aux1_reg>;
-				vddio-supply = <&buck_vio18>;
+				avdd-supply = <&ab8500_ldo_aux1_reg>;
+				dvdd-supply = <&buck_vio18>;
 				pinctrl-names = "default";
 				pinctrl-0 = <&magneto_stuib_mode>;
 				interrupt-parent = <&gpio1>;
@@ -126,80 +192,11 @@
 			};
 		};
 
-		pinctrl {
-			/* Pull up this GPIO pin */
-			stmpe {
-				stmpe_stuib_mode: stmpe_stuib {
-					stuib_cfg {
-						ste,pins = "GPIO218_AH11";
-						ste,config = <&gpio_in_pu>;
-					};
-				};
-			};
-			prox {
-				prox_stuib_mode: prox_stuib {
-					stuib_cfg {
-						pins = "GPIO217_AH12";
-						ste,config = <&gpio_in_pu>;
-					};
-				};
-			};
-			hall {
-				hall_stuib_mode: stuib_tvk {
-					stuib_cfg {
-						pins = "GPIO145_C13";
-						ste,config = <&gpio_in_pu>;
-					};
-				};
-			};
-			accelerometer {
-				accel_stuib_mode: accel_stuib {
-					/* Accelerometer interrupt lines 1 & 2 */
-					stuib_cfg {
-						pins = "GPIO82_C1", "GPIO83_D3";
-						ste,config = <&gpio_in_pu>;
-					};
-				};
-			};
-			magnetometer {
-				magneto_stuib_mode: magneto_stuib {
-					/* Magnetometer uses GPIO 31 and 32, pull these up/down respectively */
-					stuib_cfg1 {
-						pins = "GPIO31_V3";
-						ste,config = <&gpio_in_pu>;
-					};
-					stuib_cfg2 {
-						pins = "GPIO32_V2";
-						ste,config = <&gpio_in_pd>;
-					};
-				};
-			};
-			touch {
-				touch_rohm_mode: touch_rohm {
-					/*
-					 * ROHM touch screen uses GPIO 143 for
-					 * RST1, GPIO 146 for RST2 and
-					 * GPIO 67 for interrupts. Pull-up
-					 * the IRQ line and drive both
-					 * reset signals low.
-					 */
-					stuib_cfg1 {
-						pins = "GPIO143_D12", "GPIO146_D13";
-						ste,config = <&gpio_out_lo>;
-					};
-					stuib_cfg2 {
-						pins = "GPIO67_G2";
-						ste,config = <&gpio_in_pu>;
-					};
-				};
-			};
-		};
-
 		mcde@a0350000 {
 			status = "okay";
 
 			dsi@a0351000 {
-				panel {
+				panel@0 {
 					compatible = "samsung,s6d16d0";
 					reg = <0>;
 					vdd1-supply = <&ab8500_ldo_aux1_reg>;

@@ -47,7 +47,7 @@
 			reg = <0>;
 			reset-gpios = <&porta 28 GPIO_ACTIVE_LOW>;
 			reset-assert-us = <10000>;
-			reset-deassert-us = <10000>;
+			reset-deassert-us = <50000>;
 			rx-internal-delay-ps = <2050>;
 		};
 	};

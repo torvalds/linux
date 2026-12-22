@@ -9,23 +9,84 @@
 / {
 	gpio_keys {
 		compatible = "gpio-keys";
-		#address-cells = <1>;
-		#size-cells = <0>;
-		vdd-supply = <&ab8500_ldo_aux1_reg>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&prox_tvk_mode>, <&hall_tvk_mode>;
 
-		button@139 {
+		button-139 {
 			/* Proximity sensor */
 			gpios = <&gpio6 25 GPIO_ACTIVE_HIGH>;
 			linux,code = <11>; /* SW_FRONT_PROXIMITY */
 			label = "SFH7741 Proximity Sensor";
 		};
-		button@145 {
+		button-145 {
 			/* Hall sensor */
 			gpios = <&gpio4 17 GPIO_ACTIVE_HIGH>;
 			linux,code = <0>; /* SW_LID */
 			label = "HED54XXU11 Hall Effect Sensor";
+		};
+	};
+
+	pinctrl {
+		prox {
+			prox_tvk_mode: prox_tvk {
+				tvk_cfg {
+					pins = "GPIO217_AH12";
+					ste,config = <&gpio_in_pu>;
+				};
+			};
+		};
+		hall {
+			hall_tvk_mode: hall_tvk {
+				tvk_cfg {
+					pins = "GPIO145_C13";
+					ste,config = <&gpio_in_pu>;
+				};
+			};
+		};
+		tc35893 {
+			/* IRQ from the TC35893 */
+			tc35893_tvk_mode: tc35893_tvk {
+				tvk_cfg {
+					pins = "GPIO218_AH11";
+					ste,config = <&gpio_in_pu>;
+				};
+			};
+		};
+		accelerometer {
+			accel_tvk_mode: accel_tvk {
+				/* Accelerometer interrupt lines 1 & 2 */
+				tvk_cfg {
+					pins = "GPIO82_C1", "GPIO83_D3";
+					ste,config = <&gpio_in_pd>;
+				};
+			};
+		};
+		gyroscope {
+			/*
+			 * These lines are shared between Gyroscope l3g400dh
+			 * and AK8974 magnetometer.
+			 */
+			gyro_magn_tvk_mode: gyro_magn_tvk {
+				 /* GPIO 31 used for INT pull down the line */
+				tvk_cfg1 {
+					pins = "GPIO31_V3";
+					ste,config = <&gpio_in_pd>;
+				};
+				/* GPIO 32 used for DRDY, pull this down */
+				tvk_cfg2 {
+					pins = "GPIO32_V2";
+					ste,config = <&gpio_in_pd>;
+				};
+			};
+		};
+		synaptics {
+			synaptics_tvk_mode: synaptics_tvk {
+				/* Touchscreen uses GPIO 84 */
+				tvk_cfg1 {
+					pins = "GPIO84_C2";
+					ste,config = <&gpio_in_pu>;
+				};
+			};
 		};
 	};
 
@@ -214,74 +275,11 @@
 			status = "okay";
 
 			dsi@a0351000 {
-				panel {
+				panel@0 {
 					compatible = "samsung,s6d16d0";
 					reg = <0>;
 					vdd1-supply = <&ab8500_ldo_aux1_reg>;
 					reset-gpios = <&gpio2 1 GPIO_ACTIVE_LOW>;
-				};
-			};
-		};
-		pinctrl {
-			prox {
-				prox_tvk_mode: prox_tvk {
-					tvk_cfg {
-						pins = "GPIO217_AH12";
-						ste,config = <&gpio_in_pu>;
-					};
-				};
-			};
-			hall {
-				hall_tvk_mode: hall_tvk {
-					tvk_cfg {
-						pins = "GPIO145_C13";
-						ste,config = <&gpio_in_pu>;
-					};
-				};
-			};
-			tc35893 {
-				/* IRQ from the TC35893 */
-				tc35893_tvk_mode: tc35893_tvk {
-					tvk_cfg {
-						pins = "GPIO218_AH11";
-						ste,config = <&gpio_in_pu>;
-					};
-				};
-			};
-			accelerometer {
-				accel_tvk_mode: accel_tvk {
-					/* Accelerometer interrupt lines 1 & 2 */
-					tvk_cfg {
-						pins = "GPIO82_C1", "GPIO83_D3";
-						ste,config = <&gpio_in_pd>;
-					};
-				};
-			};
-			gyroscope {
-				/*
-				 * These lines are shared between Gyroscope l3g400dh
-				 * and AK8974 magnetometer.
-				 */
-				gyro_magn_tvk_mode: gyro_magn_tvk {
-					 /* GPIO 31 used for INT pull down the line */
-					tvk_cfg1 {
-						pins = "GPIO31_V3";
-						ste,config = <&gpio_in_pd>;
-					};
-					/* GPIO 32 used for DRDY, pull this down */
-					tvk_cfg2 {
-						pins = "GPIO32_V2";
-						ste,config = <&gpio_in_pd>;
-					};
-				};
-			};
-			synaptics {
-				synaptics_tvk_mode: synaptics_tvk {
-					/* Touchscreen uses GPIO 84 */
-					tvk_cfg1 {
-						pins = "GPIO84_C2";
-						ste,config = <&gpio_in_pu>;
-					};
 				};
 			};
 		};

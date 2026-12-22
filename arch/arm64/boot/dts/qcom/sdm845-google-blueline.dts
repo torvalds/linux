@@ -11,7 +11,7 @@
 
 &battery {
 	charge-full-design-microamp-hours = <2970000>;
-	voltage-min-design-microvolt = <3600000>;
+	voltage-min-design-microvolt = <3300000>;
 	voltage-max-design-microvolt = <4400000>;
 };
 
@@ -64,24 +64,6 @@
 	vdds-supply = <&vdda_mipi_dsi0_pll>;
 
 	status = "okay";
-};
-
-&tlmm {
-	panel_default: panel-default-state {
-		reset-pins {
-			pins = "gpio6";
-			function = "gpio";
-			drive-strength = <8>;
-			bias-disable;
-		};
-
-		te-pins {
-			pins = "gpio12";
-			function = "mdp_vsync";
-			drive-strength = <2>;
-			bias-pull-down;
-		};
-	};
 };
 
 &wifi {

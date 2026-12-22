@@ -39,7 +39,13 @@ properties:
           - const: spacemit,k3
       - items:
           - enum:
+              - spacemit,k3-bs01dcma-rv2768
+          - const: spacemit,k3-bs01dcma
+          - const: spacemit,k3
+      - items:
+          - enum:
               - spacemit,k3-com260-ifx
+              - spacemit,k3-com260-tq
           - const: spacemit,k3-com260
           - const: spacemit,k3
 

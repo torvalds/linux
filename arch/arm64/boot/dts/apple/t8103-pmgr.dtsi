@@ -1067,8 +1067,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "debug_usb";
-		apple,always-on; /* Core AON device */
 		power-domains = <&ps_debug>;
+		apple,always-on; /* Core AON device */
 	};
 
 	ps_debug_auth: power-controller@c0 {
@@ -1077,8 +1077,8 @@
 		#power-domain-cells = <0>;
 		#reset-cells = <0>;
 		label = "debug_auth";
-		apple,always-on; /* Core AON device */
 		power-domains = <&ps_debug>;
+		apple,always-on; /* Core AON device */
 	};
 
 	ps_nub_spmi1: power-controller@68 {

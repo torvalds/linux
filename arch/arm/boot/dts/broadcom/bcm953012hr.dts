@@ -51,6 +51,10 @@
 	};
 };
 
+&gmac1 {
+	status = "okay";
+};
+
 &nandcs {
 	partition@0 {
 		label = "nboot";

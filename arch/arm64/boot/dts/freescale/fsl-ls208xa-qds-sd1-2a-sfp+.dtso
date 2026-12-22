@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Copyright 2026 NXP
+ */
+
+/dts-v1/;
+/plugin/;
+
+&dpmac1 {
+	managed = "in-band-status";
+	phys = <&serdes1_lane_h>;
+	sfp = <&sfp1>;
+};
+
+&dpmac2 {
+	managed = "in-band-status";
+	phys = <&serdes1_lane_g>;
+	sfp = <&sfp2>;
+};
+
+&dpmac3 {
+	managed = "in-band-status";
+	phys = <&serdes1_lane_f>;
+	sfp = <&sfp3>;
+};
+
+&dpmac4 {
+	managed = "in-band-status";
+	phys = <&serdes1_lane_e>;
+	sfp = <&sfp4>;
+};
+
+&dpmac5 {
+	managed = "in-band-status";
+	phys = <&serdes1_lane_d>;
+	sfp = <&sfp5>;
+};
+
+&dpmac6 {
+	managed = "in-band-status";
+	phys = <&serdes1_lane_c>;
+	sfp = <&sfp6>;
+};
+
+&dpmac7 {
+	managed = "in-band-status";
+	phys = <&serdes1_lane_b>;
+	sfp = <&sfp7>;
+};
+
+&dpmac8 {
+	managed = "in-band-status";
+	phys = <&serdes1_lane_a>;
+	sfp = <&sfp8>;
+};
+
+&pcs_mdio1 {
+	status = "okay";
+};
+
+&pcs_mdio2 {
+	status = "okay";
+};
+
+&pcs_mdio3 {
+	status = "okay";
+};
+
+&pcs_mdio4 {
+	status = "okay";
+};
+
+&pcs_mdio5 {
+	status = "okay";
+};
+
+&pcs_mdio6 {
+	status = "okay";
+};
+
+&pcs_mdio7 {
+	status = "okay";
+};
+
+&pcs_mdio8 {
+	status = "okay";
+};
+
+&serdes1 {
+	status = "okay";
+};

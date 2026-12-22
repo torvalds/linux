@@ -15,12 +15,25 @@
 / {
 	model = "LS1088A RDB Board";
 	compatible = "fsl,ls1088a-rdb", "fsl,ls1088a";
+
+	sfp_cage: sfp {
+		compatible = "sff,sfp";
+		i2c-bus = <&sfp_i2c_bus>;
+	};
+};
+
+&dpmac1 {
+	sfp = <&sfp_cage>;
+	managed = "in-band-status";
+	pcs-handle = <&pcs1>;
+	phys = <&serdes1_lane_c>;
 };
 
 &dpmac2 {
 	phy-handle = <&mdio2_aquantia_phy>;
 	phy-connection-type = "10gbase-r";
 	pcs-handle = <&pcs2>;
+	phys = <&serdes1_lane_d>;
 };
 
 &dpmac3 {
@@ -28,6 +41,7 @@
 	phy-connection-type = "qsgmii";
 	managed = "in-band-status";
 	pcs-handle = <&pcs3_0>;
+	phys = <&serdes1_lane_a>;
 };
 
 &dpmac4 {
@@ -35,6 +49,7 @@
 	phy-connection-type = "qsgmii";
 	managed = "in-band-status";
 	pcs-handle = <&pcs3_1>;
+	phys = <&serdes1_lane_a>;
 };
 
 &dpmac5 {
@@ -42,6 +57,7 @@
 	phy-connection-type = "qsgmii";
 	managed = "in-band-status";
 	pcs-handle = <&pcs3_2>;
+	phys = <&serdes1_lane_a>;
 };
 
 &dpmac6 {
@@ -49,6 +65,7 @@
 	phy-connection-type = "qsgmii";
 	managed = "in-band-status";
 	pcs-handle = <&pcs3_3>;
+	phys = <&serdes1_lane_a>;
 };
 
 &dpmac7 {
@@ -56,6 +73,7 @@
 	phy-connection-type = "qsgmii";
 	managed = "in-band-status";
 	pcs-handle = <&pcs7_0>;
+	phys = <&serdes1_lane_b>;
 };
 
 &dpmac8 {
@@ -63,6 +81,7 @@
 	phy-connection-type = "qsgmii";
 	managed = "in-band-status";
 	pcs-handle = <&pcs7_1>;
+	phys = <&serdes1_lane_b>;
 };
 
 &dpmac9 {
@@ -70,6 +89,7 @@
 	phy-connection-type = "qsgmii";
 	managed = "in-band-status";
 	pcs-handle = <&pcs7_2>;
+	phys = <&serdes1_lane_b>;
 };
 
 &dpmac10 {
@@ -77,6 +97,7 @@
 	phy-connection-type = "qsgmii";
 	managed = "in-band-status";
 	pcs-handle = <&pcs7_3>;
+	phys = <&serdes1_lane_b>;
 };
 
 &emdio1 {
@@ -178,6 +199,24 @@
 				interrupts-extended = <&extirq 0 IRQ_TYPE_LEVEL_LOW>;
 			};
 		};
+
+		i2c@5 {
+			reg = <0x5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			ti_retimer: phy@18 {
+				compatible = "ti,ds125df111";
+				reg = <0x18>;
+				#phy-cells = <1>;
+			};
+		};
+
+		sfp_i2c_bus: i2c@6 {
+			reg = <0x6>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
 	};
 };
 
@@ -207,6 +246,10 @@
 
 &esdhc {
 	mmc-hs200-1_8v;
+	status = "okay";
+};
+
+&pcs_mdio1 {
 	status = "okay";
 };
 
@@ -248,6 +291,18 @@
 
 &sata {
 	status = "okay";
+};
+
+&serdes1 {
+	status = "okay";
+};
+
+/*
+ * The DS125DF111 retimer sits between SerDes 1 lane C and the SFP cage of
+ * DPMAC1. Channel 0 and 1 retime the two directions of the lane.
+ */
+&serdes1_lane_c {
+	phys = <&ti_retimer 0>, <&ti_retimer 1>;
 };
 
 &usb0 {

@@ -57,21 +57,9 @@
 	status = "disabled";
 };
 
-&gmac0 {
-	status = "okay";
-
+&gmac2 {
 	nvmem-cells = <&macaddr_board_config_66>;
 	nvmem-cell-names = "mac-address";
-};
-
-&gmac1 {
-	status = "disabled";
-};
-&gmac2 {
-	status = "disabled";
-};
-&gmac3 {
-	status = "disabled";
 };
 
 &nandcs {
@@ -136,20 +124,7 @@
 			label = "poe";
 		};
 
-		port@5 {
-			label = "cpu";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
 		port@7 {
-			status = "disabled";
-		};
-
-		port@8 {
 			status = "disabled";
 		};
 	};

@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Copyright (C) 2026 ADLINK Technology Inc.
+ *
+ * https://www.adlinktech.com/products/Computer_on_Modules/SMARC/LEC-IMX95
+ * https://www.adlinktech.com/products/computer_on_modules/SMARCStarterKits/I-Pi_SMARC_IMX95
+ */
+
+/dts-v1/;
+
+#include "imx95-lec.dtsi"
+
+/ {
+	model = "ADLINK LEC-iMX95 on I-Pi SMARC Plus Carrier Board";
+	compatible = "adlink,lec-imx95-ipi-smarc",
+		     "adlink,lec-imx95",
+		     "fsl,imx95";
+
+	chosen {
+		stdout-path = &lpuart1;
+	};
+};
+
+/* Ethernet SMARC GBE0 */
+&enetc_port0 {
+	status = "okay";
+};
+
+/* Ethernet SMARC GBE1 */
+&enetc_port1 {
+	status = "okay";
+};
+
+&lpi2c8 {
+	status = "okay";
+
+	/* SX1509(2) U1001@IPi SMARC Plus */
+	i2c8_gpio_expander_3e: pinctrl@3e {
+		compatible = "semtech,sx1509q";
+		reg = <0x3e>;
+		#gpio-cells = <2>;
+		#interrupt-cells = <2>;
+		gpio-controller;
+		interrupt-controller;
+		/* GPIO2_IO22 (module FAN_PWM_1V8) is the expander IRQ on this carrier */
+		interrupt-parent = <&gpio2>;
+		interrupts = <22 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&pinctrl_gpio_exp_3e>;
+		pinctrl-names = "default";
+		gpio-line-names =
+			"E_GPIO1_0",		/* 0 - CN101 Pin 29 */
+			"E_GPIO1_1",		/* 1 - CN101 Pin 31 */
+			"E_GPIO1_2",		/* 2 - CN101 Pin 32 */
+			"E_GPIO1_3",		/* 3 - CN101 Pin 33 */
+			"E_GPIO1_4",		/* 4 - CN101 Pin 35 */
+			"E_GPIO1_5",		/* 5 - CN101 Pin 36 */
+			"E_GPIO1_6",		/* 6 - CN101 Pin 37 */
+			"E_GPIO1_7",		/* 7 - CN101 Pin 38 */
+			"E_GPIO2_8",		/* 8 - CN101 Pin 40 */
+			"",			/* 9 - TP1002 */
+			"",			/* 10 - TP1003 */
+			"",			/* 11 - TP1004 */
+			"",			/* 12 - TP1005 */
+			"",			/* 13 - TP1006 */
+			"",			/* 14 - TP1007 */
+			"",			/* 15 - TP1008 */
+			"";			/* 16 - OSCIO / TP1001 */
+		semtech,probe-reset;
+	};
+};
+
+/* SMARC SPI0 */
+&lpspi6 {
+	status = "okay";
+};
+
+/* SMARC SER1, used as the Linux Console */
+&lpuart1 {
+	status = "okay";
+};
+
+/* SMARC SER3 */
+&lpuart2 {
+	status = "okay";
+};
+
+/* SMARC SER0 */
+&lpuart7 {
+	status = "okay";
+};
+
+/* SMARC PCIE_A */
+&pcie0 {
+	status = "okay";
+};
+
+&usb3_dwc3 {
+	dr_mode = "host";
+
+	status = "okay";
+};
+
+&usb3_phy {
+	status = "okay";
+};
+
+/* SMARC SDIO, microSD slot */
+&usdhc2 {
+	status = "okay";
+};
+
+&scmi_iomuxc {
+	pinctrl_gpio_exp_3e: gpioexp3egrp {
+		fsl,pins = <
+			IMX95_PAD_GPIO_IO22__GPIO2_IO_BIT22		0x1fe
+		>;
+	};
+};

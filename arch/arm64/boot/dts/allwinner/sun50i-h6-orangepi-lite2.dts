@@ -20,6 +20,34 @@
 	};
 };
 
+&axp805 {
+	regulators {
+		reg_cldo2: cldo2 {
+			/*
+			 * This regulator is connected with CLDO3.
+			 * Before the kernel can support synchronized
+			 * enable of coupled regulators, keep them
+			 * both always on as a ugly hack.
+			 */
+			regulator-always-on;
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-name = "vcc-wifi-1";
+		};
+
+		reg_cldo3: cldo3 {
+			/*
+			 * This regulator is connected with CLDO2.
+			 * See the comments for CLDO2.
+			 */
+			regulator-always-on;
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-name = "vcc-wifi-2";
+		};
+	};
+};
+
 &mmc1 {
 	vmmc-supply = <&reg_cldo2>;
 	vqmmc-supply = <&reg_bldo3>;
@@ -35,24 +63,6 @@
 		interrupts = <1 0 IRQ_TYPE_LEVEL_LOW>;	/* PM0 */
 		interrupt-names = "host-wake";
 	};
-};
-
-&reg_cldo2 {
-	/*
-	 * This regulator is connected with CLDO3.
-	 * Before the kernel can support synchronized
-	 * enable of coupled regulators, keep them
-	 * both always on as a ugly hack.
-	 */
-	regulator-always-on;
-};
-
-&reg_cldo3 {
-	/*
-	 * This regulator is connected with CLDO2.
-	 * See the comments for CLDO2.
-	 */
-	regulator-always-on;
 };
 
 /* There's the BT part of the AP6255 connected to that UART */

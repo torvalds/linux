@@ -671,6 +671,7 @@
 	eeprom@50 {
 		compatible = "atmel,24c32";
 		reg = <0x50>;
+		vcc-supply = <&vdd_3v3>;
 	};
 
 	rtc: rtc@68 {

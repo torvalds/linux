@@ -164,4 +164,24 @@
 			microchip,ibufmd = <0x1>;
 		};
 	};
+
+	bfv_qspi_cfg: bfv-qspi-cfg {
+		 qspi-pins {
+			pins = <30>, <32>, <33>;
+			function = "qspi";
+			bias-pull-up;
+			drive-strength = <8>;
+			power-source = <3300000>;
+			microchip,ibufmd = <0x1>;
+		};
+
+		 qspi-gpiocs-pins {
+			pins = <31>;
+			function = "gpio";
+			bias-pull-up;
+			drive-strength = <8>;
+			power-source = <3300000>;
+			microchip,ibufmd = <0x1>;
+		};
+	};
 };

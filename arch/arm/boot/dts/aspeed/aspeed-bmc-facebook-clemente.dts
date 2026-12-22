@@ -189,18 +189,24 @@
 &fmc {
 	status = "okay";
 	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
 		status = "okay";
 		m25p,fast-read;
 		label = "bmc";
 		spi-max-frequency = <50000000>;
+		spi-rx-bus-width = <2>;
 #include "openbmc-flash-layout-128.dtsi"
 	};
 
 	flash@1 {
+		compatible = "jedec,spi-nor";
+		reg = <1>;
 		status = "okay";
 		m25p,fast-read;
 		label = "alt-bmc";
 		spi-max-frequency = <50000000>;
+		spi-rx-bus-width = <2>;
 	};
 };
 
@@ -673,25 +679,25 @@
 	};
 
 	// Module 0
-	fanctl0: fan-controller@20{
+	fanctl0: fan-controller@20 {
 		compatible = "maxim,max31790";
 		reg = <0x20>;
 	};
 
 	// Module 0
-	fanctl1: fan-controller@23{
+	fanctl1: fan-controller@23 {
 		compatible = "maxim,max31790";
 		reg = <0x23>;
 	};
 
 	// Module 1
-	fanctl2: fan-controller@2c{
+	fanctl2: fan-controller@2c {
 		compatible = "maxim,max31790";
 		reg = <0x2c>;
 	};
 
 	// Module 1
-	fanctl3: fan-controller@2f{
+	fanctl3: fan-controller@2f {
 		compatible = "maxim,max31790";
 		reg = <0x2f>;
 	};

@@ -511,6 +511,8 @@
 	bq27441_fg: bq27441-battery@55 {
 		compatible = "ti,bq27411";
 		reg = <0x55>;
+
+		power-supplies = <&pmi8998_charger>;
 	};
 };
 
@@ -663,6 +665,13 @@
 		flash-max-microamp = <1500000>;
 		flash-max-timeout-us = <1280000>;
 	};
+};
+
+&pmi8998_vbus {
+	regulator-min-microamp = <500000>;
+	regulator-max-microamp = <1500000>;
+
+	status = "okay";
 };
 
 &q6afedai {

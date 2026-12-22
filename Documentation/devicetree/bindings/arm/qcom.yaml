@@ -56,11 +56,6 @@ properties:
           - const: qcom,apq8084
 
       - items:
-          - const: qcom,eliza-cqs-evk
-          - const: qcom,eliza-cqs-som
-          - const: qcom,eliza
-
-      - items:
           - enum:
               - sony,karin_windy
           - const: qcom,apq8094
@@ -80,18 +75,36 @@ properties:
           - const: qcom,apq8096
 
       - items:
+          - const: qcom,eliza-cqs-evk-emmc
+          - const: qcom,eliza-cqs-evk
+          - const: qcom,eliza-cqs-som-emmc
+          - const: qcom,eliza-cqs-som
+          - const: qcom,eliza
+
+      - items:
+          - const: qcom,eliza-cqs-evk-ufs
+          - const: qcom,eliza-cqs-evk
+          - const: qcom,eliza-cqs-som-ufs
+          - const: qcom,eliza-cqs-som
+          - const: qcom,eliza
+
+      - items:
           - enum:
+              - nothing,froggerpro
               - qcom,eliza-mtp
           - const: qcom,eliza
 
       - items:
           - enum:
+              - asus,ascent-qn10
               - asus,zenbook-a14-ux3407na
               - asus,zenbook-a16-ux3607oa
               - hp,elitebook-x-g2q
+              - hp,omnibook-ultra-kg0xxx
               - lenovo,yoga-slim7x-gen11
               - qcom,glymur-crd
               - qcom,glymur-qcb
+              - qcom,glymur-sip-crd
           - const: qcom,glymur
 
       - items:
@@ -113,6 +126,7 @@ properties:
           - enum:
               - qcom,ipq5018-rdp432-c2
               - tplink,archer-ax55-v1
+              - ubnt,u6-enterprise
           - const: qcom,ipq5018
 
       - items:
@@ -173,6 +187,14 @@ properties:
               - qcom,hawi-mtp
           - const: qcom,hawi
 
+      - description: Xiaomi 17 Ultra
+        items:
+          - enum:
+              - xiaomi,nezha-cn
+              - xiaomi,nezha-eea
+          - const: xiaomi,nezha
+          - const: qcom,kaanapali
+
       - items:
           - enum:
               - qcom,kaanapali-mtp
@@ -191,7 +213,9 @@ properties:
 
       - items:
           - enum:
+              - microsoft,surface-laptop-8-13p8
               - qcom,mahua-crd
+              - qcom,mahua-qcb
           - const: qcom,mahua
 
       - items:
@@ -200,6 +224,11 @@ properties:
               - lenovo,thinkpad-t14s-gen7-oled
           - const: lenovo,thinkpad-t14s-gen7
           - const: qcom,mahua
+
+      - items:
+          - enum:
+              - qcom,maili-mtp
+          - const: qcom,maili
 
       - description: Sierra Wireless MangOH Green with WP8548 Module
         items:
@@ -434,6 +463,7 @@ properties:
           - enum:
               - qcom,iq10-rrd
               - qcom,sa8797p-ride
+              - qcom,sa8797p-ride-embedded
           - const: qcom,nord
 
       - description: Qualcomm Technologies, Inc. Robotics RB1
@@ -492,6 +522,11 @@ properties:
 
       - items:
           - enum:
+              - qcom,sa8255p-ride
+          - const: qcom,sa8255p
+
+      - items:
+          - enum:
               - qcom,sa8295p-adp
               - qcom,sa8540p-ride
           - const: qcom,sa8540p
@@ -507,6 +542,7 @@ properties:
               - qcom,lemans-evk
               - qcom,qcs9100-ride
               - qcom,qcs9100-ride-r3
+              - vicharak,axon-pro
           - const: qcom,qcs9100
           - const: qcom,sa8775p
 
@@ -924,6 +960,11 @@ properties:
 
       - items:
           - enum:
+              - samsung,galaxy-book2-go
+          - const: qcom,sc7280
+
+      - items:
+          - enum:
               - lenovo,flex-5g
               - microsoft,surface-prox
               - qcom,sc8180x-primus
@@ -1003,6 +1044,7 @@ properties:
               - lg,judyp
               - oneplus,enchilada
               - oneplus,fajita
+              - qcom,sdm845-hdk
               - qcom,sdm845-mtp
               - shift,axolotl
               - samsung,starqltechn
@@ -1118,6 +1160,7 @@ properties:
       - items:
           - enum:
               - fairphone,fp4
+              - samsung,gts7xllite
           - const: qcom,sm7225
 
       - items:
@@ -1146,8 +1189,15 @@ properties:
               - samsung,x1q
               - sony,pdx203-generic
               - sony,pdx206-generic
-              - xiaomi,elish
               - xiaomi,pipa
+          - const: qcom,sm8250
+
+      - description: Xiaomi Mi Pad 5 Pro
+        items:
+          - enum:
+              - xiaomi,elish-boe
+              - xiaomi,elish-csot
+          - const: xiaomi,elish
           - const: qcom,sm8250
 
       - items:
@@ -1173,8 +1223,10 @@ properties:
               - qcom,sm8550-hdk
               - qcom,sm8550-mtp
               - qcom,sm8550-qrd
+              - samsung,gts9wifi
               - samsung,q5q
               - sony,pdx234
+              - xiaomi,ishtar
           - const: qcom,sm8550
 
       - items:
@@ -1220,6 +1272,7 @@ properties:
 
       - items:
           - enum:
+              - lenovo,elden
               - qcom,sm8750-mtp
               - qcom,sm8750-qrd
           - const: qcom,sm8750
@@ -1240,6 +1293,7 @@ properties:
 
       - items:
           - enum:
+              - acer,swift-go-sfa14-11
               - medion,sprchrgd14s1
               - tuxedo,elite14gen1
           - const: qcom,x1e78100
@@ -1267,6 +1321,13 @@ properties:
               - microsoft,romulus15
               - qcom,x1e80100-crd
               - qcom,x1e80100-qcp
+          - const: qcom,x1e80100
+
+      - items:
+          - enum:
+              - samsung,galaxy-book4-edge-14
+              - samsung,galaxy-book4-edge-16
+          - const: samsung,galaxy-book4-edge
           - const: qcom,x1e80100
 
       - items:
@@ -1306,7 +1367,17 @@ properties:
 
       - items:
           - enum:
+              - lenovo,ideapad-slim5x-lcd
+              - lenovo,ideapad-slim5x-oled
+          - const: lenovo,ideapad-5
+          - const: qcom,x1p42100
+
+      - items:
+          - enum:
+              - asus,vivobook-16-x1607qa
               - asus,vivobook-s15-x1p4
+              - asus,vivobook-s16-s3607qa
+              - hp,elitebook-6-g1q
               - hp,omnibook-x14-fe1
               - lenovo,thinkbook-16
               - qcom,x1p42100-crd

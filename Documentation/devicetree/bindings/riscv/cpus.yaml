@@ -46,9 +46,13 @@ properties:
           - enum:
               - amd,mbv32
               - amd,mbv64
+              - andestech,a27l2
               - andestech,ax45mp
               - canaan,k210
+              - mips,p8700
               - nuclei,ux900
+              - openhwgroup,cv32a6
+              - openhwgroup,cv64a6
               - sifive,bullet0
               - sifive,e5
               - sifive,e7
@@ -67,6 +71,7 @@ properties:
               - thead,c908
               - thead,c910
               - thead,c920
+              - ultrarisc,cp100
           - const: riscv
       - items:
           - enum:
@@ -74,6 +79,11 @@ properties:
               - sifive,u54-mc
               - sifive,x280
           - const: sifive,rocket0
+          - const: riscv
+      - items:
+          - enum:
+              - tenstorrent,ascalon-xg
+          - const: tenstorrent,ascalon
           - const: riscv
       - const: riscv    # Simulator only
     description:

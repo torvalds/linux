@@ -45,10 +45,22 @@
 	};
 };
 
+&combphy {
+	status = "okay";
+};
+
 &led1 {
 	default-state = "on";
 	function = LED_FUNCTION_STATUS;
 	linux,default-trigger = "default-on";
+};
+
+&pcie {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pciem1_pins>;
+	reset-gpios = <&gpio1 RK_PA2 GPIO_ACTIVE_HIGH>;
+	vpcie3v3-supply = <&vcc_3v3>;
+	status = "okay";
 };
 
 &pinctrl {
@@ -57,6 +69,10 @@
 			rockchip,pins = <4 RK_PB5 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
+};
+
+&sdmmc {
+	rockchip,default-sample-phase = <270>;
 };
 
 &usb_host0_ehci {

@@ -6,6 +6,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include "mpfs.dtsi"
+#include "mpfs-pinctrl.dtsi"
 #include "mpfs-beaglev-fire-fabric.dtsi"
 
 /* Clock frequency (in Hz) of MTIMER */
@@ -227,14 +228,12 @@
 	status = "okay";
 };
 
-&spi1 {
-	status = "okay";
-};
-
 &qspi {
 	status = "okay";
 	cs-gpios = <&gpio1 17 GPIO_ACTIVE_LOW>, <&gpio0 12 GPIO_ACTIVE_LOW>;
 	num-cs = <2>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&qspi_mssio>, <&bfv_qspi_cfg>;
 
 	adc@0 {
 		compatible = "microchip,mcp3464r";

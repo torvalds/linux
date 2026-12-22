@@ -122,6 +122,11 @@
 };
 
 &gmac0 {
+	nvmem-cells = <&et2macaddr 3>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gmac2 {
 	nvmem-cells = <&et2macaddr 0>;
 	nvmem-cell-names = "mac-address";
 };
@@ -160,16 +165,8 @@
 			nvmem-cell-names = "mac-address";
 		};
 
-		port@5 {
-			status = "disabled";
-		};
-
 		port@7 {
 			status = "disabled";
-		};
-
-		port@8 {
-			label = "cpu";
 		};
 	};
 };

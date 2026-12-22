@@ -102,6 +102,7 @@
 			io-channel-names = "bat-temp", "charge-vol";
 			nvmem-cell-names = "fgu_calib";
 			nvmem-cells = <&fgu_calib>;
+			sprd,calib-resistance-micro-ohms = <21500>;
 			interrupt-parent = <&sc2731_pmic>;
 			interrupts = <4>;
 			status = "disabled";
