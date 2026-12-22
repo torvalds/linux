@@ -352,9 +352,11 @@ Description:
 		not actively decoding, or no DPA allocation policy has been
 		set.
 
-		'mode' can be written, when the decoder is in the 'disabled'
-		state, with either 'ram' or 'pmem' to set the boundaries for the
-		next allocation.
+		When the decoder is disabled, write 'ram' or 'pmem' to 'mode'
+		to select the partition for the next DPA allocation. Changing
+		the mode while DPA is allocated fails with -EBUSY. To change
+		the mode, first release the allocation by writing 0 to
+		'dpa_size'.
 
 
 What:		/sys/bus/cxl/devices/decoderX.Y/dpa_resource
@@ -431,6 +433,28 @@ Description:
 		EBUSY is returned if the region name written does not match the
 		current cached value.
 
+
+What:		/sys/bus/cxl/devices/decoderX.Y/cap_back_invalidate
+Date:		October, 2026
+KernelVersion:	v7.5
+Contact:	linux-cxl@vger.kernel.org
+Description:
+		(RO) When a CXL decoder is of devtype "cxl_decoder_root", '1'
+		indicates the fixed memory window carries the CFMWS
+		Back-Invalidate restriction, so HDM-DB memory may be mapped
+		behind it.
+
+
+What:		/sys/bus/cxl/devices/decoderX.Y/back_invalidate
+Date:		October, 2026
+KernelVersion:	v7.5
+Contact:	linux-cxl@vger.kernel.org
+Description:
+		(RO) Shows '1' if this endpoint decoder is currently configured
+		for HDM-DB (device-managed coherency with back-invalidate).
+		The HDM-DB state is inherited from the region the decoder is
+		attached to, which is in turn set from the chosen root
+		decoder's CFMWS BI restriction (see cap_back_invalidate).
 
 What:		/sys/bus/cxl/devices/decoderX.Y/delete_region
 Date:		May, 2022
@@ -568,6 +592,10 @@ Description:
 		not an endpoint decoder. Once all positions have been
 		successfully written a final validation for decode conflicts is
 		performed before activating the region.
+		To clear a position, for example to replace an endpoint
+		decoder, write an empty string (echo > targetX). Clearing
+		a position in a committed region also decommits the region.
+		It can be committed again after all positions are filled.
 
 
 What:		/sys/bus/cxl/devices/regionZ/commit
