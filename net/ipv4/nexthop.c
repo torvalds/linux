@@ -2617,6 +2617,14 @@ static int replace_nexthop(struct net *net, struct nexthop *old,
 			return err;
 	}
 
+	/* An IPv6 route unlinked from f6i_list may still be in use, e.g. for
+	 * the delete notification. Wait for it before 'old' can no longer be
+	 * used by IPv6.
+	 */
+	if (!fib6_check_nexthop(old, NULL, NULL) &&
+	    fib6_check_nexthop(new, NULL, NULL))
+		synchronize_net();
+
 	if (old->is_group)
 		err = replace_nexthop_grp(net, old, new, cfg, extack);
 	else
