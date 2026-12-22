@@ -912,8 +912,7 @@ int af_alg_wait_for_data(struct sock *sk, unsigned flags, unsigned min)
 			break;
 		timeout = MAX_SCHEDULE_TIMEOUT;
 		if (sk_wait_event(sk, &timeout,
-				  ctx->init && (!ctx->more ||
-						(min && ctx->used >= min)),
+				  af_alg_data_ready(ctx, min),
 				  &wait)) {
 			err = 0;
 			break;
@@ -931,14 +930,15 @@ EXPORT_SYMBOL_GPL(af_alg_wait_for_data);
  * af_alg_data_wakeup - wakeup caller when new data can be sent to kernel
  *
  * @sk: socket of connection to user space
+ * @min: minimum request size if partial requests are allowed
  */
-static void af_alg_data_wakeup(struct sock *sk)
+static void af_alg_data_wakeup(struct sock *sk, unsigned int min)
 {
 	struct alg_sock *ask = alg_sk(sk);
 	struct af_alg_ctx *ctx = ask->private;
 	struct socket_wq *wq;
 
-	if (!ctx->used)
+	if (!af_alg_data_ready(ctx, min))
 		return;
 
 	rcu_read_lock();
@@ -965,10 +965,11 @@ static void af_alg_data_wakeup(struct sock *sk)
  * @size: size of message from user space
  * @ivsize: the size of the IV for the cipher operation to verify that the
  *	   user-space-provided IV has the right size
+ * @min: minimum request size if partial requests are allowed
  * Return: the number of copied data upon success, < 0 upon error
  */
 int af_alg_sendmsg(struct socket *sock, struct msghdr *msg, size_t size,
-		   unsigned int ivsize)
+		   unsigned int ivsize, unsigned int min)
 {
 	struct sock *sk = sock->sk;
 	struct alg_sock *ask = alg_sk(sk);
@@ -1119,7 +1120,7 @@ int af_alg_sendmsg(struct socket *sock, struct msghdr *msg, size_t size,
 	ctx->more = msg->msg_flags & MSG_MORE;
 
 unlock:
-	af_alg_data_wakeup(sk);
+	af_alg_data_wakeup(sk, min);
 	ctx->write = false;
 	release_sock(sk);
 

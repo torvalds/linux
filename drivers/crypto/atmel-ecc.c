@@ -17,8 +17,11 @@
 #include <linux/of.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/workqueue.h>
+#include <crypto/internal/ecc.h>
 #include <crypto/internal/kpp.h>
+#include <crypto/ecc_curve.h>
 #include <crypto/ecdh.h>
 #include <crypto/kpp.h>
 #include "atmel-i2c.h"
@@ -146,6 +149,20 @@ static int atmel_ecdh_generate_public_key(struct kpp_request *req)
 	return 0;
 }
 
+static int atmel_ecdh_validate_peer_pubkey(const u8 *pubkey_buf)
+{
+	const struct ecc_curve *curve = ecc_get_curve(ECC_CURVE_NIST_P256);
+	u64 x[ECC_CURVE_NIST_P256_DIGITS], y[ECC_CURVE_NIST_P256_DIGITS];
+	struct ecc_point pk;
+
+	ecc_swap_digits(pubkey_buf, x, ECC_CURVE_NIST_P256_DIGITS);
+	ecc_swap_digits(pubkey_buf + ATMEL_ECC_NIST_P256_N_SIZE, y,
+			ECC_CURVE_NIST_P256_DIGITS);
+	pk = ECC_POINT_INIT(x, y, ECC_CURVE_NIST_P256_DIGITS);
+
+	return ecc_is_pubkey_valid_partial(curve, &pk);
+}
+
 static int atmel_ecdh_compute_shared_secret(struct kpp_request *req)
 {
 	struct crypto_kpp *tfm = crypto_kpp_reqtfm(req);
@@ -182,6 +199,12 @@ static int atmel_ecdh_compute_shared_secret(struct kpp_request *req)
 		return ret;
 	}
 
+	ret = atmel_ecdh_validate_peer_pubkey(work_data->cmd.data);
+	if (ret) {
+		kfree(work_data);
+		return ret;
+	}
+
 	atmel_i2c_enqueue(work_data, atmel_ecdh_done, req);
 
 	return -EINPROGRESS;
@@ -194,12 +217,10 @@ static struct i2c_client *atmel_ecc_i2c_client_alloc(void)
 	int min_tfm_cnt = INT_MAX;
 	int tfm_cnt;
 
-	spin_lock(&driver_data.i2c_list_lock);
+	guard(spinlock)(&driver_data.i2c_list_lock);
 
-	if (list_empty(&driver_data.i2c_client_list)) {
-		spin_unlock(&driver_data.i2c_list_lock);
+	if (list_empty(&driver_data.i2c_client_list))
 		return ERR_PTR(-ENODEV);
-	}
 
 	list_for_each_entry(i2c_priv, &driver_data.i2c_client_list,
 			    i2c_client_list_node) {
@@ -216,8 +237,6 @@ static struct i2c_client *atmel_ecc_i2c_client_alloc(void)
 		atomic_inc(&min_i2c_priv->tfm_count);
 		client = min_i2c_priv->client;
 	}
-
-	spin_unlock(&driver_data.i2c_list_lock);
 
 	return client;
 }
@@ -299,16 +318,13 @@ static int atmel_ecc_probe(struct i2c_client *client)
 
 	i2c_priv = i2c_get_clientdata(client);
 
-	spin_lock(&driver_data.i2c_list_lock);
-	list_add_tail(&i2c_priv->i2c_client_list_node,
-		      &driver_data.i2c_client_list);
-	spin_unlock(&driver_data.i2c_list_lock);
+	scoped_guard(spinlock, &driver_data.i2c_list_lock)
+		list_add_tail(&i2c_priv->i2c_client_list_node, &driver_data.i2c_client_list);
 
 	ret = crypto_register_kpp(&atmel_ecdh_nist_p256);
 	if (ret) {
-		spin_lock(&driver_data.i2c_list_lock);
-		list_del(&i2c_priv->i2c_client_list_node);
-		spin_unlock(&driver_data.i2c_list_lock);
+		scoped_guard(spinlock, &driver_data.i2c_list_lock)
+			list_del(&i2c_priv->i2c_client_list_node);
 
 		dev_err(&client->dev, "%s alg registration failed\n",
 			atmel_ecdh_nist_p256.base.cra_driver_name);
@@ -339,9 +355,8 @@ static void atmel_ecc_remove(struct i2c_client *client)
 
 	crypto_unregister_kpp(&atmel_ecdh_nist_p256);
 
-	spin_lock(&driver_data.i2c_list_lock);
-	list_del(&i2c_priv->i2c_client_list_node);
-	spin_unlock(&driver_data.i2c_list_lock);
+	scoped_guard(spinlock, &driver_data.i2c_list_lock)
+		list_del(&i2c_priv->i2c_client_list_node);
 }
 
 static const struct of_device_id atmel_ecc_dt_ids[] = {

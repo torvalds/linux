@@ -178,19 +178,6 @@ config HW_RANDOM_VIA
 
 	  If unsure, say Y.
 
-config HW_RANDOM_IXP4XX
-	tristate "Intel IXP4xx NPU HW Pseudo-Random Number Generator support"
-	depends on ARCH_IXP4XX || COMPILE_TEST
-	default HW_RANDOM
-	help
-	  This driver provides kernel-side support for the Pseudo-Random
-	  Number Generator hardware found on the Intel IXP45x/46x NPU.
-
-	  To compile this driver as a module, choose M here: the
-	  module will be called ixp4xx-rng.
-
-	  If unsure, say Y.
-
 config HW_RANDOM_OMAP
 	tristate "OMAP Random Number Generator support"
 	depends on ARCH_OMAP16XX || ARCH_OMAP2PLUS || ARCH_MVEBU || ARCH_K3 || ARCH_RZN1 || COMPILE_TEST

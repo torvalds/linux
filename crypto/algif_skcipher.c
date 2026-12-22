@@ -63,7 +63,8 @@ static int skcipher_sendmsg(struct socket *sock, struct msghdr *msg,
 	struct crypto_skcipher *tfm = pask->private;
 	unsigned ivsize = crypto_skcipher_ivsize(tfm);
 
-	return af_alg_sendmsg(sock, msg, size, ivsize);
+	return af_alg_sendmsg(sock, msg, size, ivsize,
+			      crypto_skcipher_chunksize(tfm));
 }
 
 static int algif_skcipher_export(struct sock *sk, struct skcipher_request *req)
@@ -113,7 +114,7 @@ static int _skcipher_recvmsg(struct socket *sock, struct msghdr *msg,
 	int err = 0;
 	size_t len = 0;
 
-	if (!ctx->init || (ctx->more && ctx->used < bs)) {
+	if (!af_alg_data_ready(ctx, bs)) {
 		err = af_alg_wait_for_data(sk, flags, bs);
 		if (err)
 			return err;

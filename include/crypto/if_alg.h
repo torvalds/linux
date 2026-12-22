@@ -244,12 +244,25 @@ static inline bool af_alg_readable(struct sock *sk)
 	return PAGE_SIZE <= af_alg_rcvbuf(sk);
 }
 
+/**
+ * af_alg_data_ready - Is there enough TX data to proceed?
+ *
+ * @ctx: socket context of connection to user space
+ * @min: minimum request size if partial requests are allowed
+ *
+ * Returns: true => data is ready, false => not ready
+ */
+static inline bool af_alg_data_ready(struct af_alg_ctx *ctx, unsigned int min)
+{
+	return ctx->init && (!ctx->more || (min && ctx->used >= min));
+}
+
 unsigned int af_alg_count_tsgl(struct sock *sk, size_t bytes);
 void af_alg_pull_tsgl(struct sock *sk, size_t used, struct scatterlist *dst);
 void af_alg_wmem_wakeup(struct sock *sk);
 int af_alg_wait_for_data(struct sock *sk, unsigned flags, unsigned min);
 int af_alg_sendmsg(struct socket *sock, struct msghdr *msg, size_t size,
-		   unsigned int ivsize);
+		   unsigned int ivsize, unsigned int min);
 void af_alg_free_resources(struct af_alg_async_req *areq);
 __poll_t af_alg_poll(struct file *file, struct socket *sock,
 			 poll_table *wait);

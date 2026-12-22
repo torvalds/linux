@@ -79,7 +79,7 @@ static int echainiv_decrypt(struct aead_request *req)
 	void *data;
 	unsigned int ivsize = crypto_aead_ivsize(geniv);
 
-	if (req->cryptlen < ivsize)
+	if (req->cryptlen < ivsize + crypto_aead_authsize(geniv))
 		return -EINVAL;
 
 	aead_request_set_tfm(subreq, ctx->child);
@@ -93,6 +93,13 @@ static int echainiv_decrypt(struct aead_request *req)
 	aead_request_set_ad(subreq, req->assoclen + ivsize);
 
 	scatterwalk_map_and_copy(req->iv, req->src, req->assoclen, ivsize, 0);
+	/*
+	 * The child treats the IV as associated data and does not write it
+	 * to dst, but it is part of our output.
+	 */
+	if (req->src != req->dst)
+		scatterwalk_map_and_copy(req->iv, req->dst, req->assoclen,
+					 ivsize, 1);
 
 	return crypto_aead_decrypt(subreq);
 }

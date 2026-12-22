@@ -280,6 +280,9 @@ static int qat_dh_compute_value(struct kpp_request *req)
 
 	ret = -ENOMEM;
 	if (req->src) {
+		if (!req->src_len)
+			return -EINVAL;
+
 		/*
 		 * src can be of any size in valid range, but HW expects it to
 		 * be the same as modulo p so in case it is different we need
@@ -307,6 +310,11 @@ static int qat_dh_compute_value(struct kpp_request *req)
 						     DMA_TO_DEVICE);
 		if (unlikely(dma_mapping_error(dev, qat_req->in.dh.in.b)))
 			goto unmap_src;
+
+		if (!crypto_dh_pubkey_in_range(vaddr, ctx->p, ctx->p_size)) {
+			ret = -EINVAL;
+			goto unmap_src;
+		}
 	}
 	/*
 	 * dst can be of any size in valid range, but HW expects it to be the

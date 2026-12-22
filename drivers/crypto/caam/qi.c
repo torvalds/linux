@@ -648,6 +648,7 @@ static int alloc_rsp_fq_cpu(struct device *qidev, unsigned int cpu)
 	ret = qman_init_fq(fq, QMAN_INITFQ_FLAG_SCHED, &opts);
 	if (ret) {
 		dev_err(qidev, "Rsp FQ init failed\n");
+		qman_destroy_fq(fq);
 		kfree(fq);
 		return -ENODEV;
 	}
@@ -791,14 +792,10 @@ int caam_qi_init(struct platform_device *caam_pdev)
 	caam_debugfs_qi_init(ctrlpriv);
 
 	err = devm_add_action_or_reset(qidev, caam_qi_shutdown, qidev);
-	if (err)
-		goto fail2;
-
-	dev_info(qidev, "Linux CAAM Queue I/F driver initialised\n");
+	if (!err)
+		dev_info(qidev, "Linux CAAM Queue I/F driver initialised\n");
 	goto free_cpumask;
 
-fail2:
-	kmem_cache_destroy(qi_cache);
 fail:
 	free_caam_qi_pcpu_netdev(clean_mask);
 fail_fqs:

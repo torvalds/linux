@@ -461,6 +461,8 @@ err:
 	return -ENOMEM;
 }
 
+static void cleanup_bank(struct adf_etr_bank_data *bank);
+
 /**
  * adf_init_etr_data() - Initialize transport rings for acceleration device
  * @accel_dev:  Pointer to acceleration device.
@@ -510,6 +512,8 @@ int adf_init_etr_data(struct adf_accel_dev *accel_dev)
 	return 0;
 
 err_bank_all:
+	while (i--)
+		cleanup_bank(&etr_data->banks[i]);
 	debugfs_remove(etr_data->debug);
 	kfree(etr_data->banks);
 err_bank:

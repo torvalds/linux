@@ -15,8 +15,6 @@
 #include <crypto/internal/hash.h>
 #include <crypto/internal/aead.h>
 #include <crypto/internal/skcipher.h>
-#include <crypto/cryptd.h>
-#include <linux/refcount.h>
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
@@ -39,36 +37,13 @@ struct cryptd_cpu_queue {
 	struct work_struct work;
 };
 
-struct cryptd_queue {
-	/*
-	 * Protected by disabling BH to allow enqueueing from softinterrupt and
-	 * dequeuing from kworker (cryptd_queue_worker()).
-	 */
-	struct cryptd_cpu_queue __percpu *cpu_queue;
-};
-
-struct cryptd_instance_ctx {
-	struct crypto_spawn spawn;
-	struct cryptd_queue *queue;
-};
-
-struct skcipherd_instance_ctx {
-	struct crypto_skcipher_spawn spawn;
-	struct cryptd_queue *queue;
-};
-
-struct hashd_instance_ctx {
-	struct crypto_shash_spawn spawn;
-	struct cryptd_queue *queue;
-};
-
-struct aead_instance_ctx {
-	struct crypto_aead_spawn aead_spawn;
-	struct cryptd_queue *queue;
-};
+/*
+ * Protected by disabling BH to allow enqueueing from softinterrupt and
+ * dequeuing from kworker (cryptd_queue_worker()).
+ */
+static struct cryptd_cpu_queue __percpu *cryptd_queues;
 
 struct cryptd_skcipher_ctx {
-	refcount_t refcnt;
 	struct crypto_skcipher *child;
 };
 
@@ -77,7 +52,6 @@ struct cryptd_skcipher_request_ctx {
 };
 
 struct cryptd_hash_ctx {
-	refcount_t refcnt;
 	struct crypto_shash *child;
 };
 
@@ -88,7 +62,6 @@ struct cryptd_hash_request_ctx {
 };
 
 struct cryptd_aead_ctx {
-	refcount_t refcnt;
 	struct crypto_aead *child;
 };
 
@@ -98,17 +71,16 @@ struct cryptd_aead_request_ctx {
 
 static void cryptd_queue_worker(struct work_struct *work);
 
-static int cryptd_init_queue(struct cryptd_queue *queue,
-			     unsigned int max_cpu_qlen)
+static int cryptd_init_queue(unsigned int max_cpu_qlen)
 {
 	int cpu;
 	struct cryptd_cpu_queue *cpu_queue;
 
-	queue->cpu_queue = alloc_percpu(struct cryptd_cpu_queue);
-	if (!queue->cpu_queue)
+	cryptd_queues = alloc_percpu(struct cryptd_cpu_queue);
+	if (!cryptd_queues)
 		return -ENOMEM;
 	for_each_possible_cpu(cpu) {
-		cpu_queue = per_cpu_ptr(queue->cpu_queue, cpu);
+		cpu_queue = per_cpu_ptr(cryptd_queues, cpu);
 		crypto_init_queue(&cpu_queue->queue, max_cpu_qlen);
 		INIT_WORK(&cpu_queue->work, cryptd_queue_worker);
 		local_lock_init(&cpu_queue->bh_lock);
@@ -117,44 +89,32 @@ static int cryptd_init_queue(struct cryptd_queue *queue,
 	return 0;
 }
 
-static void cryptd_fini_queue(struct cryptd_queue *queue)
+static void cryptd_fini_queue(void)
 {
 	int cpu;
 	struct cryptd_cpu_queue *cpu_queue;
 
 	for_each_possible_cpu(cpu) {
-		cpu_queue = per_cpu_ptr(queue->cpu_queue, cpu);
+		cpu_queue = per_cpu_ptr(cryptd_queues, cpu);
 		BUG_ON(cpu_queue->queue.qlen);
 	}
-	free_percpu(queue->cpu_queue);
+	free_percpu(cryptd_queues);
 }
 
-static int cryptd_enqueue_request(struct cryptd_queue *queue,
-				  struct crypto_async_request *request)
+static int cryptd_enqueue_request(struct crypto_async_request *request)
 {
 	int err;
 	struct cryptd_cpu_queue *cpu_queue;
-	refcount_t *refcnt;
 
 	local_bh_disable();
-	local_lock_nested_bh(&queue->cpu_queue->bh_lock);
-	cpu_queue = this_cpu_ptr(queue->cpu_queue);
+	local_lock_nested_bh(&cryptd_queues->bh_lock);
+	cpu_queue = this_cpu_ptr(cryptd_queues);
 	err = crypto_enqueue_request(&cpu_queue->queue, request);
 
-	refcnt = crypto_tfm_ctx(request->tfm);
+	if (err != -ENOSPC)
+		queue_work_on(smp_processor_id(), cryptd_wq, &cpu_queue->work);
 
-	if (err == -ENOSPC)
-		goto out;
-
-	queue_work_on(smp_processor_id(), cryptd_wq, &cpu_queue->work);
-
-	if (!refcount_read(refcnt))
-		goto out;
-
-	refcount_inc(refcnt);
-
-out:
-	local_unlock_nested_bh(&queue->cpu_queue->bh_lock);
+	local_unlock_nested_bh(&cryptd_queues->bh_lock);
 	local_bh_enable();
 
 	return err;
@@ -190,27 +150,10 @@ static void cryptd_queue_worker(struct work_struct *work)
 		queue_work(cryptd_wq, &cpu_queue->work);
 }
 
-static inline struct cryptd_queue *cryptd_get_queue(struct crypto_tfm *tfm)
+static u32 cryptd_mask(struct crypto_attr_type *algt)
 {
-	struct crypto_instance *inst = crypto_tfm_alg_instance(tfm);
-	struct cryptd_instance_ctx *ictx = crypto_instance_ctx(inst);
-	return ictx->queue;
-}
-
-static void cryptd_type_and_mask(struct crypto_attr_type *algt,
-				 u32 *type, u32 *mask)
-{
-	/*
-	 * cryptd is allowed to wrap internal algorithms, but in that case the
-	 * resulting cryptd instance will be marked as internal as well.
-	 */
-	*type = algt->type & CRYPTO_ALG_INTERNAL;
-	*mask = algt->mask & CRYPTO_ALG_INTERNAL;
-
 	/* No point in cryptd wrapping an algorithm that's already async. */
-	*mask |= CRYPTO_ALG_ASYNC;
-
-	*mask |= crypto_algt_inherited_mask(algt);
+	return crypto_algt_inherited_mask(algt) | CRYPTO_ALG_ASYNC;
 }
 
 static int cryptd_init_instance(struct crypto_instance *inst,
@@ -273,10 +216,7 @@ static void cryptd_skcipher_complete(struct skcipher_request *req, int err,
 				     crypto_completion_t complete)
 {
 	struct cryptd_skcipher_request_ctx *rctx = skcipher_request_ctx(req);
-	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(req);
-	struct cryptd_skcipher_ctx *ctx = crypto_skcipher_ctx(tfm);
 	struct skcipher_request *subreq = &rctx->req;
-	int refcnt = refcount_read(&ctx->refcnt);
 
 	local_bh_disable();
 	skcipher_request_complete(req, err);
@@ -287,8 +227,7 @@ static void cryptd_skcipher_complete(struct skcipher_request *req, int err,
 		subreq->base.data = req->base.data;
 		req->base.complete = complete;
 		req->base.data = req;
-	} else if (refcnt && refcount_dec_and_test(&ctx->refcnt))
-		crypto_free_skcipher(tfm);
+	}
 }
 
 static void cryptd_skcipher_encrypt(void *data, int err)
@@ -319,17 +258,14 @@ static int cryptd_skcipher_enqueue(struct skcipher_request *req,
 				   crypto_completion_t compl)
 {
 	struct cryptd_skcipher_request_ctx *rctx = skcipher_request_ctx(req);
-	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(req);
 	struct skcipher_request *subreq = &rctx->req;
-	struct cryptd_queue *queue;
 
-	queue = cryptd_get_queue(crypto_skcipher_tfm(tfm));
 	subreq->base.complete = req->base.complete;
 	subreq->base.data = req->base.data;
 	req->base.complete = compl;
 	req->base.data = req;
 
-	return cryptd_enqueue_request(queue, &req->base);
+	return cryptd_enqueue_request(&req->base);
 }
 
 static int cryptd_skcipher_encrypt_enqueue(struct skcipher_request *req)
@@ -345,8 +281,7 @@ static int cryptd_skcipher_decrypt_enqueue(struct skcipher_request *req)
 static int cryptd_skcipher_init_tfm(struct crypto_skcipher *tfm)
 {
 	struct skcipher_instance *inst = skcipher_alg_instance(tfm);
-	struct skcipherd_instance_ctx *ictx = skcipher_instance_ctx(inst);
-	struct crypto_skcipher_spawn *spawn = &ictx->spawn;
+	struct crypto_skcipher_spawn *spawn = skcipher_instance_ctx(inst);
 	struct cryptd_skcipher_ctx *ctx = crypto_skcipher_ctx(tfm);
 	struct crypto_skcipher *cipher;
 
@@ -370,45 +305,37 @@ static void cryptd_skcipher_exit_tfm(struct crypto_skcipher *tfm)
 
 static void cryptd_skcipher_free(struct skcipher_instance *inst)
 {
-	struct skcipherd_instance_ctx *ctx = skcipher_instance_ctx(inst);
-
-	crypto_drop_skcipher(&ctx->spawn);
+	crypto_drop_skcipher(skcipher_instance_ctx(inst));
 	kfree(inst);
 }
 
 static int cryptd_create_skcipher(struct crypto_template *tmpl,
 				  struct rtattr **tb,
-				  struct crypto_attr_type *algt,
-				  struct cryptd_queue *queue)
+				  struct crypto_attr_type *algt)
 {
-	struct skcipherd_instance_ctx *ctx;
+	struct crypto_skcipher_spawn *spawn;
 	struct skcipher_instance *inst;
 	struct skcipher_alg_common *alg;
-	u32 type;
-	u32 mask;
+	u32 mask = cryptd_mask(algt);
 	int err;
 
-	cryptd_type_and_mask(algt, &type, &mask);
-
-	inst = kzalloc(sizeof(*inst) + sizeof(*ctx), GFP_KERNEL);
+	inst = kzalloc(sizeof(*inst) + sizeof(*spawn), GFP_KERNEL);
 	if (!inst)
 		return -ENOMEM;
 
-	ctx = skcipher_instance_ctx(inst);
-	ctx->queue = queue;
+	spawn = skcipher_instance_ctx(inst);
 
-	err = crypto_grab_skcipher(&ctx->spawn, skcipher_crypto_instance(inst),
-				   crypto_attr_alg_name(tb[1]), type, mask);
+	err = crypto_grab_skcipher(spawn, skcipher_crypto_instance(inst),
+				   crypto_attr_alg_name(tb[1]), 0, mask);
 	if (err)
 		goto err_free_inst;
 
-	alg = crypto_spawn_skcipher_alg_common(&ctx->spawn);
+	alg = crypto_spawn_skcipher_alg_common(spawn);
 	err = cryptd_init_instance(skcipher_crypto_instance(inst), &alg->base);
 	if (err)
 		goto err_free_inst;
 
-	inst->alg.base.cra_flags |= CRYPTO_ALG_ASYNC |
-		(alg->base.cra_flags & CRYPTO_ALG_INTERNAL);
+	inst->alg.base.cra_flags |= CRYPTO_ALG_ASYNC;
 	inst->alg.ivsize = alg->ivsize;
 	inst->alg.chunksize = alg->chunksize;
 	inst->alg.min_keysize = alg->min_keysize;
@@ -436,8 +363,7 @@ err_free_inst:
 static int cryptd_hash_init_tfm(struct crypto_ahash *tfm)
 {
 	struct ahash_instance *inst = ahash_alg_instance(tfm);
-	struct hashd_instance_ctx *ictx = ahash_instance_ctx(inst);
-	struct crypto_shash_spawn *spawn = &ictx->spawn;
+	struct crypto_shash_spawn *spawn = ahash_instance_ctx(inst);
 	struct cryptd_hash_ctx *ctx = crypto_ahash_ctx(tfm);
 	struct crypto_shash *hash;
 
@@ -475,16 +401,13 @@ static int cryptd_hash_enqueue(struct ahash_request *req,
 				crypto_completion_t compl)
 {
 	struct cryptd_hash_request_ctx *rctx = ahash_request_ctx(req);
-	struct crypto_ahash *tfm = crypto_ahash_reqtfm(req);
-	struct cryptd_queue *queue =
-		cryptd_get_queue(crypto_ahash_tfm(tfm));
 
 	rctx->complete = req->base.complete;
 	rctx->data = req->base.data;
 	req->base.complete = compl;
 	req->base.data = req;
 
-	return cryptd_enqueue_request(queue, &req->base);
+	return cryptd_enqueue_request(&req->base);
 }
 
 static struct shash_desc *cryptd_hash_prepare(struct ahash_request *req,
@@ -504,10 +427,6 @@ static struct shash_desc *cryptd_hash_prepare(struct ahash_request *req,
 static void cryptd_hash_complete(struct ahash_request *req, int err,
 				 crypto_completion_t complete)
 {
-	struct crypto_ahash *tfm = crypto_ahash_reqtfm(req);
-	struct cryptd_hash_ctx *ctx = crypto_ahash_ctx(tfm);
-	int refcnt = refcount_read(&ctx->refcnt);
-
 	local_bh_disable();
 	ahash_request_complete(req, err);
 	local_bh_enable();
@@ -515,8 +434,7 @@ static void cryptd_hash_complete(struct ahash_request *req, int err,
 	if (err == -EINPROGRESS) {
 		req->base.complete = complete;
 		req->base.data = req;
-	} else if (refcnt && refcount_dec_and_test(&ctx->refcnt))
-		crypto_free_ahash(tfm);
+	}
 }
 
 static void cryptd_hash_init(void *data, int err)
@@ -641,45 +559,37 @@ static int cryptd_hash_import(struct ahash_request *req, const void *in)
 
 static void cryptd_hash_free(struct ahash_instance *inst)
 {
-	struct hashd_instance_ctx *ctx = ahash_instance_ctx(inst);
-
-	crypto_drop_shash(&ctx->spawn);
+	crypto_drop_shash(ahash_instance_ctx(inst));
 	kfree(inst);
 }
 
 static int cryptd_create_hash(struct crypto_template *tmpl, struct rtattr **tb,
-			      struct crypto_attr_type *algt,
-			      struct cryptd_queue *queue)
+			      struct crypto_attr_type *algt)
 {
-	struct hashd_instance_ctx *ctx;
+	struct crypto_shash_spawn *spawn;
 	struct ahash_instance *inst;
 	struct shash_alg *alg;
-	u32 type;
-	u32 mask;
+	u32 mask = cryptd_mask(algt);
 	int err;
 
-	cryptd_type_and_mask(algt, &type, &mask);
-
-	inst = kzalloc(sizeof(*inst) + sizeof(*ctx), GFP_KERNEL);
+	inst = kzalloc(sizeof(*inst) + sizeof(*spawn), GFP_KERNEL);
 	if (!inst)
 		return -ENOMEM;
 
-	ctx = ahash_instance_ctx(inst);
-	ctx->queue = queue;
+	spawn = ahash_instance_ctx(inst);
 
-	err = crypto_grab_shash(&ctx->spawn, ahash_crypto_instance(inst),
-				crypto_attr_alg_name(tb[1]), type, mask);
+	err = crypto_grab_shash(spawn, ahash_crypto_instance(inst),
+				crypto_attr_alg_name(tb[1]), 0, mask);
 	if (err)
 		goto err_free_inst;
-	alg = crypto_spawn_shash_alg(&ctx->spawn);
+	alg = crypto_spawn_shash_alg(spawn);
 
 	err = cryptd_init_instance(ahash_crypto_instance(inst), &alg->base);
 	if (err)
 		goto err_free_inst;
 
 	inst->alg.halg.base.cra_flags |= CRYPTO_ALG_ASYNC |
-		(alg->base.cra_flags & (CRYPTO_ALG_INTERNAL|
-					CRYPTO_ALG_OPTIONAL_KEY));
+		(alg->base.cra_flags & CRYPTO_ALG_OPTIONAL_KEY);
 	inst->alg.halg.digestsize = alg->digestsize;
 	inst->alg.halg.statesize = alg->statesize;
 	inst->alg.halg.base.cra_ctxsize = sizeof(struct cryptd_hash_ctx);
@@ -732,16 +642,11 @@ static void cryptd_aead_crypt(struct aead_request *req,
 {
 	struct cryptd_aead_request_ctx *rctx;
 	struct aead_request *subreq;
-	struct cryptd_aead_ctx *ctx;
-	struct crypto_aead *tfm;
-	int refcnt;
 
 	rctx = aead_request_ctx(req);
 	subreq = &rctx->req;
 	req->base.complete = subreq->base.complete;
 	req->base.data = subreq->base.data;
-
-	tfm = crypto_aead_reqtfm(req);
 
 	if (unlikely(err == -EINPROGRESS))
 		goto out;
@@ -756,9 +661,6 @@ static void cryptd_aead_crypt(struct aead_request *req,
 	err = crypt(subreq);
 
 out:
-	ctx = crypto_aead_ctx(tfm);
-	refcnt = refcount_read(&ctx->refcnt);
-
 	local_bh_disable();
 	aead_request_complete(req, err);
 	local_bh_enable();
@@ -768,8 +670,7 @@ out:
 		subreq->base.data = req->base.data;
 		req->base.complete = compl;
 		req->base.data = req;
-	} else if (refcnt && refcount_dec_and_test(&ctx->refcnt))
-		crypto_free_aead(tfm);
+	}
 }
 
 static void cryptd_aead_encrypt(void *data, int err)
@@ -800,15 +701,13 @@ static int cryptd_aead_enqueue(struct aead_request *req,
 				    crypto_completion_t compl)
 {
 	struct cryptd_aead_request_ctx *rctx = aead_request_ctx(req);
-	struct crypto_aead *tfm = crypto_aead_reqtfm(req);
-	struct cryptd_queue *queue = cryptd_get_queue(crypto_aead_tfm(tfm));
 	struct aead_request *subreq = &rctx->req;
 
 	subreq->base.complete = req->base.complete;
 	subreq->base.data = req->base.data;
 	req->base.complete = compl;
 	req->base.data = req;
-	return cryptd_enqueue_request(queue, &req->base);
+	return cryptd_enqueue_request(&req->base);
 }
 
 static int cryptd_aead_encrypt_enqueue(struct aead_request *req)
@@ -824,8 +723,7 @@ static int cryptd_aead_decrypt_enqueue(struct aead_request *req)
 static int cryptd_aead_init_tfm(struct crypto_aead *tfm)
 {
 	struct aead_instance *inst = aead_alg_instance(tfm);
-	struct aead_instance_ctx *ictx = aead_instance_ctx(inst);
-	struct crypto_aead_spawn *spawn = &ictx->aead_spawn;
+	struct crypto_aead_spawn *spawn = aead_instance_ctx(inst);
 	struct cryptd_aead_ctx *ctx = crypto_aead_ctx(tfm);
 	struct crypto_aead *cipher;
 
@@ -848,45 +746,37 @@ static void cryptd_aead_exit_tfm(struct crypto_aead *tfm)
 
 static void cryptd_aead_free(struct aead_instance *inst)
 {
-	struct aead_instance_ctx *ctx = aead_instance_ctx(inst);
-
-	crypto_drop_aead(&ctx->aead_spawn);
+	crypto_drop_aead(aead_instance_ctx(inst));
 	kfree(inst);
 }
 
 static int cryptd_create_aead(struct crypto_template *tmpl,
-		              struct rtattr **tb,
-			      struct crypto_attr_type *algt,
-			      struct cryptd_queue *queue)
+			      struct rtattr **tb,
+			      struct crypto_attr_type *algt)
 {
-	struct aead_instance_ctx *ctx;
+	struct crypto_aead_spawn *spawn;
 	struct aead_instance *inst;
 	struct aead_alg *alg;
-	u32 type;
-	u32 mask;
+	u32 mask = cryptd_mask(algt);
 	int err;
 
-	cryptd_type_and_mask(algt, &type, &mask);
-
-	inst = kzalloc(sizeof(*inst) + sizeof(*ctx), GFP_KERNEL);
+	inst = kzalloc(sizeof(*inst) + sizeof(*spawn), GFP_KERNEL);
 	if (!inst)
 		return -ENOMEM;
 
-	ctx = aead_instance_ctx(inst);
-	ctx->queue = queue;
+	spawn = aead_instance_ctx(inst);
 
-	err = crypto_grab_aead(&ctx->aead_spawn, aead_crypto_instance(inst),
-			       crypto_attr_alg_name(tb[1]), type, mask);
+	err = crypto_grab_aead(spawn, aead_crypto_instance(inst),
+			       crypto_attr_alg_name(tb[1]), 0, mask);
 	if (err)
 		goto err_free_inst;
 
-	alg = crypto_spawn_aead_alg(&ctx->aead_spawn);
+	alg = crypto_spawn_aead_alg(spawn);
 	err = cryptd_init_instance(aead_crypto_instance(inst), &alg->base);
 	if (err)
 		goto err_free_inst;
 
-	inst->alg.base.cra_flags |= CRYPTO_ALG_ASYNC |
-		(alg->base.cra_flags & CRYPTO_ALG_INTERNAL);
+	inst->alg.base.cra_flags |= CRYPTO_ALG_ASYNC;
 	inst->alg.base.cra_ctxsize = sizeof(struct cryptd_aead_ctx);
 
 	inst->alg.ivsize = crypto_aead_alg_ivsize(alg);
@@ -909,8 +799,6 @@ err_free_inst:
 	return err;
 }
 
-static struct cryptd_queue queue;
-
 static int cryptd_create(struct crypto_template *tmpl, struct rtattr **tb)
 {
 	struct crypto_attr_type *algt;
@@ -921,11 +809,11 @@ static int cryptd_create(struct crypto_template *tmpl, struct rtattr **tb)
 
 	switch (algt->type & algt->mask & CRYPTO_ALG_TYPE_MASK) {
 	case CRYPTO_ALG_TYPE_LSKCIPHER:
-		return cryptd_create_skcipher(tmpl, tb, algt, &queue);
+		return cryptd_create_skcipher(tmpl, tb, algt);
 	case CRYPTO_ALG_TYPE_HASH:
-		return cryptd_create_hash(tmpl, tb, algt, &queue);
+		return cryptd_create_hash(tmpl, tb, algt);
 	case CRYPTO_ALG_TYPE_AEAD:
-		return cryptd_create_aead(tmpl, tb, algt, &queue);
+		return cryptd_create_aead(tmpl, tb, algt);
 	}
 
 	return -EINVAL;
@@ -937,56 +825,6 @@ static struct crypto_template cryptd_tmpl = {
 	.module = THIS_MODULE,
 };
 
-struct cryptd_aead *cryptd_alloc_aead(const char *alg_name,
-						  u32 type, u32 mask)
-{
-	char cryptd_alg_name[CRYPTO_MAX_ALG_NAME];
-	struct cryptd_aead_ctx *ctx;
-	struct crypto_aead *tfm;
-
-	if (snprintf(cryptd_alg_name, CRYPTO_MAX_ALG_NAME,
-		     "cryptd(%s)", alg_name) >= CRYPTO_MAX_ALG_NAME)
-		return ERR_PTR(-EINVAL);
-	tfm = crypto_alloc_aead(cryptd_alg_name, type, mask);
-	if (IS_ERR(tfm))
-		return ERR_CAST(tfm);
-	if (tfm->base.__crt_alg->cra_module != THIS_MODULE) {
-		crypto_free_aead(tfm);
-		return ERR_PTR(-EINVAL);
-	}
-
-	ctx = crypto_aead_ctx(tfm);
-	refcount_set(&ctx->refcnt, 1);
-
-	return __cryptd_aead_cast(tfm);
-}
-EXPORT_SYMBOL_GPL(cryptd_alloc_aead);
-
-struct crypto_aead *cryptd_aead_child(struct cryptd_aead *tfm)
-{
-	struct cryptd_aead_ctx *ctx;
-	ctx = crypto_aead_ctx(&tfm->base);
-	return ctx->child;
-}
-EXPORT_SYMBOL_GPL(cryptd_aead_child);
-
-bool cryptd_aead_queued(struct cryptd_aead *tfm)
-{
-	struct cryptd_aead_ctx *ctx = crypto_aead_ctx(&tfm->base);
-
-	return refcount_read(&ctx->refcnt) - 1;
-}
-EXPORT_SYMBOL_GPL(cryptd_aead_queued);
-
-void cryptd_free_aead(struct cryptd_aead *tfm)
-{
-	struct cryptd_aead_ctx *ctx = crypto_aead_ctx(&tfm->base);
-
-	if (refcount_dec_and_test(&ctx->refcnt))
-		crypto_free_aead(&tfm->base);
-}
-EXPORT_SYMBOL_GPL(cryptd_free_aead);
-
 static int __init cryptd_init(void)
 {
 	int err;
@@ -997,7 +835,7 @@ static int __init cryptd_init(void)
 	if (!cryptd_wq)
 		return -ENOMEM;
 
-	err = cryptd_init_queue(&queue, cryptd_max_cpu_qlen);
+	err = cryptd_init_queue(cryptd_max_cpu_qlen);
 	if (err)
 		goto err_destroy_wq;
 
@@ -1008,7 +846,7 @@ static int __init cryptd_init(void)
 	return 0;
 
 err_fini_queue:
-	cryptd_fini_queue(&queue);
+	cryptd_fini_queue();
 err_destroy_wq:
 	destroy_workqueue(cryptd_wq);
 	return err;
@@ -1017,7 +855,7 @@ err_destroy_wq:
 static void __exit cryptd_exit(void)
 {
 	destroy_workqueue(cryptd_wq);
-	cryptd_fini_queue(&queue);
+	cryptd_fini_queue();
 	crypto_unregister_template(&cryptd_tmpl);
 }
 

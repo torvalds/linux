@@ -6,6 +6,7 @@
 #include <crypto/ecdh.h>
 #include <crypto/rng.h>
 #include <crypto/internal/akcipher.h>
+#include <crypto/internal/ecc.h>
 #include <crypto/internal/kpp.h>
 #include <crypto/internal/rsa.h>
 #include <crypto/kpp.h>
@@ -471,6 +472,37 @@ static int hpre_send(struct hpre_ctx *ctx, struct hpre_sqe *msg)
 	return ret;
 }
 
+static int hpre_dh_peer_pubkey_valid(struct hpre_ctx *ctx,
+				     struct scatterlist *src,
+				     unsigned int src_len, gfp_t gfp)
+{
+	unsigned int key_sz = ctx->key_sz;
+	u8 *y;
+	size_t copied;
+	int ret = 0;
+
+	if (!src_len || src_len > key_sz)
+		return -EINVAL;
+
+	y = kzalloc(key_sz, gfp);
+	if (!y)
+		return -ENOMEM;
+
+	copied = sg_copy_to_buffer(src, sg_nents_for_len(src, src_len),
+				   y + (key_sz - src_len), src_len);
+	if (copied != src_len) {
+		ret = -EINVAL;
+		goto free_y;
+	}
+
+	if (!crypto_dh_pubkey_in_range(y, ctx->dh.xa_p + key_sz, key_sz))
+		ret = -EINVAL;
+
+free_y:
+	kfree(y);
+	return ret;
+}
+
 static int hpre_dh_compute_value(struct kpp_request *req)
 {
 	struct crypto_kpp *tfm = crypto_kpp_reqtfm(req);
@@ -478,6 +510,7 @@ static int hpre_dh_compute_value(struct kpp_request *req)
 	void *tmp = kpp_request_ctx(req);
 	struct hpre_asym_request *hpre_req = PTR_ALIGN(tmp, hpre_align_sz());
 	struct hpre_sqe *msg = &hpre_req->req;
+	gfp_t gfp = req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP ? GFP_KERNEL : GFP_ATOMIC;
 	int ret;
 
 	ret = hpre_msg_request_set(ctx, req, false);
@@ -485,6 +518,12 @@ static int hpre_dh_compute_value(struct kpp_request *req)
 		return ret;
 
 	if (req->src) {
+		ret = hpre_dh_peer_pubkey_valid(ctx, req->src, req->src_len, gfp);
+		if (unlikely(ret)) {
+			dev_err_ratelimited(ctx->dev, "invalid peer public key, ret = %d!\n", ret);
+			goto clear_all;
+		}
+
 		ret = hpre_hw_data_init(hpre_req, req->src, req->src_len, 1, 1);
 		if (unlikely(ret))
 			goto clear_all;
@@ -1388,11 +1427,14 @@ static int hpre_ecdh_set_secret(struct crypto_kpp *tfm, const void *buf,
 static void hpre_ecdh_hw_data_clr_all(struct hpre_ctx *ctx,
 				      struct hpre_asym_request *req,
 				      struct scatterlist *dst,
-				      struct scatterlist *src)
+				      struct scatterlist *src,
+				      bool copy_out)
 {
+	unsigned int curve_sz = hpre_ecdh_get_curvesz(ctx->curve_id);
 	struct device *dev = ctx->dev;
 	struct hpre_sqe *sqe = &req->req;
 	dma_addr_t dma;
+	char *p;
 
 	dma = le64_to_cpu(sqe->in);
 	if (unlikely(dma_mapping_error(dev, dma)))
@@ -1405,8 +1447,29 @@ static void hpre_ecdh_hw_data_clr_all(struct hpre_ctx *ctx,
 	if (unlikely(dma_mapping_error(dev, dma)))
 		return;
 
-	if (dst)
+	if (req->dst) {
+		/*
+		 * Bounce buffer for compute_shared_secret(): holds the
+		 * hardware's full, hw-slot-padded X||Y output. copy_out is
+		 * false when this is cleanup after a failure that never
+		 * reached hardware, in which case there is nothing valid
+		 * to extract. Otherwise, copy out just the tightly-packed
+		 * X coordinate to the caller's own (possibly smaller)
+		 * buffer.
+		 */
+		p = req->dst;
+		if (copy_out && dst)
+			scatterwalk_map_and_copy(p + ctx->key_sz - curve_sz,
+						 dst, 0, curve_sz, 1);
+		dma_free_coherent(dev, ctx->key_sz << 1, req->dst, dma);
+	} else if (dst) {
 		dma_unmap_single(dev, dma, ctx->key_sz << 1, DMA_FROM_DEVICE);
+		if (copy_out) {
+			p = sg_virt(dst);
+			memmove(p, p + ctx->key_sz - curve_sz, curve_sz);
+			memmove(p + curve_sz, p + (ctx->key_sz << 1) - curve_sz, curve_sz);
+		}
+	}
 }
 
 static void hpre_ecdh_cb(struct hpre_ctx *ctx, void *resp)
@@ -1416,23 +1479,18 @@ static void hpre_ecdh_cb(struct hpre_ctx *ctx, void *resp)
 	struct hpre_asym_request *req = NULL;
 	struct kpp_request *areq;
 	u64 overtime_thrhld;
-	char *p;
 	int ret;
 
 	ret = hpre_alg_res_post_hf(ctx, resp, (void **)&req);
 	areq = req->areq.ecdh;
-	areq->dst_len = ctx->key_sz << 1;
+	areq->dst_len = req->dst ? curve_sz : curve_sz << 1;
 
 	overtime_thrhld = atomic64_read(&dfx[HPRE_OVERTIME_THRHLD].value);
 	if (overtime_thrhld && hpre_is_bd_timeout(req, overtime_thrhld))
 		atomic64_inc(&dfx[HPRE_OVER_THRHLD_CNT].value);
 
 	/* Do unmap before data processing */
-	hpre_ecdh_hw_data_clr_all(ctx, req, areq->dst, areq->src);
-
-	p = sg_virt(areq->dst);
-	memmove(p, p + ctx->key_sz - curve_sz, curve_sz);
-	memmove(p + curve_sz, p + areq->dst_len - curve_sz, curve_sz);
+	hpre_ecdh_hw_data_clr_all(ctx, req, areq->dst, areq->src, true);
 
 	kpp_request_complete(areq, ret);
 
@@ -1446,7 +1504,17 @@ static int hpre_ecdh_msg_request_set(struct hpre_ctx *ctx,
 	struct hpre_sqe *msg;
 	void *tmp;
 
-	if (req->dst_len < ctx->key_sz << 1) {
+	if (req->src) {
+		unsigned int curve_sz = hpre_ecdh_get_curvesz(ctx->curve_id);
+
+		if (!curve_sz)
+			return -EINVAL;
+
+		if (req->dst_len < curve_sz) {
+			req->dst_len = curve_sz;
+			return -EOVERFLOW;
+		}
+	} else if (req->dst_len < ctx->key_sz << 1) {
 		req->dst_len = ctx->key_sz << 1;
 		return -EOVERFLOW;
 	}
@@ -1484,9 +1552,10 @@ static int hpre_ecdh_src_data_init(struct hpre_asym_request *hpre_req,
 	int shift;
 
 	/* Src_data include gx and gy. */
-	shift = ctx->key_sz - (len >> 1);
-	if (unlikely(shift < 0))
+	if (unlikely(!len || (len & 1) || len > (ctx->key_sz << 1)))
 		return -EINVAL;
+
+	shift = ctx->key_sz - (len >> 1);
 
 	ptr = dma_alloc_coherent(dev, ctx->key_sz << 2, &dma, gfp);
 	if (unlikely(!ptr))
@@ -1503,12 +1572,15 @@ static int hpre_ecdh_src_data_init(struct hpre_asym_request *hpre_req,
 }
 
 static int hpre_ecdh_dst_data_init(struct hpre_asym_request *hpre_req,
-				   struct scatterlist *data, unsigned int len)
+				   struct scatterlist *data, unsigned int len,
+				   bool is_shared_secret)
 {
+	gfp_t gfp = hpre_req->flags & CRYPTO_TFM_REQ_MAY_SLEEP ? GFP_KERNEL : GFP_ATOMIC;
 	struct hpre_sqe *msg = &hpre_req->req;
 	struct hpre_ctx *ctx = hpre_req->ctx;
 	struct device *dev = ctx->dev;
 	dma_addr_t dma;
+	void *ptr;
 
 	if (unlikely(!data || !sg_is_last(data))) {
 		dev_err(dev, "data is illegal!\n");
@@ -1516,14 +1588,95 @@ static int hpre_ecdh_dst_data_init(struct hpre_asym_request *hpre_req,
 	}
 
 	hpre_req->dst = NULL;
-	dma = dma_map_single(dev, sg_virt(data), ctx->key_sz << 1, DMA_FROM_DEVICE);
-	if (unlikely(dma_mapping_error(dev, dma))) {
-		dev_err(dev, "dma map data err!\n");
-		return -ENOMEM;
+
+	/*
+	 * compute_shared_secret() may be given a buffer sized for just
+	 * the X coordinate, per the generic KPP convention, but the
+	 * hardware always produces both X and Y. Use a bounce buffer so
+	 * the output has somewhere safe to land; hpre_ecdh_hw_data_clr_all()
+	 * copies out just X afterward.
+	 */
+	if (is_shared_secret) {
+		ptr = dma_alloc_coherent(dev, ctx->key_sz << 1, &dma, gfp);
+		if (unlikely(!ptr))
+			return -ENOMEM;
+		hpre_req->dst = ptr;
+	} else {
+		dma = dma_map_single(dev, sg_virt(data), ctx->key_sz << 1,
+				     DMA_FROM_DEVICE);
+		if (unlikely(dma_mapping_error(dev, dma))) {
+			dev_err(dev, "dma map data err!\n");
+			return -ENOMEM;
+		}
 	}
 
 	msg->out = cpu_to_le64(dma);
 	return 0;
+}
+
+static int hpre_ecdh_peer_pubkey_valid(struct hpre_ctx *ctx,
+				       struct scatterlist *src,
+				       unsigned int src_len)
+{
+	const struct ecc_curve *curve = ecc_get_curve(ctx->curve_id);
+	unsigned int nbytes = ctx->key_sz;
+	unsigned int half = src_len >> 1;
+	u8 coord_buf[2 * ECC_MAX_BYTES] = { };
+	u64 x[ECC_MAX_DIGITS], y[ECC_MAX_DIGITS];
+	struct ecc_point pk;
+	unsigned int cbytes;
+	size_t copied;
+
+	if (!curve)
+		return -EINVAL;
+
+	/* ctx->key_sz is the hardware slot width, not the curve's own
+	 * coordinate size: HPRE pads P-192 (24-byte coordinates) out to
+	 * the wider 32-byte P-256 slot.
+	 */
+	cbytes = curve->g.ndigits << ECC_DIGITS_TO_BYTES_SHIFT;
+	if (cbytes > nbytes)
+		return -EINVAL;
+
+	/*
+	 * Src_data is gx and gy concatenated, each zero-padded up to
+	 * nbytes, matching the convention hpre_ecdh_src_data_init() uses
+	 * for the hardware submission path.
+	 */
+	if (!half || half > nbytes || 2 * nbytes > sizeof(coord_buf))
+		return -EINVAL;
+
+	copied = sg_pcopy_to_buffer(src, sg_nents_for_len(src, src_len),
+				    coord_buf + (nbytes - half), half, 0);
+	if (copied != half)
+		return -EINVAL;
+
+	copied = sg_pcopy_to_buffer(src, sg_nents_for_len(src, src_len),
+				    coord_buf + nbytes + (nbytes - half),
+				    half, half);
+	if (copied != half)
+		return -EINVAL;
+
+	/*
+	 * If half is wider than the curve's own coordinate size (only
+	 * possible for P-192 inside the wider P-256 slot), the extra
+	 * leading bytes of each half must be zero, or this isn't a
+	 * value this curve can represent.
+	 */
+	if (half > cbytes &&
+	    (memchr_inv(coord_buf + (nbytes - half), 0, half - cbytes) ||
+	     memchr_inv(coord_buf + nbytes + (nbytes - half), 0, half - cbytes)))
+		return -EINVAL;
+
+	/*
+	 * Extract each coordinate's cbytes-wide value from the end of
+	 * its nbytes-wide zero-padded region.
+	 */
+	ecc_swap_digits(coord_buf + (nbytes - cbytes), x, curve->g.ndigits);
+	ecc_swap_digits(coord_buf + nbytes + (nbytes - cbytes), y, curve->g.ndigits);
+	pk = ECC_POINT_INIT(x, y, curve->g.ndigits);
+
+	return ecc_is_pubkey_valid_partial(curve, &pk);
 }
 
 static int hpre_ecdh_compute_value(struct kpp_request *req)
@@ -1543,6 +1696,12 @@ static int hpre_ecdh_compute_value(struct kpp_request *req)
 	}
 
 	if (req->src) {
+		ret = hpre_ecdh_peer_pubkey_valid(ctx, req->src, req->src_len);
+		if (unlikely(ret)) {
+			dev_err_ratelimited(dev, "invalid peer public key, ret = %d!\n", ret);
+			goto clear_all;
+		}
+
 		ret = hpre_ecdh_src_data_init(hpre_req, req->src, req->src_len);
 		if (unlikely(ret)) {
 			dev_err(dev, "failed to init src data, ret = %d!\n", ret);
@@ -1552,7 +1711,7 @@ static int hpre_ecdh_compute_value(struct kpp_request *req)
 		msg->in = cpu_to_le64(ctx->ecdh.dma_g);
 	}
 
-	ret = hpre_ecdh_dst_data_init(hpre_req, req->dst, req->dst_len);
+	ret = hpre_ecdh_dst_data_init(hpre_req, req->dst, req->dst_len, !!req->src);
 	if (unlikely(ret)) {
 		dev_err(dev, "failed to init dst data, ret = %d!\n", ret);
 		goto clear_all;
@@ -1566,7 +1725,7 @@ static int hpre_ecdh_compute_value(struct kpp_request *req)
 		return -EINPROGRESS;
 
 clear_all:
-	hpre_ecdh_hw_data_clr_all(ctx, hpre_req, req->dst, req->src);
+	hpre_ecdh_hw_data_clr_all(ctx, hpre_req, req->dst, req->src, false);
 	return ret;
 }
 

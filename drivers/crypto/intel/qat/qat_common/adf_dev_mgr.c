@@ -159,18 +159,20 @@ int adf_devmgr_add_dev(struct adf_accel_dev *accel_dev,
 			}
 		}
 
-		list_add_tail(&accel_dev->list, &accel_table);
-		accel_dev->accel_id = adf_find_free_id();
-		if (accel_dev->accel_id > ADF_MAX_DEVICES) {
-			ret = -EFAULT;
-			goto unlock;
-		}
-		num_devices++;
 		map = kzalloc_obj(*map);
 		if (!map) {
 			ret = -ENOMEM;
 			goto unlock;
 		}
+
+		accel_dev->accel_id = adf_find_free_id();
+		if (accel_dev->accel_id > ADF_MAX_DEVICES) {
+			kfree(map);
+			ret = -EFAULT;
+			goto unlock;
+		}
+		num_devices++;
+		list_add_tail(&accel_dev->list, &accel_table);
 		map->bdf = ~0;
 		map->id = accel_dev->accel_id;
 		map->fake_id = map->id;

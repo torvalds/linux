@@ -46,16 +46,12 @@ static int chacha12_setkey(struct crypto_skcipher *tfm,
 }
 
 static int chacha_stream_xor(struct skcipher_request *req,
-			     const struct chacha_ctx *ctx,
-			     const u8 iv[CHACHA_IV_SIZE])
+			     struct chacha_state *state, int nrounds)
 {
 	struct skcipher_walk walk;
-	struct chacha_state state;
 	int err;
 
 	err = skcipher_walk_virt(&walk, req, false);
-
-	chacha_init(&state, ctx->key, iv);
 
 	while (walk.nbytes > 0) {
 		unsigned int nbytes = walk.nbytes;
@@ -63,8 +59,8 @@ static int chacha_stream_xor(struct skcipher_request *req,
 		if (nbytes < walk.total)
 			nbytes = round_down(nbytes, CHACHA_BLOCK_SIZE);
 
-		chacha_crypt(&state, walk.dst.virt.addr, walk.src.virt.addr,
-			     nbytes, ctx->nrounds);
+		chacha_crypt(state, walk.dst.virt.addr, walk.src.virt.addr,
+			     nbytes, nrounds);
 		err = skcipher_walk_done(&walk, walk.nbytes - nbytes);
 	}
 
@@ -75,29 +71,25 @@ static int crypto_chacha_crypt(struct skcipher_request *req)
 {
 	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(req);
 	const struct chacha_ctx *ctx = crypto_skcipher_ctx(tfm);
+	struct chacha_state state;
 
-	return chacha_stream_xor(req, ctx, req->iv);
+	chacha_init(&state, ctx->key, req->iv);
+	return chacha_stream_xor(req, &state, ctx->nrounds);
 }
 
 static int crypto_xchacha_crypt(struct skcipher_request *req)
 {
 	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(req);
 	const struct chacha_ctx *ctx = crypto_skcipher_ctx(tfm);
-	struct chacha_ctx subctx;
 	struct chacha_state state;
-	u8 real_iv[16];
 
-	/* Compute the subkey given the original key and first 128 nonce bits */
-	chacha_init(&state, ctx->key, req->iv);
-	hchacha_block(&state, subctx.key, ctx->nrounds);
-	subctx.nrounds = ctx->nrounds;
+	xchacha_init(&state, ctx->key, req->iv, ctx->nrounds);
 
-	/* Build the real IV */
-	memcpy(&real_iv[0], req->iv + 24, 8); /* stream position */
-	memcpy(&real_iv[8], req->iv + 16, 8); /* remaining 64 nonce bits */
+	/* The stream position comes after the 192-bit nonce in the IV */
+	state.x[12] = get_unaligned_le32(req->iv + 24);
+	state.x[13] = get_unaligned_le32(req->iv + 28);
 
-	/* Generate the stream and XOR it with the data */
-	return chacha_stream_xor(req, &subctx, real_iv);
+	return chacha_stream_xor(req, &state, ctx->nrounds);
 }
 
 static struct skcipher_alg algs[] = {

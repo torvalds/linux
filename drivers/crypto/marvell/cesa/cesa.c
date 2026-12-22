@@ -415,6 +415,13 @@ static void mv_cesa_release_sram(void *data)
 				   cesa->sram_size, DMA_BIDIRECTIONAL, 0);
 }
 
+static void mv_cesa_clear_affinity_hint(void *data)
+{
+	struct mv_cesa_engine *engine = data;
+
+	irq_update_affinity_hint(engine->irq, NULL);
+}
+
 static int mv_cesa_probe(struct platform_device *pdev)
 {
 	const struct mv_cesa_caps *caps = &orion_caps;
@@ -518,7 +525,16 @@ static int mv_cesa_probe(struct platform_device *pdev)
 
 		/* Set affinity */
 		cpu = cpumask_local_spread(engine->id, NUMA_NO_NODE);
-		irq_set_affinity_hint(irq, get_cpu_mask(cpu));
+		irq_set_affinity_and_hint(irq, get_cpu_mask(cpu));
+
+		/*
+		 * free_irq() warns if the hint is still set. Registered after
+		 * the IRQ, so devm clears it before the IRQ is freed.
+		 */
+		ret = devm_add_action_or_reset(dev, mv_cesa_clear_affinity_hint,
+					       engine);
+		if (ret)
+			return ret;
 
 		crypto_init_queue(&engine->queue, CESA_CRYPTO_DEFAULT_MAX_QLEN);
 		atomic_set(&engine->load, 0);
@@ -560,6 +576,7 @@ static struct platform_driver marvell_cesa = {
 	.driver		= {
 		.name	= "marvell-cesa",
 		.of_match_table = mv_cesa_of_match_table,
+		.suppress_bind_attrs = true,
 	},
 };
 module_platform_driver(marvell_cesa);

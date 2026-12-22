@@ -916,6 +916,10 @@ int crypto_check_attr_type(struct rtattr **tb, u32 type, u32 *mask_ret)
 	if (IS_ERR(algt))
 		return PTR_ERR(algt);
 
+	/* shash and scomp algs always set REQ_VIRT */
+	if (type == CRYPTO_ALG_TYPE_SHASH || type == CRYPTO_ALG_TYPE_SCOMPRESS)
+		type |= CRYPTO_ALG_REQ_VIRT;
+
 	if ((algt->type ^ type) & algt->mask)
 		return -EINVAL;
 

@@ -11,6 +11,7 @@ config CAVIUM_CPT
 	depends on ARCH_THUNDER || COMPILE_TEST
 	depends on PCI_MSI && 64BIT
 	select CRYPTO_DEV_CPT
+	select CRYPTO_SKCIPHER
 	help
 	  Support for Cavium CPT block found in octeon-tx series of
 	  processors.

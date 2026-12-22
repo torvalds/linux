@@ -187,7 +187,8 @@ static int pkcs7_find_key(struct pkcs7_message *pkcs7,
 		 * PKCS#7 message - but I can't be 100% sure of that.  It's
 		 * possible this will need element-by-element comparison.
 		 */
-		if (!asymmetric_key_id_same(x509->id, sinfo->sig->auth_ids[0]))
+		if (!asymmetric_key_id_same(x509->id, sinfo->sig->auth_ids[0]) &&
+		    !asymmetric_key_id_same(x509->skid, sinfo->sig->auth_ids[0]))
 			continue;
 		pr_devel("Sig %u: Found cert serial match X.509[%u]\n",
 			 sinfo->index, certix);

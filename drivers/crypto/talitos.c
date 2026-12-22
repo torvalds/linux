@@ -130,8 +130,12 @@ static void unmap_single_talitos_ptr(struct device *dev,
 {
 	struct talitos_private *priv = dev_get_drvdata(dev);
 	bool is_sec1 = has_ftr_sec1(priv);
+	dma_addr_t dma_addr = be32_to_cpu(ptr->ptr);
 
-	dma_unmap_single(dev, be32_to_cpu(ptr->ptr),
+	if (!is_sec1 && sizeof(dma_addr_t) > sizeof(u32))
+		dma_addr |= (dma_addr_t)((u64)ptr->eptr << 32);
+
+	dma_unmap_single(dev, dma_addr,
 			 from_talitos_ptr_len(ptr, is_sec1), dir);
 }
 
@@ -983,6 +987,11 @@ static int aead_setkey(struct crypto_aead *authenc,
 	ctx->authkeylen = keys.authkeylen;
 	ctx->dma_key = dma_map_single(dev, ctx->key, ctx->keylen,
 				      DMA_TO_DEVICE);
+	if (dma_mapping_error(dev, ctx->dma_key)) {
+		ctx->keylen = 0;
+		memzero_explicit(&keys, sizeof(keys));
+		return -ENOMEM;
+	}
 
 	memzero_explicit(&keys, sizeof(keys));
 	return 0;
@@ -1023,6 +1032,10 @@ static int aead_des3_setkey(struct crypto_aead *authenc,
 	ctx->authkeylen = keys.authkeylen;
 	ctx->dma_key = dma_map_single(dev, ctx->key, ctx->keylen,
 				      DMA_TO_DEVICE);
+	if (dma_mapping_error(dev, ctx->dma_key)) {
+		ctx->keylen = 0;
+		err = -ENOMEM;
+	}
 
 out:
 	memzero_explicit(&keys, sizeof(keys));
@@ -1041,8 +1054,8 @@ static void talitos_sg_unmap(struct device *dev,
 	unsigned int dst_nents = edesc->dst_nents ? : 1;
 
 	if (is_sec1 && dst && dst_nents > 1) {
-		dma_sync_single_for_device(dev, edesc->dma_link_tbl + offset,
-					   len, DMA_FROM_DEVICE);
+		dma_sync_single_for_cpu(dev, edesc->dma_link_tbl + offset,
+					len, DMA_FROM_DEVICE);
 		sg_pcopy_from_buffer(dst, dst_nents, edesc->buf + offset, len,
 				     offset);
 	}
@@ -1097,15 +1110,11 @@ static void ipsec_esp_encrypt_done(struct device *dev,
 				   int err)
 {
 	struct aead_request *areq = context;
-	struct crypto_aead *authenc = crypto_aead_reqtfm(areq);
-	unsigned int ivsize = crypto_aead_ivsize(authenc);
 	struct talitos_edesc *edesc;
 
 	edesc = container_of(desc, struct talitos_edesc, desc);
 
 	ipsec_esp_unmap(dev, edesc, areq, true);
-
-	dma_unmap_single(dev, edesc->iv_dma, ivsize, DMA_TO_DEVICE);
 
 	kfree(edesc);
 
@@ -1291,13 +1300,18 @@ static int ipsec_esp(struct talitos_edesc *edesc, struct aead_request *areq,
 	to_talitos_ptr(&desc->ptr[0], ctx->dma_key, ctx->authkeylen, is_sec1);
 
 	sg_count = edesc->src_nents ?: 1;
-	if (is_sec1 && sg_count > 1)
+	if (is_sec1 && sg_count > 1) {
 		sg_copy_to_buffer(areq->src, sg_count, edesc->buf,
 				  areq->assoclen + cryptlen);
-	else
+	} else {
 		sg_count = dma_map_sg(dev, areq->src, sg_count,
 				      (areq->src == areq->dst) ?
 				      DMA_BIDIRECTIONAL : DMA_TO_DEVICE);
+		if (!sg_count) {
+			ret = -ENOMEM;
+			goto err_unmap;
+		}
+	}
 
 	/* hmac data */
 	ret = talitos_sg_map(dev, areq->src, areq->assoclen, edesc,
@@ -1335,9 +1349,15 @@ static int ipsec_esp(struct talitos_edesc *edesc, struct aead_request *areq,
 
 	/* cipher out */
 	if (areq->src != areq->dst) {
-		sg_count = edesc->dst_nents ? : 1;
-		if (!is_sec1 || sg_count == 1)
-			dma_map_sg(dev, areq->dst, sg_count, DMA_FROM_DEVICE);
+		sg_count = edesc->dst_nents ?: 1;
+		if (!is_sec1 || sg_count == 1) {
+			sg_count = dma_map_sg(dev, areq->dst, sg_count,
+					      DMA_FROM_DEVICE);
+			if (!sg_count) {
+				ret = -ENOMEM;
+				goto err_unmap_src;
+			}
+		}
 	}
 
 	if (is_ipsec_esp && encrypt)
@@ -1383,6 +1403,19 @@ static int ipsec_esp(struct talitos_edesc *edesc, struct aead_request *areq,
 		ipsec_esp_unmap(dev, edesc, areq, encrypt);
 		kfree(edesc);
 	}
+	return ret;
+
+err_unmap_src:
+	if (!is_sec1 || (edesc->src_nents ?: 1) == 1)
+		dma_unmap_sg(dev, areq->src, edesc->src_nents ?: 1,
+			     DMA_TO_DEVICE);
+err_unmap:
+	if (ivsize)
+		dma_unmap_single(dev, edesc->iv_dma, ivsize, DMA_TO_DEVICE);
+	if (edesc->dma_len)
+		dma_unmap_single(dev, edesc->dma_link_tbl, edesc->dma_len,
+				 DMA_BIDIRECTIONAL);
+	kfree(edesc);
 	return ret;
 }
 
@@ -1468,6 +1501,10 @@ static struct talitos_edesc *talitos_edesc_alloc(struct device *dev,
 	if (ivsize) {
 		iv = memcpy(((u8 *)edesc) + alloc_len - ivsize, iv, ivsize);
 		iv_dma = dma_map_single(dev, iv, ivsize, DMA_TO_DEVICE);
+		if (dma_mapping_error(dev, iv_dma)) {
+			kfree(edesc);
+			return ERR_PTR(-ENOMEM);
+		}
 	}
 	memset(&edesc->desc, 0, sizeof(edesc->desc));
 
@@ -1476,10 +1513,18 @@ static struct talitos_edesc *talitos_edesc_alloc(struct device *dev,
 	edesc->iv_dma = iv_dma;
 	edesc->dma_len = dma_len;
 	edesc->next_desc = NULL;
-	if (dma_len)
+	if (dma_len) {
 		edesc->dma_link_tbl = dma_map_single(dev, &edesc->link_tbl[0],
 						     edesc->dma_len,
 						     DMA_BIDIRECTIONAL);
+		if (dma_mapping_error(dev, edesc->dma_link_tbl)) {
+			if (ivsize)
+				dma_unmap_single(dev, iv_dma, ivsize,
+						 DMA_TO_DEVICE);
+			kfree(edesc);
+			return ERR_PTR(-ENOMEM);
+		}
+	}
 
 	return edesc;
 }
@@ -1661,13 +1706,18 @@ static int common_nonsnoop(struct talitos_edesc *edesc,
 	to_talitos_ptr(&desc->ptr[2], ctx->dma_key, ctx->keylen, is_sec1);
 
 	sg_count = edesc->src_nents ?: 1;
-	if (is_sec1 && sg_count > 1)
+	if (is_sec1 && sg_count > 1) {
 		sg_copy_to_buffer(areq->src, sg_count, edesc->buf,
 				  cryptlen);
-	else
+	} else {
 		sg_count = dma_map_sg(dev, areq->src, sg_count,
 				      (areq->src == areq->dst) ?
 				      DMA_BIDIRECTIONAL : DMA_TO_DEVICE);
+		if (!sg_count) {
+			ret = -ENOMEM;
+			goto err_unmap;
+		}
+	}
 	/*
 	 * cipher in
 	 */
@@ -1678,9 +1728,15 @@ static int common_nonsnoop(struct talitos_edesc *edesc,
 
 	/* cipher out */
 	if (areq->src != areq->dst) {
-		sg_count = edesc->dst_nents ? : 1;
-		if (!is_sec1 || sg_count == 1)
-			dma_map_sg(dev, areq->dst, sg_count, DMA_FROM_DEVICE);
+		sg_count = edesc->dst_nents ?: 1;
+		if (!is_sec1 || sg_count == 1) {
+			sg_count = dma_map_sg(dev, areq->dst, sg_count,
+					      DMA_FROM_DEVICE);
+			if (!sg_count) {
+				ret = -ENOMEM;
+				goto err_unmap_src;
+			}
+		}
 	}
 
 	ret = talitos_sg_map(dev, areq->dst, cryptlen, edesc, &desc->ptr[4],
@@ -1703,6 +1759,19 @@ static int common_nonsnoop(struct talitos_edesc *edesc,
 		common_nonsnoop_unmap(dev, edesc, areq);
 		kfree(edesc);
 	}
+	return ret;
+
+err_unmap_src:
+	if (!is_sec1 || (edesc->src_nents ?: 1) == 1)
+		dma_unmap_sg(dev, areq->src, edesc->src_nents ?: 1,
+			     DMA_TO_DEVICE);
+err_unmap:
+	if (ivsize)
+		dma_unmap_single(dev, edesc->iv_dma, ivsize, DMA_TO_DEVICE);
+	if (edesc->dma_len)
+		dma_unmap_single(dev, edesc->dma_link_tbl, edesc->dma_len,
+				 DMA_BIDIRECTIONAL);
+	kfree(edesc);
 	return ret;
 }
 

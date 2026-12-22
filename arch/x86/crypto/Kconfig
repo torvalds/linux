@@ -2,18 +2,6 @@
 
 menu "Accelerated Cryptographic Algorithms for CPU (x86)"
 
-config CRYPTO_BLOWFISH_X86_64
-	tristate "Ciphers: Blowfish, modes: ECB, CBC"
-	depends on 64BIT
-	select CRYPTO_SKCIPHER
-	select CRYPTO_BLOWFISH_COMMON
-	imply CRYPTO_CTR
-	help
-	  Block cipher: Blowfish cipher algorithm
-	  Length-preserving ciphers: Blowfish with ECB and CBC modes
-
-	  Architecture: x86_64
-
 config CRYPTO_CAMELLIA_X86_64
 	tristate "Ciphers: Camellia with modes: ECB, CBC"
 	depends on 64BIT
@@ -293,6 +281,7 @@ config CRYPTO_AEGIS128_AESNI_SSE2
 	tristate "AEAD ciphers: AEGIS-128 (AES-NI/SSE4.1)"
 	depends on 64BIT
 	select CRYPTO_AEAD
+	select CRYPTO_SKCIPHER
 	help
 	  AEGIS-128 AEAD algorithm
 

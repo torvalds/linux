@@ -132,7 +132,7 @@ static int pkcs1pad_encrypt(struct akcipher_request *req)
 	int err;
 	unsigned int i, ps_end;
 
-	if (!ctx->key_size)
+	if (ctx->key_size < 11)
 		return -EINVAL;
 
 	if (req->src_len > ctx->key_size - 11)
@@ -246,7 +246,7 @@ static int pkcs1pad_decrypt(struct akcipher_request *req)
 	struct pkcs1pad_request *req_ctx = akcipher_request_ctx(req);
 	int err;
 
-	if (!ctx->key_size || req->src_len != ctx->key_size)
+	if (ctx->key_size < 11 || req->src_len != ctx->key_size)
 		return -EINVAL;
 
 	req_ctx->out_buf = kmalloc(ctx->key_size, GFP_KERNEL);

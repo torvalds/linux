@@ -16,29 +16,18 @@
  *	Adiantum: length-preserving encryption for entry-level processors
  *      (https://eprint.iacr.org/2018/720.pdf)
  *
- * For flexibility, this implementation also allows other ciphers:
- *
- *	- Stream cipher: XChaCha12 or XChaCha20
- *	- Block cipher: any with a 128-bit block size and 256-bit key
+ * This implementation also allows XChaCha20 to be used instead of XChaCha12.
  */
 
+#include <crypto/aes.h>
 #include <crypto/b128ops.h>
 #include <crypto/chacha.h>
-#include <crypto/internal/cipher.h>
 #include <crypto/internal/poly1305.h>
 #include <crypto/internal/skcipher.h>
 #include <crypto/nh.h>
 #include <crypto/scatterwalk.h>
 #include <linux/module.h>
-
-/*
- * Size of right-hand part of input data, in bytes; also the size of the block
- * cipher's block size and the hash function's output.
- */
-#define BLOCKCIPHER_BLOCK_SIZE		16
-
-/* Size of the block cipher key (K_E) in bytes */
-#define BLOCKCIPHER_KEY_SIZE		32
+#include <linux/unaligned.h>
 
 /* Size of the hash key (K_H) in bytes */
 #define HASH_KEY_SIZE		(2 * POLY1305_BLOCK_SIZE + NH_KEY_BYTES)
@@ -52,17 +41,19 @@
  */
 #define TWEAK_SIZE		32
 
-struct adiantum_instance_ctx {
-	struct crypto_skcipher_spawn streamcipher_spawn;
-	struct crypto_cipher_spawn blockcipher_spawn;
-};
-
 struct adiantum_tfm_ctx {
-	struct crypto_skcipher *streamcipher;
-	struct crypto_cipher *blockcipher;
-	struct poly1305_core_key header_hash_key;
-	struct poly1305_core_key msg_poly_key;
-	u32 nh_key[NH_KEY_WORDS];
+	struct aes_key aes;
+	u32 stream_key[CHACHA_KEY_WORDS];
+	int nrounds;
+	union {
+		struct {
+			struct poly1305_core_key header_hash_key;
+			struct poly1305_core_key msg_poly_key;
+			u32 nh_key[NH_KEY_WORDS];
+		};
+		/* Used only during adiantum_setkey() */
+		u8 derived_keys[AES_KEYSIZE_256 + HASH_KEY_SIZE];
+	};
 };
 
 struct nhpoly1305_ctx {
@@ -82,17 +73,6 @@ struct nhpoly1305_ctx {
 	__le64 nh_hash[NH_NUM_PASSES];
 };
 
-struct adiantum_request_ctx {
-	/*
-	 * skcipher sub-request size is unknown at compile-time, so it needs to
-	 * go after the members with known sizes.
-	 */
-	union {
-		struct nhpoly1305_ctx hash_ctx;
-		struct skcipher_request streamcipher_req;
-	} u;
-};
-
 /*
  * Given the XChaCha stream key K_S, derive the block cipher key K_E and the
  * hash key K_H as follows:
@@ -102,71 +82,61 @@ struct adiantum_request_ctx {
  * Note that this denotes using bits from the XChaCha keystream, which here we
  * get indirectly by encrypting a buffer containing all 0's.
  */
-static int adiantum_setkey(struct crypto_skcipher *tfm, const u8 *key,
-			   unsigned int keylen)
+static int adiantum_setkey(struct crypto_skcipher *tfm,
+			   const u8 key[CHACHA_KEY_SIZE], int nrounds)
 {
 	struct adiantum_tfm_ctx *tctx = crypto_skcipher_ctx(tfm);
-	struct {
-		u8 iv[XCHACHA_IV_SIZE];
-		u8 derived_keys[BLOCKCIPHER_KEY_SIZE + HASH_KEY_SIZE];
-		struct scatterlist sg;
-		struct crypto_wait wait;
-		struct skcipher_request req; /* must be last */
-	} *data;
-	u8 *keyp;
+	u8 poly_keys[2 * POLY1305_BLOCK_SIZE];
+	static const u8 nonce[XCHACHA_NONCE_SIZE] = { 1 };
+	struct chacha_state state;
 	int err;
 
+	tctx->nrounds = nrounds;
+
 	/* Set the stream cipher key (K_S) */
-	crypto_skcipher_clear_flags(tctx->streamcipher, CRYPTO_TFM_REQ_MASK);
-	crypto_skcipher_set_flags(tctx->streamcipher,
-				  crypto_skcipher_get_flags(tfm) &
-				  CRYPTO_TFM_REQ_MASK);
-	err = crypto_skcipher_setkey(tctx->streamcipher, key, keylen);
-	if (err)
-		return err;
+	for (int i = 0; i < CHACHA_KEY_WORDS; i++)
+		tctx->stream_key[i] = get_unaligned_le32(key + 4 * i);
 
 	/* Derive the subkeys */
-	data = kzalloc(sizeof(*data) +
-		       crypto_skcipher_reqsize(tctx->streamcipher), GFP_KERNEL);
-	if (!data)
-		return -ENOMEM;
-	data->iv[0] = 1;
-	sg_init_one(&data->sg, data->derived_keys, sizeof(data->derived_keys));
-	crypto_init_wait(&data->wait);
-	skcipher_request_set_tfm(&data->req, tctx->streamcipher);
-	skcipher_request_set_callback(&data->req, CRYPTO_TFM_REQ_MAY_SLEEP |
-						  CRYPTO_TFM_REQ_MAY_BACKLOG,
-				      crypto_req_done, &data->wait);
-	skcipher_request_set_crypt(&data->req, &data->sg, &data->sg,
-				   sizeof(data->derived_keys), data->iv);
-	err = crypto_wait_req(crypto_skcipher_encrypt(&data->req), &data->wait);
-	if (err)
-		goto out;
-	keyp = data->derived_keys;
+	memset(tctx->derived_keys, 0, sizeof(tctx->derived_keys));
+	xchacha_init(&state, tctx->stream_key, nonce, nrounds);
+	chacha_crypt(&state, tctx->derived_keys, tctx->derived_keys,
+		     sizeof(tctx->derived_keys), nrounds);
+	chacha_zeroize_state(&state);
 
 	/* Set the block cipher key (K_E) */
-	crypto_cipher_clear_flags(tctx->blockcipher, CRYPTO_TFM_REQ_MASK);
-	crypto_cipher_set_flags(tctx->blockcipher,
-				crypto_skcipher_get_flags(tfm) &
-				CRYPTO_TFM_REQ_MASK);
-	err = crypto_cipher_setkey(tctx->blockcipher, keyp,
-				   BLOCKCIPHER_KEY_SIZE);
-	if (err)
+	err = aes_preparekey(&tctx->aes, tctx->derived_keys, AES_KEYSIZE_256);
+	if (WARN_ON_ONCE(err))
 		goto out;
-	keyp += BLOCKCIPHER_KEY_SIZE;
 
 	/* Set the hash key (K_H) */
-	poly1305_core_setkey(&tctx->header_hash_key, keyp);
-	keyp += POLY1305_BLOCK_SIZE;
-	poly1305_core_setkey(&tctx->msg_poly_key, keyp);
-	keyp += POLY1305_BLOCK_SIZE;
-	for (int i = 0; i < NH_KEY_WORDS; i++)
-		tctx->nh_key[i] = get_unaligned_le32(&keyp[i * 4]);
-	keyp += NH_KEY_BYTES;
-	WARN_ON(keyp != &data->derived_keys[ARRAY_SIZE(data->derived_keys)]);
+	memcpy(poly_keys, &tctx->derived_keys[AES_KEYSIZE_256],
+	       2 * POLY1305_BLOCK_SIZE);
+	memmove(tctx->nh_key,
+		&tctx->derived_keys[AES_KEYSIZE_256 + 2 * POLY1305_BLOCK_SIZE],
+		NH_KEY_BYTES);
+	poly1305_core_setkey(&tctx->header_hash_key, &poly_keys[0]);
+	poly1305_core_setkey(&tctx->msg_poly_key,
+			     &poly_keys[POLY1305_BLOCK_SIZE]);
+	le32_to_cpu_array(tctx->nh_key, NH_KEY_WORDS);
+	memzero_explicit(poly_keys, sizeof(poly_keys));
 out:
-	kfree_sensitive(data);
+	if (err)
+		memzero_explicit(tctx->derived_keys,
+				 sizeof(tctx->derived_keys));
 	return err;
+}
+
+static int adiantum_setkey_xchacha12(struct crypto_skcipher *tfm, const u8 *key,
+				     unsigned int keylen)
+{
+	return adiantum_setkey(tfm, key, 12);
+}
+
+static int adiantum_setkey_xchacha20(struct crypto_skcipher *tfm, const u8 *key,
+				     unsigned int keylen)
+{
+	return adiantum_setkey(tfm, key, 20);
 }
 
 /* Addition in Z/(2^{128}Z) */
@@ -207,7 +177,7 @@ static void adiantum_hash_header(struct skcipher_request *req, le128 *out)
 {
 	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(req);
 	const struct adiantum_tfm_ctx *tctx = crypto_skcipher_ctx(tfm);
-	const unsigned int bulk_len = req->cryptlen - BLOCKCIPHER_BLOCK_SIZE;
+	const unsigned int bulk_len = req->cryptlen - AES_BLOCK_SIZE;
 	struct {
 		__le64 message_bits;
 		__le64 padding;
@@ -349,28 +319,87 @@ static void adiantum_hash_message(struct skcipher_request *req,
 {
 	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(req);
 	const struct adiantum_tfm_ctx *tctx = crypto_skcipher_ctx(tfm);
-	struct adiantum_request_ctx *rctx = skcipher_request_ctx(req);
-	unsigned int len = req->cryptlen - BLOCKCIPHER_BLOCK_SIZE;
+	struct nhpoly1305_ctx *hash_ctx = skcipher_request_ctx(req);
+	unsigned int len = req->cryptlen - AES_BLOCK_SIZE;
 	struct scatter_walk walk;
 
-	nhpoly1305_init(&rctx->u.hash_ctx);
+	nhpoly1305_init(hash_ctx);
 	scatterwalk_start(&walk, sgl);
 	while (len) {
 		unsigned int n = scatterwalk_next(&walk, len);
 
-		nhpoly1305_update(&rctx->u.hash_ctx, tctx, walk.addr, n);
+		nhpoly1305_update(hash_ctx, tctx, walk.addr, n);
 		scatterwalk_done_src(&walk, n);
 		len -= n;
 	}
-	nhpoly1305_final(&rctx->u.hash_ctx, tctx, out);
+	nhpoly1305_final(hash_ctx, tctx, out);
+}
+
+static void adiantum_stream_xor(struct chacha_state *state, int nrounds,
+				struct scatterlist *src,
+				struct scatterlist *dst, unsigned int len)
+{
+	struct scatter_walk swalk, dwalk;
+
+	scatterwalk_start(&swalk, src);
+	scatterwalk_start(&dwalk, dst);
+	while (len) {
+		unsigned int n = min(scatterwalk_clamp(&swalk, len),
+				     scatterwalk_clamp(&dwalk, len));
+
+		/*
+		 * The ChaCha counter advances in whole blocks, so every
+		 * step except the last must be a whole number of blocks.
+		 */
+		if (n < len)
+			n = round_down(n, CHACHA_BLOCK_SIZE);
+		if (n) {
+			const u8 *src_virt;
+			u8 *dst_virt;
+
+			scatterwalk_map(&dwalk);
+			dst_virt = dwalk.addr;
+
+			/* In-place: map the memory only once. */
+			if (IS_ENABLED(CONFIG_HIGHMEM) &&
+			    offset_in_page(swalk.offset) ==
+				    offset_in_page(dwalk.offset) &&
+			    sg_page(swalk.sg) + swalk.offset / PAGE_SIZE ==
+				    sg_page(dwalk.sg) + dwalk.offset / PAGE_SIZE) {
+				src_virt = dst_virt;
+			} else {
+				scatterwalk_map(&swalk);
+				src_virt = swalk.addr;
+			}
+
+			chacha_crypt(state, dst_virt, src_virt, n, nrounds);
+
+			if (src_virt != dst_virt)
+				scatterwalk_unmap(&swalk);
+
+			scatterwalk_advance(&swalk, n);
+			scatterwalk_done_dst(&dwalk, n);
+		} else {
+			u8 buf[CHACHA_BLOCK_SIZE] __aligned(sizeof(long));
+
+			n = min(len, CHACHA_BLOCK_SIZE);
+
+			memcpy_from_scatterwalk(buf, &swalk, n);
+			chacha_crypt(state, buf, buf, n, nrounds);
+			memcpy_to_scatterwalk(&dwalk, buf, n);
+
+			memzero_explicit(buf, sizeof(buf));
+		}
+		len -= n;
+	}
 }
 
 static int adiantum_crypt(struct skcipher_request *req, bool enc)
 {
 	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(req);
 	const struct adiantum_tfm_ctx *tctx = crypto_skcipher_ctx(tfm);
-	struct adiantum_request_ctx *rctx = skcipher_request_ctx(req);
-	const unsigned int bulk_len = req->cryptlen - BLOCKCIPHER_BLOCK_SIZE;
+	struct nhpoly1305_ctx *hash_ctx = skcipher_request_ctx(req);
+	const unsigned int bulk_len = req->cryptlen - AES_BLOCK_SIZE;
 	struct scatterlist *src = req->src, *dst = req->dst;
 	/*
 	 * Buffer for right-hand part of data, i.e.
@@ -378,18 +407,16 @@ static int adiantum_crypt(struct skcipher_request *req, bool enc)
 	 *    P_L => P_M => C_M => C_R when encrypting, or
 	 *    C_R => C_M => P_M => P_L when decrypting.
 	 *
-	 * Also used to build the IV for the stream cipher.
+	 * Also used to build the nonce for the stream cipher.
 	 */
 	union {
-		u8 bytes[XCHACHA_IV_SIZE];
-		__le32 words[XCHACHA_IV_SIZE / sizeof(__le32)];
+		u8 bytes[XCHACHA_NONCE_SIZE];
+		__le32 words[XCHACHA_NONCE_SIZE / sizeof(__le32)];
 		le128 bignum; /* interpret as element of Z/(2^{128}Z) */
 	} rbuf;
 	le128 header_hash, msg_hash;
-	unsigned int stream_len;
-	int err;
 
-	if (req->cryptlen < BLOCKCIPHER_BLOCK_SIZE)
+	if (req->cryptlen < AES_BLOCK_SIZE)
 		return -EINVAL;
 
 	/*
@@ -403,9 +430,9 @@ static int adiantum_crypt(struct skcipher_request *req, bool enc)
 		/* Fast path for single-page source */
 		void *virt = kmap_local_page(sg_page(src)) + src->offset;
 
-		nhpoly1305_init(&rctx->u.hash_ctx);
-		nhpoly1305_update(&rctx->u.hash_ctx, tctx, virt, bulk_len);
-		nhpoly1305_final(&rctx->u.hash_ctx, tctx, &msg_hash);
+		nhpoly1305_init(hash_ctx);
+		nhpoly1305_update(hash_ctx, tctx, virt, bulk_len);
+		nhpoly1305_final(hash_ctx, tctx, &msg_hash);
 		memcpy(&rbuf.bignum, virt + bulk_len, sizeof(le128));
 		kunmap_local(virt);
 	} else {
@@ -418,43 +445,40 @@ static int adiantum_crypt(struct skcipher_request *req, bool enc)
 
 	/* If encrypting, encrypt P_M with the block cipher to get C_M */
 	if (enc)
-		crypto_cipher_encrypt_one(tctx->blockcipher, rbuf.bytes,
-					  rbuf.bytes);
+		aes_encrypt(&tctx->aes, rbuf.bytes, rbuf.bytes);
 
-	/* Initialize the rest of the XChaCha IV (first part is C_M) */
-	BUILD_BUG_ON(BLOCKCIPHER_BLOCK_SIZE != 16);
-	BUILD_BUG_ON(XCHACHA_IV_SIZE != 32);	/* nonce || stream position */
+	/* Initialize the rest of the XChaCha nonce (first part is C_M) */
+	BUILD_BUG_ON(AES_BLOCK_SIZE != 16);
 	rbuf.words[4] = cpu_to_le32(1);
 	rbuf.words[5] = 0;
-	rbuf.words[6] = 0;
-	rbuf.words[7] = 0;
 
-	/*
-	 * XChaCha needs to be done on all the data except the last 16 bytes;
-	 * for disk encryption that usually means 4080 or 496 bytes.  But ChaCha
-	 * implementations tend to be most efficient when passed a whole number
-	 * of 64-byte ChaCha blocks, or sometimes even a multiple of 256 bytes.
-	 * And here it doesn't matter whether the last 16 bytes are written to,
-	 * as the second hash step will overwrite them.  Thus, round the XChaCha
-	 * length up to the next 64-byte boundary if possible.
-	 */
-	stream_len = bulk_len;
-	if (round_up(stream_len, CHACHA_BLOCK_SIZE) <= req->cryptlen)
-		stream_len = round_up(stream_len, CHACHA_BLOCK_SIZE);
+	if (bulk_len) {
+		struct chacha_state state;
+		unsigned int stream_len = bulk_len;
 
-	skcipher_request_set_tfm(&rctx->u.streamcipher_req, tctx->streamcipher);
-	skcipher_request_set_crypt(&rctx->u.streamcipher_req, req->src,
-				   req->dst, stream_len, &rbuf);
-	skcipher_request_set_callback(&rctx->u.streamcipher_req,
-				      req->base.flags, NULL, NULL);
-	err = crypto_skcipher_encrypt(&rctx->u.streamcipher_req);
-	if (err)
-		return err;
+		/*
+		 * XChaCha needs to be done on all the data except the last
+		 * 16 bytes; for disk encryption that usually means 4080 or 496
+		 * bytes.  But ChaCha implementations tend to be most efficient
+		 * when passed a whole number of 64-byte ChaCha blocks, or
+		 * sometimes even a multiple of 256 bytes.  And here it doesn't
+		 * matter whether the last 16 bytes are written to, as the
+		 * second hash step will overwrite them.  Thus, round the
+		 * XChaCha length up to the next 64-byte boundary if possible.
+		 */
+		if (round_up(stream_len, CHACHA_BLOCK_SIZE) <= req->cryptlen)
+			stream_len = round_up(stream_len, CHACHA_BLOCK_SIZE);
+
+		xchacha_init(&state, tctx->stream_key, rbuf.bytes,
+			     tctx->nrounds);
+		adiantum_stream_xor(&state, tctx->nrounds, src, dst,
+				    stream_len);
+		chacha_zeroize_state(&state);
+	}
 
 	/* If decrypting, decrypt C_M with the block cipher to get P_M */
 	if (!enc)
-		crypto_cipher_decrypt_one(tctx->blockcipher, rbuf.bytes,
-					  rbuf.bytes);
+		aes_decrypt(&tctx->aes, rbuf.bytes, rbuf.bytes);
 
 	/*
 	 * Second hash step
@@ -468,9 +492,9 @@ static int adiantum_crypt(struct skcipher_request *req, bool enc)
 		struct page *page = sg_page(dst);
 		void *virt = kmap_local_page(page) + dst->offset;
 
-		nhpoly1305_init(&rctx->u.hash_ctx);
-		nhpoly1305_update(&rctx->u.hash_ctx, tctx, virt, bulk_len);
-		nhpoly1305_final(&rctx->u.hash_ctx, tctx, &msg_hash);
+		nhpoly1305_init(hash_ctx);
+		nhpoly1305_update(hash_ctx, tctx, virt, bulk_len);
+		nhpoly1305_final(hash_ctx, tctx, &msg_hash);
 		le128_sub(&rbuf.bignum, &rbuf.bignum, &msg_hash);
 		memcpy(virt + bulk_len, &rbuf.bignum, sizeof(le128));
 		flush_dcache_page(page);
@@ -494,193 +518,47 @@ static int adiantum_decrypt(struct skcipher_request *req)
 	return adiantum_crypt(req, false);
 }
 
-static int adiantum_init_tfm(struct crypto_skcipher *tfm)
-{
-	struct skcipher_instance *inst = skcipher_alg_instance(tfm);
-	struct adiantum_instance_ctx *ictx = skcipher_instance_ctx(inst);
-	struct adiantum_tfm_ctx *tctx = crypto_skcipher_ctx(tfm);
-	struct crypto_skcipher *streamcipher;
-	struct crypto_cipher *blockcipher;
-	int err;
-
-	streamcipher = crypto_spawn_skcipher(&ictx->streamcipher_spawn);
-	if (IS_ERR(streamcipher))
-		return PTR_ERR(streamcipher);
-
-	blockcipher = crypto_spawn_cipher(&ictx->blockcipher_spawn);
-	if (IS_ERR(blockcipher)) {
-		err = PTR_ERR(blockcipher);
-		goto err_free_streamcipher;
+static struct skcipher_alg adiantum_algs[] = {
+	{
+		.base.cra_name = "adiantum(xchacha12,aes)",
+		.base.cra_driver_name = "adiantum(xchacha12-lib,aes-lib)",
+		.base.cra_priority = 300,
+		.base.cra_blocksize = AES_BLOCK_SIZE,
+		.base.cra_ctxsize = sizeof(struct adiantum_tfm_ctx),
+		.base.cra_reqsize = sizeof(struct nhpoly1305_ctx),
+		.base.cra_module = THIS_MODULE,
+		.setkey = adiantum_setkey_xchacha12,
+		.encrypt = adiantum_encrypt,
+		.decrypt = adiantum_decrypt,
+		.min_keysize = CHACHA_KEY_SIZE,
+		.max_keysize = CHACHA_KEY_SIZE,
+		.ivsize = TWEAK_SIZE,
+	}, {
+		.base.cra_name = "adiantum(xchacha20,aes)",
+		.base.cra_driver_name = "adiantum(xchacha20-lib,aes-lib)",
+		.base.cra_priority = 300,
+		.base.cra_blocksize = AES_BLOCK_SIZE,
+		.base.cra_ctxsize = sizeof(struct adiantum_tfm_ctx),
+		.base.cra_reqsize = sizeof(struct nhpoly1305_ctx),
+		.base.cra_module = THIS_MODULE,
+		.setkey = adiantum_setkey_xchacha20,
+		.encrypt = adiantum_encrypt,
+		.decrypt = adiantum_decrypt,
+		.min_keysize = CHACHA_KEY_SIZE,
+		.max_keysize = CHACHA_KEY_SIZE,
+		.ivsize = TWEAK_SIZE,
 	}
-
-	tctx->streamcipher = streamcipher;
-	tctx->blockcipher = blockcipher;
-
-	BUILD_BUG_ON(offsetofend(struct adiantum_request_ctx, u) !=
-		     sizeof(struct adiantum_request_ctx));
-	crypto_skcipher_set_reqsize(
-		tfm, max(sizeof(struct adiantum_request_ctx),
-			 offsetofend(struct adiantum_request_ctx,
-				     u.streamcipher_req) +
-				 crypto_skcipher_reqsize(streamcipher)));
-	return 0;
-
-err_free_streamcipher:
-	crypto_free_skcipher(streamcipher);
-	return err;
-}
-
-static void adiantum_exit_tfm(struct crypto_skcipher *tfm)
-{
-	struct adiantum_tfm_ctx *tctx = crypto_skcipher_ctx(tfm);
-
-	crypto_free_skcipher(tctx->streamcipher);
-	crypto_free_cipher(tctx->blockcipher);
-}
-
-static void adiantum_free_instance(struct skcipher_instance *inst)
-{
-	struct adiantum_instance_ctx *ictx = skcipher_instance_ctx(inst);
-
-	crypto_drop_skcipher(&ictx->streamcipher_spawn);
-	crypto_drop_cipher(&ictx->blockcipher_spawn);
-	kfree(inst);
-}
-
-/*
- * Check for a supported set of inner algorithms.
- * See the comment at the beginning of this file.
- */
-static bool
-adiantum_supported_algorithms(struct skcipher_alg_common *streamcipher_alg,
-			      struct crypto_alg *blockcipher_alg)
-{
-	if (strcmp(streamcipher_alg->base.cra_name, "xchacha12") != 0 &&
-	    strcmp(streamcipher_alg->base.cra_name, "xchacha20") != 0)
-		return false;
-
-	if (blockcipher_alg->cra_cipher.cia_min_keysize > BLOCKCIPHER_KEY_SIZE ||
-	    blockcipher_alg->cra_cipher.cia_max_keysize < BLOCKCIPHER_KEY_SIZE)
-		return false;
-	if (blockcipher_alg->cra_blocksize != BLOCKCIPHER_BLOCK_SIZE)
-		return false;
-
-	return true;
-}
-
-static int adiantum_create(struct crypto_template *tmpl, struct rtattr **tb)
-{
-	u32 mask;
-	struct skcipher_instance *inst;
-	struct adiantum_instance_ctx *ictx;
-	struct skcipher_alg_common *streamcipher_alg;
-	struct crypto_alg *blockcipher_alg;
-	int err;
-
-	err = crypto_check_attr_type(tb, CRYPTO_ALG_TYPE_SKCIPHER, &mask);
-	if (err)
-		return err;
-
-	inst = kzalloc(sizeof(*inst) + sizeof(*ictx), GFP_KERNEL);
-	if (!inst)
-		return -ENOMEM;
-	ictx = skcipher_instance_ctx(inst);
-
-	/* Stream cipher, e.g. "xchacha12" */
-	err = crypto_grab_skcipher(&ictx->streamcipher_spawn,
-				   skcipher_crypto_instance(inst),
-				   crypto_attr_alg_name(tb[1]), 0,
-				   mask | CRYPTO_ALG_ASYNC /* sync only */);
-	if (err)
-		goto err_free_inst;
-	streamcipher_alg = crypto_spawn_skcipher_alg_common(&ictx->streamcipher_spawn);
-
-	/* Block cipher, e.g. "aes" */
-	err = crypto_grab_cipher(&ictx->blockcipher_spawn,
-				 skcipher_crypto_instance(inst),
-				 crypto_attr_alg_name(tb[2]), 0, mask);
-	if (err)
-		goto err_free_inst;
-	blockcipher_alg = crypto_spawn_cipher_alg(&ictx->blockcipher_spawn);
-
-	/*
-	 * Originally there was an optional third parameter, for requesting a
-	 * specific implementation of "nhpoly1305" for message hashing.  This is
-	 * no longer supported.  The best implementation is just always used.
-	 */
-	if (crypto_attr_alg_name(tb[3]) != ERR_PTR(-ENOENT)) {
-		err = -ENOENT;
-		goto err_free_inst;
-	}
-
-	/* Check the set of algorithms */
-	if (!adiantum_supported_algorithms(streamcipher_alg, blockcipher_alg)) {
-		pr_warn("Unsupported Adiantum instantiation: (%s,%s)\n",
-			streamcipher_alg->base.cra_name,
-			blockcipher_alg->cra_name);
-		err = -EINVAL;
-		goto err_free_inst;
-	}
-
-	/* Instance fields */
-
-	err = -ENAMETOOLONG;
-	if (snprintf(inst->alg.base.cra_name, CRYPTO_MAX_ALG_NAME,
-		     "adiantum(%s,%s)", streamcipher_alg->base.cra_name,
-		     blockcipher_alg->cra_name) >= CRYPTO_MAX_ALG_NAME)
-		goto err_free_inst;
-	if (snprintf(inst->alg.base.cra_driver_name, CRYPTO_MAX_ALG_NAME,
-		     "adiantum(%s,%s)", streamcipher_alg->base.cra_driver_name,
-		     blockcipher_alg->cra_driver_name) >= CRYPTO_MAX_ALG_NAME)
-		goto err_free_inst;
-
-	inst->alg.base.cra_blocksize = BLOCKCIPHER_BLOCK_SIZE;
-	inst->alg.base.cra_ctxsize = sizeof(struct adiantum_tfm_ctx);
-	inst->alg.base.cra_alignmask = streamcipher_alg->base.cra_alignmask;
-	/*
-	 * The block cipher is only invoked once per message, so for long
-	 * messages (e.g. sectors for disk encryption) its performance doesn't
-	 * matter as much as that of the stream cipher.  Thus, weigh the block
-	 * cipher's ->cra_priority less.
-	 */
-	inst->alg.base.cra_priority = (4 * streamcipher_alg->base.cra_priority +
-				       blockcipher_alg->cra_priority) /
-				      5;
-
-	inst->alg.setkey = adiantum_setkey;
-	inst->alg.encrypt = adiantum_encrypt;
-	inst->alg.decrypt = adiantum_decrypt;
-	inst->alg.init = adiantum_init_tfm;
-	inst->alg.exit = adiantum_exit_tfm;
-	inst->alg.min_keysize = streamcipher_alg->min_keysize;
-	inst->alg.max_keysize = streamcipher_alg->max_keysize;
-	inst->alg.ivsize = TWEAK_SIZE;
-
-	inst->free = adiantum_free_instance;
-
-	err = skcipher_register_instance(tmpl, inst);
-	if (err) {
-err_free_inst:
-		adiantum_free_instance(inst);
-	}
-	return err;
-}
-
-/* adiantum(streamcipher_name, blockcipher_name) */
-static struct crypto_template adiantum_tmpl = {
-	.name = "adiantum",
-	.create = adiantum_create,
-	.module = THIS_MODULE,
 };
 
 static int __init adiantum_module_init(void)
 {
-	return crypto_register_template(&adiantum_tmpl);
+	return crypto_register_skciphers(adiantum_algs,
+					 ARRAY_SIZE(adiantum_algs));
 }
 
 static void __exit adiantum_module_exit(void)
 {
-	crypto_unregister_template(&adiantum_tmpl);
+	crypto_unregister_skciphers(adiantum_algs, ARRAY_SIZE(adiantum_algs));
 }
 
 module_init(adiantum_module_init);
@@ -689,5 +567,7 @@ module_exit(adiantum_module_exit);
 MODULE_DESCRIPTION("Adiantum length-preserving encryption mode");
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("Eric Biggers <ebiggers@google.com>");
-MODULE_ALIAS_CRYPTO("adiantum");
-MODULE_IMPORT_NS("CRYPTO_INTERNAL");
+MODULE_ALIAS_CRYPTO("adiantum(xchacha12,aes)");
+MODULE_ALIAS_CRYPTO("adiantum(xchacha12-lib,aes-lib)");
+MODULE_ALIAS_CRYPTO("adiantum(xchacha20,aes)");
+MODULE_ALIAS_CRYPTO("adiantum(xchacha20-lib,aes-lib)");

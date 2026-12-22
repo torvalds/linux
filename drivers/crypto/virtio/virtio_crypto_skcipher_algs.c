@@ -455,6 +455,8 @@ __virtio_crypto_skcipher_do_req(struct virtio_crypto_sym_request *vc_sym_req,
 	return 0;
 
 free_iv:
+	/* Not queued: undo the req->iv update above, the engine may retry */
+	memcpy(req->iv, iv, ivsize);
 	kfree_sensitive(iv);
 free:
 	kfree_sensitive(req_data);

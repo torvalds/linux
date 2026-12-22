@@ -736,14 +736,13 @@ static int safexcel_send_req(struct crypto_async_request *base, int ring,
 	queued = totlen_src;
 
 	if (src == dst) {
-		sreq->nr_src = max(sreq->nr_src, sreq->nr_dst);
-		sreq->nr_dst = sreq->nr_src;
-		if (unlikely((totlen_src || totlen_dst) &&
-		    (sreq->nr_src <= 0))) {
+		if (unlikely(sreq->nr_src < 0 || sreq->nr_dst < 0)) {
 			dev_err(priv->dev, "In-place buffer not large enough (need %d bytes)!",
 				max(totlen_src, totlen_dst));
 			return -EINVAL;
 		}
+		sreq->nr_src = max(sreq->nr_src, sreq->nr_dst);
+		sreq->nr_dst = sreq->nr_src;
 		if (sreq->nr_src > 0 &&
 		    !dma_map_sg(priv->dev, src, sreq->nr_src, DMA_BIDIRECTIONAL))
 			return -EIO;

@@ -20,18 +20,6 @@
 #include "jr.h"
 #include "regs.h"
 
-#define CAAM_BLOB_DESC_BYTES_MAX					\
-	/* Command to initialize & stating length of descriptor */	\
-	(CAAM_CMD_SZ +							\
-	/* Command to append the key-modifier + key-modifier data */	\
-	 CAAM_CMD_SZ + CAAM_BLOB_KEYMOD_LENGTH +			\
-	/* Command to include input key + pointer to the input key */	\
-	 CAAM_CMD_SZ + CAAM_PTR_SZ_MAX +				\
-	/* Command to include output key + pointer to the output key */	\
-	 CAAM_CMD_SZ + CAAM_PTR_SZ_MAX +				\
-	/* Command describing the operation to perform */		\
-	 CAAM_CMD_SZ)
-
 struct caam_blob_priv {
 	struct device jrdev;
 };
@@ -109,7 +97,7 @@ int caam_process_blob(struct caam_blob_priv *priv,
 		len = info->input_len;
 	}
 
-	desc = kzalloc(CAAM_BLOB_DESC_BYTES_MAX, GFP_KERNEL);
+	desc = kzalloc(CAAM_DESC_BYTES_MAX, GFP_KERNEL);
 	if (!desc)
 		return -ENOMEM;
 

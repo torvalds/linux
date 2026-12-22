@@ -207,7 +207,7 @@ static int compress(struct nx842_crypto_ctx *ctx,
 	if (dlen < c->minimum) {
 nospc:
 		dst = ctx->dbounce;
-		dlen = min(p->oremain, BOUNCE_BUFFER_SIZE);
+		dlen = min(p->oremain - hdrsize, BOUNCE_BUFFER_SIZE);
 		dlen = round_down(dlen, c->multiple);
 		dskip = 0;
 		pr_debug("using comp dbounce buffer, len %x\n", dlen);
@@ -355,7 +355,8 @@ static int decompress(struct nx842_crypto_ctx *ctx,
 	if (!slen || !required_len)
 		return -EINVAL;
 
-	if (p->iremain <= 0 || padding + slen > p->iremain)
+	if (p->iremain <= 0 || padding > p->iremain ||
+	    slen > p->iremain - padding)
 		return -EOVERFLOW;
 
 	if (p->oremain <= 0 || required_len - ignore > p->oremain)
@@ -427,8 +428,11 @@ usesw:
 	if (ignore)
 		pr_debug("ignoring last %x bytes\n", ignore);
 
-	if (dst == ctx->dbounce)
+	if (dst == ctx->dbounce) {
+		if (dlen > p->oremain)
+			return -ENOSPC;
 		memcpy(p->out, dst, dlen);
+	}
 
 	pr_debug("decompress slen %x padding %x dlen %x ignore %x\n",
 		 slen, padding, dlen, ignore);

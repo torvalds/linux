@@ -27,17 +27,26 @@ sec=0
 num_mb=8
 mode=211
 
+# pcrypt must be given the driver name of the algorithm it wraps
+setup_pcrypt() {
+	modprobe tcrypt alg="rfc4106(gcm(aes))" type=3
+	drv=$(awk -F': ' '/^name/ { n = $2 } /^driver/ { d = $2 }
+		/^priority/ && n == "rfc4106(gcm(aes))" && d !~ /^pcrypt/ &&
+		$2 + 0 > p { p = $2 + 0; best = d } END { print best }' /proc/crypto)
+	modprobe tcrypt alg="pcrypt($drv)" type=3
+}
+
 # base speed test
 lsmod | grep pcrypt && modprobe -r pcrypt
 dmesg -C
-modprobe tcrypt alg="pcrypt(rfc4106(gcm(aes)))" type=3
+setup_pcrypt
 modprobe tcrypt mode=${mode} sec=${sec} num_mb=${num_mb}
 dmesg > ${seq_num}_base_dmesg.log
 
 # new speed test
 lsmod | grep pcrypt && modprobe -r pcrypt
 dmesg -C
-modprobe tcrypt alg="pcrypt(rfc4106(gcm(aes)))" type=3
+setup_pcrypt
 modprobe tcrypt mode=${mode} sec=${sec} num_mb=${num_mb}
 dmesg > ${seq_num}_new_dmesg.log
 lsmod | grep pcrypt && modprobe -r pcrypt

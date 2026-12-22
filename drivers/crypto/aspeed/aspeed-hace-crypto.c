@@ -16,7 +16,7 @@
 #include <linux/scatterlist.h>
 #include <linux/string.h>
 
-#ifdef CONFIG_CRYPTO_DEV_ASPEED_HACE_CRYPTO_DEBUG
+#ifdef CONFIG_CRYPTO_DEV_ASPEED_DEBUG
 #define CIPHER_DBG(h, fmt, ...)	\
 	dev_info((h)->dev, "%s() " fmt, __func__, ##__VA_ARGS__)
 #else
@@ -49,7 +49,8 @@ static bool aspeed_crypto_need_fallback(struct skcipher_request *areq)
 {
 	struct aspeed_cipher_reqctx *rctx = skcipher_request_ctx(areq);
 
-	if (areq->cryptlen == 0)
+	if (areq->cryptlen == 0 ||
+	    areq->cryptlen > ASPEED_CRYPTO_SRC_DMA_BUF_LEN)
 		return true;
 
 	if ((rctx->enc_cmd & HACE_CMD_DES_SELECT) &&

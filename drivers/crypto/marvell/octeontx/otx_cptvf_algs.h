@@ -15,7 +15,7 @@
 #include "otx_cpt_common.h"
 
 #define OTX_CPT_MAX_ENC_KEY_SIZE    32
-#define OTX_CPT_MAX_HASH_KEY_SIZE   64
+#define OTX_CPT_MAX_HASH_KEY_SIZE   128
 #define OTX_CPT_MAX_KEY_SIZE (OTX_CPT_MAX_ENC_KEY_SIZE + \
 			      OTX_CPT_MAX_HASH_KEY_SIZE)
 enum otx_cpt_request_type {

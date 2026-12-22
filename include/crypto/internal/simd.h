@@ -10,15 +10,6 @@
 #include <linux/percpu.h>
 #include <linux/types.h>
 
-struct simd_aead_alg;
-struct aead_alg;
-
-int simd_register_aeads_compat(struct aead_alg *algs, int count,
-			       struct simd_aead_alg **simd_algs);
-
-void simd_unregister_aeads(struct aead_alg *algs, int count,
-			   struct simd_aead_alg **simd_algs);
-
 /*
  * crypto_simd_usable() - is it allowed at this time to use SIMD instructions or
  *			  access the SIMD register file?

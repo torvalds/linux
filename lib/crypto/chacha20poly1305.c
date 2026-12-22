@@ -30,25 +30,14 @@ static void chacha_load_key(u32 *k, const u8 *in)
 	k[7] = get_unaligned_le32(in + 28);
 }
 
-static void xchacha_init(struct chacha_state *chacha_state,
-			 const u8 *key, const u8 *nonce)
+static void xchacha20_init(struct chacha_state *chacha_state,
+			   const u8 *key, const u8 *nonce)
 {
 	u32 k[CHACHA_KEY_WORDS];
-	u8 iv[CHACHA_IV_SIZE];
-
-	memset(iv, 0, 8);
-	memcpy(iv + 8, nonce + 16, 8);
 
 	chacha_load_key(k, key);
-
-	/* Compute the subkey given the original key and first 128 nonce bits */
-	chacha_init(chacha_state, k, nonce);
-	hchacha_block(chacha_state, k, 20);
-
-	chacha_init(chacha_state, k, iv);
-
+	xchacha_init(chacha_state, k, nonce, 20);
 	memzero_explicit(k, sizeof(k));
-	memzero_explicit(iv, sizeof(iv));
 }
 
 static void
@@ -116,7 +105,7 @@ void xchacha20poly1305_encrypt(u8 *dst, const u8 *src, const size_t src_len,
 {
 	struct chacha_state chacha_state;
 
-	xchacha_init(&chacha_state, key, nonce);
+	xchacha20_init(&chacha_state, key, nonce);
 	__chacha20poly1305_encrypt(dst, src, src_len, ad, ad_len,
 				   &chacha_state);
 }
@@ -203,7 +192,7 @@ bool xchacha20poly1305_decrypt(u8 *dst, const u8 *src, const size_t src_len,
 	if (unlikely(src_len < POLY1305_DIGEST_SIZE))
 		return false;
 
-	xchacha_init(&chacha_state, key, nonce);
+	xchacha20_init(&chacha_state, key, nonce);
 	return __chacha20poly1305_decrypt(dst, src, src_len, ad, ad_len,
 					  &chacha_state);
 }

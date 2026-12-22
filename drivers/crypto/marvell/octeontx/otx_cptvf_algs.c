@@ -10,7 +10,6 @@
 
 #include <crypto/aes.h>
 #include <crypto/authenc.h>
-#include <crypto/cryptd.h>
 #include <crypto/des.h>
 #include <crypto/internal/aead.h>
 #include <crypto/sha1.h>

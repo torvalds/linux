@@ -136,7 +136,7 @@ Code Example For Use of Operational State Memory With SHASH
                  unsigned char *digest)
     {
         struct crypto_shash *alg;
-        char *hash_alg_name = "sha1-padlock-nano";
+        char *hash_alg_name = "sha256";
         int ret;
 
         alg = crypto_alloc_shash(hash_alg_name, 0, 0);
@@ -146,42 +146,5 @@ Code Example For Use of Operational State Memory With SHASH
         }
         ret = calc_hash(alg, data, datalen, digest);
         crypto_free_shash(alg);
-        return ret;
-    }
-
-
-Code Example For Random Number Generator Usage
-----------------------------------------------
-
-::
-
-
-    static int get_random_numbers(u8 *buf, unsigned int len)
-    {
-        struct crypto_rng *rng = NULL;
-        char *drbg = "stdrng";
-        int ret;
-
-        if (!buf || !len) {
-            pr_debug("No output buffer provided\n");
-            return -EINVAL;
-        }
-
-        rng = crypto_alloc_rng(drbg, 0, 0);
-        if (IS_ERR(rng)) {
-            pr_debug("could not allocate RNG handle for %s\n", drbg);
-            return PTR_ERR(rng);
-        }
-
-        ret = crypto_rng_get_bytes(rng, buf, len);
-        if (ret < 0)
-            pr_debug("generation of random numbers failed\n");
-        else if (ret == 0)
-            pr_debug("RNG returned no data");
-        else
-            pr_debug("RNG returned %d bytes of data\n", ret);
-
-    out:
-        crypto_free_rng(rng);
         return ret;
     }

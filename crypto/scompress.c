@@ -186,6 +186,9 @@ static int scomp_acomp_comp_decomp(struct acomp_req *req, int dir)
 	if (!req->dst || !dlen)
 		return -EINVAL;
 
+	if (!src_isvirt && slen > PAGE_SIZE)
+		return -ENOSYS;
+
 	if (dst_isvirt)
 		dst = req->dvirt;
 	else {

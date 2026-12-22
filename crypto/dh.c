@@ -97,20 +97,18 @@ err_clear_ctx:
 /*
  * SP800-56A public key verification:
  *
- * * For the safe-prime groups in FIPS mode, Q can be computed
- *   trivially from P and a full validation according to SP800-56A
- *   section 5.6.2.3.1 is performed.
+ * * Step 1, the partial validation from SP800-56A section 5.6.2.3.2
+ *   (2 <= y <= p - 2), is performed unconditionally, regardless of
+ *   FIPS mode.
  *
- * * For all other sets of group parameters, only a partial validation
- *   according to SP800-56A section 5.6.2.3.2 is performed.
+ * * For the safe-prime groups in FIPS mode, Q can be computed
+ *   trivially from P, so step 2, completing the full validation
+ *   according to SP800-56A section 5.6.2.3.1, is also performed.
  */
 static int dh_is_pubkey_valid(struct dh_ctx *ctx, MPI y)
 {
-	MPI val, q;
+	MPI val, q, p_minus_2;
 	int ret;
-
-	if (!fips_enabled)
-		return 0;
 
 	if (unlikely(!ctx->p))
 		return -EINVAL;
@@ -118,13 +116,25 @@ static int dh_is_pubkey_valid(struct dh_ctx *ctx, MPI y)
 	/*
 	 * Step 1: Verify that 2 <= y <= p - 2.
 	 *
-	 * The upper limit check is actually y < p instead of y < p - 1
-	 * in order to save one mpi_sub_ui() invocation here. Note that
-	 * p - 1 is the non-trivial element of the subgroup of order 2 and
-	 * thus, the check on y^q below would fail if y == p - 1.
+	 * Unlike step 2 below, this has to hold regardless of FIPS mode, so
+	 * the upper limit is p - 2 itself rather than the old y < p
+	 * shortcut, which relied on step 2 to reject p - 1 and only runs
+	 * in FIPS mode.
 	 */
-	if (mpi_cmp_ui(y, 1) < 1 || mpi_cmp(y, ctx->p) >= 0)
-		return -EINVAL;
+	p_minus_2 = mpi_alloc(0);
+	if (!p_minus_2)
+		return -ENOMEM;
+
+	ret = mpi_sub_ui(p_minus_2, ctx->p, 2);
+	if (!ret && (mpi_cmp_ui(y, 2) < 0 || mpi_cmp(y, p_minus_2) > 0))
+		ret = -EINVAL;
+
+	mpi_free(p_minus_2);
+	if (ret)
+		return ret;
+
+	if (!fips_enabled)
+		return 0;
 
 	/*
 	 * Step 2: Verify that 1 = y^q mod p

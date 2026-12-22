@@ -1647,9 +1647,11 @@ static int tegra_cmac_do_final(struct ahash_request *req)
 	u32 *result = (u32 *)req->result;
 	int ret = 0, i, cmdlen;
 
-	if (!req->nbytes && !rctx->total_len && ctx->fallback_tfm) {
-		return crypto_shash_tfm_digest(ctx->fallback_tfm,
-					NULL, 0, req->result);
+	/* After update, leftover data is kept in the residue buffer. */
+	if (!rctx->residue.size && !rctx->total_len && ctx->fallback_tfm) {
+		ret = crypto_shash_tfm_digest(ctx->fallback_tfm, NULL, 0,
+					      req->result);
+		goto out_free;
 	}
 
 	if (rctx->residue.size) {
