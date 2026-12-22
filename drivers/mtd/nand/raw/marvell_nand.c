@@ -2860,7 +2860,7 @@ static int marvell_nfc_init_dma(struct marvell_nfc *nfc)
 	 * for DMA transfers and then copy the desired amount of data to
 	 * the provided buffer.
 	 */
-	nfc->dma_buf = kmalloc(MAX_CHUNK_SIZE, GFP_KERNEL | GFP_DMA);
+	nfc->dma_buf = devm_kmalloc(nfc->dev, MAX_CHUNK_SIZE, GFP_KERNEL | GFP_DMA);
 	if (!nfc->dma_buf) {
 		ret = -ENOMEM;
 		goto release_channel;
@@ -3138,7 +3138,7 @@ static const struct platform_device_id marvell_nfc_platform_ids[] = {
 		.name = "pxa3xx-nand",
 		.driver_data = (kernel_ulong_t)&marvell_pxa3xx_nfc_legacy_caps,
 	},
-	{ /* sentinel */ },
+	{ }
 };
 MODULE_DEVICE_TABLE(platform, marvell_nfc_platform_ids);
 
@@ -3172,7 +3172,7 @@ static const struct of_device_id marvell_nfc_of_ids[] = {
 		.compatible = "marvell,pxa3xx-nand",
 		.data = &marvell_pxa3xx_nfc_legacy_caps,
 	},
-	{ /* sentinel */ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, marvell_nfc_of_ids);
 

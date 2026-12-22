@@ -220,7 +220,7 @@ static const struct of_device_id socrates_nand_match[] =
 	{
 		.compatible   = "abb,socrates-nand",
 	},
-	{},
+	{ }
 };
 
 MODULE_DEVICE_TABLE(of, socrates_nand_match);

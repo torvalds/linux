@@ -178,7 +178,7 @@ static const struct nand_controller_ops gpio_nand_ops = {
 #ifdef CONFIG_OF
 static const struct of_device_id gpio_nand_id_table[] = {
 	{ .compatible = "gpio-control-nand" },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, gpio_nand_id_table);
 

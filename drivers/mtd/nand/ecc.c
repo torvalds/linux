@@ -682,12 +682,12 @@ struct nand_ecc_engine *nand_ecc_get_on_host_hw_engine(struct nand_device *nand)
 	np = of_parse_phandle(dev->of_node, "nand-ecc-engine", 0);
 	if (np) {
 		pdev = of_find_device_by_node(np);
+		of_node_put(np);
 		if (!pdev)
 			return ERR_PTR(-EPROBE_DEFER);
 
 		engine = nand_ecc_match_on_host_hw_engine(&pdev->dev);
 		platform_device_put(pdev);
-		of_node_put(np);
 
 		if (!engine)
 			return ERR_PTR(-EPROBE_DEFER);

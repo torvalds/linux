@@ -530,7 +530,7 @@ static const struct mtd_ooblayout_ops hwecc4_large_ooblayout_ops = {
 static const struct of_device_id davinci_nand_of_match[] = {
 	{.compatible = "ti,davinci-nand", },
 	{.compatible = "ti,keystone-nand", },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, davinci_nand_of_match);
 

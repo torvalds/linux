@@ -1539,7 +1539,7 @@ static const struct of_device_id meson_nfc_id_table[] = {
 		.compatible = "amlogic,meson-axg-nfc",
 		.data = &meson_axg_data,
 	},
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, meson_nfc_id_table);
 

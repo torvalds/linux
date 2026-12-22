@@ -385,10 +385,13 @@ static void mtdpstore_notify_add(struct mtd_info *mtd)
 	struct pstore_blk_config *info = &cxt->info;
 	unsigned long longcnt;
 
-	if (!strcmp(mtd->name, info->device))
-		cxt->index = mtd->index;
+	if (cxt->mtd)
+		return;
 
-	if (mtd->index != cxt->index || cxt->index < 0)
+	/* blkdev names a device: stop matching it as an index */
+	if (!strcmp(mtd->name, info->device))
+		cxt->index = -1;
+	else if (mtd->index != cxt->index || cxt->index < 0)
 		return;
 
 	dev_dbg(&mtd->dev, "found matching MTD device %s\n", mtd->name);
@@ -434,13 +437,15 @@ static void mtdpstore_notify_add(struct mtd_info *mtd)
 	cxt->dev.zone.panic_write = mtdpstore_panic_write;
 	cxt->dev.zone.total_size = mtd->size;
 
+	/* pstore may read or write the device before registration returns */
+	cxt->mtd = mtd;
 	ret = register_pstore_device(&cxt->dev);
 	if (ret) {
+		cxt->mtd = NULL;
 		dev_err(&mtd->dev, "mtd%d register to psblk failed\n",
 				mtd->index);
 		return;
 	}
-	cxt->mtd = mtd;
 	dev_info(&mtd->dev, "Attached to MTD device %d\n", mtd->index);
 }
 
@@ -524,7 +529,7 @@ static void mtdpstore_notify_remove(struct mtd_info *mtd)
 {
 	struct mtdpstore_context *cxt = &oops_cxt;
 
-	if (mtd->index != cxt->index || cxt->index < 0)
+	if (mtd != cxt->mtd)
 		return;
 
 	mtdpstore_flush_removed(cxt);

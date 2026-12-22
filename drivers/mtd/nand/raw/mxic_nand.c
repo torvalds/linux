@@ -567,7 +567,7 @@ static void mxic_nfc_remove(struct platform_device *pdev)
 
 static const struct of_device_id mxic_nfc_of_ids[] = {
 	{ .compatible = "mxic,multi-itfc-v009-nand-controller", },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mxic_nfc_of_ids);
 

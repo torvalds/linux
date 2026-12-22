@@ -225,7 +225,7 @@ static const struct of_device_id pasemi_nand_match[] =
 	{
 		.compatible   = "pasemi,localbus-nand",
 	},
-	{},
+	{ }
 };
 
 MODULE_DEVICE_TABLE(of, pasemi_nand_match);

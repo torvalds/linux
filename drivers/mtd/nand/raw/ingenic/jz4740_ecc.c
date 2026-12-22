@@ -96,22 +96,26 @@ static int jz4740_ecc_calculate(struct ingenic_ecc *ecc,
 	return 0;
 }
 
-static void jz_nand_correct_data(uint8_t *buf, int index, int mask)
+static void jz_nand_correct_data(u8 *buf, int size, int index, int mask)
 {
 	int offset = index & 0x7;
 	uint16_t data;
 
 	index += (index >> 3);
+	if (index >= size)
+		return;
 
 	data = buf[index];
-	data |= buf[index + 1] << 8;
+	if (index + 1 < size)
+		data |= buf[index + 1] << 8;
 
 	mask ^= (data >> offset) & 0x1ff;
 	data &= ~(0x1ff << offset);
 	data |= (mask << offset);
 
 	buf[index] = data & 0xff;
-	buf[index + 1] = (data >> 8) & 0xff;
+	if (index + 1 < size)
+		buf[index + 1] = (data >> 8) & 0xff;
 }
 
 static int jz4740_ecc_correct(struct ingenic_ecc *ecc,
@@ -151,8 +155,9 @@ static int jz4740_ecc_correct(struct ingenic_ecc *ecc,
 		for (i = 0; i < error_count; ++i) {
 			error = readl(ecc->base + JZ_REG_NAND_ERR(i));
 			index = ((error >> 16) & 0x1ff) - 1;
-			if (index >= 0 && index < params->size)
-				jz_nand_correct_data(buf, index, error & 0x1ff);
+			if (index >= 0)
+				jz_nand_correct_data(buf, params->size, index,
+						     error & 0x1ff);
 		}
 
 		return error_count;
@@ -179,7 +184,7 @@ static const struct ingenic_ecc_ops jz4740_ecc_ops = {
 
 static const struct of_device_id jz4740_ecc_dt_match[] = {
 	{ .compatible = "ingenic,jz4740-ecc", .data = &jz4740_ecc_ops },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, jz4740_ecc_dt_match);
 

@@ -814,7 +814,7 @@ static void mpc5121_nfc_remove(struct platform_device *op)
 
 static const struct of_device_id mpc5121_nfc_match[] = {
 	{ .compatible = "fsl,mpc5121-nfc", },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mpc5121_nfc_match);
 

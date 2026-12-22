@@ -989,7 +989,7 @@ static void fsl_elbc_nand_remove(struct platform_device *pdev)
 
 static const struct of_device_id fsl_elbc_nand_match[] = {
 	{ .compatible = "fsl,elbc-fcm-nand", },
-	{}
+	{ }
 };
 MODULE_DEVICE_TABLE(of, fsl_elbc_nand_match);
 

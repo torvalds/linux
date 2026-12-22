@@ -285,7 +285,7 @@ config MTD_NAND_FSMC
 
 config MTD_NAND_XWAY
 	bool "Lantiq XWAY NAND controller"
-	depends on LANTIQ && SOC_TYPE_XWAY
+	depends on LANTIQ && SOC_TYPE_XWAY && MTD_RAW_NAND=y
 	help
 	  Enables support for NAND Flash chips on Lantiq XWAY SoCs. NAND is attached
 	  to the External Bus Unit (EBU).

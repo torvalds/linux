@@ -672,7 +672,7 @@ static int spinand_erase_op(struct spinand_device *spinand,
  * @s: the pointer to variable to store the value of REG_STATUS
  *
  * This function polls a status register (REG_STATUS) and returns when
- * the STATUS_READY bit is 0 or when the timeout has expired.
+ * the STATUS_BUSY bit is 0 or when the timeout has expired.
  *
  * Return: 0 on success, a negative error code otherwise.
  */
@@ -696,7 +696,7 @@ int spinand_wait(struct spinand_device *spinand, unsigned long initial_delay_us,
 		goto out;
 
 	/*
-	 * Extra read, just in case the STATUS_READY bit has changed
+	 * Extra read, just in case the STATUS_BUSY bit has changed
 	 * since our last check
 	 */
 	ret = spinand_read_status(spinand, &status);
@@ -1381,6 +1381,7 @@ static const struct spinand_manufacturer *spinand_manufacturers[] = {
 	&dosilicon_spinand_manufacturer,
 	&esmt_8c_spinand_manufacturer,
 	&esmt_c8_spinand_manufacturer,
+	&etron_spinand_manufacturer,
 	&fmsh_spinand_manufacturer,
 	&foresee_spinand_manufacturer,
 	&gigadevice_spinand_manufacturer,
@@ -1984,7 +1985,7 @@ static int spinand_init(struct spinand_device *spinand)
 	spinand_cont_read_init(spinand);
 	ret = spinand_randomizer_init(spinand);
 	if (ret)
-		goto err_cleanup_nanddev;
+		goto err_cleanup_ecc_engine;
 
 	mtd->_read_oob = spinand_mtd_read;
 	mtd->_write_oob = spinand_mtd_write;
@@ -2109,14 +2110,14 @@ static int spinand_remove(struct spi_mem *mem)
 
 static const struct spi_device_id spinand_ids[] = {
 	{ .name = "spi-nand" },
-	{ /* sentinel */ },
+	{ }
 };
 MODULE_DEVICE_TABLE(spi, spinand_ids);
 
 #ifdef CONFIG_OF
 static const struct of_device_id spinand_of_ids[] = {
 	{ .compatible = "spi-nand" },
-	{ /* sentinel */ },
+	{ }
 };
 MODULE_DEVICE_TABLE(of, spinand_of_ids);
 #endif

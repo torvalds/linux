@@ -4553,6 +4553,10 @@ S: 542 West 112th Street, 5N
 S: New York, New York 10025
 S: USA
 
+N: Pratyush Yadav
+E: pratyush@kernel.org
+D: SPI NOR subsystem development and maintenance
+
 N: Masahiro Yamada
 E: masahiroy@kernel.org
 D: Kbuild Maintainer 2017-2025

@@ -111,7 +111,7 @@ static int bcm6368_nand_probe(struct platform_device *pdev)
 
 static const struct of_device_id bcm6368_nand_of_match[] = {
 	{ .compatible = "brcm,nand-bcm6368" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, bcm6368_nand_of_match);
 

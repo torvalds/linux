@@ -159,7 +159,7 @@ static void plat_nand_remove(struct platform_device *pdev)
 
 static const struct of_device_id plat_nand_match[] = {
 	{ .compatible = "gen_nand" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, plat_nand_match);
 

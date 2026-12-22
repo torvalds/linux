@@ -541,7 +541,7 @@ static const struct of_device_id ingenic_nand_dt_match[] = {
 	{ .compatible = "ingenic,jz4740-nand", .data = &jz4740_soc_info },
 	{ .compatible = "ingenic,jz4725b-nand", .data = &jz4725b_soc_info },
 	{ .compatible = "ingenic,jz4780-nand", .data = &jz4780_soc_info },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ingenic_nand_dt_match);
 

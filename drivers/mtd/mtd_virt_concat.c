@@ -163,7 +163,11 @@ static int mtd_virt_concat_create_item(struct device_node *parts,
 	int i;
 
 	for (i = 0; i < (count - 1); i++) {
-		if (mtd_is_part_concat(of_parse_phandle(parts, CONCAT_PROP, i)))
+		struct device_node *next = of_parse_phandle(parts, CONCAT_PROP, i);
+		bool is_concat = mtd_is_part_concat(next);
+
+		of_node_put(next);
+		if (is_concat)
 			return 0;
 	}
 
@@ -178,13 +182,15 @@ static int mtd_virt_concat_create_item(struct device_node *parts,
 	 * is defined is the first device in the list of concat
 	 * devices.
 	 */
-	item->nodes[0] = parts;
+	item->nodes[0] = of_node_get(parts);
 
 	for (i = 1; i < count; i++)
 		item->nodes[i] = of_parse_phandle(parts, CONCAT_PROP, (i - 1));
 
 	concat = kzalloc_flex(*concat, subdev, count);
 	if (!concat) {
+		for (i = 0; i < count; i++)
+			of_node_put(item->nodes[i]);
 		kfree(item);
 		return -ENOMEM;
 	}
@@ -279,6 +285,30 @@ destroy_items:
 }
 
 /**
+ * mtd_virt_concat_order - Put the parts of a concatenation in DT order
+ * @item:        concat item whose parts have all been added
+ *
+ * mtd_virt_concat_add() appends each part when its partition is added,
+ * which follows the order of the partitions in the partition table. Sort
+ * the parts into the order of @item->nodes[], which is the partition that
+ * carries "part-concat-next" followed by the partitions it lists.
+ */
+static void mtd_virt_concat_order(struct mtd_virt_concat_node *item)
+{
+	struct mtd_concat *concat = item->concat;
+	int i, j;
+
+	for (i = 0; i < concat->num_subdev; i++) {
+		for (j = i; j < concat->num_subdev; j++) {
+			if (concat->subdev[j]->dev.of_node == item->nodes[i]) {
+				swap(concat->subdev[i], concat->subdev[j]);
+				break;
+			}
+		}
+	}
+}
+
+/**
  * mtd_virt_concat_create_join - Create and register the concatenated
  *                                 MTD device.
  *
@@ -304,6 +334,8 @@ int mtd_virt_concat_create_join(void)
 		if (item->count != concat->num_subdev) {
 			continue;
 		} else {
+			mtd_virt_concat_order(item);
+
 			/* Calculate the legth of the name of the virtual device */
 			for (idx = 0, name_sz = 0; idx < concat->num_subdev; idx++)
 				name_sz += (strlen(concat->subdev[idx]->name) + 1);
@@ -337,6 +369,7 @@ int mtd_virt_concat_create_join(void)
 			/* Arbitrary set the first device as parent */
 			concat->mtd.dev.parent = concat->subdev[0]->dev.parent;
 			concat->mtd.dev = concat->subdev[0]->dev;
+			mtd_init_master(&concat->mtd);
 
 			/* Add the mtd device */
 			ret = add_mtd_device(&concat->mtd);

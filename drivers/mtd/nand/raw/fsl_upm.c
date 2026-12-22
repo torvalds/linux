@@ -249,7 +249,7 @@ static void fun_remove(struct platform_device *ofdev)
 
 static const struct of_device_id of_fun_match[] = {
 	{ .compatible = "fsl,upm-nand" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, of_fun_match);
 

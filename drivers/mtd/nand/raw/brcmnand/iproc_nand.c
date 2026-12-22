@@ -128,7 +128,7 @@ static int iproc_nand_probe(struct platform_device *pdev)
 
 static const struct of_device_id iproc_nand_of_match[] = {
 	{ .compatible = "brcm,nand-iproc" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, iproc_nand_of_match);
 

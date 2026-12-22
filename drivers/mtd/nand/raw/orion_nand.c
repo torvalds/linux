@@ -205,7 +205,7 @@ static void orion_nand_remove(struct platform_device *pdev)
 #ifdef CONFIG_OF
 static const struct of_device_id orion_nand_of_match_table[] = {
 	{ .compatible = "marvell,orion-nand", },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, orion_nand_of_match_table);
 #endif

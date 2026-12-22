@@ -195,7 +195,7 @@ static int afs_parse_v1_partition(struct mtd_info *mtd,
 	for (i = 0; i < sizeof(iis.name); i++)
 		if (iis.name[i] == '\0')
 			break;
-	if (i > sizeof(iis.name))
+	if (i == sizeof(iis.name))
 		return -EINVAL;
 
 	part->name = kstrdup(iis.name, GFP_KERNEL);
@@ -363,14 +363,21 @@ static int parse_afs_partitions(struct mtd_info *mtd,
 			ret = afs_parse_v1_partition(mtd, off, &parts[i]);
 			if (ret)
 				goto out_free_parts;
-			i++;
+			if (parts[i].name)
+				i++;
 		}
 		if (afs_is_v2(mtd, off)) {
 			ret = afs_parse_v2_partition(mtd, off, &parts[i]);
 			if (ret)
 				goto out_free_parts;
-			i++;
+			if (parts[i].name)
+				i++;
 		}
+	}
+
+	if (!i) {
+		kfree(parts);
+		return 0;
 	}
 
 	*pparts = parts;
@@ -386,7 +393,7 @@ out_free_parts:
 
 static const struct of_device_id mtd_parser_afs_of_match_table[] = {
 	{ .compatible = "arm,arm-firmware-suite" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mtd_parser_afs_of_match_table);
 

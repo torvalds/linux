@@ -824,7 +824,6 @@ static void cafe_nand_remove(struct pci_dev *pdev)
 	nand_cleanup(chip);
 	free_rs(cafe->rs);
 	pci_iounmap(pdev, cafe->mmio);
-	dma_free_coherent(&cafe->pdev->dev, 2112, cafe->dmabuf, cafe->dmaaddr);
 	kfree(cafe);
 	pci_disable_device(pdev);
 }

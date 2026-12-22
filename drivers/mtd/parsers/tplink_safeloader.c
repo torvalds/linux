@@ -18,7 +18,8 @@ struct safeloader_cmn_header {
 	uint32_t unused;
 } __packed;
 
-static void *mtd_parser_tplink_safeloader_read_table(struct mtd_info *mtd)
+static void *mtd_parser_tplink_safeloader_read_table(struct mtd_info *mtd,
+						     size_t *table_size)
 {
 	struct safeloader_cmn_header hdr;
 	struct device_node *np;
@@ -61,6 +62,8 @@ static void *mtd_parser_tplink_safeloader_read_table(struct mtd_info *mtd)
 
 	of_node_put(np);
 
+	*table_size = size;
+
 	return buf;
 
 err_kfree:
@@ -78,6 +81,7 @@ static int mtd_parser_tplink_safeloader_parse(struct mtd_info *mtd,
 	char name[65];
 	size_t offset;
 	size_t bytes;
+	size_t size;
 	char *buf;
 	int idx;
 	int err;
@@ -88,14 +92,14 @@ static int mtd_parser_tplink_safeloader_parse(struct mtd_info *mtd,
 		goto err_out;
 	}
 
-	buf = mtd_parser_tplink_safeloader_read_table(mtd);
+	buf = mtd_parser_tplink_safeloader_read_table(mtd, &size);
 	if (!buf) {
 		err = -ENOENT;
 		goto err_free_parts;
 	}
 
 	for (idx = 0, offset = TPLINK_SAFELOADER_DATA_OFFSET;
-	     idx < TPLINK_SAFELOADER_MAX_PARTS &&
+	     idx < TPLINK_SAFELOADER_MAX_PARTS && offset < size &&
 	     sscanf(buf + offset, "partition %64s base 0x%llx size 0x%llx%zn\n",
 		    name, &parts[idx].offset, &parts[idx].size, &bytes) == 3;
 	     idx++, offset += bytes + 1) {
@@ -138,7 +142,7 @@ static void mtd_parser_tplink_safeloader_cleanup(const struct mtd_partition *ppa
 
 static const struct of_device_id mtd_parser_tplink_safeloader_of_match_table[] = {
 	{ .compatible = "tplink,safeloader-partitions" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, mtd_parser_tplink_safeloader_of_match_table);
 

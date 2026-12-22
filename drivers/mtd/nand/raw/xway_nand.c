@@ -250,7 +250,7 @@ static void xway_nand_remove(struct platform_device *pdev)
 
 static const struct of_device_id xway_nand_match[] = {
 	{ .compatible = "lantiq,nand-xway" },
-	{},
+	{ }
 };
 
 static struct platform_driver xway_nand_driver = {

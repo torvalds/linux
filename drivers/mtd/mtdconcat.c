@@ -244,6 +244,31 @@ concat_writev(struct mtd_info *mtd, const struct kvec *vecs,
 	return err;
 }
 
+/*
+ * Limit @devops to the part of the request that @subdev holds from @from.
+ * Spare bytes continue on the next member only with the data, or when
+ * there is no data.
+ */
+static void concat_limit_ops(struct mtd_info *subdev, loff_t from,
+			     struct mtd_oob_ops *devops)
+{
+	u32 pages;
+	u64 avail;
+
+	/* The data ends here: the member handles all remaining spare bytes */
+	if (devops->datbuf && from + devops->len <= subdev->size)
+		return;
+
+	devops->len = min_t(u64, devops->len, subdev->size - from);
+
+	pages = mtd_div_by_ws(subdev->size, subdev) -
+		mtd_div_by_ws(from, subdev);
+	avail = mul_u32_u32(pages, mtd_oobavail(subdev, devops));
+	/* A member with no spare area left rejects the request itself */
+	if (avail)
+		devops->ooblen = min_t(u64, devops->ooblen, avail);
+}
+
 static int
 concat_read_oob(struct mtd_info *mtd, loff_t from, struct mtd_oob_ops *ops)
 {
@@ -255,19 +280,29 @@ concat_read_oob(struct mtd_info *mtd, loff_t from, struct mtd_oob_ops *ops)
 
 	for (i = 0; i < concat->num_subdev; i++) {
 		struct mtd_info *subdev = concat->subdev[i];
+		struct mtd_req_stats stats = {};
 
 		if (from >= subdev->size) {
 			from -= subdev->size;
 			continue;
 		}
 
-		/* partial read ? */
-		if (from + devops.len > subdev->size)
-			devops.len = subdev->size - from;
+		concat_limit_ops(subdev, from, &devops);
+
+		/* Each member's mtd_read_oob() clears the statistics it is given */
+		if (ops->stats)
+			devops.stats = &stats;
 
 		err = mtd_read_oob(subdev, from, &devops);
 		ops->retlen += devops.retlen;
 		ops->oobretlen += devops.oobretlen;
+
+		if (ops->stats) {
+			ops->stats->uncorrectable_errors += stats.uncorrectable_errors;
+			ops->stats->corrected_bitflips += stats.corrected_bitflips;
+			ops->stats->max_bitflips = max(ops->stats->max_bitflips,
+						       stats.max_bitflips);
+		}
 
 		/* Save information about bitflips! */
 		if (unlikely(err)) {
@@ -293,7 +328,7 @@ concat_read_oob(struct mtd_info *mtd, loff_t from, struct mtd_oob_ops *ops)
 			devops.ooblen = ops->ooblen - ops->oobretlen;
 			if (!devops.ooblen)
 				return ret;
-			devops.oobbuf += ops->oobretlen;
+			devops.oobbuf += devops.oobretlen;
 		}
 
 		from = 0;
@@ -321,9 +356,7 @@ concat_write_oob(struct mtd_info *mtd, loff_t to, struct mtd_oob_ops *ops)
 			continue;
 		}
 
-		/* partial write ? */
-		if (to + devops.len > subdev->size)
-			devops.len = subdev->size - to;
+		concat_limit_ops(subdev, to, &devops);
 
 		err = mtd_write_oob(subdev, to, &devops);
 		ops->retlen += devops.retlen;

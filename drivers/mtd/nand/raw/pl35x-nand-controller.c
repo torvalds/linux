@@ -1192,7 +1192,7 @@ static void pl35x_nand_remove(struct platform_device *pdev)
 
 static const struct of_device_id pl35x_nand_of_match[] = {
 	{ .compatible = "arm,pl353-nand-r2p1" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, pl35x_nand_of_match);
 

@@ -203,7 +203,7 @@ static void ts72xx_nand_remove(struct platform_device *pdev)
 
 static const struct of_device_id ts72xx_id_table[] = {
 	{ .compatible = "technologic,ts7200-nand" },
-	{ /* sentinel */ }
+	{ }
 };
 MODULE_DEVICE_TABLE(of, ts72xx_id_table);
 

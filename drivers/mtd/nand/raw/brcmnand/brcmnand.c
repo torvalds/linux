@@ -3241,7 +3241,7 @@ static const struct of_device_id __maybe_unused brcmnand_of_match[] = {
 	{ .compatible = "brcm,brcmnand-v7.1" },
 	{ .compatible = "brcm,brcmnand-v7.2" },
 	{ .compatible = "brcm,brcmnand-v7.3" },
-	{},
+	{ }
 };
 MODULE_DEVICE_TABLE(of, brcmnand_of_match);
 
