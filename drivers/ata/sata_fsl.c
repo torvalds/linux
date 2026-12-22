@@ -516,8 +516,8 @@ static enum ata_completion_errors sata_fsl_qc_prep(struct ata_queued_cmd *qc)
 	/* setup "ACMD - atapi command" in cmd. desc. if this is ATAPI cmd */
 	if (ata_is_atapi(qc->tf.protocol)) {
 		desc_info |= ATAPI_CMD;
-		memset(&cd->cdb, 0, sizeof(cd->cdb));
-		memcpy(&cd->cdb, qc->cdb, qc->dev->cdb_len);
+		memcpy_and_pad(&cd->cdb, sizeof(cd->cdb),
+			       qc->cdb, qc->dev->cdb_len, 0);
 	}
 
 	if (qc->flags & ATA_QCFLAG_DMAMAP)

@@ -393,8 +393,8 @@ static int ata_show_ering(struct ata_ering_entry *ent, void *void_arg)
 
 	seconds = div_u64_rem(ent->timestamp, HZ, &rem);
 	arg->written += sprintf(arg->buf + arg->written,
-				"[%5llu.%09lu]", seconds,
-				rem * NSEC_PER_SEC / HZ);
+				"[%5llu.%09llu]", seconds,
+				div_u64((u64)rem * NSEC_PER_SEC, HZ));
 	arg->written += get_ata_err_names(ent->err_mask,
 					  arg->buf + arg->written);
 	return 0;
@@ -447,8 +447,6 @@ show_ata_dev_gscr(struct device *dev,
 				    ata_dev->gscr[i],
 				    ((i+1) & 3) ? ' ' : '\n');
 	}
-	if (SATA_PMP_GSCR_DWORDS & 3)
-		buf[written-1] = '\n';
 	return written;
 }
 

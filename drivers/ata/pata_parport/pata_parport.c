@@ -300,7 +300,7 @@ static void pata_parport_drain_fifo(struct ata_queued_cmd *qc)
 	int count;
 	struct ata_port *ap;
 	struct pi_adapter *pi;
-	char junk[2];
+	u32 junk;
 
 	/* We only need to flush incoming data when a command was running */
 	if (qc == NULL || qc->dma_dir == DMA_TO_DEVICE)
@@ -308,10 +308,14 @@ static void pata_parport_drain_fifo(struct ata_queued_cmd *qc)
 
 	ap = qc->ap;
 	pi = ap->host->private_data;
-	/* Drain up to 64K of data before we give up this recovery method */
+	/*
+	 * Drain up to 64K of data before we give up this recovery method.
+	 * Read 4 bytes at a time: some protocol drivers (kbic) require
+	 * count to be a multiple of 4.
+	 */
 	for (count = 0; (pata_parport_check_status(ap) & ATA_DRQ)
-						&& count < 65536; count += 2) {
-		pi->proto->read_block(pi, junk, 2);
+			&& count < 65536; count += sizeof(junk)) {
+		pi->proto->read_block(pi, (char *)&junk, sizeof(junk));
 	}
 
 	if (count)
@@ -582,6 +586,7 @@ int pata_parport_register_driver(struct pi_protocol *pr)
 
 	pr->driver.bus = &pata_parport_bus_type;
 	pr->driver.name = pr->name;
+	pr->driver.suppress_bind_attrs = true;
 	error = driver_register(&pr->driver);
 	if (error)
 		return error;

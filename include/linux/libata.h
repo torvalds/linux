@@ -641,7 +641,7 @@ struct ata_host {
 	struct task_struct	*eh_owner;
 
 	struct ata_port		*simplex_claimed;	/* channel owning the DMA */
-	struct ata_port		*ports[];
+	struct ata_port		*ports[] __counted_by(n_ports);
 };
 
 struct ata_queued_cmd {
@@ -654,7 +654,7 @@ struct ata_queued_cmd {
 	struct ata_taskfile	tf;
 	u8			cdb[ATAPI_CDB_LEN];
 
-	unsigned long		flags;		/* ATA_QCFLAG_xxx */
+	unsigned int		flags;		/* ATA_QCFLAG_xxx */
 	unsigned int		tag;		/* libata core tag */
 	unsigned int		hw_tag;		/* driver tag */
 	unsigned int		n_elem;
@@ -667,8 +667,6 @@ struct ata_queued_cmd {
 	unsigned int		nbytes;
 	unsigned int		extrabytes;
 	unsigned int		curbytes;
-
-	struct scatterlist	sgent;
 
 	struct scatterlist	*sg;
 

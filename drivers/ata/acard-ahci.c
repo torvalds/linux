@@ -226,10 +226,9 @@ static enum ata_completion_errors acard_ahci_qc_prep(struct ata_queued_cmd *qc)
 	cmd_tbl = pp->cmd_tbl + qc->hw_tag * AHCI_CMD_TBL_SZ;
 
 	ata_tf_to_fis(&qc->tf, qc->dev->link->pmp, 1, cmd_tbl);
-	if (is_atapi) {
-		memset(cmd_tbl + AHCI_CMD_TBL_CDB, 0, 32);
-		memcpy(cmd_tbl + AHCI_CMD_TBL_CDB, qc->cdb, qc->dev->cdb_len);
-	}
+	if (is_atapi)
+		memcpy_and_pad(cmd_tbl + AHCI_CMD_TBL_CDB, 32,
+			       qc->cdb, qc->dev->cdb_len, 0);
 
 	if (qc->flags & ATA_QCFLAG_DMAMAP)
 		acard_ahci_fill_sg(qc, cmd_tbl);

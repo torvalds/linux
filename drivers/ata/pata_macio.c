@@ -533,7 +533,7 @@ static enum ata_completion_errors pata_macio_qc_prep(struct ata_queued_cmd *qc)
 	struct dbdma_cmd *table;
 	unsigned int si, pi;
 
-	dev_dbgdma(priv->dev, "%s: qc %p flags %lx, write %d dev %d\n",
+	dev_dbgdma(priv->dev, "%s: qc %p flags %x, write %d dev %d\n",
 		   __func__, qc, qc->flags, write, qc->dev->devno);
 
 	if (!(qc->flags & ATA_QCFLAG_DMAMAP))
