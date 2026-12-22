@@ -267,7 +267,7 @@ config DA9062_WATCHDOG
 
 config GPIO_WATCHDOG
 	tristate "Watchdog device controlled through GPIO-line"
-	depends on GPIOLIB && (ACPI || OF)
+	depends on GPIOLIB
 	select WATCHDOG_CORE
 	help
 	  If you say yes here you get support for watchdog device
@@ -475,6 +475,21 @@ config ARM_SP805_WATCHDOG
 	help
 	  ARM Primecell SP805 Watchdog timer. This will reboot your system when
 	  the timeout is reached.
+
+config ARM_TWD_WATCHDOG
+	tristate "ARM TWD (MPCore private) Watchdog"
+	depends on HAVE_ARM_TWD || COMPILE_TEST
+	depends on HAS_IOMEM
+	select WATCHDOG_CORE
+	help
+	  Say Y here to include support for the private watchdog found next
+	  to the local (TWD) timer of every CPU in ARM11 MPCore, Cortex-A5
+	  and Cortex-A9 MPCore systems. The watchdog of CPU0 is used as the
+	  system watchdog. A watchdog left running by the bootloader is
+	  taken over.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called arm_twd_wdt.
 
 config ARM_SBSA_WATCHDOG
 	tristate "ARM SBSA Generic Watchdog"
@@ -1836,7 +1851,9 @@ config M54xx_WATCHDOG
 
 config ATH79_WDT
 	tristate "Atheros AR71XX/AR724X/AR913X hardware watchdog"
-	depends on ATH79 || (ARM && COMPILE_TEST)
+	depends on ATH79 || COMPILE_TEST
+	depends on OF
+	select WATCHDOG_CORE
 	help
 	  Hardware driver for the built-in watchdog timer on the Atheros
 	  AR71XX/AR724X/AR913X SoCs.
@@ -1875,13 +1892,6 @@ config JZ4740_WDT
 	select MFD_SYSCON
 	help
 	  Hardware driver for the built-in watchdog timer on Ingenic jz4740 SoCs.
-
-config WDT_MTX1
-	tristate "MTX-1 Hardware Watchdog"
-	depends on MIPS_MTX1 || (MIPS && COMPILE_TEST)
-	help
-	  Hardware driver for the MTX-1 boards. This is a watchdog timer that
-	  will reboot the machine after a 100 seconds timer expired.
 
 config SIBYTE_WDOG
 	tristate "Sibyte SoC hardware watchdog"
@@ -2110,19 +2120,14 @@ config BOOKE_WDT
 config BOOKE_WDT_DEFAULT_TIMEOUT
 	int "PowerPC Book-E Watchdog Timer Default Timeout"
 	depends on BOOKE_WDT
-	default 38 if PPC_E500
-	range 0 63 if PPC_E500
-	default 3 if !PPC_E500
-	range 0 3 if !PPC_E500
+	default 30
+	range 1 4294967
 	help
-	  Select the default watchdog timer period to be used by the PowerPC
-	  Book-E watchdog driver.  A watchdog "event" occurs when the bit
-	  position represented by this number transitions from zero to one.
+	  Select the default timeout of the PowerPC Book-E watchdog driver,
+	  in seconds. The hardware period used follows the timeout, and the
+	  watchdog core handles timeouts longer than the longest period.
 
-	  For Freescale Book-E processors, this is a number between 0 and 63.
-	  For other Book-E processors, this is a number between 0 and 3.
-
-	  The value can be overridden by the wdt_period command-line parameter.
+	  The value can be overridden by the booke_wdt.timeout parameter.
 
 config MEN_A21_WDT
 	tristate "MEN A21 VME CPU Carrier Board Watchdog Timer"

@@ -110,6 +110,11 @@ module_param(disable, int, 0444);
 MODULE_PARM_DESC(disable,
 	"Disable the watchdog entirely (default=0)");
 
+static bool panic_on_timeout;
+module_param(panic_on_timeout, bool, 0444);
+MODULE_PARM_DESC(panic_on_timeout,
+	"Panic when the heartbeat expires, instead of a silent reset (default=0)");
+
 static struct cvmx_boot_vector_element *octeon_wdt_bootvector;
 
 void octeon_wdt_nmi_stage2(void);
@@ -138,6 +143,7 @@ static irqreturn_t octeon_wdt_poke_irq(int cpl, void *dev_id)
 	int node = cpu_to_node(cpu);
 	raw_spinlock_t *lock = per_cpu_ptr(&octeon_wdt_lock, cpu);
 	unsigned long flags;
+	bool should_panic = false;
 
 	raw_spin_lock_irqsave(lock, flags);
 	if (READ_ONCE(do_countdown)) {
@@ -149,12 +155,16 @@ static irqreturn_t octeon_wdt_poke_irq(int cpl, void *dev_id)
 			/* Bad news, you are about to reboot. */
 			disable_irq_nosync(cpl);
 			cpumask_clear_cpu(cpu, &irq_enabled_cpus);
+			should_panic = panic_on_timeout;
 		}
 	} else {
 		/* Not open, just ping away... */
 		cvmx_write_csr_node(node, CVMX_CIU_PP_POKEX(core), 1);
 	}
 	raw_spin_unlock_irqrestore(lock, flags);
+
+	if (should_panic)
+		panic("Watchdog timeout");
 
 	return IRQ_HANDLED;
 }
