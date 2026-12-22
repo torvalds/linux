@@ -1528,7 +1528,9 @@ static ssize_t tx_maxrate_store(struct kobject *kobj, struct attribute *attr,
 
 	err = -EOPNOTSUPP;
 	netdev_lock_ops(dev);
-	if (dev->netdev_ops->ndo_set_tx_maxrate)
+	if (!netif_device_present(dev))
+		err = -ENODEV;
+	else if (dev->netdev_ops->ndo_set_tx_maxrate)
 		err = dev->netdev_ops->ndo_set_tx_maxrate(dev, index, rate);
 	netdev_unlock_ops(dev);
 
