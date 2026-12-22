@@ -67,6 +67,7 @@ enum blktrace_act {
 	__BLK_TA_ZONE_PLUG,		/* zone write plug was plugged */
 	__BLK_TA_ZONE_UNPLUG,		/* zone write plug was unplugged */
 	__BLK_TA_CGROUP = 1 << 8,	/* from a cgroup*/
+	__BLK_TA_IOPRIO = 1 << 9,	/* blk_io_trace2.ioprio is valid */
 };
 
 /*
@@ -145,7 +146,8 @@ struct blk_io_trace2 {
 	__u32 cpu;		/* on what cpu did it happen */
 	__u16 error;		/* completion error */
 	__u16 pdu_len;		/* length of data after this trace */
-	__u8 pad[12];
+	__u16 ioprio;		/* valid if action & __BLK_TA_IOPRIO */
+	__u8 pad[10];
 	/* cgroup id will be stored here if it exists */
 };
 /*
@@ -190,8 +192,12 @@ struct blk_user_trace_setup2 {
 	__u64 start_lba;
 	__u64 end_lba;
 	__u32 pid;
-	__u32 flags;		/* currently unused */
+	__u32 flags;				/* input, BLKTRACE_FLAG_* */
 	__u64 reserved[11];
 };
+
+/* blk_user_trace_setup2.flags */
+#define BLKTRACE_FLAG_IOPRIO	(1U << 0)	/* record I/O priorities */
+#define BLKTRACE_FLAGS_MASK	(BLKTRACE_FLAG_IOPRIO)
 
 #endif /* _UAPIBLKTRACE_H */

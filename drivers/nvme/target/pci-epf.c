@@ -281,7 +281,7 @@ static bool nvmet_pci_epf_dma_filter(struct dma_chan *chan, void *arg)
 	memset(&caps, 0, sizeof(caps));
 	dma_get_slave_caps(chan, &caps);
 
-	return chan->device->dev == filter->dev &&
+	return dmaengine_get_provider_device(chan) == filter->dev &&
 		(filter->dma_mask & caps.directions);
 }
 
@@ -1248,10 +1248,10 @@ static void nvmet_pci_epf_queue_response(struct nvmet_req *req)
 	iod->status = le16_to_cpu(req->cqe->status) >> 1;
 
 	/*
-	 * If the command failed or we have no data to transfer, complete the
-	 * command immediately.
+	 * If we have no data to transfer to the host, complete the command
+	 * immediately.
 	 */
-	if (iod->status || !iod->data_len || iod->dma_dir != DMA_TO_DEVICE) {
+	if (!iod->data_len || iod->dma_dir != DMA_TO_DEVICE) {
 		nvmet_pci_epf_complete_iod(iod);
 		return;
 	}
@@ -1656,11 +1656,10 @@ static void nvmet_pci_epf_exec_iod_work(struct work_struct *work)
 
 	wait_for_completion(&iod->done);
 
-	if (iod->status != NVME_SC_SUCCESS)
-		return;
-
-	WARN_ON_ONCE(!iod->data_len || iod->dma_dir != DMA_TO_DEVICE);
-	nvmet_pci_epf_transfer_iod_data(iod);
+	if (iod->status == NVME_SC_SUCCESS) {
+		WARN_ON_ONCE(!iod->data_len || iod->dma_dir != DMA_TO_DEVICE);
+		nvmet_pci_epf_transfer_iod_data(iod);
+	}
 
 complete:
 	nvmet_pci_epf_complete_iod(iod);
@@ -1771,7 +1770,7 @@ static void nvmet_pci_epf_cq_work(struct work_struct *work)
 
 		/* Check that the CQ is not full. */
 		cq->head = nvmet_pci_epf_bar_read32(ctrl, cq->db);
-		if (cq->head == cq->tail + 1) {
+		if (cq->head == (cq->tail + 1) % cq->depth) {
 			ret = -EAGAIN;
 			break;
 		}
@@ -2084,6 +2083,7 @@ static int nvmet_pci_epf_create_ctrl(struct nvmet_pci_epf *nvme_epf,
 
 	/* Allocate our queues, up to the maximum number. */
 	ctrl->nr_queues = min(ctrl->tctrl->max_qid + 1, max_nr_queues);
+	ctrl->tctrl->max_qid = ctrl->nr_queues - 1;
 	ret = nvmet_pci_epf_alloc_queues(ctrl);
 	if (ret)
 		goto out_put_ctrl;

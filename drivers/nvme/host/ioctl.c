@@ -242,7 +242,7 @@ static int nvme_submit_io(struct nvme_ns *ns, struct nvme_user_io __user *uio,
 	unsigned length, meta_len;
 	void __user *metadata;
 
-	if (copy_from_user(&io, uio, sizeof(io)))
+	if (copy_from_user(&io, uio, offsetofend(struct nvme_user_io, appmask)))
 		return -EFAULT;
 	if (io.flags)
 		return -EINVAL;
@@ -595,7 +595,7 @@ static int nvme_ctrl_ioctl(struct nvme_ctrl *ctrl, unsigned int cmd,
 	}
 }
 
-#ifdef COMPAT_FOR_U64_ALIGNMENT
+#ifdef CONFIG_COMPAT_FOR_U64_ALIGNMENT
 struct nvme_user_io32 {
 	__u8	opcode;
 	__u8	flags;
@@ -611,7 +611,7 @@ struct nvme_user_io32 {
 	__u16	appmask;
 } __attribute__((__packed__));
 #define NVME_IOCTL_SUBMIT_IO32	_IOW('N', 0x42, struct nvme_user_io32)
-#endif /* COMPAT_FOR_U64_ALIGNMENT */
+#endif /* CONFIG_COMPAT_FOR_U64_ALIGNMENT */
 
 static int nvme_ns_ioctl(struct nvme_ns *ns, unsigned int cmd,
 		void __user *argp, unsigned int flags, bool open_for_write)
@@ -627,7 +627,7 @@ static int nvme_ns_ioctl(struct nvme_ns *ns, unsigned int cmd,
 	 * Just accept the compat version as all fields that are used are the
 	 * same size and at the same offset.
 	 */
-#ifdef COMPAT_FOR_U64_ALIGNMENT
+#ifdef CONFIG_COMPAT_FOR_U64_ALIGNMENT
 	case NVME_IOCTL_SUBMIT_IO32:
 #endif
 	case NVME_IOCTL_SUBMIT_IO:

@@ -171,8 +171,10 @@ static const char *read_super(struct cache_sb *sb, struct block_device *bdev,
 	struct folio *folio;
 	unsigned int i;
 
+	filemap_invalidate_lock_shared(bdev->bd_mapping);
 	folio = mapping_read_folio_gfp(bdev->bd_mapping,
 			SB_OFFSET >> PAGE_SHIFT, GFP_KERNEL);
+	filemap_invalidate_unlock_shared(bdev->bd_mapping);
 	if (IS_ERR(folio))
 		return "IO error";
 	s = folio_address(folio) + offset_in_folio(folio, SB_OFFSET);
@@ -872,25 +874,24 @@ static void bcache_device_free(struct bcache_device *d)
 
 	lockdep_assert_held(&bch_register_lock);
 
-	if (disk)
-		pr_info("%s stopped\n", disk->disk_name);
-	else
-		pr_err("bcache device (NULL gendisk) stopped\n");
+	if (IS_ERR_OR_NULL(disk)) {
+		pr_err("bcache device stopped without a valid gendisk\n");
+		goto out_destroy_closure;
+	}
+	pr_info("%s stopped\n", disk->disk_name);
 
 	if (d->c)
 		bcache_device_detach(d);
 
-	if (disk) {
-		ida_free(&bcache_device_idx,
-			 first_minor_to_idx(disk->first_minor));
-		put_disk(disk);
-	}
+	ida_free(&bcache_device_idx, first_minor_to_idx(disk->first_minor));
+	put_disk(disk);
 
 	bioset_exit(&d->bio_split);
 	bioset_exit(&d->bio_detached);
 	kvfree(d->full_dirty_stripes);
 	kvfree(d->stripe_sectors_dirty);
 
+out_destroy_closure:
 	closure_debug_destroy(&d->cl);
 }
 

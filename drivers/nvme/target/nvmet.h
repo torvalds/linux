@@ -118,6 +118,22 @@ struct nvmet_ns {
 	struct nvmet_subsys	*subsys;
 	const char		*device_path;
 
+#ifdef CONFIG_BLK_CGROUP
+	u64			cgroup_id;
+	/*
+	 * Resolved from ->cgroup_id when the namespace is enabled and
+	 * released when it is disabled, so it has the same lifetime and
+	 * visibility rules as ->bdev and ->file.
+	 */
+	struct cgroup		*cgrp;
+	/*
+	 * The I/O commands of a namespace with a cgroup, except Reservation
+	 * commands, are executed from their own work items on ->blkcg_wq, so
+	 * the cgroup's throttling doesn't put a transport context to sleep.
+	 */
+	struct workqueue_struct	*blkcg_wq;
+#endif
+
 	struct config_group	device_group;
 	struct config_group	group;
 
@@ -490,7 +506,6 @@ struct nvmet_req {
 			struct request		*rq;
 			struct work_struct      work;
 			bool			use_workqueue;
-			bool			ref_held;
 		} p;
 #ifdef CONFIG_BLK_DEV_ZONED
 		struct {
@@ -512,12 +527,18 @@ struct nvmet_req {
 
 	void (*execute)(struct nvmet_req *req);
 	const struct nvmet_fabrics_ops *ops;
+#ifdef CONFIG_BLK_CGROUP
+	/* the backend's ->execute, called from ->blkcg_work */
+	void (*blkcg_execute)(struct nvmet_req *req);
+	struct work_struct	blkcg_work;
+#endif
 
 	struct pci_dev		*p2p_dev;
 	struct device		*p2p_client;
 	u16			error_loc;
 	u64			error_slba;
 	struct nvmet_pr_per_ctrl_ref *pc_ref;
+	struct nvmet_passthru	*passthru;
 };
 
 #define NVMET_MAX_MPOOL_BVEC		16
@@ -618,6 +639,8 @@ void nvmet_sq_setup(struct nvmet_ctrl *ctrl, struct nvmet_sq *sq, u16 qid,
 		u16 size);
 u16 nvmet_sq_create(struct nvmet_ctrl *ctrl, struct nvmet_sq *sq,
 	struct nvmet_cq *cq, u16 qid, u16 size);
+void nvmet_sq_kill(struct nvmet_sq *sq);
+void nvmet_sq_destroy_killed(struct nvmet_sq *sq);
 void nvmet_sq_destroy(struct nvmet_sq *sq);
 int nvmet_sq_init(struct nvmet_sq *sq, struct nvmet_cq *cq);
 
@@ -758,6 +781,31 @@ void nvmet_bdev_execute_zone_mgmt_recv(struct nvmet_req *req);
 void nvmet_bdev_execute_zone_mgmt_send(struct nvmet_req *req);
 void nvmet_bdev_execute_zone_append(struct nvmet_req *req);
 
+/*
+ * A command of a namespace with a cgroup already runs from its own work
+ * item on the namespace's workqueue (see nvmet_blkcg_work()), so run the
+ * backend's work function right there; otherwise queue it on @wq.
+ *
+ * So with a cgroup, the file backend's Flush, DSM and Write Zeroes and
+ * the zone management commands hold one of blkcg_wq's max_active slots
+ * for the whole vfs_fsync(), vfs_fallocate() or zone operation. That can
+ * only delay other commands of the same namespace, which are charged to
+ * the same cgroup.
+ */
+static inline void nvmet_req_run_work(struct nvmet_req *req,
+		struct workqueue_struct *wq, struct work_struct *work,
+		work_func_t func)
+{
+#ifdef CONFIG_BLK_CGROUP
+	if (req->ns->blkcg_wq) {
+		func(work);
+		return;
+	}
+#endif
+	INIT_WORK(work, func);
+	queue_work(wq, work);
+}
+
 static inline u32 nvmet_rw_data_len(struct nvmet_req *req)
 {
 	return ((u32)le16_to_cpu(req->cmd->rw.length) + 1) <<
@@ -817,39 +865,73 @@ u16 nvmet_parse_passthru_admin_cmd(struct nvmet_req *req);
 u16 nvmet_parse_passthru_io_cmd(struct nvmet_req *req);
 static inline bool nvmet_is_passthru_subsys(struct nvmet_subsys *subsys)
 {
-	return subsys->passthru &&
-		test_bit(NVMET_PASSTHRU_ENABLED, &subsys->passthru->flags);
+	/*
+	 * Pair with smp_store_release() in nvmet_subsys_passthru().
+	 * Loading @passthru using READ_ONCE() and subsequently
+	 * dereferencing it creates an address dependency, which
+	 * provides the required ordering.
+	 */
+	struct nvmet_passthru *passthru = READ_ONCE(subsys->passthru);
+
+	return passthru &&
+		test_bit(NVMET_PASSTHRU_ENABLED, &passthru->flags);
+}
+
+static inline bool nvmet_is_passthru_subsys_locked(struct nvmet_subsys *subsys)
+{
+	lockdep_assert_held(&subsys->lock);
+
+	return subsys->passthru && subsys->passthru->ctrl;
 }
 
 static inline struct nvmet_passthru *nvmet_subsys_passthru(
 		struct nvmet_subsys *subsys)
 {
+	struct nvmet_passthru *passthru;
+
 	lockdep_assert_held(&subsys->lock);
 
-	if (!subsys->passthru) {
-		subsys->passthru = kzalloc_obj(*subsys->passthru);
-		if (!subsys->passthru)
+	passthru = subsys->passthru;
+	if (!passthru) {
+		passthru = kzalloc_obj(*passthru);
+		if (!passthru)
 			return NULL;
+		/* Publish initialized struct before lockless readers see it */
+		smp_store_release(&subsys->passthru, passthru);
 	}
-	return subsys->passthru;
+	return passthru;
 }
 
 static inline struct nvmet_passthru *nvmet_passthru_ref_held(
 		struct nvmet_req *req)
 {
-	if (req->p.ref_held)
-		return nvmet_req_subsys(req)->passthru;
+	struct nvmet_passthru *passthru = req->passthru;
 
-	return NULL;
+	req->passthru = NULL;
+	return passthru;
 }
 
 static inline bool nvmet_get_passthru_ref(struct nvmet_req *req)
 {
-	if (!percpu_ref_tryget_live(&nvmet_req_subsys(req)->passthru->ref))
-		return false;
+	struct nvmet_passthru *passthru;
+	bool ret = false;
 
-	req->p.ref_held = true;
-	return true;
+	rcu_read_lock();
+	/*
+	 * Pair with smp_store_release() in nvmet_subsys_passthru().
+	 * Loading @passthru using READ_ONCE() and subsequently
+	 * dereferencing it creates an address dependency, which
+	 * provides the required ordering.
+	 */
+	passthru = READ_ONCE(nvmet_req_subsys(req)->passthru);
+	if (passthru &&
+	    test_bit_acquire(NVMET_PASSTHRU_ENABLED, &passthru->flags) &&
+	    percpu_ref_tryget_live_rcu(&passthru->ref)) {
+		req->passthru = passthru;
+		ret = true;
+	}
+	rcu_read_unlock();
+	return ret;
 }
 
 static inline void nvmet_put_passthru_ref(struct nvmet_passthru *passthru)
@@ -873,7 +955,12 @@ static inline u16 nvmet_parse_passthru_io_cmd(struct nvmet_req *req)
 }
 static inline bool nvmet_is_passthru_subsys(struct nvmet_subsys *subsys)
 {
-	return NULL;
+	return false;
+}
+
+static inline bool nvmet_is_passthru_subsys_locked(struct nvmet_subsys *subsys)
+{
+	return false;
 }
 static inline struct nvmet_passthru *nvmet_subsys_passthru(
 		struct nvmet_subsys *subsys)

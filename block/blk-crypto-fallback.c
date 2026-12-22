@@ -177,8 +177,10 @@ static struct bio *blk_crypto_alloc_enc_bio(struct bio *bio_src,
 	struct page **pages;
 	struct bio *bio;
 
-	bio = bio_alloc_bioset(bio_src->bi_bdev, nr_segs, bio_src->bi_opf,
-			GFP_NOIO, &enc_bio_set);
+	/* The submitter can only poll the source bio. */
+	bio = bio_alloc_bioset(bio_src->bi_bdev, nr_segs,
+			       bio_src->bi_opf & ~REQ_POLLED, GFP_NOIO,
+			       &enc_bio_set);
 	if (bio_flagged(bio_src, BIO_REMAPPED))
 		bio_set_flag(bio, BIO_REMAPPED);
 	bio->bi_private		= bio_src;

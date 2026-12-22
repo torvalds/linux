@@ -27,6 +27,7 @@ struct blk_trace {
 	struct dentry *dir;
 	struct list_head running_list;
 	atomic_t dropped;
+	u32 flags;
 };
 
 extern int blk_trace_ioctl(struct block_device *, unsigned, char __user *);

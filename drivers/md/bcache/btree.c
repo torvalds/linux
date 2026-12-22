@@ -30,6 +30,7 @@
 #include <linux/bitops.h>
 #include <linux/hash.h>
 #include <linux/kthread.h>
+#include <linux/completion.h>
 #include <linux/prefetch.h>
 #include <linux/random.h>
 #include <linux/rcupdate.h>
@@ -866,6 +867,13 @@ out:
 
 static int mca_cannibalize_lock(struct cache_set *c, struct btree_op *op)
 {
+	/*
+	 * Ownership can only be cleared by the current owner.  If we observe
+	 * ourselves as owner, this is a recursive acquisition.
+	 */
+	if (likely(READ_ONCE(c->btree_cache_alloc_lock) == current))
+		return 0;
+
 	spin_lock(&c->btree_cannibalize_lock);
 	if (likely(c->btree_cache_alloc_lock == NULL)) {
 		c->btree_cache_alloc_lock = current;
@@ -1947,6 +1955,24 @@ static int bch_btree_check_recurse(struct btree *b, struct btree_op *op)
 }
 
 
+#define BCH_BTR_CHKTHREAD_MAX	12
+
+struct btree_check_state;
+struct btree_check_info {
+	struct btree_check_state	*state;
+	int				result;
+};
+
+struct btree_check_state {
+	struct cache_set		*c;
+	int				total_threads;
+	int				key_idx;
+	spinlock_t			idx_lock;
+	atomic_t			enough;
+	struct completion		done;
+	struct btree_check_info		infos[BCH_BTR_CHKTHREAD_MAX];
+};
+
 static int bch_btree_check_thread(void *arg)
 {
 	int ret;
@@ -2027,12 +2053,7 @@ static int bch_btree_check_thread(void *arg)
 
 out:
 	info->result = ret;
-	/* update check_state->started among all CPUs */
-	smp_mb__before_atomic();
-	if (atomic_dec_and_test(&check_state->started))
-		wake_up(&check_state->wait);
-
-	return ret;
+	kthread_complete_and_exit(&check_state->done, 0);
 }
 
 
@@ -2052,8 +2073,9 @@ static int bch_btree_chkthread_nr(void)
 int bch_btree_check(struct cache_set *c)
 {
 	int ret = 0;
-	int i;
+	int i, launched = 0;
 	struct bkey *k = NULL;
+	struct task_struct *thread;
 	struct btree_iter_stack iter;
 	struct btree_check_state check_state;
 
@@ -2071,9 +2093,8 @@ int bch_btree_check(struct cache_set *c)
 	check_state.total_threads = bch_btree_chkthread_nr();
 	check_state.key_idx = 0;
 	spin_lock_init(&check_state.idx_lock);
-	atomic_set(&check_state.started, 0);
 	atomic_set(&check_state.enough, 0);
-	init_waitqueue_head(&check_state.wait);
+	init_completion(&check_state.done);
 
 	rw_lock(0, c->root, c->root->level);
 	/*
@@ -2091,33 +2112,30 @@ int bch_btree_check(struct cache_set *c)
 		check_state.infos[i].result = 0;
 		check_state.infos[i].state = &check_state;
 
-		check_state.infos[i].thread =
-			kthread_run(bch_btree_check_thread,
-				    &check_state.infos[i],
-				    "bch_btrchk[%d]", i);
-		if (IS_ERR(check_state.infos[i].thread)) {
+		thread = kthread_run(bch_btree_check_thread,
+				     &check_state.infos[i],
+				     "bch_btrchk[%d]", i);
+		if (IS_ERR(thread)) {
 			pr_err("fails to run thread bch_btrchk[%d]\n", i);
-			for (--i; i >= 0; i--)
-				kthread_stop(check_state.infos[i].thread);
 			ret = -ENOMEM;
-			goto out;
+			break;
 		}
-		atomic_inc(&check_state.started);
+		launched++;
 	}
 
-	/*
-	 * Must wait for all threads to stop.
-	 */
-	wait_event(check_state.wait, atomic_read(&check_state.started) == 0);
+	/* Wait for all threads to finish accessing check_state. */
+	for (i = 0; i < launched; i++)
+		wait_for_completion(&check_state.done);
 
-	for (i = 0; i < check_state.total_threads; i++) {
-		if (check_state.infos[i].result) {
-			ret = check_state.infos[i].result;
-			goto out;
+	if (!ret) {
+		for (i = 0; i < launched; i++) {
+			if (check_state.infos[i].result) {
+				ret = check_state.infos[i].result;
+				break;
+			}
 		}
 	}
 
-out:
 	rw_unlock(0, c->root);
 	return ret;
 }

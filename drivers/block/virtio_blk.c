@@ -366,7 +366,7 @@ static void virtblk_done(struct virtqueue *vq)
 	spin_lock_irqsave(&vblk->vqs[qid].lock, flags);
 	do {
 		virtqueue_disable_cb(vq);
-		while ((vbr = virtqueue_get_buf(vblk->vqs[qid].vq, &len)) != NULL) {
+		while ((vbr = virtqueue_get_buf(vq, &len)) != NULL) {
 			struct request *req = blk_mq_rq_from_pdu(vbr);
 
 			if (likely(!blk_should_fake_timeout(req->q)))
@@ -1025,12 +1025,14 @@ static int init_vq(struct virtio_blk *vblk)
 	}
 
 	for (i = 0; i < num_vqs - num_poll_vqs; i++) {
+		spin_lock_init(&vblk->vqs[i].lock);
 		vqs_info[i].callback = virtblk_done;
 		snprintf(vblk->vqs[i].name, VQ_NAME_LEN, "req.%u", i);
 		vqs_info[i].name = vblk->vqs[i].name;
 	}
 
 	for (; i < num_vqs; i++) {
+		spin_lock_init(&vblk->vqs[i].lock);
 		snprintf(vblk->vqs[i].name, VQ_NAME_LEN, "req_poll.%u", i);
 		vqs_info[i].name = vblk->vqs[i].name;
 	}
@@ -1065,7 +1067,6 @@ static int init_vq(struct virtio_blk *vblk)
 			goto out;
 		}
 
-		spin_lock_init(&vblk->vqs[i].lock);
 		vblk->vqs[i].vq = vqs[i];
 	}
 
@@ -1688,14 +1689,20 @@ static int virtblk_freeze_priv(struct virtio_device *vdev)
 static int virtblk_restore_priv(struct virtio_device *vdev)
 {
 	struct virtio_blk *vblk = vdev->priv;
+	struct request_queue *q = vblk->disk->queue;
 	int ret;
 
 	ret = init_vq(vdev->priv);
 	if (ret)
 		return ret;
 
+	/* The reset reverted the cache mode set through cache_type. */
+	if (virtio_has_feature(vdev, VIRTIO_BLK_F_CONFIG_WCE))
+		virtio_cwrite8(vdev, offsetof(struct virtio_blk_config, wce),
+			       !!(q->limits.features & BLK_FEAT_WRITE_CACHE));
+
 	virtio_device_ready(vdev);
-	blk_mq_unquiesce_queue(vblk->disk->queue);
+	blk_mq_unquiesce_queue(q);
 
 	return 0;
 }

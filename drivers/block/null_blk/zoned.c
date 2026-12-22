@@ -54,6 +54,7 @@ int null_init_zoned_dev(struct nullb_device *dev,
 			struct queue_limits *lim)
 {
 	sector_t dev_capacity_sects, zone_capacity_sects;
+	unsigned long long nr_zones;
 	struct nullb_zone *zone;
 	sector_t sector = 0;
 	unsigned int i;
@@ -94,8 +95,13 @@ int null_init_zoned_dev(struct nullb_device *dev,
 		pr_err("zone_size too large or too small, leads to zero sectors\n");
 		return -EINVAL;
 	}
-	dev->nr_zones = round_up(dev_capacity_sects, dev->zone_size_sects)
+	nr_zones = round_up(dev_capacity_sects, dev->zone_size_sects)
 		>> ilog2(dev->zone_size_sects);
+	if (nr_zones > UINT_MAX) {
+		pr_err("Too many zones\n");
+		return -EINVAL;
+	}
+	dev->nr_zones = nr_zones;
 
 	dev->zones = kvmalloc_objs(struct nullb_zone, dev->nr_zones,
 				   GFP_KERNEL | __GFP_ZERO);

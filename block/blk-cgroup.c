@@ -56,6 +56,9 @@ EXPORT_SYMBOL_GPL(blkcg_root_css);
 /* number of blkcgs with a non-zero congestion_count */
 atomic_t blkcg_nr_congested __read_mostly = ATOMIC_INIT(0);
 
+/* enabled when the first non-root blkcg comes online; never disabled */
+static DEFINE_STATIC_KEY_FALSE(blkcg_active_key);
+
 static struct blkcg_policy *blkcg_policy[BLKCG_MAX_POLS];
 
 static LIST_HEAD(all_blkcgs);		/* protected by blkcg_pol_mutex */
@@ -142,6 +145,8 @@ static void blkg_free_workfn(struct work_struct *work)
 	spin_lock_irq(&q->queue_lock);
 	list_del_init(&blkg->q_node);
 	spin_unlock_irq(&q->queue_lock);
+	if (blkg->blkcg == &blkcg_root)
+		wake_up_var_locked(&q->blkg_list, &q->blkcg_mutex);
 	mutex_unlock(&q->blkcg_mutex);
 
 	/*
@@ -249,7 +254,7 @@ void blkcg_punt_bio_submit(struct bio *bio)
 {
 	struct blkcg_gq *blkg = bio->bi_blkg;
 
-	if (blkg->parent) {
+	if (blkg && blkg->parent) {
 		/*
 		 * Once it is on the list, a run which is under way can submit
 		 * @bio, and its reference goes when it completes.
@@ -283,15 +288,20 @@ subsys_initcall(blkcg_punt_bio_init);
  * bio_blkcg_css - return the blkcg CSS associated with a bio
  * @bio: target bio
  *
- * This returns the CSS for the blkcg associated with a bio, or %NULL if not
- * associated. Callers are expected to either handle %NULL or know association
- * has been done prior to calling this.
+ * This returns the CSS for the blkcg associated with a bio, %blkcg_root_css
+ * for an unassociated non-passthrough bio with a bdev (see blkcg_active_key),
+ * or %NULL otherwise. Callers are expected to either handle %NULL or know
+ * association has been done prior to calling this.
  */
 struct cgroup_subsys_state *bio_blkcg_css(struct bio *bio)
 {
-	if (!bio || !bio->bi_blkg)
+	if (!bio)
 		return NULL;
-	return &bio->bi_blkg->blkcg->css;
+	if (bio->bi_blkg)
+		return &bio->bi_blkg->blkcg->css;
+	if (bio->bi_bdev && !blk_op_is_passthrough(bio->bi_opf))
+		return blkcg_root_css;
+	return NULL;
 }
 EXPORT_SYMBOL_GPL(bio_blkcg_css);
 
@@ -478,22 +488,23 @@ err_free_blkg:
  * Returns the blkg or the closest blkg if blkg_create() fails as it walks
  * down from root.
  */
-static struct blkcg_gq *blkg_lookup_create(struct blkcg *blkcg,
-		struct gendisk *disk)
+static noinline struct blkcg_gq *
+blkg_lookup_create(struct blkcg *blkcg, struct gendisk *disk)
 {
 	struct request_queue *q = disk->queue;
 	struct blkcg_gq *blkg;
+	unsigned long flags;
 
-	rcu_read_lock();
+	lockdep_assert_in_rcu_read_lock();
+
+	spin_lock_irqsave(&q->queue_lock, flags);
 	blkg = blkg_lookup(blkcg, q);
 	if (blkg) {
 		if (blkcg != &blkcg_root &&
-		    blkg != rcu_dereference(blkcg->blkg_hint))
+		    blkg != rcu_access_pointer(blkcg->blkg_hint))
 			rcu_assign_pointer(blkcg->blkg_hint, blkg);
-		rcu_read_unlock();
-		return blkg;
+		goto out_unlock;
 	}
-	rcu_read_unlock();
 
 	/*
 	 * Create blkgs walking down from blkcg_root to @blkcg, so that all
@@ -525,6 +536,8 @@ static struct blkcg_gq *blkg_lookup_create(struct blkcg *blkcg,
 			break;
 	}
 
+out_unlock:
+	spin_unlock_irqrestore(&q->queue_lock, flags);
 	return blkg;
 }
 
@@ -622,9 +635,8 @@ restart:
 
 	q->root_blkg = NULL;
 	spin_unlock_irq(&q->queue_lock);
+	wake_up_var_locked(&q->blkg_list, &q->blkcg_mutex);
 	mutex_unlock(&q->blkcg_mutex);
-
-	wake_up_var(&q->root_blkg);
 }
 
 static void blkg_iostat_set(struct blkg_iostat *dst, struct blkg_iostat *src)
@@ -1474,8 +1486,11 @@ static int blkcg_css_online(struct cgroup_subsys_state *css)
 	 * don't go offline while cgwbs are still active on them.  Pin the
 	 * parent so that offline always happens towards the root.
 	 */
-	if (parent)
+	if (parent) {
 		blkcg_pin_online(&parent->css);
+		if (!static_key_enabled(&blkcg_active_key))
+			static_branch_enable(&blkcg_active_key);
+	}
 	return 0;
 }
 
@@ -1494,14 +1509,17 @@ int blkcg_init_disk(struct gendisk *disk)
 	/*
 	 * If the queue is shared across disk rebind (e.g., SCSI), the
 	 * previous disk's blkcg state is cleaned up asynchronously via
-	 * disk_release() -> blkcg_exit_disk(). Wait for that cleanup to
-	 * finish (indicated by root_blkg becoming NULL) before setting up
-	 * new blkcg state. Otherwise, we may overwrite q->root_blkg while
-	 * the old one is still alive, and radix_tree_insert() in
-	 * blkg_create() will fail with -EEXIST because the old entries
-	 * still occupy the same queue id slot in blkcg->blkg_tree.
+	 * disk_release() -> blkcg_exit_disk(). Wait for root_blkg to be cleared
+	 * after blkcg_pols so the new root blkg does not allocate policy data
+	 * for the previous disk's policies. Also wait for all old blkgs to
+	 * finish policy cleanup and leave blkg_list before initializing new
+	 * per-disk state on the queue.
 	 */
-	wait_var_event(&q->root_blkg, !READ_ONCE(q->root_blkg));
+	mutex_lock(&q->blkcg_mutex);
+	wait_var_event_mutex(&q->blkg_list,
+			     !q->root_blkg && list_empty(&q->blkg_list),
+			     &q->blkcg_mutex);
+	mutex_unlock(&q->blkcg_mutex);
 
 	new_blkg = blkg_alloc(&blkcg_root, disk, GFP_KERNEL);
 	if (!new_blkg)
@@ -2087,53 +2105,57 @@ void blkcg_add_delay(struct blkcg_gq *blkg, u64 now, u64 delta)
 	atomic64_add(delta, &blkg->delay_nsec);
 }
 
-static inline struct blkcg_gq *blkg_lookup_tryget(struct blkcg_gq *blkg)
-{
-retry:
-	if (blkg_tryget(blkg))
-		return blkg;
-
-	blkg = blkg->parent;
-	if (blkg)
-		goto retry;
-
-	return NULL;
-}
-/**
- * blkg_tryget_closest - try and get a blkg ref on the closet blkg
- * @bio: target bio
- * @css: target css
- *
- * As the failure mode here is to walk up the blkg tree, this ensure that the
- * blkg->parent pointers are always valid.  This returns the blkg that it ended
- * up taking a reference on or %NULL if no reference was taken.
+/*
+ * blkg_destroy() clears blkcg->blkg_hint under queue_lock, so only set it
+ * under queue_lock while @blkg is online.  Called from the I/O path (possibly
+ * under bfqd->lock), so use trylock and rate-limit updates to avoid bouncing
+ * the hint and lock when a cgroup interleaves across multiple disks.
  */
-static inline struct blkcg_gq *blkg_tryget_closest(struct bio *bio,
-		struct cgroup_subsys_state *css)
+static noinline void blkg_update_hint(struct blkcg_gq *blkg)
 {
-	struct request_queue *q = bio->bi_bdev->bd_queue;
-	struct blkcg *blkcg = css_to_blkcg(css);
-	struct blkcg_gq *blkg;
+	struct blkcg *blkcg = blkg->blkcg;
+	unsigned long last = READ_ONCE(blkcg->blkg_hint_jiffies);
 	unsigned long flags;
 
-	rcu_read_lock();
+	if (rcu_access_pointer(blkcg->blkg_hint) &&
+	    time_in_range_open(jiffies, last, last + HZ / 10))
+		return;
+
+	if (!spin_trylock_irqsave(&blkg->q->queue_lock, flags))
+		return;
+	if (blkg->online) {
+		rcu_assign_pointer(blkcg->blkg_hint, blkg);
+		WRITE_ONCE(blkcg->blkg_hint_jiffies, jiffies);
+	}
+	spin_unlock_irqrestore(&blkg->q->queue_lock, flags);
+}
+
+/**
+ * blkg_tryget_closest - try and get a blkg ref on the closest blkg
+ * @bio: target bio
+ * @blkcg: target blkcg
+ *
+ * Look up (or create) the blkg for (@blkcg, @bio) and take a live reference on
+ * it or the closest live ancestor.  Must be called under rcu_read_lock().
+ * Returns the blkg that it ended up taking a reference on or %NULL.
+ */
+static __always_inline struct blkcg_gq *
+blkg_tryget_closest(struct bio *bio, struct blkcg *blkcg)
+{
+	struct request_queue *q = bio->bi_bdev->bd_queue;
+	struct blkcg_gq *blkg;
+
 	blkg = blkg_lookup(blkcg, q);
-	if (likely(blkg))
-		blkg = blkg_lookup_tryget(blkg);
-	rcu_read_unlock();
-
-	if (blkg)
-		return blkg;
-
-	/*
-	 * Fast path failed, we're probably issuing IO in this cgroup the first
-	 * time, hold lock to create new blkg.
-	 */
-	spin_lock_irqsave(&q->queue_lock, flags);
-	blkg = blkg_lookup_create(blkcg, bio->bi_bdev->bd_disk);
-	if (blkg)
-		blkg = blkg_lookup_tryget(blkg);
-	spin_unlock_irqrestore(&q->queue_lock, flags);
+	if (unlikely(!blkg)) {
+		if (blkcg == &blkcg_root)
+			return NULL;
+		blkg = blkg_lookup_create(blkcg, bio->bi_bdev->bd_disk);
+	} else if (blkcg != &blkcg_root &&
+		   unlikely(blkg != rcu_access_pointer(blkcg->blkg_hint))) {
+		blkg_update_hint(blkg);
+	}
+	while (blkg && !percpu_ref_tryget_live_rcu(&blkg->refcnt))
+		blkg = blkg->parent;
 
 	return blkg;
 }
@@ -2141,7 +2163,7 @@ static inline struct blkcg_gq *blkg_tryget_closest(struct bio *bio,
 /**
  * bio_associate_blkg_from_css - associate a bio with a specified css
  * @bio: target bio
- * @css: target css
+ * @css: target css (%NULL means the root blkcg)
  *
  * Associate @bio with the blkg found by combining the css's blkg and the
  * request_queue of the @bio.  An association failure is handled by walking up
@@ -2149,20 +2171,25 @@ static inline struct blkcg_gq *blkg_tryget_closest(struct bio *bio,
  * and q->root_blkg.  This situation only happens when a cgroup is dying and
  * then the remaining bios will spill to the closest alive blkg.
  *
- * A reference will be taken on the blkg and will be released when @bio is
- * freed.
+ * Does nothing while blkcg_active_key is disabled (no non-root blkcg has been
+ * created yet), leaving bio->bi_blkg %NULL to stand for root_blkg.  Once
+ * active, a reference is taken on the blkg and released when @bio is freed.
  */
 void bio_associate_blkg_from_css(struct bio *bio,
 				 struct cgroup_subsys_state *css)
 {
-	struct blkcg_gq *old_blkg = bio->bi_blkg;
+	struct blkcg_gq *old_blkg;
+	struct blkcg *blkcg;
 
-	if (css && css->parent) {
-		bio->bi_blkg = blkg_tryget_closest(bio, css);
-	} else {
-		blkg_get(bdev_get_queue(bio->bi_bdev)->root_blkg);
-		bio->bi_blkg = bdev_get_queue(bio->bi_bdev)->root_blkg;
-	}
+	if (!static_branch_likely(&blkcg_active_key))
+		return;
+
+	old_blkg = bio->bi_blkg;
+	blkcg = css ? css_to_blkcg(css) : &blkcg_root;
+
+	rcu_read_lock();
+	bio->bi_blkg = blkg_tryget_closest(bio, blkcg);
+	rcu_read_unlock();
 
 	/* @old_blkg may be the only thing which pins @css */
 	if (old_blkg)
@@ -2175,30 +2202,27 @@ EXPORT_SYMBOL_GPL(bio_associate_blkg_from_css);
  * @bio: target bio
  *
  * Associate @bio with the blkg found from the bio's css and request_queue.
- * If one is not found, bio_lookup_blkg() creates the blkg.  If a blkg is
+ * If one is not found, blkg_lookup_create() creates the blkg.  If a blkg is
  * already associated, the css is reused and association redone as the
  * request_queue may have changed.
  */
 void bio_associate_blkg(struct bio *bio)
 {
-	struct cgroup_subsys_state *css;
-
-	if (blk_op_is_passthrough(bio->bi_opf))
+	if (!static_branch_likely(&blkcg_active_key) ||
+	    blk_op_is_passthrough(bio->bi_opf))
 		return;
 
-	if (bio->bi_blkg) {
-		css = bio_blkcg_css(bio);
-		bio_associate_blkg_from_css(bio, css);
+	if (unlikely(bio->bi_blkg)) {
+		bio_associate_blkg_from_css(bio, bio_blkcg_css(bio));
 	} else {
-		rcu_read_lock();
-		css = blkcg_css();
-		if (!css_tryget_online(css))
-			css = NULL;
-		rcu_read_unlock();
+		struct blkcg *blkcg;
 
-		bio_associate_blkg_from_css(bio, css);
-		if (css)
-			css_put(css);
+		rcu_read_lock();
+		blkcg = css_to_blkcg(blkcg_css());
+		if (blkcg != &blkcg_root && unlikely(css_is_dying(&blkcg->css)))
+			blkcg = &blkcg_root;
+		bio->bi_blkg = blkg_tryget_closest(bio, blkcg);
+		rcu_read_unlock();
 	}
 }
 EXPORT_SYMBOL_GPL(bio_associate_blkg);
@@ -2210,8 +2234,14 @@ EXPORT_SYMBOL_GPL(bio_associate_blkg);
  */
 void bio_clone_blkg_association(struct bio *dst, struct bio *src)
 {
-	if (src->bi_blkg)
-		bio_associate_blkg_from_css(dst, bio_blkcg_css(src));
+	struct cgroup_subsys_state *css;
+
+	if (!static_branch_likely(&blkcg_active_key))
+		return;
+
+	css = bio_blkcg_css(src);
+	if (css)
+		bio_associate_blkg_from_css(dst, css);
 }
 EXPORT_SYMBOL_GPL(bio_clone_blkg_association);
 
@@ -2226,17 +2256,22 @@ static int blk_cgroup_io_type(struct bio *bio)
 
 void blk_cgroup_bio_start(struct bio *bio)
 {
-	struct blkcg *blkcg = bio->bi_blkg->blkcg;
-	int rwd = blk_cgroup_io_type(bio), cpu;
+	struct blkcg *blkcg;
+	int rwd, cpu;
 	struct blkg_iostat_set *bis;
 	unsigned long flags;
 
-	if (!cgroup_subsys_on_dfl(io_cgrp_subsys))
+	/* %NULL bi_blkg is root, whose stats come from system-wide IO stats */
+	if (!bio->bi_blkg || !cgroup_subsys_on_dfl(io_cgrp_subsys))
 		return;
+
+	blkcg = bio->bi_blkg->blkcg;
 
 	/* Root-level stats are sourced from system-wide IO stats */
 	if (!cgroup_parent(blkcg->css.cgroup))
 		return;
+
+	rwd = blk_cgroup_io_type(bio);
 
 	cpu = get_cpu();
 	bis = per_cpu_ptr(bio->bi_blkg->iostat_cpu, cpu);

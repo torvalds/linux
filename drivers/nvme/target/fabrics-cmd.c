@@ -47,6 +47,10 @@ static void nvmet_execute_prop_get(struct nvmet_req *req)
 
 	if (!nvmet_check_transfer_len(req, 0))
 		return;
+	if (!nvmet_check_auth_status(req)) {
+		nvmet_req_complete(req, NVME_SC_AUTH_REQUIRED | NVME_STATUS_DNR);
+		return;
+	}
 
 	if (req->cmd->prop_get.attrib & 1) {
 		switch (le32_to_cpu(req->cmd->prop_get.offset)) {
@@ -309,6 +313,15 @@ static void nvmet_execute_admin_connect(struct nvmet_req *req)
 			d->cntlid);
 		args.status = NVME_SC_CONNECT_INVALID_PARAM | NVME_STATUS_DNR;
 		args.result = IPO_IATTR_CONNECT_DATA(cntlid);
+		goto out;
+	}
+
+	if (le16_to_cpu(c->sqsize) >= NVME_AQ_DEPTH) {
+		pr_warn_ratelimited("admin sqsize %u is larger than %u\n",
+				    le16_to_cpu(c->sqsize), NVME_AQ_DEPTH - 1);
+		args.status = NVME_SC_CONNECT_INVALID_PARAM | NVME_STATUS_DNR;
+		args.error_loc = offsetof(struct nvmf_connect_command, sqsize);
+		args.result = IPO_IATTR_CONNECT_SQE(sqsize);
 		goto out;
 	}
 

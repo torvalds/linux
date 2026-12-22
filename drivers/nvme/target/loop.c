@@ -300,7 +300,10 @@ static void nvme_loop_destroy_io_queues(struct nvme_loop_ctrl *ctrl)
 
 	for (i = 1; i < ctrl->ctrl.queue_count; i++) {
 		clear_bit(NVME_LOOP_Q_LIVE, &ctrl->queues[i].flags);
-		nvmet_sq_destroy(&ctrl->queues[i].nvme_sq);
+		nvmet_sq_kill(&ctrl->queues[i].nvme_sq);
+	}
+	for (i = 1; i < ctrl->ctrl.queue_count; i++) {
+		nvmet_sq_destroy_killed(&ctrl->queues[i].nvme_sq);
 		nvmet_cq_put(&ctrl->queues[i].nvme_cq);
 	}
 	ctrl->ctrl.queue_count = 1;

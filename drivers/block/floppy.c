@@ -566,8 +566,6 @@ static int floppy_revalidate(struct gendisk *disk);
 #define NEED_1_RECAL	-2
 #define NEED_2_RECAL	-3
 
-static atomic_t usage_count = ATOMIC_INIT(0);
-
 /* buffer related variables */
 static int buffer_track = -1;
 static int buffer_drive = -1;
@@ -635,15 +633,6 @@ static inline void debugt(const char *func, const char *msg) { }
 
 static DECLARE_DELAYED_WORK(fd_timeout, floppy_shutdown);
 static const char *timeout_message;
-
-static void is_alive(const char *func, const char *message)
-{
-	/* this routine checks whether the floppy driver is "alive" */
-	if (test_bit(0, &fdc_busy) && READ_ONCE(command_status) < 2 &&
-	    !delayed_work_pending(&fd_timeout)) {
-		DPRINT("%s: timeout handler died.  %s\n", func, message);
-	}
-}
 
 static void (*do_floppy)(void) = NULL;
 
@@ -884,17 +873,13 @@ static void set_fdc(int drive)
  */
 static int lock_fdc(int drive)
 {
-	if (WARN(atomic_read(&usage_count) == 0,
-		 "Trying to lock fdc while usage count=0\n"))
-		return -1;
-
 	if (wait_event_interruptible(fdc_wait, !test_and_set_bit(0, &fdc_busy)))
 		return -EINTR;
 
 	WRITE_ONCE(command_status, FD_COMMAND_NONE);
 
-	reschedule_timeout(drive, "lock fdc");
 	set_fdc(drive);
+	reschedule_timeout(drive, "lock fdc");
 	return 0;
 }
 
@@ -1730,7 +1715,6 @@ irqreturn_t floppy_interrupt(int irq, void *dev_id)
 		pr_info("DOR0=%x\n", fdc_state[0].dor);
 		pr_info("floppy interrupt on bizarre fdc %d\n", current_fdc);
 		pr_info("handler=%ps\n", handler);
-		is_alive(__func__, "bizarre fdc");
 		return IRQ_NONE;
 	}
 
@@ -1765,7 +1749,6 @@ irqreturn_t floppy_interrupt(int irq, void *dev_id)
 		return IRQ_NONE;
 	}
 	schedule_bh(handler);
-	is_alive(__func__, "normal interrupt end");
 
 	/* FIXME! Was it really for us? */
 	return IRQ_HANDLED;
@@ -1830,13 +1813,14 @@ static void reset_fdc(void)
 
 static void show_floppy(int fdc)
 {
+	unsigned long j = jiffies;
 	int i;
 
 	pr_info("\n");
 	pr_info("floppy driver state\n");
 	pr_info("-------------------\n");
 	pr_info("now=%lu last interrupt=%lu diff=%lu last called handler=%ps\n",
-		jiffies, interruptjiffies, jiffies - interruptjiffies,
+		j, interruptjiffies, j - interruptjiffies,
 		lasthandler);
 
 	pr_info("timeout_message=%s\n", timeout_message);
@@ -1896,7 +1880,6 @@ static void floppy_shutdown(struct work_struct *arg)
 		pr_info("no cont in shutdown!\n");
 		process_fd_request();
 	}
-	is_alive(__func__, "");
 }
 
 /* start motor, check media-changed condition and write protection */
@@ -2488,9 +2471,11 @@ static void copy_buffer(int ssize, int max_sector, int max_sector_2)
 		}
 
 		if (CT(raw_cmd->cmd[COMMAND]) == FD_READ)
-			memcpy_to_bvec(&bv, dma_buffer);
+			memcpy_to_page(bv.bv_page, bv.bv_offset, dma_buffer,
+				       size);
 		else
-			memcpy_from_bvec(dma_buffer, &bv);
+			memcpy_from_page(dma_buffer, bv.bv_page, bv.bv_offset,
+					 size);
 
 		remaining -= size;
 		dma_buffer += size;
@@ -2860,16 +2845,9 @@ static blk_status_t floppy_queue_rq(struct blk_mq_hw_ctx *hctx,
 		 "VFS: %s called on non-open device\n", __func__))
 		return BLK_STS_IOERR;
 
-	if (WARN(atomic_read(&usage_count) == 0,
-		 "warning: usage count=0, current_req=%p sect=%ld flags=%llx\n",
-		 current_req, (long)blk_rq_pos(current_req),
-		 (__force unsigned long long) current_req->cmd_flags))
-		return BLK_STS_IOERR;
-
 	if (test_and_set_bit(0, &fdc_busy)) {
 		/* fdc busy, this new request will be treated when the
 		   current one is done */
-		is_alive(__func__, "old request running");
 		return BLK_STS_RESOURCE;
 	}
 
@@ -2878,10 +2856,9 @@ static blk_status_t floppy_queue_rq(struct blk_mq_hw_ctx *hctx,
 	spin_unlock_irq(&floppy_lock);
 
 	WRITE_ONCE(command_status, FD_COMMAND_NONE);
-	__reschedule_timeout(MAXTIMEOUT, "fd_request");
 	set_fdc(0);
+	reschedule_timeout(MAXTIMEOUT, "fd_request");
 	process_fd_request();
-	is_alive(__func__, "");
 	return BLK_STS_OK;
 }
 
@@ -4059,8 +4036,12 @@ static int floppy_open(struct gendisk *disk, blk_mode_t mode)
 			drive_state[drive].last_checked = 0;
 			clear_bit(FD_OPEN_SHOULD_FAIL_BIT,
 				  &drive_state[drive].flags);
-			if (disk_check_media_change(disk))
-				floppy_revalidate(disk);
+			if (disk_check_media_change(disk)) {
+				res = floppy_revalidate(disk);
+				if (res)
+					goto out;
+			}
+			res = -ENXIO;
 			if (test_bit(FD_DISK_CHANGED_BIT, &drive_state[drive].flags))
 				goto out;
 			if (test_bit(FD_OPEN_SHOULD_FAIL_BIT, &drive_state[drive].flags))
@@ -4185,10 +4166,6 @@ static int floppy_revalidate(struct gendisk *disk)
 	    test_bit(FD_VERIFY_BIT, &drive_state[drive].flags) ||
 	    test_bit(drive, &fake_change) ||
 	    drive_no_geom(drive)) {
-		if (WARN(atomic_read(&usage_count) == 0,
-			 "VFS: revalidate called on non-open device.\n"))
-			return -EFAULT;
-
 		res = lock_fdc(drive);
 		if (res)
 			return res;
@@ -4328,7 +4305,7 @@ static void __init floppy_set_flags(int *ints, int param, int param2)
 		else
 			default_drive_params[i].params.flags &= ~param2;
 	}
-	DPRINT("%s flag 0x%x\n", param2 ? "Setting" : "Clearing", param);
+	DPRINT("%s flag 0x%x\n", param ? "Setting" : "Clearing", param2);
 }
 
 static void __init daring(int *ints, int param, int param2)
@@ -4756,8 +4733,7 @@ out_remove_drives:
 out_release_dma:
 	/* Drain the queued redo_fd_request() before releasing IRQ and DMA. */
 	flush_workqueue(floppy_wq);
-	if (atomic_read(&usage_count))
-		floppy_release_irq_and_dma();
+	floppy_release_irq_and_dma();
 out_unreg_driver:
 	platform_driver_unregister(&floppy_driver);
 out_unreg_blkdev:
@@ -4837,9 +4813,6 @@ static int floppy_grab_irq_and_dma(void)
 {
 	int fdc;
 
-	if (atomic_inc_return(&usage_count) > 1)
-		return 0;
-
 	/*
 	 * We might have scheduled a free_irq(), wait it to
 	 * drain first:
@@ -4849,7 +4822,6 @@ static int floppy_grab_irq_and_dma(void)
 	if (fd_request_irq()) {
 		DPRINT("Unable to grab IRQ%d for the floppy driver\n",
 		       FLOPPY_IRQ);
-		atomic_dec(&usage_count);
 		return -1;
 	}
 	if (fd_request_dma()) {
@@ -4859,7 +4831,6 @@ static int floppy_grab_irq_and_dma(void)
 			use_virtual_dma = can_use_virtual_dma = 1;
 		if (!(can_use_virtual_dma & 1)) {
 			fd_free_irq();
-			atomic_dec(&usage_count);
 			return -1;
 		}
 	}
@@ -4895,7 +4866,6 @@ cleanup:
 	while (--fdc >= 0)
 		floppy_release_regions(fdc);
 	current_fdc = 0;
-	atomic_dec(&usage_count);
 	return -1;
 }
 
@@ -4907,9 +4877,6 @@ static void floppy_release_irq_and_dma(void)
 #endif
 	long tmpsize;
 	unsigned long tmpaddr;
-
-	if (!atomic_dec_and_test(&usage_count))
-		return;
 
 	if (irqdma_allocated) {
 		fd_disable_dma();
@@ -5006,8 +4973,7 @@ static void __exit floppy_module_exit(void)
 	cancel_delayed_work_sync(&fd_timeout);
 	cancel_delayed_work_sync(&fd_timer);
 
-	if (atomic_read(&usage_count))
-		floppy_release_irq_and_dma();
+	floppy_release_irq_and_dma();
 
 	/* eject disk, if any */
 	fd_eject(0);

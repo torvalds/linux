@@ -116,22 +116,19 @@ int sbitmap_init_node(struct sbitmap *sb, unsigned int depth, int shift,
 	sb->depth = depth;
 	sb->map_nr = DIV_ROUND_UP(sb->depth, bits_per_word);
 	sb->round_robin = round_robin;
+	sb->map = NULL;
+	sb->alloc_hint = NULL;
 
-	if (depth == 0) {
-		sb->map = NULL;
+	if (depth == 0)
 		return 0;
-	}
 
-	if (alloc_hint) {
-		if (init_alloc_hint(sb, flags))
-			return -ENOMEM;
-	} else {
-		sb->alloc_hint = NULL;
-	}
+	if (alloc_hint && init_alloc_hint(sb, flags))
+		return -ENOMEM;
 
 	sb->map = kvzalloc_node(sb->map_nr * sizeof(*sb->map), flags, node);
 	if (!sb->map) {
 		free_percpu(sb->alloc_hint);
+		sb->alloc_hint = NULL;
 		return -ENOMEM;
 	}
 

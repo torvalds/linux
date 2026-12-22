@@ -201,6 +201,7 @@ struct stripe_head {
 	struct hlist_node	hash;
 	struct list_head	lru;	      /* inactive_list or handle_list */
 	struct llist_node	release_list;
+	struct llist_node	unplug_list;
 	struct r5conf		*raid_conf;
 	short			generation;	/* increments with every
 						 * reshape */
@@ -447,7 +448,9 @@ enum {
  * When preread is initiated on a stripe, we set PREREAD_ACTIVE and add
  * it to the count of prereading stripes.
  * When write is initiated, or the stripe refcnt == 0 (just in case) we
- * clear the PREREAD_ACTIVE flag and decrement the count
+ * clear the PREREAD_ACTIVE flag and decrement the count. When write is
+ * initiated and another write is already queued on the stripe, the flag and
+ * the count are kept for that write (see handle_stripe()).
  * Whenever the 'handle' queue is empty and the device is not plugged, we
  * move any strips from delayed to handle and clear the DELAYED flag and set
  * PREREAD_ACTIVE.
@@ -488,8 +491,12 @@ struct disk_info {
 
 #define	IO_THRESHOLD		1
 #define BYPASS_THRESHOLD	1
-#define NR_HASH			(PAGE_SIZE / sizeof(struct hlist_head))
-#define HASH_MASK		(NR_HASH - 1)
+/*
+ * The stripe hash table starts at one page and is enlarged with
+ * stripe_cache_size, to about STRIPES_PER_HASH_BUCKET stripes per bucket.
+ */
+#define NR_HASH_MIN		(PAGE_SIZE / sizeof(struct hlist_head))
+#define STRIPES_PER_HASH_BUCKET	2
 #define MAX_STRIPE_BATCH	8
 
 /* NOTE NR_STRIPE_HASH_LOCKS must remain below 64.
@@ -569,7 +576,11 @@ struct raid5_percpu {
 
 struct r5conf {
 	struct hlist_head	*stripe_hashtbl;
-	/* only protect corresponding hash list and inactive_list */
+	unsigned int		hash_mask; /* stripe_hashtbl size - 1 */
+	/*
+	 * Protect corresponding hash list and inactive_list. All of them are
+	 * held to replace stripe_hashtbl and hash_mask during the table growth.
+	 */
 	spinlock_t		hash_locks[NR_STRIPE_HASH_LOCKS];
 	struct mddev		*mddev;
 	int			chunk_sectors;

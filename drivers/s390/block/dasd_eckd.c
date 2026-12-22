@@ -7953,6 +7953,7 @@ dasd_eckd_cleanup(void)
 	ccw_driver_unregister(&dasd_eckd_driver);
 	kfree(pe_handler_worker);
 	kfree(dasd_reserve_req);
+	kfree(dasd_vol_info_req);
 	free_page((unsigned long)rawpadpage);
 }
 

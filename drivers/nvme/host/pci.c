@@ -283,7 +283,8 @@ struct nvme_dev;
 struct nvme_queue;
 
 static void nvme_dev_disable(struct nvme_dev *dev, bool shutdown);
-static void nvme_delete_io_queues(struct nvme_dev *dev);
+static bool nvme_pci_ctrl_is_dead(struct nvme_dev *dev);
+static bool nvme_delete_io_queues(struct nvme_dev *dev);
 static void nvme_update_attrs(struct nvme_dev *dev);
 
 struct nvme_descriptor_pools {
@@ -2447,9 +2448,10 @@ static int nvme_setup_io_queues_trylock(struct nvme_dev *dev)
 		return -ENODEV;
 
 	/*
-	 * Controller is in wrong state, fail early.
+	 * Controller is in wrong state or has been disabled, fail early.
 	 */
-	if (nvme_ctrl_state(&dev->ctrl) != NVME_CTRL_CONNECTING) {
+	if (nvme_ctrl_state(&dev->ctrl) != NVME_CTRL_CONNECTING ||
+	    !dev->online_queues) {
 		mutex_unlock(&dev->shutdown_lock);
 		return -ENODEV;
 	}
@@ -3295,12 +3297,17 @@ static int nvme_setup_io_queues(struct nvme_dev *dev)
 		return result;
 
 	if (dev->online_queues - 1 < dev->max_qid) {
-		nr_io_queues = dev->online_queues - 1;
-		nvme_delete_io_queues(dev);
 		result = nvme_setup_io_queues_trylock(dev);
 		if (result)
 			return result;
+		nr_io_queues = dev->online_queues - 1;
+		if (nvme_pci_ctrl_is_dead(dev))
+			result = -ENODEV;
+		else if (!nvme_delete_io_queues(dev))
+			result = -ETIMEDOUT;
 		nvme_suspend_io_queues(dev);
+		if (result)
+			goto out_unlock;
 		goto retry;
 	}
 	dev_info(dev->ctrl.device, "%d/%d/%d default/read/poll queues\n",
@@ -3374,9 +3381,9 @@ static bool __nvme_delete_io_queues(struct nvme_dev *dev, u8 opcode)
 	return true;
 }
 
-static void nvme_delete_io_queues(struct nvme_dev *dev)
+static bool nvme_delete_io_queues(struct nvme_dev *dev)
 {
-	if (__nvme_delete_io_queues(dev, nvme_admin_delete_sq))
+	return __nvme_delete_io_queues(dev, nvme_admin_delete_sq) &&
 		__nvme_delete_io_queues(dev, nvme_admin_delete_cq);
 }
 
@@ -3917,6 +3924,14 @@ static unsigned long check_vendor_combination_bug(struct pci_dev *pdev)
 	}
 
 	/*
+	 * The Dell XPS 13 7390 advertises StorageD3Enable for its internal
+	 * NVMe slot. Following the hint can prevent S0ix during s2idle.
+	 */
+	if (dmi_match(DMI_SYS_VENDOR, "Dell Inc.") &&
+	    dmi_match(DMI_PRODUCT_NAME, "XPS 13 7390"))
+		return NVME_QUIRK_FORCE_NO_SIMPLE_SUSPEND;
+
+	/*
 	 * NVMe SSD drops off the PCIe bus after system idle
 	 * for 10 hours on a Lenovo N60z board.
 	 */
@@ -3993,11 +4008,6 @@ static struct nvme_dev *nvme_pci_alloc_dev(struct pci_dev *pdev,
 		dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
 	dma_set_min_align_mask(&pdev->dev, NVME_CTRL_PAGE_SIZE - 1);
 	dma_set_max_seg_size(&pdev->dev, 0xffffffff);
-
-	/*
-	 * Limit the max command size to prevent iod->sg allocations going
-	 * over a single page.
-	 */
 	dev->ctrl.max_hw_sectors = min_t(u32,
 			NVME_MAX_BYTES >> SECTOR_SHIFT,
 			dma_max_mapping_size(&pdev->dev) >> SECTOR_SHIFT);
@@ -4548,6 +4558,8 @@ static const struct pci_device_id nvme_id_table[] = {
 		.driver_data = NVME_QUIRK_BOGUS_NID, },
 	{ PCI_DEVICE(0x10ec, 0x5765), /* TEAMGROUP MP33 2TB SSD */
 		.driver_data = NVME_QUIRK_BOGUS_NID, },
+	{ PCI_DEVICE(0x1e95, 0x9100), /* SSSTC CL1 series */
+		.driver_data = NVME_QUIRK_NO_NS_DESC_LIST, },
 	{ PCI_DEVICE(PCI_VENDOR_ID_AMAZON, 0x0061),
 		.driver_data = NVME_QUIRK_DMA_ADDRESS_BITS_48, },
 	{ PCI_DEVICE(PCI_VENDOR_ID_AMAZON, 0x0065),
@@ -4607,9 +4619,9 @@ static int __init nvme_init(void)
 
 static void __exit nvme_exit(void)
 {
-	kfree(nvme_pci_quirk_list);
 	pci_unregister_driver(&nvme_driver);
 	flush_workqueue(nvme_wq);
+	kfree(nvme_pci_quirk_list);
 }
 
 MODULE_AUTHOR("Matthew Wilcox <willy@linux.intel.com>");

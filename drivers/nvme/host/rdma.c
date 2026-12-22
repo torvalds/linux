@@ -748,19 +748,13 @@ static int nvme_rdma_setup_io_queues(struct nvme_rdma_ctrl *ctrl,
 
 	ret = READ_ONCE(err);
 	if (ret)
-		goto out_free_queues;
+		goto out_stop_queues;
 
 	return 0;
-out_free_queues:
-	for (i = 0; i < nr_queues; i++) {
-		struct nvme_rdma_queue *queue =
-			&ctrl->queues[first + i];
-
-		if (test_bit(NVME_RDMA_Q_LIVE, &queue->flags))
-			nvme_rdma_stop_queue(queue);
-		if (test_bit(NVME_RDMA_Q_ALLOCATED, &queue->flags))
-			nvme_rdma_free_queue(queue);
-	}
+out_stop_queues:
+	/* don't free here: requests may still be outstanding */
+	for (i = 0; i < nr_queues; i++)
+		nvme_rdma_stop_queue(&ctrl->queues[first + i]);
 
 	return ret;
 }

@@ -45,6 +45,11 @@ enum {
 	Lo_deleting,
 };
 
+enum {
+	CLEAR_LIMITS_REPORTED_ZERO_RANGE,
+	CLEAR_LIMITS_REPORTED_PUNCH_HOLE,
+};
+
 struct loop_device {
 	int		lo_number;
 	loff_t		lo_offset;
@@ -67,6 +72,7 @@ struct loop_device {
 	struct list_head        rootcg_cmd_list;
 	struct list_head        idle_worker_list;
 	struct rb_root          worker_tree;
+	unsigned long		clear_limits_reported;
 	struct timer_list       timer;
 	bool			sysfs_inited;
 
@@ -94,6 +100,7 @@ struct loop_cmd {
 static DEFINE_IDR(loop_index_idr);
 static DEFINE_MUTEX(loop_ctl_mutex);
 static DEFINE_MUTEX(loop_validate_mutex);
+static struct workqueue_struct *loop_clear_wq;
 
 /**
  * loop_global_lock_killable() - take locks for safe loop_validate_file() test
@@ -222,26 +229,79 @@ static void loop_set_size(struct loop_device *lo, loff_t size)
 		kobject_uevent(&disk_to_dev(lo->lo_disk)->kobj, KOBJ_CHANGE);
 }
 
-static void loop_clear_limits(struct loop_device *lo, int mode)
+/*
+ * Information passed from lo_fallocate() to loop_clear_limits_workfn().
+ * @lo_backing_file holds a reference to prevent that the backing file is
+ * freed and its address is reused by another backing file before
+ * loop_clear_limits_workfn() has finished.
+ */
+struct loop_clear_limits_work {
+	struct work_struct	clear_limits_work;
+	struct loop_device	*lo;
+	struct file		*lo_backing_file;
+	int			mode;
+};
+
+static void loop_clear_limits_workfn(struct work_struct *work)
 {
-	struct queue_limits lim = queue_limits_start_update(lo->lo_queue);
+	struct loop_clear_limits_work *w = container_of(work,
+				struct loop_clear_limits_work, clear_limits_work);
+	struct loop_device *lo = w->lo;
+	struct queue_limits lim;
+	bool changed = false;
 
-	if (mode & FALLOC_FL_ZERO_RANGE)
+	mutex_lock(&lo->lo_mutex);
+
+	/* Skip the update if the device is no longer bound to that file. */
+	if (lo->lo_state != Lo_bound ||
+	    lo->lo_backing_file != w->lo_backing_file)
+		goto out;
+
+	lim = queue_limits_start_update(lo->lo_queue);
+	if ((w->mode & FALLOC_FL_ZERO_RANGE) && lim.max_write_zeroes_sectors) {
 		lim.max_write_zeroes_sectors = 0;
-
-	if (mode & FALLOC_FL_PUNCH_HOLE) {
+		changed = true;
+	}
+	if ((w->mode & FALLOC_FL_PUNCH_HOLE) && lim.max_hw_discard_sectors) {
 		lim.max_hw_discard_sectors = 0;
 		lim.discard_granularity = 0;
+		changed = true;
 	}
+	if (!changed)
+		queue_limits_cancel_update(lo->lo_queue);
+	else
+		queue_limits_commit_update_frozen(lo->lo_queue, &lim);
 
-	/*
-	 * XXX: this updates the queue limits without freezing the queue, which
-	 * is against the locking protocol and dangerous.  But we can't just
-	 * freeze the queue as we're inside the ->queue_rq method here.  So this
-	 * should move out into a workqueue unless we get the file operations to
-	 * advertise if they support specific fallocate operations.
-	 */
-	queue_limits_commit_update(lo->lo_queue, &lim);
+out:
+	mutex_unlock(&lo->lo_mutex);
+	put_disk(w->lo->lo_disk);
+	fput(w->lo_backing_file);
+	kfree(w);
+}
+
+/*
+ * The queue limits can't be modified from inside lo_fallocate() since that
+ * would require freezing the queue while a request is being processed.
+ * Hence defer the queue limits update to a work item on loop_clear_wq.
+ * The work item holds references to the backing file and to the disk so
+ * that both stay alive if the device is unbound or removed while the work
+ * item is pending, and holds lo->lo_mutex while updating so that unbind
+ * and rebind can not race with it.
+ */
+static void loop_clear_limits(struct loop_device *lo, struct file *file,
+			      int mode)
+{
+	struct loop_clear_limits_work *w;
+
+	w = kmalloc_obj(*w, GFP_NOIO);
+	if (!w)
+		return;
+	w->lo = lo;
+	get_device(disk_to_dev(lo->lo_disk));
+	w->lo_backing_file = get_file(file);
+	w->mode = mode;
+	INIT_WORK(&w->clear_limits_work, loop_clear_limits_workfn);
+	queue_work(loop_clear_wq, &w->clear_limits_work);
 }
 
 static int lo_fallocate(struct loop_device *lo, struct request *rq, loff_t pos,
@@ -268,8 +328,15 @@ static int lo_fallocate(struct loop_device *lo, struct request *rq, loff_t pos,
 	 * We initially configure the limits in a hope that fallocate is
 	 * supported and clear them here if that turns out not to be true.
 	 */
-	if (unlikely(ret == -EOPNOTSUPP))
-		loop_clear_limits(lo, mode);
+	if (unlikely(ret == -EOPNOTSUPP)) {
+		unsigned int bit = (mode & FALLOC_FL_ZERO_RANGE) ?
+			CLEAR_LIMITS_REPORTED_ZERO_RANGE :
+			CLEAR_LIMITS_REPORTED_PUNCH_HOLE;
+
+		loop_clear_limits(lo, file, mode);
+		if (test_and_set_bit(bit, &lo->clear_limits_reported))
+			rq->rq_flags |= RQF_QUIET;
+	}
 
 	return ret;
 }
@@ -283,38 +350,63 @@ static int lo_req_flush(struct loop_device *lo, struct request *rq)
 	return ret;
 }
 
-static void lo_complete_rq(struct request *rq)
+/*
+ * Short read or write - if we get some data, advance our request and retry it.
+ * If we get no data, an oversized completion, or a non-sector-aligned
+ * completion, end the request with EIO and zero any remaining read data.
+ *
+ * Unaligned completions cannot be passed to blk_update_request(), which
+ * advances rq->__sector in SECTOR_SIZE units. Backing files can legitimately
+ * return unaligned counts, so reject these without a warning.
+ */
+static void lo_handle_short_io(struct request *rq)
 {
 	struct loop_cmd *cmd = blk_mq_rq_to_pdu(rq);
-	blk_status_t ret = BLK_STS_OK;
 
-	if (cmd->ret < 0 || cmd->ret == blk_rq_bytes(rq) ||
-	    req_op(rq) != REQ_OP_READ) {
-		if (cmd->ret < 0)
-			ret = errno_to_blk_status(cmd->ret);
-		goto end_io;
-	}
+	if (!cmd->ret || !IS_ALIGNED(cmd->ret, SECTOR_SIZE))
+		goto fail;
+	if (WARN_ON_ONCE(cmd->ret > blk_rq_bytes(rq)))
+		goto fail;
 
-	/*
-	 * Short READ - if we got some data, advance our request and
-	 * retry it. If we got no data, end the rest with EIO.
-	 */
-	if (cmd->ret) {
-		blk_update_request(rq, BLK_STS_OK, cmd->ret);
-		cmd->ret = 0;
-		blk_mq_requeue_request(rq, true);
-	} else {
+	blk_update_request(rq, BLK_STS_OK, cmd->ret);
+	cmd->ret = 0;
+	blk_mq_requeue_request(rq, true);
+	return;
+
+fail:
+	if (req_op(rq) == REQ_OP_READ) {
 		struct bio *bio = rq->bio;
 
 		while (bio) {
 			zero_fill_bio(bio);
 			bio = bio->bi_next;
 		}
-
-		ret = BLK_STS_IOERR;
-end_io:
-		blk_mq_end_request(rq, ret);
 	}
+	blk_mq_end_request(rq, BLK_STS_IOERR);
+}
+
+static void lo_complete_rq(struct request *rq)
+{
+	struct loop_cmd *cmd = blk_mq_rq_to_pdu(rq);
+
+	if (cmd->ret < 0) {
+		blk_status_t sts = BLK_STS_IOERR;
+
+		if (cmd->ret == -EOPNOTSUPP)
+			sts = BLK_STS_NOTSUPP;
+		else if (cmd->ret == -EINVAL)
+			sts = BLK_STS_INVAL;
+		blk_mq_end_request(rq, sts);
+		return;
+	}
+
+	if (cmd->ret != blk_rq_bytes(rq) &&
+	    (req_op(rq) == REQ_OP_READ || req_op(rq) == REQ_OP_WRITE)) {
+		lo_handle_short_io(rq);
+		return;
+	}
+
+	blk_mq_end_request(rq, BLK_STS_OK);
 }
 
 static void lo_rw_aio_do_completion(struct loop_cmd *cmd)
@@ -796,17 +888,7 @@ static void loop_free_idle_workers_timer(struct timer_list *timer)
 	return loop_free_idle_workers(lo, false);
 }
 
-/**
- * loop_set_status_from_info - configure device from loop_info
- * @lo: struct loop_device to configure
- * @info: struct loop_info64 to configure the device with
- *
- * Configures the loop device parameters according to the passed
- * in loop_info64 configuration.
- */
-static int
-loop_set_status_from_info(struct loop_device *lo,
-			  const struct loop_info64 *info)
+static int loop_validate_status_from_info(const struct loop_info64 *info)
 {
 	if ((unsigned int) info->lo_encrypt_key_size > LO_KEY_SIZE)
 		return -EINVAL;
@@ -828,12 +910,18 @@ loop_set_status_from_info(struct loop_device *lo,
 	if (info->lo_offset > LLONG_MAX || info->lo_sizelimit > LLONG_MAX)
 		return -EOVERFLOW;
 
+	return 0;
+}
+
+static void
+loop_set_status_from_info(struct loop_device *lo,
+			  const struct loop_info64 *info)
+{
 	lo->lo_offset = info->lo_offset;
 	lo->lo_sizelimit = info->lo_sizelimit;
 
 	memcpy(lo->lo_file_name, info->lo_file_name, LO_NAME_SIZE);
 	lo->lo_file_name[LO_NAME_SIZE-1] = 0;
-	return 0;
 }
 
 static unsigned int loop_default_blocksize(struct loop_device *lo)
@@ -944,9 +1032,10 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
 		goto out_unlock;
 	}
 
-	error = loop_set_status_from_info(lo, &config->info);
+	error = loop_validate_status_from_info(&config->info);
 	if (error)
 		goto out_unlock;
+	loop_set_status_from_info(lo, &config->info);
 	lo->lo_flags = config->info.lo_flags;
 
 	if (!(file->f_mode & FMODE_WRITE) || !(mode & BLK_OPEN_WRITE) ||
@@ -979,14 +1068,16 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
 	if (error)
 		goto out_unlock;
 
-	/*
-	 * We might switch to direct I/O mode for the loop device, write back
-	 * all dirty data the page cache now that so that the individual I/O
-	 * operations don't have to do that.
-	 */
-	vfs_fsync(file, 0);
-
 	loop_update_dio(lo);
+
+	/*
+	 * Direct I/O bypasses the page cache, so write back all dirty data of
+	 * the backing file before the device starts to use it.  With buffered
+	 * I/O the device reads that data from the page cache.
+	 */
+	if (lo->lo_flags & LO_FLAGS_DIRECT_IO)
+		vfs_fsync(file, 0);
+
 	loop_sysfs_init(lo);
 
 	size = lo_calculate_size(lo, file);
@@ -1037,6 +1128,7 @@ static void __loop_clr_fd(struct loop_device *lo)
 	filp = lo->lo_backing_file;
 	lo->lo_backing_file = NULL;
 	spin_unlock_irq(&lo->lo_lock);
+	lo->clear_limits_reported = 0;
 
 	lo->lo_device = NULL;
 	lo->lo_offset = 0;
@@ -1133,24 +1225,47 @@ static int loop_clr_fd(struct loop_device *lo)
 }
 
 static int
-loop_set_status(struct loop_device *lo, const struct loop_info64 *info)
+loop_set_status(struct loop_device *lo, blk_mode_t mode,
+		struct block_device *bdev, const struct loop_info64 *info)
 {
+	struct block_device *claim_bdev = bdev_whole(bdev);
 	int err;
 	bool partscan = false;
 	bool size_changed = false;
+	bool claiming = false;
 	unsigned int memflags;
 
+retry:
 	err = mutex_lock_killable(&lo->lo_mutex);
 	if (err)
-		return err;
+		goto out_abort_claiming;
 	if (lo->lo_state != Lo_bound) {
 		err = -ENXIO;
 		goto out_unlock;
 	}
 
-	if (lo->lo_offset != info->lo_offset ||
-	    lo->lo_sizelimit != info->lo_sizelimit) {
-		size_changed = true;
+	err = loop_validate_status_from_info(info);
+	if (err)
+		goto out_unlock;
+
+	size_changed = lo->lo_offset != info->lo_offset ||
+		lo->lo_sizelimit != info->lo_sizelimit;
+	if (size_changed &&
+	    !((mode & BLK_OPEN_EXCL) && bdev == claim_bdev) && !claiming) {
+		/*
+		 * lo_offset and lo_sizelimit are whole-device geometry.
+		 * A partition fd does not own sibling partitions, so claim
+		 * the whole loop device before changing the mapping.
+		 */
+		mutex_unlock(&lo->lo_mutex);
+		err = bd_prepare_to_claim(claim_bdev, loop_set_status, NULL);
+		if (err)
+			return err;
+		claiming = true;
+		goto retry;
+	}
+
+	if (size_changed) {
 		sync_blockdev(lo->lo_device);
 		invalidate_bdev(lo->lo_device);
 	}
@@ -1158,9 +1273,7 @@ loop_set_status(struct loop_device *lo, const struct loop_info64 *info)
 	/* I/O needs to be drained before changing lo_offset or lo_sizelimit */
 	memflags = blk_mq_freeze_queue(lo->lo_queue);
 
-	err = loop_set_status_from_info(lo, info);
-	if (err)
-		goto out_unfreeze;
+	loop_set_status_from_info(lo, info);
 
 	partscan = !(lo->lo_flags & LO_FLAGS_PARTSCAN) &&
 		(info->lo_flags & LO_FLAGS_PARTSCAN);
@@ -1171,7 +1284,6 @@ loop_set_status(struct loop_device *lo, const struct loop_info64 *info)
 	/* update the direct I/O flag if lo_offset changed */
 	loop_update_dio(lo);
 
-out_unfreeze:
 	blk_mq_unfreeze_queue(lo->lo_queue, memflags);
 	if (partscan)
 		clear_bit(GD_SUPPRESS_PART_SCAN, &lo->lo_disk->state);
@@ -1183,6 +1295,9 @@ out_unlock:
 	mutex_unlock(&lo->lo_mutex);
 	if (partscan)
 		loop_reread_partitions(lo);
+out_abort_claiming:
+	if (claiming)
+		bd_abort_claiming(claim_bdev, loop_set_status);
 
 	return err;
 }
@@ -1260,7 +1375,9 @@ loop_info64_to_old(const struct loop_info64 *info64, struct loop_info *info)
 }
 
 static int
-loop_set_status_old(struct loop_device *lo, const struct loop_info __user *arg)
+loop_set_status_old(struct loop_device *lo, blk_mode_t mode,
+		    struct block_device *bdev,
+		    const struct loop_info __user *arg)
 {
 	struct loop_info info;
 	struct loop_info64 info64;
@@ -1268,17 +1385,19 @@ loop_set_status_old(struct loop_device *lo, const struct loop_info __user *arg)
 	if (copy_from_user(&info, arg, sizeof (struct loop_info)))
 		return -EFAULT;
 	loop_info64_from_old(&info, &info64);
-	return loop_set_status(lo, &info64);
+	return loop_set_status(lo, mode, bdev, &info64);
 }
 
 static int
-loop_set_status64(struct loop_device *lo, const struct loop_info64 __user *arg)
+loop_set_status64(struct loop_device *lo, blk_mode_t mode,
+		  struct block_device *bdev,
+		  const struct loop_info64 __user *arg)
 {
 	struct loop_info64 info64;
 
 	if (copy_from_user(&info64, arg, sizeof (struct loop_info64)))
 		return -EFAULT;
-	return loop_set_status(lo, &info64);
+	return loop_set_status(lo, mode, bdev, &info64);
 }
 
 static int
@@ -1461,14 +1580,14 @@ static int lo_ioctl(struct block_device *bdev, blk_mode_t mode,
 	case LOOP_SET_STATUS:
 		err = -EPERM;
 		if ((mode & BLK_OPEN_WRITE) || capable(CAP_SYS_ADMIN))
-			err = loop_set_status_old(lo, argp);
+			err = loop_set_status_old(lo, mode, bdev, argp);
 		break;
 	case LOOP_GET_STATUS:
 		return loop_get_status_old(lo, argp);
 	case LOOP_SET_STATUS64:
 		err = -EPERM;
 		if ((mode & BLK_OPEN_WRITE) || capable(CAP_SYS_ADMIN))
-			err = loop_set_status64(lo, argp);
+			err = loop_set_status64(lo, mode, bdev, argp);
 		break;
 	case LOOP_GET_STATUS64:
 		return loop_get_status64(lo, argp);
@@ -1562,7 +1681,8 @@ loop_info64_to_compat(const struct loop_info64 *info64,
 }
 
 static int
-loop_set_status_compat(struct loop_device *lo,
+loop_set_status_compat(struct loop_device *lo, blk_mode_t mode,
+		       struct block_device *bdev,
 		       const struct compat_loop_info __user *arg)
 {
 	struct loop_info64 info64;
@@ -1571,7 +1691,7 @@ loop_set_status_compat(struct loop_device *lo,
 	ret = loop_info64_from_compat(arg, &info64);
 	if (ret < 0)
 		return ret;
-	return loop_set_status(lo, &info64);
+	return loop_set_status(lo, mode, bdev, &info64);
 }
 
 static int
@@ -1599,8 +1719,8 @@ static int lo_compat_ioctl(struct block_device *bdev, blk_mode_t mode,
 	case LOOP_SET_STATUS:
 		err = -EPERM;
 		if ((mode & BLK_OPEN_WRITE) || capable(CAP_SYS_ADMIN))
-			err = loop_set_status_compat(lo,
-				(const struct compat_loop_info __user *)arg);
+			err = loop_set_status_compat(lo, mode, bdev,
+						     (const struct compat_loop_info __user *)arg);
 		break;
 	case LOOP_GET_STATUS:
 		err = loop_get_status_compat(lo,
@@ -2188,10 +2308,15 @@ static int __init loop_init(void)
 		goto err_out;
 	}
 
+	loop_clear_wq = alloc_workqueue("loopc", WQ_UNBOUND, 0);
+	if (!loop_clear_wq) {
+		err = -ENOMEM;
+		goto err_out;
+	}
+
 	err = misc_register(&loop_misc);
 	if (err < 0)
-		goto err_out;
-
+		goto wq_out;
 
 	if (__register_blkdev(LOOP_MAJOR, "loop", loop_probe)) {
 		err = -EIO;
@@ -2207,6 +2332,8 @@ static int __init loop_init(void)
 
 misc_out:
 	misc_deregister(&loop_misc);
+wq_out:
+	destroy_workqueue(loop_clear_wq);
 err_out:
 	return err;
 }
@@ -2229,6 +2356,7 @@ static void __exit loop_exit(void)
 		loop_remove(lo);
 
 	idr_destroy(&loop_index_idr);
+	destroy_workqueue(loop_clear_wq);
 }
 
 module_init(loop_init);

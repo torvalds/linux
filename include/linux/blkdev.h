@@ -190,6 +190,11 @@ struct gendisk {
 
 #ifdef CONFIG_BLK_DEV_ZONED
 	/*
+	 * Total number of storage elements of the disk. This is always 0 for
+	 * disks that do not support storage element management.
+	 */
+	unsigned int		nr_storage_elements;
+	/*
 	 * Zoned block device information. Reads of this information must be
 	 * protected with blk_queue_enter() / blk_queue_exit() or by holding a
 	 * lock on zone_revalidate_mutex. blk_revalidate_disk_zones() may modify
@@ -834,6 +839,12 @@ static inline bool bdev_read_only(struct block_device *bdev)
 	return bdev_test_flag(bdev, BD_READ_ONLY) || get_disk_ro(bdev->bd_disk);
 }
 
+/*
+ * Largest supported disk capacity in sectors: the capacity in bytes must fit
+ * in a loff_t.
+ */
+#define	BLK_DEV_MAX_SECTORS	(LLONG_MAX >> SECTOR_SHIFT)
+
 bool set_capacity_and_notify(struct gendisk *disk, sector_t size);
 void disk_force_media_change(struct gendisk *disk);
 void bdev_mark_dead(struct block_device *bdev, bool surprise);
@@ -940,6 +951,9 @@ static inline unsigned int disk_zone_capacity(struct gendisk *disk,
 		return disk->last_zone_capacity;
 	return disk->zone_capacity;
 }
+
+bool disk_zone_is_offline(struct gendisk *disk, sector_t sector);
+
 static inline unsigned int bdev_zone_capacity(struct block_device *bdev,
 					      sector_t pos)
 {
@@ -948,10 +962,23 @@ static inline unsigned int bdev_zone_capacity(struct block_device *bdev,
 
 bool bdev_zone_is_seq(struct block_device *bdev, sector_t sector);
 
+int bdev_report_storage_elements(struct block_device *bdev,
+				 struct blk_se *elements,
+				 unsigned int *nr_elements);
+int bdev_remove_storage_element(struct block_device *bdev,
+				unsigned int element_id);
+int bdev_restore_storage_elements(struct block_device *bdev);
+
 #else /* CONFIG_BLK_DEV_ZONED */
 static inline unsigned int disk_nr_zones(struct gendisk *disk)
 {
 	return 0;
+}
+
+static inline bool disk_zone_is_offline(struct gendisk *disk,
+					sector_t sector)
+{
+	return false;
 }
 
 static inline bool bdev_zone_is_seq(struct block_device *bdev, sector_t sector)
@@ -968,6 +995,25 @@ static inline bool blk_zone_plug_bio(struct bio *bio, unsigned int nr_segs)
 {
 	return false;
 }
+
+static inline int bdev_report_storage_elements(struct block_device *bdev,
+					       struct blk_se *elements,
+					       unsigned int *nr_elements)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int bdev_remove_storage_element(struct block_device *bdev,
+					      unsigned int element_id)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline int bdev_restore_storage_elements(struct block_device *bdev)
+{
+	return -EOPNOTSUPP;
+}
+
 #endif /* CONFIG_BLK_DEV_ZONED */
 
 static inline unsigned int bdev_nr_zones(struct block_device *bdev)
@@ -1572,6 +1618,29 @@ enum blk_unique_id {
 	BLK_UID_NAA	= 3,
 };
 
+/**
+ * struct blk_se_ops - Storage element management operations.
+ * @report_elements: Report at most nr_elements storage elements of the
+ *		     specified disk. If the elements argument is NULL, only
+ *		     report the number of storage elements of the target disk.
+ * @remove_element: Remove (depopulate) the specified storage element from the
+ *		    target disk. This is a blocking operation called with
+ *		    zone_revalidate_mutex held. This callback must return only
+ *		    after the remove operation completes or an error occurs.
+ * @restore_elements: Restore (re-populate), if possible, all removed storage
+ *		      elements of the target disk. This operation is called with
+ *		      zone_revalidate_mutex held. This callback must return only
+ *		      after the restoration operation completes or an error
+ *		      occurs.
+ */
+struct blk_se_ops {
+	int (*report_elements)(struct gendisk *disk,
+			       struct blk_se *elements,
+			       unsigned int *nr_elements);
+	int (*remove_element)(struct gendisk *disk, unsigned int element_id);
+	int (*restore_elements)(struct gendisk *disk);
+};
+
 struct block_device_operations {
 	void (*submit_bio)(struct bio *bio);
 	int (*poll_bio)(struct bio *bio, struct io_comp_batch *iob,
@@ -1601,6 +1670,7 @@ struct block_device_operations {
 				   struct dma_buf_io_ctx *);
 	struct module *owner;
 	const struct pr_ops *pr_ops;
+	const struct blk_se_ops	*se_ops;
 
 	/*
 	 * Special callback for probing GPT entry at a given sector.

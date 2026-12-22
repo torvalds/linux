@@ -701,12 +701,8 @@ struct nvme_rotational_media_log {
 	__u8	rsvd24[488];
 };
 
-struct nvme_fdp_config {
-	__u8			flags;
+/* FDP Get Features result (completion dword 0). */
 #define FDPCFG_FDPE	(1U << 0)
-	__u8			fdpcidx;
-	__le16			reserved;
-};
 
 struct nvme_fdp_ruh_desc {
 	__u8			ruht;
@@ -857,6 +853,12 @@ enum {
 
 enum {
 	NVME_AER_ERROR_PERSIST_INT_ERR	= 0x03,
+};
+
+enum {
+	NVME_AER_SMART_RELIABILITY	= 0x00,
+	NVME_AER_SMART_TEMP_THRESH	= 0x01,
+	NVME_AER_SMART_SPARE_THRESH	= 0x02,
 };
 
 enum {

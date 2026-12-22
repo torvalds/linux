@@ -354,9 +354,13 @@ struct ublk_shmem_buf_reg {
  *
  * This feature is only available when UBLK_F_USER_RECOVERY is enabled.
  *
- * Note, this command returns -EBUSY in case that all IO commands are being
- * handled by ublk server and not completed in specified time period which
- * is passed from the control command parameter.
+ * Note, this command waits until ublk server has completed all the IO
+ * requests it is handling, and no new request is delivered to ublk server
+ * during the wait. It returns -EBUSY if they aren't completed in specified
+ * time period (in milliseconds, zero means no limit) which is passed from
+ * the control command parameter, or -EINTR if the task issuing the command
+ * is killed during the wait; in both cases the device is left untouched and
+ * keeps working.
  */
 #define UBLK_F_QUIESCE		(1ULL << 12)
 

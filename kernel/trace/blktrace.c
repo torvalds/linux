@@ -40,6 +40,7 @@ static __cacheline_aligned_in_smp DEFINE_RAW_SPINLOCK(running_trace_lock);
 #define TRACE_BLK_OPT_CLASSIC	0x1
 #define TRACE_BLK_OPT_CGROUP	0x2
 #define TRACE_BLK_OPT_CGNAME	0x4
+#define TRACE_BLK_OPT_IOPRIO	0x8
 
 static struct tracer_opt blk_tracer_opts[] = {
 	/* Default disable the minimalistic output */
@@ -48,6 +49,7 @@ static struct tracer_opt blk_tracer_opts[] = {
 	{ TRACER_OPT(blk_cgroup, TRACE_BLK_OPT_CGROUP) },
 	{ TRACER_OPT(blk_cgname, TRACE_BLK_OPT_CGNAME) },
 #endif
+	{ TRACER_OPT(blk_ioprio, TRACE_BLK_OPT_IOPRIO) },
 	{ }
 };
 
@@ -95,7 +97,7 @@ static void record_blktrace_event2(struct blk_io_trace2 *t2, pid_t pid, int cpu,
 				   sector_t sector, int bytes, u64 what,
 				   dev_t dev, int error, u64 cgid,
 				   ssize_t cgid_len, void *pdu_data,
-				   int pdu_len)
+				   int pdu_len, u16 ioprio)
 {
 	t2->pid = pid;
 	t2->cpu = cpu;
@@ -106,6 +108,9 @@ static void record_blktrace_event2(struct blk_io_trace2 *t2, pid_t pid, int cpu,
 	t2->device = dev;
 	t2->error = error;
 	t2->pdu_len = pdu_len + cgid_len;
+
+	memset(t2->pad, 0, sizeof(t2->pad));
+	t2->ioprio = ioprio;
 
 	if (cgid_len)
 		memcpy((void *)t2 + sizeof(*t2), &cgid, cgid_len);
@@ -136,7 +141,8 @@ static void relay_blktrace_event1(struct blk_trace *bt, unsigned long sequence,
 static void relay_blktrace_event2(struct blk_trace *bt, unsigned long sequence,
 				  pid_t pid, int cpu, sector_t sector,
 				  int bytes, u64 what, int error, u64 cgid,
-				  ssize_t cgid_len, void *pdu_data, int pdu_len)
+				  ssize_t cgid_len, void *pdu_data, int pdu_len,
+				  u16 ioprio)
 {
 	struct blk_io_trace2 *t;
 	size_t trace_len = sizeof(struct blk_io_trace2) + pdu_len + cgid_len;
@@ -150,18 +156,19 @@ static void relay_blktrace_event2(struct blk_trace *bt, unsigned long sequence,
 	t->time = ktime_to_ns(ktime_get());
 
 	record_blktrace_event2(t, pid, cpu, sector, bytes, what, bt->dev, error,
-			       cgid, cgid_len, pdu_data, pdu_len);
+			       cgid, cgid_len, pdu_data, pdu_len, ioprio);
 }
 
 static void relay_blktrace_event(struct blk_trace *bt, unsigned long sequence,
 				 pid_t pid, int cpu, sector_t sector, int bytes,
 				 u64 what, int error, u64 cgid,
-				 ssize_t cgid_len, void *pdu_data, int pdu_len)
+				 ssize_t cgid_len, void *pdu_data, int pdu_len,
+				 u16 ioprio)
 {
 	if (bt->version == 2)
 		return relay_blktrace_event2(bt, sequence, pid, cpu, sector,
 					     bytes, what, error, cgid, cgid_len,
-					     pdu_data, pdu_len);
+					     pdu_data, pdu_len, ioprio);
 	return relay_blktrace_event1(bt, sequence, pid, cpu, sector, bytes,
 				     what, error, cgid, cgid_len, pdu_data,
 				     pdu_len);
@@ -194,7 +201,7 @@ static void trace_note(struct blk_trace *bt, pid_t pid, u64 action,
 		t = ring_buffer_event_data(event);
 		record_blktrace_event2(t, pid, cpu, 0, 0,
 				       action, bt->dev, 0, cgid, cgid_len,
-				       (void *)data, len);
+				       (void *)data, len, 0);
 		trace_buffer_unlock_commit(blk_tr, buffer, event, trace_ctx);
 		return;
 	}
@@ -203,7 +210,7 @@ static void trace_note(struct blk_trace *bt, pid_t pid, u64 action,
 		return;
 
 	relay_blktrace_event(bt, 0, pid, cpu, 0, 0, action, 0, cgid,
-			     cgid_len, (void *)data, len);
+			     cgid_len, (void *)data, len, 0);
 }
 
 /*
@@ -303,13 +310,20 @@ static const u32 ddir_act[2] = { BLK_TC_ACT(BLK_TC_READ),
 #define MASK_TC_BIT(rw, __name) ((__force u32)(rw & REQ_ ## __name) <<	\
 	  (ilog2(BLK_TC_ ## __name) + BLK_TC_SHIFT - __REQ_ ## __name))
 
+static bool blk_trace_want_ioprio(struct blk_trace *bt, bool blk_tracer)
+{
+	if (blk_tracer)
+		return blk_tracer_flags.val & TRACE_BLK_OPT_IOPRIO;
+	return bt->version == 2 && (bt->flags & BLKTRACE_FLAG_IOPRIO);
+}
+
 /*
  * The worker for the various blk_add_trace*() types. Fills out a
  * blk_io_trace structure and places it in a per-cpu subbuffer.
  */
 static void __blk_add_trace(struct blk_trace *bt, sector_t sector, int bytes,
 			    const blk_opf_t opf, u64 what, int error,
-			    int pdu_len, void *pdu_data, u64 cgid)
+			    int pdu_len, void *pdu_data, u64 cgid, int ioprio)
 {
 	struct task_struct *tsk = current;
 	struct ring_buffer_event *event = NULL;
@@ -376,6 +390,8 @@ static void __blk_add_trace(struct blk_trace *bt, sector_t sector, int bytes,
 
 	if (cgid)
 		what |= __BLK_TA_CGROUP;
+	if (ioprio >= 0 && blk_trace_want_ioprio(bt, blk_tracer))
+		what |= __BLK_TA_IOPRIO;
 
 	pid = tsk->pid;
 	if (act_log_check(bt, what, sector, pid))
@@ -442,7 +458,7 @@ static void __blk_add_trace(struct blk_trace *bt, sector_t sector, int bytes,
 			record_blktrace_event2(ring_buffer_event_data(event),
 					       pid, cpu, sector, bytes,
 					       what, bt->dev, error, cgid, cgid_len,
-					       pdu_data, pdu_len);
+					       pdu_data, pdu_len, max(ioprio, 0));
 			break;
 		}
 
@@ -462,7 +478,8 @@ static void __blk_add_trace(struct blk_trace *bt, sector_t sector, int bytes,
 	sequence = per_cpu_ptr(bt->sequence, cpu);
 	(*sequence)++;
 	relay_blktrace_event(bt, *sequence, pid, cpu, sector, bytes,
-			     what, error, cgid, cgid_len, pdu_data, pdu_len);
+			     what, error, cgid, cgid_len, pdu_data, pdu_len,
+			     max(ioprio, 0));
 	local_irq_restore(flags);
 }
 
@@ -754,6 +771,7 @@ static void blk_trace_setup_finalize(struct request_queue *q,
 
 	bt->pid = buts->pid;
 	bt->trace_state = Blktrace_setup;
+	bt->flags = buts->flags;
 
 	rcu_assign_pointer(q->blk_trace, bt);
 	get_probe_ref();
@@ -817,7 +835,7 @@ static int blk_trace_setup2(struct request_queue *q, char *name, dev_t dev,
 	if (!buts2.buf_size || !buts2.buf_nr)
 		return -EINVAL;
 
-	if (buts2.flags != 0)
+	if (buts2.flags & ~BLKTRACE_FLAGS_MASK)
 		return -EINVAL;
 
 	memflags = blk_debugfs_lock(q);
@@ -1036,7 +1054,8 @@ static void blk_add_trace_rq(struct request *rq, blk_status_t error,
 		what |= BLK_TC_ACT(BLK_TC_FS);
 
 	__blk_add_trace(bt, blk_rq_trace_sector(rq), nr_bytes, rq->cmd_flags,
-			what, blk_status_to_errno(error), 0, NULL, cgid);
+			what, blk_status_to_errno(error), 0, NULL, cgid,
+			req_get_ioprio(rq));
 	rcu_read_unlock();
 }
 
@@ -1112,7 +1131,7 @@ static void blk_add_trace_bio(struct request_queue *q, struct bio *bio,
 
 	__blk_add_trace(bt, bio->bi_iter.bi_sector, bio->bi_iter.bi_size,
 			bio->bi_opf, what, error, 0, NULL,
-			blk_trace_bio_get_cgid(q, bio));
+			blk_trace_bio_get_cgid(q, bio), bio->bi_ioprio);
 	rcu_read_unlock();
 }
 
@@ -1152,7 +1171,7 @@ static void blk_add_trace_plug(void *ignore, struct request_queue *q)
 	rcu_read_lock();
 	bt = rcu_dereference(q->blk_trace);
 	if (bt)
-		__blk_add_trace(bt, 0, 0, 0, BLK_TA_PLUG, 0, 0, NULL, 0);
+		__blk_add_trace(bt, 0, 0, 0, BLK_TA_PLUG, 0, 0, NULL, 0, -1);
 	rcu_read_unlock();
 }
 
@@ -1172,7 +1191,8 @@ static void blk_add_trace_unplug(void *ignore, struct request_queue *q,
 		else
 			what = BLK_TA_UNPLUG_TIMER;
 
-		__blk_add_trace(bt, 0, 0, 0, what, 0, sizeof(rpdu), &rpdu, 0);
+		__blk_add_trace(bt, 0, 0, 0, what, 0, sizeof(rpdu), &rpdu, 0,
+				-1);
 	}
 	rcu_read_unlock();
 }
@@ -1187,7 +1207,7 @@ static void blk_add_trace_zone_plug(void *ignore, struct request_queue *q,
 	bt = rcu_dereference(q->blk_trace);
 	if (bt && bt->version >= 2)
 		__blk_add_trace(bt, sector, sectors << SECTOR_SHIFT, 0,
-				BLK_TA_ZONE_PLUG, 0, 0, NULL, 0);
+				BLK_TA_ZONE_PLUG, 0, 0, NULL, 0, -1);
 	rcu_read_unlock();
 
 	return;
@@ -1203,7 +1223,7 @@ static void blk_add_trace_zone_unplug(void *ignore, struct request_queue *q,
 	bt = rcu_dereference(q->blk_trace);
 	if (bt && bt->version >= 2)
 		__blk_add_trace(bt, sector, sectors << SECTOR_SHIFT, 0,
-				BLK_TA_ZONE_UNPLUG, 0, 0, NULL, 0);
+				BLK_TA_ZONE_UNPLUG, 0, 0, NULL, 0, -1);
 	rcu_read_unlock();
 	return;
 }
@@ -1222,7 +1242,8 @@ static void blk_add_trace_split(void *ignore, struct bio *bio, unsigned int pdu)
 				bio->bi_iter.bi_size, bio->bi_opf, BLK_TA_SPLIT,
 				blk_status_to_errno(bio->bi_status),
 				sizeof(rpdu), &rpdu,
-				blk_trace_bio_get_cgid(q, bio));
+				blk_trace_bio_get_cgid(q, bio),
+				bio->bi_ioprio);
 	}
 	rcu_read_unlock();
 }
@@ -1257,7 +1278,8 @@ static void blk_add_trace_bio_remap(void *ignore, struct bio *bio, dev_t dev,
 	__blk_add_trace(bt, bio->bi_iter.bi_sector, bio->bi_iter.bi_size,
 			bio->bi_opf, BLK_TA_REMAP,
 			blk_status_to_errno(bio->bi_status),
-			sizeof(r), &r, blk_trace_bio_get_cgid(q, bio));
+			sizeof(r), &r, blk_trace_bio_get_cgid(q, bio),
+			bio->bi_ioprio);
 	rcu_read_unlock();
 }
 
@@ -1292,7 +1314,8 @@ static void blk_add_trace_rq_remap(void *ignore, struct request *rq, dev_t dev,
 
 	__blk_add_trace(bt, blk_rq_pos(rq), blk_rq_bytes(rq),
 			rq->cmd_flags, BLK_TA_REMAP, 0,
-			sizeof(r), &r, blk_trace_request_get_cgid(rq));
+			sizeof(r), &r, blk_trace_request_get_cgid(rq),
+			req_get_ioprio(rq));
 	rcu_read_unlock();
 }
 
@@ -1319,7 +1342,8 @@ void blk_add_driver_data(struct request *rq, void *data, size_t len)
 
 	__blk_add_trace(bt, blk_rq_trace_sector(rq), blk_rq_bytes(rq), 0,
 				BLK_TA_DRV_DATA, 0, len, data,
-				blk_trace_request_get_cgid(rq));
+				blk_trace_request_get_cgid(rq),
+				req_get_ioprio(rq));
 	rcu_read_unlock();
 }
 EXPORT_SYMBOL_GPL(blk_add_driver_data);
@@ -1490,6 +1514,33 @@ static __u64 get_pdu_int(const struct trace_entry *ent, bool has_cg)
 typedef void (blk_log_action_t) (struct trace_iterator *iter, const char *act,
 	bool has_cg);
 
+static const char *ioprio_class_name(u16 class)
+{
+	switch (class) {
+	case IOPRIO_CLASS_NONE:
+		return "none";
+	case IOPRIO_CLASS_RT:
+		return "rt";
+	case IOPRIO_CLASS_BE:
+		return "be";
+	case IOPRIO_CLASS_IDLE:
+		return "idle";
+	default:
+		return "invalid";
+	}
+}
+
+static void blk_log_ioprio(struct trace_seq *s, const struct blk_io_trace2 *t)
+{
+	if (!(t->action & __BLK_TA_IOPRIO))
+		return;
+
+	trace_seq_printf(s, "%s,%u,%u ",
+			 ioprio_class_name(IOPRIO_PRIO_CLASS(t->ioprio)),
+			 IOPRIO_PRIO_HINT(t->ioprio),
+			 IOPRIO_PRIO_LEVEL(t->ioprio));
+}
+
 static void blk_log_action_classic(struct trace_iterator *iter, const char *act,
 	bool has_cg)
 {
@@ -1505,6 +1556,7 @@ static void blk_log_action_classic(struct trace_iterator *iter, const char *act,
 			 "%3d,%-3d %2d %5d.%09lu %5u %2s %3s ",
 			 MAJOR(t->device), MINOR(t->device), iter->cpu,
 			 secs, nsec_rem, iter->ent->pid, act, rwbs);
+	blk_log_ioprio(&iter->seq, t);
 }
 
 static void blk_log_action(struct trace_iterator *iter, const char *act,
@@ -1525,6 +1577,7 @@ static void blk_log_action(struct trace_iterator *iter, const char *act,
 			trace_seq_printf(&iter->seq, "%3d,%-3d %s %2s %3s ",
 				 MAJOR(t->device), MINOR(t->device),
 				 blkcg_name_buf, act, rwbs);
+			blk_log_ioprio(&iter->seq, t);
 		} else {
 			/*
 			 * The cgid portion used to be "INO,GEN".  Userland
@@ -1543,10 +1596,13 @@ static void blk_log_action(struct trace_iterator *iter, const char *act,
 				 "%3d,%-3d %llx,%-llx %2s %3s ",
 				 MAJOR(t->device), MINOR(t->device),
 				 id & U32_MAX, id >> 32, act, rwbs);
+			blk_log_ioprio(&iter->seq, t);
 		}
-	} else
+	} else {
 		trace_seq_printf(&iter->seq, "%3d,%-3d %2s %3s ",
 				 MAJOR(t->device), MINOR(t->device), act, rwbs);
+		blk_log_ioprio(&iter->seq, t);
+	}
 }
 
 static void blk_log_dump_pdu(struct trace_seq *s,
@@ -1739,7 +1795,8 @@ static enum print_line_t print_one_line(struct trace_iterator *iter,
 	bool has_cg;
 
 	t	   = te_blk_io_trace(iter->ent);
-	what	   = (t->action & ((1 << BLK_TC_SHIFT) - 1)) & ~__BLK_TA_CGROUP;
+	what	   = (t->action & ((1 << BLK_TC_SHIFT) - 1)) &
+			~(__BLK_TA_CGROUP | __BLK_TA_IOPRIO);
 	long_act   = !!(tr->trace_flags & TRACE_ITER(VERBOSE));
 	log_action = classic ? &blk_log_action_classic : &blk_log_action;
 	has_cg	   = t->action & __BLK_TA_CGROUP;
@@ -1770,15 +1827,21 @@ static void blk_trace_synthesize_old_trace(struct trace_iterator *iter)
 {
 	struct trace_seq *s = &iter->seq;
 	struct blk_io_trace2 *t = (struct blk_io_trace2 *)iter->ent;
-	const int offset = offsetof(struct blk_io_trace2, sector);
 	struct blk_io_trace old = {
 		.magic	  = BLK_IO_TRACE_MAGIC | BLK_IO_TRACE_VERSION,
 		.time     = iter->ts,
+		.sector   = t->sector,
+		.bytes    = t->bytes,
+		.action   = lower_32_bits(t->action) & ~__BLK_TA_IOPRIO,
+		.pid      = t->pid,
+		.device   = t->device,
+		.cpu      = t->cpu,
+		.error    = t->error,
+		.pdu_len  = t->pdu_len,
 	};
 
-	trace_seq_putmem(s, &old, offset);
-	trace_seq_putmem(s, &t->sector,
-			 sizeof(old) - offset + t->pdu_len);
+	trace_seq_putmem(s, &old, sizeof(old));
+	trace_seq_putmem(s, t + 1, t->pdu_len);
 }
 
 static enum print_line_t
@@ -1852,6 +1915,8 @@ static int __init __init_blk_tracer(void)
 	BUILD_BUG_ON(__alignof__(struct blk_user_trace_setup2) %
 		     __alignof__(long));
 	BUILD_BUG_ON(__alignof__(struct blk_io_trace2) % __alignof__(long));
+	BUILD_BUG_ON(sizeof(struct blk_io_trace2) != 64);
+	BUILD_BUG_ON(offsetof(struct blk_io_trace2, ioprio) != 52);
 
 	return 0;
 }

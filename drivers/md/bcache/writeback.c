@@ -12,6 +12,7 @@
 #include "debug.h"
 #include "writeback.h"
 
+#include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/kthread.h>
 #include <linux/sched/clock.h>
@@ -162,7 +163,7 @@ static bool idle_counter_exceeded(struct cache_set *c)
 	int counter, dev_nr;
 
 	/*
-	 * If c->idle_counter is overflow (idel for really long time),
+	 * If c->idle_counter is overflow (idle for really long time),
 	 * reset as 0 and not set maximum rate this time for code
 	 * simplicity.
 	 */
@@ -902,10 +903,21 @@ static int bch_root_node_dirty_init(struct cache_set *c,
 	return ret;
 }
 
+#define BCH_DIRTY_INIT_THRD_MAX	12
+
+struct bch_dirty_init_state {
+	struct cache_set		*c;
+	struct bcache_device		*d;
+	int				total_threads;
+	int				key_idx;
+	spinlock_t			idx_lock;
+	atomic_t			enough;
+	struct completion		done;
+};
+
 static int bch_dirty_init_thread(void *arg)
 {
-	struct dirty_init_thrd_info *info = arg;
-	struct bch_dirty_init_state *state = info->state;
+	struct bch_dirty_init_state *state = arg;
 	struct cache_set *c = state->c;
 	struct btree_iter_stack iter;
 	struct bkey *k, *p;
@@ -953,12 +965,7 @@ static int bch_dirty_init_thread(void *arg)
 	}
 
 out:
-	/* In order to wake up state->wait in time */
-	smp_mb__before_atomic();
-	if (atomic_dec_and_test(&state->started))
-		wake_up(&state->wait);
-
-	return 0;
+	kthread_complete_and_exit(&state->done, 0);
 }
 
 static int bch_btre_dirty_init_thread_nr(void)
@@ -975,8 +982,9 @@ static int bch_btre_dirty_init_thread_nr(void)
 
 void bch_sectors_dirty_init(struct bcache_device *d)
 {
-	int i;
+	int i, launched = 0;
 	struct btree *b = NULL;
+	struct task_struct *thread;
 	struct bkey *k = NULL;
 	struct btree_iter_stack iter;
 	struct sectors_dirty_init op;
@@ -1014,9 +1022,8 @@ retry_lock:
 	state.total_threads = bch_btre_dirty_init_thread_nr();
 	state.key_idx = 0;
 	spin_lock_init(&state.idx_lock);
-	atomic_set(&state.started, 0);
 	atomic_set(&state.enough, 0);
-	init_waitqueue_head(&state.wait);
+	init_completion(&state.done);
 
 	for (i = 0; i < state.total_threads; i++) {
 		/* Fetch latest state.enough earlier */
@@ -1024,23 +1031,18 @@ retry_lock:
 		if (atomic_read(&state.enough))
 			break;
 
-		atomic_inc(&state.started);
-		state.infos[i].state = &state;
-		state.infos[i].thread =
-			kthread_run(bch_dirty_init_thread, &state.infos[i],
-				    "bch_dirtcnt[%d]", i);
-		if (IS_ERR(state.infos[i].thread)) {
+		thread = kthread_run(bch_dirty_init_thread, &state,
+				     "bch_dirtcnt[%d]", i);
+		if (IS_ERR(thread)) {
 			pr_err("fails to run thread bch_dirty_init[%d]\n", i);
-			atomic_dec(&state.started);
-			for (--i; i >= 0; i--)
-				kthread_stop(state.infos[i].thread);
-			goto out;
+			break;
 		}
+		launched++;
 	}
 
-out:
-	/* Must wait for all threads to stop. */
-	wait_event(state.wait, atomic_read(&state.started) == 0);
+	/* Wait for all threads to finish accessing state. */
+	for (i = 0; i < launched; i++)
+		wait_for_completion(&state.done);
 	rw_unlock(0, b);
 }
 

@@ -1050,7 +1050,8 @@ static bool _badblocks_clear(struct badblocks *bb, sector_t s, sector_t sectors)
 {
 	struct badblocks_context bad;
 	int prev = -1, hint = -1;
-	int len = 0, cleared = 0;
+	sector_t len = 0;
+	int cleared = 0;
 	u64 *p;
 
 	if (bb->shift < 0)
@@ -1191,7 +1192,8 @@ static int _badblocks_check(struct badblocks *bb, sector_t s, sector_t sectors,
 	int unacked_badblocks = 0;
 	int acked_badblocks = 0;
 	u64 *p = bb->page;
-	int len, rv;
+	sector_t len;
+	int rv;
 
 re_check:
 	bad.start = s;

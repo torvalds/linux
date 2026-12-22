@@ -98,6 +98,7 @@ struct blkcg {
 
 	struct radix_tree_root		blkg_tree;
 	struct blkcg_gq	__rcu		*blkg_hint;
+	unsigned long			blkg_hint_jiffies;
 	struct hlist_head		blkg_list;
 
 	struct blkcg_policy_data	*cpd[BLKCG_MAX_POLS];
@@ -441,6 +442,10 @@ static inline void blkcg_set_delay(struct blkcg_gq *blkg, u64 delay)
 	if (!old && atomic_try_cmpxchg(&blkg->use_delay, &old, -1))
 		blkcg_inc_congestion_count(blkg->blkcg);
 
+	/*
+	 * Readers can see use_delay and delay_nsec out of sync, which is
+	 * harmless as throttling is approximate.
+	 */
 	atomic64_set(&blkg->delay_nsec, delay);
 }
 
@@ -457,6 +462,12 @@ static inline void blkcg_clear_delay(struct blkcg_gq *blkg)
 	/* We only want 1 person clearing the congestion count for this blkg. */
 	if (old && atomic_try_cmpxchg(&blkg->use_delay, &old, 0))
 		blkcg_dec_congestion_count(blkg->blkcg);
+}
+
+/* %NULL ->bi_blkg stands for the root blkg, see blkcg_active_key */
+static inline struct blkcg_gq *bio_blkg(struct bio *bio)
+{
+	return bio->bi_blkg ?: bdev_get_queue(bio->bi_bdev)->root_blkg;
 }
 
 /**
