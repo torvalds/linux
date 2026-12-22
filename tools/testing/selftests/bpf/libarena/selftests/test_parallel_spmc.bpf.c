@@ -17,7 +17,7 @@
  * and operations are wait-free we just spin around the quiescence
  * point instead. If we time out, we just fail the benchmark.
  */
-#define TEST_SPMC_SYNC_SPINS BPF_MAX_LOOPS
+#define TEST_SPMC_SYNC_SPINS (8 * BPF_MAX_LOOPS)
 
 /*
  * We track all the values we retrieve from the queue

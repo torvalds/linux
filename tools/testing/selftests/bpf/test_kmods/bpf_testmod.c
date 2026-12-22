@@ -650,6 +650,11 @@ struct bpf_testmod_btf_type_tag_3 {
 	struct bpf_testmod_btf_type_tag_1 __percpu *p;
 };
 
+struct bpf_testmod_btf_type_tag_4 {
+	struct bpf_testmod_btf_type_tag_1 __iomem *p;
+	int __iomem *q;
+};
+
 noinline int
 bpf_testmod_test_btf_type_tag_user_1(struct bpf_testmod_btf_type_tag_1 __user *arg) {
 	BTF_TYPE_EMIT(func_proto_typedef);
@@ -671,6 +676,16 @@ bpf_testmod_test_btf_type_tag_percpu_1(struct bpf_testmod_btf_type_tag_1 __percp
 noinline int
 bpf_testmod_test_btf_type_tag_percpu_2(struct bpf_testmod_btf_type_tag_3 *arg) {
 	return arg->p->a;
+}
+
+noinline int
+bpf_testmod_test_btf_type_tag_iomem_1(struct bpf_testmod_btf_type_tag_1 __iomem *arg) {
+	return !!arg;
+}
+
+noinline int
+bpf_testmod_test_btf_type_tag_iomem_2(struct bpf_testmod_btf_type_tag_4 *arg) {
+	return arg->p && arg->q;
 }
 
 noinline int bpf_testmod_loop_test(int n)
@@ -767,10 +782,12 @@ noinline void bpf_testmod_stacktrace_test_1(void)
 
 int bpf_testmod_fentry_ok;
 
-noinline int bpf_testmod_trampoline_count_test(void)
+noinline bool bpf_testmod_modify_return_bool(void)
 {
-	return 0;
+	asm volatile ("");
+	return false;
 }
+ALLOW_ERROR_INJECTION(bpf_testmod_modify_return_bool, TRUE);
 
 noinline ssize_t
 bpf_testmod_test_read(struct file *file, struct kobject *kobj,
@@ -861,7 +878,7 @@ bpf_testmod_test_read(struct file *file, struct kobject *kobj,
 			21, 22, 23, 24, 25, 26) != 231)
 		goto out;
 
-	bpf_testmod_trampoline_count_test();
+	(void)bpf_testmod_modify_return_bool();
 
 	bpf_testmod_stacktrace_test_1();
 
@@ -879,6 +896,8 @@ static __always_inline size_t testmod_inline_len(size_t len)
 	return len;
 }
 
+#include "bpf_testmod_retval.c"
+
 noinline ssize_t
 bpf_testmod_test_write(struct file *file, struct kobject *kobj,
 		      const struct bin_attribute *bin_attr,
@@ -892,7 +911,7 @@ bpf_testmod_test_write(struct file *file, struct kobject *kobj,
 
 	trace_bpf_testmod_test_write_bare_tp(current, &ctx);
 
-	return -EIO; /* always fail */
+	return bpf_testmod_retval_called(len) ?: -EIO; /* always fail */
 }
 EXPORT_SYMBOL(bpf_testmod_test_write);
 ALLOW_ERROR_INJECTION(bpf_testmod_test_write, ERRNO);
@@ -1056,6 +1075,8 @@ BTF_ID_FLAGS(func, bpf_kfunc_arena_args5_test)
 BTF_ID_FLAGS(func, bpf_kfunc_arena_stack_arg_test)
 BTF_ID_FLAGS(func, bpf_kfunc_arena_mixed_test)
 BTF_ID_FLAGS(func, bpf_kfunc_call_test_mem_len_pass1)
+BTF_ID_FLAGS(func, bpf_kfunc_call_test_const_mem)
+BTF_ID_FLAGS(func, bpf_kfunc_call_test_const_struct)
 BTF_ID_FLAGS(func, bpf_kfunc_dynptr_test)
 BTF_ID_FLAGS(func, bpf_kfunc_nested_acquire_nonzero_offset_test, KF_ACQUIRE)
 BTF_ID_FLAGS(func, bpf_kfunc_nested_acquire_zero_offset_test, KF_ACQUIRE)
@@ -1559,6 +1580,14 @@ __bpf_kfunc void bpf_kfunc_call_test_mem_len_pass1(void *mem, int mem__sz)
 {
 }
 
+__bpf_kfunc void bpf_kfunc_call_test_const_mem(const void *mem, int mem__sz)
+{
+}
+
+__bpf_kfunc void bpf_kfunc_call_test_const_struct(const struct prog_test_pass1 *p)
+{
+}
+
 __bpf_kfunc void bpf_kfunc_call_test_mem_len_fail1(void *mem, int len)
 {
 }
@@ -1921,6 +1950,16 @@ __bpf_kfunc void bpf_kfunc_trigger_ctx_check(void)
 	irq_work_queue(&ctx_check_irq);
 }
 
+__bpf_kfunc int bpf_kfunc_variant(struct task_struct *p__nullable)
+{
+	return 1;
+}
+
+__bpf_kfunc int bpf_kfunc_variant___v2(struct file *p__nullable)
+{
+	return 2;
+}
+
 BTF_KFUNCS_START(bpf_testmod_check_kfunc_ids)
 BTF_ID_FLAGS(func, bpf_testmod_test_mod_kfunc, KF_SPINLOCK_SAFE)
 BTF_ID_FLAGS(func, bpf_kfunc_call_test1)
@@ -2012,6 +2051,8 @@ BTF_ID_FLAGS(func, bpf_kfunc_implicit_arg, KF_IMPLICIT_ARGS)
 BTF_ID_FLAGS(func, bpf_kfunc_implicit_arg_legacy, KF_IMPLICIT_ARGS)
 BTF_ID_FLAGS(func, bpf_kfunc_implicit_arg_legacy_impl)
 BTF_ID_FLAGS(func, bpf_kfunc_trigger_ctx_check)
+BTF_ID_FLAGS(func, bpf_kfunc_variant)
+BTF_ID_FLAGS(func, bpf_kfunc_variant___v2)
 BTF_KFUNCS_END(bpf_testmod_check_kfunc_ids)
 
 static int bpf_testmod_ops_init(struct btf *btf)
@@ -2228,6 +2269,78 @@ struct bpf_struct_ops bpf_testmod_ops3 = {
 	.check_member = st_ops3_check_member,
 	.cfi_stubs = &__bpf_testmod_ops3,
 	.name = "bpf_testmod_ops3",
+	.owner = THIS_MODULE,
+};
+
+static bool direct_ops__args(struct task_struct *task__nullable, u8 a, s8 b, u16 c, int x,
+			     s16 d, u64 e, u8 f, s8 g)
+{
+	return false;
+}
+
+static int direct_ops__sleep(void)
+{
+	return 0;
+}
+
+static struct bpf_testmod_direct_ops __bpf_testmod_direct_ops = {
+	.args = direct_ops__args,
+	.sleep = direct_ops__sleep,
+};
+
+static int direct_ops_check_member(const struct btf_type *t, const struct btf_member *member,
+				   const struct bpf_prog *prog)
+{
+	bool sleep = member->offset == offsetof(struct bpf_testmod_direct_ops, sleep) * 8;
+
+	return prog->sleepable == sleep ? 0 : -EINVAL;
+}
+
+/* C code can leave garbage above narrow arguments. CFI wants the exact type. */
+#ifdef CONFIG_CFI
+typedef typeof_member(struct bpf_testmod_direct_ops, args) direct_args_t;
+#else
+typedef bool (*direct_args_t)(void *, u64, u64, u64, int, u64, u64, u64, u64);
+#endif
+
+static int direct_ops_reg(void *kdata, struct bpf_link *link)
+{
+	struct bpf_testmod_direct_ops *ops = kdata;
+	direct_args_t args = (void *)ops->args;
+	u64 start, junk = 0xabababababab0000;
+	struct bpf_run_ctx ctx;
+	int x, err = 0;
+	bool odd;
+
+	if (!ops->args || !ops->sleep)
+		return -EINVAL;
+	OPTIMIZER_HIDE_VAR(junk);
+	for (x = 2; x <= 3; x++) {
+		rcu_read_lock_dont_migrate();
+		start = bpf_struct_ops_enter(&ctx);
+		odd = args(current, junk | 0xcd81, junk | 0xcd82, junk | 0x8003, x,
+			   junk | 0x8004, 5, junk | 0xcd86, junk | 0xcd87);
+		bpf_struct_ops_exit(args, start, &ctx);
+		rcu_read_unlock_migrate();
+		if (odd != (x == 3) || has_current_bpf_ctx())
+			err = -EINVAL;
+	}
+	start = bpf_struct_ops_enter_sleepable(&ctx);
+	ops->sleep();
+	bpf_struct_ops_exit_sleepable(ops->sleep, start, &ctx);
+	return err;
+}
+
+static struct bpf_struct_ops bpf_testmod_direct_ops = {
+	.verifier_ops = &bpf_testmod_verifier_ops,
+	.init = bpf_testmod_ops_init,
+	.init_member = bpf_testmod_ops_init_member,
+	.check_member = direct_ops_check_member,
+	.reg = direct_ops_reg,
+	.unreg = bpf_dummy_unreg,
+	.direct_call = true,
+	.cfi_stubs = &__bpf_testmod_direct_ops,
+	.name = "bpf_testmod_direct_ops",
 	.owner = THIS_MODULE,
 };
 
@@ -2606,16 +2719,6 @@ static struct bpf_struct_ops testmod_multi_st_ops = {
 
 extern int bpf_fentry_test1(int a);
 
-BTF_KFUNCS_START(bpf_testmod_trampoline_count_ids)
-BTF_ID_FLAGS(func, bpf_testmod_trampoline_count_test)
-BTF_KFUNCS_END(bpf_testmod_trampoline_count_ids)
-
-static const struct
-btf_kfunc_id_set bpf_testmod_trampoline_count_fmodret_set = {
-	.owner = THIS_MODULE,
-	.set = &bpf_testmod_trampoline_count_ids,
-};
-
 static int bpf_testmod_init(void)
 {
 	const struct btf_id_dtor_kfunc bpf_testmod_dtors[] = {
@@ -2632,10 +2735,10 @@ static int bpf_testmod_init(void)
 	ret = ret ?: register_btf_kfunc_id_set(BPF_PROG_TYPE_TRACING, &bpf_testmod_kfunc_set);
 	ret = ret ?: register_btf_kfunc_id_set(BPF_PROG_TYPE_SYSCALL, &bpf_testmod_kfunc_set);
 	ret = ret ?: register_btf_kfunc_id_set(BPF_PROG_TYPE_STRUCT_OPS, &bpf_testmod_kfunc_set);
-	ret = ret ?: register_btf_fmodret_id_set(&bpf_testmod_trampoline_count_fmodret_set);
 	ret = ret ?: register_bpf_struct_ops(&bpf_bpf_testmod_ops, bpf_testmod_ops);
 	ret = ret ?: register_bpf_struct_ops(&bpf_testmod_ops2, bpf_testmod_ops2);
 	ret = ret ?: register_bpf_struct_ops(&bpf_testmod_ops3, bpf_testmod_ops3);
+	ret = ret ?: register_bpf_struct_ops(&bpf_testmod_direct_ops, bpf_testmod_direct_ops);
 	ret = ret ?: register_bpf_struct_ops(&testmod_st_ops, bpf_testmod_st_ops);
 	ret = ret ?: register_bpf_struct_ops(&testmod_multi_st_ops, bpf_testmod_multi_st_ops);
 	ret = ret ?: register_btf_id_dtor_kfuncs(bpf_testmod_dtors,

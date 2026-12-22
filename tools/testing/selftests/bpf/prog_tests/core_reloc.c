@@ -559,6 +559,8 @@ static const struct core_reloc_test_case test_cases[] = {
 			.comm = "test_progs",
 			.comm_len = sizeof("test_progs"),
 			.local_task_struct_matches = true,
+			.signed_char_task_struct_matches = false,
+			.unsigned_char_task_struct_matches = false,
 		},
 		.output_len = sizeof(struct core_reloc_kernel_output),
 		.raw_tp_name = "sys_enter",
@@ -904,6 +906,8 @@ static const struct core_reloc_test_case test_cases[] = {
 		.named_val2 = 2,
 		.anon_val1 = 0x10,
 		.anon_val2 = 0x20,
+		.uint_val1 = 0x80000001,
+		.uint_val2 = 0xffffffff,
 	}),
 	ENUMVAL_CASE(enumval___diff, {
 		.named_val1_exists = true,

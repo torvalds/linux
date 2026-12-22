@@ -26,6 +26,28 @@ __naked void xadd_w_check_unaligned_stack(void)
 "	::: __clobber_all);
 }
 
+char buf[128] __attribute__((aligned(64)));
+
+__noinline int fetch_inc(__u64 *p)
+{
+	__u64 val = 1;
+
+	if (p)
+		asm volatile ("%[val] = atomic_fetch_add((u64 *)(%[p] + 0), %[val]);"
+			      : [val]"+r"(val) : [p]"r"(p) : "memory");
+	return val;
+}
+
+/* The insn crosses a cache line. It runs, or it faults and is skipped. Both fetch 0. */
+SEC("tc")
+__description("xadd/dw check unaligned mem")
+__arch_x86_64 __arch_arm64 __load_if_JITed()
+__success __retval(0)
+int xadd_dw_check_unaligned_mem(void *ctx)
+{
+	return fetch_inc((__u64 *)(buf + 60));
+}
+
 SEC("tc")
 __description("xadd/w check unaligned map")
 __failure __msg("misaligned value access off")

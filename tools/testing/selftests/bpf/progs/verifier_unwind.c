@@ -69,6 +69,38 @@ static unsigned long may_unwind(void)
 	);
 }
 
+/* The patches of the divisions push the pad out of the 16-bit range */
+#define FAR_PAD(name, sub)					\
+__naked void name(void)						\
+{								\
+	asm volatile (						\
+		"r6 = *(u32 *)(r1 + 0);"			\
+		"r1 = r6;"					\
+		"r1 -= " #sub ";"				\
+		"call may_unwind;"				\
+		unwind_goto(8202)				\
+		"r7 = 1;"					\
+		".rept 8200; r7 /= r6; .endr;"			\
+		"exit;"						\
+		"r0 += 100;"					\
+		"exit;"						\
+		:						\
+		: __imm_unwind_goto(8202)			\
+		: __clobber_all);				\
+}
+
+SEC("tc")
+__arch_x86_64 __arch_arm64
+__success __retval(7)
+__load_if_JITed()
+FAR_PAD(far_pad_returns, 64)
+
+SEC("tc")
+__arch_x86_64 __arch_arm64
+__success __retval(105)
+__load_if_JITed()
+FAR_PAD(far_pad_unwinds, 0)
+
 /* owns nothing: its pad only carries on */
 __naked __noinline __used
 static unsigned long passes_on(void)
@@ -495,21 +527,17 @@ static unsigned long ctx_or_unwind(void)
 
 /*
  * unwind_exit changes its return address, so the cpu mispredicts the return and
- * runs what follows unwind_goto with r0 of unwind_exit.
+ * runs what follows unwind_goto with r0 of unwind_exit. No speculative state is
+ * verified there: the insns need CAP_PERFMON.
  */
 SEC("socket")
-__description("unwind: what follows unwind_goto runs speculatively")
+__description("unwind: unwind_exit and unwind_goto need CAP_PERFMON")
 __arch_x86_64
 __arch_arm64
 __load_if_JITed()
 __success __retval(50) /* 64 without the ethernet header */
-__success_unpriv __retval_unpriv(50)
+__failure_unpriv __msg_unpriv("CAP_PERFMON is required to unwind")
 __caps_unpriv(CAP_BPF)
-#ifdef SPEC_V1
-__xlated_unpriv("unwind_goto pc+{{.*}}")
-__xlated_unpriv("nospec") /* inserted to prevent `R0 invalid mem access 'scalar'` */
-__xlated_unpriv("r0 = *(u32 *)(r0 +{{.*}})")
-#endif
 __naked int speculative_fall_through(void)
 {
 	asm volatile (
@@ -640,12 +668,18 @@ __naked int shared_pad(void)
 	);
 }
 
+/* The verifier adds it, and a landing pad that ends the prog with TC_ACT_SHOT */
 SEC("tc")
 __description("unwind: no unwind_goto after a call of a global subprog")
 __arch_x86_64
 __arch_arm64
 __load_if_JITed()
-__failure __msg("no unwind_goto after the call of global_returns()")
+__success __retval(7)
+__xlated("0: call pc+4")
+__xlated("1: unwind_goto pc+1")
+__xlated("2: exit")
+__xlated("3: r0 = 2")
+__xlated("4: exit")
 __naked int global_no_unwind_goto(void)
 {
 	asm volatile (
@@ -660,7 +694,7 @@ __description("unwind: no unwind_goto after a call of a static subprog")
 __arch_x86_64
 __arch_arm64
 __load_if_JITed()
-__failure __msg("unwind_exit, but no unwind_goto after the call at insn 1")
+__success __retval(2)
 __naked int static_no_unwind_goto(void)
 {
 	asm volatile (
@@ -896,12 +930,13 @@ static unsigned long cb_unwinds(void)
 	);
 }
 
+/* bpf_loop() has a pad for it, and the verifier adds the one after the call */
 SEC("tc")
 __description("unwind: callback unwinds")
 __arch_x86_64
 __arch_arm64
 __load_if_JITed()
-__failure __msg("callback cannot unwind")
+__success __retval(2)
 __naked int callback_unwinds(void)
 {
 	asm volatile (
@@ -1163,11 +1198,13 @@ static unsigned long may_unwind_big_stack(void)
 
 /*
  * x86-64 keeps the pointer to the private stack in r9 and saves it around a call.
- * The value that is read back in the pad is there only when r9 is restored.
+ * The value that is read back in the pad is there only when r9 is restored: on the way of
+ * unwind_exit a landing behind the last insn of the prog does that. What returns goes on with
+ * the exit that follows the call.
  */
-SEC("raw_tp")
+SEC("kprobe.multi")
 __description("unwind: private stack, the callee unwinds")
-__success __retval(47)
+__success
 __load_if_JITed()
 __arch_x86_64
 __jited("	movl	$0x1234, %esi") /* past the load, see above */
@@ -1175,7 +1212,8 @@ __jited("	pushq	%r9")
 __jited("...") /* call depth accounting */
 __jited("	callq	0x{{.*}}")
 __jited("	popq	%r9")
-__jited("	jmp	L{{.*}}")
+__jited("L{{.*}}:	leave")
+__jited("...")
 __jited("	popq	%r9")
 __jited("	jmp	L{{.*}}")
 __arch_arm64
@@ -1200,12 +1238,37 @@ __naked int private_stack_unwinds(void)
 }
 
 SEC("raw_tp")
-__description("unwind: private stack, the callee returns")
+__description("unwind: big stack, the callee unwinds")
+__success __retval(47)
+__load_if_JITed()
+__arch_x86_64
+__arch_arm64
+__naked int big_stack_unwinds(void)
+{
+	asm volatile (
+		"*(u64 *)(r10 - 200) = 42;"
+		"r1 = %[one] ll;"
+		"r1 = *(u64 *)(r1 + 0);"
+		"call may_unwind_big_stack;"
+		unwind_goto(1)
+		"exit;"
+		"r1 = *(u64 *)(r10 - 200);"
+		"r0 += r1;"
+		"exit;"
+		:
+		: __imm_addr(one),
+		  __imm_unwind_goto(1)
+		: __clobber_all
+	);
+}
+
+SEC("raw_tp")
+__description("unwind: big stack, the callee returns")
 __success __retval(49)
 __load_if_JITed()
 __arch_x86_64
 __arch_arm64
-__naked int private_stack_returns(void)
+__naked int big_stack_returns(void)
 {
 	asm volatile (
 		"*(u64 *)(r10 - 200) = 42;"

@@ -1310,8 +1310,10 @@ static int do_show(int argc, char **argv)
 		fd = link_parse_fd(&argc, &argv);
 		if (fd < 0)
 			return fd;
-		do_show_link(fd);
-		goto out;
+		err = do_show_link(fd);
+		if (dd.sym_count)
+			kernel_syms_destroy(&dd);
+		return err;
 	}
 
 	if (argc)
@@ -1350,7 +1352,6 @@ static int do_show(int argc, char **argv)
 	if (show_pinned)
 		delete_pinned_obj_table(link_table);
 
-out:
 	if (dd.sym_count)
 		kernel_syms_destroy(&dd);
 	return errno == ENOENT ? 0 : -1;

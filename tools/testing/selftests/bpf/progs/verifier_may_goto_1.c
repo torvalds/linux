@@ -83,32 +83,76 @@ __naked void may_goto_batch_1(void)
 SEC("raw_tp")
 __description("may_goto batch with offsets 2/0")
 __load_if_JITed()
-__arch_x86_64
 __arch_s390x
-__arch_arm64
 __arch_riscv64
 __arch_loongarch
-/* the main prog sets count, timestamp, owner */
-__xlated("0: r0 = ")
-__xlated("2: r0 = &(void __percpu *)(r0)")
-__xlated("3: *(u64 *)(r0 +0) = 65535")
-__xlated("4: *(u64 *)(r0 +8) = 0")
-__xlated("5: *(u64 *)(r0 +16) = 0")
-/* may_goto, r0 is dead */
-__xlated("6: r0 = ")
-__xlated("8: r0 = &(void __percpu *)(r0)")
-__xlated("9: r12 = *(u64 *)(r0 +0)")
-__xlated("10: if r12 == 0x0 goto pc+6")
-__xlated("11: r12 -= 1")
-__xlated("12: if r12 != 0x0 goto pc+2")
-__xlated("13: r12 = r0")
+/* the main prog saves the state in the task and inits its own */
+__xlated("0: call bpf_get_current_task")
+__xlated("1: r0 += ")
+__xlated("2: r13 = *(u64 *)(r0 +0)")
+__xlated("3: *(u64 *)(r10 -16) = r13")
+__xlated("4: r13 = 65534")
+__xlated("5: r13 <<= 23")
+__xlated("6: *(u64 *)(r0 +0) = r13")
+/* may_goto. When the time is up it goes to the landing pad of the prog. */
+__xlated("7: *(u64 *)(r10 -8) = r0")
+__xlated("8: call bpf_get_current_task")
+__xlated("9: r0 += ")
+__xlated("10: r13 = *(u64 *)(r0 +0)")
+__xlated("11: r13 -= 8388608")
+__xlated("12: if r13 s>= 0x0 goto pc+2")
+__xlated("13: if r13 & 0x1 goto pc+2")
 __xlated("14: call unknown")
-__xlated("15: *(u64 *)(r0 +0) = r12")
-__xlated("16: r0 = 1")
-__xlated("17: r0 = 2")
-__xlated("18: exit")
+__xlated("15: *(u64 *)(r0 +0) = r13")
+__xlated("16: r0 = *(u64 *)(r10 -8)")
+__xlated("17: if r13 s< 0x0 goto pc+11")
+__xlated("18: r0 = 1")
+__xlated("19: r0 = 2")
+/* the saved state is restored */
+__xlated("20: r4 = r0")
+__xlated("21: call bpf_get_current_task")
+__xlated("22: r0 += ")
+__xlated("23: r5 = *(u64 *)(r0 +0)")
+__xlated("24: r13 = *(u64 *)(r10 -16)")
+__xlated("25: *(u64 *)(r10 -16) = r5")
+__xlated("26: *(u64 *)(r0 +0) = r13")
+__xlated("27: r0 = r4")
+__xlated("28: exit")
+/* the landing pad */
+__xlated("29: r0 = 0")
+__xlated("...")
+__xlated("38: exit")
 __success
 __naked void may_goto_batch_2(void)
+{
+	asm volatile (
+	".8byte %[may_goto1];"
+	".8byte %[may_goto3];"
+	"r0 = 1;"
+	"r0 = 2;"
+	"exit;"
+	:
+	: __imm_insn(may_goto1, BPF_RAW_INSN(BPF_JMP | BPF_JCOND, 0, 0, 2 /* offset */, 0)),
+	  __imm_insn(may_goto3, BPF_RAW_INSN(BPF_JMP | BPF_JCOND, 0, 0, 0 /* offset */, 0))
+	: __clobber_all);
+}
+
+SEC("raw_tp")
+__description("may_goto batch with offsets 2/0, JIT of may_goto")
+__load_if_JITed()
+__arch_x86_64
+__arch_arm64
+__xlated("0: may_goto_init")
+/* when the time is up may_goto goes to the landing pad of the prog */
+__xlated("1: may_goto pc+3")
+__xlated("2: r0 = 1")
+__xlated("3: r0 = 2")
+__xlated("4: exit")
+/* the landing pad */
+__xlated("5: r0 = 0")
+__xlated("6: exit")
+__success
+__naked void may_goto_batch_2_insn(void)
 {
 	asm volatile (
 	".8byte %[may_goto1];"
@@ -125,6 +169,8 @@ __naked void may_goto_batch_2(void)
 /*
  * Use bpf_get_prandom_u32() to prevent DCE from removing the checks.
  * retval: 0=all ok, 1-6=R0-R5 clobbered.
+ * The loop makes more trips than may_goto counts before it reads the clock, and ends by its own
+ * count: a loop that waits for its time to be up ends the prog, and the checks never run.
  */
 SEC("syscall")
 __description("timed may_goto preserves R0-R5")
@@ -152,8 +198,11 @@ __naked void timed_may_goto_preserves_regs(void)
 	"r4 += r6;"
 	"r5 = 0x6666;"
 	"r5 += r6;"
+	"r7 = 70000;"
+"7:"
 	".8byte %[may_goto];"
-	".8byte %[loop];"
+	"r7 -= 1;"
+	"if r7 != 0 goto 7b;"
 	"r0 -= r6;"
 	"r1 -= r6;"
 	"r2 -= r6;"
@@ -176,8 +225,7 @@ __naked void timed_may_goto_preserves_regs(void)
 	"6: r0 = 6; exit;"
 	:
 	: __imm(bpf_get_prandom_u32),
-	  __imm_insn(may_goto, BPF_RAW_INSN(BPF_JMP | BPF_JCOND, 0, 0, 1, 0)),
-	  __imm_insn(loop, BPF_RAW_INSN(BPF_JMP | BPF_JA, 0, 0, -2, 0))
+	  __imm_insn(may_goto, BPF_RAW_INSN(BPF_JMP | BPF_JCOND, 0, 0, 2, 0))
 	: __clobber_all);
 }
 

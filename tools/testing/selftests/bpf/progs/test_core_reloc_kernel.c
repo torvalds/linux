@@ -22,6 +22,8 @@ struct core_reloc_kernel_output {
 	char comm[sizeof("test_progs")];
 	int comm_len;
 	bool local_task_struct_matches;
+	bool signed_char_task_struct_matches;
+	bool unsigned_char_task_struct_matches;
 };
 
 struct task_struct {
@@ -37,7 +39,16 @@ struct mm_struct___wrong {
 
 struct task_struct___local {
     int pid;
+    char comm[16];
     struct mm_struct___wrong *mm;
+};
+
+struct task_struct___signed_char {
+	signed char comm[16];
+};
+
+struct task_struct___unsigned_char {
+	unsigned char comm[16];
 };
 
 #define CORE_READ(dst, src) bpf_core_read(dst, sizeof(*(dst)), src)
@@ -109,6 +120,10 @@ int test_core_kernel(void *ctx)
 		comm);
 
 	out->local_task_struct_matches = bpf_core_type_matches(struct task_struct___local);
+	out->signed_char_task_struct_matches =
+		bpf_core_type_matches(struct task_struct___signed_char);
+	out->unsigned_char_task_struct_matches =
+		bpf_core_type_matches(struct task_struct___unsigned_char);
 #else
 	data.skip = true;
 #endif

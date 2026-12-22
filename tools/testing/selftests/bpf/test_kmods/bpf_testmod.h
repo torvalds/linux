@@ -112,6 +112,12 @@ struct bpf_testmod_ops2 {
 	int (*test_1)(void);
 };
 
+/* Called without trampolines */
+struct bpf_testmod_direct_ops {
+	bool (*args)(struct task_struct *task, u8 a, s8 b, u16 c, int x, s16 d, u64 e, u8 f, s8 g);
+	int (*sleep)(void);
+};
+
 /* 16 bytes, so it takes two argument slots when passed by value */
 struct bpf_testmod_arena_pair {
 	u64 a;
@@ -131,6 +137,8 @@ struct bpf_testmod_arena_pair {
 #if defined(__BPF__) && !defined(__arena)
 #if defined(__BPF_FEATURE_ADDR_SPACE_CAST) && !defined(BPF_ARENA_FORCE_ASM)
 #define __arena __attribute__((address_space(1))) __attribute__((btf_type_tag("arena")))
+#elif defined(__BPF_FEATURE_ARENA) && !defined(BPF_ARENA_FORCE_ASM)
+#define __arena __arena __attribute__((btf_type_tag("arena")))
 #else
 #define __arena __attribute__((btf_type_tag("arena")))
 #endif

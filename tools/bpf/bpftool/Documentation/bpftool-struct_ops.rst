@@ -43,7 +43,8 @@ bpftool struct_ops { show | list } [*STRUCT_OPS_MAP*]
     system.
 
     Output will start with struct_ops map ID, followed by its map name and its
-    struct_ops's kernel type.
+    struct_ops's kernel type. If the struct_ops is attached to cgroups, their
+    IDs are listed as well.
 
 bpftool struct_ops dump [*STRUCT_OPS_MAP*]
     Dump details information about the struct_ops in the system. If

@@ -506,14 +506,18 @@ bpf_trampoline_get_progs(const struct bpf_trampoline *tr, int *total, bool *ip_a
 	int kind;
 
 	*total = 0;
-	tnodes = kzalloc_objs(*tnodes, BPF_TRAMP_MAX);
+	for (kind = 0; kind < BPF_TRAMP_MAX; kind++)
+		*total += tr->progs_cnt[kind];
+
+	/* The arrays of nodes are behind the BPF_TRAMP_MAX headers */
+	tnodes = kzalloc(BPF_TRAMP_MAX * sizeof(*tnodes) + *total * sizeof(*nodes), GFP_KERNEL);
 	if (!tnodes)
 		return ERR_PTR(-ENOMEM);
+	nodes = (void *)&tnodes[BPF_TRAMP_MAX];
 
 	for (kind = 0; kind < BPF_TRAMP_MAX; kind++) {
 		tnodes[kind].nr_nodes = tr->progs_cnt[kind];
-		*total += tr->progs_cnt[kind];
-		nodes = tnodes[kind].nodes;
+		tnodes[kind].nodes = nodes;
 
 		hlist_for_each_entry(node, &tr->progs_hlist[kind], tramp_hlist) {
 			*ip_arg |= node->link->prog->call_get_func_ip;
@@ -768,7 +772,7 @@ again:
 		goto out;
 	}
 
-	if (size > PAGE_SIZE) {
+	if (size > BPF_TRAMP_IMAGE_MAX_SIZE) {
 		err = -E2BIG;
 		goto out;
 	}
@@ -889,22 +893,17 @@ static struct bpf_tramp_node *fsession_exit(struct bpf_tramp_node *node)
 }
 
 static int bpf_trampoline_add_prog(struct bpf_trampoline *tr,
-				   struct bpf_tramp_node *node,
-				   int cnt)
+				   struct bpf_tramp_node *node)
 {
 	enum bpf_tramp_prog_type kind;
 	struct bpf_tramp_node *node_existing, *fexit;
 	struct hlist_head *prog_list;
 
 	kind = bpf_attach_type_to_tramp(node->link->prog);
-	if (kind == BPF_TRAMP_FSESSION) {
+	if (kind == BPF_TRAMP_FSESSION)
 		prog_list = &tr->progs_hlist[BPF_TRAMP_FENTRY];
-		cnt++;
-	} else {
+	else
 		prog_list = &tr->progs_hlist[kind];
-	}
-	if (cnt >= BPF_MAX_TRAMP_LINKS)
-		return -E2BIG;
 	if (!hlist_unhashed(&node->tramp_hlist))
 		/* prog already linked */
 		return -EBUSY;
@@ -1031,7 +1030,7 @@ static int __bpf_trampoline_link_prog(struct bpf_tramp_node *node,
 		tr->extension_prog = node->link->prog;
 		return 0;
 	}
-	err = bpf_trampoline_add_prog(tr, node, cnt);
+	err = bpf_trampoline_add_prog(tr, node);
 	if (err)
 		return err;
 	err = bpf_trampoline_update(tr, true /* lock_direct_mutex */, ops, data);
@@ -1317,7 +1316,7 @@ static __always_inline u64 notrace bpf_prog_start_time(void)
 	u64 start = NO_START_TIME;
 
 	if (static_branch_unlikely(&bpf_stats_enabled_key)) {
-		start = sched_clock();
+		start = bpf_stats_clock();
 		if (unlikely(!start))
 			start = NO_START_TIME;
 	}
@@ -1342,9 +1341,7 @@ static u64 notrace __bpf_prog_enter_recur(struct bpf_prog *prog, struct bpf_tram
 {
 	rcu_read_lock_dont_migrate();
 
-	run_ctx->saved_run_ctx = bpf_set_run_ctx(&run_ctx->run_ctx);
-
-	if (unlikely(!bpf_prog_get_recursion_context(prog))) {
+	if (unlikely(!bpf_prog_enter_run_ctx(prog, &run_ctx->run_ctx))) {
 		bpf_prog_inc_misses_counter(prog);
 		if (prog->aux->recursion_detected)
 			prog->aux->recursion_detected(prog);
@@ -1353,7 +1350,7 @@ static u64 notrace __bpf_prog_enter_recur(struct bpf_prog *prog, struct bpf_tram
 	return bpf_prog_start_time();
 }
 
-static void notrace __update_prog_stats(struct bpf_prog *prog, u64 start)
+static void notrace __update_prog_stats(struct bpf_prog *prog, u64 start, u64 end)
 {
 	struct bpf_prog_stats *stats;
 	unsigned long flags;
@@ -1366,7 +1363,7 @@ static void notrace __update_prog_stats(struct bpf_prog *prog, u64 start)
 	if (start <= NO_START_TIME)
 		return;
 
-	duration = sched_clock() - start;
+	duration = end - start;
 	stats = this_cpu_ptr(prog->stats);
 	flags = u64_stats_update_begin_irqsave(&stats->syncp);
 	u64_stats_inc(&stats->cnt);
@@ -1378,17 +1375,16 @@ static __always_inline void notrace update_prog_stats(struct bpf_prog *prog,
 						      u64 start)
 {
 	if (static_branch_unlikely(&bpf_stats_enabled_key))
-		__update_prog_stats(prog, start);
+		__update_prog_stats(prog, start, bpf_stats_clock());
 }
 
 static void notrace __bpf_prog_exit_recur(struct bpf_prog *prog, u64 start,
 					  struct bpf_tramp_run_ctx *run_ctx)
 	__releases(RCU)
 {
-	bpf_reset_run_ctx(run_ctx->saved_run_ctx);
-
+	/* Before the exit, which can enable preemption: time off the CPU is not run time */
 	update_prog_stats(prog, start);
-	bpf_prog_put_recursion_context(prog);
+	bpf_prog_exit_run_ctx(prog, &run_ctx->run_ctx);
 	rcu_read_unlock_migrate();
 }
 
@@ -1401,7 +1397,7 @@ static u64 notrace __bpf_prog_enter_lsm_cgroup(struct bpf_prog *prog,
 	 */
 	rcu_read_lock_dont_migrate();
 
-	run_ctx->saved_run_ctx = bpf_set_run_ctx(&run_ctx->run_ctx);
+	bpf_set_run_ctx(&run_ctx->run_ctx);
 
 	return NO_START_TIME;
 }
@@ -1410,7 +1406,7 @@ static void notrace __bpf_prog_exit_lsm_cgroup(struct bpf_prog *prog, u64 start,
 					       struct bpf_tramp_run_ctx *run_ctx)
 	__releases(RCU)
 {
-	bpf_reset_run_ctx(run_ctx->saved_run_ctx);
+	bpf_reset_run_ctx(run_ctx->run_ctx.saved_run_ctx);
 
 	rcu_read_unlock_migrate();
 }
@@ -1422,9 +1418,7 @@ u64 notrace __bpf_prog_enter_sleepable_recur(struct bpf_prog *prog,
 	migrate_disable();
 	might_fault();
 
-	run_ctx->saved_run_ctx = bpf_set_run_ctx(&run_ctx->run_ctx);
-
-	if (unlikely(!bpf_prog_get_recursion_context(prog))) {
+	if (unlikely(!bpf_prog_enter_run_ctx(prog, &run_ctx->run_ctx))) {
 		bpf_prog_inc_misses_counter(prog);
 		if (prog->aux->recursion_detected)
 			prog->aux->recursion_detected(prog);
@@ -1436,10 +1430,8 @@ u64 notrace __bpf_prog_enter_sleepable_recur(struct bpf_prog *prog,
 void notrace __bpf_prog_exit_sleepable_recur(struct bpf_prog *prog, u64 start,
 					     struct bpf_tramp_run_ctx *run_ctx)
 {
-	bpf_reset_run_ctx(run_ctx->saved_run_ctx);
-
 	update_prog_stats(prog, start);
-	bpf_prog_put_recursion_context(prog);
+	bpf_prog_exit_run_ctx(prog, &run_ctx->run_ctx);
 	migrate_enable();
 	rcu_read_unlock_trace();
 }
@@ -1451,7 +1443,7 @@ static u64 notrace __bpf_prog_enter_sleepable(struct bpf_prog *prog,
 	migrate_disable();
 	might_fault();
 
-	run_ctx->saved_run_ctx = bpf_set_run_ctx(&run_ctx->run_ctx);
+	bpf_set_run_ctx(&run_ctx->run_ctx);
 
 	return bpf_prog_start_time();
 }
@@ -1459,7 +1451,7 @@ static u64 notrace __bpf_prog_enter_sleepable(struct bpf_prog *prog,
 static void notrace __bpf_prog_exit_sleepable(struct bpf_prog *prog, u64 start,
 					      struct bpf_tramp_run_ctx *run_ctx)
 {
-	bpf_reset_run_ctx(run_ctx->saved_run_ctx);
+	bpf_reset_run_ctx(run_ctx->run_ctx.saved_run_ctx);
 
 	update_prog_stats(prog, start);
 	migrate_enable();
@@ -1472,7 +1464,7 @@ static u64 notrace __bpf_prog_enter(struct bpf_prog *prog,
 {
 	rcu_read_lock_dont_migrate();
 
-	run_ctx->saved_run_ctx = bpf_set_run_ctx(&run_ctx->run_ctx);
+	bpf_set_run_ctx(&run_ctx->run_ctx);
 
 	return bpf_prog_start_time();
 }
@@ -1481,11 +1473,43 @@ static void notrace __bpf_prog_exit(struct bpf_prog *prog, u64 start,
 				    struct bpf_tramp_run_ctx *run_ctx)
 	__releases(RCU)
 {
-	bpf_reset_run_ctx(run_ctx->saved_run_ctx);
+	bpf_reset_run_ctx(run_ctx->run_ctx.saved_run_ctx);
 
 	update_prog_stats(prog, start);
 	rcu_read_unlock_migrate();
 }
+
+void bpf_struct_ops_update_stats(const void *func, u64 start)
+{
+	u64 end = bpf_stats_clock();
+	struct bpf_prog *prog;
+
+	guard(rcu)();
+	/* With FineIBT the first byte also belongs to aux->ksym_prefix */
+	prog = bpf_prog_ksym_find((unsigned long)func + 1);
+	if (prog)
+		__update_prog_stats(READ_ONCE(prog->aux->entry) ?: prog->aux->main_prog_aux->prog,
+				    start, end);
+}
+EXPORT_SYMBOL_GPL(bpf_struct_ops_update_stats);
+
+/* The same without a trampoline, see bpf_struct_ops_enter() */
+u64 bpf_struct_ops_enter_sleepable(struct bpf_run_ctx *run_ctx)
+{
+	rcu_read_lock_trace();
+	migrate_disable();
+	might_fault();
+	return bpf_struct_ops_enter(run_ctx);
+}
+EXPORT_SYMBOL_GPL(bpf_struct_ops_enter_sleepable);
+
+void bpf_struct_ops_exit_sleepable(const void *func, u64 start, struct bpf_run_ctx *run_ctx)
+{
+	bpf_struct_ops_exit(func, start, run_ctx);
+	migrate_enable();
+	rcu_read_unlock_trace();
+}
+EXPORT_SYMBOL_GPL(bpf_struct_ops_exit_sleepable);
 
 void notrace __bpf_tramp_enter(struct bpf_tramp_image *tr)
 {
@@ -1724,7 +1748,8 @@ static void bpf_trampoline_multi_attach_rollback(struct bpf_trampoline *tr)
 	for_each_mnode_cnt(mnode, link, link->nodes_cnt)
 
 int bpf_trampoline_multi_attach(struct bpf_prog *prog, u32 *ids,
-				struct bpf_tracing_multi_link *link)
+				struct bpf_tracing_multi_link *link,
+				struct bpf_verifier_log *log)
 {
 	struct bpf_tracing_multi_data *data = &link->data;
 	struct bpf_attach_target_info tgt_info = {};
@@ -1737,7 +1762,7 @@ int bpf_trampoline_multi_attach(struct bpf_prog *prog, u32 *ids,
 	for_each_mnode(mnode, link) {
 		rollback_cnt = i;
 
-		err = bpf_check_attach_btf_id_multi(btf, prog, ids[i], &tgt_info);
+		err = bpf_check_attach_btf_id_multi(log, btf, prog, ids[i], &tgt_info);
 		if (err)
 			goto rollback_put;
 

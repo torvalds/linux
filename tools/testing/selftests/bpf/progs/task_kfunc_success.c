@@ -352,6 +352,29 @@ int BPF_PROG(test_task_from_pid_invalid, struct task_struct *task, u64 clone_fla
 }
 
 SEC("tp_btf/task_newtask")
+int BPF_PROG(test_task_real_parent, struct task_struct *task, u64 clone_flags)
+{
+	struct task_struct *parent, *acquired;
+
+	if (!is_test_kfunc_task())
+		return 0;
+
+	parent = bpf_task_real_parent(task);
+	if (!parent || parent->pid != task->real_parent->pid) {
+		err = 1;
+		return 0;
+	}
+
+	acquired = bpf_task_acquire(parent);
+	if (acquired)
+		bpf_task_release(acquired);
+	else
+		err = 2;
+
+	return 0;
+}
+
+SEC("tp_btf/task_newtask")
 int BPF_PROG(task_kfunc_acquire_trusted_walked, struct task_struct *task, u64 clone_flags)
 {
 	struct task_struct *acquired;

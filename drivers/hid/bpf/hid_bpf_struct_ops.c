@@ -277,6 +277,23 @@ static void hid_bpf_unreg(void *kdata, struct bpf_link *link)
 	hid_put_device(hdev);
 }
 
+/*
+ * What a program returns when the kernel cancels it, which ends the program
+ * early, for example at a loop that runs out of time. The program may have
+ * rewritten part of the buffer that hid-core goes on with after 0. So every
+ * member returns an error, and the operation that it was called for fails:
+ *
+ * ->hid_rdesc_fixup()		the device keeps its own report descriptor.
+ * ->hid_device_event()		the event is dropped.
+ * ->hid_hw_request()		the request is not sent to the device, and its
+ *				caller gets the error.
+ * ->hid_hw_output_report()	the same for the output report.
+ */
+static int hid_bpf_cancelled_retval(const struct bpf_prog *prog)
+{
+	return -ECANCELED;
+}
+
 static int __hid_bpf_device_event(struct hid_bpf_ctx *ctx, enum hid_report_type type, u64 source)
 {
 	return 0;
@@ -310,6 +327,7 @@ static struct bpf_struct_ops bpf_hid_bpf_ops = {
 	.verifier_ops = &hid_bpf_verifier_ops,
 	.init = hid_bpf_ops_init,
 	.check_member = hid_bpf_ops_check_member,
+	.cancelled_retval = hid_bpf_cancelled_retval,
 	.init_member = hid_bpf_ops_init_member,
 	.reg = hid_bpf_reg,
 	.unreg = hid_bpf_unreg,

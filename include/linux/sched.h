@@ -1640,6 +1640,8 @@ struct task_struct {
 	/* Used for BPF run context */
 	struct bpf_run_ctx		*bpf_ctx;
 #endif
+	/* The state of BPF may_goto when it is not in a cpu register */
+	u64				bpf_may_goto_state;
 	/* Used by BPF for per-TASK xdp storage */
 	struct bpf_net_context		*bpf_net_context;
 

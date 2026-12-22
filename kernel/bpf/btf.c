@@ -81,12 +81,12 @@
  * but it can also refer to a later btf_type object.
  *
  * For example, to describe "const void *".  A btf_type
- * object describing "const" may refer to another btf_type
- * object describing "void *".  This type-reference is done
- * by specifying type_id:
+ * object describing a pointer may refer to another btf_type
+ * object describing "const void".  This type-reference is
+ * done by specifying type_id:
  *
- * [1] CONST (anon) type_id=2
- * [2] PTR (anon) type_id=0
+ * [1] PTR (anon) type_id=2
+ * [2] CONST (anon) type_id=0
  *
  * The above is the btf_verifier debug log:
  *   - Each line started with "[?]" is a btf_type object
@@ -281,6 +281,7 @@ struct btf {
 	char name[MODULE_NAME_LEN];
 	bool kernel_btf;
 	__u32 *base_id_map; /* map from distilled base BTF -> vmlinux BTF ids */
+	u32 *next_tag; /* see btf_link_decl_tags() */
 };
 
 enum verifier_phase {
@@ -308,6 +309,9 @@ enum resolve_mode {
 					 */
 };
 
+/* It bounds the time of the loops that compare or print names */
+#define BTF_MAX_NAME_LEN 4096
+
 #define MAX_RESOLVE_DEPTH 32
 
 struct btf_sec_info {
@@ -319,6 +323,7 @@ struct btf_verifier_env {
 	struct btf *btf;
 	u8 *visit_states;
 	struct resolve_vertex stack[MAX_RESOLVE_DEPTH];
+	unsigned long *names;	/* offsets of the strings that can be names */
 	struct bpf_verifier_log log;
 	u32 log_type_id;
 	u32 top_stack;
@@ -684,10 +689,15 @@ s32 btf_find_by_name_kind(const struct btf *btf, const char *name, u8 kind)
 				return id;
 		}
 	} else {
+		/* only the tags in BTF of a program have long names */
+		bool slow = !btf->kernel_btf && strlen(name) > KSYM_NAME_LEN;
+
 		for (id = btf_start_id(btf); id < total; id++) {
 			t = btf_type_by_id(btf, id);
 			if (BTF_INFO_KIND(t->info) != kind)
 				continue;
+			if (slow && bpf_must_abort())
+				return -EINTR;
 			tname = btf_name_by_offset(btf, t->name_off);
 			if (strcmp(tname, name) == 0)
 				return id;
@@ -912,49 +922,6 @@ const char *btf_str_by_offset(const struct btf *btf, u32 offset)
 		return &btf->strings[offset];
 
 	return NULL;
-}
-
-/* Names in BTF of Rust are not C identifiers. Allow any printable character */
-static bool btf_name_valid_identifier(const struct btf *btf, u32 offset)
-{
-	/* offset must be valid */
-	const char *src = btf_str_by_offset(btf, offset);
-	const char *src_limit;
-
-	if (!isprint(*src))
-		return false;
-
-	/* set a limit on identifier length */
-	src_limit = src + KSYM_NAME_LEN;
-	src++;
-	while (*src && src < src_limit) {
-		if (!isprint(*src))
-			return false;
-		src++;
-	}
-
-	return !*src;
-}
-
-/* Allow any printable character in DATASEC names */
-static bool btf_name_valid_section(const struct btf *btf, u32 offset)
-{
-	/* offset must be valid */
-	const char *src = btf_str_by_offset(btf, offset);
-	const char *src_limit;
-
-	if (!*src)
-		return false;
-
-	/* set a limit on identifier length */
-	src_limit = src + KSYM_NAME_LEN;
-	while (*src && src < src_limit) {
-		if (!isprint(*src))
-			return false;
-		src++;
-	}
-
-	return !*src;
 }
 
 static const char *__btf_name_by_offset(const struct btf *btf, u32 offset)
@@ -1907,6 +1874,7 @@ static void btf_free(struct btf *btf)
 	if (!btf_is_vmlinux(btf))
 		kvfree(btf->data);
 	kvfree(btf->base_id_map);
+	kvfree(btf->next_tag);
 	kfree(btf);
 }
 
@@ -1991,7 +1959,19 @@ nomem:
 static void btf_verifier_env_free(struct btf_verifier_env *env)
 {
 	kvfree(env->visit_states);
+	kvfree(env->names);
 	kfree(env);
+}
+
+/* Names in BTF of Rust are not C identifiers. Allow any printable character */
+static bool btf_name_valid(const struct btf_verifier_env *env, u32 offset)
+{
+	const struct btf *btf = env->btf;
+
+	/* offset must be valid */
+	if (offset < btf->start_str_off)
+		return *btf_str_by_offset(btf, offset);
+	return test_bit(offset - btf->start_str_off, env->names);
 }
 
 static bool env_type_is_resolve_sink(const struct btf_verifier_env *env,
@@ -2766,7 +2746,7 @@ static int btf_ref_type_check_meta(struct btf_verifier_env *env,
 	 */
 	if (BTF_INFO_KIND(t->info) == BTF_KIND_TYPEDEF) {
 		if (!t->name_off ||
-		    !btf_name_valid_identifier(env->btf, t->name_off)) {
+		    !btf_name_valid(env, t->name_off)) {
 			btf_verifier_log_type(env, t, "Invalid name");
 			return -EINVAL;
 		}
@@ -3028,7 +3008,7 @@ static s32 btf_fwd_check_meta(struct btf_verifier_env *env,
 
 	/* fwd type must have a valid name */
 	if (!t->name_off ||
-	    !btf_name_valid_identifier(env->btf, t->name_off)) {
+	    !btf_name_valid(env, t->name_off)) {
 		btf_verifier_log_type(env, t, "Invalid name");
 		return -EINVAL;
 	}
@@ -3351,7 +3331,7 @@ static s32 btf_struct_check_meta(struct btf_verifier_env *env,
 
 	/* struct type either no name or a valid one */
 	if (t->name_off &&
-	    !btf_name_valid_identifier(env->btf, t->name_off)) {
+	    !btf_name_valid(env, t->name_off)) {
 		btf_verifier_log_type(env, t, "Invalid name");
 		return -EINVAL;
 	}
@@ -3369,7 +3349,7 @@ static s32 btf_struct_check_meta(struct btf_verifier_env *env,
 
 		/* struct member either no name or a valid one */
 		if (member->name_off &&
-		    !btf_name_valid_identifier(btf, member->name_off)) {
+		    !btf_name_valid(env, member->name_off)) {
 			btf_verifier_log_member(env, t, member, "Invalid name");
 			return -EINVAL;
 		}
@@ -3636,13 +3616,45 @@ static int btf_find_kptr(const struct btf *btf, const struct btf_type *t,
 	return BTF_FIELD_FOUND;
 }
 
+/* For BTF of programs: next_tag[type] -> its first tag, next_tag[tag] -> its next tag, ... 0 */
+static int btf_link_decl_tags(struct btf *btf)
+{
+	u32 i;
+
+	btf->next_tag = kvcalloc(btf->nr_types, sizeof(u32), GFP_KERNEL | __GFP_NOWARN);
+	if (!btf->next_tag)
+		return -ENOMEM;
+	for (i = btf->nr_types; --i;) {
+		if (!btf_type_is_decl_tag(btf->types[i]))
+			continue;
+		btf->next_tag[i] = btf->next_tag[btf->types[i]->type];
+		btf->next_tag[btf->types[i]->type] = i;
+	}
+	return 0;
+}
+
+static int btf_type_ptr_cmp(const void *a, const void *b)
+{
+	return cmp_int(*(void **)a, *(void **)b);
+}
+
+/* last_id is 0 for the first tag */
 int btf_find_next_decl_tag(const struct btf *btf, const struct btf_type *pt,
 			   int comp_idx, const char *tag_key, int last_id)
 {
+	int i = last_id ?: btf_named_start_id(btf, false) - 1, n = btf_nr_types(btf);
 	int len = strlen(tag_key);
-	int i, n;
+	struct btf_type **p;
 
-	for (i = last_id + 1, n = btf_nr_types(btf); i < n; i++) {
+	if (btf->next_tag && !last_id) {
+		/* the types are in the order of their ids in btf->data */
+		p = bsearch(&pt, btf->types + 1, n - 1, sizeof(*p), btf_type_ptr_cmp);
+		if (!p)
+			return -ENOENT;
+		i = p - btf->types;
+	}
+
+	while ((i = btf->next_tag ? btf->next_tag[i] ?: n : i + 1) < n) {
 		const struct btf_type *t = btf_type_by_id(btf, i);
 
 		if (!btf_type_is_decl_tag(t))
@@ -3665,8 +3677,7 @@ const char *btf_find_decl_tag_value(const struct btf *btf, const struct btf_type
 	const struct btf_type *t;
 	int len, id;
 
-	id = btf_find_next_decl_tag(btf, pt, comp_idx, tag_key,
-				    btf_named_start_id(btf, false) - 1);
+	id = btf_find_next_decl_tag(btf, pt, comp_idx, tag_key, 0);
 	if (id < 0)
 		return ERR_PTR(id);
 
@@ -3680,6 +3691,36 @@ const char *btf_find_decl_tag_value(const struct btf *btf, const struct btf_type
 		return ERR_PTR(-EEXIST);
 
 	return value;
+}
+
+/*
+ * The value of the decl tag "<tag_key><value>" on a function of the kernel or of
+ * a module. The build sorts their BTF by name: the tags with one key are
+ * neighbours, and so are those with one value.
+ *
+ * Only the own types of btf are searched, not its base. With the BTF of a module
+ * func_id can be a FUNC of vmlinux: it stands for the function of that name in the
+ * module. What the build found in the code of vmlinux is not true for it.
+ */
+const char *btf_find_func_tag_value(const struct btf *btf, u32 func_id, const char *tag_key)
+{
+	int id, n = btf_nr_types(btf), len = strlen(tag_key);
+	const char *name = NULL;
+	u32 name_off = 0;
+
+	for (id = btf_find_by_name_kind_bsearch(btf, tag_key); id < n; id++) {
+		const struct btf_type *t = btf_type_by_id(btf, id);
+
+		if (t->name_off != name_off) {
+			name_off = t->name_off;
+			name = btf_name_by_offset(btf, name_off);
+			if (strncmp(name, tag_key, len))
+				break;
+		}
+		if (t->type == func_id && btf_type_is_decl_tag(t))
+			return name + len;
+	}
+	return NULL;
 }
 
 static int
@@ -3773,106 +3814,106 @@ end:
 	return type;
 }
 
-/* Repeat a number of fields for a specified number of times.
+/*
+ * A walk over the members of a type and of the structs in it. A struct is entered once.
+ * The next member of that type gets a copy of the fields that were found:
  *
- * Copy the fields starting from the first field and repeat them for
- * repeat_cnt times. The fields are repeated by adding the offset of each
- * field with
- *   (i + 1) * elem_size
- * where i is the repeat index and elem_size is the size of an element.
+ *   struct in  { kptr p; };
+ *   struct out { struct in a; long x; struct in b[2]; };
+ *                enter 'in'           copy from a, twice
  */
-static int btf_repeat_fields(struct btf_field_info *info, int info_cnt,
-			     u32 field_cnt, u32 repeat_cnt, u32 elem_size)
+struct btf_field_walk {
+	struct btf_field_info *info;
+	u32 cnt;
+	u32 field_mask;
+	u32 seen_mask;
+	struct btf_field_scope {
+		const struct btf_type *t;
+		u32 off;	/* in the outer type */
+		u32 nelems;
+		u32 first;	/* its fields in 'info' */
+		u32 cnt;
+		u32 next;	/* member to look at */
+		u32 parent;
+	} *scopes;
+	u32 scope;		/* the current one */
+	struct bpf_index index;	/* address of the type -> scope */
+};
+
+/* An allocated object has 4096 bytes at most */
+#define BTF_OBJ_FIELDS_MAX (SZ_4K / sizeof(u64))
+
+static int btf_add_field(struct btf_field_walk *w, struct btf_field_info info)
 {
-	u32 i, j, total_cnt, total_repeats;
-	u32 cur;
+	struct btf_field_info *last = w->cnt ? &w->info[w->cnt - 1] : NULL;
 
-	/* Ensure not repeating fields that should not be repeated. */
-	for (i = 0; i < field_cnt; i++) {
-		switch (info[i].type) {
-		case BPF_KPTR_UNREF:
-		case BPF_KPTR_REF:
-		case BPF_KPTR_PERCPU:
-		case BPF_UPTR:
-		case BPF_LIST_HEAD:
-		case BPF_RB_ROOT:
-			break;
-		default:
-			return -EINVAL;
-		}
-	}
-
-	if (check_add_overflow(repeat_cnt, 1, &total_repeats) ||
-	    check_mul_overflow(field_cnt, total_repeats, &total_cnt) ||
-	    total_cnt > (u32)info_cnt)
-		return -E2BIG;
-
-	cur = field_cnt;
-	for (i = 0; i < repeat_cnt; i++) {
-		memcpy(&info[cur], &info[0], field_cnt * sizeof(info[0]));
-		for (j = 0; j < field_cnt; j++)
-			info[cur++].off += (i + 1) * elem_size;
-	}
-
+	if (last && info.off < last->off + btf_field_type_size(last->type))
+		return -EEXIST;
+	if ((w->field_mask & BPF_GRAPH_NODE) && w->cnt == BTF_OBJ_FIELDS_MAX)
+		return -EFBIG;
+	if (bpf_must_abort())
+		return -EINTR;
+	if (!bpf_table_next(w->info, w->cnt))
+		return -ENOMEM;
+	w->info[w->cnt++] = info;
 	return 0;
 }
 
-static int btf_find_struct_field(const struct btf *btf,
-				 const struct btf_type *t, u32 field_mask,
-				 struct btf_field_info *info, int info_cnt,
-				 u32 level, u32 *seen_mask);
-
-/* Find special fields in the struct type of a field.
- *
- * This function is used to find fields of special types that is not a
- * global variable or a direct field of a struct type. It also handles the
- * repetition if it is the element type of an array.
- */
-static int btf_find_nested_struct(const struct btf *btf, const struct btf_type *t,
-				  u32 off, u32 nelems,
-				  u32 field_mask, struct btf_field_info *info,
-				  int info_cnt, u32 level, u32 *seen_mask)
+/* Copy 'cnt' fields from 'first' on to 'nelems' elements. The first copy is 'by' bytes off. */
+static int btf_repeat_fields(struct btf_field_walk *w, u32 first, u32 cnt, u32 by,
+			     u32 nelems, u32 elem_size, bool array)
 {
-	int ret, err, i;
+	struct btf_field_info info;
+	u32 i, j;
+	int err;
 
-	level++;
-	if (level >= MAX_RESOLVE_DEPTH)
-		return -E2BIG;
-
-	ret = btf_find_struct_field(btf, t, field_mask, info, info_cnt, level, seen_mask);
-
-	if (ret <= 0)
-		return ret;
-
-	/* Shift the offsets of the nested struct fields to the offsets
-	 * related to the container.
-	 */
-	for (i = 0; i < ret; i++)
-		info[i].off += off;
-
-	if (nelems > 1) {
-		err = btf_repeat_fields(info, info_cnt, ret, nelems - 1, t->size);
-		if (err == 0)
-			ret *= nelems;
-		else
-			ret = err;
+	for (i = 0; i < nelems && cnt; i++, by += elem_size) {
+		for (j = first; j < first + cnt; j++) {
+			info = w->info[j];
+			info.off += by;
+			if (array && !(info.type & (BPF_KPTR | BPF_UPTR | BPF_GRAPH_ROOT)))
+				return -EINVAL;
+			if (info.type & w->seen_mask)
+				return -E2BIG;
+			err = btf_add_field(w, info);
+			if (err)
+				return err;
+		}
 	}
+	return 0;
+}
 
-	return ret;
+static int btf_enter_struct(struct btf_field_walk *w, const struct btf_type *t, u32 off, u32 nelems)
+{
+	int i = bpf_index_find(&w->index, (unsigned long)t);
+	struct btf_field_scope *s;
+
+	if (i >= 0) {
+		s = &w->scopes[i];
+		return btf_repeat_fields(w, s->first, s->cnt, off - s->off, nelems, t->size,
+					 nelems > 1);
+	}
+	i = w->index.cnt;
+	s = bpf_table_next(w->scopes, i);
+	if (!s || bpf_index_add(&w->index, (unsigned long)t, i))
+		return -ENOMEM;
+	*s = (struct btf_field_scope){
+		.t = t, .off = off, .nelems = nelems, .first = w->cnt, .parent = w->scope,
+	};
+	w->scope = i;
+	return 0;
 }
 
 static int btf_find_field_one(const struct btf *btf,
 			      const struct btf_type *var,
 			      const struct btf_type *var_type,
 			      int var_idx,
-			      u32 off, u32 expected_size,
-			      u32 field_mask, u32 *seen_mask,
-			      struct btf_field_info *info, int info_cnt,
-			      u32 level)
+			      u32 base, u32 off, u32 expected_size,
+			      struct btf_field_walk *w)
 {
 	int ret, align, sz, field_type;
-	struct btf_field_info tmp;
 	const struct btf_array *array;
+	struct btf_field_info info;
 	u32 i, nelems = 1;
 
 	/* Walk into array types to find the element type and the number of
@@ -3889,15 +3930,13 @@ static int btf_find_field_one(const struct btf *btf,
 		return 0;
 
 	field_type = btf_get_field_type(btf, var_type,
-					field_mask, seen_mask, &align, &sz);
+					w->field_mask, &w->seen_mask, &align, &sz);
 	/* Look into variables of struct types */
 	if (!field_type && __btf_type_is_struct(var_type)) {
 		sz = var_type->size;
 		if (expected_size && expected_size != sz * nelems)
 			return 0;
-		ret = btf_find_nested_struct(btf, var_type, off, nelems, field_mask,
-					     &info[0], info_cnt, level, seen_mask);
-		return ret;
+		return btf_enter_struct(w, var_type, base + off, nelems);
 	}
 
 	if (field_type == 0)
@@ -3909,6 +3948,7 @@ static int btf_find_field_one(const struct btf *btf,
 		return 0;
 	if (off % align)
 		return 0;
+	off += base;
 
 	switch (field_type) {
 	case BPF_SPIN_LOCK:
@@ -3920,8 +3960,7 @@ static int btf_find_field_one(const struct btf *btf,
 	case BPF_REFCOUNT:
 	case BPF_TASK_WORK:
 	case BPF_RCU_HEAD:
-		ret = btf_find_struct(btf, var_type, off, sz, field_type,
-				      info_cnt ? &info[0] : &tmp);
+		ret = btf_find_struct(btf, var_type, off, sz, field_type, &info);
 		if (ret < 0)
 			return ret;
 		break;
@@ -3929,17 +3968,14 @@ static int btf_find_field_one(const struct btf *btf,
 	case BPF_KPTR_REF:
 	case BPF_KPTR_PERCPU:
 	case BPF_UPTR:
-		ret = btf_find_kptr(btf, var_type, off, sz,
-				    info_cnt ? &info[0] : &tmp, field_mask);
+		ret = btf_find_kptr(btf, var_type, off, sz, &info, w->field_mask);
 		if (ret < 0)
 			return ret;
 		break;
 	case BPF_LIST_HEAD:
 	case BPF_RB_ROOT:
 		ret = btf_find_graph_root(btf, var, var_type,
-					  var_idx, off, sz,
-					  info_cnt ? &info[0] : &tmp,
-					  field_type);
+					  var_idx, off, sz, &info, field_type);
 		if (ret < 0)
 			return ret;
 		break;
@@ -3949,81 +3985,51 @@ static int btf_find_field_one(const struct btf *btf,
 
 	if (ret == BTF_FIELD_IGNORE)
 		return 0;
-	if (!info_cnt)
-		return -E2BIG;
-	if (nelems > 1) {
-		ret = btf_repeat_fields(info, info_cnt, 1, nelems - 1, sz);
-		if (ret < 0)
-			return ret;
-	}
-	return nelems;
-}
-
-static int btf_find_struct_field(const struct btf *btf,
-				 const struct btf_type *t, u32 field_mask,
-				 struct btf_field_info *info, int info_cnt,
-				 u32 level, u32 *seen_mask)
-{
-	int ret, idx = 0;
-	const struct btf_member *member;
-	u32 i, off;
-
-	for_each_member(i, t, member) {
-		const struct btf_type *member_type = btf_type_by_id(btf,
-								    member->type);
-
-		off = __btf_member_bit_offset(t, member);
-		if (off % 8)
-			/* valid C code cannot generate such BTF */
-			return -EINVAL;
-		off /= 8;
-
-		ret = btf_find_field_one(btf, t, member_type, i,
-					 off, 0,
-					 field_mask, seen_mask,
-					 &info[idx], info_cnt - idx, level);
-		if (ret < 0)
-			return ret;
-		idx += ret;
-	}
-	return idx;
-}
-
-static int btf_find_datasec_var(const struct btf *btf, const struct btf_type *t,
-				u32 field_mask, struct btf_field_info *info,
-				int info_cnt, u32 level, u32 *seen_mask)
-{
-	int ret, idx = 0;
-	const struct btf_var_secinfo *vsi;
-	u32 i, off;
-
-	for_each_vsi(i, t, vsi) {
-		const struct btf_type *var = btf_type_by_id(btf, vsi->type);
-		const struct btf_type *var_type = btf_type_by_id(btf, var->type);
-
-		off = vsi->offset;
-		ret = btf_find_field_one(btf, var, var_type, -1, off, vsi->size,
-					 field_mask, seen_mask,
-					 &info[idx], info_cnt - idx,
-					 level);
-		if (ret < 0)
-			return ret;
-		idx += ret;
-	}
-	return idx;
+	return btf_add_field(w, info) ?:
+	       btf_repeat_fields(w, w->cnt - 1, 1, sz, nelems - 1, sz, true);
 }
 
 static int btf_find_field(const struct btf *btf, const struct btf_type *t,
-			  u32 field_mask, struct btf_field_info *info,
-			  int info_cnt)
+			  struct btf_field_walk *w)
 {
-	u32 seen_mask = 0;
+	const struct btf_var_secinfo *vsi;
+	const struct btf_member *member;
+	struct btf_field_scope *s;
+	const struct btf_type *var;
+	u32 i, off;
+	int err;
 
-	if (__btf_type_is_struct(t))
-		return btf_find_struct_field(btf, t, field_mask, info, info_cnt, 0, &seen_mask);
-	else if (btf_type_is_datasec(t))
-		return btf_find_datasec_var(btf, t, field_mask, info, info_cnt, 0, &seen_mask);
-	return -EINVAL;
+	if (!__btf_type_is_struct(t) && !btf_type_is_datasec(t))
+		return -EINVAL;
+
+	for (err = btf_enter_struct(w, t, 0, 1); !err;) {
+		if (bpf_must_abort())
+			return -EINTR;
+		s = &w->scopes[w->scope];
+		i = s->next++;
+		if (i == btf_type_vlen(s->t)) {
+			if (!w->scope)
+				break;
+			s->cnt = w->cnt - s->first;
+			w->scope = s->parent;
+			err = btf_repeat_fields(w, s->first, s->cnt, s->t->size, s->nelems - 1,
+						s->t->size, true);
+		} else if (btf_type_is_datasec(s->t)) {
+			vsi = btf_type_var_secinfo(s->t) + i;
+			var = btf_type_by_id(btf, vsi->type);
+			err = btf_find_field_one(btf, var, btf_type_by_id(btf, var->type), -1,
+						 0, vsi->offset, vsi->size, w);
+		} else {
+			member = btf_type_member(s->t) + i;
+			off = __btf_member_bit_offset(s->t, member);
+			if (off % 8)
+				/* valid C code cannot generate such BTF */
+				return -EINVAL;
+			err = btf_find_field_one(btf, s->t, btf_type_by_id(btf, member->type), i,
+						 s->off, off / 8, 0, w);
+		}
+	}
+	return err;
 }
 
 /* Callers have to ensure the life cycle of btf if it is program BTF */
@@ -4134,6 +4140,8 @@ static int btf_parse_graph_root(const struct btf *btf,
 	 * verify its type.
 	 */
 	for_each_member(i, t, member) {
+		if (bpf_must_abort())
+			return -EINTR;
 		if (strcmp(info->graph_root.node_name,
 			   __btf_name_by_offset(btf, member->name_off)))
 			continue;
@@ -4175,37 +4183,29 @@ static int btf_parse_rb_root(const struct btf *btf, struct btf_field *field,
 					    __alignof__(struct bpf_rb_node));
 }
 
-static int btf_field_cmp(const void *_a, const void *_b, const void *priv)
-{
-	const struct btf_field *a = (const struct btf_field *)_a;
-	const struct btf_field *b = (const struct btf_field *)_b;
-
-	if (a->offset < b->offset)
-		return -1;
-	else if (a->offset > b->offset)
-		return 1;
-	return 0;
-}
-
 struct btf_record *btf_parse_fields(const struct btf *btf, const struct btf_type *t,
 				    u32 field_mask, u32 value_size)
 {
-	struct btf_field_info info_arr[BTF_FIELDS_MAX];
-	u32 next_off = 0, field_type_size;
+	struct btf_field_info *info_arr __free(kvfree) = NULL;
+	struct btf_field_walk w = { .field_mask = field_mask };
+	u32 field_type_size;
 	struct btf_record *rec;
 	int ret, i, cnt;
 
-	ret = btf_find_field(btf, t, field_mask, info_arr, ARRAY_SIZE(info_arr));
+	ret = btf_find_field(btf, t, &w);
+	kvfree(w.scopes);
+	kvfree(w.index.slots);
+	info_arr = w.info;
 	if (ret < 0)
 		return ERR_PTR(ret);
-	if (!ret)
+	if (!w.cnt)
 		return NULL;
 
-	cnt = ret;
+	cnt = w.cnt;
 	/* This needs to be kzalloc to zero out padding and unused fields, see
 	 * comment in btf_record_equal.
 	 */
-	rec = kzalloc_flex(*rec, fields, cnt, GFP_KERNEL_ACCOUNT | __GFP_NOWARN);
+	rec = kvzalloc_flex(*rec, fields, cnt, BPF_VERIFIER_GFP);
 	if (!rec)
 		return ERR_PTR(-ENOMEM);
 
@@ -4223,11 +4223,10 @@ struct btf_record *btf_parse_fields(const struct btf *btf, const struct btf_type
 			ret = -EFAULT;
 			goto end;
 		}
-		if (info_arr[i].off < next_off) {
-			ret = -EEXIST;
+		if (bpf_must_abort()) {
+			ret = -EINTR;
 			goto end;
 		}
-		next_off = info_arr[i].off + field_type_size;
 
 		rec->field_mask |= info_arr[i].type;
 		rec->fields[i].offset = info_arr[i].off;
@@ -4315,9 +4314,6 @@ struct btf_record *btf_parse_fields(const struct btf *btf, const struct btf_type
 		ret = -EINVAL;
 		goto end;
 	}
-
-	sort_r(rec->fields, rec->cnt, sizeof(struct btf_field), btf_field_cmp,
-	       NULL, rec);
 
 	return rec;
 end:
@@ -4624,7 +4620,7 @@ static s32 btf_enum_check_meta(struct btf_verifier_env *env,
 
 	/* enum type either no name or a valid one */
 	if (t->name_off &&
-	    !btf_name_valid_identifier(env->btf, t->name_off)) {
+	    !btf_name_valid(env, t->name_off)) {
 		btf_verifier_log_type(env, t, "Invalid name");
 		return -EINVAL;
 	}
@@ -4640,7 +4636,7 @@ static s32 btf_enum_check_meta(struct btf_verifier_env *env,
 
 		/* enum member must have a valid name */
 		if (!enums[i].name_off ||
-		    !btf_name_valid_identifier(btf, enums[i].name_off)) {
+		    !btf_name_valid(env, enums[i].name_off)) {
 			btf_verifier_log_type(env, t, "Invalid name");
 			return -EINVAL;
 		}
@@ -4750,7 +4746,7 @@ static s32 btf_enum64_check_meta(struct btf_verifier_env *env,
 
 	/* enum type either no name or a valid one */
 	if (t->name_off &&
-	    !btf_name_valid_identifier(env->btf, t->name_off)) {
+	    !btf_name_valid(env, t->name_off)) {
 		btf_verifier_log_type(env, t, "Invalid name");
 		return -EINVAL;
 	}
@@ -4766,7 +4762,7 @@ static s32 btf_enum64_check_meta(struct btf_verifier_env *env,
 
 		/* enum member must have a valid name */
 		if (!enums[i].name_off ||
-		    !btf_name_valid_identifier(btf, enums[i].name_off)) {
+		    !btf_name_valid(env, enums[i].name_off)) {
 			btf_verifier_log_type(env, t, "Invalid name");
 			return -EINVAL;
 		}
@@ -4841,7 +4837,13 @@ static s32 btf_loc_param_check_meta(struct btf_verifier_env *env,
 		return -EINVAL;
 	}
 
-	if (t->name_off) {
+	/*
+	 * Only an address can have a name, it's the section the address
+	 * is relative to.
+	 */
+	if (t->name_off &&
+	    (!(p->flags & BTF_LOC_PARAM_ADDR) ||
+	     !btf_name_valid(env, t->name_off))) {
 		btf_verifier_log_type(env, t, "Invalid name");
 		return -EINVAL;
 	}
@@ -4870,6 +4872,14 @@ static s32 btf_loc_param_check_meta(struct btf_verifier_env *env,
 			goto invalid_vlen;
 		/* Ensure size/vlen are consistent */
 		if (vlen != (size > sizeof(__u32) ? 2 : 1))
+			goto invalid_vlen;
+		break;
+	case BTF_LOC_PARAM_CONST | BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_DEREF:
+		/*
+		 * The size is the size of the value stored at the address,
+		 * so it does not determine the vlen of the address.
+		 */
+		if (vlen > 2)
 			goto invalid_vlen;
 		break;
 	case BTF_LOC_PARAM_REG:
@@ -5056,7 +5066,7 @@ static s32 btf_locsec_check_meta(struct btf_verifier_env *env,
 	}
 
 	if (!t->name_off ||
-	    !btf_name_valid_section(env->btf, t->name_off)) {
+	    !btf_name_valid(env, t->name_off)) {
 		btf_verifier_log_type(env, t, "Invalid name");
 		return -EINVAL;
 	}
@@ -5248,7 +5258,7 @@ static s32 btf_func_check_meta(struct btf_verifier_env *env,
 			       u32 meta_left)
 {
 	if (!t->name_off ||
-	    !btf_name_valid_identifier(env->btf, t->name_off)) {
+	    !btf_name_valid(env, t->name_off)) {
 		btf_verifier_log_type(env, t, "Invalid name");
 		return -EINVAL;
 	}
@@ -5317,7 +5327,7 @@ static s32 btf_var_check_meta(struct btf_verifier_env *env,
 	}
 
 	if (!t->name_off ||
-	    !btf_name_valid_identifier(env->btf, t->name_off)) {
+	    !btf_name_valid(env, t->name_off)) {
 		btf_verifier_log_type(env, t, "Invalid name");
 		return -EINVAL;
 	}
@@ -5383,7 +5393,7 @@ static s32 btf_datasec_check_meta(struct btf_verifier_env *env,
 	}
 
 	if (!t->name_off ||
-	    !btf_name_valid_section(env->btf, t->name_off)) {
+	    !btf_name_valid(env, t->name_off)) {
 		btf_verifier_log_type(env, t, "Invalid name");
 		return -EINVAL;
 	}
@@ -5770,7 +5780,7 @@ static int btf_func_proto_check(struct btf_verifier_env *env,
 
 		if (args[i].name_off &&
 		    (!btf_name_offset_valid(btf, args[i].name_off) ||
-		     !btf_name_valid_identifier(btf, args[i].name_off))) {
+		     !btf_name_valid(env, args[i].name_off))) {
 			btf_verifier_log_type(env, t,
 					      "Invalid arg#%u", i + 1);
 			return -EINVAL;
@@ -6003,6 +6013,22 @@ static int btf_check_all_types(struct btf_verifier_env *env)
 		return err;
 
 	env->phase++;
+	/*
+	 * Structs and arrays go first. A walk from a pointer stops at them and hides this loop:
+	 *   ptr -> typedef -> array -+
+	 *             ^--------------+
+	 */
+	for (i = btf->base_btf ? 0 : 1; i < btf->nr_types; i++) {
+		type_id = btf->start_id + i;
+		t = btf_type_by_id(btf, type_id);
+
+		if ((btf_type_is_struct(t) || btf_type_is_array(t)) &&
+		    !env_type_is_resolved(env, type_id)) {
+			err = btf_resolve(env, t, type_id);
+			if (err)
+				return err;
+		}
+	}
 	for (i = btf->base_btf ? 0 : 1; i < btf->nr_types; i++) {
 		type_id = btf->start_id + i;
 		t = btf_type_by_id(btf, type_id);
@@ -6053,6 +6079,7 @@ static int btf_parse_str_sec(struct btf_verifier_env *env)
 	const struct btf_header *hdr;
 	struct btf *btf = env->btf;
 	const char *start, *end;
+	u32 i, len = 0;
 
 	hdr = &btf->hdr;
 	start = btf->nohdr_data + hdr->str_off;
@@ -6075,6 +6102,21 @@ static int btf_parse_str_sec(struct btf_verifier_env *env)
 	if (!btf->base_btf && start[0]) {
 		btf_verifier_log(env, "Invalid string section");
 		return -EINVAL;
+	}
+
+	/* many names can share one long string: look at each byte once */
+	kvfree(env->names);
+	env->names = kvcalloc(BITS_TO_LONGS(hdr->str_len), sizeof(long),
+			      GFP_KERNEL | __GFP_NOWARN);
+	if (!env->names)
+		return -ENOMEM;
+	for (i = hdr->str_len; i--;) {
+		if (!start[i])
+			len = 0;
+		else if (!isprint(start[i]))
+			len = BTF_MAX_NAME_LEN;
+		else if (len++ < BTF_MAX_NAME_LEN)
+			__set_bit(i, env->names);
 	}
 
 	return 0;
@@ -6308,6 +6350,10 @@ btf_parse_struct_metas(struct bpf_verifier_log *log, struct btf *btf)
 			ret = -EINVAL;
 			goto free_aof;
 		}
+		if (bpf_must_abort()) {
+			ret = -EINTR;
+			goto free_aof;
+		}
 
 		ret = btf_find_kptr(btf, t, 0, 0, &tmp, BPF_KPTR);
 		if (ret != BTF_FIELD_FOUND)
@@ -6365,6 +6411,9 @@ btf_parse_struct_metas(struct bpf_verifier_log *log, struct btf *btf)
 		record = btf_parse_fields(btf, t, BPF_SPIN_LOCK | BPF_RES_SPIN_LOCK | BPF_LIST_HEAD | BPF_LIST_NODE |
 						  BPF_RB_ROOT | BPF_RB_NODE | BPF_REFCOUNT |
 						  BPF_KPTR, t->size);
+		/* It cannot be allocated. A map has its own record. */
+		if (record == ERR_PTR(-EFBIG))
+			continue;
 		/* The record cannot be unset, treat it as an error if so */
 		if (IS_ERR_OR_NULL(record)) {
 			ret = PTR_ERR_OR_ZERO(record) ?: -EFAULT;
@@ -6491,7 +6540,7 @@ static struct btf *btf_parse(const union bpf_attr *attr, bpfptr_t uattr,
 	if (err)
 		goto errout;
 
-	err = btf_parse_type_sec(env);
+	err = btf_parse_type_sec(env) ?: btf_link_decl_tags(btf);
 	if (err)
 		goto errout;
 
@@ -7464,6 +7513,12 @@ static const struct bpf_raw_tp_null_args raw_tp_null_args[] = {
 	{ "neigh_update", 0x10 },
 	/* snd_firewire_lib */
 	{ "amdtp_packet", 0x100 },
+	/* These fire after a callback that can free the argument */
+	{ "qdisc_enqueue", 0x400 },
+	{ "net_dev_xmit", 0x4 },
+	{ "workqueue_execute_end", 0x4 },
+	{ "timer_expire_exit", 0x4 },
+	{ "hrtimer_expire_exit", 0x4 },
 };
 
 u64 btf_raw_tp_null_mask(const struct bpf_prog *prog)
@@ -7546,9 +7601,6 @@ bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 			t = btf_type_by_id(btf, t->type);
 			break;
 		case BPF_MODIFY_RETURN:
-			/* For now the BPF_MODIFY_RETURN can only be attached to
-			 * functions that return an int.
-			 */
 			if (!t)
 				return false;
 
@@ -7587,7 +7639,14 @@ bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 		return false;
 	}
 
-	if (size != sizeof(u64)) {
+	/*
+	 * CO-RE relocates __bpf_md_ptr() iter ctx loads to sizeof(void *) on
+	 * 32-bit kernels; non-sign-extending loads zero-extend cleanly.
+	 */
+	if (size != sizeof(u64) &&
+	    !(prog->type == BPF_PROG_TYPE_TRACING &&
+	      prog->expected_attach_type == BPF_TRACE_ITER &&
+	      size == sizeof(void *) && !info->is_ldsx)) {
 		bpf_log(log, "func '%s' size %d must be 8\n",
 			tname, size);
 		return false;
@@ -7625,6 +7684,13 @@ bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 	if (!btf_type_is_struct_ptr(btf, t))
 		return true;
 
+	/*
+	 * An __iomem pointer holds the address of a device register. A load
+	 * through it would read the device, so treat it as a scalar too.
+	 */
+	if (btf_ptr_has_type_tag(btf, t, "iomem"))
+		return true;
+
 	/* this is a pointer to another type */
 	for (i = 0; i < prog->aux->ctx_arg_info_size; i++) {
 		const struct bpf_ctx_arg_aux *ctx_arg_info = &prog->aux->ctx_arg_info[i];
@@ -7638,7 +7704,7 @@ bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 			info->reg_type = ctx_arg_info->reg_type;
 			info->btf = ctx_arg_info->btf ? : btf_vmlinux;
 			info->btf_id = ctx_arg_info->btf_id;
-			info->ref_id = ctx_arg_info->ref_id;
+			info->ref_arg = ctx_arg_info->ref_arg;
 			return true;
 		}
 	}
@@ -7673,7 +7739,10 @@ bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 			/* Is the current arg IS_ERR? */
 			if (raw_tp_null_args[i].mask & (0x2ULL << (arg * 4)))
 				ptr_err_raw_tp = true;
-			/* It can be NULL, and programs that do not check it have to load */
+			/*
+			 * It can be NULL or freed, and programs that read it
+			 * have to load
+			 */
 			if (raw_tp_null_args[i].mask & (0x4ULL << (arg * 4)))
 				info->reg_type = PTR_TO_BTF_ID | PTR_UNTRUSTED;
 			break;
@@ -8014,6 +8083,14 @@ error:
 				return -EACCES;
 			}
 
+			/*
+			 * An __iomem pointer holds the address of a device
+			 * register. A load through it would read the device, so
+			 * hand out a scalar, which cannot be followed.
+			 */
+			if (btf_ptr_has_type_tag(btf, mtype, "iomem"))
+				return WALK_SCALAR;
+
 			err = btf_type_tag_walk(btf, &ctx, walk_type_tags,
 						ARRAY_SIZE(walk_type_tags));
 			if (err) {
@@ -8122,12 +8199,15 @@ int btf_struct_access(struct bpf_verifier_log *log,
 		if (!meta)
 			break;
 		rec = meta->record;
-		for (i = 0; i < rec->cnt; i++) {
+		for (i = btf_record_first_field(rec, min_off); i < rec->cnt; i++) {
 			struct btf_field *field = &rec->fields[i];
 			u32 offset = field->offset;
 			/* An access at 'lo' or above ends after the start of the field. */
 			s64 lo = max(min_off, (s64)offset - size + 1);
 
+			/* The fields are sorted: the next ones are out of reach too. */
+			if (lo > max_off)
+				break;
 			/* Round up to min_off + k * step. The step is never 0. */
 			lo += imod(min_off - lo, reg->step);
 			if (lo <= max_off && lo < offset + field->size) {
@@ -8394,6 +8474,8 @@ int btf_distill_func_proto(struct bpf_verifier_log *log,
 	}
 	m->ret_size = ret;
 	m->ret_flags = __get_type_fmodel_flags(t);
+	if (ret == 1 && btf_type_is_int(t) && (btf_int_encoding(t) & BTF_INT_BOOL))
+		m->ret_flags |= BTF_FMODEL_BOOL_RET;
 
 	for (i = 0; i < nargs; i++) {
 		if (i == nargs - 1 && args[i].type == 0) {
@@ -8671,8 +8753,8 @@ static int btf_scan_decl_tags(struct bpf_verifier_env *env,
 			      const struct btf_type *fn_t,
 			      u32 arg_idx, bool is_global, u32 *tags)
 {
-	int id = btf_named_start_id(btf, false) - 1;
 	const char tag_key[] = "arg:";
+	int id = 0;
 	static const struct {
 		const char *tag_value;
 		enum btf_arg_tag arg_tag;
@@ -8741,6 +8823,8 @@ static void btf_scan_type_tags(const struct btf *btf, u32 type_id, u32 *tags)
 static int btf_validate_return_type(struct bpf_verifier_env *env, struct btf *btf,
 		const struct btf_type *t, int subprog, bool is_global)
 {
+	bool main = bpf_subprog_is_main(env, subprog);
+
 	t = btf_type_skip_modifiers(btf, t->type, NULL);
 
 	/*
@@ -8748,7 +8832,7 @@ static int btf_validate_return_type(struct bpf_verifier_env *env, struct btf *bt
 	 * General arena variables are not allowed, since it makes no sense to return by value
 	 * a variable that's on the heap in the first place.
 	 */
-	if (subprog && btf_type_is_arena_ptr(btf, t))
+	if (!main && btf_type_is_arena_ptr(btf, t))
 		return 0;
 
 	/* We always accept void or scalars. */
@@ -8768,10 +8852,10 @@ static int btf_validate_return_type(struct bpf_verifier_env *env, struct btf *bt
 		 * back into. A local function is verified inline, so its caller
 		 * receives the real register state and any member is fine.
 		 */
-		bool local_func = subprog && !is_global;
+		bool local_func = !main && !is_global;
 		u32 member_kinds = BTF_MEMBER_SCALAR;
 
-		if (subprog)
+		if (!main)
 			member_kinds |= BTF_MEMBER_ARENA_PTR;
 
 		if (local_func || btf_struct_is_composed_of(env, btf, t, member_kinds))
@@ -8782,8 +8866,7 @@ static int btf_validate_return_type(struct bpf_verifier_env *env, struct btf *bt
 }
 
 static int btf_check_arg_slots(struct bpf_verifier_log *log, const char *tname,
-			       bool is_global, u32 slot_cnt,
-			       struct bpf_subprog_info *sub)
+			       bool is_global, u32 slot_cnt)
 {
 	if (slot_cnt <= MAX_BPF_FUNC_REG_ARGS)
 		return 0;
@@ -8795,12 +8878,7 @@ static int btf_check_arg_slots(struct bpf_verifier_log *log, const char *tname,
 			tname, slot_cnt, MAX_BPF_FUNC_REG_ARGS);
 		return -EINVAL;
 	}
-	if (!bpf_jit_supports_stack_args()) {
-		bpf_log(log, "JIT does not support function %s() with %d argument slots\n",
-			tname, slot_cnt);
-		return -EFAULT;
-	}
-	sub->stack_arg_cnt = slot_cnt - MAX_BPF_FUNC_REG_ARGS;
+	/* The code of a static function tells which stack arguments it takes */
 	return 0;
 }
 
@@ -8867,13 +8945,15 @@ int btf_prepare_func_args(struct bpf_verifier_env *env, int subprog)
 	}
 	args = (const struct btf_param *)(t + 1);
 	nargs = btf_type_vlen(t);
-	sub->arg_slot_cnt = nargs;
+	sub->arg_slot_cnt = min_t(u32, nargs, MAX_BPF_FUNC_ARGS);
 	if (nargs > MAX_BPF_FUNC_ARGS) {
+		if (!is_global) /* not fatal for static funcs */
+			return -EINVAL;
 		bpf_log(log, "kernel supports at most %d parameters, function %s has %d\n",
 			MAX_BPF_FUNC_ARGS, tname, nargs);
 		return -EFAULT;
 	}
-	err = btf_check_arg_slots(log, tname, is_global, nargs, sub);
+	err = btf_check_arg_slots(log, tname, is_global, nargs);
 	if (err)
 		return err;
 
@@ -8881,7 +8961,7 @@ int btf_prepare_func_args(struct bpf_verifier_env *env, int subprog)
 	if (err) {
 		if (is_global) {
 			/* Only a subprogram may return arena pointers. */
-			const char *supported = subprog ?
+			const char *supported = !bpf_subprog_is_main(env, subprog) ?
 				"void, scalar, arena pointer, or a struct/union of "
 				"scalars and arena pointers" :
 				"void, scalar, or a scalar-only struct/union";
@@ -9062,7 +9142,7 @@ skip_pointer:
 		return -EINVAL;
 	}
 
-	err = btf_check_arg_slots(log, tname, is_global, slots_used, sub);
+	err = btf_check_arg_slots(log, tname, is_global, slots_used);
 	if (err)
 		return err;
 	sub->arg_slot_cnt = slots_used;
@@ -10174,6 +10254,49 @@ int btf_kfunc_check_flag(const struct btf *btf, u32 kfunc_btf_id, u32 flag)
 	}
 
 	return res;
+}
+
+/* Does @func_id of @btf have the prototype void (*)(struct T *), where T is @btf_id? */
+static bool btf_kfunc_takes_only(const struct btf *btf, u32 func_id, u32 btf_id)
+{
+	const struct btf_type *proto, *t;
+	u32 arg_id;
+
+	proto = btf_type_by_id(btf, btf_type_by_id(btf, func_id)->type);
+	if (btf_type_vlen(proto) != 1 || !btf_type_is_void(btf_type_by_id(btf, proto->type)))
+		return false;
+	t = btf_type_skip_modifiers(btf, btf_params(proto)[0].type, NULL);
+	if (!btf_type_is_ptr(t))
+		return false;
+	t = btf_type_skip_modifiers(btf, t->type, &arg_id);
+	return __btf_type_is_struct(t) && arg_id == btf_id;
+}
+
+/*
+ * Find a kfunc of @btf that @prog may call to release a reference to struct @btf_id. A program may
+ * release a reference with any KF_RELEASE kfunc that takes the type, whichever kfunc acquired it,
+ * so the first one that takes nothing else will do. A kfunc with a flag other than KF_SLEEPABLE or
+ * KF_SPINLOCK_SAFE is skipped: such a flag asks for what the caller may not have, like a
+ * capability or an RCU section. Returns the BTF id of the kfunc, or -ENOENT.
+ */
+s32 btf_find_release_kfunc(const struct btf *btf, u32 btf_id, const struct bpf_prog *prog)
+{
+	enum btf_kfunc_hook hooks[] = { BTF_KFUNC_HOOK_COMMON,
+					bpf_prog_type_to_kfunc_hook(resolve_prog_type(prog)) };
+	const struct btf_id_set8 *set;
+	u32 i, h, id;
+
+	for (h = 0; btf->kfunc_set_tab && h < ARRAY_SIZE(hooks); h++) {
+		set = hooks[h] < BTF_KFUNC_HOOK_MAX ? btf->kfunc_set_tab->sets[hooks[h]] : NULL;
+		for (i = 0; set && i < set->cnt; i++) {
+			id = set->pairs[i].id;
+			if ((set->pairs[i].flags & ~(KF_SLEEPABLE | KF_SPINLOCK_SAFE)) == KF_RELEASE &&
+			    btf_kfunc_takes_only(btf, id, btf_id) &&
+			    __btf_kfunc_is_allowed(btf, hooks[h], id, prog))
+				return id;
+		}
+	}
+	return -ENOENT;
 }
 
 u32 *btf_kfunc_is_modify_return(const struct btf *btf, u32 kfunc_btf_id,

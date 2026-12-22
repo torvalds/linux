@@ -671,6 +671,39 @@ __naked void helper_zero_size_buffer(void)
 	: __clobber_all);
 }
 
+/* The size is 0 only at the largest offset. The other offsets touch the stack. */
+SEC("raw_tp")
+__arch_x86_64
+__log_level(4)
+__msg("subprog 0 (helper_zero_size_at_max_offset) main {{.*}} stack 128")
+__success
+__naked void helper_zero_size_at_max_offset(void)
+{
+	asm volatile (
+	"call %[bpf_ktime_get_ns];"
+	"r6 = r0;"
+	"if r6 > 128 goto 1f;"
+	"r1 = 1;"
+	"*(u64 *)(r10 - 8) = r1;"
+	"call %[bpf_get_smp_processor_id];"
+	"r1 = *(u64 *)(r10 - 8);"
+	"r1 = r10;"
+	"r1 += -128;"
+	"r1 += r6;"
+	"r2 = 128;"
+	"r2 -= r6;"
+	"r3 = 0;"
+	"call %[bpf_probe_read_kernel];"
+"1:"
+	"r0 = 0;"
+	"exit;"
+	:
+	: __imm(bpf_get_smp_processor_id),
+	  __imm(bpf_ktime_get_ns),
+	  __imm(bpf_probe_read_kernel)
+	: __clobber_all);
+}
+
 SEC("raw_tp")
 __arch_x86_64
 /* main, not patched */
@@ -902,31 +935,21 @@ __naked void unconditional_jump_to_fill(void)
 
 SEC("raw_tp")
 __arch_x86_64
+__arch_arm64
 __log_level(4)
-__msg("subprog 0 (may_goto_interaction_x86_64) main {{.*}} stack 8")
-/* may_goto counter and timestamp */
-__xlated("0: r0 = ")
-__xlated("2: r0 = &(void __percpu *)(r0)")
+__msg("subprog 0 (may_goto_interaction_insn) main {{.*}} stack 8")
+__xlated("0: may_goto_init")
+__xlated("1: r1 = 1")
 __xlated("...")
-__xlated("6: r1 = 1")
-__xlated("...")
-__xlated("8: r0 = &(void __percpu *)(r0)")
-__xlated("...")
-/* may_goto expansion starts, r0 and r1 are live */
-__xlated("10: r2 = ")
-__xlated("12: r2 = &(void __percpu *)(r2)")
-__xlated("13: r12 = *(u64 *)(r2 +0)")
-__xlated("14: if r12 == 0x0 goto pc+6")
-__xlated("15: r12 -= 1")
-__xlated("16: if r12 != 0x0 goto pc+2")
-__xlated("17: r12 = r2")
-__xlated("18: call unknown")
-__xlated("19: *(u64 *)(r2 +0) = r12")
-/* may_goto expansion ends */
-__xlated("20: *(u64 *)(r10 -8) = r1")
-__xlated("21: exit")
+/* when the time is up may_goto goes to the landing pad of the prog */
+__xlated("may_goto pc+2")
+__xlated("*(u64 *)(r10 -8) = r1")
+__xlated("exit")
+/* the landing pad */
+__xlated("r0 = 0")
+__xlated("exit")
 __success
-__naked void may_goto_interaction_x86_64(void)
+__naked void may_goto_interaction_insn(void)
 {
 	asm volatile (
 	"r1 = 1;"
@@ -944,30 +967,28 @@ __naked void may_goto_interaction_x86_64(void)
 }
 
 SEC("raw_tp")
-__arch_arm64
 __arch_riscv64
 __arch_loongarch
 __log_level(4)
-__msg("subprog 0 (may_goto_interaction) main {{.*}} stack 8")
-/* may_goto counter and timestamp */
-__xlated("0: r0 = ")
-__xlated("2: r0 = &(void __percpu *)(r0)")
+__msg("subprog 0 (may_goto_interaction) main {{.*}} stack 24")
+__xlated("0: call bpf_get_current_task")
 __xlated("...")
-__xlated("6: r1 = 1")
-__xlated("7: call bpf_get_smp_processor_id")
-/* may_goto expansion starts, r0 and r1 are live */
-__xlated("8: r2 = ")
-__xlated("10: r2 = &(void __percpu *)(r2)")
-__xlated("11: r12 = *(u64 *)(r2 +0)")
-__xlated("12: if r12 == 0x0 goto pc+6")
-__xlated("13: r12 -= 1")
-__xlated("14: if r12 != 0x0 goto pc+2")
-__xlated("15: r12 = r2")
-__xlated("16: call unknown")
-__xlated("17: *(u64 *)(r2 +0) = r12")
+__xlated("7: r1 = 1")
+__xlated("8: call bpf_get_smp_processor_id")
+/* may_goto expansion starts */
+__xlated("9: *(u64 *)(r10 -16) = r0")
+__xlated("...")
+__xlated("18: r0 = *(u64 *)(r10 -16)")
+/* when the time is up may_goto goes to the landing pad of the prog */
+__xlated("19: if r13 s< 0x0 goto pc+10")
 /* may_goto expansion ends */
-__xlated("18: *(u64 *)(r10 -8) = r1")
-__xlated("19: exit")
+__xlated("20: *(u64 *)(r10 -8) = r1")
+__xlated("...")
+__xlated("29: exit")
+/* the landing pad */
+__xlated("30: r0 = 0")
+__xlated("...")
+__xlated("39: exit")
 __success
 __naked void may_goto_interaction(void)
 {

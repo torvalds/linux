@@ -5,8 +5,10 @@
 #include "struct_ops_private_stack_fail.skel.h"
 #include "struct_ops_private_stack_recur.skel.h"
 #include "struct_ops_private_stack_large.skel.h"
+#include "struct_ops_private_stack_tail_call.skel.h"
 
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__powerpc64__)
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__powerpc64__) || \
+	(defined(__riscv) && __riscv_xlen == 64)
 static void test_private_stack(void)
 {
 	struct struct_ops_private_stack *skel;
@@ -107,6 +109,37 @@ cleanup:
 	struct_ops_private_stack_large__destroy(skel);
 }
 
+/*
+ * A tail call enters its target past the trampoline, which keeps two runs of a
+ * prog off its private stack on a CPU, so a prog with a private stack can't be
+ * a tail call target. The small one has none and goes in first, so that the
+ * big one would be compatible with the prog array.
+ */
+static void test_private_stack_tail_call(void)
+{
+	struct struct_ops_private_stack_tail_call *skel;
+	int map_fd, fd, err;
+	__u32 key;
+
+	skel = struct_ops_private_stack_tail_call__open_and_load();
+	if (!ASSERT_OK_PTR(skel, "struct_ops_private_stack_tail_call__open_and_load"))
+		return;
+
+	map_fd = bpf_map__fd(skel->maps.prog_array);
+
+	key = 0;
+	fd = bpf_program__fd(skel->progs.test_1_small_stack);
+	err = bpf_map_update_elem(map_fd, &key, &fd, BPF_ANY);
+	ASSERT_OK(err, "update_small_stack");
+
+	key = 1;
+	fd = bpf_program__fd(skel->progs.test_1_big_stack);
+	err = bpf_map_update_elem(map_fd, &key, &fd, BPF_ANY);
+	ASSERT_EQ(err, -EINVAL, "update_big_stack");
+
+	struct_ops_private_stack_tail_call__destroy(skel);
+}
+
 static void __test_struct_ops_private_stack(void)
 {
 	if (test__start_subtest("private_stack"))
@@ -117,6 +150,8 @@ static void __test_struct_ops_private_stack(void)
 		test_private_stack_recur();
 	if (test__start_subtest("private_stack_large"))
 		test_private_stack_large();
+	if (test__start_subtest("private_stack_tail_call"))
+		test_private_stack_tail_call();
 }
 #else
 static void __test_struct_ops_private_stack(void)

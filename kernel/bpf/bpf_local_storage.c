@@ -240,6 +240,13 @@ void bpf_selem_link_storage_nolock(struct bpf_local_storage *local_storage,
 	hlist_add_head_rcu(&selem->snode, &local_storage->list);
 }
 
+static void bpf_selem_unlink_map_nolock(struct bpf_local_storage_map *smap,
+					struct bpf_local_storage_elem *selem)
+{
+	hlist_del_init_rcu(&selem->map_node);
+	bpf_map_dec_elem_count(&smap->map);
+}
+
 /* Must be called with the owning local_storage->lock held. */
 static int bpf_selem_unlink_map(struct bpf_local_storage_elem *selem)
 {
@@ -258,16 +265,20 @@ static int bpf_selem_unlink_map(struct bpf_local_storage_elem *selem)
 	if (err)
 		return err;
 
-	hlist_del_init_rcu(&selem->map_node);
+	bpf_selem_unlink_map_nolock(smap, selem);
 	raw_res_spin_unlock(&b->lock);
 
 	return 0;
 }
 
-static void bpf_selem_unlink_map_nolock(struct bpf_local_storage_elem *selem)
+static void bpf_selem_link_map_nolock(struct bpf_local_storage_map *smap,
+				      struct bpf_local_storage_map_bucket *b,
+				      struct bpf_local_storage_elem *selem)
 {
-	hlist_del_init_rcu(&selem->map_node);
+	hlist_add_head_rcu(&selem->map_node, &b->list);
+	bpf_map_inc_elem_count(&smap->map);
 }
+
 
 int bpf_selem_link_map(struct bpf_local_storage_map *smap,
 		       struct bpf_local_storage *local_storage,
@@ -283,16 +294,10 @@ int bpf_selem_link_map(struct bpf_local_storage_map *smap,
 	if (err)
 		return err;
 
-	hlist_add_head_rcu(&selem->map_node, &b->list);
+	bpf_selem_link_map_nolock(smap, b, selem);
 	raw_res_spin_unlock_irqrestore(&b->lock, flags);
 
 	return 0;
-}
-
-static void bpf_selem_link_map_nolock(struct bpf_local_storage_map_bucket *b,
-				      struct bpf_local_storage_elem *selem)
-{
-	hlist_add_head_rcu(&selem->map_node, &b->list);
 }
 
 /*
@@ -377,7 +382,7 @@ static void bpf_selem_unlink_nofail(struct bpf_local_storage_elem *selem,
 			 * is sleepable: see below.
 			 */
 			if (likely(selem_linked_to_map(selem))) {
-				hlist_del_init_rcu(&selem->map_node);
+				bpf_selem_unlink_map_nolock(smap, selem);
 				if (sleepable_users)
 					keep_fields = true;
 				else
@@ -556,7 +561,7 @@ int bpf_local_storage_alloc(void *owner,
 	 * such a storage through the map. b->lock holds off those who find
 	 * first_selem through the owner and want to unlink it.
 	 */
-	bpf_selem_link_map_nolock(b, first_selem);
+	bpf_selem_link_map_nolock(smap, b, first_selem);
 	raw_res_spin_unlock_irqrestore(&b->lock, flags);
 
 	return 0;
@@ -673,14 +678,14 @@ bpf_local_storage_update(void *owner, struct bpf_local_storage_map *smap,
 
 	alloc_selem = NULL;
 	/* First, link the new selem to the map */
-	bpf_selem_link_map_nolock(b, selem);
+	bpf_selem_link_map_nolock(smap, b, selem);
 
 	/* Second, link (and publish) the new selem to local_storage */
 	bpf_selem_link_storage_nolock(local_storage, selem);
 
 	/* Third, remove old selem, SELEM(old_sdata) */
 	if (old_sdata) {
-		bpf_selem_unlink_map_nolock(SELEM(old_sdata));
+		bpf_selem_unlink_map_nolock(smap, SELEM(old_sdata));
 		bpf_selem_unlink_storage_nolock(local_storage, SELEM(old_sdata),
 						&old_selem_free_list);
 	}
@@ -794,8 +799,9 @@ u64 bpf_local_storage_map_mem_usage(const struct bpf_map *map)
 	struct bpf_local_storage_map *smap = (struct bpf_local_storage_map *)map;
 	u64 usage = sizeof(*smap);
 
-	/* The dynamically callocated selems are not counted currently. */
+	/* The maps of an owner share its bpf_local_storage. It's not counted. */
 	usage += sizeof(*smap->buckets) * (1ULL << smap->bucket_log);
+	usage += (u64)smap->elem_size * max(bpf_map_sum_elem_count(map), 0);
 	return usage;
 }
 
@@ -829,6 +835,10 @@ bpf_local_storage_map_alloc(union bpf_attr *attr,
 		INIT_HLIST_HEAD(&smap->buckets[i].list);
 		raw_res_spin_lock_init(&smap->buckets[i].lock);
 	}
+
+	err = bpf_map_init_elem_count(&smap->map);
+	if (err)
+		goto free_smap;
 
 	smap->elem_size = offsetof(struct bpf_local_storage_elem,
 				   sdata.data[attr->value_size]);
@@ -902,6 +912,7 @@ restart:
 	/* smap remains in use regardless of kmalloc_nolock, so wait unconditionally. */
 	rcu_barrier_tasks_trace();
 	rcu_barrier();
+	bpf_map_free_elem_count(map);
 	kvfree(smap->buckets);
 	bpf_map_area_free(smap);
 }

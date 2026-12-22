@@ -19,8 +19,11 @@
 
 static int kernel_syms_cmp(const void *sym_a, const void *sym_b)
 {
-	return ((struct kernel_sym *)sym_a)->address -
-	       ((struct kernel_sym *)sym_b)->address;
+	const struct kernel_sym *a = sym_a, *b = sym_b;
+
+	if (a->address == b->address)
+		return 0;
+	return a->address < b->address ? -1 : 1;
 }
 
 void kernel_syms_load(struct dump_data *dd)

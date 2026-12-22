@@ -116,7 +116,7 @@ __weak
 void bmp_clear(size_t bits, struct arena_bitmap __arena *bmp)
 {
 	size_t nwords = BITS_TO_LONG_LONGS(bits);
-	volatile u32 i;
+	u32 i;
 
 	for (i = zero; i < nwords && can_loop; i++)
 		bmp->bits[i] = 0;
@@ -133,7 +133,7 @@ __weak
 void bmp_and(size_t bits, struct arena_bitmap __arena *dst, struct arena_bitmap __arena *src1, struct arena_bitmap __arena *src2)
 {
 	size_t nwords = BITS_TO_LONG_LONGS(bits);
-	volatile u32 i;
+	u32 i;
 
 	for (i = zero; i < nwords && can_loop; i++)
 		dst->bits[i] = src1->bits[i] & src2->bits[i];
@@ -146,7 +146,7 @@ __weak
 void bmp_or(size_t bits, struct arena_bitmap __arena *dst, struct arena_bitmap __arena *src1, struct arena_bitmap __arena *src2)
 {
 	size_t nwords = BITS_TO_LONG_LONGS(bits);
-	volatile u32 i;
+	u32 i;
 
 	for (i = zero; i < nwords && can_loop; i++)
 		dst->bits[i] = src1->bits[i] | src2->bits[i];
@@ -159,7 +159,7 @@ __weak
 bool bmp_empty(size_t bits, struct arena_bitmap __arena *bmp)
 {
 	size_t nwords = BITS_TO_LONG_LONGS(bits);
-	volatile u32 i;
+	u32 i;
 
 	for (i = zero; i < nwords && can_loop; i++) {
 		u64 mask = (i == nwords - 1) ? bmp_last_word_mask(bits) : ~0ULL;
@@ -175,7 +175,7 @@ __weak
 void bmp_copy(size_t bits, struct arena_bitmap __arena *dst, struct arena_bitmap __arena *src)
 {
 	size_t nwords = BITS_TO_LONG_LONGS(bits);
-	volatile u32 i;
+	u32 i;
 
 	for (i = zero; i < nwords && can_loop; i++)
 		dst->bits[i] = src->bits[i];
@@ -188,7 +188,7 @@ __weak
 bool bmp_subset(size_t bits, struct arena_bitmap __arena *big, struct arena_bitmap __arena *small)
 {
 	size_t nwords = BITS_TO_LONG_LONGS(bits);
-	volatile u32 i;
+	u32 i;
 
 	for (i = zero; i < nwords && can_loop; i++) {
 		u64 mask = (i == nwords - 1) ? bmp_last_word_mask(bits) : ~0ULL;
@@ -204,7 +204,7 @@ __weak
 bool bmp_intersects(size_t bits, struct arena_bitmap __arena *arg1, struct arena_bitmap __arena *arg2)
 {
 	size_t nwords = BITS_TO_LONG_LONGS(bits);
-	volatile u32 i;
+	u32 i;
 
 	for (i = zero; i < nwords && can_loop; i++) {
 		u64 mask = (i == nwords - 1) ? bmp_last_word_mask(bits) : ~0ULL;
@@ -220,7 +220,7 @@ __weak
 void bmp_print(size_t bits, struct arena_bitmap __arena *bmp)
 {
 	size_t nwords = BITS_TO_LONG_LONGS(bits);
-	volatile u32 i;
+	u32 i;
 
 	for (i = zero; i < nwords && can_loop; i++)
 		arena_stderr("%016llx ", bmp->bits[i]);

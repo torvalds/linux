@@ -14,6 +14,7 @@
 #include <linux/slab.h>
 #include <linux/sched/signal.h>
 #include <linux/vmalloc.h>
+#include <linux/maple_tree.h>
 #include <linux/mmzone.h>
 #include <linux/anon_inodes.h>
 #include <linux/fdtable.h>
@@ -112,7 +113,6 @@ int bpf_check_uarg_tail_zero(bpfptr_t uaddr,
 }
 
 const struct bpf_map_ops bpf_map_offload_ops = {
-	.map_meta_equal = bpf_map_meta_equal,
 	.map_alloc = bpf_map_offload_map_alloc,
 	.map_free = bpf_map_offload_map_free,
 	.map_check_btf = map_check_no_btf,
@@ -702,7 +702,7 @@ void btf_record_free(struct btf_record *rec)
 			continue;
 		}
 	}
-	kfree(rec);
+	kvfree(rec);
 }
 
 void bpf_map_free_record(struct bpf_map *map)
@@ -720,7 +720,7 @@ struct btf_record *btf_record_dup(const struct btf_record *rec)
 	if (IS_ERR_OR_NULL(rec))
 		return NULL;
 	size = struct_size(rec, fields, rec->cnt);
-	new_rec = kmemdup(rec, size, GFP_KERNEL | __GFP_NOWARN);
+	new_rec = kvmemdup(rec, size, BPF_VERIFIER_GFP);
 	if (!new_rec)
 		return ERR_PTR(-ENOMEM);
 	/* Do a deep copy of the btf_record */
@@ -1292,6 +1292,8 @@ static int map_check_btf(struct bpf_map *map, struct bpf_token *token,
 				       BPF_RB_ROOT | BPF_REFCOUNT | BPF_WORKQUEUE | BPF_UPTR |
 				       BPF_TASK_WORK | BPF_RCU_HEAD,
 				       map->value_size);
+	if (map->record == ERR_PTR(-ENOMEM) || map->record == ERR_PTR(-EINTR))
+		return PTR_ERR(map->record);
 	if (!IS_ERR_OR_NULL(map->record)) {
 		int i;
 
@@ -1896,6 +1898,8 @@ static int map_update_elem(union bpf_attr *attr, bpfptr_t uattr)
 	}
 
 	value_size = bpf_map_value_size(map, attr->flags);
+	if (map->map_type == BPF_MAP_TYPE_STRUCT_OPS)
+		value_size = bpf_struct_ops_map_update_size(map);
 	value = kvmemdup_bpfptr(uvalue, value_size);
 	if (IS_ERR(value)) {
 		err = PTR_ERR(value);
@@ -2460,11 +2464,14 @@ static void __bpf_prog_put_rcu(struct rcu_head *rcu)
 {
 	struct bpf_prog_aux *aux = container_of(rcu, struct bpf_prog_aux, rcu);
 
+	/* A prog that ran until now may have called ->cancelled(), which is code of the module */
+	if (aux->prog->type == BPF_PROG_TYPE_STRUCT_OPS)
+		module_put(aux->mod);
 	btf_put(aux->btf);
 	kvfree(aux->jited_linfo);
 	kvfree(aux->linfo);
 	kvfree(aux->func_info);
-	kfree(aux->func_info_aux);
+	kvfree(aux->func_info_aux);
 	free_uid(aux->user);
 	security_bpf_prog_free(aux->prog);
 	bpf_prog_free(aux->prog);
@@ -2487,8 +2494,10 @@ static void __bpf_prog_put_rcu_tasks(struct rcu_head *rcu)
 
 static void __bpf_prog_put_noref(struct bpf_prog *prog, bool deferred)
 {
-	module_put(prog->aux->mod);
-	kfree(prog->aux->kfunc_tab);
+	/* A struct_ops prog keeps its module over the grace period, see __bpf_prog_put_rcu() */
+	if (prog->type != BPF_PROG_TYPE_STRUCT_OPS)
+		module_put(prog->aux->mod);
+	bpf_free_kfunc_tab(prog->aux->kfunc_tab);
 	kfree(prog->aux->ctx_arg_info);
 	if (prog->aux->attach_btf)
 		btf_put(prog->aux->attach_btf);
@@ -2685,6 +2694,10 @@ EXPORT_SYMBOL_GPL(bpf_prog_inc_not_zero);
 bool bpf_prog_get_ok(struct bpf_prog *prog,
 			    enum bpf_prog_type *attach_type, bool attach_drv)
 {
+	/* it has the code of its entries, and that's all */
+	if (prog->aux->entry_cnt)
+		return false;
+
 	/* not an attachment, just a refcount inc, always allow */
 	if (!attach_type)
 		return true;
@@ -2697,18 +2710,19 @@ bool bpf_prog_get_ok(struct bpf_prog *prog,
 	return true;
 }
 
+static struct bpf_prog *bpf_prog_of_fd(struct fd f)
+{
+	return bpf_obj_of_fd(f, &bpf_prog_fops);
+}
+
 static struct bpf_prog *__bpf_prog_get(u32 ufd, enum bpf_prog_type *attach_type,
 				       bool attach_drv)
 {
 	CLASS(fd, f)(ufd);
-	struct bpf_prog *prog;
+	struct bpf_prog *prog = bpf_prog_of_fd(f);
 
-	if (fd_empty(f))
-		return ERR_PTR(-EBADF);
-	if (fd_file(f)->f_op != &bpf_prog_fops)
-		return ERR_PTR(-EINVAL);
-
-	prog = fd_file(f)->private_data;
+	if (IS_ERR(prog))
+		return prog;
 	if (!bpf_prog_get_ok(prog, attach_type, attach_drv))
 		return ERR_PTR(-EINVAL);
 
@@ -2947,11 +2961,12 @@ int __init __used bpf_multi_func(void) { return 0; }
 BTF_ID_LIST_GLOBAL_SINGLE(bpf_multi_func_btf_id, func, bpf_multi_func)
 
 /* last field in 'union bpf_attr' used by this command */
-#define BPF_PROG_LOAD_LAST_FIELD keyring_id
+#define BPF_PROG_LOAD_LAST_FIELD entry_rec_size
 
-static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_attr *attr_log)
+static struct bpf_prog *bpf_prog_alloc_attr(union bpf_attr *attr, bpfptr_t uattr)
 {
 	enum bpf_prog_type type = attr->prog_type;
+	u32 attach_type, attach_btf_id = attr->attach_btf_id;
 	struct bpf_prog *prog, *dst_prog = NULL;
 	struct btf *attach_btf = NULL;
 	struct bpf_token *token = NULL;
@@ -2959,9 +2974,6 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_at
 	int err;
 	char license[128];
 	bool multi_func;
-
-	if (CHECK_ATTR(BPF_PROG_LOAD))
-		return -EINVAL;
 
 	if (attr->prog_flags & ~(BPF_F_STRICT_ALIGNMENT |
 				 BPF_F_ANY_ALIGNMENT |
@@ -2972,14 +2984,15 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_at
 				 BPF_F_XDP_DEV_BOUND_ONLY |
 				 BPF_F_TEST_REG_INVARIANTS |
 				 BPF_F_TOKEN_FD))
-		return -EINVAL;
+		return ERR_PTR(-EINVAL);
 
 	bpf_prog_load_fixup_attach_type(attr);
+	attach_type = attr->expected_attach_type;
 
 	if (attr->prog_flags & BPF_F_TOKEN_FD) {
 		token = bpf_token_get_from_fd(attr->prog_token_fd);
 		if (IS_ERR(token))
-			return PTR_ERR(token);
+			return ERR_CAST(token);
 		/* if current token doesn't grant prog loading permissions,
 		 * then we can't use this token, so ignore it and rely on
 		 * system-wide capabilities checks
@@ -3041,13 +3054,24 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_at
 				goto put_token;
 			}
 			if (!btf_is_kernel(attach_btf)) {
-				/* attaching through specifying bpf_prog's BTF
-				 * objects directly might be supported eventually
-				 */
-				btf_put(attach_btf);
+				/* only struct_ops can name its target in the BTF of the object */
 				err = -ENOTSUPP;
-				goto put_token;
+				if (type == BPF_PROG_TYPE_STRUCT_OPS)
+					err = bpf_struct_ops_resolve_attach(&attach_btf,
+									    &attach_btf_id,
+									    &attach_type);
+				if (err) {
+					btf_put(attach_btf);
+					goto put_token;
+				}
 			}
+		} else if (dst_prog->aux->is_entry &&
+			   dst_prog->aux->func_info[0].type_id != attr->attach_btf_id) {
+			/* what an entry calls is a function of its owner */
+			prog = dst_prog;
+			dst_prog = prog->aux->main_prog_aux->prog;
+			bpf_prog_inc(dst_prog);
+			bpf_prog_put(prog);
 		}
 	} else if (attr->attach_btf_id || multi_func) {
 		/* fall back to vmlinux BTF, if BTF type ID is specified */
@@ -3063,8 +3087,7 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_at
 		btf_get(attach_btf);
 	}
 
-	if (bpf_prog_load_check_attach(type, attr->expected_attach_type,
-				       attach_btf, attr->attach_btf_id,
+	if (bpf_prog_load_check_attach(type, attach_type, attach_btf, attach_btf_id,
 				       dst_prog, multi_func)) {
 		if (dst_prog)
 			bpf_prog_put(dst_prog);
@@ -3075,20 +3098,20 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_at
 	}
 
 	/* plain bpf_prog allocation */
-	prog = bpf_prog_alloc(bpf_prog_size(attr->insn_cnt), GFP_USER);
+	prog = bpf_prog_alloc(bpf_prog_size(attr->insn_cnt), GFP_USER | BPF_GFP_MAYFAIL);
 	if (!prog) {
 		if (dst_prog)
 			bpf_prog_put(dst_prog);
 		if (attach_btf)
 			btf_put(attach_btf);
-		err = -EINVAL;
+		err = -ENOMEM;
 		goto put_token;
 	}
 
-	prog->expected_attach_type = attr->expected_attach_type;
+	prog->expected_attach_type = attach_type;
 	prog->sleepable = !!(attr->prog_flags & BPF_F_SLEEPABLE);
 	prog->aux->attach_btf = attach_btf;
-	prog->aux->attach_btf_id = multi_func ? bpf_multi_func_btf_id[0] : attr->attach_btf_id;
+	prog->aux->attach_btf_id = multi_func ? bpf_multi_func_btf_id[0] : attach_btf_id;
 	prog->aux->dst_prog = dst_prog;
 	if (dst_prog) {
 		prog->aux->saved_dst_ctx_type = resolve_prog_type(dst_prog);
@@ -3105,7 +3128,7 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_at
 	prog->aux->user = get_current_user();
 	prog->len = attr->insn_cnt;
 
-	err = bpf_prog_stream_init(prog, GFP_USER);
+	err = bpf_prog_stream_init(prog, GFP_USER | BPF_GFP_MAYFAIL);
 	if (err)
 		goto free_prog;
 
@@ -3170,6 +3193,176 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_at
 	if (err < 0)
 		goto free_prog;
 
+	return prog;
+
+free_prog:
+	free_uid(prog->aux->user);
+	if (prog->aux->attach_btf)
+		btf_put(prog->aux->attach_btf);
+	bpf_prog_free(prog);
+put_token:
+	bpf_token_put(token);
+	return ERR_PTR(err);
+}
+
+/*
+ * An entry is checked like a load of its own. It gets its insns from the verifier.
+ * The first one is for the function at insn 0.
+ */
+int bpf_prog_alloc_entries(struct bpf_prog *prog, union bpf_attr *attr, bpfptr_t uattr)
+{
+	bpfptr_t urec = make_bpfptr(attr->entries, uattr.is_kernel);
+	struct bpf_prog_aux *aux = prog->aux;
+	union bpf_attr eattr = *attr;
+	struct bpf_prog_entry rec = {};
+	struct bpf_prog *entry;
+	int err;
+
+	if (!attr->entry_cnt)
+		return attr->entries || attr->entry_rec_size ? -EINVAL : 0;
+	if (!bpf_token_capable(aux->token, CAP_BPF))
+		return -EPERM;
+	if (attr->entry_cnt >= attr->insn_cnt ||
+	    attr->entry_rec_size < sizeof(rec) || attr->entry_rec_size > PAGE_SIZE ||
+	    attr->entry_rec_size % sizeof(u32))
+		return -EINVAL;
+	aux->entries = kvzalloc_objs(*aux->entries, attr->entry_cnt + 1, GFP_KERNEL_ACCOUNT);
+	if (!aux->entries)
+		return -ENOMEM;
+
+	for (;;) {
+		if (bpf_must_abort())
+			return -EINTR;
+		eattr.insn_cnt = 1;
+		entry = bpf_prog_alloc_attr(&eattr, uattr);
+		if (IS_ERR(entry))
+			return PTR_ERR(entry);
+		/* the license can be another one when it's read again */
+		entry->gpl_compatible = prog->gpl_compatible;
+		if (!aux->entry_cnt)
+			bpf_prog_stream_share(entry, prog);
+		entry->aux->is_entry = true;
+		entry->aux->subprog_start = rec.insn_off;
+		aux->entries[aux->entry_cnt++] = entry;
+
+		eattr.insn_cnt = attr->insn_cnt;
+		err = security_bpf_prog_load(entry, &eattr, entry->aux->token, uattr.is_kernel);
+		if (err)
+			return err < 0 ? err : -EPERM;
+		if (aux->entry_cnt > attr->entry_cnt)
+			return 0;
+
+		err = bpf_check_uarg_tail_zero(urec, sizeof(rec), attr->entry_rec_size);
+		if (err)
+			return err;
+		if (copy_from_bpfptr(&rec, urec, sizeof(rec)))
+			return -EFAULT;
+		bpfptr_add(&urec, attr->entry_rec_size);
+		if ((rec.prog_flags ^ attr->prog_flags) & ~BPF_F_SLEEPABLE)
+			return -EINVAL;
+		eattr.prog_type = rec.prog_type;
+		eattr.prog_flags = rec.prog_flags;
+		eattr.expected_attach_type = rec.expected_attach_type;
+		eattr.attach_btf_id = rec.attach_btf_id;
+		eattr.attach_btf_obj_fd = rec.attach_btf_obj_fd;
+		memcpy(eattr.prog_name, rec.prog_name, sizeof(rec.prog_name));
+	}
+}
+
+/* Those that have no id */
+static void bpf_prog_free_entries(struct bpf_prog *prog)
+{
+	struct bpf_prog_aux *aux = prog->aux;
+	u32 i;
+
+	for (i = 0; i < aux->entry_cnt; i++)
+		if (aux->entries[i])
+			__bpf_prog_put_noref(aux->entries[i], false);
+	kvfree(aux->entries);
+	aux->entries = NULL;
+}
+
+static void bpf_prog_announce(struct bpf_prog *prog)
+{
+	perf_event_bpf_event(prog, PERF_BPF_EVENT_PROG_LOAD, 0);
+	bpf_audit_prog(prog, BPF_AUDIT_LOAD);
+}
+
+/* All entries get an fd, or none. Returns the fd of the first one. */
+static int bpf_prog_entries_new_fds(struct bpf_prog *prog, union bpf_attr *attr, bpfptr_t uattr)
+{
+	bpfptr_t urec = make_bpfptr(attr->entries, uattr.is_kernel);
+	u32 i, n, cnt = prog->aux->entry_cnt;
+	struct bpf_prog *entry;
+	struct {
+		struct file *file;
+		int fd;
+	} *fds;
+	int err = 0;
+
+	bpf_prog_add(prog, cnt);
+	for (n = 0; n < cnt; n++)
+		prog->aux->entries[n]->aux->main_prog_aux = prog->aux;
+
+	fds = kvmalloc_objs(*fds, cnt, GFP_KERNEL_ACCOUNT);
+	if (!fds)
+		return -ENOMEM;
+	for (n = 0; n < cnt; n++) {
+		entry = prog->aux->entries[n];
+		err = bpf_prog_alloc_id(entry);
+		if (err)
+			break;
+		prog->aux->entries[n] = NULL;
+		bpf_prog_announce(entry);
+
+		fds[n].fd = security_bpf_prog(entry);
+		if (fds[n].fd >= 0)
+			fds[n].fd = get_unused_fd_flags(O_CLOEXEC);
+		if (fds[n].fd < 0) {
+			err = fds[n].fd;
+			bpf_prog_put(entry);
+			break;
+		}
+		fds[n].file = anon_inode_getfile("bpf-prog", &bpf_prog_fops, entry,
+						 O_RDWR | O_CLOEXEC);
+		if (IS_ERR(fds[n].file)) {
+			err = PTR_ERR(fds[n].file);
+			put_unused_fd(fds[n].fd);
+			bpf_prog_put(entry);
+			break;
+		}
+	}
+	for (i = 1; i < n && !err; i++) {
+		if (copy_to_bpfptr_offset(urec, offsetof(struct bpf_prog_entry, prog_fd),
+					  &fds[i].fd, sizeof(u32)))
+			err = -EFAULT;
+		bpfptr_add(&urec, attr->entry_rec_size);
+	}
+	for (i = 0; i < n; i++) {
+		if (err) {
+			put_unused_fd(fds[i].fd);
+			fput(fds[i].file);
+		} else {
+			fd_install(fds[i].fd, fds[i].file);
+		}
+	}
+	err = err ?: fds[0].fd;
+	kvfree(fds);
+	return err;
+}
+
+static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_attr *attr_log)
+{
+	struct bpf_prog *prog;
+	int err;
+
+	if (CHECK_ATTR(BPF_PROG_LOAD))
+		return -EINVAL;
+
+	prog = bpf_prog_alloc_attr(attr, uattr);
+	if (IS_ERR(prog))
+		return PTR_ERR(prog);
+
 	/* run eBPF verifier */
 	err = bpf_check(&prog, attr, uattr, attr_log);
 	if (err < 0)
@@ -3178,6 +3371,10 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_at
 	err = bpf_prog_mark_insn_arrays_ready(prog);
 	if (err < 0)
 		goto free_used_maps;
+
+	/* it is the name of the first entry */
+	if (prog->aux->entry_cnt)
+		memset(prog->aux->name, 0, sizeof(prog->aux->name));
 
 	/* bpf_throw() and faults look for the symbol. The prog can run once it has the id. */
 	bpf_prog_kallsyms_add(prog);
@@ -3200,8 +3397,14 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_at
 	 * Also, any failure handling from this point onwards must
 	 * be using bpf_prog_put() given the program is exposed.
 	 */
-	perf_event_bpf_event(prog, PERF_BPF_EVENT_PROG_LOAD, 0);
-	bpf_audit_prog(prog, BPF_AUDIT_LOAD);
+	bpf_prog_announce(prog);
+
+	if (prog->aux->entry_cnt) {
+		err = bpf_prog_entries_new_fds(prog, attr, uattr);
+		bpf_prog_free_entries(prog);
+		bpf_prog_put(prog);
+		return err;
+	}
 
 	err = bpf_prog_new_fd(prog);
 	if (err < 0)
@@ -3209,20 +3412,12 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_at
 	return err;
 
 free_used_maps:
+	bpf_prog_free_entries(prog);
 	/* In case we have subprogs, we need to wait for a grace
 	 * period before we can tear down JIT memory since symbols
 	 * are already exposed under kallsyms.
 	 */
-	__bpf_prog_put_noref(prog, prog->aux->real_func_cnt);
-	return err;
-
-free_prog:
-	free_uid(prog->aux->user);
-	if (prog->aux->attach_btf)
-		btf_put(prog->aux->attach_btf);
-	bpf_prog_free(prog);
-put_token:
-	bpf_token_put(token);
+	__bpf_prog_put_noref(prog, prog->aux->func_cnt);
 	return err;
 }
 
@@ -3592,18 +3787,20 @@ int bpf_link_new_fd(struct bpf_link *link)
 				link, O_CLOEXEC);
 }
 
+static struct bpf_link *bpf_link_of_fd(struct fd f)
+{
+	struct bpf_link *link = bpf_obj_of_fd(f, &bpf_link_fops);
+
+	return IS_ERR(link) ? bpf_obj_of_fd(f, &bpf_link_fops_poll) : link;
+}
+
 struct bpf_link *bpf_link_get_from_fd(u32 ufd)
 {
 	CLASS(fd, f)(ufd);
-	struct bpf_link *link;
+	struct bpf_link *link = bpf_link_of_fd(f);
 
-	if (fd_empty(f))
-		return ERR_PTR(-EBADF);
-	if (fd_file(f)->f_op != &bpf_link_fops && fd_file(f)->f_op != &bpf_link_fops_poll)
-		return ERR_PTR(-EINVAL);
-
-	link = fd_file(f)->private_data;
-	bpf_link_inc(link);
+	if (!IS_ERR(link))
+		bpf_link_inc(link);
 	return link;
 }
 EXPORT_SYMBOL_NS(bpf_link_get_from_fd, "BPF_INTERNAL");
@@ -3678,7 +3875,8 @@ static int bpf_tracing_prog_attach(struct bpf_prog *prog,
 				   int tgt_prog_fd,
 				   u32 btf_id,
 				   u64 bpf_cookie,
-				   enum bpf_attach_type attach_type)
+				   enum bpf_attach_type attach_type,
+				   struct bpf_verifier_log *log)
 {
 	struct bpf_link_primer link_primer;
 	struct bpf_prog *tgt_prog = NULL;
@@ -3715,6 +3913,7 @@ static int bpf_tracing_prog_attach(struct bpf_prog *prog,
 	}
 
 	if (!!tgt_prog_fd != !!btf_id) {
+		bpf_log(log, "target_fd and target_btf_id must be both set or both unset.\n");
 		err = -EINVAL;
 		goto out_put_prog;
 	}
@@ -3727,12 +3926,14 @@ static int bpf_tracing_prog_attach(struct bpf_prog *prog,
 		 * attach_tracing_prog flag is set.
 		 */
 		if (prog->type != BPF_PROG_TYPE_EXT) {
+			bpf_log(log, "target_fd is only allowed for freplace prog.\n");
 			err = -EINVAL;
 			goto out_put_prog;
 		}
 
 		tgt_prog = bpf_prog_get(tgt_prog_fd);
 		if (IS_ERR(tgt_prog)) {
+			bpf_log(log, "Invalid target_fd.\n");
 			err = PTR_ERR(tgt_prog);
 			tgt_prog = NULL;
 			goto out_put_prog;
@@ -3787,11 +3988,14 @@ static int bpf_tracing_prog_attach(struct bpf_prog *prog,
 		 */
 		if (prog->type != BPF_PROG_TYPE_TRACING &&
 		    prog->type != BPF_PROG_TYPE_LSM) {
+			bpf_log(log,
+				"Re-attach of freplace prog needs target_fd and target_btf_id.\n");
 			err = -EINVAL;
 			goto out_unlock;
 		}
 		/* We can allow re-attach only if we have valid attach_btf. */
 		if (!prog->aux->attach_btf) {
+			bpf_log(log, "Cannot re-attach a prog that was attached to a bpf prog.\n");
 			err = -EINVAL;
 			goto out_unlock;
 		}
@@ -3807,7 +4011,7 @@ static int bpf_tracing_prog_attach(struct bpf_prog *prog,
 		 */
 		struct bpf_attach_target_info tgt_info = {};
 
-		err = bpf_check_attach_target(NULL, prog, tgt_prog, btf_id,
+		err = bpf_check_attach_target(log, prog, tgt_prog, btf_id,
 					      &tgt_info);
 		if (err)
 			goto out_unlock;
@@ -3847,6 +4051,7 @@ static int bpf_tracing_prog_attach(struct bpf_prog *prog,
 	 */
 	if (prog->type == BPF_PROG_TYPE_EXT &&
 	    prog->aux->kprobe_write_ctx != tgt_prog->aux->kprobe_write_ctx) {
+		bpf_log(log, "Only one of freplace prog and its target writes to pt_regs.\n");
 		err = -EINVAL;
 		goto out_unlock;
 	}
@@ -3869,6 +4074,21 @@ static int bpf_tracing_prog_attach(struct bpf_prog *prog,
 		goto out_unlock;
 	}
 	/*
+	 * An extension runs in the run of its target. One that keeps per-CPU
+	 * state relies on its runs not overlapping on a CPU, so a target that
+	 * is checked per task must run with preemption disabled: marked and
+	 * not sleepable.
+	 */
+	if (prog->type == BPF_PROG_TYPE_EXT && prog->percpu_state &&
+	    (tgt_prog->type == BPF_PROG_TYPE_RAW_TRACEPOINT ||
+	     tgt_prog->type == BPF_PROG_TYPE_TRACEPOINT) &&
+	    (!tgt_prog->percpu_state || tgt_prog->sleepable)) {
+		bpf_log(log,
+			"Freplace prog with per-CPU state needs a target that runs with preemption disabled.\n");
+		err = -EINVAL;
+		goto out_unlock;
+	}
+	/*
 	 * The size of these contexts depends on what the program is attached
 	 * to, or run with. That is compared with max_ctx_offset of the program,
 	 * and nobody looks at the one of its extensions.
@@ -3878,6 +4098,13 @@ static int bpf_tracing_prog_attach(struct bpf_prog *prog,
 	     tgt_prog->type == BPF_PROG_TYPE_TRACEPOINT ||
 	     tgt_prog->type == BPF_PROG_TYPE_SYSCALL) &&
 	    prog->aux->max_ctx_offset > tgt_prog->aux->max_ctx_offset) {
+		bpf_log(log, "Freplace prog accesses more ctx than its target.\n");
+		err = -EINVAL;
+		goto out_unlock;
+	}
+	/* The same for tail calls, see bpf_prog_test_run_syscall(). */
+	if (prog->type == BPF_PROG_TYPE_EXT && tgt_prog->type == BPF_PROG_TYPE_SYSCALL &&
+	    prog->aux->tail_call_reachable && !tgt_prog->aux->tail_call_reachable) {
 		err = -EINVAL;
 		goto out_unlock;
 	}
@@ -3954,8 +4181,8 @@ static void bpf_raw_tp_link_show_fdinfo(const struct bpf_link *link,
 		   raw_tp_link->cookie);
 }
 
-static int bpf_copy_to_user(char __user *ubuf, const char *buf, u32 ulen,
-			    u32 len)
+static int bpf_copy_to_user_buf(char __user *ubuf, const char *buf, u32 ulen,
+			       u32 len)
 {
 	if (ulen >= len + 1) {
 		if (copy_to_user(ubuf, buf, len + 1))
@@ -3992,7 +4219,7 @@ static int bpf_raw_tp_link_fill_link_info(const struct bpf_link *link,
 	if (!ubuf)
 		return 0;
 
-	return bpf_copy_to_user(ubuf, tp_name, ulen, tp_len);
+	return bpf_copy_to_user_buf(ubuf, tp_name, ulen, tp_len);
 }
 
 static const struct bpf_link_ops bpf_raw_tp_link_lops = {
@@ -4053,7 +4280,7 @@ static int bpf_perf_link_fill_common(const struct perf_event *event,
 		goto out;
 
 	if (buf) {
-		err = bpf_copy_to_user(uname, buf, ulen, len);
+		err = bpf_copy_to_user_buf(uname, buf, ulen, len);
 	} else {
 		char zero = '\0';
 
@@ -4319,7 +4546,8 @@ static const struct bpf_link_ops bpf_perf_link_lops = {
 	.show_fdinfo = bpf_perf_link_show_fdinfo,
 };
 
-static int bpf_perf_link_attach(const union bpf_attr *attr, struct bpf_prog *prog)
+static int bpf_perf_link_attach(const union bpf_attr *attr, struct bpf_prog *prog,
+				struct bpf_verifier_log *log)
 {
 	struct bpf_link_primer link_primer;
 	struct bpf_perf_link *link;
@@ -4327,12 +4555,16 @@ static int bpf_perf_link_attach(const union bpf_attr *attr, struct bpf_prog *pro
 	struct file *perf_file;
 	int err;
 
-	if (attr->link_create.flags)
+	if (attr->link_create.flags) {
+		bpf_log(log, "flags must be zero.\n");
 		return -EINVAL;
+	}
 
 	perf_file = perf_event_get(attr->link_create.target_fd);
-	if (IS_ERR(perf_file))
+	if (IS_ERR(perf_file)) {
+		bpf_log(log, "Invalid target_fd.\n");
 		return PTR_ERR(perf_file);
+	}
 
 	link = kzalloc_obj(*link, GFP_USER);
 	if (!link) {
@@ -4365,7 +4597,8 @@ out_put_file:
 	return err;
 }
 #else
-static int bpf_perf_link_attach(const union bpf_attr *attr, struct bpf_prog *prog)
+static int bpf_perf_link_attach(const union bpf_attr *attr, struct bpf_prog *prog,
+				struct bpf_verifier_log *log)
 {
 	return -EOPNOTSUPP;
 }
@@ -4396,7 +4629,7 @@ static int bpf_raw_tp_link_attach(struct bpf_prog *prog,
 			tp_name = prog->aux->attach_func_name;
 			break;
 		}
-		return bpf_tracing_prog_attach(prog, 0, 0, 0, attach_type);
+		return bpf_tracing_prog_attach(prog, 0, 0, 0, attach_type, NULL);
 	case BPF_PROG_TYPE_RAW_TRACEPOINT:
 	case BPF_PROG_TYPE_RAW_TRACEPOINT_WRITABLE:
 		if (strncpy_from_user(buf, user_tp_name, sizeof(buf) - 1) < 0)
@@ -4885,21 +5118,50 @@ static int bpf_prog_test_run(const union bpf_attr *attr,
 	return ret;
 }
 
-#define BPF_OBJ_GET_NEXT_ID_LAST_FIELD next_id
+static int bpf_obj_id_capable(const union bpf_attr *attr, enum bpf_cmd cmd)
+{
+	struct bpf_token *token = NULL;
+	int err = 0;
 
-static int bpf_obj_get_next_id(const union bpf_attr *attr,
+	if (attr->open_flags & ~BPF_F_TOKEN_FD)
+		return -EINVAL;
+
+	if (attr->open_flags & BPF_F_TOKEN_FD) {
+		token = bpf_token_get_from_fd(attr->fd_by_id_token_fd);
+		if (IS_ERR(token))
+			return PTR_ERR(token);
+		if (!bpf_token_allow_cmd(token, cmd)) {
+			bpf_token_put(token);
+			token = NULL;
+		}
+	}
+
+	if (!bpf_token_capable(token, CAP_SYS_ADMIN)) {
+		bpf_token_put(token);
+		return -EPERM;
+	}
+
+	bpf_token_put(token);
+	return err;
+}
+
+#define BPF_OBJ_GET_NEXT_ID_LAST_FIELD fd_by_id_token_fd
+
+static int bpf_obj_get_next_id(enum bpf_cmd cmd,
+			       const union bpf_attr *attr,
 			       union bpf_attr __user *uattr,
 			       struct idr *idr,
 			       spinlock_t *lock)
 {
 	u32 next_id = attr->start_id;
-	int err = 0;
+	int err;
 
 	if (CHECK_ATTR(BPF_OBJ_GET_NEXT_ID) || next_id >= INT_MAX)
 		return -EINVAL;
 
-	if (!capable(CAP_SYS_ADMIN))
-		return -EPERM;
+	err = bpf_obj_id_capable(attr, cmd);
+	if (err)
+		return err;
 
 	next_id++;
 	spin_lock_bh(lock);
@@ -5031,35 +5293,41 @@ static int bpf_map_get_fd_by_id(const union bpf_attr *attr)
 	return fd;
 }
 
-static const struct bpf_map *bpf_map_from_imm(const struct bpf_prog *prog,
-					      unsigned long addr, u32 *off,
-					      u32 *type)
+/* address of a map, addresses of its value -> map */
+static int bpf_prog_map_addrs(const struct bpf_prog *prog, struct maple_tree *mt)
 {
-	const struct bpf_map *map;
-	int i;
+	struct bpf_map *map;
+	int i, err = 0;
+	u64 addr;
 
-	mutex_lock(&prog->aux->used_maps_mutex);
-	for (i = 0, *off = 0; i < prog->aux->used_map_cnt; i++) {
+	guard(mutex)(&prog->aux->used_maps_mutex);
+	for (i = 0; i < prog->aux->used_map_cnt && !err; i++) {
 		map = prog->aux->used_maps[i];
-		if (map == (void *)addr) {
-			*type = BPF_PSEUDO_MAP_FD;
-			goto out;
-		}
-		if (!map->ops->map_direct_value_meta)
-			continue;
-		if (!map->ops->map_direct_value_meta(map, addr, off)) {
-			*type = BPF_PSEUDO_MAP_VALUE;
-			goto out;
-		}
+		err = mtree_store(mt, (unsigned long)map, map, GFP_USER);
+		if (!err && map->ops->map_direct_value_meta &&
+		    !map->ops->map_direct_value_addr(map, &addr, 0))
+			err = mtree_store_range(mt, addr, addr + map->value_size - 1, map,
+						GFP_USER);
 	}
-	map = NULL;
-
-out:
-	mutex_unlock(&prog->aux->used_maps_mutex);
-	return map;
+	return err;
 }
 
-static void prepare_dump_pseudo_call(struct bpf_insn *insn)
+/* the id of the subprog that starts at insn 'start' */
+static u32 bpf_prog_find_func(const struct bpf_prog *prog, u32 start)
+{
+	u32 l = 0, r = prog->aux->func_cnt, m;
+
+	while (r - l > 1) {
+		m = (l + r) / 2;
+		if (prog->aux->func[m]->aux->subprog_start <= start)
+			l = m;
+		else
+			r = m;
+	}
+	return l;
+}
+
+static void prepare_dump_pseudo_call(const struct bpf_prog *prog, struct bpf_insn *insn, u32 idx)
 {
 	s32 call_off = insn->imm;
 
@@ -5068,12 +5336,13 @@ static void prepare_dump_pseudo_call(struct bpf_insn *insn)
 	 * 1. For interpreter (BPF_CALL_ARGS): insn->off is the index of
 	 *    interpreters_args array, so here using bpf_call_args_imm()
 	 *    to get the real address offset.
-	 * 2. For JIT (BPF_CALL): insn->off is the subprog id.
+	 * 2. For JIT (BPF_CALL): the subprog id.
 	 */
 	if (insn->code == (BPF_JMP | BPF_CALL_ARGS))
 		insn->imm = bpf_call_args_imm(insn->off);
 	else
-		insn->imm = insn->off;
+		insn->imm = bpf_prog_find_func(prog->aux->main_prog_aux->prog,
+					       prog->aux->subprog_start + idx + call_off + 1);
 
 	/* Avoid dumping a truncated and misleading pc-relative offset. */
 	if (call_off > S16_MAX || call_off < S16_MIN)
@@ -5085,17 +5354,19 @@ static void prepare_dump_pseudo_call(struct bpf_insn *insn)
 static struct bpf_insn *bpf_insn_prepare_dump(const struct bpf_prog *prog,
 					      const struct cred *f_cred)
 {
+	struct bpf_insn *insns = NULL;
 	const struct bpf_map *map;
-	struct bpf_insn *insns;
-	u32 off, type;
+	struct maple_tree maps;
+	u32 off;
 	u64 imm;
 	u8 code;
 	int i;
 
-	insns = kmemdup(prog->insnsi, bpf_prog_insn_size(prog),
-			GFP_USER);
+	mt_init(&maps);
+	if (!bpf_prog_map_addrs(prog, &maps))
+		insns = kvmemdup(prog->insnsi, bpf_prog_insn_size(prog), GFP_USER | __GFP_NOWARN);
 	if (!insns)
-		return insns;
+		goto out;
 
 	for (i = 0; i < prog->len; i++) {
 		code = insns[i].code;
@@ -5115,7 +5386,7 @@ static struct bpf_insn *bpf_insn_prepare_dump(const struct bpf_prog *prog,
 		    code == (BPF_JMP | BPF_CALL_ARGS)) {
 			/* Restore the legacy xlated dump layout. */
 			if (insns[i].src_reg == BPF_PSEUDO_CALL)
-				prepare_dump_pseudo_call(&insns[i]);
+				prepare_dump_pseudo_call(prog, &insns[i], i);
 			if (code == (BPF_JMP | BPF_CALL_ARGS))
 				insns[i].code = BPF_JMP | BPF_CALL;
 			if (!bpf_dump_raw_ok(f_cred))
@@ -5137,15 +5408,18 @@ static struct bpf_insn *bpf_insn_prepare_dump(const struct bpf_prog *prog,
 			continue;
 
 		imm = ((u64)insns[i + 1].imm << 32) | (u32)insns[i].imm;
-		map = bpf_map_from_imm(prog, imm, &off, &type);
-		if (map) {
-			insns[i].src_reg = type;
-			insns[i].imm = map->id;
-			insns[i + 1].imm = off;
+		map = mtree_load(&maps, imm);
+		if (!map || imm > ULONG_MAX)
 			continue;
-		}
+		off = 0;
+		insns[i].src_reg = BPF_PSEUDO_MAP_FD;
+		if (imm != (unsigned long)map && !map->ops->map_direct_value_meta(map, imm, &off))
+			insns[i].src_reg = BPF_PSEUDO_MAP_VALUE;
+		insns[i].imm = map->id;
+		insns[i + 1].imm = off;
 	}
-
+out:
+	mtree_destroy(&maps);
 	return insns;
 }
 
@@ -5194,7 +5468,7 @@ static int bpf_prog_get_info_by_fd(struct file *file,
 	u32 ulen, len;
 	int err;
 
-	len = offsetofend(struct bpf_prog_info, attach_btf_id);
+	len = offsetofend(struct bpf_prog_info, owner_prog_id);
 	err = bpf_check_uarg_tail_zero(USER_BPFPTR(uinfo), len, info_len);
 	if (err)
 		return err;
@@ -5210,6 +5484,7 @@ static int bpf_prog_get_info_by_fd(struct file *file,
 	info.created_by_uid = from_kuid_munged(current_user_ns(),
 					       prog->aux->user->uid);
 	info.gpl_compatible = prog->gpl_compatible;
+	info.owner_prog_id = prog->aux->is_entry ? prog->aux->main_prog_aux->id : 0;
 
 	memcpy(info.tag, prog->tag, sizeof(prog->tag));
 	memcpy(info.name, prog->aux->name, sizeof(prog->aux->name));
@@ -5269,7 +5544,7 @@ static int bpf_prog_get_info_by_fd(struct file *file,
 			uinsns = u64_to_user_ptr(info.xlated_prog_insns);
 			ulen = min_t(u32, info.xlated_prog_len, ulen);
 			fault = copy_to_user(uinsns, insns_sanitized, ulen);
-			kfree(insns_sanitized);
+			kvfree(insns_sanitized);
 			if (fault)
 				return -EFAULT;
 		} else {
@@ -5624,6 +5899,8 @@ static int token_get_info_by_fd(struct file *file,
 static int bpf_obj_get_info_by_fd(const union bpf_attr *attr,
 				  union bpf_attr __user *uattr)
 {
+	void *obj;
+
 	if (CHECK_ATTR(BPF_OBJ_GET_INFO_BY_FD))
 		return -EINVAL;
 
@@ -5631,20 +5908,21 @@ static int bpf_obj_get_info_by_fd(const union bpf_attr *attr,
 	if (fd_empty(f))
 		return -EBADFD;
 
-	if (fd_file(f)->f_op == &bpf_prog_fops)
-		return bpf_prog_get_info_by_fd(fd_file(f), fd_file(f)->private_data, attr,
-					      uattr);
-	else if (fd_file(f)->f_op == &bpf_map_fops)
-		return bpf_map_get_info_by_fd(fd_file(f), fd_file(f)->private_data, attr,
-					     uattr);
-	else if (fd_file(f)->f_op == &btf_fops)
-		return bpf_btf_get_info_by_fd(fd_file(f), fd_file(f)->private_data, attr, uattr);
-	else if (fd_file(f)->f_op == &bpf_link_fops || fd_file(f)->f_op == &bpf_link_fops_poll)
-		return bpf_link_get_info_by_fd(fd_file(f), fd_file(f)->private_data,
-					      attr, uattr);
-	else if (fd_file(f)->f_op == &bpf_token_fops)
-		return token_get_info_by_fd(fd_file(f), fd_file(f)->private_data,
-					    attr, uattr);
+	obj = bpf_prog_of_fd(f);
+	if (!IS_ERR(obj))
+		return bpf_prog_get_info_by_fd(fd_file(f), obj, attr, uattr);
+	obj = __bpf_map_get(f);
+	if (!IS_ERR(obj))
+		return bpf_map_get_info_by_fd(fd_file(f), obj, attr, uattr);
+	obj = __btf_get_by_fd(f);
+	if (!IS_ERR(obj))
+		return bpf_btf_get_info_by_fd(fd_file(f), obj, attr, uattr);
+	obj = bpf_link_of_fd(f);
+	if (!IS_ERR(obj))
+		return bpf_link_get_info_by_fd(fd_file(f), obj, attr, uattr);
+	obj = bpf_obj_of_fd(f, &bpf_token_fops);
+	if (!IS_ERR(obj))
+		return token_get_info_by_fd(fd_file(f), obj, attr, uattr);
 	return -EINVAL;
 }
 
@@ -5684,32 +5962,11 @@ static int bpf_btf_load(const union bpf_attr *attr, bpfptr_t uattr, struct bpf_l
 
 static int bpf_btf_get_fd_by_id(const union bpf_attr *attr)
 {
-	struct bpf_token *token = NULL;
-
 	if (CHECK_ATTR(BPF_BTF_GET_FD_BY_ID))
 		return -EINVAL;
 
-	if (attr->open_flags & ~BPF_F_TOKEN_FD)
-		return -EINVAL;
-
-	if (attr->open_flags & BPF_F_TOKEN_FD) {
-		token = bpf_token_get_from_fd(attr->fd_by_id_token_fd);
-		if (IS_ERR(token))
-			return PTR_ERR(token);
-		if (!bpf_token_allow_cmd(token, BPF_BTF_GET_FD_BY_ID)) {
-			bpf_token_put(token);
-			token = NULL;
-		}
-	}
-
-	if (!bpf_token_capable(token, CAP_SYS_ADMIN)) {
-		bpf_token_put(token);
-		return -EPERM;
-	}
-
-	bpf_token_put(token);
-
-	return btf_get_fd_by_id(attr->btf_id);
+	return bpf_obj_id_capable(attr, BPF_BTF_GET_FD_BY_ID) ?:
+		btf_get_fd_by_id(attr->btf_id);
 }
 
 static int bpf_task_fd_query_copy(const union bpf_attr *attr,
@@ -5733,7 +5990,7 @@ static int bpf_task_fd_query_copy(const union bpf_attr *attr,
 			if (put_user(zero, ubuf))
 				return -EFAULT;
 		} else {
-			err = bpf_copy_to_user(ubuf, buf, input_len, len);
+			err = bpf_copy_to_user_buf(ubuf, buf, input_len, len);
 			if (err == -EFAULT)
 				return err;
 		}
@@ -5881,8 +6138,12 @@ err_put:
 }
 
 #define BPF_LINK_CREATE_LAST_FIELD link_create.uprobe_multi.path_fd
-static int link_create(union bpf_attr *attr, bpfptr_t uattr)
+static int link_create(union bpf_attr *attr, bpfptr_t uattr, struct bpf_common_attr *attr_common,
+		       bpfptr_t uattr_common, u32 size_common)
 {
+	struct netlink_ext_ack extack = {};
+	struct bpf_verifier_log *log;
+	struct bpf_log_attr attr_log;
 	struct bpf_prog *prog;
 	int ret;
 
@@ -5892,14 +6153,24 @@ static int link_create(union bpf_attr *attr, bpfptr_t uattr)
 	if (attr->link_create.attach_type == BPF_STRUCT_OPS)
 		return bpf_struct_ops_link_create(attr);
 
+	log = bpf_log_attr_create_vlog(&attr_log, attr_common, uattr_common, size_common);
+	if (IS_ERR(log))
+		return PTR_ERR(log);
+
 	prog = bpf_prog_get(attr->link_create.prog_fd);
-	if (IS_ERR(prog))
-		return PTR_ERR(prog);
+	if (IS_ERR(prog)) {
+		bpf_log(log, "Invalid prog_fd.\n");
+		ret = PTR_ERR(prog);
+		prog = NULL;
+		goto out;
+	}
 
 	ret = bpf_prog_attach_check_attach_type(prog,
 						attr->link_create.attach_type);
-	if (ret)
+	if (ret) {
+		bpf_log(log, "Invalid attach_type.\n");
 		goto out;
+	}
 
 	switch (prog->type) {
 	case BPF_PROG_TYPE_CGROUP_SKB:
@@ -5909,18 +6180,20 @@ static int link_create(union bpf_attr *attr, bpfptr_t uattr)
 	case BPF_PROG_TYPE_CGROUP_DEVICE:
 	case BPF_PROG_TYPE_CGROUP_SYSCTL:
 	case BPF_PROG_TYPE_CGROUP_SOCKOPT:
-		ret = cgroup_bpf_link_attach(attr, prog);
+		ret = cgroup_bpf_link_attach(attr, prog, log);
 		break;
 	case BPF_PROG_TYPE_EXT:
 		ret = bpf_tracing_prog_attach(prog,
 					      attr->link_create.target_fd,
 					      attr->link_create.target_btf_id,
 					      attr->link_create.tracing.cookie,
-					      attr->link_create.attach_type);
+					      attr->link_create.attach_type,
+					      log);
 		break;
 	case BPF_PROG_TYPE_LSM:
 	case BPF_PROG_TYPE_TRACING:
 		if (attr->link_create.attach_type != prog->expected_attach_type) {
+			bpf_log(log, "attach_type is not expected_attach_type of the prog.\n");
 			ret = -EINVAL;
 			goto out;
 		}
@@ -5928,17 +6201,18 @@ static int link_create(union bpf_attr *attr, bpfptr_t uattr)
 			ret = bpf_raw_tp_link_attach(prog, NULL, attr->link_create.tracing.cookie,
 						     attr->link_create.attach_type);
 		else if (prog->expected_attach_type == BPF_TRACE_ITER)
-			ret = bpf_iter_link_attach(attr, uattr, prog);
+			ret = bpf_iter_link_attach(attr, uattr, prog, log);
 		else if (prog->expected_attach_type == BPF_LSM_CGROUP)
-			ret = cgroup_bpf_link_attach(attr, prog);
+			ret = cgroup_bpf_link_attach(attr, prog, log);
 		else if (is_tracing_multi(prog->expected_attach_type))
-			ret = bpf_tracing_multi_attach(prog, attr);
+			ret = bpf_tracing_multi_attach(prog, attr, log);
 		else
 			ret = bpf_tracing_prog_attach(prog,
 						      attr->link_create.target_fd,
 						      attr->link_create.target_btf_id,
 						      attr->link_create.tracing.cookie,
-						      attr->link_create.attach_type);
+						      attr->link_create.attach_type,
+						      log);
 		break;
 	case BPF_PROG_TYPE_FLOW_DISSECTOR:
 	case BPF_PROG_TYPE_SK_LOOKUP:
@@ -5950,7 +6224,7 @@ static int link_create(union bpf_attr *attr, bpfptr_t uattr)
 		break;
 #ifdef CONFIG_NET
 	case BPF_PROG_TYPE_XDP:
-		ret = bpf_xdp_link_attach(attr, prog);
+		ret = bpf_xdp_link_attach(attr, prog, &extack);
 		break;
 	case BPF_PROG_TYPE_SCHED_CLS:
 		if (attr->link_create.attach_type == BPF_TCX_INGRESS ||
@@ -5965,25 +6239,36 @@ static int link_create(union bpf_attr *attr, bpfptr_t uattr)
 #endif
 	case BPF_PROG_TYPE_PERF_EVENT:
 	case BPF_PROG_TYPE_TRACEPOINT:
-		ret = bpf_perf_link_attach(attr, prog);
+		ret = bpf_perf_link_attach(attr, prog, log);
 		break;
 	case BPF_PROG_TYPE_KPROBE:
 		if (attr->link_create.attach_type == BPF_PERF_EVENT)
-			ret = bpf_perf_link_attach(attr, prog);
+			ret = bpf_perf_link_attach(attr, prog, log);
 		else if (attr->link_create.attach_type == BPF_TRACE_KPROBE_MULTI ||
 			 attr->link_create.attach_type == BPF_TRACE_KPROBE_SESSION)
-			ret = bpf_kprobe_multi_link_attach(attr, prog);
+			ret = bpf_kprobe_multi_link_attach(attr, prog, log);
 		else if (attr->link_create.attach_type == BPF_TRACE_UPROBE_MULTI ||
 			 attr->link_create.attach_type == BPF_TRACE_UPROBE_SESSION)
-			ret = bpf_uprobe_multi_link_attach(attr, prog);
+			ret = bpf_uprobe_multi_link_attach(attr, prog, log);
 		break;
 	default:
+		bpf_log(log, "Invalid prog type.\n");
 		ret = -EINVAL;
 	}
 
 out:
-	if (ret < 0)
-		bpf_prog_put(prog);
+	if (ret < 0) {
+		int err;
+
+		if (extack._msg)
+			bpf_log(log, "%s\n", extack._msg);
+
+		err = bpf_log_attr_finalize(&attr_log, log);
+		ret = err ? err : ret;
+		if (prog)
+			bpf_prog_put(prog);
+	}
+	kfree(log);
 	return ret;
 }
 
@@ -6284,8 +6569,8 @@ static int bpf_prog_bind_map(union bpf_attr *attr)
 			goto out_unlock;
 		}
 
-	used_maps_new = kmalloc_objs(used_maps_new[0],
-				     prog->aux->used_map_cnt + 1);
+	used_maps_new = kvmalloc_objs(used_maps_new[0],
+				      prog->aux->used_map_cnt + 1);
 	if (!used_maps_new) {
 		ret = -ENOMEM;
 		goto out_unlock;
@@ -6303,7 +6588,7 @@ static int bpf_prog_bind_map(union bpf_attr *attr)
 	prog->aux->used_map_cnt++;
 	prog->aux->used_maps = used_maps_new;
 
-	kfree(used_maps_old);
+	kvfree(used_maps_old);
 
 out_unlock:
 	mutex_unlock(&prog->aux->used_maps_mutex);
@@ -6335,20 +6620,18 @@ static int prog_stream_read(union bpf_attr *attr)
 {
 	char __user *buf = u64_to_user_ptr(attr->prog_stream_read.stream_buf);
 	u32 len = attr->prog_stream_read.stream_buf_len;
+	CLASS(fd, f)(attr->prog_stream_read.prog_fd);
 	struct bpf_prog *prog;
-	int ret;
 
 	if (CHECK_ATTR(BPF_PROG_STREAM_READ_BY_FD))
 		return -EINVAL;
 
-	prog = bpf_prog_get(attr->prog_stream_read.prog_fd);
+	/* the owner of entries has streams too */
+	prog = bpf_prog_of_fd(f);
 	if (IS_ERR(prog))
 		return PTR_ERR(prog);
 
-	ret = bpf_prog_stream_read(prog, attr->prog_stream_read.stream_id, buf, len);
-	bpf_prog_put(prog);
-
-	return ret;
+	return bpf_prog_stream_read(prog, attr->prog_stream_read.stream_id, buf, len);
 }
 
 #define BPF_PROG_ASSOC_STRUCT_OPS_LAST_FIELD prog_assoc_struct_ops.flags
@@ -6398,22 +6681,20 @@ put_prog:
 
 static int prog_stream_open(union bpf_attr *attr)
 {
+	CLASS(fd, f)(attr->prog_stream_open.prog_fd);
 	struct bpf_prog *prog;
 	u32 flags = attr->prog_stream_open.flags;
-	int ret;
 
 	if (CHECK_ATTR(BPF_PROG_STREAM_OPEN))
 		return -EINVAL;
 	if (flags & ~BPF_F_STREAM_NONBLOCK)
 		return -EINVAL;
 
-	prog = bpf_prog_get(attr->prog_stream_open.prog_fd);
+	prog = bpf_prog_of_fd(f);
 	if (IS_ERR(prog))
 		return PTR_ERR(prog);
 
-	ret = bpf_prog_stream_new_fd(prog, attr->prog_stream_open.stream_id, flags);
-	bpf_prog_put(prog);
-	return ret;
+	return bpf_prog_stream_new_fd(prog, attr->prog_stream_open.stream_id, flags);
 }
 
 static int __sys_bpf(enum bpf_cmd cmd, bpfptr_t uattr, unsigned int size,
@@ -6501,15 +6782,15 @@ static int __sys_bpf(enum bpf_cmd cmd, bpfptr_t uattr, unsigned int size,
 		err = bpf_prog_test_run(&attr, uattr.user);
 		break;
 	case BPF_PROG_GET_NEXT_ID:
-		err = bpf_obj_get_next_id(&attr, uattr.user,
+		err = bpf_obj_get_next_id(cmd, &attr, uattr.user,
 					  &prog_idr, &prog_idr_lock);
 		break;
 	case BPF_MAP_GET_NEXT_ID:
-		err = bpf_obj_get_next_id(&attr, uattr.user,
+		err = bpf_obj_get_next_id(cmd, &attr, uattr.user,
 					  &map_idr, &map_idr_lock);
 		break;
 	case BPF_BTF_GET_NEXT_ID:
-		err = bpf_obj_get_next_id(&attr, uattr.user,
+		err = bpf_obj_get_next_id(cmd, &attr, uattr.user,
 					  &btf_idr, &btf_idr_lock);
 		break;
 	case BPF_PROG_GET_FD_BY_ID:
@@ -6555,7 +6836,7 @@ static int __sys_bpf(enum bpf_cmd cmd, bpfptr_t uattr, unsigned int size,
 		err = bpf_map_do_batch(&attr, uattr.user, BPF_MAP_DELETE_BATCH);
 		break;
 	case BPF_LINK_CREATE:
-		err = link_create(&attr, uattr);
+		err = link_create(&attr, uattr, &attr_common, uattr_common, size_common);
 		break;
 	case BPF_LINK_UPDATE:
 		err = link_update(&attr);
@@ -6564,7 +6845,7 @@ static int __sys_bpf(enum bpf_cmd cmd, bpfptr_t uattr, unsigned int size,
 		err = bpf_link_get_fd_by_id(&attr);
 		break;
 	case BPF_LINK_GET_NEXT_ID:
-		err = bpf_obj_get_next_id(&attr, uattr.user,
+		err = bpf_obj_get_next_id(cmd, &attr, uattr.user,
 					  &link_idr, &link_idr_lock);
 		break;
 	case BPF_ENABLE_STATS:
@@ -6602,7 +6883,14 @@ static int __sys_bpf(enum bpf_cmd cmd, bpfptr_t uattr, unsigned int size,
 SYSCALL_DEFINE5(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, size,
 		struct bpf_common_attr __user *, uattr_common, unsigned int, size_common)
 {
-	return __sys_bpf(cmd, USER_BPFPTR(uattr), size, USER_BPFPTR(uattr_common), size_common);
+	int err = __sys_bpf(cmd, USER_BPFPTR(uattr), size, USER_BPFPTR(uattr_common), size_common);
+
+	cmd &= ~BPF_COMMON_ATTRS;
+	/* bpf_must_abort() ended the command, nothing of it is left */
+	if (err == -EINTR && task_sigpending(current) &&
+	    (cmd == BPF_PROG_LOAD || cmd == BPF_BTF_LOAD || cmd == BPF_MAP_CREATE))
+		return -ERESTARTNOINTR;
+	return err;
 }
 
 static bool syscall_prog_is_valid_access(int off, int size,
@@ -6616,18 +6904,48 @@ static bool syscall_prog_is_valid_access(int off, int size,
 	return true;
 }
 
+/*
+ * The kernel writes fds to the entries, and all that the caller is known to own
+ * are @size bytes at @uattr. So that's where they have to be, after the attr.
+ */
+static int sys_bpf_prog_load(union bpf_attr *uattr, u32 size)
+{
+	union bpf_attr attr = {};
+	u64 off;
+	int ret;
+
+	memcpy(&attr, uattr, min_t(u32, size, sizeof(attr)));
+	if (attr.entry_cnt) {
+		off = attr.entries - (unsigned long)uattr;
+		if (off < offsetofend(union bpf_attr, entry_rec_size) || off > size ||
+		    (u64)attr.entry_cnt * attr.entry_rec_size > size - off)
+			return -EFAULT;
+		size = off;
+	}
+	ret = bpf_check_uarg_tail_zero(KERNEL_BPFPTR(uattr), sizeof(attr), size);
+	if (ret)
+		return ret;
+	size = min_t(u32, size, sizeof(attr));
+
+	/* what was checked can't change */
+	ret = __sys_bpf(BPF_PROG_LOAD, KERNEL_BPFPTR(&attr), size, KERNEL_BPFPTR(NULL), 0);
+	memcpy(uattr, &attr, size);
+	return ret;
+}
+
 BPF_CALL_3(bpf_sys_bpf, int, cmd, union bpf_attr *, attr, u32, attr_size)
 {
 	if (bpf_in_async_cb())
 		return -EPERM;
 
 	switch (cmd) {
+	case BPF_PROG_LOAD:
+		return sys_bpf_prog_load(attr, attr_size);
 	case BPF_MAP_CREATE:
 	case BPF_MAP_DELETE_ELEM:
 	case BPF_MAP_UPDATE_ELEM:
 	case BPF_MAP_FREEZE:
 	case BPF_MAP_GET_FD_BY_ID:
-	case BPF_PROG_LOAD:
 	case BPF_BTF_LOAD:
 	case BPF_LINK_CREATE:
 	case BPF_RAW_TRACEPOINT_OPEN:
@@ -6663,6 +6981,7 @@ int kern_sys_bpf(int cmd, union bpf_attr *attr, unsigned int size)
 			return PTR_ERR(prog);
 
 		if (attr->test.ctx_size_in < prog->aux->max_ctx_offset ||
+		    (prog->aux->tail_call_reachable && attr->test.ctx_size_in < U16_MAX) ||
 		    attr->test.ctx_size_in > U16_MAX) {
 			bpf_prog_put(prog);
 			return -EINVAL;
@@ -6693,7 +7012,7 @@ static const struct bpf_func_proto bpf_sys_bpf_proto = {
 	.might_sleep	= true,
 	.ret_type	= RET_INTEGER,
 	.arg1_type	= ARG_ANYTHING,
-	.arg2_type	= ARG_PTR_TO_MEM | MEM_RDONLY,
+	.arg2_type	= ARG_PTR_TO_MEM | MEM_WRITE,
 	.arg3_type	= ARG_MEM_SIZE,
 };
 

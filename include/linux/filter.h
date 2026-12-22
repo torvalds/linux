@@ -23,6 +23,8 @@
 #include <linux/sockptr.h>
 #include <linux/static_call.h>
 #include <linux/u64_stats_sync.h>
+#include <linux/math64.h>
+#include <linux/nospec.h>
 
 #include <net/sch_generic.h>
 
@@ -61,8 +63,9 @@ struct kallsyms_name_query;
 
 /* Kernel hidden auxiliary/helper register. */
 #define BPF_REG_PARAMS		MAX_BPF_REG
-#define BPF_REG_AX		(MAX_BPF_REG + 1)
-#define MAX_BPF_EXT_REG		(MAX_BPF_REG + 2)
+#define BPF_REG_ARENA_SP	(MAX_BPF_REG + 1)
+#define BPF_REG_AX		(MAX_BPF_REG + 2)
+#define MAX_BPF_EXT_REG		(MAX_BPF_REG + 3)
 #define MAX_BPF_JIT_REG		MAX_BPF_EXT_REG
 
 /* unused opcode to mark special call to bpf_tail_call() helper */
@@ -79,6 +82,13 @@ struct kallsyms_name_query;
 
 /* unused opcode to mark special atomic instruction */
 #define BPF_PROBE_ATOMIC 0xe0
+
+/*
+ * Flag in imm of BPF_ATOMIC fetch_add: atomic for what runs on this cpu only,
+ * an interrupt or another task. The memory is per-cpu and the program
+ * doesn't migrate. It's cheaper where one insn without a lock does it.
+ */
+#define BPF_ATOMIC_LOCAL 0x1000
 
 /* unused opcode to mark special ldsx instruction. Same as BPF_NOSPEC */
 #define BPF_PROBE_MEM32SX 0xc0
@@ -152,6 +162,38 @@ struct kallsyms_name_query;
 		.imm   = IMM })
 #define BPF_ALU32_IMM(OP, DST, IMM)				\
 	BPF_ALU32_IMM_OFF(OP, DST, IMM, 0)
+
+static inline u64 bpf_uhmul64(u64 a, u64 b)
+{
+	return mul_u64_u64_shr(a, b, 64);
+}
+
+static inline u64 bpf_shmul64(s64 a, s64 b)
+{
+	u64 ua = a, ub = b;
+	u64 hi = bpf_uhmul64(ua, ub);
+
+	/*
+	 * Let M = 2^64, sa = (a < 0), and sb = (b < 0). Then:
+	 *
+	 * a * b = (ua - sa * M) * (ub - sb * M)
+	 *       = ua * ub - sa * M * ub - sb * M * ua + sa * sb * M^2
+	 *
+	 * Therefore, signed_hi = unsigned_hi - sa * ub - sb * ua (mod M).
+	 */
+	if (a < 0)
+		hi -= ub;
+	if (b < 0)
+		hi -= ua;
+	return hi;
+}
+
+static inline bool bpf_insn_is_hmul(const struct bpf_insn *insn)
+{
+	return BPF_CLASS(insn->code) == BPF_ALU64 &&
+	       BPF_OP(insn->code) == BPF_MUL &&
+	       (insn->off == BPF_UHMUL || insn->off == BPF_SHMUL);
+}
 
 /* Endianess conversion, cpu_to_{l,b}e(), {l,b}e_to_cpu() */
 
@@ -255,9 +297,93 @@ static inline bool insn_is_mov_percpu_addr(const struct bpf_insn *insn)
 		.off   = 0,					\
 		.imm   = 1 })
 
+/*
+ * The two insns of a cancellation. Only the verifier emits them, see kernel/bpf/pads.c. A program
+ * that has one is rejected, see check_jmp_fields().
+ *
+ * cancel_exit: BPF_JMP | BPF_EXIT with BPF_CANCEL_EXIT in src_reg. It leaves a frame like
+ * unwind_exit, but returns to the cancel_goto after the call and never to an unwind_goto, so that
+ * no landing pad of the program can catch a cancellation.
+ * cancel_goto: BPF_JMP32 | BPF_JCOND with BPF_CANCEL_GOTO in src_reg, the offset in imm. It
+ * follows a call, or the unwind_goto of a call.
+ */
+#define BPF_CANCEL_GOTO	2
+#define BPF_CANCEL_EXIT	2
+
+static_assert(BPF_CANCEL_GOTO > BPF_UNWIND_GOTO);
+static_assert(BPF_CANCEL_EXIT > BPF_UNWIND_EXIT);
+
+/*
+ * An invocation is one call from the kernel into the main prog or an async callback, with the
+ * subprogs and sync callbacks it reaches. All its may_goto share 64 bits of state: a 16-bit count
+ * of trips at bit BPF_MAY_GOTO_CNT_SHIFT, below it the time when the clock was read first, and
+ * BPF_MAY_GOTO_EXPIRED. The bits above the count are 0, so the state is never negative.
+ *
+ * A JIT that has bpf_jit_supports_may_goto_insn() keeps the state in a cpu register, which calls
+ * of BPF functions pass and return.
+ *
+ * may_goto: BPF_JMP32 | BPF_JCOND, the target in imm.
+ *	if the subtraction of BPF_MAY_GOTO_CNT_ONE from the state borrows:
+ *		old = state; state = bpf_may_goto_slowpath(state);
+ *		if (old & BPF_MAY_GOTO_EXPIRED) goto target;
+ *
+ * Moves of the state. BPF_REG_AX as dst_reg names the cpu register. They may clobber AX.
+ *	READ		dst_reg = the cpu register
+ *	INIT		dst_reg = BPF_MAY_GOTO_INIT_STATE
+ *	FILL		dst_reg = current->bpf_may_goto_state
+ *	SPILL		current->bpf_may_goto_state = dst_reg
+ *	SPILL_CALL	SPILL, and FILL after the call that follows and at its landing pads.
+ *			The JIT emits the FILL, since unwind_goto has to follow the call.
+ *	SAVE		*(u64 *)(r10 + imm) = current->bpf_may_goto_state
+ *	RESTORE		current->bpf_may_goto_state = *(u64 *)(r10 + imm)
+ */
+#define BPF_MAY_GOTO_CNT_SHIFT	23
+#define BPF_MAY_GOTO_CNT_ONE	BIT_ULL(BPF_MAY_GOTO_CNT_SHIFT)
+#define BPF_MAY_GOTO_EXPIRED	1
+#define BPF_MAY_GOTO_INIT_STATE	((BPF_MAX_TIMED_LOOPS - 1) * BPF_MAY_GOTO_CNT_ONE)
+
+enum {
+	BPF_MAY_GOTO_READ = -8,
+	BPF_MAY_GOTO_INIT,
+	BPF_MAY_GOTO_FILL,
+	BPF_MAY_GOTO_SPILL,
+	BPF_MAY_GOTO_SPILL_CALL,
+	BPF_MAY_GOTO_SAVE,
+	BPF_MAY_GOTO_RESTORE,
+};
+
+#define __BPF_MAY_GOTO_MOV(OP, REG, IMM)	\
+	BPF_RAW_INSN(BPF_ALU64 | BPF_MOV | BPF_X, REG, REG, OP, IMM)
+#define BPF_MAY_GOTO_MOV(OP, REG)	__BPF_MAY_GOTO_MOV(BPF_MAY_GOTO_##OP, REG, 0)
+#define BPF_MAY_GOTO_SAVE_INSN(OFF)	__BPF_MAY_GOTO_MOV(BPF_MAY_GOTO_SAVE, BPF_REG_FP, OFF)
+#define BPF_MAY_GOTO_RESTORE_INSN(OFF)	__BPF_MAY_GOTO_MOV(BPF_MAY_GOTO_RESTORE, BPF_REG_FP, OFF)
+
+static inline bool insn_is_may_goto_mov(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_ALU64 | BPF_MOV | BPF_X) &&
+	       insn->off >= BPF_MAY_GOTO_READ && insn->off <= BPF_MAY_GOTO_RESTORE;
+}
+
+static inline bool insn_is_jit_may_goto(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_JMP32 | BPF_JCOND) && insn->src_reg == BPF_MAY_GOTO;
+}
+
+/* gotol, cancel_goto and an unwind_goto that the verifier adds have a 32 bit offset, in imm */
+static inline bool bpf_jmp_offset_is_imm(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_JMP32 | BPF_JA) || insn->code == (BPF_JMP32 | BPF_JCOND);
+}
+
+static inline int bpf_jmp_offset(const struct bpf_insn *insn)
+{
+	return bpf_jmp_offset_is_imm(insn) ? insn->imm : insn->off;
+}
+
 static inline bool bpf_is_unwind_goto(const struct bpf_insn *insn)
 {
-	return insn->code == (BPF_JMP | BPF_JCOND) && insn->src_reg == BPF_UNWIND_GOTO;
+	return (insn->code == (BPF_JMP | BPF_JCOND) || insn->code == (BPF_JMP32 | BPF_JCOND)) &&
+	       insn->src_reg == BPF_UNWIND_GOTO;
 }
 
 static inline bool bpf_is_unwind_exit(const struct bpf_insn *insn)
@@ -265,17 +391,36 @@ static inline bool bpf_is_unwind_exit(const struct bpf_insn *insn)
 	return insn->code == (BPF_JMP | BPF_EXIT) && insn->src_reg == BPF_UNWIND_EXIT;
 }
 
-/*
- * The caller of the main prog doesn't tell unwind_exit from exit. An extension
- * is different: its caller is the caller of the subprog that it replaced.
- * An exception callback returns from the frame of the main prog. After freplace
- * or a tail call it returns to a prog that wasn't verified with the callback.
- */
+static inline bool bpf_is_cancel_goto(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_JMP32 | BPF_JCOND) && insn->src_reg == BPF_CANCEL_GOTO;
+}
+
+static inline bool bpf_is_cancel_exit(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_JMP | BPF_EXIT) && insn->src_reg == BPF_CANCEL_EXIT;
+}
+
+/* unwind_goto or cancel_goto: no code, an exception table entry for the insn before it */
+static inline bool bpf_is_pad_goto(const struct bpf_insn *insn)
+{
+	return bpf_is_unwind_goto(insn) || bpf_is_cancel_goto(insn);
+}
+
+/* The pad of @cancel_goto releases nothing, so the callee can leave to the pad of our caller */
+static inline bool bpf_pad_is_empty(const struct bpf_insn *cancel_goto)
+{
+	const struct bpf_insn *insn = cancel_goto + 1 + cancel_goto->imm;
+
+	while (insn->code == (BPF_ALU64 | BPF_MOV | BPF_K))
+		insn++;
+	return bpf_is_cancel_exit(insn);
+}
+
+/* The caller of the main prog cannot tell unwind_exit or cancel_exit from exit */
 static inline bool bpf_prog_can_unwind(const struct bpf_prog *prog)
 {
-	if (prog->aux->exception_cb)
-		return false;
-	return bpf_is_subprog(prog) || prog->type == BPF_PROG_TYPE_EXT;
+	return bpf_is_subprog(prog);
 }
 
 static inline bool insn_is_zext(const struct bpf_insn *insn)
@@ -559,6 +704,21 @@ static inline int bpf_atomic_load_reg(const struct bpf_insn *insn)
 		.off   = 0,					\
 		.imm   = BPF_CALL_IMM(FUNC) })
 
+/*
+ * The same in code that the verifier emits before bpf_do_misc_fixups(). That pass
+ * takes imm of a call for the id of a helper. This value in off, which is 0 in the
+ * call of a helper, says that imm is final. The pass clears it.
+ */
+#define BPF_KERNEL_CALL	1
+
+#define BPF_EMIT_KERNEL_CALL(FUNC)				\
+	((struct bpf_insn) {					\
+		.code  = BPF_JMP | BPF_CALL,			\
+		.dst_reg = 0,					\
+		.src_reg = 0,					\
+		.off   = BPF_KERNEL_CALL,			\
+		.imm   = BPF_CALL_IMM(FUNC) })
+
 /* Kfunc call */
 
 #define BPF_CALL_KFUNC(OFF, IMM)				\
@@ -752,24 +912,6 @@ struct bpf_binary_header {
 	u8 image[] __aligned(BPF_IMAGE_ALIGNMENT);
 };
 
-struct bpf_prog_stats {
-	u64_stats_t cnt;
-	u64_stats_t nsecs;
-	u64_stats_t misses;
-	struct u64_stats_sync syncp;
-} __aligned(2 * sizeof(u64));
-
-/*
- * Per-cpu memory of a prog. All may_goto of one invocation of the prog use it. An invocation is
- * one call from the kernel into the main prog, with the subprogs and sync callbacks it reaches.
- */
-struct bpf_timed_may_goto {
-	u64 count;
-	u64 timestamp;
-	/* the async callback that has set count and timestamp, see bpf_timed_may_goto_save() */
-	void *owner;
-};
-
 struct sk_filter {
 	refcount_t	refcnt;
 	struct rcu_head	rcu;
@@ -777,6 +919,49 @@ struct sk_filter {
 };
 
 DECLARE_STATIC_KEY_FALSE(bpf_stats_enabled_key);
+
+/*
+ * The CPU can execute the clock read of sched_clock() (RDTSC on x86) before the
+ * instructions in front of it have completed, so a read at the end of a program
+ * would not wait for its cache misses. The barrier makes it wait. It is empty on
+ * arm64, which synchronizes the read of its counter itself.
+ */
+static __always_inline u64 bpf_stats_clock(void)
+{
+	barrier_nospec();
+	return sched_clock();
+}
+
+void bpf_struct_ops_update_stats(const void *func, u64 start);
+u64 bpf_struct_ops_enter_sleepable(struct bpf_run_ctx *run_ctx);
+void bpf_struct_ops_exit_sleepable(const void *func, u64 start, struct bpf_run_ctx *run_ctx);
+
+/*
+ * What the kernel does around a call of a program when bpf_struct_ops::direct_call is set:
+ *
+ *	start = bpf_struct_ops_enter(&run_ctx);
+ *	ret = ops->member(args);
+ *	bpf_struct_ops_exit(ops->member, start, &run_ctx);
+ *
+ * The caller is in an RCU read-side critical section, or has BH or interrupts disabled, and
+ * can't migrate. Nothing but the call belongs in between: setsockopt() doesn't lock the
+ * socket there.
+ */
+static __always_inline u64 bpf_struct_ops_enter(struct bpf_run_ctx *run_ctx)
+{
+	RCU_LOCKDEP_WARN(!bpf_rcu_lock_held(), "BPF program is called without RCU protection");
+	cant_migrate();
+	bpf_set_run_ctx(run_ctx);
+	return static_branch_unlikely(&bpf_stats_enabled_key) ? bpf_stats_clock() : 0;
+}
+
+static __always_inline void bpf_struct_ops_exit(const void *func, u64 start,
+						struct bpf_run_ctx *run_ctx)
+{
+	bpf_reset_run_ctx(run_ctx->saved_run_ctx);
+	if (static_branch_unlikely(&bpf_stats_enabled_key))
+		bpf_struct_ops_update_stats(func, start);
+}
 
 extern struct mutex nf_conn_btf_access_lock;
 extern int (*nfct_btf_struct_access)(struct bpf_verifier_log *log,
@@ -797,12 +982,12 @@ static __always_inline u32 __bpf_prog_run(const struct bpf_prog *prog,
 	cant_migrate();
 	if (static_branch_unlikely(&bpf_stats_enabled_key)) {
 		struct bpf_prog_stats *stats;
-		u64 duration, start = sched_clock();
+		u64 duration, start = bpf_stats_clock();
 		unsigned long flags;
 
 		ret = dfunc(ctx, prog->insnsi, prog->bpf_func);
 
-		duration = sched_clock() - start;
+		duration = bpf_stats_clock() - start;
 		if (likely(prog->stats)) {
 			stats = this_cpu_ptr(prog->stats);
 			flags = u64_stats_update_begin_irqsave(&stats->syncp);
@@ -859,6 +1044,49 @@ static inline bool is_stack_arg_stx(const struct bpf_insn *insn)
 	return insn->code == (BPF_STX | BPF_MEM | BPF_DW) &&
 	       insn->dst_reg == BPF_REG_PARAMS &&
 	       insn->off < 0 && insn->off % 8 == 0;
+}
+
+/*
+ * BPF_REG_ARENA_SP, r12, points to the end of the frame of the function in
+ * the stack in arena, like r10 does in the stack of the program. The stack
+ * in arena grows up. r12 is used in four insns:
+ *   r12 += N                          the first insn of the function
+ *                                     N is a multiple of 16, so is r12
+ *   rX = r12
+ *   rX = *(size *)(r12 - off)
+ *   *(size *)(r12 - off) = rX or imm
+ */
+static inline bool is_arena_sp_adj(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_ALU64 | BPF_ADD | BPF_K) &&
+	       insn->dst_reg == BPF_REG_ARENA_SP;
+}
+
+static inline bool is_arena_sp_mov(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_ALU64 | BPF_MOV | BPF_X) &&
+	       insn->src_reg == BPF_REG_ARENA_SP && !insn->off && !insn->imm;
+}
+
+static inline bool is_arena_sp_ldx(const struct bpf_insn *insn)
+{
+	return BPF_CLASS(insn->code) == BPF_LDX &&
+	       (BPF_MODE(insn->code) == BPF_MEM || BPF_MODE(insn->code) == BPF_MEMSX) &&
+	       insn->src_reg == BPF_REG_ARENA_SP;
+}
+
+/* st and stx */
+static inline bool is_arena_sp_st(const struct bpf_insn *insn)
+{
+	return (BPF_CLASS(insn->code) == BPF_ST || BPF_CLASS(insn->code) == BPF_STX) &&
+	       BPF_MODE(insn->code) == BPF_MEM &&
+	       insn->dst_reg == BPF_REG_ARENA_SP;
+}
+
+static inline bool is_arena_sp_insn(const struct bpf_insn *insn)
+{
+	return is_arena_sp_adj(insn) || is_arena_sp_mov(insn) ||
+	       is_arena_sp_ldx(insn) || is_arena_sp_st(insn);
 }
 
 #define BPF_SKB_CB_LEN QDISC_CB_PRIV_LEN
@@ -1149,17 +1377,32 @@ static inline unsigned int bpf_prog_size(unsigned int proglen)
 		   offsetof(struct bpf_prog, insns[proglen]));
 }
 
+/* The most insns that a program has room for: bpf_prog->pages counts its pages in 16 bits */
+#define BPF_PROG_MAX_LEN \
+	((U16_MAX * PAGE_SIZE - offsetof(struct bpf_prog, insnsi)) / sizeof(struct bpf_insn))
+
 bool bpf_prog_has_arena_insns(const struct bpf_prog *prog);
 
 /*
- * Whether a JIT has to set up the arena base for @prog. A program bound to
+ * Whether @prog has insns that need the arena base. A program bound to
  * an arena need not touch it, libbpf binds the arena of an object to every
  * program in it. The flag caches bpf_prog_has_arena_insns() for the function
- * about to be JITed, see bpf_prog_jit_compile() and jit_subprogs().
+ * about to be JITed, see bpf_prog_jit_compile() and jit_subprogs(). The flag
+ * of aux->main_prog_aux is for all functions of the program.
  */
 static inline bool bpf_prog_uses_arena_insns(const struct bpf_prog *prog)
 {
 	return prog->aux->uses_arena_insns;
+}
+
+/*
+ * For JITs that keep the base in a callee saved register. The functions that the kernel
+ * or callx call load it for all that they call. Another prog, a trampoline or a helper
+ * that runs in between preserves it.
+ */
+static inline bool bpf_prog_sets_arena_base(const struct bpf_prog *prog)
+{
+	return prog->aux->main_prog_aux->uses_arena_insns && !prog->aux->direct_calls_only;
 }
 
 static inline bool bpf_prog_was_classic(const struct bpf_prog *prog)
@@ -1297,17 +1540,36 @@ bool bpf_jit_supports_kfunc_call(void);
 bool bpf_jit_supports_callx(void);
 bool bpf_jit_supports_kfunc_ret_reg_pair(void);
 bool bpf_jit_supports_unwind(void);
+bool bpf_jit_supports_hmul(void);
+u64 bpf_unwind_target(u64 ret_addr);
+u64 bpf_cancel_target(u64 ret_addr);
+u64 bpf_fault_unwind_target(u64 end);
 bool bpf_jit_supports_stack_args(void);
 bool bpf_jit_supports_arena_args(void);
 bool bpf_jit_supports_far_kfunc_call(void);
-bool bpf_jit_supports_exceptions(void);
 bool bpf_jit_supports_ptr_xchg(void);
 bool bpf_jit_supports_arena(void);
 bool bpf_jit_supports_insn(struct bpf_insn *insn, bool in_arena);
 bool bpf_jit_supports_private_stack(void);
+bool bpf_jit_supports_arena_stack(void);
+bool bpf_jit_supports_local_atomics(void);
 bool bpf_jit_supports_large_stack(void);
 bool bpf_jit_supports_timed_may_goto(void);
+bool bpf_jit_supports_may_goto_insn(void);
 bool bpf_jit_supports_fsession(void);
+
+/*
+ * Whether a recursion in @prog can be limited at run time:
+ *  - r10 tells how much of the kernel stack is used, on the architectures whose stacks
+ *    emit_stack_check() knows.
+ *  - All may_goto of the prog share one time slice. That is the timed form, which only JITed
+ *    progs get, see bpf_do_misc_fixups(). The other form counts in each frame.
+ */
+static inline bool bpf_prog_has_invocation_budget(const struct bpf_prog *prog)
+{
+	return (IS_ENABLED(CONFIG_X86_64) || IS_ENABLED(CONFIG_ARM64)) && prog->jit_requested &&
+	       bpf_jit_supports_timed_may_goto();
+}
 
 struct bpf_jit_arg_abi {
 	/* Argument registers of the kernel convention. */
@@ -1337,16 +1599,19 @@ struct bpf_jit_arg_move {
 	u8 src;
 };
 
+bool bpf_jit_has_native_args(const struct btf_func_model *fm);
 u32 bpf_jit_plan_arg_moves(const struct bpf_jit_arg_abi *abi,
 			   const struct btf_func_model *fm,
 			   struct bpf_jit_arg_move *moves);
 u64 bpf_arch_uaddress_limit(void);
 void arch_bpf_stack_walk(bool (*consume_fn)(void *cookie, u64 ip, u64 sp, u64 bp), void *cookie);
 u64 arch_bpf_timed_may_goto(void);
-u64 bpf_check_timed_may_goto(struct bpf_timed_may_goto *);
-void bpf_timed_may_goto_check_time(const struct bpf_prog *prog);
-void bpf_timed_may_goto_save(const struct bpf_prog *prog, struct bpf_timed_may_goto *saved);
-void bpf_timed_may_goto_restore(const struct bpf_prog *prog, struct bpf_timed_may_goto *saved);
+u64 bpf_may_goto_slowpath(u64 state);
+void bpf_may_goto_clear_cnt(const struct bpf_prog *prog);
+u64 bpf_prog_report_recursion(void);
+void bpf_prog_report_misaligned(unsigned long ip);
+u64 bpf_prog_report_cancelled(u64 r1, u64 r2, u64 r3, u64 r4, u64 r5);
+void bpf_prog_cancelled_to_kernel(unsigned long ip);
 bool bpf_helper_changes_pkt_data(enum bpf_func_id func_id);
 
 static inline bool bpf_dump_raw_ok(const struct cred *cred)
@@ -1356,22 +1621,6 @@ static inline bool bpf_dump_raw_ok(const struct cred *cred)
 	 */
 	return kallsyms_show_value(cred);
 }
-
-struct bpf_prog *bpf_patch_insn_single(struct bpf_prog *prog, u32 off,
-				       const struct bpf_insn *patch, u32 len);
-
-#ifdef CONFIG_BPF_SYSCALL
-struct bpf_prog *bpf_patch_insn_data(struct bpf_verifier_env *env, u32 off,
-				     const struct bpf_insn *patch, u32 len);
-#else
-static inline struct bpf_prog *bpf_patch_insn_data(struct bpf_verifier_env *env, u32 off,
-						   const struct bpf_insn *patch, u32 len)
-{
-	return ERR_PTR(-ENOTSUPP);
-}
-#endif /* CONFIG_BPF_SYSCALL */
-
-int bpf_remove_insns(struct bpf_prog *prog, u32 off, u32 cnt);
 
 static inline bool xdp_return_frame_no_direct(void)
 {
@@ -1445,6 +1694,17 @@ bpf_run_sk_reuseport(struct sock_reuseport *reuse, struct sock *sk,
 }
 #endif
 
+struct bpf_kallsym_cursor {
+	loff_t pos;
+	unsigned long addr;
+};
+
+static inline void bpf_kallsym_cursor_reset(struct bpf_kallsym_cursor *cursor)
+{
+	cursor->pos = -1;
+	cursor->addr = 0;
+}
+
 #ifdef CONFIG_BPF_JIT
 extern int bpf_jit_enable;
 extern int bpf_jit_harden;
@@ -1462,6 +1722,7 @@ typedef void (*bpf_jit_fill_hole_t)(void *area, unsigned int size);
 void bpf_arch_pred_flush(void);
 DECLARE_STATIC_CALL(bpf_arch_pred_flush, bpf_arch_pred_flush);
 DECLARE_STATIC_KEY_FALSE(bpf_pred_flush_enabled);
+DECLARE_PER_CPU(bool, bpf_pred_dirty);
 
 void bpf_jit_fill_hole_with_zero(void *area, unsigned int size);
 
@@ -1581,8 +1842,8 @@ static inline bool bpf_jit_kallsyms_enabled(void)
 int bpf_address_lookup(unsigned long addr, unsigned long *size,
 		       unsigned long *off, char *sym);
 bool is_bpf_text_address(unsigned long addr);
-int bpf_get_kallsym(unsigned int symnum, unsigned long *value, char *type,
-		    char *sym);
+int bpf_get_kallsym(struct bpf_kallsym_cursor *cursor, loff_t pos,
+		    bool first, unsigned long *value, char *type, char *sym);
 int bpf_kallsyms_query_name(unsigned int *symnum,
 			    const struct kallsyms_name_query *q,
 			    unsigned long *value, char *sym);
@@ -1637,8 +1898,9 @@ static inline bool is_bpf_text_address(unsigned long addr)
 	return false;
 }
 
-static inline int bpf_get_kallsym(unsigned int symnum, unsigned long *value,
-				  char *type, char *sym)
+static inline int
+bpf_get_kallsym(struct bpf_kallsym_cursor *cursor, loff_t pos,
+		bool first, unsigned long *value, char *type, char *sym)
 {
 	return -ERANGE;
 }

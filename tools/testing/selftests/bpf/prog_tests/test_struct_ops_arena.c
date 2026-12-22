@@ -14,6 +14,7 @@
 #include "struct_ops_arena_member_fail__write.skel.h"
 #include "struct_ops_arena_member_fail__no_arena.skel.h"
 #include "struct_ops_arena_autobind.skel.h"
+#include "struct_ops_arena_light.lskel.h"
 
 #if defined(__x86_64__) || defined(__aarch64__)
 /*
@@ -191,10 +192,47 @@ out:
 	struct_ops_arena_autobind__destroy(skel);
 }
 
+/* The same binding by the loader of a light skeleton. */
+static void arena_autobind_lskel(void)
+{
+	LIBBPF_OPTS(bpf_test_run_opts, topts);
+	struct struct_ops_arena_light_lskel *skel;
+	struct bpf_prog_info prog_info = {};
+	struct bpf_map_info info = {};
+	__u32 len = sizeof(info);
+	int fd, key = 0, value = 0;
+
+	skel = struct_ops_arena_light_lskel__open_and_load();
+	if (!ASSERT_OK_PTR(skel, "struct_ops_arena_light_lskel__open_and_load"))
+		return;
+
+	ASSERT_OK(bpf_map_get_info_by_fd(skel->maps.arena.map_fd, &info, &len), "arena_info");
+	assert_prog_map(skel->progs.test_arena_cb.prog_fd, info.id, "test_arena_cb");
+	assert_prog_map(skel->progs.unrelated.prog_fd, info.id, "unrelated");
+	assert_prog_map(skel->progs.trigger.prog_fd, info.id, "trigger");
+
+	fd = skel->progs.other_maps.prog_fd;
+	len = sizeof(prog_info);
+	ASSERT_OK(bpf_prog_get_info_by_fd(fd, &prog_info, &len), "prog_info");
+	ASSERT_EQ(prog_info.nr_map_ids, 3, "arena_array_bss");
+	skel->bss->value = 42;
+	ASSERT_OK(bpf_prog_test_run_opts(fd, &topts), "other_maps");
+	ASSERT_OK(bpf_map_lookup_elem(skel->maps.array.map_fd, &key, &value), "array_lookup");
+	ASSERT_EQ(value, 42, "array_value");
+
+	fd = struct_ops_arena_light_lskel__testmod_arena_autobind__attach(skel);
+	if (!ASSERT_OK_FD(fd, "attach"))
+		goto out;
+	ASSERT_OK(bpf_prog_test_run_opts(skel->progs.trigger.prog_fd, &topts), "test_run");
+	ASSERT_EQ(topts.retval, 0, "trigger_retval");
+out:
+	struct_ops_arena_light_lskel__destroy(skel);
+}
+
 /*
- * The same binding through bpf_object__prepare() and bpf_program__clone(), the
- * way veristat loads a program: the arena takes slot 0 of a continuous
- * fd_array, next to the module BTF of the kfunc the trigger calls.
+ * The same binding through bpf_object__prepare() and bpf_program__clone(),
+ * the arena takes slot 0 of a continuous fd_array, next to the module BTF
+ * of the kfunc the trigger calls.
  */
 static void arena_autobind_clone(void)
 {
@@ -220,6 +258,46 @@ static void arena_autobind_clone(void)
 			continue;
 		assert_prog_map(fd, info.id, bpf_program__name(prog));
 		close(fd);
+	}
+out:
+	struct_ops_arena_autobind__destroy(skel);
+}
+
+/*
+ * The same binding through BPF_PROG_LOAD_STRATEGY_MANUAL: every program is
+ * loaded with bpf_program__load() after bpf_object__prepare() and unloaded
+ * again, the way veristat loads programs.
+ */
+static void arena_autobind_manual(void)
+{
+	struct struct_ops_arena_autobind *skel;
+	struct bpf_map_info info = {};
+	__u32 len = sizeof(info);
+	struct bpf_program *prog;
+	int err;
+
+	skel = struct_ops_arena_autobind__open();
+	if (!ASSERT_OK_PTR(skel, "struct_ops_arena_autobind__open"))
+		return;
+
+	bpf_object__for_each_program(prog, skel->obj) {
+		err = bpf_program__set_load_strategy(prog, BPF_PROG_LOAD_STRATEGY_MANUAL);
+		if (!ASSERT_OK(err, "set_load_strategy"))
+			goto out;
+	}
+	err = bpf_object__prepare(skel->obj);
+	if (!ASSERT_OK(err, "prepare"))
+		goto out;
+	err = bpf_map_get_info_by_fd(bpf_map__fd(skel->maps.arena), &info, &len);
+	if (!ASSERT_OK(err, "arena_info"))
+		goto out;
+	bpf_object__for_each_program(prog, skel->obj) {
+		err = bpf_program__load(prog);
+		if (!ASSERT_OK(err, bpf_program__name(prog)))
+			continue;
+		assert_prog_map(bpf_program__fd(prog), info.id, bpf_program__name(prog));
+		bpf_program__unload(prog);
+		ASSERT_LT(bpf_program__fd(prog), 0, "unloaded");
 	}
 out:
 	struct_ops_arena_autobind__destroy(skel);
@@ -259,7 +337,7 @@ out:
 	struct_ops_arena_autobind__destroy(skel);
 }
 
-/* The same through the vmlinux.h rendering of the members, which takes casts. */
+/* The same through an older bpftool's vmlinux.h rendering of the members, which takes casts. */
 static void arena_member_render(void)
 {
 	struct struct_ops_arena_member_render *skel;
@@ -313,8 +391,12 @@ void serial_test_struct_ops_arena(void)
 	}
 	if (test__start_subtest("arena_autobind"))
 		arena_autobind();
+	if (test__start_subtest("arena_autobind_lskel"))
+		arena_autobind_lskel();
 	if (test__start_subtest("arena_autobind_clone"))
 		arena_autobind_clone();
+	if (test__start_subtest("arena_autobind_manual"))
+		arena_autobind_manual();
 	if (test__start_subtest("arena_autobind_excl"))
 		arena_autobind_excl();
 #else

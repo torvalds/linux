@@ -6,10 +6,10 @@
 
 /*
  * Trampoline for the BPF timed may_goto loop bound. Custom calling convention:
- *	- input:  pointer to count and timestamp in BPF_REG_AX (t0)
- *	- output: updated count in BPF_REG_AX (t0)
+ *	- input:  state of may_goto in BPF_REG_AX (t0)
+ *	- output: updated state in BPF_REG_AX (t0)
  *
- * Calls bpf_check_timed_may_goto(ptr) with the standard RISC-V ABI. BPF R0-R5
+ * Calls bpf_may_goto_slowpath(state) with the standard RISC-V ABI. BPF R0-R5
  * (t6, a0-a4) and stack arguments 6-8 (a5-a7) are saved across the call.
  */
 
@@ -32,7 +32,7 @@ SYM_FUNC_START(arch_bpf_timed_may_goto)
 	REG_S	a7, 8*SZREG(sp)
 
 	mv	a0, t0
-	call	bpf_check_timed_may_goto
+	call	bpf_may_goto_slowpath
 	mv	t0, a0
 
 	/* Restore BPF registers R0-R5 */

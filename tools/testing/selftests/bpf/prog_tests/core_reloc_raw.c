@@ -309,9 +309,58 @@ out:
 	close(btf_fd);
 }
 
+/*
+ * Relocate the imm of a mov to an enumerator of vmlinux.
+ * DCACHE_PRIVATE is 0x80000000, PERF_EVENT_STATE_OFF is -1.
+ */
+static void test_enumval_imm(void)
+{
+	struct {
+		struct bpf_insn mov;
+		const char *type, *name;
+		bool fits;
+	} tests[] = {
+		{ BPF_MOV32_IMM(BPF_REG_0, 1), "dentry_flags", "DCACHE_PRIVATE", true },
+		{ BPF_MOV64_IMM(BPF_REG_0, 1), "dentry_flags", "DCACHE_PRIVATE", false },
+		{ BPF_MOV32_IMM(BPF_REG_0, 1), "perf_event_state", "PERF_EVENT_STATE_OFF", false },
+		{ BPF_MOV64_IMM(BPF_REG_0, 1), "perf_event_state", "PERF_EVENT_STATE_OFF", true },
+	};
+	int i, enum_id, str_off, prog_fd;
+	struct btf *btf;
+
+	for (i = 0; i < ARRAY_SIZE(tests); i++) {
+		struct bpf_insn insns[] = { tests[i].mov, BPF_EXIT_INSN() };
+
+		btf = btf__new_empty();
+		if (!ASSERT_OK_PTR(btf, "btf_new"))
+			return;
+		enum_id = btf__add_enum(btf, tests[i].type, 4);
+		btf__add_enum_value(btf, tests[i].name, tests[i].mov.imm);
+		str_off = btf__add_str(btf, "0");
+		if (!ASSERT_OK(btf__load_into_kernel(btf), "btf_load")) {
+			btf__free(btf);
+			return;
+		}
+		prog_fd = load_core_relo_insns(btf__fd(btf), insns, ARRAY_SIZE(insns), NULL, 0,
+					       enum_id, str_off, 0, true);
+		if (tests[i].fits) {
+			ASSERT_GE(prog_fd, 0, "fits_load");
+			ASSERT_HAS_SUBSTR(log, "patched insn #0", tests[i].name);
+		} else {
+			ASSERT_LT(prog_fd, 0, "poisoned_load");
+			ASSERT_HAS_SUBSTR(log, "value out of range", tests[i].name);
+			ASSERT_HAS_SUBSTR(log, "substituting insn #0", "poison_log");
+		}
+		close(prog_fd);
+		btf__free(btf);
+	}
+}
+
 void test_core_reloc_raw(void)
 {
 	test_early_core_relo();
+	if (test__start_subtest("enumval_imm"))
+		test_enumval_imm();
 	if (test__start_subtest("bad_local_id"))
 		test_bad_local_id();
 }

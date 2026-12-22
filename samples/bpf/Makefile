@@ -12,19 +12,9 @@ tprogs-y += fds_example
 tprogs-y += sockex1
 tprogs-y += sockex2
 tprogs-y += sockex3
-tprogs-y += tracex1
-tprogs-y += tracex3
-tprogs-y += tracex4
-tprogs-y += tracex5
-tprogs-y += tracex6
-tprogs-y += trace_output
-tprogs-y += lathist
-tprogs-y += offwaketime
 tprogs-y += spintest
 tprogs-y += map_perf_test
 tprogs-y += xdp_router_ipv4
-tprogs-y += trace_event
-tprogs-y += sampleip
 tprogs-y += tc_l2_redirect
 tprogs-y += lwt_len_hist
 tprogs-y += xdp_tx_iptunnel
@@ -53,19 +43,8 @@ fds_example-objs := fds_example.o
 sockex1-objs := sockex1_user.o
 sockex2-objs := sockex2_user.o
 sockex3-objs := sockex3_user.o
-tracex1-objs := tracex1_user.o $(TRACE_HELPERS)
-tracex3-objs := tracex3_user.o
-tracex4-objs := tracex4_user.o
-tracex5-objs := tracex5_user.o $(TRACE_HELPERS)
-tracex6-objs := tracex6_user.o
-trace_output-objs := trace_output_user.o
-lathist-objs := lathist_user.o
-offwaketime-objs := offwaketime_user.o $(TRACE_HELPERS)
 spintest-objs := spintest_user.o $(TRACE_HELPERS)
 map_perf_test-objs := map_perf_test_user.o
-test_overhead-objs := test_overhead_user.o
-trace_event-objs := trace_event_user.o $(TRACE_HELPERS)
-sampleip-objs := sampleip_user.o $(TRACE_HELPERS)
 tc_l2_redirect-objs := tc_l2_redirect_user.o
 lwt_len_hist-objs := lwt_len_hist_user.o
 xdp_tx_iptunnel-objs := xdp_tx_iptunnel_user.o
@@ -86,21 +65,11 @@ always-y := $(tprogs-y)
 always-y += sockex1_kern.o
 always-y += sockex2_kern.o
 always-y += sockex3_kern.o
-always-y += tracex1.bpf.o
-always-y += tracex3.bpf.o
-always-y += tracex4.bpf.o
-always-y += tracex5.bpf.o
-always-y += tracex6.bpf.o
-always-y += trace_output.bpf.o
 always-y += tcbpf1_kern.o
 always-y += tc_l2_redirect_kern.o
-always-y += lathist_kern.o
-always-y += offwaketime.bpf.o
 always-y += spintest.bpf.o
 always-y += map_perf_test.bpf.o
 always-y += parse_varlen.o parse_simple.o parse_ldabs.o
-always-y += trace_event_kern.o
-always-y += sampleip_kern.o
 always-y += lwt_len_hist.bpf.o
 always-y += xdp_tx_iptunnel_kern.o
 always-y += test_map_in_map.bpf.o
@@ -169,8 +138,6 @@ endif
 
 TPROGS_LDLIBS			+= $(LIBBPF) -lelf -lz
 TPROGLDLIBS_xdp_router_ipv4	+= -lm -pthread
-TPROGLDLIBS_tracex4		+= -lrt
-TPROGLDLIBS_trace_output	+= -lrt
 TPROGLDLIBS_map_perf_test	+= -lrt
 
 # Allows pointing LLC/CLANG to a LLVM backend with bpf support, redefine on cmdline:
@@ -247,12 +214,6 @@ $(LIBBPF_OUTPUT) $(BPFTOOL_OUTPUT):
 	$(call msg,MKDIR,$@)
 	$(Q)mkdir -p $@
 
-$(obj)/syscall_nrs.h:	$(obj)/syscall_nrs.s FORCE
-	$(call filechk,offsets,__SYSCALL_NRS_H__)
-
-targets += syscall_nrs.s
-clean-files += syscall_nrs.h
-
 FORCE:
 
 
@@ -284,7 +245,6 @@ $(obj)/$(TRACE_HELPERS) $(obj)/$(CGROUP_HELPERS) $(obj)/$(XDP_SAMPLE): | libbpf_
 
 $(obj)/xdp_router_ipv4_user.o: $(obj)/xdp_router_ipv4.skel.h
 
-$(obj)/tracex5.bpf.o: $(obj)/syscall_nrs.h
 $(obj)/hbm_out_kern.o: $(src)/hbm.h $(src)/hbm_kern.h
 $(obj)/hbm.o: $(src)/hbm.h
 $(obj)/hbm_edt_kern.o: $(src)/hbm.h $(src)/hbm_kern.h

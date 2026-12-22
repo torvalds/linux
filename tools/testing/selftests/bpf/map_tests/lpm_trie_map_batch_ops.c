@@ -14,6 +14,8 @@
 
 #include <test_maps.h>
 
+#define IPV4_BASE 0xc0a80100 /* 192.168.1.0 */
+
 struct test_lpm_key {
 	__u32 prefix;
 	struct in_addr ipv4;
@@ -24,7 +26,6 @@ static void map_batch_update(int map_fd, __u32 max_entries,
 {
 	__u32 i;
 	int err;
-	char buff[16] = { 0 };
 	DECLARE_LIBBPF_OPTS(bpf_map_batch_opts, opts,
 		.elem_flags = 0,
 		.flags = 0,
@@ -32,8 +33,7 @@ static void map_batch_update(int map_fd, __u32 max_entries,
 
 	for (i = 0; i < max_entries; i++) {
 		keys[i].prefix = 32;
-		snprintf(buff, 16, "192.168.1.%d", i + 1);
-		inet_pton(AF_INET, buff, &keys[i].ipv4);
+		keys[i].ipv4.s_addr = htonl(IPV4_BASE + i + 1);
 		values[i] = i + 1;
 	}
 
@@ -44,22 +44,19 @@ static void map_batch_update(int map_fd, __u32 max_entries,
 static void map_batch_verify(int *visited, __u32 max_entries,
 			     struct test_lpm_key *keys, int *values)
 {
-	char buff[16] = { 0 };
-	int lower_byte = 0;
-	__u32 i;
+	__u32 i, key;
 
 	memset(visited, 0, max_entries * sizeof(*visited));
 	for (i = 0; i < max_entries; i++) {
-		inet_ntop(AF_INET, &keys[i].ipv4, buff, 32);
-		CHECK(sscanf(buff, "192.168.1.%d", &lower_byte) == EOF,
-		      "sscanf()", "error: i %d\n", i);
-		CHECK(lower_byte != values[i], "key/value checking",
-		      "error: i %d key %s value %d\n", i, buff, values[i]);
-		visited[i] = 1;
-	}
-	for (i = 0; i < max_entries; i++) {
-		CHECK(visited[i] != 1, "visited checking",
-		      "error: keys array at index %d missing\n", i);
+		key = ntohl(keys[i].ipv4.s_addr) - IPV4_BASE;
+		CHECK(keys[i].prefix != 32 || !key || key > max_entries,
+		      "key checking", "error: i %u key %#x/%u\n", i,
+		      ntohl(keys[i].ipv4.s_addr), keys[i].prefix);
+		CHECK(key != values[i], "key/value checking",
+		      "error: i %u key %u value %d\n", i, key, values[i]);
+		CHECK(visited[key - 1], "visited checking",
+		      "error: i %u duplicate key %u\n", i, key);
+		visited[key - 1] = 1;
 	}
 }
 

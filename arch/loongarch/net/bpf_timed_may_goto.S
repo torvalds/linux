@@ -21,13 +21,10 @@ SYM_FUNC_START(arch_bpf_timed_may_goto)
 	st.d		a3, sp, 40
 	st.d		a4, sp, 48
 
-	/*
-	 * BPF_REG_AX (t0) holds the pointer to the count and timestamp;
-	 * pass it as the first argument in a0.
-	 */
+	/* BPF_REG_AX (t0) holds the state of may_goto; pass it as the first argument in a0. */
 	move		a0, t0
-	bl		bpf_check_timed_may_goto
-	/* BPF_REG_AX (t0) will be stored into count, so move the return value to it. */
+	bl		bpf_may_goto_slowpath
+	/* BPF_REG_AX (t0) will be stored into the state, so move the return value to it. */
 	move		t0, a0
 
 	ld.d		ra, sp, 56

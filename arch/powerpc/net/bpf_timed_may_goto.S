@@ -8,11 +8,11 @@
  * arch_bpf_timed_may_goto() trampoline for powerpc64
  *
  * Custom BPF convention (verifier/JIT):
- *	- input:  pointer to count and timestamp in BPF_REG_AX (r12)
- *	- output: updated count in BPF_REG_AX (r12)
+ *	- input:  state of may_goto in BPF_REG_AX (r12)
+ *	- output: updated state in BPF_REG_AX (r12)
  *
- * Call bpf_check_timed_may_goto(ptr) with normal powerpc64 ABI:
- * 	- r3 = ptr, return in r3
+ * Call bpf_may_goto_slowpath(state) with normal powerpc64 ABI:
+ * 	- r3 = state, return in r3
  *
  * Preserve BPF regs R0-R5 (mapping: r8, r3-r7).
  */
@@ -33,7 +33,7 @@ SYM_FUNC_START(arch_bpf_timed_may_goto)
 
 	/* r3 = BPF_REG_AX (r12) */
 	mr      r3, r12
-	bl      CFUNC(bpf_check_timed_may_goto)
+	bl      CFUNC(bpf_may_goto_slowpath)
 
 	/* Put return value back into AX */
 	mr      r12, r3

@@ -50,7 +50,7 @@ static inline void tcx_entry_sync(void)
 	/* bpf_mprog_entry got a/b swapped, therefore ensure that
 	 * there are no inflight users on the old one anymore.
 	 */
-	synchronize_rcu();
+	synchronize_net();
 }
 
 static inline void

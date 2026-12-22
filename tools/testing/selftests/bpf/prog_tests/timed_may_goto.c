@@ -42,7 +42,7 @@ static void wait_for(int *val, int expected, const char *name)
 
 static void test_async(struct timed_may_goto_user *skel)
 {
-	ASSERT_EQ(run_syscall(skel->progs.async_after_timeout), 0, "async_after_timeout");
+	ASSERT_EQ(run_syscall(skel->progs.async_after_timeout), -ECANCELED, "async_after_timeout");
 	wait_for(&skel->bss->timer_cnt, 1000, "timer_cnt");
 	wait_for(&skel->bss->wq_cnt, 1000, "wq_cnt");
 	wait_for(&skel->bss->tw_cnt, 1000, "tw_cnt");
@@ -50,10 +50,23 @@ static void test_async(struct timed_may_goto_user *skel)
 	wait_for(&skel->bss->rcu_trace_cnt, 1000, "rcu_trace_cnt");
 }
 
+static long now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 static void test_timer_on_top(struct timed_may_goto_user *skel)
 {
-	int ms = run_syscall(skel->progs.spin_under_timer);
-	int ticks = skel->bss->ticks;
+	long ms = now_ms();
+	int ticks;
+
+	/* the prog is unwound */
+	ASSERT_EQ(run_syscall(skel->progs.spin_under_timer), -ECANCELED, "spin_under_timer");
+	ms = now_ms() - ms;
+	ticks = skel->bss->ticks;
 
 	/* stop the timer */
 	skel->bss->ticks = 100;
@@ -64,25 +77,76 @@ static void test_timer_on_top(struct timed_may_goto_user *skel)
 	ASSERT_LT(ticks, 100, "ticks");
 }
 
+static void test_nested(struct timed_may_goto_user *skel)
+{
+	struct netns_obj *ns = netns_new("timed_may_goto", true);
+	struct bpf_link *link;
+
+	if (!ASSERT_OK_PTR(ns, "netns_new"))
+		return;
+	link = bpf_program__attach_tcx(skel->progs.nests, 1, NULL);
+	if (ASSERT_OK_PTR(link, "attach_tcx")) {
+		ASSERT_EQ(run_tc(skel->progs.nests), 2, "nests");
+		ASSERT_EQ(skel->bss->nested_cnt, 1000, "nested_cnt");
+	}
+	bpf_link__destroy(link);
+	netns_free(ns);
+}
+
 static void test_freplace(struct timed_may_goto_user *skel)
 {
 	struct timed_may_goto_ext *ext;
 
-	ASSERT_EQ(run_tc(skel->progs.freplace_target), 1, "not replaced");
-
+	ASSERT_EQ(run_tc(skel->progs.freplace_plain_target), 10, "not replaced");
 	ext = timed_may_goto_ext__open();
 	if (!ASSERT_OK_PTR(ext, "ext_open"))
 		return;
 	bpf_program__set_attach_target(ext->progs.replacement,
-				       bpf_program__fd(skel->progs.freplace_target),
-				       "replaced_global");
+				       bpf_program__fd(skel->progs.freplace_plain_target),
+				       "plain_global");
 	if (!ASSERT_OK(timed_may_goto_ext__load(ext), "ext_load") ||
 	    !ASSERT_OK(timed_may_goto_ext__attach(ext), "ext_attach"))
 		goto out;
-	ASSERT_EQ(run_tc(skel->progs.freplace_target), TRIES, "replaced");
+	/* Each call of the extension spins, is unwound and returns 2 into the prog, which goes on */
+	ASSERT_EQ(run_tc(skel->progs.freplace_plain_target), 10 + TRIES * 2, "replaced");
+	/* and each call had its time: a short loop came to its end before the call used it up */
+	ASSERT_EQ(ext->bss->calls, TRIES, "calls of the extension");
+	ASSERT_EQ(ext->bss->counted_to_1000, TRIES, "a slice per call");
 out:
 	timed_may_goto_ext__destroy(ext);
-	ASSERT_EQ(run_tc(skel->progs.freplace_target), 1, "not replaced");
+	ASSERT_EQ(run_tc(skel->progs.freplace_plain_target), 10, "not replaced");
+}
+
+static void test_freplace_refused(struct timed_may_goto_user *skel)
+{
+	struct timed_may_goto_ext *ext = timed_may_goto_ext__open();
+
+	if (!ASSERT_OK_PTR(ext, "ext_open"))
+		return;
+	bpf_program__set_attach_target(ext->progs.replacement,
+				       bpf_program__fd(skel->progs.calls_in_loop), "traced_global");
+	ASSERT_EQ(timed_may_goto_ext__load(ext), -EOPNOTSUPP, "ext_load");
+	timed_may_goto_ext__destroy(ext);
+}
+
+static void test_tracer(struct timed_may_goto_user *skel, int target_fd, const char *func)
+{
+	struct timed_may_goto_ext *ext = timed_may_goto_ext__open();
+
+	if (!ASSERT_OK_PTR(ext, "ext_open"))
+		return;
+	bpf_program__set_autoload(ext->progs.replacement, false);
+	bpf_program__set_autoload(ext->progs.tracer, true);
+	bpf_program__set_attach_target(ext->progs.tracer, target_fd, func);
+	if (!ASSERT_OK(timed_may_goto_ext__load(ext), "ext_load") ||
+	    !ASSERT_OK(timed_may_goto_ext__attach(ext), "ext_attach"))
+		goto out;
+	skel->bss->trips = 100000;
+	ASSERT_EQ(run_tc(skel->progs.calls_in_loop), 10, "short loop");
+	skel->bss->trips = 1 << 27;
+	ASSERT_EQ(run_tc(skel->progs.calls_in_loop), 2, "long loop");
+out:
+	timed_may_goto_ext__destroy(ext);
 }
 
 /* What a prog leaves behind when its time is up doesn't matter for the next one on the cpu. */
@@ -94,14 +158,29 @@ static void test_tail_call_and_throw(struct timed_may_goto_user *skel)
 	if (!ASSERT_OK(bpf_map_update_elem(map_fd, &key, &fd, 0), "update"))
 		return;
 
-	ASSERT_EQ(run_tc(skel->progs.normal_prog), 1, "normal_prog");
-	ASSERT_EQ(run_tc(skel->progs.normal_prog), 1, "normal_prog");
+	/*
+	 * Each run has its time: the loop counts to 1000, then the prog is unwound. With the count
+	 * that the run before left behind the prog would be unwound in the short loop, which 2
+	 * does not tell: the prog stores what it counted.
+	 */
+	skel->bss->normal_cnt = -1;
+	ASSERT_EQ(run_tc(skel->progs.normal_prog), 2, "normal_prog");
+	ASSERT_EQ(skel->bss->normal_cnt, 1000, "normal_cnt");
+	skel->bss->normal_cnt = -1;
+	ASSERT_EQ(run_tc(skel->progs.normal_prog), 2, "normal_prog");
+	ASSERT_EQ(skel->bss->normal_cnt, 1000, "normal_cnt, second run");
 
-	ASSERT_EQ(run_tc(skel->progs.tail_call_in_subprog), 1, "tail_call_in_subprog");
-	ASSERT_EQ(skel->bss->tail_callee_spun, 1, "tail_callee_spun");
+	/* the callee is unwound and returns 2 into the subprog of its caller, which goes on */
+	skel->bss->tail_callee_cnt = -1;
+	ASSERT_EQ(run_tc(skel->progs.tail_call_in_subprog), 12, "tail_call_in_subprog");
+	ASSERT_EQ(skel->bss->tail_callee_runs, 1, "tail_callee_runs");
+	ASSERT_EQ(skel->bss->tail_callee_cnt, 1000, "tail_callee_cnt");
 
-	ASSERT_EQ(run_tc(skel->progs.tail_call_after_timeout), 0, "tail_call_after_timeout");
-	ASSERT_EQ(skel->bss->tail_callee_spun, 1, "tail_callee_spun");
+	/* the callee has its time when its caller has none left: it counts, then it is unwound */
+	skel->bss->tail_callee_cnt = -1;
+	ASSERT_EQ(run_tc(skel->progs.tail_call_after_timeout), 2, "tail_call_after_timeout");
+	ASSERT_EQ(skel->bss->tail_callee_runs, 2, "tail_callee_runs");
+	ASSERT_EQ(skel->bss->tail_callee_cnt, 1000, "tail_callee_cnt, caller out of time");
 
 	ASSERT_EQ(run_tc(skel->progs.throw_after_timeout), 7, "throw_after_timeout");
 	ASSERT_EQ(run_tc(skel->progs.throw_after_timeout), 7, "throw_after_timeout");
@@ -122,8 +201,13 @@ static void test_user_ringbuf(struct timed_may_goto_user *skel)
 			goto out;
 		user_ring_buffer__submit(rb, sample);
 	}
-	/* The helper takes a sample out of the buffer for each call: all calls have to run. */
-	ASSERT_EQ(run_syscall(skel->progs.drain), TRIES * 10 + 1, "drain");
+	/*
+	 * The helper takes a sample out of the buffer for each call. The callback is unwound in
+	 * each run, and its sample is gone like one of a callback that returns.
+	 */
+	for (i = 0; i < TRIES; i++)
+		ASSERT_EQ(run_syscall(skel->progs.drain), -ECANCELED, "drain");
+	ASSERT_EQ(run_syscall(skel->progs.drain), 100, "drain of no samples");
 out:
 	user_ring_buffer__free(rb);
 }
@@ -131,15 +215,23 @@ out:
 static void test_priv_stack(struct timed_may_goto_user *skel)
 {
 	LIBBPF_OPTS(bpf_test_run_opts, opts);
-	int fd = bpf_program__fd(skel->progs.priv_stack);
+	int fd = bpf_program__fd(skel->progs.trigger);
 	struct bpf_link *link;
 
 	link = bpf_program__attach(skel->progs.priv_stack);
+	if (!link && errno == EOPNOTSUPP) {
+		test__skip();
+		return;
+	}
 	if (!ASSERT_OK_PTR(link, "attach"))
 		return;
+	skel->bss->priv_stack_spun = skel->bss->priv_stack_cb_spun = -1;
+	/* unwound in the first call: the prog does not get to what follows its loop */
 	ASSERT_OK(bpf_prog_test_run_opts(fd, &opts), "test_run");
-	ASSERT_EQ(skel->bss->priv_stack_spun, 1, "priv_stack_spun");
-	ASSERT_EQ(skel->bss->priv_stack_cb_spun, 0, "priv_stack_cb_spun");
+	ASSERT_OK(bpf_prog_test_run_opts(fd, &opts), "test_run");
+	ASSERT_EQ(skel->bss->priv_stack_runs, 2, "priv_stack_runs");
+	ASSERT_EQ(skel->bss->priv_stack_spun, -1, "priv_stack_spun");
+	ASSERT_EQ(skel->bss->priv_stack_cb_spun, -1, "priv_stack_cb_spun");
 	bpf_link__destroy(link);
 }
 
@@ -168,7 +260,7 @@ void serial_test_timed_may_goto(void)
 	if (!ASSERT_OK_PTR(skel, "open_and_load"))
 		return;
 
-	/* Count and timestamp are per-cpu: all progs of a subtest run on one cpu. */
+	/* All progs of a subtest run on one cpu. */
 	if (!ASSERT_OK(sched_getaffinity(0, sizeof(old), &old), "getaffinity"))
 		goto out;
 	CPU_ZERO(&new);
@@ -180,8 +272,16 @@ void serial_test_timed_may_goto(void)
 		test_async(skel);
 	if (test__start_subtest("timer_on_top"))
 		test_timer_on_top(skel);
+	if (test__start_subtest("nested"))
+		test_nested(skel);
 	if (test__start_subtest("freplace"))
 		test_freplace(skel);
+	if (test__start_subtest("freplace_refused"))
+		test_freplace_refused(skel);
+	if (test__start_subtest("fentry_helper"))
+		test_tracer(skel, 0, "bpf_user_rnd_u32");
+	if (test__start_subtest("fentry_subprog"))
+		test_tracer(skel, bpf_program__fd(skel->progs.calls_in_loop), "traced_global");
 	if (test__start_subtest("tail_call_and_throw"))
 		test_tail_call_and_throw(skel);
 	if (test__start_subtest("user_ringbuf"))

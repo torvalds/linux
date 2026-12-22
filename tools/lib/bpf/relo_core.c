@@ -866,6 +866,7 @@ static int bpf_core_calc_enumval_relo(const struct bpf_core_relo *relo,
 				      __u64 *val)
 {
 	const struct btf_type *t;
+	const struct btf_enum *e;
 
 	switch (relo->kind) {
 	case BPF_CORE_ENUMVAL_EXISTS:
@@ -875,10 +876,12 @@ static int bpf_core_calc_enumval_relo(const struct bpf_core_relo *relo,
 		if (!spec)
 			return -EUCLEAN; /* request instruction poisoning */
 		t = btf_type_by_id(spec->btf, spec->spec[0].type_id);
-		if (btf_is_enum(t))
-			*val = btf_enum(t)[spec->spec[0].idx].val;
-		else
+		if (btf_is_enum(t)) {
+			e = btf_enum(t) + spec->spec[0].idx;
+			*val = BTF_INFO_KFLAG(t->info) ? (__s64)e->val : (__u32)e->val;
+		} else {
 			*val = btf_enum64_value(btf_enum64(t) + spec->spec[0].idx);
+		}
 		break;
 	default:
 		return -EOPNOTSUPP;
@@ -1028,6 +1031,14 @@ static int insn_bytes_to_bpf_size(__u32 sz)
 	}
 }
 
+/* ALU zero-extends imm, ALU64 sign-extends it */
+static bool insn_imm_fits(const struct bpf_insn *insn, __u64 val)
+{
+	if (BPF_CLASS(insn->code) == BPF_ALU)
+		return val == (__u32)val;
+	return (__s64)val == (__s32)val;
+}
+
 /*
  * Patch relocatable BPF instruction.
  *
@@ -1064,12 +1075,17 @@ int bpf_core_patch_insn(const char *prog_name, struct bpf_insn *insn,
 			goto bad_insn;
 		if (res->poison)
 			return bpf_core_poison_insn(prog_name, relo_idx, insn, insn_idx);
-		if (res->validate && insn->imm != orig_val) {
+		if (res->validate && insn->imm != (__s32)orig_val) {
 			pr_warn("prog '%s': relo #%d: unexpected insn #%d (ALU/ALU64) value: got %d, exp %llu -> %llu\n",
 				prog_name, relo_idx,
 				insn_idx, insn->imm, (unsigned long long)orig_val,
 				(unsigned long long)new_val);
 			return -EINVAL;
+		}
+		if (!insn_imm_fits(insn, new_val)) {
+			pr_warn("prog '%s': relo #%d: insn #%d (ALU/ALU64) value out of range: 0x%llx\n",
+				prog_name, relo_idx, insn_idx, (unsigned long long)new_val);
+			return bpf_core_poison_insn(prog_name, relo_idx, insn, insn_idx);
 		}
 		orig_val = insn->imm;
 		insn->imm = new_val;
@@ -1547,7 +1563,9 @@ static int bpf_core_composites_match(const struct btf *local_btf, const struct b
  *     enum64 (see below)
  * Then, depending on type:
  * - integers:
- *   - match if size and signedness match
+ *   - sizes must match
+ *   - if either type is plain char, both must be plain char
+ *   - otherwise signedness must match
  * - arrays & pointers:
  *   - target types are recursively matched
  * - structs & unions:
@@ -1582,15 +1600,35 @@ recur:
 	if (!local_t || !targ_t)
 		return -EINVAL;
 
+	local_k = btf_kind(local_t);
+	targ_k = btf_kind(targ_t);
+
+	if (local_k == BTF_KIND_INT) {
+		const char *local_name, *targ_name;
+		bool local_char, targ_char;
+
+		if (targ_k != BTF_KIND_INT || local_t->size != targ_t->size)
+			return 0;
+
+		local_name = btf__name_by_offset(local_btf, local_t->name_off);
+		targ_name = btf__name_by_offset(targ_btf, targ_t->name_off);
+		local_char = local_name && strcmp(local_name, "char") == 0;
+		targ_char = targ_name && strcmp(targ_name, "char") == 0;
+
+		/* The signedness of plain char depends on compiler flags. */
+		if (local_char || targ_char)
+			return local_char && targ_char;
+
+		return (btf_int_encoding(local_t) & BTF_INT_SIGNED) ==
+		       (btf_int_encoding(targ_t) & BTF_INT_SIGNED);
+	}
+
 	/* While the name check happens after typedefs are skipped, root-level
 	 * typedefs would still be name-matched as that's the contract with
 	 * callers.
 	 */
 	if (!bpf_core_names_match(local_btf, local_t->name_off, targ_btf, targ_t->name_off))
 		return 0;
-
-	local_k = btf_kind(local_t);
-	targ_k = btf_kind(targ_t);
 
 	switch (local_k) {
 	case BTF_KIND_UNKN:
@@ -1640,18 +1678,6 @@ recur:
 			return bpf_core_composites_match(local_btf, local_t, targ_btf, targ_t,
 							 behind_ptr, level);
 		}
-	case BTF_KIND_INT: {
-		__u8 local_sgn;
-		__u8 targ_sgn;
-
-		if (local_k != targ_k)
-			return 0;
-
-		local_sgn = btf_int_encoding(local_t) & BTF_INT_SIGNED;
-		targ_sgn = btf_int_encoding(targ_t) & BTF_INT_SIGNED;
-
-		return local_t->size == targ_t->size && local_sgn == targ_sgn;
-	}
 	case BTF_KIND_PTR:
 		if (local_k != targ_k)
 			return 0;

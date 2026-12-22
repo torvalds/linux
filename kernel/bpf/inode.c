@@ -51,26 +51,6 @@ static int bpf_fs_initxattrs(struct inode *inode,
 			     const struct xattr *xattr_array, void *fs_info);
 static ssize_t bpf_fs_listxattr(struct dentry *dentry, char *buf, size_t size);
 
-static void *bpf_any_get(void *raw, enum bpf_type type)
-{
-	switch (type) {
-	case BPF_TYPE_PROG:
-		bpf_prog_inc(raw);
-		break;
-	case BPF_TYPE_MAP:
-		bpf_map_inc_with_uref(raw);
-		break;
-	case BPF_TYPE_LINK:
-		bpf_link_inc(raw);
-		break;
-	default:
-		WARN_ON_ONCE(1);
-		break;
-	}
-
-	return raw;
-}
-
 static void bpf_any_put(void *raw, enum bpf_type type)
 {
 	switch (type) {
@@ -553,6 +533,35 @@ int bpf_obj_pin_user(u32 ufd, int path_fd, const char __user *pathname)
 	return ret;
 }
 
+static void *bpf_obj_of_inode(const struct inode *inode, const struct inode_operations *iops)
+{
+	return ternary_nospec_eq(inode->i_op, iops, inode->i_private, ERR_PTR(-EACCES));
+}
+
+static void *bpf_any_get(const struct inode *inode, enum bpf_type *type)
+{
+	void *raw;
+
+	raw = bpf_obj_of_inode(inode, &bpf_prog_iops);
+	if (!IS_ERR(raw)) {
+		*type = BPF_TYPE_PROG;
+		bpf_prog_inc(raw);
+		return raw;
+	}
+	raw = bpf_obj_of_inode(inode, &bpf_map_iops);
+	if (!IS_ERR(raw)) {
+		*type = BPF_TYPE_MAP;
+		bpf_map_inc_with_uref(raw);
+		return raw;
+	}
+	raw = bpf_obj_of_inode(inode, &bpf_link_iops);
+	if (!IS_ERR(raw)) {
+		*type = BPF_TYPE_LINK;
+		bpf_link_inc(raw);
+	}
+	return raw;
+}
+
 static void *bpf_obj_do_get(int path_fd, const char __user *pathname,
 			    enum bpf_type *type, int flags)
 {
@@ -570,11 +579,7 @@ static void *bpf_obj_do_get(int path_fd, const char __user *pathname,
 	if (ret)
 		goto out;
 
-	ret = bpf_inode_type(inode, type);
-	if (ret)
-		goto out;
-
-	raw = bpf_any_get(inode->i_private, *type);
+	raw = bpf_any_get(inode, type);
 	if (!IS_ERR(raw))
 		touch_atime(&path);
 
@@ -625,10 +630,9 @@ static struct bpf_prog *__get_prog_inode(struct inode *inode, enum bpf_prog_type
 		return ERR_PTR(-EINVAL);
 	if (inode->i_op == &bpf_link_iops)
 		return ERR_PTR(-EINVAL);
-	if (inode->i_op != &bpf_prog_iops)
-		return ERR_PTR(-EACCES);
-
-	prog = inode->i_private;
+	prog = bpf_obj_of_inode(inode, &bpf_prog_iops);
+	if (IS_ERR(prog))
+		return prog;
 
 	ret = security_bpf_prog(prog);
 	if (ret < 0)
@@ -1195,10 +1199,6 @@ static int bpf_fill_super(struct super_block *sb, struct fs_context *fc)
 	struct bpf_mount_opts *opts = sb->s_fs_info;
 	struct inode *inode;
 
-	/* Mounting an instance of BPF FS requires privileges */
-	if (fc->user_ns != &init_user_ns && !capable(CAP_SYS_ADMIN))
-		return -EPERM;
-
 	sb->s_blocksize = PAGE_SIZE;
 	sb->s_blocksize_bits = PAGE_SHIFT;
 	sb->s_magic = BPF_FS_MAGIC;
@@ -1286,7 +1286,7 @@ static struct file_system_type bpf_fs_type = {
 	.init_fs_context = bpf_init_fs_context,
 	.parameters	= bpf_fs_parameters,
 	.kill_sb	= bpf_kill_super,
-	.fs_flags	= FS_USERNS_MOUNT,
+	.fs_flags	= FS_USERNS_DELEGATABLE,
 };
 
 static void bpf_fs_inode_init_once(void *foo)

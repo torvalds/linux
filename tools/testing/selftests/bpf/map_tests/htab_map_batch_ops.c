@@ -50,6 +50,11 @@ static void map_batch_verify(int *visited, __u32 max_entries,
 
 	memset(visited, 0, max_entries * sizeof(*visited));
 	for (i = 0; i < max_entries; i++) {
+		CHECK(keys[i] < 1 || keys[i] > max_entries, "key checking",
+		      "error: i %d key %d out of range\n", i, keys[i]);
+		CHECK(visited[keys[i] - 1], "visited checking",
+		      "error: i %d duplicate key %d\n", i, keys[i]);
+		visited[keys[i] - 1] = 1;
 
 		if (is_pcpu) {
 			for (j = 0; j < bpf_num_possible_cpus(); j++) {
@@ -64,13 +69,6 @@ static void map_batch_verify(int *visited, __u32 max_entries,
 			      "error: i %d key %d value %d\n", i, keys[i],
 			      ((int *)values)[i]);
 		}
-
-		visited[i] = 1;
-
-	}
-	for (i = 0; i < max_entries; i++) {
-		CHECK(visited[i] != 1, "visited checking",
-		      "error: keys array at index %d missing\n", i);
 	}
 }
 

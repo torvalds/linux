@@ -17,7 +17,8 @@ void test_uprobe_autoattach(void)
 {
 	const char *devnull_str = "/dev/null";
 	struct test_uprobe_autoattach *skel;
-	int trigger_ret;
+	char buf[8];
+	int trigger_ret, i;
 	FILE *devnull;
 
 	skel = test_uprobe_autoattach__open_and_load();
@@ -49,24 +50,10 @@ void test_uprobe_autoattach(void)
 		  "check_uretprobe_byname2_rc");
 	ASSERT_EQ(skel->bss->uretprobe_byname2_ran, 4, "check_uretprobe_byname2_ran");
 
-	ASSERT_EQ(skel->bss->a[0], 1, "arg1");
-	ASSERT_EQ(skel->bss->a[1], 2, "arg2");
-	ASSERT_EQ(skel->bss->a[2], 3, "arg3");
-#if FUNC_REG_ARG_CNT > 3
-	ASSERT_EQ(skel->bss->a[3], 4, "arg4");
-#endif
-#if FUNC_REG_ARG_CNT > 4
-	ASSERT_EQ(skel->bss->a[4], 5, "arg5");
-#endif
-#if FUNC_REG_ARG_CNT > 5
-	ASSERT_EQ(skel->bss->a[5], 6, "arg6");
-#endif
-#if FUNC_REG_ARG_CNT > 6
-	ASSERT_EQ(skel->bss->a[6], 7, "arg7");
-#endif
-#if FUNC_REG_ARG_CNT > 7
-	ASSERT_EQ(skel->bss->a[7], 8, "arg8");
-#endif
+	for (i = 0; i < ARRAY_SIZE(skel->bss->a); i++) {
+		snprintf(buf, sizeof(buf), "arg%d", i + 1);
+		ASSERT_EQ(skel->bss->a[i], i + 1, buf);
+	}
 
 	fclose(devnull);
 cleanup:

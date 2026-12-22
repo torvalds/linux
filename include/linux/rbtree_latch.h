@@ -104,25 +104,28 @@ __lt_erase(struct latch_tree_node *ltn, struct latch_tree_root *ltr, int idx)
 
 static __always_inline struct latch_tree_node *
 __lt_find(void *key, struct latch_tree_root *ltr, int idx,
-	  int (*comp)(void *key, struct latch_tree_node *node))
+	  int (*comp)(void *key, struct latch_tree_node *node), bool lower_bound)
 {
 	struct rb_node *node = rcu_dereference_raw(ltr->tree[idx].rb_node);
-	struct latch_tree_node *ltn;
+	struct latch_tree_node *ltn, *best = NULL;
 	int c;
 
 	while (node) {
 		ltn = __lt_from_rb(node, idx);
 		c = comp(key, ltn);
 
-		if (c < 0)
+		if (c < 0) {
+			if (lower_bound)
+				best = ltn;
 			node = rcu_dereference_raw(node->rb_left);
-		else if (c > 0)
+		} else if (c > 0) {
 			node = rcu_dereference_raw(node->rb_right);
-		else
+		} else {
 			return ltn;
+		}
 	}
 
-	return NULL;
+	return best;
 }
 
 /**
@@ -207,7 +210,33 @@ latch_tree_find(void *key, struct latch_tree_root *root,
 
 	do {
 		seq = read_seqcount_latch(&root->seq);
-		node = __lt_find(key, root, seq & 1, ops->comp);
+		node = __lt_find(key, root, seq & 1, ops->comp, false);
+	} while (read_seqcount_latch_retry(&root->seq, seq));
+
+	return node;
+}
+
+/**
+ * latch_tree_find_ge() - find the first node at or after @key
+ * @key: lower bound for the search
+ * @root: trees to search
+ * @ops: operators defining the node order
+ *
+ * The caller must hold the appropriate RCU read lock.
+ *
+ * Return: The first exact match on the search path. If @key is absent,
+ * return the first greater node in tree order, or NULL if there is none.
+ */
+static __always_inline struct latch_tree_node *
+latch_tree_find_ge(void *key, struct latch_tree_root *root,
+		   const struct latch_tree_ops *ops)
+{
+	struct latch_tree_node *node;
+	unsigned int seq;
+
+	do {
+		seq = read_seqcount_latch(&root->seq);
+		node = __lt_find(key, root, seq & 1, ops->comp, true);
 	} while (read_seqcount_latch_retry(&root->seq, seq));
 
 	return node;

@@ -115,6 +115,16 @@
  *                   running it. For placeholder programs that stand in for a
  *                   feature the toolchain or JIT cannot provide, so a run does
  *                   not report OK for coverage it never executed.
+ *                   With __retval right after __skip, run the program and
+ *                   report SKIP only if it returns that value. For programs
+ *                   that need a resource the kernel can refuse at run time:
+ *
+ *                       __success __retval(0)
+ *                       __skip("no memory") __retval(1)
+ *
+ * __skip_without_arena
+ *                   __skip() when the compiler does not support the arena
+ *                   address space, nothing otherwise.
  *
  * __log_level       Log level to use for the program, numeric value expected.
  *
@@ -156,6 +166,11 @@
 #define __success		__test_tag("test_expect_success")
 #define __description(desc)	__test_tag("test_description=" desc)
 #define __skip(reason)		__test_tag("test_skip=" reason)
+#if defined(__BPF_FEATURE_ADDR_SPACE_CAST) || defined(__BPF_FEATURE_ARENA)
+#define __skip_without_arena
+#else
+#define __skip_without_arena	__skip("compiler does not support the arena address space")
+#endif
 #define __msg_unpriv(msg)	__test_tag("test_expect_msg_unpriv=" msg)
 #define __not_msg_unpriv(msg)	__test_tag("test_expect_not_msg_unpriv=" msg)
 #define __msg_next_unpriv(msg)	__test_tag("test_expect_msg_next_unpriv=" msg)
@@ -243,23 +258,23 @@
 #endif
 
 /* How many arguments are passed to function in register */
-#if defined(__TARGET_ARCH_x86) || defined(__x86_64__)
+#if defined(__TARGET_ARCH_x86)
 #define FUNC_REG_ARG_CNT 6
-#elif defined(__i386__)
-#define FUNC_REG_ARG_CNT 3
-#elif defined(__TARGET_ARCH_s390) || defined(__s390x__)
+#elif defined(__TARGET_ARCH_s390)
 #define FUNC_REG_ARG_CNT 5
-#elif defined(__TARGET_ARCH_arm) || defined(__arm__)
+#elif defined(__TARGET_ARCH_arm)
 #define FUNC_REG_ARG_CNT 4
-#elif defined(__TARGET_ARCH_arm64) || defined(__aarch64__)
+#elif defined(__TARGET_ARCH_arm64)
 #define FUNC_REG_ARG_CNT 8
-#elif defined(__TARGET_ARCH_mips) || defined(__mips__)
+#elif defined(__TARGET_ARCH_mips)
 #define FUNC_REG_ARG_CNT 8
-#elif defined(__TARGET_ARCH_powerpc) || defined(__powerpc__) || defined(__powerpc64__)
+#elif defined(__TARGET_ARCH_powerpc)
 #define FUNC_REG_ARG_CNT 8
-#elif defined(__TARGET_ARCH_sparc) || defined(__sparc__)
+#elif defined(__TARGET_ARCH_sparc)
 #define FUNC_REG_ARG_CNT 6
-#elif defined(__TARGET_ARCH_riscv) || defined(__riscv__)
+#elif defined(__TARGET_ARCH_riscv)
+#define FUNC_REG_ARG_CNT 8
+#elif defined(__TARGET_ARCH_loongarch)
 #define FUNC_REG_ARG_CNT 8
 #else
 /* default to 5 for others */
@@ -293,6 +308,13 @@
 	 defined(__TARGET_ARCH_powerpc) ||				\
 	 defined(__TARGET_ARCH_loongarch))
 #define CAN_USE_LOAD_ACQ_STORE_REL
+#endif
+
+/* clang always emits callx, gcc only when it defines __BPF_FEATURE_CALLX */
+#if (defined(__TARGET_ARCH_arm64) || defined(__TARGET_ARCH_x86) ||	\
+     (defined(__TARGET_ARCH_riscv) && __riscv_xlen == 64)) &&		\
+	(defined(__clang__) || defined(__BPF_FEATURE_CALLX))
+#define CAN_USE_CALLX
 #endif
 
 #if defined(__TARGET_ARCH_arm64) || defined(__TARGET_ARCH_x86)

@@ -86,6 +86,7 @@ static struct bpf_raw_event_map *bpf_get_raw_tracepoint_module(const char *name)
 
 u64 bpf_get_stackid(u64 r1, u64 r2, u64 r3, u64 r4, u64 r5);
 u64 bpf_get_stack(u64 r1, u64 r2, u64 r3, u64 r4, u64 r5);
+u64 bpf_get_stack_sleepable(u64 r1, u64 r2, u64 r3, u64 r4, u64 r5);
 
 static int bpf_btf_printf_prepare(struct btf_ptr *ptr, u32 btf_ptr_size,
 				  u64 flags, const struct btf **btf,
@@ -703,7 +704,7 @@ BPF_CALL_5(bpf_perf_event_output, struct pt_regs *, regs, struct bpf_map *, map,
 	sds = this_cpu_ptr(&bpf_trace_sds);
 	nest_level = this_cpu_inc_return(bpf_trace_nest_level);
 
-	if (WARN_ON_ONCE(nest_level > ARRAY_SIZE(sds->sds))) {
+	if (nest_level > ARRAY_SIZE(sds->sds)) {
 		err = -EBUSY;
 		goto out;
 	}
@@ -1493,6 +1494,26 @@ static const struct bpf_func_proto bpf_get_stack_proto_tp = {
 	.arg4_type	= ARG_ANYTHING,
 };
 
+BPF_CALL_4(bpf_get_stack_tp_sleepable, void *, tp_buff, void *, buf, u32, size,
+	   u64, flags)
+{
+	struct pt_regs *regs = *(struct pt_regs **)tp_buff;
+
+	return bpf_get_stack_sleepable((unsigned long) regs, (unsigned long) buf,
+				       (unsigned long) size, flags, 0);
+}
+
+static const struct bpf_func_proto bpf_get_stack_proto_tp_sleepable = {
+	.func		= bpf_get_stack_tp_sleepable,
+	.gpl_only	= true,
+	.might_sleep	= true,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_PTR_TO_CTX,
+	.arg2_type	= ARG_PTR_TO_UNINIT_MEM,
+	.arg3_type	= ARG_MEM_SIZE_OR_ZERO,
+	.arg4_type	= ARG_ANYTHING,
+};
+
 static const struct bpf_func_proto *
 tp_prog_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 {
@@ -1502,7 +1523,8 @@ tp_prog_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 	case BPF_FUNC_get_stackid:
 		return &bpf_get_stackid_proto_tp;
 	case BPF_FUNC_get_stack:
-		return &bpf_get_stack_proto_tp;
+		return prog->sleepable ? &bpf_get_stack_proto_tp_sleepable
+				       : &bpf_get_stack_proto_tp;
 	case BPF_FUNC_get_attach_cookie:
 		return &bpf_get_attach_cookie_proto_trace;
 	default:
@@ -1514,7 +1536,7 @@ static bool tp_prog_is_valid_access(int off, int size, enum bpf_access_type type
 				    const struct bpf_prog *prog,
 				    struct bpf_insn_access_aux *info)
 {
-	if (off < sizeof(void *) || off >= PERF_MAX_TRACE_SIZE)
+	if (off < (int)sizeof(void *) || off >= PERF_MAX_TRACE_SIZE)
 		return false;
 	if (type != BPF_READ)
 		return false;
@@ -1620,51 +1642,13 @@ pe_prog_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 	}
 }
 
-/*
- * bpf_raw_tp_regs are separate from bpf_pt_regs used from skb/xdp
- * to avoid potential recursive reuse issue when/if tracepoints are added
- * inside bpf_*_event_output, bpf_get_stackid and/or bpf_get_stack.
- *
- * Since raw tracepoints run despite bpf_prog_active, support concurrent usage
- * in normal, irq, and nmi context.
- */
-struct bpf_raw_tp_regs {
-	struct pt_regs regs[3];
-};
-static DEFINE_PER_CPU(struct bpf_raw_tp_regs, bpf_raw_tp_regs);
-static DEFINE_PER_CPU(int, bpf_raw_tp_nest_level);
-static struct pt_regs *get_bpf_raw_tp_regs(void)
-{
-	struct bpf_raw_tp_regs *tp_regs = this_cpu_ptr(&bpf_raw_tp_regs);
-	int nest_level = this_cpu_inc_return(bpf_raw_tp_nest_level);
-
-	if (nest_level > ARRAY_SIZE(tp_regs->regs)) {
-		this_cpu_dec(bpf_raw_tp_nest_level);
-		return ERR_PTR(-EBUSY);
-	}
-
-	return &tp_regs->regs[nest_level - 1];
-}
-
-static void put_bpf_raw_tp_regs(void)
-{
-	this_cpu_dec(bpf_raw_tp_nest_level);
-}
-
 BPF_CALL_5(bpf_perf_event_output_raw_tp, struct bpf_raw_tracepoint_args *, args,
 	   struct bpf_map *, map, u64, flags, void *, data, u64, size)
 {
-	struct pt_regs *regs = get_bpf_raw_tp_regs();
-	int ret;
+	struct pt_regs regs = {};
 
-	if (IS_ERR(regs))
-		return PTR_ERR(regs);
-
-	perf_fetch_caller_regs(regs);
-	ret = ____bpf_perf_event_output(regs, map, flags, data, size);
-
-	put_bpf_raw_tp_regs();
-	return ret;
+	perf_fetch_caller_regs(&regs);
+	return ____bpf_perf_event_output(&regs, map, flags, data, size);
 }
 
 static const struct bpf_func_proto bpf_perf_event_output_proto_raw_tp = {
@@ -1685,18 +1669,12 @@ extern const struct bpf_func_proto bpf_xdp_get_buff_len_trace_proto;
 BPF_CALL_3(bpf_get_stackid_raw_tp, struct bpf_raw_tracepoint_args *, args,
 	   struct bpf_map *, map, u64, flags)
 {
-	struct pt_regs *regs = get_bpf_raw_tp_regs();
-	int ret;
+	struct pt_regs regs = {};
 
-	if (IS_ERR(regs))
-		return PTR_ERR(regs);
-
-	perf_fetch_caller_regs(regs);
+	perf_fetch_caller_regs(&regs);
 	/* similar to bpf_perf_event_output_tp, but pt_regs fetched differently */
-	ret = bpf_get_stackid((unsigned long) regs, (unsigned long) map,
-			      flags, 0, 0);
-	put_bpf_raw_tp_regs();
-	return ret;
+	return bpf_get_stackid((unsigned long) &regs, (unsigned long) map,
+			       flags, 0, 0);
 }
 
 static const struct bpf_func_proto bpf_get_stackid_proto_raw_tp = {
@@ -1711,22 +1689,37 @@ static const struct bpf_func_proto bpf_get_stackid_proto_raw_tp = {
 BPF_CALL_4(bpf_get_stack_raw_tp, struct bpf_raw_tracepoint_args *, args,
 	   void *, buf, u32, size, u64, flags)
 {
-	struct pt_regs *regs = get_bpf_raw_tp_regs();
-	int ret;
+	struct pt_regs regs = {};
 
-	if (IS_ERR(regs))
-		return PTR_ERR(regs);
-
-	perf_fetch_caller_regs(regs);
-	ret = bpf_get_stack((unsigned long) regs, (unsigned long) buf,
-			    (unsigned long) size, flags, 0);
-	put_bpf_raw_tp_regs();
-	return ret;
+	perf_fetch_caller_regs(&regs);
+	return bpf_get_stack((unsigned long) &regs, (unsigned long) buf,
+			     (unsigned long) size, flags, 0);
 }
 
 static const struct bpf_func_proto bpf_get_stack_proto_raw_tp = {
 	.func		= bpf_get_stack_raw_tp,
 	.gpl_only	= true,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_PTR_TO_CTX,
+	.arg2_type	= ARG_PTR_TO_UNINIT_MEM,
+	.arg3_type	= ARG_MEM_SIZE_OR_ZERO,
+	.arg4_type	= ARG_ANYTHING,
+};
+
+BPF_CALL_4(bpf_get_stack_raw_tp_sleepable, struct bpf_raw_tracepoint_args *, args,
+	   void *, buf, u32, size, u64, flags)
+{
+	struct pt_regs regs = {};
+
+	perf_fetch_caller_regs(&regs);
+	return bpf_get_stack_sleepable((unsigned long) &regs, (unsigned long) buf,
+				       (unsigned long) size, flags, 0);
+}
+
+static const struct bpf_func_proto bpf_get_stack_proto_raw_tp_sleepable = {
+	.func		= bpf_get_stack_raw_tp_sleepable,
+	.gpl_only	= true,
+	.might_sleep	= true,
 	.ret_type	= RET_INTEGER,
 	.arg1_type	= ARG_PTR_TO_CTX,
 	.arg2_type	= ARG_PTR_TO_UNINIT_MEM,
@@ -1743,7 +1736,8 @@ raw_tp_prog_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 	case BPF_FUNC_get_stackid:
 		return &bpf_get_stackid_proto_raw_tp;
 	case BPF_FUNC_get_stack:
-		return &bpf_get_stack_proto_raw_tp;
+		return prog->sleepable ? &bpf_get_stack_proto_raw_tp_sleepable
+				       : &bpf_get_stack_proto_raw_tp;
 	case BPF_FUNC_get_attach_cookie:
 		return &bpf_get_attach_cookie_proto_tracing;
 	default:
@@ -2135,7 +2129,6 @@ void __bpf_trace_run(struct bpf_raw_tp_link *link, u64 *args)
 	struct srcu_ctr __percpu *scp = NULL;
 	struct bpf_prog *prog = link->link.prog;
 	bool sleepable = prog->sleepable;
-	struct bpf_run_ctx *old_run_ctx;
 	struct bpf_trace_run_ctx run_ctx;
 
 	if (sleepable) {
@@ -2145,19 +2138,15 @@ void __bpf_trace_run(struct bpf_raw_tp_link *link, u64 *args)
 		rcu_read_lock_dont_migrate();
 	}
 
-	if (unlikely(!bpf_prog_get_recursion_context(prog))) {
+	run_ctx.bpf_cookie = link->cookie;
+	if (unlikely(!bpf_prog_enter_run_ctx(prog, &run_ctx.run_ctx))) {
 		bpf_prog_inc_misses_counter(prog);
 		goto out;
 	}
 
-	run_ctx.bpf_cookie = link->cookie;
-	old_run_ctx = bpf_set_run_ctx(&run_ctx.run_ctx);
-
 	(void)bpf_prog_run(prog, args);
-
-	bpf_reset_run_ctx(old_run_ctx);
 out:
-	bpf_prog_put_recursion_context(prog);
+	bpf_prog_exit_run_ctx(prog, &run_ctx.run_ctx);
 
 	if (sleepable) {
 		migrate_enable();
@@ -2410,7 +2399,8 @@ static unsigned long ftrace_get_entry_ip(unsigned long fentry_ip)
 	return ip ? : fentry_ip;
 }
 
-static int copy_user_syms(struct user_syms *us, unsigned long __user *usyms, u32 cnt)
+static int copy_user_syms(struct user_syms *us, unsigned long __user *usyms, u32 cnt,
+			  struct bpf_verifier_log *log)
 {
 	unsigned long __user usymbol;
 	const char **syms = NULL;
@@ -2418,8 +2408,10 @@ static int copy_user_syms(struct user_syms *us, unsigned long __user *usyms, u32
 	int err = -ENOMEM;
 	unsigned int i;
 
-	if (!access_ok(usyms, cnt * sizeof(*usyms)))
+	if (!access_ok(usyms, cnt * sizeof(*usyms))) {
+		bpf_log(log, "Symbols access check failed.\n");
 		return -EFAULT;
+	}
 
 	syms = kvmalloc_objs(*syms, cnt);
 	if (!syms)
@@ -2431,14 +2423,20 @@ static int copy_user_syms(struct user_syms *us, unsigned long __user *usyms, u32
 
 	for (p = buf, i = 0; i < cnt; i++) {
 		if (get_user(usymbol, usyms + i)) {
+			bpf_log(log, "Read syms[%u] pointer failed.\n", i);
 			err = -EFAULT;
 			goto error;
 		}
 		err = strncpy_from_user(p, (const char __user *) usymbol, KSYM_NAME_LEN);
-		if (err == KSYM_NAME_LEN)
+		if (err == KSYM_NAME_LEN) {
+			bpf_log(log, "Syms[%u] is too long.\n", i);
 			err = -E2BIG;
-		if (err < 0)
 			goto error;
+		}
+		if (err < 0) {
+			bpf_log(log, "Copy syms[%u] name failed.\n", i);
+			goto error;
+		}
 		syms[i] = p;
 		p += err + 1;
 	}
@@ -2822,7 +2820,8 @@ static int addrs_check_error_injection_list(unsigned long *addrs, u32 cnt)
 	return 0;
 }
 
-int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog)
+int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog,
+				 struct bpf_verifier_log *log)
 {
 	struct bpf_kprobe_multi_link *link = NULL;
 	struct bpf_link_primer link_primer;
@@ -2834,38 +2833,53 @@ int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 	void __user *usyms;
 	int err;
 
-	/* no support for 32bit archs yet */
-	if (sizeof(u64) != sizeof(void *))
+	if (sizeof(u64) != sizeof(void *)) {
+		bpf_log(log, "No support for 32bit archs yet.\n");
 		return -EOPNOTSUPP;
+	}
 
-	if (attr->link_create.flags)
+	if (attr->link_create.flags) {
+		bpf_log(log, "flags must be zero.\n");
 		return -EINVAL;
+	}
 
-	if (!is_kprobe_multi(prog))
+	if (!is_kprobe_multi(prog)) {
+		bpf_log(log, "expected_attach_type must be kprobe_multi or kprobe_session.\n");
 		return -EINVAL;
+	}
 
-	/* kprobe_multi is not allowed to be sleepable. */
-	if (prog->sleepable)
+	if (prog->sleepable) {
+		bpf_log(log, "Sleepable prog is not allowed.\n");
 		return -EINVAL;
+	}
 
-	/* Writing to context is not allowed for kprobes. */
-	if (prog->aux->kprobe_write_ctx)
+	if (prog->aux->kprobe_write_ctx) {
+		bpf_log(log, "Writing to context is not allowed.\n");
 		return -EINVAL;
+	}
 
 	flags = attr->link_create.kprobe_multi.flags;
-	if (flags & ~BPF_F_KPROBE_MULTI_RETURN)
+	if (flags & ~BPF_F_KPROBE_MULTI_RETURN) {
+		bpf_log(log, "Invalid kprobe_multi.flags.\n");
 		return -EINVAL;
+	}
 
 	uaddrs = u64_to_user_ptr(attr->link_create.kprobe_multi.addrs);
 	usyms = u64_to_user_ptr(attr->link_create.kprobe_multi.syms);
-	if (!!uaddrs == !!usyms)
+	if (!!uaddrs == !!usyms) {
+		bpf_log(log,
+			"Exactly one of kprobe_multi.addrs and kprobe_multi.syms must be set.\n");
 		return -EINVAL;
+	}
 
 	cnt = attr->link_create.kprobe_multi.cnt;
 	if (!cnt)
 		return -EINVAL;
-	if (cnt > MAX_KPROBE_MULTI_CNT)
+	if (cnt > MAX_KPROBE_MULTI_CNT) {
+		bpf_log(log, "kprobe_multi.cnt %u is larger than limit %u.\n",
+			cnt, MAX_KPROBE_MULTI_CNT);
 		return -E2BIG;
+	}
 
 	size = cnt * sizeof(*addrs);
 	addrs = kvmalloc_objs(*addrs, cnt);
@@ -2880,6 +2894,7 @@ int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 			goto error;
 		}
 		if (copy_from_user(cookies, ucookies, size)) {
+			bpf_log(log, "Read cookies failed.\n");
 			err = -EFAULT;
 			goto error;
 		}
@@ -2887,6 +2902,7 @@ int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 
 	if (uaddrs) {
 		if (copy_from_user(addrs, uaddrs, size)) {
+			bpf_log(log, "Read addrs failed.\n");
 			err = -EFAULT;
 			goto error;
 		}
@@ -2896,7 +2912,7 @@ int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 		};
 		struct user_syms us;
 
-		err = copy_user_syms(&us, usyms, cnt);
+		err = copy_user_syms(&us, usyms, cnt, log);
 		if (err)
 			goto error;
 
@@ -2913,6 +2929,7 @@ int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 	}
 
 	if (prog->kprobe_override && addrs_check_error_injection_list(addrs, cnt)) {
+		bpf_log(log, "All kprobe override targets must be on the error injection list.\n");
 		err = -EINVAL;
 		goto error;
 	}
@@ -2978,8 +2995,10 @@ error:
 	return err;
 }
 #else /* !CONFIG_FPROBE */
-int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog)
+int bpf_kprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog,
+				 struct bpf_verifier_log *log)
 {
+	bpf_log(log, "This kernel does not support fprobe.\n");
 	return -EOPNOTSUPP;
 }
 static u64 bpf_kprobe_multi_cookie(struct bpf_run_ctx *ctx)
@@ -3213,9 +3232,27 @@ static bool
 uprobe_multi_link_filter(struct uprobe_consumer *con, struct mm_struct *mm)
 {
 	struct bpf_uprobe *uprobe;
+	struct task_struct *t;
+	bool ret = false;
 
 	uprobe = container_of(con, struct bpf_uprobe, consumer);
-	return uprobe->link->task->mm == mm;
+
+	/*
+	 * The leader's ->mm is NULL once it has exited, so compare with
+	 * the first thread that still has one.
+	 */
+	rcu_read_lock();
+	for_each_thread(uprobe->link->task, t) {
+		struct mm_struct *t_mm = READ_ONCE(t->mm);
+
+		if (t_mm) {
+			ret = t_mm == mm;
+			break;
+		}
+	}
+	rcu_read_unlock();
+
+	return ret;
 }
 
 static int
@@ -3223,9 +3260,21 @@ uprobe_multi_link_handler(struct uprobe_consumer *con, struct pt_regs *regs,
 			  __u64 *data)
 {
 	struct bpf_uprobe *uprobe;
+	struct task_struct *task;
 	int ret;
 
 	uprobe = container_of(con, struct bpf_uprobe, consumer);
+	task = uprobe->link->task;
+
+	/*
+	 * A child forked from the target inherits the breakpoint, but the
+	 * program never runs there, so have it removed. The target's own
+	 * threads always pass the filter; skip it for them.
+	 */
+	if (task && !same_thread_group(current, task) &&
+	    !uprobe_multi_link_filter(con, current->mm))
+		return UPROBE_HANDLER_REMOVE;
+
 	ret = uprobe_prog_run(uprobe, instruction_pointer(regs), regs, false, data);
 	if (uprobe->session)
 		return ret ? UPROBE_HANDLER_IGNORE : 0;
@@ -3261,23 +3310,30 @@ static u64 bpf_uprobe_multi_cookie(struct bpf_run_ctx *ctx)
 	return run_ctx->uprobe->cookie;
 }
 
-static int bpf_uprobe_multi_get_path(const union bpf_attr *attr, struct path *path)
+static int bpf_uprobe_multi_get_path(const union bpf_attr *attr, struct path *path,
+				     struct bpf_verifier_log *log)
 {
 	void __user *upath = u64_to_user_ptr(attr->link_create.uprobe_multi.path);
 	u32 path_fd = attr->link_create.uprobe_multi.path_fd;
 	u32 flags = attr->link_create.uprobe_multi.flags;
+	int ret;
 
 	if (flags & BPF_F_UPROBE_MULTI_PATH_FD) {
 		/*
 		 * When BPF_F_UPROBE_MULTI_PATH_FD is set, the executable is
 		 * identified by path_fd, upath must be NULL.
 		 */
-		if (upath)
+		if (upath) {
+			bpf_log(log,
+				"uprobe_multi.path must not be set when BPF_F_UPROBE_MULTI_PATH_FD is set.\n");
 			return -EINVAL;
+		}
 
 		CLASS(fd, f)(path_fd);
-		if (fd_empty(f))
+		if (fd_empty(f)) {
+			bpf_log(log, "Invalid uprobe_multi.path_fd.\n");
 			return -EBADF;
+		}
 		*path = fd_file(f)->f_path;
 		path_get(path);
 		return 0;
@@ -3287,13 +3343,23 @@ static int bpf_uprobe_multi_get_path(const union bpf_attr *attr, struct path *pa
 	 * When BPF_F_UPROBE_MULTI_PATH_FD is not set, the path is resolved
 	 * relative to the cwd (AT_FDCWD) or absolute using the upath string.
 	 */
-	if (!upath || path_fd)
+	if (!upath) {
+		bpf_log(log, "uprobe_multi.path must be set.\n");
 		return -EINVAL;
+	}
+	if (path_fd) {
+		bpf_log(log, "uprobe_multi.path_fd must not be set.\n");
+		return -EINVAL;
+	}
 
-	return user_path_at(AT_FDCWD, upath, LOOKUP_FOLLOW, path);
+	ret = user_path_at(AT_FDCWD, upath, LOOKUP_FOLLOW, path);
+	if (ret)
+		bpf_log(log, "Invalid uprobe_multi.path.\n");
+	return ret;
 }
 
-int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog)
+int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog,
+				 struct bpf_verifier_log *log)
 {
 	struct bpf_uprobe_multi_link *link = NULL;
 	unsigned long __user *uref_ctr_offsets;
@@ -3309,19 +3375,26 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 	pid_t pid;
 	int err;
 
-	/* no support for 32bit archs yet */
-	if (sizeof(u64) != sizeof(void *))
+	if (sizeof(u64) != sizeof(void *)) {
+		bpf_log(log, "No support for 32bit archs yet.\n");
 		return -EOPNOTSUPP;
+	}
 
-	if (attr->link_create.flags)
+	if (attr->link_create.flags) {
+		bpf_log(log, "flags must be zero.\n");
 		return -EINVAL;
+	}
 
-	if (!is_uprobe_multi(prog))
+	if (!is_uprobe_multi(prog)) {
+		bpf_log(log, "expected_attach_type must be uprobe_multi or uprobe_session.\n");
 		return -EINVAL;
+	}
 
 	flags = attr->link_create.uprobe_multi.flags;
-	if (flags & ~(BPF_F_UPROBE_MULTI_RETURN | BPF_F_UPROBE_MULTI_PATH_FD))
+	if (flags & ~(BPF_F_UPROBE_MULTI_RETURN | BPF_F_UPROBE_MULTI_PATH_FD)) {
+		bpf_log(log, "Invalid uprobe_multi.flags.\n");
 		return -EINVAL;
+	}
 
 	/*
 	 * offsets and cnt are mandatory,
@@ -3333,8 +3406,11 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 
 	if (!uoffsets || !cnt || pid < 0)
 		return -EINVAL;
-	if (cnt > MAX_UPROBE_MULTI_CNT)
+	if (cnt > MAX_UPROBE_MULTI_CNT) {
+		bpf_log(log, "uprobe_multi.cnt %u is larger than limit %u.\n",
+			cnt, MAX_UPROBE_MULTI_CNT);
 		return -E2BIG;
+	}
 
 	uref_ctr_offsets = u64_to_user_ptr(attr->link_create.uprobe_multi.ref_ctr_offsets);
 	ucookies = u64_to_user_ptr(attr->link_create.uprobe_multi.cookies);
@@ -3345,15 +3421,25 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 	 * fails before anything is looked up or allocated.
 	 */
 	size = sizeof(*uoffsets) * cnt;
-	if (!access_ok(uoffsets, size) || !access_ok(uref_ctr_offsets, size) ||
-	    !access_ok(ucookies, size))
+	if (!access_ok(uoffsets, size)) {
+		bpf_log(log, "offsets access check failed.\n");
 		return -EFAULT;
+	}
+	if (!access_ok(uref_ctr_offsets, size)) {
+		bpf_log(log, "ref_ctr_offsets access check failed.\n");
+		return -EFAULT;
+	}
+	if (!access_ok(ucookies, size)) {
+		bpf_log(log, "cookies access check failed.\n");
+		return -EFAULT;
+	}
 
-	err = bpf_uprobe_multi_get_path(attr, &path);
+	err = bpf_uprobe_multi_get_path(attr, &path, log);
 	if (err)
 		return err;
 
 	if (!d_is_reg(path.dentry)) {
+		bpf_log(log, "Invalid path.\n");
 		err = -EBADF;
 		goto error_path_put;
 	}
@@ -3369,6 +3455,7 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 		task = get_pid_task(find_vpid(pid), PIDTYPE_TGID);
 		rcu_read_unlock();
 		if (!task) {
+			bpf_log(log, "Invalid uprobe_multi.pid.\n");
 			err = -ESRCH;
 			goto error_path_put;
 		}
@@ -3384,18 +3471,22 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 
 	for (i = 0; i < cnt; i++) {
 		if (get_user(uprobes[i].offset, uoffsets + i)) {
+			bpf_log(log, "Read offsets[%u] failed.\n", i);
 			err = -EFAULT;
 			goto error_free;
 		}
 		if (uprobes[i].offset < 0) {
+			bpf_log(log, "offsets[%u] must not be negative.\n", i);
 			err = -EINVAL;
 			goto error_free;
 		}
 		if (uref_ctr_offsets && get_user(uprobes[i].ref_ctr_offset, uref_ctr_offsets + i)) {
+			bpf_log(log, "Read ref_ctr_offsets[%u] failed.\n", i);
 			err = -EFAULT;
 			goto error_free;
 		}
 		if (ucookies && get_user(uprobes[i].cookie, ucookies + i)) {
+			bpf_log(log, "Read cookies[%u] failed.\n", i);
 			err = -EFAULT;
 			goto error_free;
 		}
@@ -3427,6 +3518,7 @@ int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *pr
 						    uprobes[i].ref_ctr_offset,
 						    &uprobes[i].consumer);
 		if (IS_ERR(uprobes[i].uprobe)) {
+			bpf_log(log, "Register uprobes[%u] failed.\n", i);
 			err = PTR_ERR(uprobes[i].uprobe);
 			link->cnt = i;
 			goto error_unregister;
@@ -3452,8 +3544,10 @@ error_path_put:
 	return err;
 }
 #else /* !CONFIG_UPROBES */
-int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog)
+int bpf_uprobe_multi_link_attach(const union bpf_attr *attr, struct bpf_prog *prog,
+				 struct bpf_verifier_log *log)
 {
+	bpf_log(log, "This kernel does not support uprobes.\n");
 	return -EOPNOTSUPP;
 }
 static u64 bpf_uprobe_multi_cookie(struct bpf_run_ctx *ctx)
@@ -3868,7 +3962,7 @@ static void ids_swap_r(void *a, void *b, int size __maybe_unused,
 	swap(*id_a, *id_b);
 }
 
-static int check_dup_ids(u32 *ids, u64 *cookies, u32 cnt)
+static int check_dup_ids(u32 *ids, u64 *cookies, u32 cnt, struct bpf_verifier_log *log)
 {
 	void *data[2] = { ids, cookies };
 	int err = 0;
@@ -3882,6 +3976,7 @@ static int check_dup_ids(u32 *ids, u64 *cookies, u32 cnt)
 
 	for (int i = 1; i < cnt; i++) {
 		if (ids[i] == ids[i - 1]) {
+			bpf_log(log, "id %u is in tracing_multi.ids more than once.\n", ids[i]);
 			err = -EINVAL;
 			break;
 		}
@@ -3889,7 +3984,8 @@ static int check_dup_ids(u32 *ids, u64 *cookies, u32 cnt)
 	return err;
 }
 
-int bpf_tracing_multi_attach(struct bpf_prog *prog, const union bpf_attr *attr)
+int bpf_tracing_multi_attach(struct bpf_prog *prog, const union bpf_attr *attr,
+			     struct bpf_verifier_log *log)
 {
 	struct bpf_tracing_multi_link *link = NULL;
 	struct bpf_tramp_node *fexits = NULL;
@@ -3905,10 +4001,19 @@ int bpf_tracing_multi_attach(struct bpf_prog *prog, const union bpf_attr *attr)
 
 	if (!cnt || !uids)
 		return -EINVAL;
-	if (cnt > MAX_TRACING_MULTI_CNT)
+	if (cnt > MAX_TRACING_MULTI_CNT) {
+		bpf_log(log, "tracing_multi.cnt %u is above the limit %u.\n",
+			cnt, MAX_TRACING_MULTI_CNT);
 		return -E2BIG;
-	if (attr->link_create.flags || attr->link_create.target_fd)
+	}
+	if (attr->link_create.flags) {
+		bpf_log(log, "flags must be zero.\n");
 		return -EINVAL;
+	}
+	if (attr->link_create.target_fd) {
+		bpf_log(log, "target_fd must be zero.\n");
+		return -EINVAL;
+	}
 
 	ids = kvmalloc_objs(*ids, cnt);
 	if (!ids)
@@ -3932,7 +4037,7 @@ int bpf_tracing_multi_attach(struct bpf_prog *prog, const union bpf_attr *attr)
 		}
 	}
 
-	err = check_dup_ids(ids, cookies, cnt);
+	err = check_dup_ids(ids, cookies, cnt, log);
 	if (err)
 		goto error;
 
@@ -3961,7 +4066,7 @@ int bpf_tracing_multi_attach(struct bpf_prog *prog, const union bpf_attr *attr)
 	link->cookies = cookies;
 	link->fexits = fexits;
 
-	err = bpf_trampoline_multi_attach(prog, ids, link);
+	err = bpf_trampoline_multi_attach(prog, ids, link, log);
 	kvfree(ids);
 	if (err) {
 		bpf_link_cleanup(&link_primer);
@@ -3979,8 +4084,10 @@ error:
 
 #else
 
-int bpf_tracing_multi_attach(struct bpf_prog *prog, const union bpf_attr *attr)
+int bpf_tracing_multi_attach(struct bpf_prog *prog, const union bpf_attr *attr,
+			     struct bpf_verifier_log *log)
 {
+	bpf_log(log, "This kernel does not support tracing_multi.\n");
 	return -EOPNOTSUPP;
 }
 

@@ -127,6 +127,17 @@ __naked int void_retval_test2(void *ctx)
 	::: __clobber_all);
 }
 
+SEC("fmod_ret/security_file_free")
+__failure __msg("security_file_free() returns void and is not modifiable")
+__description("fmod_ret bpf prog on a hook which returns void")
+__naked int fmod_ret_void_hook(void *ctx)
+{
+	asm volatile (
+	"r0 = 0;"
+	"exit;"
+	::: __clobber_all);
+}
+
 SEC("lsm/getprocattr")
 __description("lsm disabled hook: getprocattr")
 __failure __msg("points to disabled hook")
@@ -185,6 +196,29 @@ int BPF_PROG(null_check, struct file *file)
 		__sink(inode);
 	}
 
+	return 0;
+}
+
+SEC("lsm/shm_shmctl")
+__description("not null checking perm in bpf_lsm_shm_shmctl")
+__failure __msg("invalid mem access 'trusted_ptr_or_null_'")
+int BPF_PROG(shm_shmctl_perm, struct kern_ipc_perm *perm)
+{
+	int id = perm->id;
+
+	__sink(id);
+	return 0;
+}
+
+SEC("lsm/task_kill")
+__description("not null checking cred in bpf_lsm_task_kill")
+__failure __msg("invalid mem access 'trusted_ptr_or_null_'")
+int BPF_PROG(task_kill_cred, struct task_struct *p, struct kernel_siginfo *info,
+	     int sig, const struct cred *cred)
+{
+	__u32 uid = cred->uid.val;
+
+	__sink(uid);
 	return 0;
 }
 

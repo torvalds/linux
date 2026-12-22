@@ -83,7 +83,9 @@ void test_unwind_attach(void)
 						prog == tgt->progs.shared_pad ||
 						prog == tgt->progs.tail_call_in_subprog ||
 						prog == tgt->progs.exception_callback_unwinds);
-	err = verifier_unwind__load(tgt);
+	/* an extension cannot replace a shared function */
+	bpf_program__set_load_strategy(tgt->progs.shared_pad, BPF_PROG_LOAD_STRATEGY_MANUAL);
+	err = verifier_unwind__load(tgt) ?: bpf_program__load(tgt->progs.shared_pad);
 	if (err == -ENOTSUPP) {
 		printf("%s:SKIP:JIT does not support unwinding\n", __func__);
 		test__skip();
@@ -103,18 +105,17 @@ void test_unwind_attach(void)
 	/* unwind_exit would return to the trampoline */
 	attach(tgt_fd, "global_unwinds", "fexit_unwind",
 	       "Only fentry can attach to global_unwinds", 0);
-	/* An extension leaves either way, like what it replaced */
-	attach(tgt_fd, "global_unwinds", "freplace_returns", NULL, 9);
-	attach(tgt_fd, "global_unwinds", "freplace_unwinds", NULL, 13);
-	/* There is no unwind_goto after the call */
+	/* Nothing unwinds from an extension into the prog that it extends */
+	attach(tgt_fd, "global_unwinds", "freplace_returns",
+	       "Only fentry can attach to global_unwinds", 0);
 	attach(plain_fd, "global_never_unwinds", "freplace_unwinds",
-	       "Extension program can unwind, while original does not", 0);
+	       "unwind_exit in the main program of an extension", 0);
 	ASSERT_EQ(run(tgt_fd), 15, "retval");
 
 	/*
-	 * An exception callback returns from the frame of the main prog. Here
-	 * that's a return to a call that unwind_goto follows. unwind_exit of
-	 * the callback has to be exit: the pad wasn't verified with it.
+	 * The pad of the main prog calls the exception callback and leaves with
+	 * exit. unwind_exit of the callback gets to that exit like its exit
+	 * does: nothing unwinds into the prog that is extended.
 	 */
 	shared_fd = bpf_program__fd(tgt->progs.shared_pad);
 	attach(shared_fd, "global_never_unwinds", "freplace_throws", NULL, 3);

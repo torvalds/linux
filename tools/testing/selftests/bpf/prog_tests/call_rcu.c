@@ -115,7 +115,7 @@ static void test_call_rcu_teardown(void)
 	if (!ASSERT_OK(bpf_prog_get_info_by_fd(bpf_program__fd(skel->progs.arm), &pinfo, &len),
 		       "prog_info"))
 		goto out;
-	prog_id = pinfo.id;
+	prog_id = pinfo.owner_prog_id ?: pinfo.id;
 
 	len = sizeof(minfo);
 	if (!ASSERT_OK(bpf_map_get_info_by_fd(bpf_map__fd(skel->maps.bss), &minfo, &len),

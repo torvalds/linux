@@ -132,6 +132,7 @@ static bool cfg_partition_funcs(struct cfg *cfg, struct bpf_insn *cur,
 				struct bpf_insn *end)
 {
 	struct func_node *func, *last_func;
+	struct bpf_insn *start = cur;
 
 	func = cfg_append_func(cfg, cur);
 	if (!func)
@@ -141,6 +142,9 @@ static bool cfg_partition_funcs(struct cfg *cfg, struct bpf_insn *cur,
 		if (cur->code != (BPF_JMP | BPF_CALL))
 			continue;
 		if (cur->src_reg != BPF_PSEUDO_CALL)
+			continue;
+		/* an entry calls functions of its owner */
+		if (cur + cur->off + 1 < start || cur + cur->off + 1 >= end)
 			continue;
 		func = cfg_append_func(cfg, cur + cur->off + 1);
 		if (!func)

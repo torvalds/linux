@@ -34,7 +34,7 @@ SYM_FUNC_START(arch_bpf_timed_may_goto)
 	stg %r1,__SF_BACKCHAIN(%r15)
 
 	lgr %r2,%r12
-	brasl %r14,bpf_check_timed_may_goto
+	brasl %r14,bpf_may_goto_slowpath
 	lgr %r12,%r2
 
 	lg %r15,FRAME_SIZE+FRAME_OFF+R15_OFF(%r15)

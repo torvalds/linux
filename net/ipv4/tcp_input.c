@@ -165,6 +165,9 @@ static void bpf_skops_parse_hdr(struct sock *sk, struct sk_buff *skb)
 	 */
 	switch (sk->sk_state) {
 	case TCP_SYN_RECV:
+		if (rcu_access_pointer(tp->fastopen_rsk))
+			break;
+		fallthrough;
 	case TCP_SYN_SENT:
 	case TCP_LISTEN:
 		return;
@@ -221,14 +224,17 @@ static void bpf_tcp_ops_parse_hdr(struct sock *sk, struct sk_buff *skb)
 	if (!cgroup_bpf_enabled(CGROUP_TCP_SOCK_OPS))
 		return;
 
+	tp = tcp_sk(sk);
+
 	switch (sk->sk_state) {
 	case TCP_SYN_RECV:
+		if (rcu_access_pointer(tp->fastopen_rsk))
+			break;
+		fallthrough;
 	case TCP_SYN_SENT:
 	case TCP_LISTEN:
 		return;
 	}
-
-	tp = tcp_sk(sk);
 
 	if ((tp->rx_opt.saw_unknown &&
 	     BPF_TCP_OPS_TEST_FLAG(tp, PARSE_HDR_OPT_UNKNOWN)) ||

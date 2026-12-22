@@ -483,6 +483,9 @@ static void print_prog_json(struct bpf_prog_info *info, int fd, bool orphaned)
 	if (info->btf_id)
 		jsonw_int_field(json_wtr, "btf_id", info->btf_id);
 
+	if (info->owner_prog_id)
+		jsonw_uint_field(json_wtr, "owner_prog_id", info->owner_prog_id);
+
 	if (!hashmap__empty(prog_table)) {
 		struct hashmap_entry *entry;
 
@@ -571,6 +574,9 @@ static void print_prog_plain(struct bpf_prog_info *info, int fd, bool orphaned)
 
 	if (info->btf_id)
 		printf("\n\tbtf_id %u", info->btf_id);
+
+	if (info->owner_prog_id)
+		printf("\n\towner_prog_id %u", info->owner_prog_id);
 
 	emit_obj_refs_plain(refs_table, info->id, "\n\tpids ");
 
@@ -696,6 +702,28 @@ static int do_show(int argc, char **argv)
 		delete_pinned_obj_table(prog_table);
 
 	return err;
+}
+
+static int get_owner_info(__u32 id, struct bpf_prog_info *info, void **data)
+{
+	__u32 len = sizeof(*info), cnt;
+	int fd, err;
+
+	fd = bpf_prog_get_fd_by_id(id);
+	if (fd < 0)
+		return -1;
+
+	err = bpf_prog_get_info_by_fd(fd, info, &len);
+	cnt = info->nr_jited_ksyms;
+	*data = err ? NULL : calloc(cnt, sizeof(__u64));
+	if (*data) {
+		memset(info, 0, sizeof(*info));
+		info->nr_jited_ksyms = cnt;
+		info->jited_ksyms = ptr_to_u64(*data);
+		err = bpf_prog_get_info_by_fd(fd, info, &len);
+	}
+	close(fd);
+	return *data ? err : -1;
 }
 
 static int
@@ -853,9 +881,17 @@ prog_dump(struct bpf_prog_info *info, enum dump_mode mode,
 				goto exit_free;
 		}
 	} else {
+		struct bpf_prog_info owner = {};
+		void *data = NULL;
+
 		kernel_syms_load(&dd);
 		dd.nr_jited_ksyms = info->nr_jited_ksyms;
 		dd.jited_ksyms = u64_to_ptr(info->jited_ksyms);
+		/* it calls functions of its owner */
+		if (info->owner_prog_id && !get_owner_info(info->owner_prog_id, &owner, &data)) {
+			dd.nr_jited_ksyms = owner.nr_jited_ksyms;
+			dd.jited_ksyms = u64_to_ptr(owner.jited_ksyms);
+		}
 		dd.btf = btf;
 		dd.func_info = func_info;
 		dd.finfo_rec_size = info->func_info_rec_size;
@@ -868,6 +904,7 @@ prog_dump(struct bpf_prog_info *info, enum dump_mode mode,
 		else
 			dump_xlated_plain(&dd, buf, member_len, opcodes, linum);
 		kernel_syms_destroy(&dd);
+		free(data);
 	}
 
 	err = 0;
@@ -894,8 +931,6 @@ static int do_dump(int argc, char **argv)
 	int err = -1;
 
 	if (is_prefix(*argv, "jited")) {
-		if (disasm_init())
-			return -1;
 		mode = DUMP_JITED;
 	} else if (is_prefix(*argv, "xlated")) {
 		mode = DUMP_XLATED;
@@ -959,6 +994,8 @@ static int do_dump(int argc, char **argv)
 		p_err("'visual' is not compatible with JSON output");
 		goto exit_close;
 	}
+	if (mode == DUMP_JITED && !filepath && disasm_init())
+		goto exit_close;
 
 	if (json_output && nb_fds > 1)
 		jsonw_start_array(json_wtr);	/* root array */

@@ -6,7 +6,6 @@
 #include <linux/filter.h>
 #include <linux/vmalloc.h>
 #include <linux/perf_event.h>
-#include <linux/sched/signal.h>
 #include <net/xdp.h>
 #include "disasm.h"
 
@@ -123,10 +122,10 @@ bpf_jit_find_kfunc_model(const struct bpf_prog *prog,
 	struct bpf_kfunc_desc_tab *tab;
 
 	tab = prog->aux->kfunc_tab;
-	if (insn->off < 0 || insn->off >= tab->nr_descs)
+	if ((u16)insn->off >= tab->nr_descs)
 		return NULL;
 
-	res = &tab->descs[insn->off];
+	res = &tab->descs[(u16)insn->off];
 	if (bpf_jit_supports_far_kfunc_call()) {
 		if (res->func_id != insn->imm)
 			return NULL;
@@ -165,397 +164,1066 @@ static int get_callee_stack_depth(struct bpf_verifier_env *env,
 }
 #endif
 
-enum bpf_patch_mode {
-	BPF_PATCH_KEEP_TARGET,	/* targets of 'off' keep naming 'off', the first new insn */
-	BPF_PATCH_MOVE_TARGET,	/* targets of 'off' follow the original insn to 'off + len - 1' */
-};
-
-/* single env->prog->insni[off] instruction was replaced with the range
- * insni[off, off + cnt).  Adjust corresponding insn_aux_data by copying
- * [0, off) and [off, end) to new locations, so the patched range stays zero
+/*
+ * Queue the replacement of insn 'off' by 'patch[0..len)' until
+ * bpf_patch_list_commit(), see __bpf_patch_list_add(). Replacing one insn by
+ * one moves nothing and is done right away in the program, unless 'off' has a
+ * queued patch: the commit takes the insn from there.
  */
-static void adjust_insn_aux_data(struct bpf_verifier_env *env,
-				 struct bpf_prog *new_prog, u32 off, u32 cnt,
-				 struct bpf_insn *original_insn,
-				 enum bpf_patch_mode mode)
+struct bpf_insn *bpf_patch_list_add(struct bpf_verifier_env *env, u32 off,
+				    const struct bpf_insn *patch, u32 len)
 {
-	struct bpf_insn_aux_data *data = env->insn_aux_data;
-	struct bpf_insn *insn = new_prog->insnsi;
-	u32 old_seen = data[off].seen;
-	u32 prog_len;
-	int i;
+	struct bpf_patch_list *pl = &env->patch_list;
+	struct bpf_insn_patch *p = pl->cnt ? &pl->patches[pl->cnt - 1] : NULL;
 
-	/* aux info at OFF always needs adjustment, no matter fast path
-	 * (cnt == 1) is taken or not. There is no guarantee INSN at OFF is the
-	 * original insn at old prog.
-	 */
-	data[off].zext_dst = bpf_insn_def32(new_prog, insn + off + cnt - 1) >= 0;
+	if (bpf_must_abort())
+		return ERR_PTR(-EINTR);
 
-	if (cnt == 1) {
+	if (verifier_bug_if(!len || off >= env->prog->len ||
+			    (p && (off < p->off || (off == p->off && !p->len))),
+			    env, "insn %u patched out of order", off))
+		return ERR_PTR(-EFAULT);
+
+	if (len == 1 && (!p || off != p->off)) {
+		struct bpf_insn *insn = &env->prog->insnsi[off];
+
+		*insn = *patch;
+		env->insn_aux_data[off].zext_dst = bpf_insn_def32(env->prog, insn) >= 0;
 		/*
 		 * A non-memory accessing insn could have been replaced by a
 		 * memory accessing insn, systematically mark it for non-stack
-		 * access
+		 * access.
 		 */
-		data[off].non_stack_access = bpf_is_mem_insn(insn + off);
-		return;
+		env->insn_aux_data[off].non_stack_access = bpf_is_mem_insn(insn);
+		return insn;
 	}
-	prog_len = new_prog->len;
-	env->insn_aux_data_len = prog_len;
 
-	memmove(data + off + cnt - 1, data + off,
-		sizeof(struct bpf_insn_aux_data) * (prog_len - off - cnt + 1));
-	memset(data + off, 0, sizeof(struct bpf_insn_aux_data) * (cnt - 1));
-	for (i = off; i < off + cnt - 1; i++) {
-		/* Expand insni[off]'s seen count to the patched range. */
-		data[i].seen = old_seen;
-		data[i].zext_dst = bpf_insn_def32(new_prog, insn + i) >= 0;
+	return __bpf_patch_list_add(pl, env->prog, off, patch, len);
+}
+
+/* Queue the removal of insn 'off' until bpf_patch_list_commit(). */
+int bpf_patch_list_del(struct bpf_verifier_env *env, u32 off)
+{
+	struct bpf_patch_list *pl = &env->patch_list;
+
+	if (bpf_must_abort())
+		return -EINTR;
+
+	if (verifier_bug_if(off >= env->prog->len ||
+			    (pl->cnt && off <= pl->patches[pl->cnt - 1].off),
+			    env, "insn %u removed out of order", off))
+		return -EFAULT;
+
+	return __bpf_patch_list_del(pl, env->prog, off);
+}
+
+static int patch_list_insert(struct bpf_verifier_env *env, u32 off,
+			     const struct bpf_insn *insns, u32 cnt, bool behind)
+{
+	struct bpf_patch_list *pl = &env->patch_list;
+	struct bpf_insn_patch *p = pl->cnt ? &pl->patches[pl->cnt - 1] : NULL;
+
+	if (bpf_must_abort())
+		return -EINTR;
+
+	if (verifier_bug_if(!cnt || off >= env->prog->len ||
+			    (p && (off < p->off || (off == p->off && !p->len))),
+			    env, "insns inserted at %u out of order", off))
+		return -EFAULT;
+
+	return __bpf_patch_list_insert(pl, env->prog, off, insns, cnt, behind);
+}
+
+/* Queue insns to go in front of insn 'off', see __bpf_patch_list_insert(). */
+int bpf_patch_list_insert(struct bpf_verifier_env *env, u32 off,
+			  const struct bpf_insn *insns, u32 cnt)
+{
+	return patch_list_insert(env, off, insns, cnt, false);
+}
+
+/*
+ * Queue insns to go after insn 'off'. They are not dead code, whatever the next insn is: 'off'
+ * falls through or returns to them, or a jump leads to them.
+ */
+int bpf_patch_list_append(struct bpf_verifier_env *env, u32 off,
+			  const struct bpf_insn *insns, u32 cnt)
+{
+	return patch_list_insert(env, off, insns, cnt, true);
+}
+
+void bpf_patch_list_free(struct bpf_verifier_env *env)
+{
+	bpf_patch_list_release(&env->patch_list);
+}
+
+/*
+ * Fill the aux data of the 'p->len' insns at 'slot' from the aux data 'old'
+ * of the insn they replace. The insns in front of p->target were inserted.
+ */
+static void patch_list_adj_aux(struct bpf_prog *prog, struct bpf_insn_patch *p,
+			       struct bpf_insn *patch,
+			       const struct bpf_insn_aux_data *old,
+			       struct bpf_insn_aux_data *slot)
+{
+	struct bpf_insn_aux_data *last = slot + p->self;
+	struct bpf_insn *orig = &p->orig;
+	u32 i;
+
+	memset(slot, 0, sizeof(*slot) * p->len);
+	*last = *old;
+	/* Recompute zext_dst: the last insn of the patch need not be the patched one. */
+	last->zext_dst = bpf_insn_def32(prog, &patch[p->self]) >= 0;
+
+	for (i = 0; i < p->len; i++) {
+		if (i == p->self)
+			continue;
+		/* Expand the seen count of the patched insn to the patch. */
+		slot[i].seen = last->seen ?: i > p->self;
+		/* messages name the insn of the original program */
+		slot[i].orig_idx = last->orig_idx;
+		slot[i].zext_dst = bpf_insn_def32(prog, &patch[i]) >= 0;
 		/*
-		 * In BPF_PATCH_MOVE_TARGET mode the original insn is the last
-		 * slot by construction.
+		 * A copy of the patched insn keeps its marking. Any other
+		 * memory accessing insn is new, systematically mark it for
+		 * non-stack access.
 		 */
-		if (mode == BPF_PATCH_KEEP_TARGET &&
-		    !memcmp(insn + i, original_insn, sizeof(struct bpf_insn))) {
-			data[i].non_stack_access =
-				data[off + cnt - 1].non_stack_access;
-			data[off + cnt - 1].non_stack_access = false;
-		} else if (bpf_is_mem_insn(insn + i)) {
-			data[i].non_stack_access = true;
+		if (i >= p->target && !memcmp(&patch[i], orig, sizeof(*orig))) {
+			slot[i].non_stack_access = last->non_stack_access;
+			last->non_stack_access = false;
+			slot[i].fault_unwinds = last->fault_unwinds;
+			last->fault_unwinds = false;
+			slot[i].maybe_misaligned = last->maybe_misaligned;
+			last->maybe_misaligned = false;
+		} else if (bpf_is_mem_insn(&patch[i])) {
+			slot[i].non_stack_access = true;
 		}
 	}
 
 	/*
-	 * Last slot instruction could be a newly generated
-	 * BPF_ST/BPF_LDX/BPF_STX, systematically mark it for non-stack access
-	 * if it is not the original instruction, otherwise keep the
-	 * original marking
+	 * The last insn could be a newly generated BPF_ST/BPF_LDX/BPF_STX,
+	 * systematically mark it for non-stack access if it is not the patched
+	 * insn, otherwise keep the original marking.
 	 */
-	if (bpf_is_mem_insn(insn + off + cnt - 1) &&
-	    memcmp(insn + off + cnt - 1, original_insn, sizeof(struct bpf_insn)))
-		data[off + cnt - 1].non_stack_access = true;
+	if (bpf_is_mem_insn(&patch[p->self]) &&
+	    memcmp(&patch[p->self], orig, sizeof(*orig)))
+		last->non_stack_access = true;
 
-	/*
-	 * The indirect_target flag of the original instruction was moved to the last of the
-	 * new instructions by the above memmove and memset, but the indirect jump target is
-	 * actually the first instruction, so move it back. This also matches with the behavior
-	 * of bpf_insn_array_adjust(), which preserves xlated_off to point to the first new
-	 * instruction. For BPF_PATCH_MOVE_TARGET the original instruction is the last one,
-	 * so the flag already sits where needed.
-	 */
-	if (mode == BPF_PATCH_KEEP_TARGET && data[off + cnt - 1].indirect_target) {
-		data[off].indirect_target = 1;
-		data[off + cnt - 1].indirect_target = 0;
-	}
-}
-
-static void adjust_subprog_starts(struct bpf_verifier_env *env, u32 off, u32 len)
-{
-	int i;
-
-	if (len == 1)
-		return;
-	/* NOTE: fake 'exit' subprog should be updated as well. */
-	for (i = 0; i <= env->subprog_cnt; i++) {
-		if (env->subprog_info[i].start <= off)
-			continue;
-		env->subprog_info[i].start += len - 1;
-	}
-}
-
-static void adjust_insn_arrays(struct bpf_verifier_env *env, u32 first, u32 len)
-{
-	int i;
-
-	if (len == 1)
-		return;
-
-	for (i = 0; i < env->insn_array_map_cnt; i++)
-		bpf_insn_array_adjust(env->insn_array_maps[i], first, len);
-}
-
-static void adjust_insn_arrays_after_remove(struct bpf_verifier_env *env, u32 off, u32 len)
-{
-	int i;
-
-	for (i = 0; i < env->insn_array_map_cnt; i++)
-		bpf_insn_array_adjust_after_remove(env->insn_array_maps[i], off, len);
-}
-
-static void adjust_poke_descs(struct bpf_prog *prog, u32 first, u32 len)
-{
-	struct bpf_jit_poke_descriptor *tab = prog->aux->poke_tab;
-	int i, sz = prog->aux->size_poke_tab;
-	struct bpf_jit_poke_descriptor *desc;
-
-	for (i = 0; i < sz; i++) {
-		desc = &tab[i];
-		if (desc->insn_idx < first)
-			continue;
-		desc->insn_idx += len - 1;
+	/* jumps to the replaced insn land on p->target, so the barrier goes before it */
+	if (p->target != p->self) {
+		slot[p->target].indirect_target = last->indirect_target;
+		slot[p->target].nospec = last->nospec;
+		last->indirect_target = last->nospec = 0;
 	}
 }
 
 /*
- * Some post-verification instruction rewriting passes require an
- * O(prog->len) operation per instruction. Keep their shared primitives
- * killable and preemptible.
+ * Let go of each range of removed insns: tell the device, whose driver finds
+ * them through the aux data of the old image, and free what their aux data
+ * points to. The commit can't fail anymore, so there is no check for a fatal
+ * signal between the calls of the driver.
  */
-static bool bpf_rewrite_must_abort(void)
+static void patch_list_drop_removed(struct bpf_verifier_env *env)
 {
-	if (fatal_signal_pending(current))
+	bool offloaded = bpf_prog_is_offloaded(env->prog->aux);
+	struct bpf_patch_list *pl = &env->patch_list;
+	u32 k, n;
+
+	for (k = 0; k < pl->cnt; k = n) {
+		for (n = k; n < pl->cnt && !pl->patches[n].len &&
+		     pl->patches[n].off == pl->patches[k].off + n - k; n++)
+			;
+		if (n == k) {
+			n++;
+			continue;
+		}
+		if (offloaded)
+			bpf_prog_offload_remove_insns(env, pl->patches[k].off, n - k);
+		bpf_clear_insn_aux_data(env, pl->patches[k].off, n - k);
+	}
+}
+
+/*
+ * Make room for the insns that patch_image_relax() added.
+ * A jump to dead code is dead code, see bpf_opt_hard_wire_dead_code_branches().
+ */
+static void patch_list_relax_aux(const struct bpf_patch_image *img, struct bpf_insn_aux_data *data)
+{
+	const u32 *map = img->relaxed;
+	u32 i, k, to;
+
+	for (i = img->short_cnt; i--;)
+		data[map[i]] = data[i];
+	for (i = 0; i < img->short_cnt; i++) {
+		for (k = map[i] + 1; k < map[i + 1]; k++) {
+			to = k + 1 + bpf_jmp_offset(&img->insns[k]);
+			data[k] = (struct bpf_insn_aux_data){
+				.orig_idx = data[map[i]].orig_idx,
+				.seen = data[map[i]].seen ? data[to].seen : 0,
+			};
+		}
+	}
+}
+
+/* Fill 'data', the aux data of the new image, from the aux data of the old one. */
+static void patch_list_remap_aux(struct bpf_verifier_env *env,
+				 const struct bpf_patch_image *img,
+				 struct bpf_insn_aux_data *data)
+{
+	struct bpf_patch_list *pl = &env->patch_list;
+	struct bpf_insn_patch *p;
+	u32 i, k, end, pos;
+
+	for (i = 0, k = 0, pos = 0; i < img->cnt; i = end) {
+		if (k < pl->cnt && pl->patches[k].off == i) {
+			p = &pl->patches[k++];
+			if (p->len)
+				patch_list_adj_aux(env->prog, p, &pl->insns[p->start],
+						   &env->insn_aux_data[i], &data[pos]);
+			pos += p->len;
+			end = i + 1;
+			continue;
+		}
+		end = k < pl->cnt ? pl->patches[k].off : img->cnt;
+		memcpy(data + pos, env->insn_aux_data + i, sizeof(*data) * (end - i));
+		pos += end - i;
+	}
+	if (img->relaxed)
+		patch_list_relax_aux(img, data);
+	vfree(env->insn_aux_data);
+	env->insn_aux_data = data;
+	env->insn_aux_data_len = img->new_cnt;
+}
+
+/*
+ * Whether all insns from 'off' to the end of its subprog are removed. 'info'
+ * has the 'cnt' subprogs of the old image and the fake 'exit' subprog.
+ */
+static bool patch_list_subprog_gone(const struct bpf_subprog_info *info, u32 cnt,
+				    const u32 *new_off, u32 off)
+{
+	u32 l = 0, r = cnt, m;
+
+	/* find the next subprog */
+	while (l < r) {
+		m = (l + r) / 2;
+		if (info[m].start <= off)
+			l = m + 1;
+		else
+			r = m;
+	}
+	return new_off[off] == new_off[info[l].start];
+}
+
+/*
+ * Remove the subprogs whose insns are all removed, with their func_info.
+ */
+static void patch_list_del_subprogs(struct bpf_verifier_env *env,
+				    const u32 *new_off)
+{
+	struct bpf_subprog_info *info = env->subprog_info;
+	struct bpf_prog_aux *aux = env->prog->aux;
+	int i, j, exc_cb = env->exception_callback_subprog;
+
+	for (i = 0, j = 0; i < env->subprog_cnt; i++) {
+		if (new_off[info[i].start] == new_off[info[i + 1].start]) {
+			/* The exception callback is live, so it isn't removed. */
+			if (env->exception_callback_subprog > i)
+				exc_cb--;
+			continue;
+		}
+		if (i != j) {
+			info[j] = info[i];
+			if (aux->func_info)
+				aux->func_info[j] = aux->func_info[i];
+			if (aux->func_info_aux)
+				aux->func_info_aux[j] = aux->func_info_aux[i];
+		}
+		j++;
+	}
+	if (i == j)
+		return;
+
+	/* move fake 'exit' subprog as well */
+	info[j] = info[i];
+	/* func_info->insn_off is set after all code rewrites, in adjust_btf_func() */
+	if (aux->func_info)
+		aux->func_info_cnt -= i - j;
+	env->subprog_cnt = j;
+	env->exception_callback_subprog = exc_cb;
+}
+
+/*
+ * Subprogs, and the function pointers that name them, follow their first insn.
+ * A subprog whose insns are all removed goes away, and so do the pointers to
+ * it. Only the subprogs tell where a function ends, so move the pointers while
+ * the subprogs still have the starts in the old image.
+ */
+static void patch_list_remap_subprogs(struct bpf_verifier_env *env,
+				      const struct bpf_patch_image *img)
+{
+	struct bpf_subprog_info *info = env->subprog_info;
+	u32 i;
+
+	for (i = 0; i < env->func_ptr_cnt; i++) {
+		struct bpf_func_ptr *fp = &env->func_ptrs[i];
+
+		if (fp->xlated_off == BPF_FUNC_PTR_DELETED)
+			continue;
+		if (bpf_patch_image_deleted(img, fp->xlated_off) &&
+		    patch_list_subprog_gone(info, env->subprog_cnt, img->new_off,
+					    fp->xlated_off))
+			fp->xlated_off = BPF_FUNC_PTR_DELETED;
+		else
+			fp->xlated_off = bpf_patch_image_remap(img, img->new_off,
+							       fp->xlated_off);
+	}
+
+	if (img->del)
+		patch_list_del_subprogs(env, img->new_off);
+
+	/* NOTE: fake 'exit' subprog should be updated as well. */
+	for (i = 0; i <= env->subprog_cnt; i++) {
+		info[i].start = bpf_patch_image_remap(img, img->new_off, info[i].start);
+		/* a fault jumps to fault_pad, so remap it like the target of a jump */
+		if (info[i].fault_pad)
+			info[i].fault_pad = bpf_patch_image_remap(img, img->new_tgt,
+								  info[i].fault_pad);
+		if (img->new_linfo)
+			info[i].linfo_idx =
+				img->new_linfo[min(info[i].linfo_idx, img->nr_linfo)];
+	}
+}
+
+/*
+ * Apply all queued patches and removals in one go. Everything that names an
+ * insn of the old image follows it to the new one. A patched insn is named by
+ * the first insn of its patch. If insns were inserted in front of an insn,
+ * jumps, instruction arrays and poke descriptors name the insn itself, while
+ * subprogs, line info, function pointers and calls name the first inserted
+ * insn.
+ *
+ * An entry that names a removed insn:
+ *   jump, call, poke descriptor  names the next insn that stays
+ *   subprog                      too, or goes away when none of its insns stays
+ *   function pointer             follows its subprog or is BPF_FUNC_PTR_DELETED
+ *   line info                    goes away, but the next insn that stays takes
+ *                                the last record when it has none
+ *   aux data                     goes away
+ *   instruction array            is INSN_DELETED
+ *
+ * The order of the steps is a rule:
+ * 1. All that can fail: build the new image aside and allocate memory. An
+ *    error leaves the program and the env as they were.
+ * 2. Let go of the removed insns while all of the env describes the old image:
+ *    the helpers for that look at it.
+ * 3. Move each table that names insns. The new value of an entry depends on
+ *    its old value and on the maps of the image only. Function pointers need
+ *    the old subprogs too, see patch_list_remap_subprogs(). Between the first
+ *    and the last table one part of the env describes the old image and
+ *    another part the new one, so don't call a helper that reads prog->len,
+ *    the insns or one of these tables from the env or the program.
+ * 4. Install the new image.
+ */
+int bpf_patch_list_commit(struct bpf_verifier_env *env)
+{
+	struct bpf_patch_list *pl = &env->patch_list;
+	struct bpf_insn_aux_data *data = NULL;
+	struct bpf_prog *prog = env->prog;
+	struct bpf_patch_image img = {};
+	int err = 0;
+	u32 i;
+
+	if (!pl->cnt)
+		goto out;
+
+	err = bpf_patch_list_build(pl, prog, &img);
+	if (verifier_bug_if(err == -EFAULT, env, "insn %u jumps out of the program",
+			    img.bad))
+		goto out;
+	if (err == -E2BIG)
+		verbose(env, "BPF program is too large after the rewrites: more than %lu insns\n",
+			BPF_PROG_MAX_LEN);
+	if (err)
+		goto out;
+
+	err = -ENOMEM;
+	data = __vmalloc(array_size(img.new_cnt, sizeof(*data)),
+			 BPF_VERIFIER_GFP | __GFP_ZERO);
+	if (!data)
+		goto out;
+
+	prog = bpf_prog_realloc(prog, bpf_prog_size(img.new_cnt), GFP_USER | BPF_GFP_MAYFAIL);
+	if (!prog)
+		goto out;
+	env->prog = prog;
+	err = 0;
+
+	if (img.del)
+		patch_list_drop_removed(env);
+
+	patch_list_remap_aux(env, &img, data);
+	data = NULL;
+	patch_list_remap_subprogs(env, &img);
+	for (i = 0; i < env->insn_array_map_cnt; i++)
+		bpf_insn_array_remap(env->insn_array_maps[i], img.new_off,
+				     img.new_tgt, img.cnt, img.grow);
+
+	bpf_patch_image_install(prog, &img);
+out:
+	vfree(data);
+	bpf_patch_image_free(&img);
+	bpf_patch_list_release(pl);
+	return err;
+}
+
+/*
+ * The insn that ends a landing pad of subprog @s at a site of @kind. A cancelled frame leaves with
+ * cancel_exit. A frame that the program's own unwinding passes through (BPF_SITE_CALL) leaves with
+ * unwind_exit. A function that cannot leave that way leaves with exit: the kernel called it.
+ */
+static struct bpf_insn unwind_exit_insn(struct bpf_verifier_env *env, int s,
+					enum bpf_site_kind kind)
+{
+	struct bpf_subprog_info *sub = &env->subprog_info[s];
+	struct bpf_insn insn = BPF_EXIT_INSN();
+
+	if (bpf_pad_cancel_exits(env, s, kind)) {
+		insn.src_reg = BPF_CANCEL_EXIT;
+		sub->can_cancel = true;
+		env->prog->jit_required = 1;
+	} else if (!bpf_site_is_cancel(kind) && sub->bail_unwinds) {
+		insn.src_reg = BPF_UNWIND_EXIT;
+		sub->can_unwind = true;
+		env->prog->jit_required = 1;
+	}
+	return insn;
+}
+
+/* Emit how subprog @s leaves when its recursion check fails. Returns the number of insns. */
+static int emit_unwind_exit(struct bpf_verifier_env *env, int s, struct bpf_insn *buf)
+{
+	int n = 0;
+
+	buf[n++] = BPF_MOV64_IMM(BPF_REG_0, bpf_cancelled_retval(env));
+	/* R2 is 0 as at the end of a landing pad, see bpf_pad_insns() */
+	if (bpf_pad_cancel_exits(env, s, BPF_SITE_RECURSION) || bpf_ret_reg_pair(env, s))
+		buf[n++] = BPF_MOV64_IMM(BPF_REG_2, 0);
+	buf[n++] = unwind_exit_insn(env, s, BPF_SITE_RECURSION);
+	return n;
+}
+
+/*
+ * The landing pad of a site in subprog @s. The only exit of a pad is its last insn. Nothing in a
+ * pad is hardened against a cpu that mispredicts: only a program that is loaded with CAP_PERFMON
+ * gets one, see frame_cannot_unwind().
+ * The main program returns what the exception callback makes of the value. The pad has no index
+ * yet: bpf_insert_sites() sets the offset of the call. The callback is not called a second time:
+ * its unwind_exit gets to the exit of the pad like its exit does, and so does its cancel_exit.
+ * unwind_goto and cancel_goto say so, to bpf_unwind_target() and bpf_cancel_target(): a return
+ * address in a program without an entry is a lost unwind_exit or cancel_exit. Only a callback that
+ * can leave that way gets the insn, and such a program needs a JIT that knows it already. A pad of
+ * any other program is plain BPF: the interpreter and the other JITs run it.
+ * bpf_mark_subprogs_that_unwind() ran, so it is known which callback that is.
+ * Returns the number of insns, BPF_PAD_MAX_INSNS + 2 at most.
+ */
+static int emit_pad(struct bpf_verifier_env *env, int s, const struct bpf_pad_plan *plan,
+		    struct bpf_insn *buf, struct bpf_insn_aux_data *aux)
+{
+	int cb = env->exception_callback_subprog;
+	int n = 0;
+
+	n += bpf_pad_insns(env, plan, s, buf, aux);
+	if (bpf_subprog_is_main(env, s) && cb) {
+		bool cancels = bpf_subprog_cancels(&env->subprog_info[cb]);
+
+		buf[n++] = BPF_CALL_REL(0);
+		/*
+		 * Both lead to the exit, so the callback is not called a second time. No jump may
+		 * lead to a cancel_goto after an unwind_goto, so the unwind_goto skips it.
+		 */
+		if (env->subprog_info[cb].can_unwind)
+			buf[n++] = BPF_RAW_INSN(BPF_JMP32 | BPF_JCOND, 0, BPF_UNWIND_GOTO, 0,
+						cancels);
+		if (cancels)
+			buf[n++] = BPF_RAW_INSN(BPF_JMP32 | BPF_JCOND, 0, BPF_CANCEL_GOTO, 0, 0);
+	}
+	buf[n++] = unwind_exit_insn(env, s, plan->kind);
+	return n;
+}
+
+/*
+ * Does the program keep the site of @plan at insn @i? The main pass records more sites than that:
+ * a loop that turns out to have a trip count gets no may_goto, for example.
+ */
+bool bpf_site_is_used(struct bpf_verifier_env *env, int i, const struct bpf_pad_plan *plan)
+{
+	int s;
+
+	switch (plan->kind) {
+	case BPF_SITE_GUARD:
+		return env->insn_aux_data[i].loop_guard;
+	case BPF_SITE_RECURSION:
+		return bpf_find_containing_subprog(env, i)->recursive;
+	case BPF_SITE_THROW:
 		return true;
-	cond_resched();
+	case BPF_SITE_CALL:
+		if (!plan->visited)
+			return false;
+		bpf_pad_for_each_callee(plan, s)
+			if (env->subprog_info[s].can_unwind)
+				return true;
+		return false;
+	case BPF_SITE_CANCEL_CALL:
+		if (!plan->visited)
+			return false;
+		bpf_pad_for_each_callee(plan, s)
+			if (env->subprog_info[s].can_cancel)
+				return true;
+		return false;
+	case BPF_SITE_FAULT:
+		return !env->insn_aux_data[i].fault_skips;
+	case BPF_SITE_MAY_GOTO:
+		return plan->visited && !bpf_find_containing_subprog(env, i)->stuck;
+	}
 	return false;
 }
 
-static struct bpf_prog *__bpf_patch_insn_data(struct bpf_verifier_env *env, u32 off,
-					      const struct bpf_insn *patch, u32 len,
-					      enum bpf_patch_mode mode)
+/*
+ * The main pass looked at more ways to unwind than the program has in the end: a loop that has a
+ * trip count after all has no may_goto. Find the subprogs that get cancel_exit: those that are left
+ * at a site where the kernel unwinds. And those that get unwind_exit: they have a call with no
+ * unwind_goto, to which unwind_exit of the program comes back. A call is a site if it calls one of
+ * them: of one kind, of the other, or of both. The main pass asks the same when a global subprog
+ * unwinds, see settle_late_unwinds(). The main program leaves with exit: it is marked for
+ * bpf_check_attach_target(), see bpf_insert_sites().
+ */
+int bpf_mark_subprogs_that_unwind(struct bpf_verifier_env *env, bool in_pass)
 {
-	struct bpf_prog *new_prog;
-	struct bpf_insn_aux_data *new_data = NULL;
-	/* The first slot whose targets move. */
-	u32 first = mode == BPF_PATCH_MOVE_TARGET ? off : off + 1;
-	struct bpf_insn original_insn;
+	const struct bpf_insn_aux_data *aux = env->insn_aux_data;
+	const struct bpf_pad_plan *plan;
+	struct bpf_subprog_info *sub;
+	bool changed, unwinds, cancels;
+	int i, k, s, err;
 
-	if (bpf_rewrite_must_abort())
-		return NULL;
+	do {
+		changed = false;
+		/* callees come first: only callx and a cycle of calls take more than one round */
+		err = in_pass ? bpf_add_cost_and_check(env, env->pass_len, BPF_COST_SCAN) :
+		      bpf_must_abort() ? -EINTR : 0;
+		if (err)
+			return err;
+		for (k = 0; k < env->subprog_cnt; k++) {
+			s = env->subprog_topo_order[k];
+			sub = &env->subprog_info[s];
+			if ((sub->can_unwind && sub->can_cancel) ||
+			    (!sub->main && !sub->bail_unwinds) ||
+			    (in_pass && !env->calls.marks[s]))
+				continue;
+			unwinds = sub->can_unwind;
+			cancels = sub->can_cancel;
+			for (i = sub->start; i < sub[1].start && !(unwinds && cancels); i++) {
+				cancels |= aux[i].loop_guard ||
+					   (aux[i].fault_empty && !aux[i].fault_skips);
+				for (plan = aux[i].pad_plans; plan; plan = plan->next) {
+					if (!bpf_site_is_used(env, i, plan))
+						continue;
+					if (bpf_site_is_cancel(plan->kind))
+						cancels = true;
+					else
+						unwinds = true;
+				}
+			}
+			changed |= unwinds != sub->can_unwind || cancels != sub->can_cancel;
+			sub->can_unwind = unwinds;
+			sub->can_cancel = cancels;
+		}
+	} while (changed);
+	return 0;
+}
 
-	if (len > 1) {
-		new_data = vrealloc(env->insn_aux_data,
-				    array_size(env->prog->len + len - 1,
-					       sizeof(struct bpf_insn_aux_data)),
-				    GFP_KERNEL_ACCOUNT | __GFP_ZERO);
-		if (!new_data)
-			return NULL;
+/* Does the site of @plan at insn @i get a landing pad after its subprog? */
+static bool plan_has_pad(struct bpf_verifier_env *env, int i, const struct bpf_pad_plan *plan)
+{
+	/* bpf_insert_recursion_checks() emits the pad of the check */
+	return plan->kind != BPF_SITE_RECURSION && bpf_site_is_used(env, i, plan);
+}
 
-		env->insn_aux_data = new_data;
+/* The record of the site of @kind at insn @i. An empty one is made if no state reached the site. */
+static struct bpf_pad_plan *unvisited_plan(struct bpf_verifier_env *env, int i,
+					   enum bpf_site_kind kind)
+{
+	struct bpf_pad_plan *plan = bpf_pad_plan(&env->insn_aux_data[i], kind);
+
+	if (plan)
+		return plan;
+	plan = bpf_pad_plan_get(env, i, kind);
+	if (plan)
+		plan->used = true;
+	return plan;
+}
+
+/*
+ * The landing pads of the sites of subprog @s go after its last insn. Sites whose pads have the
+ * same insns share one. @new has room for a pad. Returns the insns in @pads and their number.
+ */
+static int collect_pads(struct bpf_verifier_env *env, int s, struct bpf_insn *new,
+			struct bpf_insn **pads)
+{
+	int last = env->subprog_info[s + 1].start - 1, cnt = 0, i, n, pad, len;
+	struct bpf_insn_aux_data *aux = env->insn_aux_data;
+	struct bpf_insn *buf = *pads, *insn;
+	struct bpf_pad_plan *plan, *shared = NULL;
+
+	for (i = env->subprog_info[s].start; i <= last; i++) {
+		if (aux[i].loop_guard && !unvisited_plan(env, i, BPF_SITE_GUARD))
+			return -ENOMEM;
+		/*
+		 * Nothing is held there: the same. There are many such accesses. They get no insn,
+		 * a bit in the entry that they have in the exception table tells, and the pad of
+		 * the first one serves all of the function, see bpf_arena_fault().
+		 */
+		aux[i].fault_unwinds = aux[i].fault_empty && !aux[i].fault_skips;
+		if (aux[i].fault_unwinds && !shared) {
+			shared = unvisited_plan(env, i, BPF_SITE_FAULT);
+			if (!shared)
+				return -ENOMEM;
+		}
+		for (plan = aux[i].pad_plans; plan; plan = plan->next) {
+			if (!plan_has_pad(env, i, plan))
+				continue;
+			/* bpf_pads_settle() settled every site that the program keeps */
+			if (verifier_bug_if(!plan->used || plan->conflict, env,
+					    "the landing pad of insn %d was not settled", i))
+				return -EFAULT;
+			if (bpf_must_abort())
+				return -EINTR;
+			n = emit_pad(env, s, plan, new, NULL);
+			for (pad = bpf_pad_can_be_shared(plan) ? 0 : cnt; pad < cnt; pad += len) {
+				for (len = 1; buf[pad + len - 1].code != (BPF_JMP | BPF_EXIT);
+				     len++)
+					;
+				if (len == n && !memcmp(&buf[pad], new, n * sizeof(*buf)))
+					break;
+			}
+			plan->pad = pad;
+			if (pad < cnt)
+				continue;
+			insn = kvrealloc(buf, (cnt + n) * sizeof(*buf), BPF_VERIFIER_GFP);
+			if (!insn)
+				return -ENOMEM;
+			*pads = buf = insn;
+			memcpy(&buf[cnt], new, n * sizeof(*buf));
+			cnt += n;
+		}
 	}
+	return cnt;
+}
 
-	memcpy(&original_insn, env->prog->insnsi + off, sizeof(struct bpf_insn));
-	new_prog = bpf_patch_insn_single(env->prog, off, patch, len);
-	if (IS_ERR(new_prog)) {
-		if (PTR_ERR(new_prog) == -ERANGE)
+/* The plan of the site of @kind at insn @i if it has unwind_goto or cancel_goto after it */
+static const struct bpf_pad_plan *goto_plan(struct bpf_verifier_env *env, int i,
+					    enum bpf_site_kind kind)
+{
+	const struct bpf_insn_aux_data *aux = &env->insn_aux_data[i];
+	const struct bpf_pad_plan *plan = bpf_pad_plan(aux, kind);
+
+	return plan && bpf_site_is_used(env, i, plan) && !aux->fault_unwinds ? plan : NULL;
+}
+
+/*
+ * Add unwind_goto and cancel_goto after the sites, now that the pads are in the program. @added is
+ * the number of insns appended to each subprog, @stubbed the number of its unwind_gotos with a
+ * stub. An access to arena that is a site gets an unwind_goto, and so does a call without one to
+ * which unwind_exit of a callee comes back. A call whose callee can be cancelled gets a
+ * cancel_goto, after its unwind_goto:
+ *
+ *	call foo		call foo		call foo
+ *	cancel_goto cancel_pad	unwind_goto pad		unwind_goto P	of the program
+ *				cancel_goto cancel_pad	cancel_goto cancel_pad
+ *
+ * unwind_goto of the program takes the form that has 32 bits there: a jump that is taken around
+ * its target would put two insns between it and cancel_goto. Where no state got to that unwind_goto
+ * it is dead code, and a trap is going to stand in its place, or nothing at all: cancel_goto goes
+ * in front of it, behind the call.
+ */
+static int insert_unwind_gotos(struct bpf_verifier_env *env, const int *added)
+{
+	struct bpf_insn unwind_goto = BPF_RAW_INSN(BPF_JMP32 | BPF_JCOND, 0, BPF_UNWIND_GOTO, 0, 0);
+	struct bpf_insn cancel_goto = BPF_RAW_INSN(BPF_JMP32 | BPF_JCOND, 0, BPF_CANCEL_GOTO, 0, 0);
+	struct bpf_patch_list *pl = &env->patch_list;
+	const struct bpf_pad_plan *plan, *cancel_plan;
+	const struct bpf_subprog_info *sub;
+	const struct bpf_insn_patch *p;
+	struct bpf_insn *insn;
+	int i, s, pads, err;
+
+	for (s = 0; s < env->subprog_cnt; s++) {
+		sub = &env->subprog_info[s];
+		pads = sub[1].start - added[s];
+		for (i = sub->start; added[s] && i < pads; i++) {
+			plan = goto_plan(env, i, BPF_SITE_CALL) ?: goto_plan(env, i, BPF_SITE_FAULT);
+			cancel_plan = goto_plan(env, i, BPF_SITE_CANCEL_CALL);
+			if (!plan && !cancel_plan)
+				continue;
+			if (bpf_must_abort())
+				return -EINTR;
+			insn = &env->prog->insnsi[i + 1];
+			if (cancel_plan && bpf_is_unwind_goto(insn) &&
+			    env->insn_aux_data[i + 1].seen) {
+				/* the program has unwind_goto there: no plan for unwind_exit */
+				unwind_goto.imm = 0;
+				insn = __bpf_patch_list_add(pl, env->prog, i + 1, &unwind_goto, 1);
+				if (IS_ERR(insn))
+					return PTR_ERR(insn);
+				bpf_patch_list_jump(pl, insn,
+						    i + 2 + bpf_jmp_offset(&env->prog->insnsi[i + 1]),
+						    0);
+				err = bpf_patch_list_append(env, i + 1, &cancel_goto, 1);
+				if (err)
+					return err;
+				p = &pl->patches[pl->cnt - 1];
+				bpf_patch_list_jump(pl, &pl->insns[p->start + p->len - 1],
+						    pads + cancel_plan->pad, 0);
+				env->insn_aux_data[i].cancel_goto_follows = true;
+				continue;
+			}
+			/* what is appended to the site is not dead code, the next insn may be */
+			if (plan) {
+				err = bpf_patch_list_append(env, i, &unwind_goto, 1);
+				if (err)
+					return err;
+				/* for bpf_check_unwind_gotos() */
+				env->insn_aux_data[i].unwind_goto_follows = true;
+				p = &pl->patches[pl->cnt - 1];
+				bpf_patch_list_jump(pl, &pl->insns[p->start + p->len - 1],
+						    pads + plan->pad, 0);
+			}
+			if (cancel_plan) {
+				err = bpf_patch_list_append(env, i, &cancel_goto, 1);
+				if (err)
+					return err;
+				env->insn_aux_data[i].cancel_goto_follows = true;
+				p = &pl->patches[pl->cnt - 1];
+				bpf_patch_list_jump(pl, &pl->insns[p->start + p->len - 1],
+						    pads + cancel_plan->pad, 0);
+			}
+		}
+	}
+	return bpf_patch_list_commit(env);
+}
+
+/*
+ * Make each may_goto of the program that is a site jump to its landing pad, see
+ * check_may_goto_site(). This has to run before dead code is hard wired. No state takes the jump
+ * of such a may_goto, so its old target can be dead code, and the insn would become 'goto +0',
+ * which stops no loop. @added is the number of insns that were appended to each subprog.
+ */
+static int retarget_may_gotos(struct bpf_verifier_env *env, const int *added)
+{
+	struct bpf_patch_list *pl = &env->patch_list;
+	const struct bpf_subprog_info *sub;
+	const struct bpf_pad_plan *plan;
+	struct bpf_insn *insn;
+	int i, s;
+
+	for (s = 0; s < env->subprog_cnt; s++) {
+		sub = &env->subprog_info[s];
+		for (i = sub->start; added[s] && i < sub[1].start - added[s]; i++) {
+			plan = bpf_pad_plan(&env->insn_aux_data[i], BPF_SITE_MAY_GOTO);
+			if (!plan || !bpf_site_is_used(env, i, plan))
+				continue;
+			if (bpf_must_abort())
+				return -EINTR;
+			/* queue the insn as its own patch: the list sets the offset, however far */
+			insn = __bpf_patch_list_add(pl, env->prog, i, &env->prog->insnsi[i], 1);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
+			bpf_patch_list_jump(pl, insn, sub[1].start - added[s] + plan->pad, 0);
+		}
+	}
+	return bpf_patch_list_commit(env);
+}
+
+/*
+ * Add the stores that keep the hidden slots up to date, see kernel/bpf/pads.c. @buf has room for
+ * BPF_PAD_MAX_SLOT_INSNS. @added is the number of insns that were appended to each subprog.
+ *
+ *	stores			at the entry: inserted before the first insn, so a jump back to
+ *	first insn		that insn skips them
+ *	...
+ *	stores			before a call: they replace the call together with it, so a
+ *	call foo		jump to the call runs them
+ *	unwind_goto pad		the program's, or added later
+ *	stores			after a call: appended, so a jump to the next insn skips them.
+ *				A frame that is cancelled in the call does not run them.
+ *
+ * The stores at the entry follow the insn that takes the frame in the stack in arena, which
+ * bpf_insert_recursion_checks() expects to be the first insn.
+ */
+static int insert_slot_stores(struct bpf_verifier_env *env, struct bpf_insn *buf, const int *added)
+{
+	const struct bpf_pad_note *notes[BPF_PAD_MAX_ENTS];
+	const struct bpf_insn_aux_data *aux = env->insn_aux_data;
+	const struct bpf_subprog_info *sub;
+	const struct bpf_insn *insn, *last;
+	int i, s, n, nr, call, entry, err;
+
+	for (s = 0; s < env->subprog_cnt; s++) {
+		sub = &env->subprog_info[s];
+		if (!sub->slots || !added[s])
+			continue;
+		nr = bpf_pad_slot_notes(env, s, notes);
+		if (nr < 0)
+			return nr;
+		entry = sub->start + is_arena_sp_adj(&env->prog->insnsi[sub->start]);
+		for (i = sub->start; i < sub[1].start; i++) {
+			insn = &env->prog->insnsi[i];
+			/* the patches are queued in the order of the insns */
+			n = 0;
+			if (i == entry && i > sub->start)
+				n = bpf_pad_entry_insns(notes, nr, buf);
+			/* the stores after a call follow the program's unwind_goto */
+			call = i - 1 - (i > sub->start && bpf_is_unwind_goto(insn - 1));
+			if (call >= (int)sub->start && !bpf_is_unwind_goto(insn))
+				n += bpf_pad_insns_after(sub, notes, nr, aux[call].pad_note, &buf[n]);
+			err = n ? bpf_patch_list_append(env, i - 1, buf, n) : 0;
+			if (err)
+				return err;
+			n = bpf_pad_insns_before(sub, notes, nr, aux[i].pad_note, buf);
+			buf[n] = *insn;
+			last = n ? bpf_patch_list_add(env, i, buf, n + 1) : NULL;
+			if (IS_ERR(last))
+				return PTR_ERR(last);
+			n = i == entry && i == sub->start ? bpf_pad_entry_insns(notes, nr, buf) : 0;
+			err = n ? bpf_patch_list_insert(env, i, buf, n) : 0;
+			if (err)
+				return err;
+		}
+	}
+	return bpf_patch_list_commit(env);
+}
+
+/*
+ * Emit the code for the sites that the main pass recorded. The landing pads of a subprog go after
+ * its last insn. They are not verified: unwind_frame() did to each state that left its frame at a
+ * site what the pad of the site does.
+ *
+ *	may_goto pad		before an insn of a loop, see check_loop_guard(). A may_goto
+ *	insn			of the program that is a site jumps to its pad too.
+ *	call foo		or an access to arena
+ *	unwind_goto pad		or cancel_goto, or both, see insert_unwind_gotos()
+ *	gotol pad		in place of a call of bpf_throw()
+ *	...
+ *	last insn of the subprog
+ * pad:	the releases		each site has its own pad, see collect_pads()
+ *	r0 = bpf_cancelled_retval()
+ *	cancel_exit		or exit, see unwind_exit_insn()
+ */
+int bpf_insert_sites(struct bpf_verifier_env *env)
+{
+	struct bpf_insn patch[2] = { BPF_RAW_INSN(BPF_JMP | BPF_JCOND, 0, 0, 0, 0) };
+	struct bpf_insn_aux_data *aux = env->insn_aux_data;
+	struct bpf_insn *pads = NULL, *new, *insn;
+	const struct bpf_pad_plan *plan;
+	struct bpf_subprog_info *sub;
+	int i, s, cnt, err = 0;
+	int *added;
+
+	/* how many insns the pads after the subprog have */
+	added = kvzalloc_objs(int, env->subprog_cnt, BPF_VERIFIER_GFP);
+	new = kvzalloc_objs(*new, max(BPF_PAD_MAX_INSNS + 2, BPF_PAD_MAX_SLOT_INSNS),
+			    BPF_VERIFIER_GFP);
+	if (!added || !new) {
+		err = -ENOMEM;
+		goto out;
+	}
+	err = bpf_mark_subprogs_that_unwind(env, false);
+	if (err)
+		goto out;
+	env->prog->aux->can_unwind = env->subprog_info[0].can_unwind ||
+				     env->subprog_info[0].can_cancel;
+	for (s = 0; s < env->subprog_cnt && !err; s++) {
+		sub = &env->subprog_info[s];
+		cnt = collect_pads(env, s, new, &pads);
+		if (cnt < 0) {
+			err = cnt;
+			break;
+		}
+		/* a pad has no nospec barrier, see emit_pad() */
+		if (verifier_bug_if(cnt && !bpf_may_unwind(env), env,
+				    "func#%d has landing pads without CAP_PERFMON", s)) {
+			err = -EFAULT;
+			break;
+		}
+		added[s] = cnt;
+		for (i = sub->start; i < sub[1].start; i++) {
+			if (!aux[i].loop_guard)
+				continue;
+			/* A jump to itself is a back edge. It goes through may_goto too. */
+			patch[1] = env->prog->insnsi[i];
+			insn = bpf_patch_list_add(env, i, patch, 2);
+			if (IS_ERR(insn)) {
+				err = PTR_ERR(insn);
+				goto out;
+			}
+			/* however far the pad is, see bpf_patch_list_jump() */
+			plan = bpf_pad_plan(&aux[i], BPF_SITE_GUARD);
+			bpf_patch_list_jump(&env->patch_list, insn - 1, sub[1].start,
+					    cnt - plan->pad);
+		}
+		if (cnt)
+			err = bpf_patch_list_append(env, i - 1, pads, cnt);
+	}
+	err = err ?: bpf_patch_list_commit(env);
+	if (err)
+		goto out;
+	/* the pads are in the program now, and their insns have aux data */
+	aux = env->insn_aux_data;
+	for (s = 0; s < env->subprog_cnt; s++) {
+		sub = &env->subprog_info[s];
+		for (i = sub->start; added[s] && i < sub[1].start - added[s]; i++) {
+			for (plan = aux[i].pad_plans; plan; plan = plan->next) {
+				if (!plan_has_pad(env, i, plan))
+					continue;
+				cnt = sub[1].start - added[s] + plan->pad;
+				emit_pad(env, s, plan, new, &aux[cnt]);
+				if (plan->kind == BPF_SITE_FAULT && aux[i].fault_unwinds)
+					sub->fault_pad = cnt;
+				/* no call is made, see check_kfunc_call() */
+				if (plan->kind == BPF_SITE_THROW)
+					env->prog->insnsi[i] = BPF_RAW_INSN(BPF_JMP32 | BPF_JA, 0, 0, 0,
+									    cnt - i - 1);
+			}
+		}
+		/* a pad calls no subprog but the exception callback, see emit_pad() */
+		for (insn = &env->prog->insnsi[i]; added[s] && i < sub[1].start; i++, insn++)
+			if (bpf_pseudo_call(insn))
+				insn->imm = env->subprog_info[env->exception_callback_subprog].start -
+					    i - 1;
+	}
+	err = insert_slot_stores(env, new, added);
+	err = err ?: insert_unwind_gotos(env, added);
+	err = err ?: retarget_may_gotos(env, added);
+out:
+	kvfree(added);
+	kvfree(new);
+	kvfree(pads);
+	return err;
+}
+
+/*
+ * if (r10 is in the upper half of the kernel stack) goto +@off
+ *
+ * r10 of a subprog without a private stack is an address in the kernel stack that it runs on.
+ * arm64: the stacks of tasks, of interrupts and of SDEI events have THREAD_SIZE bytes and are
+ * aligned to twice that size. One bit of an address tells the half.
+ * x86-64: the stack for interrupts is aligned to a page only. But the cpu has the top of the stack
+ * of the task and the top of its stack for interrupts. In any other stack (NMI, #DB, #MC, #DF,
+ * #VC) the check fails: they have half of the size.
+ * R0 has nothing at the entry of a subprog.
+ */
+static int emit_stack_check(struct bpf_insn *buf, int off)
+{
+	int n = 0;
+
+#if defined(CONFIG_X86_64) && !defined(CONFIG_UML)
+	const void __percpu *top[] = { &cpu_current_top_of_stack, &hardirq_stack_ptr };
+	int i;
+
+	static_assert(IRQ_STACK_SIZE == THREAD_SIZE);
+	for (i = 0; i < 2; i++) {
+		buf[n++] = BPF_MOV64_IMM(BPF_REG_0, (u32)(__force unsigned long)top[i]);
+		buf[n++] = BPF_MOV64_PERCPU_REG(BPF_REG_0, BPF_REG_0);
+		buf[n++] = BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_0, 0);
+		buf[n++] = BPF_ALU64_REG(BPF_SUB, BPF_REG_0, BPF_REG_10);
+		buf[n++] = BPF_JMP_IMM(BPF_JLT, BPF_REG_0, THREAD_SIZE / 2, i ? off : off + 5);
+	}
+#else
+	buf[n++] = BPF_JMP_IMM(BPF_JSET, BPF_REG_10, THREAD_SIZE / 2, off);
+#endif
+	return n;
+}
+
+/*
+ * How deep a recursion goes is not known, so it is limited at run time. In the same
+ * spirit as may_goto: the program goes on for as long as there is room and takes a way
+ * out that was verified when there is none.
+ *
+ * Every subprog on a cycle of the call graph begins with:
+ *
+ *	may_goto bail;
+ *	if (r10 is in the upper half of the kernel stack) goto body;
+ *	bpf_prog_report_recursion();
+ * bail:
+ *	r0 = bpf_cancelled_retval();
+ *	cancel_exit;			or exit, see emit_unwind_exit()
+ * body:
+ *
+ * It is the stack as it is: whatever is there is counted, be it the callers of the prog in the
+ * kernel, another prog, a trampoline or a helper that calls a callback. An invocation in
+ * another stack has nothing to do with it.
+ *
+ * The lower half is for what is below r10: the frame of the subprog, then what it calls.
+ * That is the next recursive subprog, which doesn't get past its check, or a chain of calls that
+ * check_max_stack_depth() looked at together with that frame.
+ *
+ * A subprog that calls itself twice doesn't have to go deep to go on forever: hence may_goto.
+ * Once the time slice of the invocation is over the next call cancels the program.
+ */
+int bpf_insert_recursion_checks(struct bpf_verifier_env *env)
+{
+	struct bpf_subprog_info *si = env->subprog_info;
+	struct bpf_insn buf[24], nop = BPF_JMP_A(0), *insn;
+	int s, n, jmp, bail, err;
+	bool found = false;
+
+	for (s = 1; s < env->subprog_cnt; s++)
+		found |= si[s].recursive;
+	if (!found)
+		return 0;
+	env->prog->jit_required = 1;
+
+	for (s = 1; s < env->subprog_cnt; s++) {
+		if (!si[s].recursive)
+			continue;
+		/* The depth at which the check stops it tells the low bits of r10. */
+		if (!env->allow_ptr_leaks && env->insn_aux_data[si[s].start].seen) {
 			verbose(env,
-				"insn %d cannot be patched due to 16-bit range\n",
-				env->insn_aux_data[off].orig_idx);
-		return NULL;
-	}
-	adjust_insn_aux_data(env, new_prog, off, len, &original_insn, mode);
-	adjust_subprog_starts(env, off, len);
-	adjust_insn_arrays(env, first, len);
-	bpf_adjust_func_ptrs(env, off, len);
-	adjust_poke_descs(new_prog, first, len);
-	return new_prog;
-}
-
-struct bpf_prog *bpf_patch_insn_data(struct bpf_verifier_env *env, u32 off,
-				     const struct bpf_insn *patch, u32 len)
-{
-	return __bpf_patch_insn_data(env, off, patch, len, BPF_PATCH_KEEP_TARGET);
-}
-
-/*
- * insn was moved down by delta insns inside its own patch. Operands relative
- * to the pc that point in front of the old position did not move with it.
- */
-static int bpf_adj_moved_insn(struct bpf_insn *insn, u32 delta)
-{
-	u8 class = BPF_CLASS(insn->code), op = BPF_OP(insn->code);
-	s64 off = insn->imm, off_min = S32_MIN;
-	bool is_imm = true;
-
-	if (bpf_pseudo_func(insn) || bpf_pseudo_call(insn)) {
-		/* subprog that started at the old position starts with the patch */
-		if (off >= 0)
-			return 0;
-	} else if ((class == BPF_JMP || class == BPF_JMP32) &&
-		   op != BPF_CALL && op != BPF_EXIT) {
-		if (insn->code != (BPF_JMP32 | BPF_JA)) {
-			off = insn->off;
-			off_min = S16_MIN;
-			is_imm = false;
+				"recursive %s() is allowed only to CAP_PERFMON and CAP_SYS_ADMIN\n",
+				bpf_subprog_name(env, s));
+			return -EPERM;
 		}
-		/* jump to itself stays */
-		if (off >= -1)
-			return 0;
-	} else {
-		return 0;
+		n = 0;
+		/* The exit drops the frame in the stack in arena. Take it before the check. */
+		if (is_arena_sp_adj(&env->prog->insnsi[si[s].start])) {
+			buf[n++] = env->prog->insnsi[si[s].start];
+			/* one insn for one: done at once, the list copies the nop */
+			insn = bpf_patch_list_add(env, si[s].start, &nop, 1);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
+		}
+		jmp = n++;
+		bail = emit_unwind_exit(env, s, buf + n);
+		n += emit_stack_check(buf + n, 1 + bail);
+		/* The arguments are not needed any more */
+		buf[n++] = BPF_EMIT_KERNEL_CALL(bpf_prog_report_recursion);
+		buf[jmp] = BPF_RAW_INSN(BPF_JMP | BPF_JCOND, 0, 0, n - jmp - 1, 0);
+		n += emit_unwind_exit(env, s, buf + n);
+		/* calls get to the check, jumps to the first insn do not */
+		err = bpf_patch_list_insert(env, si[s].start, buf, n);
+		if (err)
+			return err;
 	}
-
-	off -= delta;
-	if (off < off_min)
-		return -ERANGE;
-	if (is_imm)
-		insn->imm = off;
-	else
-		insn->off = off;
-	return 0;
+	return bpf_patch_list_commit(env);
 }
 
-/*
- * For all jmp insns in a given 'prog' that point to 'tgt_idx' insn adjust the
- * jump offset by 'delta'.
- */
-static int adjust_jmp_off(struct bpf_prog *prog, u32 tgt_idx, u32 delta)
+static void free_loop(struct bpf_loop *loop)
 {
-	struct bpf_insn *insn = prog->insnsi;
-	u32 insn_cnt = prog->len, i;
-	s32 imm;
-	s16 off;
-
-	for (i = 0; i < insn_cnt; i++, insn++) {
-		u8 code = insn->code;
-
-		if (tgt_idx <= i && i < tgt_idx + delta)
-			continue;
-
-		if ((BPF_CLASS(code) != BPF_JMP && BPF_CLASS(code) != BPF_JMP32) ||
-		    BPF_OP(code) == BPF_CALL || BPF_OP(code) == BPF_EXIT)
-			continue;
-
-		if (insn->code == (BPF_JMP32 | BPF_JA)) {
-			if (i + 1 + insn->imm != tgt_idx)
-				continue;
-			if (check_add_overflow(insn->imm, delta, &imm))
-				return -ERANGE;
-			insn->imm = imm;
-		} else {
-			if (i + 1 + insn->off != tgt_idx)
-				continue;
-			if (check_add_overflow(insn->off, delta, &off))
-				return -ERANGE;
-			insn->off = off;
-		}
-	}
-	return 0;
-}
-
-static int adjust_subprog_starts_after_remove(struct bpf_verifier_env *env,
-					      u32 off, u32 cnt)
-{
-	int i, j;
-
-	/* find first prog starting at or after off (first to remove) */
-	for (i = 0; i < env->subprog_cnt; i++)
-		if (env->subprog_info[i].start >= off)
-			break;
-	/* find first prog starting at or after off + cnt (first to stay) */
-	for (j = i; j < env->subprog_cnt; j++)
-		if (env->subprog_info[j].start >= off + cnt)
-			break;
-	/* if j doesn't start exactly at off + cnt, we are just removing
-	 * the front of previous prog
-	 */
-	if (env->subprog_info[j].start != off + cnt)
-		j--;
-
-	if (j > i) {
-		struct bpf_prog_aux *aux = env->prog->aux;
-		int move;
-
-		/* move fake 'exit' subprog as well */
-		move = env->subprog_cnt + 1 - j;
-
-		memmove(env->subprog_info + i,
-			env->subprog_info + j,
-			sizeof(*env->subprog_info) * move);
-		env->subprog_cnt -= j - i;
-
-		/* remove func_info and its aux */
-		if (aux->func_info) {
-			move = aux->func_info_cnt - j;
-
-			memmove(aux->func_info + i,
-				aux->func_info + j,
-				sizeof(*aux->func_info) * move);
-			if (aux->func_info_aux)
-				memmove(aux->func_info_aux + i,
-					aux->func_info_aux + j,
-					sizeof(*aux->func_info_aux) * move);
-			aux->func_info_cnt -= j - i;
-			/* func_info->insn_off is set after all code rewrites,
-			 * in adjust_btf_func() - no need to adjust
-			 */
-		}
-		/* The exception callback is live, so it cannot sit inside the removed range. */
-		if (env->exception_callback_subprog >= j)
-			env->exception_callback_subprog -= j - i;
-	} else {
-		/* convert i from "first prog to remove" to "first to adjust" */
-		if (env->subprog_info[i].start == off)
-			i++;
-	}
-
-	/* update fake 'exit' subprog as well */
-	for (; i <= env->subprog_cnt; i++)
-		env->subprog_info[i].start -= cnt;
-
-	return 0;
-}
-
-static int bpf_adj_linfo_after_remove(struct bpf_verifier_env *env, u32 off,
-				      u32 cnt)
-{
-	struct bpf_prog *prog = env->prog;
-	u32 i, l_off, l_cnt, nr_linfo;
-	struct bpf_line_info *linfo;
-
-	nr_linfo = prog->aux->nr_linfo;
-	if (!nr_linfo)
-		return 0;
-
-	linfo = prog->aux->linfo;
-
-	/* find first line info to remove, count lines to be removed */
-	for (i = 0; i < nr_linfo; i++)
-		if (linfo[i].insn_off >= off)
-			break;
-
-	l_off = i;
-	l_cnt = 0;
-	for (; i < nr_linfo; i++)
-		if (linfo[i].insn_off < off + cnt)
-			l_cnt++;
-		else
-			break;
-
-	/* First live insn doesn't match first live linfo, it needs to "inherit"
-	 * last removed linfo.  prog is already modified, so prog->len == off
-	 * means no live instructions after (tail of the program was removed).
-	 */
-	if (prog->len != off && l_cnt &&
-	    (i == nr_linfo || linfo[i].insn_off != off + cnt)) {
-		l_cnt--;
-		linfo[--i].insn_off = off + cnt;
-	}
-
-	/* remove the line info which refer to the removed instructions */
-	if (l_cnt) {
-		memmove(linfo + l_off, linfo + i,
-			sizeof(*linfo) * (nr_linfo - i));
-
-		prog->aux->nr_linfo -= l_cnt;
-		nr_linfo = prog->aux->nr_linfo;
-	}
-
-	/* pull all linfo[i].insn_off >= off + cnt in by cnt */
-	for (i = l_off; i < nr_linfo; i++)
-		linfo[i].insn_off -= cnt;
-
-	/* fix up all subprogs (incl. 'exit') which start >= off */
-	for (i = 0; i <= env->subprog_cnt; i++)
-		if (env->subprog_info[i].linfo_idx > l_off) {
-			/* program may have started in the removed region but
-			 * may not be fully removed
-			 */
-			if (env->subprog_info[i].linfo_idx >= l_off + l_cnt)
-				env->subprog_info[i].linfo_idx -= l_cnt;
-			else
-				env->subprog_info[i].linfo_idx = l_off;
-		}
-
-	return 0;
+	if (!loop)
+		return;
+	kvfree(loop->thresholds);
+	kvfree(loop->iv_thresholds);
+	kvfree(loop->steps);
+	kvfree(loop);
 }
 
 /* Clean up dynamically allocated fields of aux data for instructions [start, ...] */
@@ -566,50 +1234,14 @@ void bpf_clear_insn_aux_data(struct bpf_verifier_env *env, int start, int len)
 	int i;
 
 	for (i = start; i < end; i++) {
-		if (aux_data[i].loop) {
-			kvfree(aux_data[i].loop->exits);
-			kvfree(aux_data[i].loop);
-			aux_data[i].loop = NULL;
-		}
+		free_loop(aux_data[i].loop);
+		free_loop(aux_data[i].callback_loop);
+		free_loop(aux_data[i].recursion_loop);
+		aux_data[i].loop = aux_data[i].callback_loop = aux_data[i].recursion_loop = NULL;
+		env->mem -= bpf_pad_plans_free(&aux_data[i]);
+		env->mem -= bpf_pad_note_free(aux_data[i].pad_note);
+		aux_data[i].pad_note = NULL;
 	}
-}
-
-static int verifier_remove_insns(struct bpf_verifier_env *env, u32 off, u32 cnt)
-{
-	struct bpf_insn_aux_data *aux_data = env->insn_aux_data;
-	unsigned int orig_prog_len = env->prog->len;
-	int err;
-
-	if (bpf_rewrite_must_abort())
-		return -EINTR;
-
-	if (bpf_prog_is_offloaded(env->prog->aux))
-		bpf_prog_offload_remove_insns(env, off, cnt);
-
-	bpf_clear_insn_aux_data(env, off, cnt);
-
-	err = bpf_remove_insns(env->prog, off, cnt);
-	if (err)
-		return err;
-
-	/* before subprogs are adjusted, since it looks at them */
-	bpf_adjust_func_ptrs_after_remove(env, off, cnt);
-
-	err = adjust_subprog_starts_after_remove(env, off, cnt);
-	if (err)
-		return err;
-
-	err = bpf_adj_linfo_after_remove(env, off, cnt);
-	if (err)
-		return err;
-
-	adjust_insn_arrays_after_remove(env, off, cnt);
-
-	memmove(aux_data + off,	aux_data + off + cnt,
-		sizeof(*aux_data) * (orig_prog_len - off - cnt));
-	env->insn_aux_data_len -= cnt;
-
-	return 0;
 }
 
 static const struct bpf_insn NOP = BPF_JMP_IMM(BPF_JA, 0, 0, 0);
@@ -636,29 +1268,30 @@ void bpf_opt_hard_wire_dead_code_branches(struct bpf_verifier_env *env)
 	struct bpf_insn trap = BPF_JMP_IMM(BPF_JA, 0, 0, -1);
 	struct bpf_insn *insn = env->prog->insnsi;
 	const int insn_cnt = env->prog->len;
+	bool unwinds, calls;
 	int i;
 
 	for (i = 0; i < insn_cnt; i++, insn++) {
-		if (!bpf_insn_is_cond_jump(insn->code))
-			continue;
-
-		if (bpf_is_unwind_goto(insn) && aux_data[i + 1 + insn->off].seen) {
-			/*
-			 * The callee never exits. Its unwind_exit needs
-			 * unwind_goto all the same, and the cpu predicts that it
-			 * returns to what follows. Don't let the removal of dead
-			 * code put something else there.
-			 */
-			if (!aux_data[i + 1].seen) {
-				memcpy(insn + 1, &trap, sizeof(trap));
-				aux_data[i + 1].seen = env->pass_cnt;
-			}
-			continue;
+		unwinds = bpf_is_pad_goto(insn) && aux_data[i + 1 + bpf_jmp_offset(insn)].seen;
+		calls = (bpf_pseudo_call(insn) || bpf_is_callx(insn)) && aux_data[i].seen;
+		/*
+		 * The callee never exits. Its unwind_exit needs unwind_goto all the same, and
+		 * its cancel_exit needs cancel_goto.
+		 * The cpu predicts that it returns to what follows, or speculates to an exit.
+		 * Don't let the removal of dead code put something else there.
+		 */
+		if ((unwinds || (calls && !env->bypass_spec_v1)) && !aux_data[i + 1].seen) {
+			memcpy(insn + 1, &trap, sizeof(trap));
+			aux_data[i + 1].zext_dst = false;
+			aux_data[i + 1].seen = env->check_cnt;
 		}
+		if (unwinds || !aux_data[i].seen || !bpf_insn_is_cond_jump(insn->code))
+			continue;
 
+		/* the 32 bit form of unwind_goto has its offset in imm */
 		if (!aux_data[i + 1].seen)
 			ja.off = insn->off;
-		else if (!aux_data[i + 1 + insn->off].seen)
+		else if (!aux_data[i + 1 + bpf_jmp_offset(insn)].seen)
 			ja.off = 0;
 		else
 			continue;
@@ -666,6 +1299,9 @@ void bpf_opt_hard_wire_dead_code_branches(struct bpf_verifier_env *env)
 		if (bpf_prog_is_offloaded(env->prog->aux))
 			bpf_prog_offload_replace_insn(env, i, &ja);
 
+		/* If both edges are dead, no run gets here. The driver keeps the old target. */
+		if (!aux_data[i + 1 + ja.off].seen)
+			ja.off = -1;
 		memcpy(insn, &ja, sizeof(ja));
 	}
 }
@@ -693,7 +1329,7 @@ static void keep_funcs_with_addr_taken(struct bpf_verifier_env *env)
 			continue;
 		memcpy(insn + t, &trap, sizeof(trap));
 		aux_data[t].zext_dst = false;
-		aux_data[t].seen = env->pass_cnt;
+		aux_data[t].seen = env->check_cnt;
 	}
 }
 
@@ -706,49 +1342,301 @@ int bpf_opt_remove_dead_code(struct bpf_verifier_env *env)
 	keep_funcs_with_addr_taken(env);
 
 	for (i = 0; i < insn_cnt; i++) {
-		int j;
-
-		j = 0;
-		while (i + j < insn_cnt && !aux_data[i + j].seen)
-			j++;
-		if (!j)
+		if (aux_data[i].seen)
 			continue;
-
-		err = verifier_remove_insns(env, i, j);
+		err = bpf_patch_list_del(env, i);
 		if (err)
 			return err;
-		insn_cnt = env->prog->len;
 	}
 
-	return 0;
+	return bpf_patch_list_commit(env);
+}
+
+/*
+ * Whether insn i is a nop once the insns between it and 'next' are gone: "ja"
+ * or may_goto that goes to 'next' at most.
+ */
+static bool insn_is_nop(struct bpf_verifier_env *env, int i, int next)
+{
+	struct bpf_insn insn = env->prog->insnsi[i];
+
+	/* keep a nospec insn, the barrier in front of it must stay */
+	if (env->insn_aux_data[i].indirect_target || env->insn_aux_data[i].nospec)
+		return false;
+	if (insn.off < 0 || i + 1 + insn.off > next)
+		return false;
+	insn.off = 0;
+
+	return !memcmp(&insn, &NOP, sizeof(NOP)) ||
+	       !memcmp(&insn, &MAY_GOTO_0, sizeof(MAY_GOTO_0));
+}
+
+/* Is @insn an addr_space_cast of a register into itself? bpf_lower_cast_mov() may remove it. */
+static bool cast_may_be_nop(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_ALU64 | BPF_MOV | BPF_X) &&
+	       insn->off == BPF_ADDR_SPACE_CAST && insn->dst_reg == insn->src_reg;
+}
+
+/*
+ * Mark each may_goto that jumps over nothing, or over nothing but insns like itself. clang emits
+ * them when it unrolls a loop with can_loop. bpf_opt_remove_nops() removes such an insn, so the
+ * main pass does not make it a site, see check_may_goto_site().
+ *
+ * A cast that may be removed counts as nothing too. If the cast stays, so does the may_goto that
+ * jumps over it. It then jumps where the program says, and the main pass has verified that jump.
+ */
+void bpf_mark_may_goto_nops(struct bpf_verifier_env *env)
+{
+	struct bpf_insn *insns = env->prog->insnsi, insn;
+	int i, next;
+
+	for (i = env->prog->len - 1, next = env->prog->len; i >= 0; i--) {
+		if (cast_may_be_nop(&insns[i]))
+			continue;
+		insn = insns[i];
+		insn.off = 0;
+		if (insns[i].off < 0 || i + 1 + insns[i].off > next ||
+		    (memcmp(&insn, &NOP, sizeof(NOP)) && memcmp(&insn, &MAY_GOTO_0, sizeof(insn))))
+			next = i;
+		else
+			env->insn_aux_data[i].may_goto_nop = bpf_is_may_goto_insn(&insn);
+	}
+}
+
+/* addr_space_cast of a pointer that is not in arena is a move, see is_cast_mov() */
+void bpf_lower_cast_mov(struct bpf_verifier_env *env)
+{
+	struct bpf_insn_aux_data *aux = env->insn_aux_data;
+	struct bpf_insn *insn = env->prog->insnsi;
+	int i;
+
+	for (i = 0; i < env->prog->len; i++, insn++) {
+		if (!aux[i].cast_mov)
+			continue;
+		/* an address in arena has 32 bits, this pointer has 64 */
+		aux[i].zext_dst = false;
+		if (insn->dst_reg == insn->src_reg)
+			/* bpf_opt_remove_nops() removes it */
+			*insn = NOP;
+		else
+			*insn = BPF_MOV64_REG(insn->dst_reg, insn->src_reg);
+	}
+}
+
+/*
+ * Make BPF_REG_ARENA_SP work. It holds the low 32 bits of the address, which is
+ * what JITs add to the base of arena.
+ *  - the main program takes a stack when it starts and returns it when it exits:
+ *    the stack of the cpu when it's free, without a call.
+ *    See struct bpf_arena_cpu_stack. So does a callback.
+ *  - a function that has a frame drops it before exit.
+ *  - 'rX = r12' gives the address like user space sees it, as other addresses
+ *    in arena are.
+ * It's done before bpf_convert_ctx_accesses(), so that this code is a part of the
+ * program for gen_prologue() and gen_epilogue(). The prologue runs before the
+ * program takes a stack. The epilogue runs after each exit, also when there is
+ * no stack and the program is skipped.
+ */
+
+#define CPU_STACK_OFF(field) offsetof(struct bpf_arena_cpu_stack, field)
+
+/* reg = this_cpu_ptr(stacks) */
+static struct bpf_insn *emit_arena_stack_percpu(struct bpf_verifier_env *env,
+						struct bpf_insn *patch, int reg)
+{
+	struct bpf_insn ld_stacks[2] = {
+		BPF_LD_IMM64(reg, (__force long)bpf_arena_stack_percpu(env->prog->aux->arena))
+	};
+
+	*patch++ = ld_stacks[0];
+	*patch++ = ld_stacks[1];
+	*patch++ = BPF_MOV64_PERCPU_REG(reg, reg);
+	return patch;
+}
+
+/*
+ * Take a stack at the start of the main program or of a callback.
+ *
+ *	cnt = busy++;
+ *	if (!cnt)
+ *		goto free;
+ * slow:
+ *	r12 = bpf_arena_stack_get(aux, cnt);
+ *	if (r12)
+ *		goto done;
+ *	return 0;
+ * free:
+ *	if (size < what the program needs)
+ *		goto slow;
+ *	r12 = base;
+ * done:
+ *
+ * r0 and r6-r9 are not initialized when a function starts. Neither are r2-r5 in
+ * the main program that gets ctx. Other functions have arguments there.
+ */
+static int insert_arena_stack_get(struct bpf_verifier_env *env, int s)
+{
+	int local = bpf_jit_supports_local_atomics() ? BPF_ATOMIC_LOCAL : 0;
+	struct bpf_subprog_info *sub = &env->subprog_info[s];
+	struct bpf_prog *prog = sub->main ? bpf_subprog_main_prog(env, s) : env->prog;
+	bool args = !sub->main || bpf_prog_has_args(prog);
+	struct bpf_insn ld_aux[2] = { BPF_LD_IMM64(BPF_REG_1, (long)prog->aux) };
+	int ptr = args ? BPF_REG_6 : BPF_REG_2, cnt = args ? BPF_REG_7 : BPF_REG_3;
+	int size = args ? BPF_REG_8 : BPF_REG_4;
+	struct bpf_insn *buf = env->insn_buf, *patch;
+	int jfree, jdone, jslow, slow, free, done, i;
+
+	/* the arguments wait in the frame, nothing is there yet */
+	if (args)
+		sub->stack_depth = max(sub->stack_depth, MAX_BPF_FUNC_REG_ARGS * BPF_REG_SIZE);
+
+	patch = emit_arena_stack_percpu(env, buf, ptr);
+	*patch++ = BPF_MOV32_IMM(cnt, 1);
+	*patch++ = BPF_ATOMIC_OP(BPF_DW, BPF_ADD | BPF_FETCH | local, ptr, cnt,
+				 CPU_STACK_OFF(busy));
+	jfree = patch++ - buf;
+	slow = patch - buf;
+	if (!args)
+		*patch++ = BPF_MOV64_REG(BPF_REG_6, BPF_REG_1);
+	for (i = BPF_REG_1; args && i <= BPF_REG_5; i++)
+		*patch++ = BPF_STX_MEM(BPF_DW, BPF_REG_FP, i, -i * BPF_REG_SIZE);
+	*patch++ = ld_aux[0];
+	*patch++ = ld_aux[1];
+	*patch++ = BPF_MOV64_REG(BPF_REG_2, cnt);
+	*patch++ = BPF_EMIT_KERNEL_CALL(bpf_arena_stack_get);
+	*patch++ = BPF_MOV32_REG(BPF_REG_ARENA_SP, BPF_REG_0);
+	if (!args)
+		*patch++ = BPF_MOV64_REG(BPF_REG_1, BPF_REG_6);
+	for (i = BPF_REG_1; args && i <= BPF_REG_5; i++)
+		*patch++ = BPF_LDX_MEM(BPF_DW, i, BPF_REG_FP, -i * BPF_REG_SIZE);
+	jdone = patch++ - buf;
+	*patch++ = BPF_MOV64_IMM(BPF_REG_0, 0);
+	*patch++ = BPF_EXIT_INSN();
+	free = patch - buf;
+	*patch++ = BPF_LDX_MEM(BPF_W, size, ptr, CPU_STACK_OFF(size));
+	jslow = patch++ - buf;
+	*patch++ = BPF_LDX_MEM(BPF_W, BPF_REG_ARENA_SP, ptr, CPU_STACK_OFF(base));
+	done = patch - buf;
+
+	buf[jfree] = BPF_JMP_IMM(BPF_JEQ, cnt, 0, free - jfree - 1);
+	buf[jdone] = BPF_JMP_IMM(BPF_JNE, BPF_REG_0, 0, done - jdone - 1);
+	/* size is 0 until the stack is allocated */
+	buf[jslow] = BPF_JMP32_IMM(BPF_JLT, size, max(env->max_arena_stack_depth, 1),
+				   slow - jslow - 1);
+
+	/* a jump to the first insn doesn't take the stack again, neither does gotox */
+	return bpf_patch_list_insert(env, sub->start, buf, done);
+}
+
+int bpf_insert_arena_stack(struct bpf_verifier_env *env)
+{
+	struct bpf_map *arena = (struct bpf_map *)env->prog->aux->arena;
+	struct bpf_subprog_info *subprogs = env->subprog_info;
+	struct bpf_insn *insn_buf = env->insn_buf, *patch, *insn;
+	struct bpf_prog_aux *aux = env->prog->aux;
+	struct bpf_insn ld_aux[2] = { BPF_LD_IMM64(BPF_REG_1, (long)aux) };
+	int i, cur = 0, err, reg;
+
+	if (!env->uses_arena_sp)
+		return 0;
+
+	/*
+	 * With spare bytes r12 is neither the start nor the end of the stack,
+	 * which may be at 0, so 'rX = r12' is not NULL.
+	 */
+	aux->arena_stack_size = round_up(env->max_arena_stack_depth + 64, PAGE_SIZE);
+
+	for (i = 0; i < env->prog->len; i++) {
+		insn = env->prog->insnsi + i;
+		if (subprogs[cur + 1].start == i)
+			cur++;
+		patch = insn_buf;
+
+		if (is_arena_sp_adj(insn)) {
+			insn->code = BPF_ALU | BPF_ADD | BPF_K;
+			env->insn_aux_data[i].zext_dst = true;
+		} else if (is_arena_sp_mov(insn)) {
+			/* rX = addr_space_cast(r12, 1, 0) */
+			if (!(arena->map_flags & BPF_F_NO_USER_CONV)) {
+				insn->off = BPF_ADDR_SPACE_CAST;
+				insn->imm = 1 << 16;
+			}
+		} else if (insn->code == (BPF_JMP | BPF_EXIT)) {
+			if (subprogs[cur].arena_stack_depth)
+				*patch++ = BPF_ALU32_IMM(BPF_ADD, BPF_REG_ARENA_SP,
+							 -(int)subprogs[cur].arena_stack_depth);
+			if (subprogs[cur].arena_stack_entry) {
+				/*
+				 * r1-r5 are free, except R2 before cancel_exit: it is 0 there, see
+				 * bpf_pad_insns(), and stays 0 on both paths.
+				 */
+				reg = bpf_is_cancel_exit(insn) ? BPF_REG_1 : BPF_REG_2;
+				*patch++ = BPF_JMP32_IMM(BPF_JSET, BPF_REG_ARENA_SP,
+							 BPF_ARENA_STACK_SLOW, 5);
+				patch = emit_arena_stack_percpu(env, patch, reg);
+				*patch++ = BPF_ST_MEM(BPF_DW, reg, CPU_STACK_OFF(busy), 0);
+				*patch++ = *insn;
+				*patch++ = BPF_MOV64_REG(BPF_REG_6, BPF_REG_0);
+				*patch++ = ld_aux[0];
+				*patch++ = ld_aux[1];
+				*patch++ = BPF_MOV64_REG(BPF_REG_2, BPF_REG_ARENA_SP);
+				*patch++ = BPF_EMIT_KERNEL_CALL(bpf_arena_stack_put);
+				*patch++ = BPF_MOV64_REG(BPF_REG_0, BPF_REG_6);
+				if (bpf_is_cancel_exit(insn))
+					*patch++ = BPF_MOV64_IMM(BPF_REG_2, 0);
+			}
+			if (patch != insn_buf)
+				*patch++ = *insn;
+		}
+
+		if (patch != insn_buf) {
+			insn = bpf_patch_list_add(env, i, insn_buf, patch - insn_buf);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
+		}
+		/* Not before the insn is rewritten: the list takes a copy of it. */
+		if (subprogs[cur].start == i && subprogs[cur].arena_stack_entry) {
+			err = insert_arena_stack_get(env, cur);
+			if (err)
+				return err;
+		}
+	}
+	return bpf_patch_list_commit(env);
 }
 
 int bpf_opt_remove_nops(struct bpf_verifier_env *env)
 {
-	struct bpf_insn_aux_data *aux = env->insn_aux_data;
-	struct bpf_insn *insn = env->prog->insnsi;
 	int insn_cnt = env->prog->len;
-	bool is_may_goto_0, is_ja;
-	int i, err;
+	unsigned long *removed;
+	int i, next, err = 0;
 
-	for (i = 0; i < insn_cnt; i++) {
-		is_may_goto_0 = !memcmp(&insn[i], &MAY_GOTO_0, sizeof(MAY_GOTO_0));
-		is_ja = !memcmp(&insn[i], &NOP, sizeof(NOP));
+	removed = kvcalloc(BITS_TO_LONGS(insn_cnt), sizeof(long), BPF_VERIFIER_GFP);
+	if (!removed)
+		return -ENOMEM;
 
-		if (!is_may_goto_0 && !is_ja)
-			continue;
-		if (aux[i].indirect_target)
-			continue;
-
-		err = verifier_remove_insns(env, i, 1);
-		if (err)
-			return err;
-		insn_cnt--;
-		/* Go back one insn to catch may_goto +1; may_goto +0 sequence */
-		i -= (is_may_goto_0 && i > 0) ? 2 : 1;
+	/*
+	 * Removing may_goto +0 turns the may_goto +1 in front of it into
+	 * another one. Only a forward jump can turn into a nop, so walk from
+	 * the end: all that insn i jumps over is decided when the walk gets to
+	 * it. 'next' is the first insn behind i that stays. For a forward jump
+	 * it is in the subprog of i, because a subprog doesn't end with one.
+	 */
+	for (i = insn_cnt - 1, next = insn_cnt; i >= 0; i--) {
+		if (insn_is_nop(env, i, next))
+			__set_bit(i, removed);
+		else
+			next = i;
 	}
 
-	return 0;
+	for_each_set_bit(i, removed, insn_cnt) {
+		err = bpf_patch_list_del(env, i);
+		if (err)
+			break;
+	}
+	kvfree(removed);
+
+	return err ?: bpf_patch_list_commit(env);
 }
 
 int bpf_opt_subreg_zext_lo32_rnd_hi32(struct bpf_verifier_env *env,
@@ -759,9 +1647,8 @@ int bpf_opt_subreg_zext_lo32_rnd_hi32(struct bpf_verifier_env *env,
 	struct bpf_insn *zext_patch = env->insn_buf;
 	struct bpf_insn *rnd_hi32_patch = &env->insn_buf[2];
 	struct bpf_insn_aux_data *aux = env->insn_aux_data;
-	int i, patch_len, delta = 0, len = env->prog->len;
+	int i, err, patch_len, gotos, len = env->prog->len;
 	struct bpf_insn *insns = env->prog->insnsi;
-	struct bpf_prog *new_prog;
 	bool rnd_hi32;
 
 	rnd_hi32 = attr->prog_flags & BPF_F_TEST_RND_HI32;
@@ -770,13 +1657,12 @@ int bpf_opt_subreg_zext_lo32_rnd_hi32(struct bpf_verifier_env *env,
 	rnd_hi32_patch[2] = BPF_ALU64_IMM(BPF_LSH, BPF_REG_AX, 32);
 	rnd_hi32_patch[3] = BPF_ALU64_REG(BPF_OR, 0, BPF_REG_AX);
 	for (i = 0; i < len; i++) {
-		int adj_idx = i + delta;
 		struct bpf_insn insn;
 		int load_reg;
 
-		insn = insns[adj_idx];
+		insn = insns[i];
 		load_reg = insn_def_regno(&insn);
-		if (!aux[adj_idx].zext_dst) {
+		if (!aux[i].zext_dst) {
 			u8 code, class;
 			u32 imm_rnd;
 
@@ -797,7 +1683,7 @@ int bpf_opt_subreg_zext_lo32_rnd_hi32(struct bpf_verifier_env *env,
 
 			/* ctx load could be transformed into wider load. */
 			if (class == BPF_LDX &&
-			    aux[adj_idx].ptr_type == PTR_TO_CTX)
+			    aux[i].ptr_type == PTR_TO_CTX)
 				continue;
 
 			imm_rnd = get_random_u32();
@@ -836,35 +1722,25 @@ int bpf_opt_subreg_zext_lo32_rnd_hi32(struct bpf_verifier_env *env,
 		patch = zext_patch;
 		patch_len = 2;
 apply_patch_buffer:
-		new_prog = bpf_patch_insn_data(env, adj_idx, patch, patch_len);
-		if (!new_prog)
-			return -ENOMEM;
-		env->prog = new_prog;
-		insns = new_prog->insnsi;
-		aux = env->insn_aux_data;
-		delta += patch_len - 1;
+		/*
+		 * Nothing may stand between an insn and its unwind_goto or cancel_goto, so the
+		 * zero extension goes after them. The landing pad does not need it: on that path
+		 * the insn has not written the register.
+		 */
+		gotos = bpf_is_pad_goto(&insns[i + 1]);
+		gotos += gotos && bpf_is_pad_goto(&insns[i + 2]);
+		if (gotos) {
+			err = bpf_patch_list_insert(env, i + 1 + gotos, patch + 1, patch_len - 1);
+			if (err)
+				return err;
+			continue;
+		}
+		patch = bpf_patch_list_add(env, i, patch, patch_len);
+		if (IS_ERR(patch))
+			return PTR_ERR(patch);
 	}
 
-	return 0;
-}
-
-/*
- * The prologue takes the context from R1, and it can clobber R2-R5. An
- * extension gets the arguments of the function that it replaces.
- */
-static bool ext_prog_takes_prologue(const struct bpf_verifier_env *env)
-{
-	const struct bpf_subprog_info *sub = &env->subprog_info[0];
-	int i, cnt = min_t(int, sub->arg_slot_cnt, MAX_BPF_FUNC_REG_ARGS);
-
-	if (!cnt || sub->args[0].arg_type != ARG_PTR_TO_CTX)
-		return false;
-
-	for (i = 1; i < cnt; i++)
-		if (sub->args[i].arg_type != ARG_SCALAR)
-			return false;
-
-	return true;
+	return bpf_patch_list_commit(env);
 }
 
 /* convert load instructions that access fields of a context type into a
@@ -879,7 +1755,7 @@ static bool ext_prog_takes_prologue(const struct bpf_verifier_env *env)
  * __arena arguments. A __nullable member keeps NULL as NULL, tested on the
  * full kernel address, and so does a probed load, which reads as 0 when it
  * faults. Returns the number of insns in @buf, 0 when the insn loads no such
- * member, or an error when it does so on some paths only.
+ * member.
  */
 static int arena_member_fixup(struct bpf_verifier_env *env, int idx, struct bpf_insn *insn,
 			      struct bpf_insn *buf)
@@ -890,10 +1766,6 @@ static int arena_member_fixup(struct bpf_verifier_env *env, int idx, struct bpf_
 
 	if (!aux->arena_member)
 		return 0;
-	if (aux->non_arena_load) {
-		verbose(env, "an insn loads an arena pointer member on one path and something else on another\n");
-		return -EINVAL;
-	}
 
 	base = bpf_arena_get_kern_vm_start(env->prog->aux->arena);
 	buf[cnt++] = *insn;
@@ -903,41 +1775,62 @@ static int arena_member_fixup(struct bpf_verifier_env *env, int idx, struct bpf_
 	return cnt;
 }
 
-int bpf_convert_ctx_accesses(struct bpf_verifier_env *env)
+/*
+ * What @reg gets in argument slot @slot of main @prog comes from C code, which can leave
+ * garbage above a narrow integer and passes the kernel address of arena memory.
+ */
+static int fix_main_arg(const struct bpf_prog *prog, u32 slot, u8 reg, struct bpf_insn *buf)
 {
-	struct bpf_subprog_info *subprogs = env->subprog_info;
+	const struct btf_func_model *m = bpf_prog_args(prog);
+	u32 arg, size;
+	u8 flags;
+	int cnt = 0;
+
+	for (arg = 0; arg < m->nr_args && slot >= btf_func_model_arg_slots(m, arg); arg++)
+		slot -= btf_func_model_arg_slots(m, arg);
+	if (arg == m->nr_args)
+		return 0;
+	size = m->arg_size[arg];
+	flags = m->arg_flags[arg];
+
+	if (flags & BTF_FMODEL_ARENA_ARG) {
+		if (flags & BTF_FMODEL_NULLABLE_ARG)
+			buf[cnt++] = BPF_JMP_IMM(BPF_JEQ, reg, 0, 1);
+		buf[cnt++] = BPF_ALU32_IMM(BPF_SUB, reg,
+					   (s32)bpf_arena_get_kern_vm_start(prog->aux->arena));
+	} else if (size < sizeof(u32)) {
+		buf[cnt++] = flags & BTF_FMODEL_SIGNED_ARG ?
+			     BPF_MOVSX64_REG(reg, reg, size * 8) :
+			     BPF_ALU32_IMM(BPF_AND, reg, BIT(size * 8) - 1);
+	}
+	return cnt;
+}
+
+static int insert_prologue(struct bpf_verifier_env *env, int s)
+{
+	struct bpf_subprog_info *sub = &env->subprog_info[s];
+	struct bpf_prog *prog = bpf_subprog_main_prog(env, s);
 	const struct bpf_verifier_ops *ops = env->ops;
-	int i, cnt, size, ctx_field_size, ret, delta = 0, epilogue_cnt = 0;
-	const int insn_cnt = env->prog->len;
 	struct bpf_insn *epilogue_buf = env->epilogue_buf;
 	struct bpf_insn *insn_buf = env->insn_buf;
-	bool nospec, nospec_next = false;
-	struct bpf_insn *insn;
-	u32 target_size, size_default, off;
-	struct bpf_prog *new_prog;
-	enum bpf_access_type type;
-	bool is_narrower_load;
-	int epilogue_idx = 0;
+	int i, cnt, ret, epilogue_cnt;
+
+	prog->insnsi[0] = env->prog->insnsi[sub->start];
 
 	if (ops->gen_epilogue) {
-		epilogue_cnt = ops->gen_epilogue(epilogue_buf, env->prog,
-						 -(subprogs[0].stack_depth + 8));
+		epilogue_cnt = ops->gen_epilogue(epilogue_buf, prog, -(sub->stack_depth + 8));
 		if (epilogue_cnt >= INSN_BUF_SIZE) {
 			verifier_bug(env, "epilogue is too long");
 			return -EFAULT;
 		} else if (epilogue_cnt) {
 			/* Save the ARG_PTR_TO_CTX for the epilogue to use */
-			cnt = 0;
-			subprogs[0].stack_depth += 8;
-			insn_buf[cnt++] = BPF_STX_MEM(BPF_DW, BPF_REG_FP, BPF_REG_1,
-						      -subprogs[0].stack_depth);
-			insn_buf[cnt++] = env->prog->insnsi[0];
-			new_prog = __bpf_patch_insn_data(env, 0, insn_buf, cnt,
-							 BPF_PATCH_MOVE_TARGET);
-			if (!new_prog)
-				return -ENOMEM;
-			env->prog = new_prog;
-			delta += cnt - 1;
+			sub->stack_depth += 8;
+			insn_buf[0] = BPF_STX_MEM(BPF_DW, BPF_REG_FP, BPF_REG_1, -sub->stack_depth);
+			ret = bpf_patch_list_insert(env, sub->start, insn_buf, 1);
+			if (ret)
+				return ret;
+			sub->prologue_len++;
+			sub->has_epilogue = true;
 
 			ret = add_kfunc_in_insns(env, epilogue_buf, epilogue_cnt - 1);
 			if (ret < 0)
@@ -950,31 +1843,21 @@ int bpf_convert_ctx_accesses(struct bpf_verifier_env *env)
 			verifier_bug(env, "gen_prologue is null");
 			return -EFAULT;
 		}
-		cnt = ops->gen_prologue(insn_buf, env->seen_direct_write,
-					env->prog);
+		cnt = ops->gen_prologue(insn_buf, env->seen_direct_write, prog);
 		if (cnt >= INSN_BUF_SIZE) {
 			verifier_bug(env, "prologue is too long");
 			return -EFAULT;
 		} else if (cnt) {
-			if (env->prog->type == BPF_PROG_TYPE_EXT &&
-			    !ext_prog_takes_prologue(env)) {
-				verbose(env,
-					"Extension writing packet data must take ctx and scalars only\n");
-				return -EINVAL;
-			}
-			if (env->prog->type == BPF_PROG_TYPE_EXT &&
-			    bpf_check_ext_prologue(&env->log,
-						   env->prog->aux->dst_prog,
-						   env->prog->aux->attach_btf_id))
-				return -EINVAL;
-			env->prog->aux->has_prologue = true;
-			new_prog = __bpf_patch_insn_data(env, 0, insn_buf, cnt,
-							 BPF_PATCH_MOVE_TARGET);
-			if (!new_prog)
-				return -ENOMEM;
-
-			env->prog = new_prog;
-			delta += cnt - 1;
+			prog->aux->has_prologue = true;
+			/* the prologue ends with the first insn of the program */
+			if (verifier_bug_if(memcmp(&insn_buf[cnt - 1], prog->insnsi,
+						   sizeof(*insn_buf)), env,
+					    "prologue doesn't end with the first insn"))
+				return -EFAULT;
+			ret = bpf_patch_list_insert(env, sub->start, insn_buf, cnt - 1);
+			if (ret)
+				return ret;
+			sub->prologue_len += cnt - 1;
 
 			ret = add_kfunc_in_insns(env, insn_buf, cnt - 1);
 			if (ret < 0)
@@ -982,44 +1865,91 @@ int bpf_convert_ctx_accesses(struct bpf_verifier_env *env)
 		}
 	}
 
-	if (delta)
-		WARN_ON(adjust_jmp_off(env->prog, 0, delta));
+	if (bpf_prog_has_args(prog)) {
+		for (i = cnt = 0; i < MAX_BPF_FUNC_REG_ARGS; i++)
+			cnt += fix_main_arg(prog, i, BPF_REG_1 + i, &insn_buf[cnt]);
+		if (cnt) {
+			ret = bpf_patch_list_insert(env, sub->start, insn_buf, cnt);
+			if (ret)
+				return ret;
+			sub->prologue_len += cnt;
+		}
+	}
+	return 0;
+}
+
+int bpf_convert_ctx_accesses(struct bpf_verifier_env *env)
+{
+	struct bpf_subprog_info *subprogs = env->subprog_info;
+	const struct bpf_verifier_ops *ops = env->ops;
+	int i, s, cnt, size, ctx_field_size, ret, epilogue_cnt = 0;
+	struct bpf_insn *epilogue_buf = env->epilogue_buf;
+	struct bpf_insn *insn_buf = env->insn_buf;
+	bool nospec, nospec_next = false;
+	struct bpf_insn *insn;
+	u32 target_size, size_default, off;
+	enum bpf_access_type type;
+	struct bpf_prog *main = NULL;
+	bool is_narrower_load;
+	int epilogue_idx = 0;
+
+	for (s = 0; s < env->subprog_cnt; s++) {
+		ret = subprogs[s].main ? insert_prologue(env, s) : 0;
+		if (ret)
+			return ret;
+	}
+
+	/*
+	 * The loop below rewrites some insns in place. No insn may have a queued
+	 * patch when the loop gets to it: the list holds a copy of the insn.
+	 */
+	ret = bpf_patch_list_commit(env);
+	if (ret)
+		return ret;
 
 	if (bpf_prog_is_offloaded(env->prog->aux))
 		return 0;
 
-	insn = env->prog->insnsi + delta;
-
-	for (i = 0; i < insn_cnt; i++, insn++) {
+	for (i = 0, s = 0; i < env->prog->len; i++) {
 		bpf_convert_ctx_access_t convert_ctx_access;
 		enum bpf_reg_type ptr_type;
 		u8 mode;
 
+		if (i == subprogs[s].start) {
+			i += subprogs[s].prologue_len;
+			epilogue_cnt = epilogue_idx = 0;
+			if (subprogs[s].has_epilogue)
+				epilogue_cnt = ops->gen_epilogue(epilogue_buf,
+						bpf_subprog_main_prog(env, s),
+						-subprogs[s].stack_depth);
+			main = subprogs[s].main && bpf_prog_has_args(env->prog) ?
+			       bpf_subprog_main_prog(env, s) : NULL;
+			/* of a bool the compiler sets only the lowest bit */
+			if (main && bpf_prog_args(main)->ret_flags & BTF_FMODEL_BOOL_RET) {
+				epilogue_buf[0] = BPF_ALU32_IMM(BPF_AND, BPF_REG_0, 1);
+				epilogue_buf[1] = BPF_EXIT_INSN();
+				epilogue_cnt = 2;
+			}
+			s++;
+		}
+
+		insn = &env->prog->insnsi[i];
+
 		/* A call or an atomic gets its nospec in front of the next insn */
-		nospec = env->insn_aux_data[i + delta].nospec;
-		WARN_ON_ONCE(nospec && env->insn_aux_data[i + delta].alu_state);
+		nospec = env->insn_aux_data[i].nospec;
+		WARN_ON_ONCE(nospec && env->insn_aux_data[i].alu_state);
 		nospec |= nospec_next;
-		nospec_next = env->insn_aux_data[i + delta].nospec_result;
+		nospec_next = env->insn_aux_data[i].nospec_result;
 
 		if (nospec) {
 			struct bpf_insn *patch = insn_buf;
 
 			*patch++ = BPF_ST_NOSPEC();
-			*patch = *insn;
-			ret = bpf_adj_moved_insn(patch++, 1);
-			if (ret) {
-				verbose(env, "insn %d cannot be patched due to 16-bit range\n",
-					env->insn_aux_data[i + delta].orig_idx);
-				return ret;
-			}
+			*patch++ = *insn;
 			cnt = patch - insn_buf;
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			/* This can not be easily merged with the
 			 * nospec_result-case, because an insn may require a
 			 * nospec before and after itself. Therefore also do not
@@ -1049,32 +1979,29 @@ int bpf_convert_ctx_accesses(struct bpf_verifier_env *env)
 			    insn->code == (BPF_STX | BPF_ATOMIC | BPF_H) ||
 			    insn->code == (BPF_STX | BPF_ATOMIC | BPF_W) ||
 			    insn->code == (BPF_STX | BPF_ATOMIC | BPF_DW)) &&
-			   env->insn_aux_data[i + delta].ptr_type == PTR_TO_ARENA) {
+			   env->insn_aux_data[i].ptr_type == PTR_TO_ARENA) {
 			insn->code = BPF_STX | BPF_PROBE_ATOMIC | BPF_SIZE(insn->code);
+			env->prog->aux->num_exentries++;
+			continue;
+		} else if (bpf_is_pad_goto(insn)) {
+			/* jit_subprogs() counts them too, but only for a prog with subprogs */
 			env->prog->aux->num_exentries++;
 			continue;
 		} else if (insn->code == (BPF_STX | BPF_ATOMIC | BPF_DW) &&
 			   insn->imm == BPF_LOAD_ACQ &&
-			   env->insn_aux_data[i + delta].arena_member) {
+			   env->insn_aux_data[i].arena_member) {
 			/* an acquire load of an __arena member is rewritten like a plain load */
-			cnt = arena_member_fixup(env, i + delta, insn, insn_buf);
-			if (cnt < 0)
-				return cnt;
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			cnt = arena_member_fixup(env, i, insn, insn_buf);
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			continue;
 		} else if (insn->code == (BPF_JMP | BPF_EXIT) &&
-			   epilogue_cnt &&
-			   i + delta < subprogs[1].start) {
+			   epilogue_cnt) {
 			/* Generate epilogue for the main prog */
 			if (epilogue_idx) {
 				/* jump back to the earlier generated epilogue */
-				insn_buf[0] = BPF_JMP32_A(epilogue_idx - i - delta - 1);
+				insn_buf[0] = BPF_JMP32_A(epilogue_idx - i - 1);
 				cnt = 1;
 			} else {
 				memcpy(insn_buf, epilogue_buf,
@@ -1084,15 +2011,27 @@ int bpf_convert_ctx_accesses(struct bpf_verifier_env *env)
 				 * least one ctx ptr saving insn before the
 				 * epilogue.
 				 */
-				epilogue_idx = i + delta;
+				epilogue_idx = i;
 			}
 			goto patch_insn_buf;
 		} else {
 			continue;
 		}
 
+		if (main && is_stack_arg_ldx(insn)) {
+			insn_buf[0] = *insn;
+			cnt = fix_main_arg(main, MAX_BPF_FUNC_REG_ARGS + insn->off / BPF_REG_SIZE - 1,
+					   insn->dst_reg, &insn_buf[1]);
+			if (cnt) {
+				insn = bpf_patch_list_add(env, i, insn_buf, cnt + 1);
+				if (IS_ERR(insn))
+					return PTR_ERR(insn);
+			}
+			continue;
+		}
+
 		if (type == BPF_WRITE &&
-		    env->insn_aux_data[i + delta].nospec_result) {
+		    env->insn_aux_data[i].nospec_result) {
 			/* nospec_result is only used to mitigate Spectre v4 and
 			 * to limit verification-time for Spectre v1.
 			 */
@@ -1101,18 +2040,14 @@ int bpf_convert_ctx_accesses(struct bpf_verifier_env *env)
 			*patch++ = *insn;
 			*patch++ = BPF_ST_NOSPEC();
 			cnt = patch - insn_buf;
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			nospec_next = false;
 			continue;
 		}
 
-		ptr_type = env->insn_aux_data[i + delta].ptr_type;
+		ptr_type = env->insn_aux_data[i].ptr_type;
 		switch ((int)ptr_type) {
 		case PTR_TO_CTX:
 			if (!ops->convert_ctx_access)
@@ -1165,22 +2100,16 @@ int bpf_convert_ctx_accesses(struct bpf_verifier_env *env)
 				return -EFAULT;
 			}
 
-			cnt = arena_member_fixup(env, i + delta, insn, insn_buf);
-			if (cnt < 0)
-				return cnt;
+			cnt = arena_member_fixup(env, i, insn, insn_buf);
 			if (!cnt)
 				continue;
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			continue;
 		}
 
-		ctx_field_size = env->insn_aux_data[i + delta].ctx_field_size;
+		ctx_field_size = env->insn_aux_data[i].ctx_field_size;
 		size = BPF_LDST_BYTES(insn);
 		mode = BPF_MODE(insn->code);
 
@@ -1248,25 +2177,19 @@ int bpf_convert_ctx_accesses(struct bpf_verifier_env *env)
 						       size * 8, 0);
 
 patch_insn_buf:
-		new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-		if (!new_prog)
-			return -ENOMEM;
-
-		delta += cnt - 1;
-
-		/* keep walking new program and skip insns we just inserted */
-		env->prog = new_prog;
-		insn      = new_prog->insnsi + i + delta;
+		insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+		if (IS_ERR(insn))
+			return PTR_ERR(insn);
 	}
 
-	return 0;
+	return bpf_patch_list_commit(env);
 }
 
 static u32 *bpf_dup_subprog_starts(struct bpf_verifier_env *env)
 {
 	u32 *starts = NULL;
 
-	starts = kvmalloc_objs(u32, env->subprog_cnt, GFP_KERNEL_ACCOUNT);
+	starts = kvmalloc_objs(u32, env->subprog_cnt, BPF_VERIFIER_GFP);
 	if (starts) {
 		for (int i = 0; i < env->subprog_cnt; i++)
 			starts[i] = env->subprog_info[i].start;
@@ -1335,6 +2258,11 @@ static int resolve_func_ptrs(struct bpf_verifier_env *env, struct bpf_prog *prog
 	return 0;
 }
 
+static int insn_callee(struct bpf_verifier_env *env, int idx)
+{
+	return bpf_find_subprog(env, idx + env->prog->insnsi[idx].imm + 1);
+}
+
 static int jit_subprogs(struct bpf_verifier_env *env)
 {
 	struct bpf_prog *prog = env->prog, **func, *tmp;
@@ -1343,76 +2271,74 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 	struct bpf_insn *insn;
 	void *old_bpf_func;
 	int err, num_exentries;
+	bool main;
 
-	for (i = 0, insn = prog->insnsi; i < prog->len; i++, insn++) {
-		if (!bpf_pseudo_func(insn) && !bpf_pseudo_call(insn))
-			continue;
-
-		/* Upon error here we cannot fall back to interpreter but
-		 * need a hard reject of the program. Thus -EFAULT is
-		 * propagated in any case.
-		 */
-		subprog = bpf_find_subprog(env, i + insn->imm + 1);
-		if (verifier_bug_if(subprog < 0, env, "No program to jit at insn %d",
-				    i + insn->imm + 1))
-			return -EFAULT;
-		/* temporarily remember subprog id inside insn instead of
-		 * aux_data, since next loop will split up all insns into funcs
-		 */
-		insn->off = subprog;
-		/* remember original imm in case JIT fails and fallback
-		 * to interpreter will be needed
-		 */
-		env->insn_aux_data[i].call_imm = insn->imm;
-		/* point imm to __bpf_call_base+1 from JITs point of view */
-		insn->imm = 1;
-		if (bpf_pseudo_func(insn)) {
-#if defined(MODULES_VADDR)
-			u64 addr = MODULES_VADDR;
-#else
-			u64 addr = VMALLOC_START;
-#endif
-			/* jit (e.g. x86_64) may emit fewer instructions
-			 * if it learns a u32 imm is the same as a u64 imm.
-			 * Set close enough to possible prog address.
-			 */
-			insn[0].imm = (u32)addr;
-			insn[1].imm = addr >> 32;
-		}
-	}
+	prog->aux->uses_arena_insns = bpf_prog_has_arena_insns(prog);
 
 	err = bpf_prog_alloc_jited_linfo(prog);
 	if (err)
-		goto out_undo_insn;
+		goto out_done;
 
 	err = -ENOMEM;
-	func = kzalloc_objs(prog, env->subprog_cnt);
+	func = kvzalloc_objs(prog, env->subprog_cnt, BPF_VERIFIER_GFP);
 	if (!func)
-		goto out_undo_insn;
+		goto out_done;
 
 	for (i = 0; i < env->subprog_cnt; i++) {
 		subprog_start = subprog_end;
 		subprog_end = env->subprog_info[i + 1].start;
 
 		len = subprog_end - subprog_start;
+		err = -ENOMEM;
 		/* bpf_prog_run() doesn't call subprogs directly,
 		 * hence main prog stats include the runtime of subprogs.
 		 * subprogs don't have IDs and not reachable via prog_get_next_id
 		 * func[i]->stats will never be accessed and stays NULL
 		 */
-		func[i] = bpf_prog_alloc_no_stats(bpf_prog_size(len), GFP_USER);
+		func[i] = bpf_prog_alloc_no_stats(bpf_prog_size(len), GFP_USER | BPF_GFP_MAYFAIL);
 		if (!func[i])
 			goto out_free;
 		memcpy(func[i]->insnsi, &prog->insnsi[subprog_start],
 		       len * sizeof(struct bpf_insn));
+		main = env->subprog_info[i].main;
 		func[i]->type = prog->type;
 		func[i]->len = len;
-		if (bpf_prog_calc_tag(func[i]))
+		for (j = 0, insn = func[i]->insnsi; j < len; j++, insn++) {
+			if (!bpf_pseudo_func(insn) && !bpf_pseudo_call(insn))
+				continue;
+			/* a hard reject, there is no fall back to the interpreter */
+			subprog = insn_callee(env, subprog_start + j);
+			if (verifier_bug_if(subprog < 0, env, "No program to jit at insn %d",
+					    subprog_start + j)) {
+				err = -EFAULT;
+				goto out_free;
+			}
+			/* JITs take the address from aux->func[] in the last pass */
+			insn->imm = subprog;
+			if (bpf_pseudo_func(insn)) {
+#if defined(MODULES_VADDR)
+				u64 addr = MODULES_VADDR;
+#else
+				u64 addr = VMALLOC_START;
+#endif
+				/* jit (e.g. x86_64) may emit fewer instructions
+				 * if it learns a u32 imm is the same as a u64 imm.
+				 * Set close enough to possible prog address.
+				 */
+				insn[0].imm = (u32)addr;
+				insn[1].imm = addr >> 32;
+			}
+		}
+		if (i && main)
+			memcpy(func[i]->digest, prog->digest, sizeof(prog->digest));
+		else if (bpf_prog_calc_tag(func[i]))
 			goto out_free;
 		func[i]->is_func = 1;
 		func[i]->sleepable = prog->sleepable;
 		func[i]->blinded = prog->blinded;
 		func[i]->aux->func_idx = i;
+		func[i]->aux->is_entry = i && main;
+		func[i]->aux->async_cb = env->subprog_info[i].is_async_cb;
 		/* Below members will be freed only at prog->aux */
 		func[i]->aux->btf = prog->aux->btf;
 		func[i]->aux->subprog_start = subprog_start;
@@ -1433,6 +2359,7 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 
 		func[i]->aux->name[0] = 'F';
 		func[i]->aux->stack_depth = env->subprog_info[i].stack_depth;
+		func[i]->aux->may_goto_in_reg = env->subprog_info[i].may_goto_in_reg;
 		if (env->subprog_info[i].priv_stack_mode == PRIV_STACK_ADAPTIVE)
 			func[i]->aux->jits_use_priv_stack = true;
 
@@ -1445,9 +2372,14 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 		func[i]->aux->jited_linfo = prog->aux->jited_linfo;
 		func[i]->aux->linfo_idx = env->subprog_info[i].linfo_idx;
 		func[i]->aux->arena = prog->aux->arena;
+		func[i]->aux->arena_stack_size = prog->aux->arena_stack_size;
+		func[i]->aux->arena_stack_entry = env->subprog_info[i].arena_stack_entry;
 		func[i]->aux->uses_arena_insns = bpf_prog_has_arena_insns(func[i]);
-		func[i]->aux->used_maps = env->used_maps;
-		func[i]->aux->used_map_cnt = env->used_map_cnt;
+		/* callx, helpers and kfuncs call nothing but subprogs with addr_taken */
+		func[i]->aux->direct_calls_only = !main && !env->subprog_info[i].addr_taken &&
+						  !env->subprog_info[i].is_exception_cb;
+		func[i]->aux->used_maps = env->insn_array_maps;
+		func[i]->aux->used_map_cnt = env->insn_array_map_cnt;
 		num_exentries = 0;
 		insn = func[i]->insnsi;
 		for (j = 0; j < func[i]->len; j++, insn++) {
@@ -1464,24 +2396,26 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 			if (BPF_CLASS(insn->code) == BPF_STX &&
 			     BPF_MODE(insn->code) == BPF_PROBE_ATOMIC)
 				num_exentries++;
-			if (bpf_is_unwind_goto(insn))
+			if (bpf_is_pad_goto(insn))
 				num_exentries++;
 		}
 		func[i]->aux->num_exentries = num_exentries;
 		func[i]->aux->tail_call_reachable = env->subprog_info[i].tail_call_reachable;
-		func[i]->aux->exception_cb = env->subprog_info[i].is_exception_cb;
 		func[i]->aux->changes_pkt_data = env->subprog_info[i].changes_pkt_data;
 		func[i]->aux->might_sleep = env->subprog_info[i].might_sleep;
-		func[i]->aux->can_unwind = env->subprog_info[i].can_unwind;
+		/* bpf_check_attach_target() asks whether it can unwind, not with which insn */
+		func[i]->aux->can_unwind = env->subprog_info[i].can_unwind ||
+					   env->subprog_info[i].can_cancel;
+		func[i]->aux->in_recursion = env->subprog_info[i].in_recursion;
 		func[i]->aux->token = prog->aux->token;
-		if (!i)
-			func[i]->aux->exception_boundary = env->seen_exception;
 		func[i] = bpf_int_jit_compile(env, func[i]);
 		if (!func[i]->jited) {
 			err = -ENOTSUPP;
 			goto out_free;
 		}
-		cond_resched();
+		err = -EINTR;
+		if (bpf_must_abort())
+			goto out_free;
 	}
 
 	/* at this point all bpf functions were successfully JITed
@@ -1491,32 +2425,20 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 	for (i = 0; i < env->subprog_cnt; i++) {
 		insn = func[i]->insnsi;
 		for (j = 0; j < func[i]->len; j++, insn++) {
-			if (bpf_pseudo_func(insn)) {
-				subprog = insn->off;
-				insn[0].imm = (u32)(long)func[subprog]->bpf_func;
-				insn[1].imm = ((u64)(long)func[subprog]->bpf_func) >> 32;
+			if (!bpf_pseudo_func(insn))
 				continue;
-			}
-			if (!bpf_pseudo_call(insn))
-				continue;
-			subprog = insn->off;
-			insn->imm = BPF_CALL_IMM(func[subprog]->bpf_func);
+			subprog = insn_callee(env, func[i]->aux->subprog_start + j);
+			insn[0].imm = (u32)(long)func[subprog]->bpf_func;
+			insn[1].imm = ((u64)(long)func[subprog]->bpf_func) >> 32;
 		}
 
 		/* we use the aux data to keep a list of the start addresses
 		 * of the JITed images for each function in the program
 		 *
-		 * for some architectures, such as powerpc64, the imm field
-		 * might not be large enough to hold the offset of the start
-		 * address of the callee's JITed image from __bpf_call_base
-		 *
-		 * in such cases, we can lookup the start address of a callee
-		 * by using its subprog id, available from the off field of
-		 * the call instruction, as an index for this list
+		 * the imm field of a call has the subprog id, an index for this list
 		 */
 		func[i]->aux->func = func;
-		func[i]->aux->func_cnt = env->subprog_cnt - env->hidden_subprog_cnt;
-		func[i]->aux->real_func_cnt = env->subprog_cnt;
+		func[i]->aux->func_cnt = env->subprog_cnt;
 	}
 	for (i = 0; i < env->subprog_cnt; i++) {
 		old_bpf_func = func[i]->bpf_func;
@@ -1526,7 +2448,9 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 			err = -ENOTSUPP;
 			goto out_free;
 		}
-		cond_resched();
+		err = -EINTR;
+		if (bpf_must_abort())
+			goto out_free;
 	}
 
 	/* the addresses of all functions are final */
@@ -1560,19 +2484,9 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 	 * prog consistent for later dump requests, so they can
 	 * later look the same as if they were interpreted only.
 	 */
-	for (i = 0, insn = prog->insnsi; i < prog->len; i++, insn++) {
-		if (bpf_pseudo_func(insn)) {
-			insn[0].imm = env->insn_aux_data[i].call_imm;
-			insn[1].imm = insn->off;
-			insn->off = 0;
-			continue;
-		}
-		if (!bpf_pseudo_call(insn))
-			continue;
-		insn->imm = env->insn_aux_data[i].call_imm;
-		subprog = bpf_find_subprog(env, i + insn->imm + 1);
-		insn->off = subprog;
-	}
+	for (i = 0, insn = prog->insnsi; i < prog->len; i++, insn++)
+		if (bpf_pseudo_func(insn))
+			insn[1].imm = insn_callee(env, i);
 
 	prog->jited = 1;
 	prog->bpf_func = func[0]->bpf_func;
@@ -1582,12 +2496,10 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 	prog->aux->ksym.fp_start = func[0]->aux->ksym.fp_start;
 	prog->aux->ksym.fp_end = func[0]->aux->ksym.fp_end;
 	prog->aux->ksym.fp_ret = func[0]->aux->ksym.fp_ret;
+	prog->aux->fault_pad = func[0]->aux->fault_pad;
 	prog->aux->func = func;
-	prog->aux->func_cnt = env->subprog_cnt - env->hidden_subprog_cnt;
-	prog->aux->real_func_cnt = env->subprog_cnt;
-	prog->aux->bpf_exception_cb = (void *)func[env->exception_callback_subprog]->bpf_func;
-	prog->aux->exception_boundary = func[0]->aux->exception_boundary;
-	prog->aux->stack_arg_sp_adjust = func[0]->aux->stack_arg_sp_adjust;
+	prog->aux->func_cnt = env->subprog_cnt;
+	prog->aux->exception_callback_subprog = env->exception_callback_subprog;
 	bpf_prog_jit_attempt_done(prog);
 	return 0;
 out_free:
@@ -1609,17 +2521,16 @@ out_free:
 		func[i]->aux->poke_tab = NULL;
 		bpf_jit_free(func[i]);
 	}
-	kfree(func);
-out_undo_insn:
+	kvfree(func);
+out_done:
 	bpf_prog_jit_attempt_done(prog);
 	return err;
 }
 
 int bpf_jit_subprogs(struct bpf_verifier_env *env)
 {
-	int err, i;
+	int err;
 	bool blinded = false;
-	struct bpf_insn *insn;
 	struct bpf_prog *prog, *orig_prog;
 	u32 *orig_subprog_starts;
 
@@ -1655,28 +2566,11 @@ int bpf_jit_subprogs(struct bpf_verifier_env *env)
 	return 0;
 
 out_jit_err:
-	if (blinded) {
-		bpf_jit_prog_release_other(orig_prog, prog);
-		/* roll back to the clean original prog */
-		prog = env->prog = orig_prog;
-		goto out_restore;
-	} else {
-		if (err != -EFAULT) {
-			/*
-			 * We will fall back to interpreter mode when err is not -EFAULT, before
-			 * that, insn->off and insn->imm should be restored to their original
-			 * values since they were modified by jit_subprogs.
-			 */
-			for (i = 0, insn = prog->insnsi; i < prog->len; i++, insn++) {
-				if (!bpf_pseudo_call(insn))
-					continue;
-				insn->off = 0;
-				insn->imm = env->insn_aux_data[i].call_imm;
-			}
-		}
+	if (!blinded)
 		goto out_cleanup;
-	}
-
+	bpf_jit_prog_release_other(orig_prog, prog);
+	/* roll back to the clean original prog */
+	prog = env->prog = orig_prog;
 out_restore:
 	bpf_restore_subprog_starts(env, orig_subprog_starts);
 	kvfree(orig_subprog_starts);
@@ -1687,33 +2581,123 @@ out_cleanup:
 	return err;
 }
 
+/* Is @insn a load, a store or an atomic insn in arena? The native code of these can fault. */
+static bool is_arena_access(const struct bpf_insn *insn)
+{
+	u8 class = BPF_CLASS(insn->code), mode = BPF_MODE(insn->code);
+
+	if (class == BPF_LDX)
+		return mode == BPF_PROBE_MEM32 || mode == BPF_PROBE_MEM32SX;
+	if (class == BPF_ST)
+		return mode == BPF_PROBE_MEM32;
+	return class == BPF_STX && (mode == BPF_PROBE_MEM32 || mode == BPF_PROBE_ATOMIC);
+}
+
+/* Is @insn a call of any kind? Its callee returns to the insn after it. */
+static bool is_call(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_JMP | BPF_CALL) || bpf_is_callx(insn);
+}
+
+/* A call or an access to arena: the exception table can have an entry for the end of the insn */
+static bool can_have_unwind_goto(const struct bpf_insn *insn)
+{
+	return is_call(insn) || is_arena_access(insn);
+}
+
+/*
+ * Is @insn a jump with an offset, see bpf_jmp_offset()? That includes may_goto, unwind_goto and
+ * cancel_goto, but not gotox and the tail call insn of bpf_do_misc_fixups(), which have none.
+ */
+static bool insn_goes_to(const struct bpf_insn *insn)
+{
+	u8 class = BPF_CLASS(insn->code), op = BPF_OP(insn->code);
+
+	if (class != BPF_JMP && class != BPF_JMP32)
+		return false;
+	return op != BPF_CALL && op != BPF_EXIT && op != BPF_TAIL_CALL &&
+	       !(op == BPF_JA && BPF_SRC(insn->code) == BPF_X);
+}
+
+/*
+ * Check unwind_goto and cancel_goto once the insns are final. A JIT makes each an exception table
+ * entry that is keyed at the end of the insn before it. If a pass put an insn between the two,
+ * unwind_exit or cancel_exit of a callee would find no entry, and a fault in an access to arena
+ * would be skipped without a warning. So it is a verifier bug unless:
+ *   - unwind_goto follows a call or an access to arena, and cancel_goto follows a call or the
+ *     unwind_goto of a call.
+ *   - A call or an access that the verifier gave one of the two still has it. An insn that a pass
+ *     replaced is not checked: the inlined bpf_loop() has gotos of its own.
+ *   - cancel_exit is not in the main program, which the kernel calls.
+ *   - No unwind_goto or cancel_goto jumps to one of the two, and no jump leads to a cancel_goto
+ *     after an unwind_goto. A JIT may emit a landing where the insn is, which redoes the code
+ *     after the native call, and a jump to it would run that code twice.
+ */
+int bpf_check_unwind_gotos(struct bpf_verifier_env *env)
+{
+	const struct bpf_insn *insns = env->prog->insnsi, *insn = insns;
+	int i, to, len = env->prog->len;
+	bool bad;
+
+	for (i = 0; i < len; i++, insn++) {
+		if (insn_goes_to(insn)) {
+			to = i + 1 + bpf_jmp_offset(insn);
+			bad = to < 0 || to >= len;
+			if (!bad && bpf_is_pad_goto(insn))
+				bad = bpf_is_pad_goto(&insns[to]);
+			else if (!bad)
+				bad = to && bpf_is_cancel_goto(&insns[to]) &&
+				      bpf_is_unwind_goto(&insns[to - 1]);
+			if (verifier_bug_if(bad, env,
+					    "insn %d goes to unwind_goto or cancel_goto at insn %d",
+					    i, to))
+				return -EFAULT;
+		}
+		if (bpf_is_unwind_goto(insn) &&
+		    verifier_bug_if(!i || !can_have_unwind_goto(insn - 1), env,
+				    "unwind_goto at insn %d follows no call and no access to arena",
+				    i))
+			return -EFAULT;
+		if (bpf_is_cancel_goto(insn) &&
+		    verifier_bug_if(!i || !(is_call(insn - 1) ||
+					    (i > 1 && bpf_is_unwind_goto(insn - 1) &&
+					     is_call(insn - 2))), env,
+				    "cancel_goto at insn %d follows no call", i))
+			return -EFAULT;
+		if (bpf_is_cancel_exit(insn) &&
+		    verifier_bug_if(bpf_find_containing_subprog(env, i)->main, env,
+				    "cancel_exit at insn %d of the main program", i))
+			return -EFAULT;
+		if (env->insn_aux_data[i].unwind_goto_follows && can_have_unwind_goto(insn) &&
+		    verifier_bug_if(i + 1 == len || !bpf_is_unwind_goto(insn + 1), env,
+				    "insn %d has lost its unwind_goto", i))
+			return -EFAULT;
+		if (env->insn_aux_data[i].cancel_goto_follows && is_call(insn) &&
+		    verifier_bug_if(i + 1 == len ||
+				    !(bpf_is_cancel_goto(insn + 1) ||
+				      (bpf_is_unwind_goto(insn + 1) && i + 2 < len &&
+				       bpf_is_cancel_goto(insn + 2))), env,
+				    "insn %d has lost its cancel_goto", i))
+			return -EFAULT;
+	}
+	return 0;
+}
+
 int bpf_fixup_call_args(struct bpf_verifier_env *env)
 {
 #ifndef CONFIG_BPF_JIT_ALWAYS_ON
 	struct bpf_prog *prog = env->prog;
 	struct bpf_insn *insn = prog->insnsi;
-	int depth;
+	int i, depth;
 #endif
-	int i, err = 0;
-
-	for (i = 0; i < env->subprog_cnt; i++) {
-		struct bpf_subprog_info *subprog = &env->subprog_info[i];
-		u16 outgoing = subprog->stack_arg_cnt - bpf_in_stack_arg_cnt(subprog);
-
-		if (subprog->max_out_stack_arg_cnt > outgoing) {
-			verbose(env,
-				"func#%d writes %u stack arg slots, but calls only require %u\n",
-				i, subprog->max_out_stack_arg_cnt, outgoing);
-			return -EINVAL;
-		}
-	}
+	int err = 0;
 
 	if (env->prog->jit_requested &&
 	    !bpf_prog_is_offloaded(env->prog->aux)) {
 		err = bpf_jit_subprogs(env);
 		if (err == 0)
 			return 0;
-		if (err == -EFAULT || err == -EINTR)
+		if (err == -EFAULT || err == -EINTR || err == -ENOMEM)
 			return err;
 	}
 #ifndef CONFIG_BPF_JIT_ALWAYS_ON
@@ -1722,7 +2706,7 @@ int bpf_fixup_call_args(struct bpf_verifier_env *env)
 		return -EINVAL;
 	}
 	for (i = 0; i < env->subprog_cnt; i++) {
-		if (bpf_in_stack_arg_cnt(&env->subprog_info[i])) {
+		if (env->subprog_info[i].stack_arg_cnt) {
 			verbose(env, "stack args are not supported in non-JITed programs\n");
 			return -EINVAL;
 		}
@@ -1760,102 +2744,445 @@ int bpf_fixup_call_args(struct bpf_verifier_env *env)
 	return err;
 }
 
-/* The function requires that first instruction in 'patch' is insnsi[prog->len - 1] */
-static int add_hidden_subprog(struct bpf_verifier_env *env, struct bpf_insn *patch, int len)
-{
-	struct bpf_subprog_info *info = env->subprog_info;
-	int cnt = env->subprog_cnt;
-	struct bpf_prog *prog;
+/*
+ * Timed may_goto for a JIT without bpf_jit_supports_may_goto_insn(). The state of the invocation
+ * is in current->bpf_may_goto_state all the time. The JIT inlines the call that gets the task,
+ * which writes R0 only. Constant blinding of 'r0 += imm' uses AX, so the address of the state is
+ * computed before the state is loaded into AX.
+ */
+#define CALL_GET_CURRENT_TASK	\
+	BPF_RAW_INSN(BPF_JMP | BPF_CALL, 0, 0, 0, BPF_FUNC_get_current_task)
+#define ADD_MAY_GOTO_STATE_OFF	\
+	BPF_ALU64_IMM(BPF_ADD, BPF_REG_0, offsetof(struct task_struct, bpf_may_goto_state))
 
-	/* We only reserve one slot for hidden subprogs in subprog_info. */
-	if (env->hidden_subprog_cnt) {
-		verifier_bug(env, "only one hidden subprog supported");
-		return -EFAULT;
+/*
+ * Main prog @sub saves the state that it finds in the task, inits its own and restores the saved
+ * one at each exit. A tail call can fall through: swap the two before it and after it.
+ */
+static int insert_may_goto_save_restore(struct bpf_verifier_env *env,
+					struct bpf_subprog_info *sub)
+{
+	int i, err, off = -(round_up(sub->stack_depth, 8) + 8);
+	/* R0 is dead at the entry */
+	const struct bpf_insn prologue[] = {
+		CALL_GET_CURRENT_TASK,
+		ADD_MAY_GOTO_STATE_OFF,
+		BPF_LDX_MEM(BPF_DW, BPF_REG_AX, BPF_REG_0, 0),
+		BPF_STX_MEM(BPF_DW, BPF_REG_FP, BPF_REG_AX, off),
+		BPF_MOV64_IMM(BPF_REG_AX, BPF_MAY_GOTO_INIT_STATE >> BPF_MAY_GOTO_CNT_SHIFT),
+		BPF_ALU64_IMM(BPF_LSH, BPF_REG_AX, BPF_MAY_GOTO_CNT_SHIFT),
+		BPF_STX_MEM(BPF_DW, BPF_REG_0, BPF_REG_AX, 0),
+	};
+	/* R4 and R5 are dead at exit and around a tail call */
+	struct bpf_insn swap[] = {
+		BPF_MOV64_REG(BPF_REG_4, BPF_REG_0),
+		CALL_GET_CURRENT_TASK,
+		ADD_MAY_GOTO_STATE_OFF,
+		BPF_LDX_MEM(BPF_DW, BPF_REG_5, BPF_REG_0, 0),
+		BPF_LDX_MEM(BPF_DW, BPF_REG_AX, BPF_REG_FP, off),
+		BPF_STX_MEM(BPF_DW, BPF_REG_FP, BPF_REG_5, off),
+		BPF_STX_MEM(BPF_DW, BPF_REG_0, BPF_REG_AX, 0),
+		BPF_MOV64_REG(BPF_REG_0, BPF_REG_4),
+		{},
+	};
+	const int n = ARRAY_SIZE(swap) - 1;
+
+	sub->stack_depth = -off;
+	/* jumps to the first insn of the subprog skip the prologue */
+	err = bpf_patch_list_insert(env, sub->start, prologue, ARRAY_SIZE(prologue));
+	for (i = sub->start; i < sub[1].start && !err; i++) {
+		swap[n] = env->prog->insnsi[i];
+		if (swap[n].code != (BPF_JMP | BPF_EXIT) &&
+		    swap[n].code != (BPF_JMP | BPF_TAIL_CALL))
+			continue;
+		err = PTR_ERR_OR_ZERO(bpf_patch_list_add(env, i, swap, n + 1));
+		if (!err && swap[n].code == (BPF_JMP | BPF_TAIL_CALL))
+			err = bpf_patch_list_append(env, i, swap, n);
 	}
-	/* We're not patching any existing instruction, just appending the new
-	 * ones for the hidden subprog. Hence all of the adjustment operations
-	 * in bpf_patch_insn_data are no-ops.
-	 */
-	prog = bpf_patch_insn_data(env, env->prog->len - 1, patch, len);
-	if (!prog)
-		return -ENOMEM;
-	env->prog = prog;
-	info[cnt + 1].start = info[cnt].start;
-	info[cnt].start = prog->len - len + 1;
-	/* The patch ends with the exit. */
-	info[cnt].exit_idx = prog->len - 1;
-	env->subprog_cnt++;
-	env->hidden_subprog_cnt++;
+	return err;
+}
+
+/* Only bpf_loop() or bpf_for_each_map_elem() call it. Their loop ends when it returns 1. */
+static bool is_loop_cb_only(const struct bpf_subprog_info *sub)
+{
+	return !sub->main && sub->is_loop_cb && !sub->is_called && !sub->is_other_cb &&
+	       !sub->is_async_cb;
+}
+
+/* Each bpf_loop() that calls it was inlined, so the calls are direct */
+static bool is_inlined_loop_cb(const struct bpf_subprog_info *sub)
+{
+	return sub->is_loop_cb && !sub->called_by_kernel && !sub->is_async_cb;
+}
+
+/* callx or a helper can call it. A call of an async callback is an invocation of its own. */
+static bool is_indirect_callee(const struct bpf_subprog_info *sub)
+{
+	return sub->addr_taken && (!is_inlined_loop_cb(sub) || sub->via_callx) &&
+	       (!sub->is_async_cb || sub->via_callx || sub->is_loop_cb || sub->is_other_cb);
+}
+
+/* Marks of the call graph of bpf_insert_may_goto_spills() */
+enum {
+	MAY_GOTO_MOD		= BIT(0), /* it or a callee writes the state */
+	MAY_GOTO_REF		= BIT(1), /* it or a callee tests BPF_MAY_GOTO_EXPIRED at entry */
+	MAY_GOTO_MOD_REF	= MAY_GOTO_MOD | MAY_GOTO_REF,
+	MAY_GOTO_SPILLS		= BIT(2), /* it or a callee spills the state to the task */
+	MAY_GOTO_ARG_IN_TASK	= BIT(3), /* the state is passed and returned in the task */
+};
+
+/* What the callee of insn @i does to the state in current->bpf_may_goto_state */
+static u16 task_slot_mod_ref(struct bpf_verifier_env *env, struct bpf_call_graph *cg, int i)
+{
+	const struct bpf_insn_aux_data *aux = &env->insn_aux_data[i];
+	struct bpf_insn *insn = &env->prog->insnsi[i];
+	u16 callee = 0;
+
+	if (aux->may_dump_stack)
+		return MAY_GOTO_MOD;
+	if (bpf_pseudo_call(insn))
+		callee = cg->marks[insn_callee(env, i)];
+	else if (bpf_is_callx(insn) || aux->calls_sync_cb)
+		callee = cg->marks[env->subprog_cnt];
+	return callee & MAY_GOTO_ARG_IN_TASK ? callee & MAY_GOTO_MOD_REF : 0;
+}
+
+/*
+ * Build the call graph and find the functions that modify or read the state. The last node stands
+ * for indirect calls: callx and helpers call it, it calls each subprog whose address is taken.
+ */
+static int mark_may_goto_mod_ref(struct bpf_verifier_env *env, struct bpf_call_graph *cg)
+{
+	struct bpf_subprog_info *si = env->subprog_info;
+	int i, s, indirect = env->subprog_cnt, err = 0;
+
+	for (s = 0; s < env->subprog_cnt; s++) {
+		cg->marks[s] = is_loop_cb_only(&si[s]) ? MAY_GOTO_REF : 0;
+		/* a direct call passes the state in the register: MOD keeps it there */
+		if (cg->marks[s] && is_inlined_loop_cb(&si[s]))
+			cg->marks[s] |= MAY_GOTO_MOD;
+		for (i = si[s].start; i < si[s + 1].start; i++) {
+			const struct bpf_insn_aux_data *aux = &env->insn_aux_data[i];
+			struct bpf_insn *insn = &env->prog->insnsi[i];
+
+			if (verifier_bug_if((aux->calls_sync_cb || aux->may_dump_stack) &&
+					    !is_call(insn), env, "insn %d is no call", i))
+				return -EFAULT;
+			if (bpf_pseudo_call(insn))
+				err = bpf_call_graph_add(cg, s, insn_callee(env, i));
+			else if (bpf_is_callx(insn) || aux->calls_sync_cb)
+				err = bpf_call_graph_add(cg, s, indirect);
+			if (err)
+				return err;
+			/* A report clears the count. So does a fault in arena that is skipped. */
+			if (insn_is_jit_may_goto(insn) || aux->may_dump_stack ||
+			    (is_arena_access(insn) && !aux->fault_unwinds &&
+			     !bpf_is_unwind_goto(insn + 1)))
+				cg->marks[s] |= MAY_GOTO_MOD;
+		}
+	}
+	for (s = 0; s < env->subprog_cnt && !err; s++)
+		if (is_indirect_callee(&si[s]))
+			err = bpf_call_graph_add(cg, indirect, s);
+	if (err)
+		return err;
+	bpf_call_graph_sort(cg, 0);
+	bpf_call_graph_mark_callers(cg, MAY_GOTO_MOD_REF, 0);
 	return 0;
 }
 
-/*
- * Expand may_goto: load the count from the stack, jump to the target of
- * may_goto when it is zero, then the tail that updates the count.
- * Use gotol when the target is too far for 16-bit offset of a conditional jump.
- */
-static int may_goto_expand(struct bpf_insn *insn_buf, int off, int stack_off,
-			   const struct bpf_insn *tail, int tail_cnt)
+/* Pick the calling convention of each function, and find the callers that have to spill for it */
+static void mark_may_goto_call_conv(struct bpf_verifier_env *env, struct bpf_call_graph *cg)
 {
-	int cnt = 0;
+	struct bpf_subprog_info *si = env->subprog_info;
+	int i, s, indirect = env->subprog_cnt;
+	bool tail_call_reachable = false;
 
-	/* Forward jump has to step over the tail */
-	off = off >= 0 ? off + tail_cnt : off - 1;
+	/* The target of a tail call need not preserve the register */
+	for (s = 0; s < env->subprog_cnt; s++)
+		tail_call_reachable |= si[s].tail_call_reachable;
+	/* All targets of indirect calls have one convention */
+	for (s = 0; s < env->subprog_cnt; s++)
+		if (tail_call_reachable ||
+		    (is_indirect_callee(&si[s]) && si[s].is_cb && !is_inlined_loop_cb(&si[s]) &&
+		     cg->marks[s] & MAY_GOTO_MOD_REF))
+			cg->marks[indirect] |= MAY_GOTO_ARG_IN_TASK;
+	for (s = 0; s < env->subprog_cnt; s++)
+		if (tail_call_reachable || (si[s].is_cb && !is_inlined_loop_cb(&si[s])) ||
+		    (is_indirect_callee(&si[s]) && cg->marks[indirect] & MAY_GOTO_ARG_IN_TASK))
+			cg->marks[s] |= MAY_GOTO_ARG_IN_TASK;
+	for (s = 0; s < env->subprog_cnt; s++)
+		for (i = si[s].start; i < si[s + 1].start; i++)
+			if (task_slot_mod_ref(env, cg, i))
+				cg->marks[s] |= MAY_GOTO_SPILLS;
+	bpf_call_graph_mark_callers(cg, MAY_GOTO_SPILLS, 0);
+}
 
-	insn_buf[cnt++] = BPF_LDX_MEM(BPF_DW, BPF_REG_AX, BPF_REG_10, stack_off);
-	if (off == (s16)off) {
-		insn_buf[cnt++] = BPF_JMP_IMM(BPF_JEQ, BPF_REG_AX, 0, off);
-	} else {
-		insn_buf[cnt++] = BPF_JMP_IMM(BPF_JNE, BPF_REG_AX, 0, 1);
-		insn_buf[cnt++] = BPF_JMP32_A(off >= 0 ? off : off - 1);
+static int insert_subprog_may_goto_spills(struct bpf_verifier_env *env,
+					  struct bpf_call_graph *cg, int s)
+{
+	struct bpf_subprog_info *sub = &env->subprog_info[s];
+	struct bpf_insn prologue[6], epilogue = {}, patch[2];
+	u16 marks = cg->marks[s], callee;
+	int i, cnt = 0, err;
+
+	/* a callback that only tests BPF_MAY_GOTO_EXPIRED reads it from the task */
+	sub->may_goto_in_reg = sub->main || marks & (MAY_GOTO_MOD | MAY_GOTO_SPILLS);
+
+	if (sub->main && marks & MAY_GOTO_SPILLS) {
+		sub->stack_depth = round_up(sub->stack_depth, 8) + 8;
+		prologue[cnt++] = BPF_MAY_GOTO_SAVE_INSN(-sub->stack_depth);
+		epilogue = BPF_MAY_GOTO_RESTORE_INSN(-sub->stack_depth);
 	}
-	memcpy(insn_buf + cnt, tail, tail_cnt * sizeof(*tail));
-	return cnt + tail_cnt;
+	if (sub->main) {
+		prologue[cnt++] = BPF_MAY_GOTO_MOV(INIT, BPF_REG_AX);
+	} else if (sub->may_goto_in_reg && marks & MAY_GOTO_ARG_IN_TASK) {
+		prologue[cnt++] = BPF_MAY_GOTO_MOV(FILL, BPF_REG_AX);
+		epilogue = BPF_MAY_GOTO_MOV(SPILL, BPF_REG_AX);
+	}
+	/* The time is up: return 1, see the same check in bpf_do_misc_fixups() */
+	if (is_loop_cb_only(sub)) {
+		prologue[cnt++] = sub->may_goto_in_reg ? BPF_MAY_GOTO_MOV(READ, BPF_REG_0) :
+							 BPF_MAY_GOTO_MOV(FILL, BPF_REG_0);
+		prologue[cnt++] = BPF_ALU64_IMM(BPF_AND, BPF_REG_0, BPF_MAY_GOTO_EXPIRED);
+		prologue[cnt++] = BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0, 1);
+		prologue[cnt++] = BPF_EXIT_INSN();
+	}
+	/* jumps to the first insn of the subprog skip the prologue */
+	err = cnt ? bpf_patch_list_insert(env, sub->start, prologue, cnt) : 0;
+
+	for (i = sub->start; i < sub[1].start && !err; i++) {
+		patch[1] = env->prog->insnsi[i];
+		callee = sub->may_goto_in_reg ? task_slot_mod_ref(env, cg, i) : 0;
+		if (callee & MAY_GOTO_MOD)
+			patch[0] = BPF_MAY_GOTO_MOV(SPILL_CALL, BPF_REG_AX);
+		else if (callee)
+			patch[0] = BPF_MAY_GOTO_MOV(SPILL, BPF_REG_AX);
+		else if (epilogue.code && (patch[1].code == (BPF_JMP | BPF_EXIT) ||
+					   patch[1].code == (BPF_JMP | BPF_TAIL_CALL)))
+			patch[0] = epilogue;
+		else
+			continue;
+		err = PTR_ERR_OR_ZERO(bpf_patch_list_add(env, i, patch, 2));
+	}
+	return err;
 }
 
 /*
- * Timed may_goto. All may_goto of a prog use one count and one timestamp: per-cpu memory of the
- * prog, set in the first insns of the main prog, and by the callers of async callbacks.
- * @reg holds the address. It is a register that is dead at the may_goto, or R0 that is saved at
- * @save_off in the stack.
+ * The state of may_goto is a hidden argument and return value of BPF functions, in a cpu register.
+ * Helpers and kfuncs don't pass it to their callbacks, so it goes through a slot in the task:
+ *
+ *   main: save; init                          cb: fill
+ *         spill                                   may_goto
+ *         call bpf_for_each_map_elem(cb)          spill
+ *         fill                                    exit
+ *         restore; exit
+ *
+ * The main prog saves and restores the slot, so invocations nest. A call gets no spill when the
+ * callee doesn't touch the state, and no fill when the callee doesn't modify it.
  */
-static int may_goto_expand_timed(struct bpf_insn *insn_buf, int off,
-				 struct bpf_timed_may_goto __percpu *tmg, int reg, int save_off)
+static int bpf_insert_may_goto_spills(struct bpf_verifier_env *env)
 {
-	struct bpf_insn ld_tmg[] = { BPF_LD_IMM64(reg, (__force unsigned long)tmg) };
-	int cnt = 0, jmp, tail_cnt = save_off ? 6 : 5;
+	struct bpf_call_graph cg;
+	int s, err;
 
-	if (save_off)
-		insn_buf[cnt++] = BPF_STX_MEM(BPF_DW, BPF_REG_10, reg, save_off);
-	insn_buf[cnt++] = ld_tmg[0];
-	insn_buf[cnt++] = ld_tmg[1];
-	insn_buf[cnt++] = BPF_MOV64_PERCPU_REG(reg, reg);
-	insn_buf[cnt++] = BPF_LDX_MEM(BPF_DW, BPF_REG_AX, reg, 0);
-	if (save_off) {
-		insn_buf[cnt++] = BPF_JMP_IMM(BPF_JNE, BPF_REG_AX, 0, 2);
-		insn_buf[cnt++] = BPF_LDX_MEM(BPF_DW, reg, BPF_REG_10, save_off);
-		jmp = cnt++;
-		insn_buf[jmp] = BPF_JMP32_A(off >= 0 ? off + tail_cnt : off - jmp);
-	} else {
-		jmp = cnt;
-		off = off >= 0 ? off + tail_cnt : off - jmp;
-		if (off == (s16)off) {
-			insn_buf[cnt++] = BPF_JMP_IMM(BPF_JEQ, BPF_REG_AX, 0, off);
+	err = bpf_call_graph_init(&cg, env->subprog_cnt + 1) ?: mark_may_goto_mod_ref(env, &cg);
+	if (err)
+		goto out;
+	mark_may_goto_call_conv(env, &cg);
+	for (s = 0; s < env->subprog_cnt && !err; s++)
+		if (cg.marks[s] & MAY_GOTO_MOD_REF)
+			err = insert_subprog_may_goto_spills(env, &cg, s);
+	env->prog->aux->may_goto_in_reg = env->subprog_info[0].may_goto_in_reg;
+out:
+	bpf_call_graph_free(&cg);
+	return err;
+}
+
+#ifdef CONFIG_64BIT
+struct bpf_div_magic {
+	u64 m;		/* multiplier, sign extended for signed division */
+	int s;		/* shift of the high half of the product */
+	bool add;	/* multiplier has 65 bits, use the add sequence */
+};
+
+/*
+ * m and s with n / d == mulhu(n, m) >> s for 2 <= d < 2^64 and n below
+ * 2^(64 - lz), or (((n - t) >> 1) + t) >> (s - 1) with t = mulhu(n, m) when m
+ * needs 65 bits. Hacker's Delight, 2nd ed., figure 10-2.
+ */
+static void bpf_magic_udiv(u64 d, int lz, struct bpf_div_magic *mag)
+{
+	u64 mask = ~0ULL >> (lz & 63);
+	u64 nc, delta, q1, r1, q2, r2;
+	int p;
+
+	mag->add = false;
+	/* Largest value with nc mod d == d - 1 */
+	nc = mask - (mask % d + 1) % d;
+	p = 63;
+	q1 = (1ULL << 63) / nc;			/* 2^p / nc */
+	r1 = (1ULL << 63) - q1 * nc;		/* 2^p mod nc */
+	q2 = (~0ULL >> 1) / d;			/* (2^p - 1) / d */
+	r2 = (~0ULL >> 1) - q2 * d;		/* (2^p - 1) mod d */
+	do {
+		p++;
+		if (r1 >= nc - r1) {
+			q1 = 2 * q1 + 1;
+			r1 = 2 * r1 - nc;
 		} else {
-			insn_buf[cnt++] = BPF_JMP_IMM(BPF_JNE, BPF_REG_AX, 0, 1);
-			insn_buf[cnt++] = BPF_JMP32_A(off >= 0 ? off : off - 1);
+			q1 = 2 * q1;
+			r1 = 2 * r1;
+		}
+		if (r2 + 1 >= d - r2) {
+			if (q2 >= (~0ULL >> 1))
+				mag->add = true;
+			q2 = 2 * q2 + 1;
+			r2 = 2 * r2 + 1 - d;
+		} else {
+			if (q2 >= (1ULL << 63))
+				mag->add = true;
+			q2 = 2 * q2;
+			r2 = 2 * r2 + 1;
+		}
+		delta = d - 1 - r2;
+	} while (p < 128 && (q1 < delta || (q1 == delta && r1 == 0)));
+
+	mag->m = q2 + 1;
+	mag->s = p - 64;
+}
+
+/*
+ * m and s with n / d == q + (q >> 63), q = (mulhs(n, m) +- n) s>> s, for
+ * 2 <= |d| < 2^63, adding n for d > 0 and m < 0, subtracting it for d < 0 and
+ * m > 0. Hacker's Delight, 2nd ed., figure 10-1.
+ */
+static void bpf_magic_sdiv(s64 d, struct bpf_div_magic *mag)
+{
+	u64 ad = d < 0 ? -(u64)d : (u64)d;
+	u64 t, anc, delta, q1, r1, q2, r2;
+	int p;
+
+	t = (1ULL << 63) + (d < 0);
+	anc = t - 1 - t % ad;			/* |nc| */
+	p = 63;
+	q1 = (1ULL << 63) / anc;		/* 2^p / |nc| */
+	r1 = (1ULL << 63) - q1 * anc;		/* 2^p mod |nc| */
+	q2 = (1ULL << 63) / ad;			/* 2^p / |d| */
+	r2 = (1ULL << 63) - q2 * ad;		/* 2^p mod |d| */
+	do {
+		p++;
+		q1 = 2 * q1;
+		r1 = 2 * r1;
+		if (r1 >= anc) {
+			q1++;
+			r1 -= anc;
+		}
+		q2 = 2 * q2;
+		r2 = 2 * r2;
+		if (r2 >= ad) {
+			q2++;
+			r2 -= ad;
+		}
+		delta = ad - r2;
+	} while (q1 < delta || (q1 == delta && r1 == 0));
+
+	mag->m = q2 + 1;
+	if (d < 0)
+		mag->m = -mag->m;
+	mag->s = p - 64;
+	mag->add = false;
+}
+
+/*
+ * 64-bit dst /= imm and dst %= imm as a uhmul or shmul by the magic number
+ * with AX as scratch, into buf. Returns the count, or 0 to keep the division,
+ * as for smod and for umod by a divisor that needs the add sequence.
+ */
+static int div_by_const(const struct bpf_insn *insn, struct bpf_insn *buf)
+{
+	bool is_mod = BPF_OP(insn->code) == BPF_MOD;
+	bool is_signed = insn->off == 1;
+	u8 dst = insn->dst_reg, ax = BPF_REG_AX;
+	struct bpf_insn *p = buf;
+	struct bpf_div_magic mag;
+	s32 d = insn->imm;
+	int pre = 0;
+
+	if (is_signed) {
+		/* |d| >= 2, d == -1 is gone already */
+		if (is_mod || (d >= -1 && d <= 1))
+			return 0;
+		bpf_magic_sdiv(d, &mag);
+	} else {
+		/* d >= 2, a negative imm is a divisor above 2^63 */
+		if (d < 2)
+			return 0;
+		bpf_magic_udiv(d, 0, &mag);
+		if (mag.add && is_mod)
+			return 0;
+		/*
+		 * Shift the dividend by the trailing zeros of an even divisor
+		 * first, the magic number of the odd part then fits without
+		 * the add sequence.
+		 */
+		if (mag.add && !(d & 1)) {
+			pre = __ffs(d) & 31;
+			bpf_magic_udiv(d >> pre, pre, &mag);
+			if (mag.add)
+				return 0;
 		}
 	}
-	insn_buf[cnt++] = BPF_ALU64_IMM(BPF_SUB, BPF_REG_AX, 1);
-	insn_buf[cnt++] = BPF_JMP_IMM(BPF_JNE, BPF_REG_AX, 0, 2);
-	/* AX is the argument and the return value */
-	insn_buf[cnt++] = BPF_MOV64_REG(BPF_REG_AX, reg);
-	insn_buf[cnt++] = BPF_EMIT_CALL(arch_bpf_timed_may_goto);
-	insn_buf[cnt++] = BPF_STX_MEM(BPF_DW, reg, BPF_REG_AX, 0);
-	if (save_off)
-		insn_buf[cnt++] = BPF_LDX_MEM(BPF_DW, reg, BPF_REG_10, save_off);
-	return cnt;
+	/* The add sequence shifts by s - 1. Never hit for d >= 2. */
+	if (mag.s > 64 - !mag.add || (mag.add && !mag.s))
+		return 0;
+
+	if (pre)
+		*p++ = BPF_ALU64_IMM(BPF_RSH, dst, pre);
+	/* ax = m ll */
+	*p++ = BPF_RAW_INSN(BPF_LD | BPF_DW | BPF_IMM, ax, 0, 0, (u32)mag.m);
+	*p++ = BPF_RAW_INSN(0, 0, 0, 0, mag.m >> 32);
+	if (is_signed) {
+		/* ax = (shmul(dst, m) +- dst) s>> s; dst = ax + (ax >> 63) */
+		*p++ = BPF_ALU64_REG_OFF(BPF_MUL, ax, dst, BPF_SHMUL);
+		if (d > 0 && (s64)mag.m < 0)
+			*p++ = BPF_ALU64_REG(BPF_ADD, ax, dst);
+		else if (d < 0 && (s64)mag.m > 0)
+			*p++ = BPF_ALU64_REG(BPF_SUB, ax, dst);
+		if (mag.s)
+			*p++ = BPF_ALU64_IMM(BPF_ARSH, ax, mag.s);
+		*p++ = BPF_MOV64_REG(dst, ax);
+		*p++ = BPF_ALU64_IMM(BPF_RSH, dst, 63);
+		*p++ = BPF_ALU64_REG(BPF_ADD, dst, ax);
+	} else if (is_mod) {
+		/* dst -= (uhmul(dst, m) >> s) * d */
+		*p++ = BPF_ALU64_REG_OFF(BPF_MUL, ax, dst, BPF_UHMUL);
+		if (mag.s)
+			*p++ = BPF_ALU64_IMM(BPF_RSH, ax, mag.s);
+		*p++ = BPF_ALU64_IMM(BPF_MUL, ax, d);
+		*p++ = BPF_ALU64_REG(BPF_SUB, dst, ax);
+	} else if (mag.add) {
+		/* ax = uhmul(dst, m); dst = (((dst - ax) >> 1) + ax) >> (s - 1) */
+		*p++ = BPF_ALU64_REG_OFF(BPF_MUL, ax, dst, BPF_UHMUL);
+		*p++ = BPF_ALU64_REG(BPF_SUB, dst, ax);
+		*p++ = BPF_ALU64_IMM(BPF_RSH, dst, 1);
+		*p++ = BPF_ALU64_REG(BPF_ADD, dst, ax);
+		if (mag.s > 1)
+			*p++ = BPF_ALU64_IMM(BPF_RSH, dst, mag.s - 1);
+	} else {
+		/* dst = uhmul(dst, m) >> s */
+		*p++ = BPF_ALU64_REG_OFF(BPF_MUL, dst, ax, BPF_UHMUL);
+		if (mag.s)
+			*p++ = BPF_ALU64_IMM(BPF_RSH, dst, mag.s);
+	}
+	return p - buf;
 }
+#else
+static int div_by_const(const struct bpf_insn *insn, struct bpf_insn *buf)
+{
+	return 0;
+}
+#endif
 
 /* Do various post-verification rewrites in a single program pass.
  * These rewrites simplify JIT and interpreter implementations.
@@ -1871,34 +3198,19 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 	const struct bpf_map_ops *ops;
 	struct bpf_insn_aux_data *aux;
 	struct bpf_insn *insn_buf = env->insn_buf;
-	struct bpf_prog *new_prog;
 	struct bpf_map *map_ptr;
-	int i, ret, cnt, delta = 0, cur_subprog = 0;
+	int i, ret, cnt, cur_subprog = 0;
 	struct bpf_subprog_info *subprogs = env->subprog_info;
 	u16 stack_depth = subprogs[cur_subprog].stack_depth;
 	u16 stack_depth_extra = 0;
-	/* arch_bpf_timed_may_goto() takes and returns AX in a cpu register: for JITs only */
+	/* arch_bpf_timed_may_goto() has a calling convention of its own: for JITs only */
 	bool timed_may_goto = prog->jit_requested && bpf_jit_supports_timed_may_goto();
-	struct bpf_timed_may_goto __percpu *tmg = NULL;
-
-	if (env->seen_exception && !env->exception_callback_subprog) {
-		struct bpf_insn *patch = insn_buf;
-
-		*patch++ = env->prog->insnsi[insn_cnt - 1];
-		*patch++ = BPF_MOV64_REG(BPF_REG_0, BPF_REG_1);
-		*patch++ = BPF_EXIT_INSN();
-		ret = add_hidden_subprog(env, insn_buf, patch - insn_buf);
-		if (ret < 0)
-			return ret;
-		prog = env->prog;
-		insn = prog->insnsi;
-
-		env->exception_callback_subprog = env->subprog_cnt - 1;
-		/* Don't update insn_cnt, as add_hidden_subprog always appends insns */
-		bpf_mark_subprog_exc_cb(env, env->exception_callback_subprog);
-	}
+	bool may_goto_insn = timed_may_goto && bpf_jit_supports_may_goto_insn();
 
 	for (i = 0; i < insn_cnt;) {
+		env->insn_aux_data[i].calls_sync_cb = bpf_is_sync_callback_calling_insn(insn);
+		env->insn_aux_data[i].may_dump_stack = bpf_kfunc_may_dump_stack(insn);
+
 		if (is_addr_space_cast32(env->prog, insn)) {
 			/* convert to 32-bit mov that clears upper 32-bit */
 			insn->code = BPF_ALU | BPF_MOV | BPF_X;
@@ -1908,7 +3220,7 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			goto next_insn;
 		}
 
-		if (env->insn_aux_data[i + delta].needs_zext)
+		if (env->insn_aux_data[i].needs_zext)
 			/* Convert BPF_CLASS(insn->code) == BPF_ALU64 to 32-bit ALU */
 			insn->code = BPF_ALU | BPF_OP(insn->code) | BPF_SRC(insn->code);
 
@@ -1931,14 +3243,24 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 
 			cnt = patch - insn_buf;
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
+		}
+
+		/* Divide by a constant via uhmul or shmul, LLVM does the 32-bit ones */
+		if ((insn->code == (BPF_ALU64 | BPF_MOD | BPF_K) ||
+		     insn->code == (BPF_ALU64 | BPF_DIV | BPF_K)) &&
+		    prog->jit_requested && !prog->blinding_requested &&
+		    !bpf_prog_is_offloaded(prog->aux) && bpf_jit_supports_hmul()) {
+			cnt = div_by_const(insn, insn_buf);
+			if (cnt) {
+				insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+				if (IS_ERR(insn))
+					return PTR_ERR(insn);
+				goto next_insn;
+			}
 		}
 
 		/* Make divide-by-zero and divide-by-minus-one exceptions impossible. */
@@ -2022,13 +3344,9 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 				cnt = patch - insn_buf;
 			}
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2052,13 +3370,9 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			*patch++ = BPF_MOV64_IMM(insn->dst_reg, 0);
 
 			cnt = patch - insn_buf;
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2072,13 +3386,9 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 				return -EFAULT;
 			}
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2091,7 +3401,7 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			bool issrc, isneg, isimm;
 			u32 off_reg;
 
-			aux = &env->insn_aux_data[i + delta];
+			aux = &env->insn_aux_data[i];
 			if (!aux->alu_state ||
 			    aux->alu_state == BPF_ALU_NON_POINTER)
 				goto next_insn;
@@ -2125,65 +3435,58 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 				*patch++ = BPF_ALU64_IMM(BPF_MUL, off_reg, -1);
 			cnt = patch - insn_buf;
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
-		if (bpf_is_may_goto_insn(insn) && timed_may_goto) {
-			u16 live = env->insn_aux_data[i + delta].live_regs_before;
-			int reg, save_off = 0;
-
-			/* a register that is dead here holds the address of the count */
-			for (reg = BPF_REG_0; reg <= BPF_REG_9; reg++)
-				if (!(live & BIT(reg)))
-					break;
-			if (reg > BPF_REG_9) {
-				reg = BPF_REG_0;
-				save_off = -stack_depth - 8;
-				stack_depth_extra = 8;
-			}
-			if (!tmg) {
-				tmg = alloc_percpu_gfp(struct bpf_timed_may_goto,
-						       GFP_KERNEL_ACCOUNT);
-				if (!tmg)
-					return -ENOMEM;
-				prog->aux->timed_may_goto = tmg;
-			}
+		if (bpf_is_may_goto_insn(insn) && may_goto_insn) {
+			*insn = BPF_RAW_INSN(BPF_JMP32 | BPF_JCOND, 0, BPF_MAY_GOTO, 0, insn->off);
 			prog->jit_required = 1;
-			cnt = may_goto_expand_timed(insn_buf, insn->off, tmg, reg, save_off);
+			prog->aux->has_may_goto = true;
+			goto next_insn;
+		} else if (bpf_is_may_goto_insn(insn) && timed_may_goto) {
+			int stack_off = -stack_depth - 8, to = i + insn->off + 1;
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
+			if (verifier_bug_if(!bpf_jit_inlines_helper_call(BPF_FUNC_get_current_task),
+					    env, "JIT does not inline current"))
+				return -EFAULT;
+			stack_depth_extra = 8;
+			insn_buf[0] = BPF_STX_MEM(BPF_DW, BPF_REG_10, BPF_REG_0, stack_off);
+			insn_buf[1] = CALL_GET_CURRENT_TASK;
+			insn_buf[2] = ADD_MAY_GOTO_STATE_OFF;
+			insn_buf[3] = BPF_LDX_MEM(BPF_DW, BPF_REG_AX, BPF_REG_0, 0);
+			insn_buf[4] = BPF_ALU64_IMM(BPF_SUB, BPF_REG_AX, BPF_MAY_GOTO_CNT_ONE);
+			insn_buf[5] = BPF_JMP_IMM(BPF_JSGE, BPF_REG_AX, 0, 2);
+			/* Expired: skip the store. AX stays negative on this path only. */
+			insn_buf[6] = BPF_JMP_IMM(BPF_JSET, BPF_REG_AX, BPF_MAY_GOTO_EXPIRED, 2);
+			/* AX is the argument and the return value */
+			insn_buf[7] = BPF_EMIT_CALL(arch_bpf_timed_may_goto);
+			insn_buf[8] = BPF_STX_MEM(BPF_DW, BPF_REG_0, BPF_REG_AX, 0);
+			insn_buf[9] = BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_10, stack_off);
+			insn_buf[10] = BPF_JMP_IMM(BPF_JSLT, BPF_REG_AX, 0, 0);
+			prog->jit_required = 1;
+			prog->aux->has_may_goto = true;
 
-			delta += cnt - 1;
-			env->prog = prog = new_prog;
-			insn = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, 11);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
+			bpf_patch_list_jump(&env->patch_list, insn, to, 0);
 			goto next_insn;
 		} else if (bpf_is_may_goto_insn(insn)) {
-			int stack_off = -stack_depth - 8;
-			struct bpf_insn tail[] = {
-				BPF_ALU64_IMM(BPF_SUB, BPF_REG_AX, 1),
-				BPF_STX_MEM(BPF_DW, BPF_REG_10, BPF_REG_AX, stack_off),
-			};
+			int stack_off = -stack_depth - 8, to = i + insn->off + 1;
 
 			stack_depth_extra = 8;
-			cnt = may_goto_expand(insn_buf, insn->off, stack_off,
-					      tail, ARRAY_SIZE(tail));
+			insn_buf[0] = BPF_LDX_MEM(BPF_DW, BPF_REG_AX, BPF_REG_10, stack_off);
+			insn_buf[1] = BPF_JMP_IMM(BPF_JEQ, BPF_REG_AX, 0, 0);
+			insn_buf[2] = BPF_ALU64_IMM(BPF_SUB, BPF_REG_AX, 1);
+			insn_buf[3] = BPF_STX_MEM(BPF_DW, BPF_REG_10, BPF_REG_AX, stack_off);
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta += cnt - 1;
-			env->prog = prog = new_prog;
-			insn = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, 4);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
+			bpf_patch_list_jump(&env->patch_list, insn - 2, to, 0);
 			goto next_insn;
 		}
 
@@ -2193,7 +3496,7 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 		     insn->src_reg == BPF_PSEUDO_MAP_IDX_VALUE)) {
 			struct bpf_map *map;
 
-			aux = &env->insn_aux_data[i + delta];
+			aux = &env->insn_aux_data[i];
 			map = env->used_maps[aux->map_index];
 			if (map->map_type != BPF_MAP_TYPE_PERCPU_ARRAY)
 				goto next_insn;
@@ -2204,7 +3507,7 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			 * We are *skipping* first half of ld_imm64 insn
 			 * with 'i++;', patching over second half of it
 			 * with that same half + mov64_percpu_reg insn.
-			 * All because bpf_patch_insn_data() can only
+			 * All because a patch can only
 			 * replace one 8-byte insn, which does not work
 			 * well for ld_imm64 insn.
 			 */
@@ -2214,13 +3517,9 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			cnt = 2;
 
 			i++;
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2228,20 +3527,24 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			goto next_insn;
 		if (insn->src_reg == BPF_PSEUDO_CALL)
 			goto next_insn;
+		/* imm is not the id of a helper */
+		if (!insn->src_reg && insn->off == BPF_KERNEL_CALL) {
+			/* a main prog exits when it gets no stack, a callback returns to its loop */
+			env->insn_aux_data[i].may_dump_stack = !subprogs[cur_subprog].main &&
+				insn->imm == BPF_CALL_IMM(bpf_arena_stack_get);
+			insn->off = 0;
+			goto next_insn;
+		}
 		if (insn->src_reg == BPF_PSEUDO_KFUNC_CALL) {
-			ret = bpf_fixup_kfunc_call(env, insn, insn_buf, i + delta, &cnt);
+			ret = bpf_fixup_kfunc_call(env, insn, insn_buf, i, &cnt);
 			if (ret)
 				return ret;
 			if (cnt == 0)
 				goto next_insn;
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta	 += cnt - 1;
-			env->prog = prog = new_prog;
-			insn	  = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2255,8 +3558,6 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			prog->dst_needed = 1;
 		if (insn->imm == BPF_FUNC_get_prandom_u32)
 			bpf_user_rnd_init_once();
-		if (insn->imm == BPF_FUNC_override_return)
-			prog->kprobe_override = 1;
 		if (insn->imm == BPF_FUNC_tail_call) {
 			/* If we tail call into other programs, we
 			 * cannot make any assumptions since they can
@@ -2268,13 +3569,7 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			if (prog_type == BPF_PROG_TYPE_TRACING &&
 			    (eatype == BPF_TRACE_FSESSION || eatype == BPF_TRACE_FSESSION_MULTI))
 				prog->call_session_cookie = 1;
-			if (!bpf_allow_tail_call_in_subprogs(env))
-				prog->aux->stack_depth = MAX_BPF_STACK;
 			prog->aux->max_pkt_offset = MAX_PACKET_OFF;
-			prog->aux->max_rdonly_access = U32_MAX;
-			prog->aux->max_rdwr_access = U32_MAX;
-			if (prog->type == BPF_PROG_TYPE_RAW_TRACEPOINT_WRITABLE)
-				prog->aux->max_tp_access = U32_MAX;
 
 			/* mark bpf_tail_call as different opcode to avoid
 			 * conditional branch in the interpreter for every normal
@@ -2284,7 +3579,7 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			insn->imm = 0;
 			insn->code = BPF_JMP | BPF_TAIL_CALL;
 
-			aux = &env->insn_aux_data[i + delta];
+			aux = &env->insn_aux_data[i];
 			if (env->bpf_capable && !prog->blinding_requested &&
 			    prog->jit_requested &&
 			    !bpf_map_key_poisoned(aux) &&
@@ -2294,7 +3589,7 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 					.reason = BPF_POKE_REASON_TAIL_CALL,
 					.tail_call.map = aux->map_ptr_state.map_ptr,
 					.tail_call.key = bpf_map_key_immediate(aux),
-					.insn_idx = i + delta,
+					.insn_idx = i,
 				};
 
 				ret = bpf_jit_add_poke_descriptor(prog, &desc);
@@ -2316,11 +3611,6 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			 * index &= array->index_mask;
 			 * to avoid out-of-bounds cpu speculation
 			 */
-			if (bpf_map_ptr_poisoned(aux)) {
-				verbose(env, "tail_call abusing map_ptr\n");
-				return -EINVAL;
-			}
-
 			map_ptr = aux->map_ptr_state.map_ptr;
 			insn_buf[0] = BPF_JMP_IMM(BPF_JGE, BPF_REG_3,
 						  map_ptr->max_entries, 2);
@@ -2330,17 +3620,13 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 								 map)->index_mask);
 			insn_buf[2] = *insn;
 			cnt = 3;
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
-		aux = &env->insn_aux_data[i + delta];
+		aux = &env->insn_aux_data[i];
 		if (aux->arg_prog) {
 			/* The verifier will process callback_fn as many times as necessary
 			 * with different maps and the register states prepared by
@@ -2364,18 +3650,14 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			insn_buf[2] = *insn;
 			cnt = 3;
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto patch_call_imm;
 		}
 
 		/* bpf_per_cpu_ptr() and bpf_this_cpu_ptr() */
-		if (env->insn_aux_data[i + delta].call_with_percpu_alloc_ptr) {
+		if (env->insn_aux_data[i].call_with_percpu_alloc_ptr) {
 			/* patch with 'r1 = *(u64 *)(r1 + 0)' since for percpu data,
 			 * bpf_mem_alloc() returns a ptr to the percpu data ptr.
 			 */
@@ -2383,13 +3665,9 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 			insn_buf[1] = *insn;
 			cnt = 2;
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta += cnt - 1;
-			env->prog = prog = new_prog;
-			insn = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto patch_call_imm;
 		}
 
@@ -2407,7 +3685,7 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 		     insn->imm == BPF_FUNC_redirect_map    ||
 		     insn->imm == BPF_FUNC_for_each_map_elem ||
 		     insn->imm == BPF_FUNC_map_lookup_percpu_elem)) {
-			aux = &env->insn_aux_data[i + delta];
+			aux = &env->insn_aux_data[i];
 			if (bpf_map_ptr_poisoned(aux))
 				goto patch_call_imm;
 
@@ -2426,14 +3704,9 @@ int bpf_do_misc_fixups(struct bpf_verifier_env *env)
 				if (bpf_map_is_percpu_map(map_ptr->map_type))
 					prog->jit_required = true;
 
-				new_prog = bpf_patch_insn_data(env, i + delta,
-							       insn_buf, cnt);
-				if (!new_prog)
-					return -ENOMEM;
-
-				delta    += cnt - 1;
-				env->prog = prog = new_prog;
-				insn      = new_prog->insnsi + i + delta;
+				insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+				if (IS_ERR(insn))
+					return PTR_ERR(insn);
 				goto next_insn;
 			}
 
@@ -2509,14 +3782,9 @@ patch_map_ops_generic:
 						  BPF_REG_0, 0);
 			cnt = 3;
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf,
-						       cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2539,13 +3807,9 @@ patch_map_ops_generic:
 			insn_buf[0] = BPF_ALU32_REG(BPF_XOR, BPF_REG_0, BPF_REG_0);
 			cnt = 1;
 #endif
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2558,13 +3822,9 @@ patch_map_ops_generic:
 			insn_buf[2] = BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_0, 0);
 			cnt = 3;
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 #endif
@@ -2592,13 +3852,9 @@ patch_map_ops_generic:
 			insn_buf[cnt++] = BPF_JMP_A(1);
 			insn_buf[cnt++] = BPF_MOV64_IMM(BPF_REG_0, -EINVAL);
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2624,13 +3880,9 @@ patch_map_ops_generic:
 				cnt = 1;
 			}
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2650,13 +3902,9 @@ patch_map_ops_generic:
 				cnt = 2;
 			}
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2666,12 +3914,9 @@ patch_map_ops_generic:
 			/* Load IP address from ctx - 16 */
 			insn_buf[0] = BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_1, -16);
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, 1);
-			if (!new_prog)
-				return -ENOMEM;
-
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, 1);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2721,13 +3966,9 @@ patch_map_ops_generic:
 			insn_buf[10] = BPF_MOV64_IMM(BPF_REG_0, -ENOENT);
 			cnt = 11;
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 
@@ -2739,13 +3980,9 @@ patch_map_ops_generic:
 			insn_buf[1] = BPF_ATOMIC_OP(BPF_DW, BPF_XCHG, BPF_REG_1, BPF_REG_0, 0);
 			cnt = 2;
 
-			new_prog = bpf_patch_insn_data(env, i + delta, insn_buf, cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta    += cnt - 1;
-			env->prog = prog = new_prog;
-			insn      = new_prog->insnsi + i + delta;
+			insn = bpf_patch_list_add(env, i, insn_buf, cnt);
+			if (IS_ERR(insn))
+				return PTR_ERR(insn);
 			goto next_insn;
 		}
 patch_call_imm:
@@ -2761,7 +3998,7 @@ patch_call_imm:
 		}
 		insn->imm = BPF_CALL_IMM(fn->func);
 next_insn:
-		if (subprogs[cur_subprog + 1].start == i + delta + 1) {
+		if (subprogs[cur_subprog + 1].start == i + 1) {
 			subprogs[cur_subprog].stack_depth += stack_depth_extra;
 			subprogs[cur_subprog].stack_extra = stack_depth_extra;
 
@@ -2776,85 +4013,71 @@ next_insn:
 			stack_depth_extra = 0;
 		}
 		i++;
-		insn++;
+		insn = &prog->insnsi[i];
 	}
 
-	env->prog->aux->stack_depth = subprogs[0].stack_depth;
-	for (i = 0; i < env->subprog_cnt; i++) {
-		int subprog_start = subprogs[i].start;
-		int stack_slots = subprogs[i].stack_extra / 8;
-		/* an invocation begins, see bpf_timed_may_goto_save() for async callbacks */
-		bool main_prog = tmg && !i;
-		/* only a helper calls it, in a loop that ends when it returns 1 */
-		bool loop_cb = tmg && i && subprogs[i].is_loop_cb && !subprogs[i].is_called &&
-			       !subprogs[i].is_async_cb;
-		int cnt = 0;
+	ret = bpf_patch_list_commit(env);
+	if (ret)
+		return ret;
+	prog = env->prog;
 
-		if (timed_may_goto ? !main_prog && !loop_cb : !stack_slots)
+	ret = prog->aux->has_may_goto && may_goto_insn ? bpf_insert_may_goto_spills(env) : 0;
+	if (ret)
+		return ret;
+
+	for (i = 0; i < env->subprog_cnt; i++) {
+		int stack_slots = subprogs[i].stack_extra / 8;
+		bool in_task = prog->aux->has_may_goto && !may_goto_insn;
+
+		/* an invocation begins, see bpf_run_async_cb() for async callbacks */
+		ret = in_task && subprogs[i].main ?
+		      insert_may_goto_save_restore(env, &subprogs[i]) : 0;
+		if (ret)
+			return ret;
+		if (timed_may_goto ? !in_task || !is_loop_cb_only(&subprogs[i]) : !stack_slots)
 			continue;
 		if (stack_slots > 1) {
 			verifier_bug(env, "stack_slots supports may_goto only");
 			return -EFAULT;
 		}
 
+		cnt = 0;
 		stack_depth = subprogs[i].stack_depth;
 		if (timed_may_goto) {
-			struct bpf_insn ld_tmg[] = {
-				BPF_LD_IMM64(BPF_REG_0, (__force unsigned long)tmg)
-			};
-			int count_off = offsetof(struct bpf_timed_may_goto, count);
-			int timestamp_off = offsetof(struct bpf_timed_may_goto, timestamp);
-			int owner_off = offsetof(struct bpf_timed_may_goto, owner);
-
-			/* R0 has nothing at the entry */
-			insn_buf[cnt++] = ld_tmg[0];
-			insn_buf[cnt++] = ld_tmg[1];
-			insn_buf[cnt++] = BPF_MOV64_PERCPU_REG(BPF_REG_0, BPF_REG_0);
-			if (main_prog) {
-				insn_buf[cnt++] = BPF_ST_MEM(BPF_DW, BPF_REG_0, count_off,
-							     BPF_MAX_TIMED_LOOPS);
-				insn_buf[cnt++] = BPF_ST_MEM(BPF_DW, BPF_REG_0, timestamp_off, 0);
-				insn_buf[cnt++] = BPF_ST_MEM(BPF_DW, BPF_REG_0, owner_off, 0);
-			} else {
-				/*
-				 * The time is up, but the helper would call the function again and
-				 * again. End its loop. The verifier has seen that: the loop can end
-				 * after each call.
-				 */
-				insn_buf[cnt++] = BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_0,
-							      count_off);
-				insn_buf[cnt++] = BPF_JMP_IMM(BPF_JNE, BPF_REG_0, 0, 2);
-				insn_buf[cnt++] = BPF_MOV64_IMM(BPF_REG_0, 1);
-				insn_buf[cnt++] = BPF_EXIT_INSN();
-			}
+			/*
+			 * The time is up, but the helper would call the function again and again.
+			 * End its loop. The verifier has seen that: the loop can end after each
+			 * call.
+			 *
+			 * This check is not a site, unlike a may_goto of the program, see
+			 * check_may_goto_site(). When it ends the loop, the helper returns the
+			 * number of calls that it made, and the program continues until its next
+			 * may_goto. The main pass cannot make the check a site: no insn of the
+			 * program stands for it, and only after the pass is it known that only loop
+			 * helpers call the function and that the program has a timed may_goto.
+			 */
+			insn_buf[cnt++] = CALL_GET_CURRENT_TASK;
+			insn_buf[cnt++] = ADD_MAY_GOTO_STATE_OFF;
+			insn_buf[cnt++] = BPF_LDX_MEM(BPF_DW, BPF_REG_0, BPF_REG_0, 0);
+			insn_buf[cnt++] = BPF_ALU64_IMM(BPF_AND, BPF_REG_0, BPF_MAY_GOTO_EXPIRED);
+			insn_buf[cnt++] = BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0, 1);
+			insn_buf[cnt++] = BPF_EXIT_INSN();
 		} else {
 			/* Add ST insn to subprog prologue to init extra stack */
 			insn_buf[cnt++] = BPF_ST_MEM(BPF_DW, BPF_REG_FP, -stack_depth,
 						     BPF_MAX_LOOPS);
 		}
-		/* Copy first actual insn to preserve it */
-		insn_buf[cnt] = env->prog->insnsi[subprog_start];
-		ret = bpf_adj_moved_insn(&insn_buf[cnt], cnt);
-		if (ret) {
-			verbose(env, "insn %d cannot be patched due to 16-bit range\n",
-				env->insn_aux_data[subprog_start].orig_idx);
+		/* jumps to the first insn of the subprog skip the setup */
+		ret = bpf_patch_list_insert(env, subprogs[i].start, insn_buf, cnt);
+		if (ret)
 			return ret;
-		}
-		cnt++;
-
-		new_prog = __bpf_patch_insn_data(env, subprog_start, insn_buf, cnt,
-						 BPF_PATCH_MOVE_TARGET);
-		if (!new_prog)
-			return -ENOMEM;
-		env->prog = prog = new_prog;
-		/*
-		 * If may_goto is a first insn of a prog there could be a jmp
-		 * insn that points to it, hence adjust all such jmps to point
-		 * to insn after BPF_ST that inits may_goto count.
-		 * Adjustment will succeed because bpf_patch_insn_data() didn't fail.
-		 */
-		WARN_ON(adjust_jmp_off(env->prog, subprog_start, cnt - 1));
 	}
+
+	ret = bpf_patch_list_commit(env);
+	if (ret)
+		return ret;
+	prog = env->prog;
+	prog->aux->stack_depth = subprogs[0].stack_depth;
 
 	/* Since poke tab is now finalized, publish aux to tracker. */
 	for (i = 0; i < prog->aux->size_poke_tab; i++) {
@@ -2876,25 +4099,59 @@ next_insn:
 	return 0;
 }
 
-static struct bpf_prog *inline_bpf_loop(struct bpf_verifier_env *env,
-					int position,
-					s32 stack_base,
-					u32 callback_subprogno,
-					u32 *total_cnt)
+/*
+ * Inline the call of bpf_loop() at @position. The inlined loop has no helper that passes on a
+ * callback that unwinds or is cancelled, so it does that itself. '+' marks what unwind_exit needs:
+ *
+ *		if r1 <= BPF_MAX_LOOPS goto 1f
+ *		r0 = -E2BIG
+ *		goto end
+ * +	pad:	fill r6 - r8
+ * +		gotol <target of the unwind_goto after the call of bpf_loop>
+ *	1:	spill r6 - r8
+ *		...
+ *		call cb
+ * +		unwind_goto pad
+ *		...
+ *		fill r6 - r8
+ *	end:
+ *
+ * The pad restores R6-R8, which hold the variables of the loop, and keeps R0 as the callback left
+ * it. A cancel_goto after the call of bpf_loop() gives a second pad and a cancel_goto after the
+ * call of the callback. The pad for unwind_goto is added only if a state reached its target: a
+ * target that is dead code is removed after the inlining. bpf_subprog_cancels() is asked because
+ * a recursive callback gets its cancel_exit later, in bpf_insert_recursion_checks().
+ */
+static int inline_bpf_loop(struct bpf_verifier_env *env, int position,
+			   s32 stack_base, u32 callback_subprogno)
 {
+	const struct bpf_subprog_info *cb = &env->subprog_info[callback_subprogno];
 	s32 r6_offset = stack_base + 0 * BPF_REG_SIZE;
 	s32 r7_offset = stack_base + 1 * BPF_REG_SIZE;
 	s32 r8_offset = stack_base + 2 * BPF_REG_SIZE;
 	int reg_loop_max = BPF_REG_6;
 	int reg_loop_cnt = BPF_REG_7;
 	int reg_loop_ctx = BPF_REG_8;
+	struct bpf_insn *unwind_goto = &env->prog->insnsi[position + 1], *cancel_goto;
+	bool has_unwind_goto = bpf_is_unwind_goto(unwind_goto);
+	int pad_off = bpf_jmp_offset(unwind_goto);
+	bool pad = has_unwind_goto && cb->can_unwind &&
+		   env->insn_aux_data[position + 2 + pad_off].seen;
+	bool has_cancel_goto, cancel_pad;
+	/* the target of each pad, an insn of the old image */
+	int to[2], npads = 0, i, off;
 
 	struct bpf_insn *insn_buf = env->insn_buf;
-	struct bpf_prog *new_prog;
-	u32 callback_start;
-	u32 call_insn_offset;
-	s32 callback_offset;
-	u32 cnt = 0;
+	struct bpf_insn *last;
+	u32 cnt = 0, call;
+
+	cancel_goto = unwind_goto + has_unwind_goto;
+	has_cancel_goto = bpf_is_cancel_goto(cancel_goto);
+	cancel_pad = has_cancel_goto && bpf_subprog_cancels(cb);
+	if (pad)
+		to[npads++] = position + 2 + pad_off;
+	if (cancel_pad)
+		to[npads++] = cancel_goto - env->prog->insnsi + 1 + bpf_jmp_offset(cancel_goto);
 
 	/* This represents an inlined version of bpf_iter.c:bpf_loop,
 	 * be careful to modify this code in sync.
@@ -2903,31 +4160,47 @@ static struct bpf_prog *inline_bpf_loop(struct bpf_verifier_env *env,
 	/* Return error and jump to the end of the patch if
 	 * expected number of iterations is too big.
 	 */
-	insn_buf[cnt++] = BPF_JMP_IMM(BPF_JLE, BPF_REG_1, BPF_MAX_LOOPS, 2);
-	insn_buf[cnt++] = BPF_MOV32_IMM(BPF_REG_0, -E2BIG);
-	insn_buf[cnt++] = BPF_JMP_IMM(BPF_JA, 0, 0, 16);
+	insn_buf[cnt++] = BPF_JMP_IMM(BPF_JLE, BPF_REG_1, BPF_MAX_LOOPS, 2 + 4 * npads);
+	insn_buf[cnt++] = BPF_MOV64_IMM(BPF_REG_0, -E2BIG);
+	insn_buf[cnt++] = BPF_JMP_IMM(BPF_JA, 0, 0, 16 + 5 * npads);
+	for (i = 0; i < npads; i++) {
+		/* A pad keeps R0 as the callback left it. No insn falls through to a pad. */
+		insn_buf[cnt++] = BPF_LDX_MEM(BPF_DW, BPF_REG_6, BPF_REG_10, r6_offset);
+		insn_buf[cnt++] = BPF_LDX_MEM(BPF_DW, BPF_REG_7, BPF_REG_10, r7_offset);
+		insn_buf[cnt++] = BPF_LDX_MEM(BPF_DW, BPF_REG_8, BPF_REG_10, r8_offset);
+		/* to the pad of the caller, the target is set below */
+		insn_buf[cnt++] = BPF_JMP32_A(0);
+	}
 	/* spill R6, R7, R8 to use these as loop vars */
 	insn_buf[cnt++] = BPF_STX_MEM(BPF_DW, BPF_REG_10, BPF_REG_6, r6_offset);
 	insn_buf[cnt++] = BPF_STX_MEM(BPF_DW, BPF_REG_10, BPF_REG_7, r7_offset);
 	insn_buf[cnt++] = BPF_STX_MEM(BPF_DW, BPF_REG_10, BPF_REG_8, r8_offset);
 	/* initialize loop vars */
 	insn_buf[cnt++] = BPF_MOV64_REG(reg_loop_max, BPF_REG_1);
-	insn_buf[cnt++] = BPF_MOV32_IMM(reg_loop_cnt, 0);
+	insn_buf[cnt++] = BPF_MOV64_IMM(reg_loop_cnt, 0);
 	insn_buf[cnt++] = BPF_MOV64_REG(reg_loop_ctx, BPF_REG_3);
 	/* loop header,
 	 * if reg_loop_cnt >= reg_loop_max skip the loop body
 	 */
-	insn_buf[cnt++] = BPF_JMP_REG(BPF_JGE, reg_loop_cnt, reg_loop_max, 5);
-	/* callback call,
-	 * correct callback offset would be set after patching
-	 */
+	insn_buf[cnt++] = BPF_JMP_REG(BPF_JGE, reg_loop_cnt, reg_loop_max, 5 + npads);
+	/* callback call, the offset is set below */
 	insn_buf[cnt++] = BPF_MOV64_REG(BPF_REG_1, reg_loop_cnt);
 	insn_buf[cnt++] = BPF_MOV64_REG(BPF_REG_2, reg_loop_ctx);
+	call = cnt;
 	insn_buf[cnt++] = BPF_CALL_REL(0);
+	/* The gotos to the pads above: the first pad is insn 3 of the patch, each has 4 insns */
+	if (pad) {
+		off = 3 - (int)cnt - 1;
+		insn_buf[cnt++] = BPF_RAW_INSN(BPF_JMP | BPF_JCOND, 0, BPF_UNWIND_GOTO, off, 0);
+	}
+	if (cancel_pad) {
+		off = 3 + 4 * (npads - 1) - (int)cnt - 1;
+		insn_buf[cnt++] = BPF_RAW_INSN(BPF_JMP32 | BPF_JCOND, 0, BPF_CANCEL_GOTO, 0, off);
+	}
 	/* increment loop counter */
 	insn_buf[cnt++] = BPF_ALU64_IMM(BPF_ADD, reg_loop_cnt, 1);
 	/* jump to loop header if callback returned 0 */
-	insn_buf[cnt++] = BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0, -6);
+	insn_buf[cnt++] = BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0, -6 - npads);
 	/* return value of bpf_loop,
 	 * set R0 to the number of iterations
 	 */
@@ -2937,19 +4210,24 @@ static struct bpf_prog *inline_bpf_loop(struct bpf_verifier_env *env,
 	insn_buf[cnt++] = BPF_LDX_MEM(BPF_DW, BPF_REG_7, BPF_REG_10, r7_offset);
 	insn_buf[cnt++] = BPF_LDX_MEM(BPF_DW, BPF_REG_8, BPF_REG_10, r8_offset);
 
-	*total_cnt = cnt;
-	new_prog = bpf_patch_insn_data(env, position, insn_buf, cnt);
-	if (!new_prog)
-		return new_prog;
-
-	/* callback start is known only after patching */
-	callback_start = env->subprog_info[callback_subprogno].start;
-	/* Note: insn_buf[12] is an offset of BPF_CALL_REL instruction */
-	call_insn_offset = position + 12;
-	callback_offset = callback_start - call_insn_offset - 1;
-	new_prog->insnsi[call_insn_offset].imm = callback_offset;
-
-	return new_prog;
+	last = bpf_patch_list_add(env, position, insn_buf, cnt);
+	if (IS_ERR(last))
+		return PTR_ERR(last);
+	/* the BPF_CALL_REL instruction */
+	bpf_patch_list_jump(&env->patch_list, last - (cnt - 1 - call),
+			    env->subprog_info[callback_subprogno].start, 0);
+	/*
+	 * The last insn of each pad jumps where the unwind_goto or the cancel_goto after the call
+	 * of bpf_loop() jumps. It is a gotol, because that target can be far.
+	 */
+	for (i = 0; i < npads; i++)
+		bpf_patch_list_jump(&env->patch_list, last - (cnt - 1 - (6 + 4 * i)), to[i], 0);
+	/* The unwind_goto and the cancel_goto after the call of bpf_loop follow no call anymore. */
+	if (has_unwind_goto)
+		*unwind_goto = BPF_JMP_A(0);
+	if (has_cancel_goto)
+		*cancel_goto = BPF_JMP_A(0);
+	return 0;
 }
 
 static bool is_bpf_loop_call(struct bpf_insn *insn)
@@ -2971,7 +4249,7 @@ static bool is_bpf_loop_call(struct bpf_insn *insn)
 int bpf_optimize_bpf_loop(struct bpf_verifier_env *env)
 {
 	struct bpf_subprog_info *subprogs = env->subprog_info;
-	int i, cur_subprog = 0, cnt, delta = 0;
+	int i, cur_subprog = 0, err;
 	struct bpf_insn *insn = env->prog->insnsi;
 	int insn_cnt = env->prog->len;
 	u16 stack_depth = subprogs[cur_subprog].stack_depth;
@@ -2980,26 +4258,27 @@ int bpf_optimize_bpf_loop(struct bpf_verifier_env *env)
 
 	for (i = 0; i < insn_cnt; i++, insn++) {
 		struct bpf_loop_inline_state *inline_state =
-			&env->insn_aux_data[i + delta].loop_inline_state;
+			&env->insn_aux_data[i].loop_inline_state;
 
-		if (is_bpf_loop_call(insn) && inline_state->fit_for_inline) {
-			struct bpf_prog *new_prog;
-
+		/*
+		 * The callback that takes a stack in arena is not for a call from the program.
+		 * The callback of a loop without iterations is dead code, it goes away.
+		 */
+		if (is_bpf_loop_call(insn) && inline_state->fit_for_inline &&
+		    env->insn_aux_data[subprogs[inline_state->callback_subprogno].start].seen &&
+		    !subprogs[inline_state->callback_subprogno].arena_stack_entry) {
 			stack_depth_extra = BPF_REG_SIZE * 3 + stack_depth_roundup;
-			new_prog = inline_bpf_loop(env,
-						   i + delta,
-						   -(stack_depth + stack_depth_extra),
-						   inline_state->callback_subprogno,
-						   &cnt);
-			if (!new_prog)
-				return -ENOMEM;
-
-			delta     += cnt - 1;
-			env->prog  = new_prog;
-			insn       = new_prog->insnsi + i + delta;
+			err = inline_bpf_loop(env, i,
+					      -(stack_depth + stack_depth_extra),
+					      inline_state->callback_subprogno);
+			if (err)
+				return err;
+		} else if (is_bpf_loop_call(insn)) {
+			/* push_callback_call() skips a call while it is fit for inlining */
+			subprogs[inline_state->callback_subprogno].called_by_kernel = true;
 		}
 
-		if (subprogs[cur_subprog + 1].start == i + delta + 1) {
+		if (subprogs[cur_subprog + 1].start == i + 1) {
 			subprogs[cur_subprog].stack_depth += stack_depth_extra;
 			cur_subprog++;
 			stack_depth = subprogs[cur_subprog].stack_depth;
@@ -3010,20 +4289,19 @@ int bpf_optimize_bpf_loop(struct bpf_verifier_env *env)
 
 	env->prog->aux->stack_depth = env->subprog_info[0].stack_depth;
 
-	return 0;
+	return bpf_patch_list_commit(env);
 }
 
-/* Remove unnecessary spill/fill pairs, members of fastcall pattern,
- * adjust subprograms stack depth when possible.
+/*
+ * Remove unnecessary spill/fill pairs, members of fastcall pattern.
+ * check_max_stack_depth() has adjusted the stack depth of subprograms.
  */
 int bpf_remove_fastcall_spills_fills(struct bpf_verifier_env *env)
 {
-	struct bpf_subprog_info *subprog = env->subprog_info;
 	struct bpf_insn_aux_data *aux = env->insn_aux_data;
 	struct bpf_insn *insn = env->prog->insnsi;
 	int insn_cnt = env->prog->len;
 	u32 spills_num;
-	bool modified = false;
 	int i, j;
 
 	for (i = 0; i < insn_cnt; i++, insn++) {
@@ -3034,13 +4312,6 @@ int bpf_remove_fastcall_spills_fills(struct bpf_verifier_env *env)
 				*(insn - j) = NOP;
 				*(insn + j) = NOP;
 			}
-			modified = true;
-		}
-		if ((subprog + 1)->start == i + 1) {
-			if (modified && !subprog->keep_fastcall_stack)
-				subprog->stack_depth = -subprog->fastcall_stack_off;
-			subprog++;
-			modified = false;
 		}
 	}
 

@@ -506,10 +506,9 @@ If ``info.kind_flag`` is 0, then this is a normal decl tag, and the
 ``name_off`` encodes btf_decl_tag attribute string.
 
 If ``info.kind_flag`` is 1, then the decl tag represents an arbitrary
-__attribute__. In this case, ``name_off`` encodes a string
-representing the attribute-list of the attribute specifier. For
-example, for an ``__attribute__((aligned(4)))`` the string's contents
-is ``aligned(4)``.
+annotation. ``name_off`` encodes the complete annotation string. For
+example, an attribute specifier is encoded as
+``__attribute__((aligned(4)))``, including the wrapper.
 
 2.2.18 BTF_KIND_TYPE_TAG
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -539,8 +538,8 @@ normal type tag, and the ``name_off`` encodes btf_type_tag attribute
 string.
 
 If ``info.kind_flag`` is 1, then the type tag represents an arbitrary
-__attribute__, and the ``name_off`` encodes a string representing the
-attribute-list of the attribute specifier.
+annotation. As with decl tags, ``name_off`` encodes the complete annotation
+string, for example ``__attribute__((address_space(1)))``.
 
 2.2.19 BTF_KIND_ENUM64
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -572,7 +571,8 @@ that value will be sign extended into 8 bytes.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``struct btf_type`` encoding requirement:
-  * ``name_off``: 0
+  * ``name_off``: 0 or, for ``BTF_LOC_PARAM_ADDR``, offset to a valid ELF
+    section name
   * ``info.kind_flag``: 0
   * ``info.kind``: BTF_KIND_LOC_PARAM
   * ``info.vlen``: number of 32-bit location value words
@@ -591,7 +591,18 @@ The ``flags`` field describes how to interpret ``values``:
   * ``BTF_LOC_PARAM_CONST`` describes a constant; the value is stored in
     low-word, high-word order when it requires 64 bits.
   * ``BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST`` describes an address offset
-    relative to the runtime base address of the kernel or module image.
+    relative to the runtime base address of the kernel image. When the type
+    has a name, the offset is relative to the runtime base address of the ELF
+    section with that name instead. This is used for relocatable objects like
+    kernel modules, whose sections are loaded separately, so there is no base
+    address of the whole object. For example, a ``BTF_KIND_LOC_PARAM`` named
+    ``.data`` with value ``0x40`` is the address ``0x40`` bytes from the start
+    of the loaded ``.data`` section.
+  * ``BTF_LOC_PARAM_ADDR | BTF_LOC_PARAM_CONST | BTF_LOC_PARAM_DEREF``
+    dereferences the address described above; the parameter is the value
+    stored at that address, for example the value of a global variable. In
+    this case ``size`` is the size of that value and the address is stored in
+    one or two value words.
   * ``BTF_LOC_PARAM_REG`` with one word describes a register number; with two
     words it describes a multi-register parameter.
   * ``BTF_LOC_PARAM_REG | BTF_LOC_PARAM_OFFSET`` describes an address held in
@@ -1149,7 +1160,7 @@ information.::
 The following is an example of how line_info can help debugging verification
 failure.::
 
-       /* The code at tools/testing/selftests/bpf/test_xdp_noinline.c
+       /* The code at tools/testing/selftests/bpf/progs/test_xdp_noinline.c
         * is modified as below.
         */
        data = (void *)(long)xdp->data;

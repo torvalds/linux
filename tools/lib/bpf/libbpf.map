@@ -475,4 +475,10 @@ LIBBPF_1.8.0 {
 } LIBBPF_1.7.0;
 
 LIBBPF_1.9.0 {
+	global:
+		bpf_get_next_id_opts;
+		bpf_program__load;
+		bpf_program__load_strategy;
+		bpf_program__set_load_strategy;
+		btf__add_loc_param_opts;
 } LIBBPF_1.8.0;

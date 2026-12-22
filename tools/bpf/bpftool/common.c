@@ -860,6 +860,30 @@ print_all_levels(__maybe_unused enum libbpf_print_level level,
 	return vfprintf(stderr, format, args);
 }
 
+/* The owner of entries has their tag. Only the entries can be used. */
+static int drop_prog_owners(int *fds, int nb_fds)
+{
+	struct bpf_prog_info a, b;
+	__u32 len = sizeof(a);
+	int i, j;
+
+	for (i = 0; i < nb_fds; i++) {
+		memset(&a, 0, sizeof(a));
+		if (bpf_prog_get_info_by_fd(fds[i], &a, &len) || !a.owner_prog_id)
+			continue;
+		for (j = 0; j < nb_fds; j++) {
+			memset(&b, 0, sizeof(b));
+			if (bpf_prog_get_info_by_fd(fds[j], &b, &len) || b.id != a.owner_prog_id)
+				continue;
+			close(fds[j]);
+			memmove(fds + j, fds + j + 1, (--nb_fds - j) * sizeof(*fds));
+			i -= j < i;
+			break;
+		}
+	}
+	return nb_fds;
+}
+
 static int prog_fd_by_nametag(void *nametag, int **fds, bool tag)
 {
 	char prog_name[MAX_PROG_FULL_NAME];
@@ -878,7 +902,7 @@ static int prog_fd_by_nametag(void *nametag, int **fds, bool tag)
 				p_err("%s", strerror(errno));
 				goto err_close_fds;
 			}
-			return nb_fds;
+			return drop_prog_owners(*fds, nb_fds);
 		}
 
 		fd = bpf_prog_get_fd_by_id(id);

@@ -605,6 +605,7 @@ struct kallsym_iter {
 	char module_name[MODULE_NAME_LEN];
 	int exported;
 	int show_value;
+	struct bpf_kallsym_cursor bpf_cursor;
 };
 
 static int get_ksymbol_mod(struct kallsym_iter *iter)
@@ -642,18 +643,17 @@ static int get_ksymbol_ftrace_mod(struct kallsym_iter *iter)
 
 static int get_ksymbol_bpf(struct kallsym_iter *iter)
 {
+	bool first = iter->pos == iter->pos_ftrace_mod_end;
 	int ret;
 
 	strscpy(iter->module_name, "bpf", MODULE_NAME_LEN);
 	iter->exported = 0;
-	ret = bpf_get_kallsym(iter->pos - iter->pos_ftrace_mod_end,
-			      &iter->value, &iter->type,
-			      iter->name);
+	ret = bpf_get_kallsym(&iter->bpf_cursor, iter->pos, first,
+			      &iter->value, &iter->type, iter->name);
 	if (ret < 0) {
 		iter->pos_bpf_end = iter->pos;
 		return 0;
 	}
-
 	return 1;
 }
 
@@ -691,6 +691,7 @@ static void reset_iter(struct kallsym_iter *iter, loff_t new_pos)
 	iter->name[0] = '\0';
 	iter->nameoff = get_symbol_offset(new_pos);
 	iter->pos = new_pos;
+	bpf_kallsym_cursor_reset(&iter->bpf_cursor);
 	if (new_pos == 0) {
 		iter->pos_mod_end = 0;
 		iter->pos_ftrace_mod_end = 0;

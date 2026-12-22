@@ -14,6 +14,7 @@
 #include <linux/rcupdate_wait.h>
 #include <linux/poll.h>
 #include <linux/bpf-cgroup.h>
+#include "../tools/lib/bpf/relo_core.h"
 
 struct bpf_struct_ops_value {
 	struct bpf_struct_ops_common_value common;
@@ -42,6 +43,12 @@ struct bpf_struct_ops_map {
 	void *image_pages[MAX_TRAMP_IMAGE_PAGES];
 	/* The owner moduler's btf. */
 	struct btf *btf;
+	/*
+	 * Like in CO-RE "local" is what the BTF of the bpf object has.
+	 * When local_type is set map_update_elem() takes this struct.
+	 */
+	struct btf *local_btf;
+	const struct btf_type *local_type;
 	/* uvalue->data stores the kernel struct
 	 * (e.g. tcp_congestion_ops) that is more useful
 	 * to userspace than the kvalue.  For example,
@@ -573,14 +580,40 @@ static void bpf_struct_ops_map_put_progs(struct bpf_struct_ops_map *st_map)
 	}
 }
 
+/* Kfuncs get aux of the owner. It knows the map of its entries until they are in two maps. */
+static void entry_assoc(struct bpf_prog_aux *aux, struct bpf_map *map)
+{
+	guard(spinlock_irqsave)(&aux->st_ops_assoc_lock);
+
+	if (!aux->st_ops_links)
+		rcu_assign_pointer(aux->st_ops_assoc, map);
+	if (rcu_access_pointer(aux->st_ops_assoc) == map)
+		aux->st_ops_links++;
+	else
+		rcu_assign_pointer(aux->st_ops_assoc, BPF_PTR_POISON);
+}
+
+static void entry_disassoc(struct bpf_prog_aux *aux, struct bpf_map *map)
+{
+	guard(spinlock_irqsave)(&aux->st_ops_assoc_lock);
+
+	if (rcu_access_pointer(aux->st_ops_assoc) == map && !--aux->st_ops_links)
+		RCU_INIT_POINTER(aux->st_ops_assoc, NULL);
+}
+
 static void bpf_struct_ops_map_dissoc_progs(struct bpf_struct_ops_map *st_map)
 {
+	struct bpf_prog *prog;
 	u32 i;
 
 	for (i = 0; i < st_map->funcs_cnt; i++) {
 		if (!st_map->links[i])
 			break;
-		bpf_prog_disassoc_struct_ops(st_map->links[i]->prog);
+		prog = st_map->links[i]->prog;
+		if (prog->aux->is_entry)
+			entry_disassoc(prog->aux->main_prog_aux, &st_map->map);
+		else
+			bpf_prog_disassoc_struct_ops(prog);
 	}
 }
 
@@ -593,7 +626,7 @@ static void bpf_struct_ops_map_free_image(struct bpf_struct_ops_map *st_map)
 	st_map->image_pages_cnt = 0;
 }
 
-static int check_zero_holes(const struct btf *btf, const struct btf_type *t, void *data)
+static int check_zero_holes(const struct btf *btf, const struct btf_type *t, const void *data)
 {
 	const struct btf_member *member;
 	u32 i, moff, msize, prev_mend = 0;
@@ -647,7 +680,7 @@ int bpf_struct_ops_prepare_trampoline(struct bpf_tramp_nodes *tnodes,
 	void *image = *_image;
 	int size;
 
-	tnodes[BPF_TRAMP_FENTRY].nodes[0] = node;
+	tnodes[BPF_TRAMP_FENTRY].nodes = &node;
 	tnodes[BPF_TRAMP_FENTRY].nr_nodes = 1;
 
 	if (model->ret_size > 0)
@@ -729,8 +762,186 @@ static void bpf_struct_ops_map_free_ksyms(struct bpf_struct_ops_map *st_map)
 	}
 }
 
-static long bpf_struct_ops_map_update_elem(struct bpf_map *map, void *key,
-					   void *value, u64 flags)
+static const struct btf_member *find_member(const struct btf *btf,
+					    const struct btf_type *t,
+					    const char *name)
+{
+	const struct btf_member *member;
+	u32 i;
+
+	if (!*name)
+		return NULL;
+	for_each_member(i, t, member)
+		if (!strcmp(btf_name_by_offset(btf, member->name_off), name))
+			return member;
+	return NULL;
+}
+
+/*
+ * 'id' is a local struct, e.g. tcp_congestion_ops or tcp_congestion_ops___v2.
+ * Find bpf_struct_ops_tcp_congestion_ops in the BTF of vmlinux or of a module.
+ * A module can have it for a struct of vmlinux. The caller does
+ * module_put(*mod) and btf_put(*kern_btf).
+ */
+static const struct bpf_struct_ops_desc *
+find_desc_by_local_type(const struct btf *btf, u32 id,
+			struct btf **kern_btf, struct module **mod)
+{
+	const struct btf_type *t = btf_type_by_id(btf, id);
+	const struct bpf_struct_ops_desc *st_ops_desc;
+	char name[KSYM_NAME_LEN];
+	const char *tname;
+	s32 value_id;
+
+	if (!t || !__btf_type_is_struct(t))
+		return ERR_PTR(-EINVAL);
+	tname = btf_name_by_offset(btf, t->name_off);
+	if (snprintf(name, sizeof(name), VALUE_PREFIX "%.*s",
+		     (int)bpf_core_essential_name_len(tname), tname) >= sizeof(name))
+		return ERR_PTR(-EINVAL);
+	value_id = bpf_find_btf_id(name, BTF_KIND_STRUCT, kern_btf);
+	if (value_id < 0)
+		return ERR_PTR(value_id);
+	*mod = NULL;
+	if (btf_is_module(*kern_btf)) {
+		*mod = btf_try_get_module(*kern_btf);
+		if (!*mod) {
+			btf_put(*kern_btf);
+			return ERR_PTR(-EINVAL);
+		}
+	}
+	st_ops_desc = bpf_struct_ops_find_value(*kern_btf, value_id);
+	if (!st_ops_desc) {
+		module_put(*mod);
+		*mod = NULL;
+		btf_put(*kern_btf);
+		return ERR_PTR(-EOPNOTSUPP);
+	}
+	return st_ops_desc;
+}
+
+/*
+ * 'id' is a local struct and 'member_idx' is the index of its member.
+ * Replace them, and the BTF, with what the kernel has under the same names.
+ */
+int bpf_struct_ops_resolve_attach(struct btf **btf, u32 *id, u32 *member_idx)
+{
+	const struct bpf_struct_ops_desc *st_ops_desc;
+	const struct btf_member *member;
+	const struct btf_type *t;
+	struct btf *kern_btf;
+	struct module *mod;
+	int err = 0;
+
+	st_ops_desc = find_desc_by_local_type(*btf, *id, &kern_btf, &mod);
+	if (IS_ERR(st_ops_desc))
+		return PTR_ERR(st_ops_desc);
+	t = btf_type_by_id(*btf, *id);
+	if (*member_idx >= btf_type_vlen(t)) {
+		err = -EINVAL;
+		goto out;
+	}
+	member = btf_type_member(t) + *member_idx;
+	member = find_member(kern_btf, st_ops_desc->type,
+			     btf_name_by_offset(*btf, member->name_off));
+	if (!member) {
+		err = -ENOENT;
+		goto out;
+	}
+	*id = st_ops_desc->type_id;
+	*member_idx = member - btf_type_member(st_ops_desc->type);
+	btf_put(*btf);
+	*btf = kern_btf;
+out:
+	module_put(mod);
+	if (err)
+		btf_put(kern_btf);
+	return err;
+}
+
+u32 bpf_struct_ops_map_update_size(const struct bpf_map *map)
+{
+	const struct bpf_struct_ops_map *st_map = (const struct bpf_struct_ops_map *)map;
+
+	return st_map->local_type ? st_map->local_type->size : map->value_size;
+}
+
+static bool btf_member_is_bitfield(const struct btf_type *t,
+				   const struct btf_member *member,
+				   const struct btf_type *mtype, u32 size)
+{
+	if (__btf_member_bitfield_size(t, member) ||
+	    (__btf_member_bit_offset(t, member) % 8))
+		return true;
+	if (btf_type_is_int(mtype)) {
+		if (btf_int_offset(mtype) ||
+		    (btf_int_bits(mtype) % 8) ||
+		    btf_int_bits(mtype) / 8 != size)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * 'data' has the layout of the local struct. Copy every member to the place
+ * of the member with the same name in the struct of the kernel.
+ */
+static void *local_to_kern_value(const struct bpf_struct_ops_map *st_map, const void *data)
+{
+	const struct btf_type *t = st_map->local_type, *kern_t = st_map->st_ops_desc->type;
+	const struct btf *btf = st_map->local_btf, *kern_btf = st_map->btf;
+	const struct btf_member *member, *kern_member;
+	const struct btf_type *mtype, *kern_mtype;
+	struct bpf_struct_ops_value *value;
+	u32 i, moff, kern_moff, size, kern_size;
+	int err = -EINVAL;
+
+	value = kvzalloc(st_map->map.value_size, GFP_USER);
+	if (!value)
+		return ERR_PTR(-ENOMEM);
+
+	for_each_member(i, t, member) {
+		const void *src;
+
+		mtype = btf_resolve_size(btf, btf_type_by_id(btf, member->type), &size);
+		if (IS_ERR(mtype) || btf_member_is_bitfield(t, member, mtype, size))
+			goto err;
+		moff = __btf_member_bit_offset(t, member) / 8;
+		if (moff > t->size || size > t->size - moff)
+			goto err;
+		src = data + moff;
+
+		kern_member = find_member(kern_btf, kern_t,
+					  btf_name_by_offset(btf, member->name_off));
+		if (!kern_member) {
+			/* This kernel doesn't have the member. That's fine when it's not in use. */
+			if (!memchr_inv(src, 0, size))
+				continue;
+			err = -ENOENT;
+			goto err;
+		}
+		kern_mtype = btf_resolve_size(kern_btf,
+					      btf_type_by_id(kern_btf, kern_member->type),
+					      &kern_size);
+		if (IS_ERR(kern_mtype) ||
+		    btf_member_is_bitfield(kern_t, kern_member, kern_mtype, kern_size) ||
+		    size != kern_size)
+			goto err;
+		kern_moff = __btf_member_bit_offset(kern_t, kern_member) / 8;
+		if (kern_moff > kern_t->size || kern_size > kern_t->size - kern_moff)
+			goto err;
+		if (BTF_INFO_KIND(mtype->info) != BTF_INFO_KIND(kern_mtype->info))
+			goto err;
+		memcpy(value->data + kern_moff, src, size);
+	}
+	return value;
+err:
+	kvfree(value);
+	return ERR_PTR(err);
+}
+
+static long __bpf_struct_ops_map_update_elem(struct bpf_map *map, void *key,
+					     void *value, u64 flags)
 {
 	struct bpf_struct_ops_map *st_map = (struct bpf_struct_ops_map *)map;
 	const struct bpf_struct_ops_desc *st_ops_desc = st_map->st_ops_desc;
@@ -870,7 +1081,16 @@ static long bpf_struct_ops_map_update_elem(struct bpf_map *map, void *key,
 		*plink++ = &link->link;
 
 		/* Poison pointer on error instead of return for backward compatibility */
-		bpf_prog_assoc_struct_ops(prog, &st_map->map);
+		if (prog->aux->is_entry)
+			entry_assoc(prog->aux->main_prog_aux, &st_map->map);
+		else
+			bpf_prog_assoc_struct_ops(prog, &st_map->map);
+
+		if (st_ops->direct_call) {
+			*(void **)(kdata + moff) = prog->bpf_func;
+			*(unsigned long *)(udata + moff) = prog->aux->id;
+			continue;
+		}
 
 		ksym = kzalloc_obj(*ksym, GFP_USER);
 		if (!ksym) {
@@ -967,6 +1187,23 @@ unlock:
 	return err;
 }
 
+static long bpf_struct_ops_map_update_elem(struct bpf_map *map, void *key,
+					   void *value, u64 flags)
+{
+	struct bpf_struct_ops_map *st_map = (struct bpf_struct_ops_map *)map;
+	long err;
+
+	if (!st_map->local_type)
+		return __bpf_struct_ops_map_update_elem(map, key, value, flags);
+
+	value = local_to_kern_value(st_map, value);
+	if (IS_ERR(value))
+		return PTR_ERR(value);
+	err = __bpf_struct_ops_map_update_elem(map, key, value, flags);
+	kvfree(value);
+	return err;
+}
+
 static long bpf_struct_ops_map_delete_elem(struct bpf_map *map, void *key)
 {
 	enum bpf_struct_ops_state prev_state;
@@ -1029,6 +1266,7 @@ static void __bpf_struct_ops_map_free(struct bpf_map *map)
 	bpf_map_area_free(st_map->ksyms);
 	bpf_struct_ops_map_free_image(st_map);
 	bpf_map_area_free(st_map->uvalue);
+	btf_put(st_map->local_btf);
 	bpf_map_area_free(st_map);
 }
 
@@ -1063,9 +1301,51 @@ static int bpf_struct_ops_map_alloc_check(union bpf_attr *attr)
 {
 	if (attr->key_size != sizeof(unsigned int) || attr->max_entries != 1 ||
 	    (attr->map_flags & ~(BPF_F_LINK | BPF_F_VTYPE_BTF_OBJ_FD)) ||
-	    !attr->btf_vmlinux_value_type_id)
+	    (!attr->btf_vmlinux_value_type_id && !attr->btf_value_type_id))
 		return -EINVAL;
 	return 0;
+}
+
+/*
+ * btf_value_type_id and value_size are of a local struct. Replace them with
+ * btf_vmlinux_value_type_id and value_size of the struct_ops with the same name,
+ * so that everything but map_update_elem() sees a regular struct_ops map.
+ * Return the local BTF. A module that has the struct_ops is pinned.
+ */
+static struct btf *local_to_kern_attr(union bpf_attr *attr, const struct btf_type **local_type,
+				      struct btf **kern_btf, struct module **mod)
+{
+	const struct bpf_struct_ops_desc *st_ops_desc;
+	struct btf *btf;
+
+	if (attr->btf_key_type_id || (attr->map_flags & BPF_F_VTYPE_BTF_OBJ_FD))
+		return ERR_PTR(-EINVAL);
+	btf = btf_get_by_fd(attr->btf_fd);
+	if (IS_ERR(btf))
+		return btf;
+	if (btf_is_kernel(btf)) {
+		btf_put(btf);
+		return ERR_PTR(-EACCES);
+	}
+	st_ops_desc = find_desc_by_local_type(btf, attr->btf_value_type_id, kern_btf, mod);
+	if (IS_ERR(st_ops_desc)) {
+		btf_put(btf);
+		return ERR_CAST(st_ops_desc);
+	}
+	*local_type = btf_type_by_id(btf, attr->btf_value_type_id);
+	if (attr->value_size != (*local_type)->size) {
+		module_put(*mod);
+		*mod = NULL;
+		btf_put(*kern_btf);
+		btf_put(btf);
+		return ERR_PTR(-EINVAL);
+	}
+	attr->btf_value_type_id = 0;
+	attr->btf_vmlinux_value_type_id = st_ops_desc->value_id;
+	attr->value_size = st_ops_desc->value_type->size;
+	/* The module holds its BTF. The BTF of vmlinux doesn't go away. */
+	btf_put(*kern_btf);
+	return btf;
 }
 
 static u32 count_func_ptrs(const struct btf *btf, const struct btf_type *t)
@@ -1086,13 +1366,17 @@ static struct bpf_map *bpf_struct_ops_map_alloc(union bpf_attr *attr)
 	const struct bpf_struct_ops_desc *st_ops_desc;
 	size_t st_map_size;
 	struct bpf_struct_ops_map *st_map;
-	const struct btf_type *t, *vt;
+	const struct btf_type *t, *vt, *local_type = NULL;
+	struct btf *btf, *local_btf = NULL;
 	struct module *mod = NULL;
 	struct bpf_map *map;
-	struct btf *btf;
 	int ret;
 
-	if (attr->map_flags & BPF_F_VTYPE_BTF_OBJ_FD) {
+	if (attr->btf_value_type_id) {
+		local_btf = local_to_kern_attr(attr, &local_type, &btf, &mod);
+		if (IS_ERR(local_btf))
+			return ERR_CAST(local_btf);
+	} else if (attr->map_flags & BPF_F_VTYPE_BTF_OBJ_FD) {
 		/* The map holds btf for its whole life time. */
 		btf = btf_get_by_fd(attr->value_type_btf_obj_fd);
 		if (IS_ERR(btf))
@@ -1165,6 +1449,8 @@ static struct bpf_map *bpf_struct_ops_map_alloc(union bpf_attr *attr)
 		goto errout_free;
 	}
 	st_map->btf = btf;
+	st_map->local_btf = local_btf;
+	st_map->local_type = local_type;
 
 	mutex_init(&st_map->lock);
 	bpf_map_init_from_attr(map, attr);
@@ -1180,6 +1466,7 @@ errout_free:
 	__bpf_struct_ops_map_free(map);
 errout:
 	module_put(mod);
+	btf_put(local_btf);
 
 	return ERR_PTR(ret);
 }
@@ -1548,12 +1835,13 @@ err_out:
 
 int bpf_prog_assoc_struct_ops(struct bpf_prog *prog, struct bpf_map *map)
 {
+	struct bpf_prog_aux *aux = prog->aux->main_prog_aux;
 	struct bpf_map *st_ops_assoc;
 
-	guard(spinlock_irqsave)(&prog->aux->st_ops_assoc_lock);
+	guard(spinlock_irqsave)(&aux->st_ops_assoc_lock);
 
-	st_ops_assoc = rcu_dereference_protected(prog->aux->st_ops_assoc,
-						 lockdep_is_held(&prog->aux->st_ops_assoc_lock));
+	st_ops_assoc = rcu_dereference_protected(aux->st_ops_assoc,
+						 lockdep_is_held(&aux->st_ops_assoc_lock));
 	if (st_ops_assoc && st_ops_assoc == map)
 		return 0;
 
@@ -1561,7 +1849,7 @@ int bpf_prog_assoc_struct_ops(struct bpf_prog *prog, struct bpf_map *map)
 		if (prog->type != BPF_PROG_TYPE_STRUCT_OPS)
 			return -EBUSY;
 
-		rcu_assign_pointer(prog->aux->st_ops_assoc, BPF_PTR_POISON);
+		rcu_assign_pointer(aux->st_ops_assoc, BPF_PTR_POISON);
 	} else {
 		/*
 		 * struct_ops map does not track associated non-struct_ops programs.
@@ -1570,7 +1858,7 @@ int bpf_prog_assoc_struct_ops(struct bpf_prog *prog, struct bpf_map *map)
 		if (prog->type != BPF_PROG_TYPE_STRUCT_OPS)
 			bpf_map_inc(map);
 
-		rcu_assign_pointer(prog->aux->st_ops_assoc, map);
+		rcu_assign_pointer(aux->st_ops_assoc, map);
 	}
 
 	return 0;
@@ -1610,6 +1898,8 @@ void *bpf_prog_get_assoc_struct_ops(const struct bpf_prog_aux *aux,
 	struct bpf_struct_ops_map *st_map;
 	struct bpf_map *st_ops_assoc;
 
+	/* ->recursion_detected() gets the entry */
+	aux = aux->main_prog_aux;
 	st_ops_assoc = rcu_dereference_check(aux->st_ops_assoc, bpf_rcu_lock_held());
 	if (!st_ops_assoc || st_ops_assoc == BPF_PTR_POISON)
 		return NULL;

@@ -3,6 +3,8 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <linux/err.h>
@@ -15,6 +17,14 @@
 #include "main.h"
 
 #define STRUCT_OPS_VALUE_PREFIX "bpf_struct_ops_"
+
+struct cgroup_attach {
+	__u64 cgroup_id;
+	__u32 map_id;
+};
+
+static struct cgroup_attach *cgroup_attachs;
+static unsigned int nr_cgroup_attachs;
 
 static const struct btf_type *map_info_type;
 static __u32 map_info_alloc_len;
@@ -38,21 +48,28 @@ static const struct btf *get_btf_vmlinux(void)
 	return btf_vmlinux;
 }
 
-static const char *get_kern_struct_ops_name(const struct bpf_map_info *info)
+const char *struct_ops_type_name(const struct btf *kern_btf,
+				 const struct bpf_map_info *info)
 {
-	const struct btf *kern_btf;
 	const struct btf_type *t;
 	const char *st_ops_name;
 
-	kern_btf = get_btf_vmlinux();
 	if (!kern_btf)
 		return "<btf_vmlinux_not_found>";
 
 	t = btf__type_by_id(kern_btf, info->btf_vmlinux_value_type_id);
+	if (!t) /* the type is in module BTF */
+		return "<unknown>";
+
 	st_ops_name = btf__name_by_offset(kern_btf, t->name_off);
 	st_ops_name += strlen(STRUCT_OPS_VALUE_PREFIX);
 
 	return st_ops_name;
+}
+
+static const char *get_kern_struct_ops_name(const struct bpf_map_info *info)
+{
+	return struct_ops_type_name(get_btf_vmlinux(), info);
 }
 
 static __s32 get_map_info_type_id(void)
@@ -316,6 +333,81 @@ static struct res do_work_on_struct_ops(const char *search_type,
 	return do_search(search_term, func, data, wtr);
 }
 
+static void free_cgroup_attach_table(void)
+{
+	free(cgroup_attachs);
+	cgroup_attachs = NULL;
+	nr_cgroup_attachs = 0;
+}
+
+/*
+ * A struct_ops map does not know the cgroups it is attached to, its links
+ * do. Collect them from all struct_ops links.
+ */
+static int build_cgroup_attach_table(void)
+{
+	struct cgroup_attach *tmp;
+	struct bpf_link_info info;
+	__u32 len, id = 0;
+	int fd, err;
+
+	while (!bpf_link_get_next_id(id, &id)) {
+		fd = bpf_link_get_fd_by_id(id);
+		if (fd < 0)
+			continue;
+
+		memset(&info, 0, sizeof(info));
+		len = sizeof(info);
+		err = bpf_link_get_info_by_fd(fd, &info, &len);
+		close(fd);
+		if (err || info.type != BPF_LINK_TYPE_STRUCT_OPS ||
+		    !info.struct_ops.cgroup_id)
+			continue;
+
+		tmp = realloc(cgroup_attachs,
+			      (nr_cgroup_attachs + 1) * sizeof(*tmp));
+		if (!tmp) {
+			p_err("mem alloc failed");
+			free_cgroup_attach_table();
+			return -1;
+		}
+
+		cgroup_attachs = tmp;
+		cgroup_attachs[nr_cgroup_attachs].cgroup_id = info.struct_ops.cgroup_id;
+		cgroup_attachs[nr_cgroup_attachs].map_id = info.struct_ops.map_id;
+		nr_cgroup_attachs++;
+	}
+
+	return 0;
+}
+
+static void show_cgroups(__u32 map_id, struct json_writer *wtr)
+{
+	bool first = true;
+	unsigned int i;
+
+	for (i = 0; i < nr_cgroup_attachs; i++) {
+		if (cgroup_attachs[i].map_id != map_id)
+			continue;
+
+		if (!wtr) {
+			printf("\tcgroup_id %llu\n",
+			       (unsigned long long)cgroup_attachs[i].cgroup_id);
+			continue;
+		}
+
+		if (first) {
+			jsonw_name(wtr, "cgroup_ids");
+			jsonw_start_array(wtr);
+			first = false;
+		}
+		jsonw_lluint(wtr, cgroup_attachs[i].cgroup_id);
+	}
+
+	if (!first)
+		jsonw_end_array(wtr);
+}
+
 static int __do_show(int fd, const struct bpf_map_info *info, void *data,
 		     struct json_writer *wtr)
 {
@@ -325,10 +417,12 @@ static int __do_show(int fd, const struct bpf_map_info *info, void *data,
 		jsonw_string_field(wtr, "name", info->name);
 		jsonw_string_field(wtr, "kernel_struct_ops",
 				   get_kern_struct_ops_name(info));
+		show_cgroups(info->id, wtr);
 		jsonw_end_object(wtr);
 	} else {
 		printf("%u: %-15s %-32s\n", info->id, info->name,
 		       get_kern_struct_ops_name(info));
+		show_cgroups(info->id, NULL);
 	}
 
 	return 0;
@@ -347,8 +441,13 @@ static int do_show(int argc, char **argv)
 		search_term = GET_ARG();
 	}
 
+	if (build_cgroup_attach_table())
+		return -1;
+
 	res = do_work_on_struct_ops(search_type, search_term, __do_show,
 				    NULL, json_wtr);
+
+	free_cgroup_attach_table();
 
 	return cmd_retval(&res, !!search_term);
 }
@@ -372,6 +471,10 @@ static int __do_dump(int fd, const struct bpf_map_info *info, void *data,
 	 */
 	struct_ops_type = btf__type_by_id(kern_btf,
 					  info->btf_vmlinux_value_type_id);
+	if (!struct_ops_type) {
+		p_err("can't find the type of %s id %u", info->name, info->id);
+		return -1;
+	}
 	struct_ops_name = btf__name_by_offset(kern_btf,
 					      struct_ops_type->name_off);
 	value = calloc(1, info->value_size);

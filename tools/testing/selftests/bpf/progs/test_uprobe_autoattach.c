@@ -20,7 +20,7 @@ int uretprobe_byname2_ran = 0;
 
 int test_pid;
 
-int a[8];
+int a[FUNC_REG_ARG_CNT];
 
 /* This program cannot auto-attach, but that should not stop other
  * programs from attaching.

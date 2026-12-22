@@ -352,13 +352,13 @@ __naked void ldimm64(void)
 		:: __clobber_all);
 }
 
-/* No rules specific for LD_ABS/LD_IND, default behaviour kicks in */
+/* LD_ABS/LD_IND read r6 and clobber r0-r5 */
 SEC("socket")
 __log_level(2)
-__msg("2: 0123456789 (30) r0 = *(u8 *)skb[42]")
-__msg("3: 012.456789 (0f) r7 += r0")
-__msg("4: 012.456789 (b7) r3 = 42")
-__msg("5: 0123456789 (50) r0 = *(u8 *)skb[r3 + 0]")
+__msg("2: ......67.. (30) r0 = *(u8 *)skb[42]")
+__msg("3: 0.....67.. (0f) r7 += r0")
+__msg("4: ......67.. (b7) r3 = 42")
+__msg("5: ...3..67.. (50) r0 = *(u8 *)skb[r3 + 0]")
 __msg("6: 0......7.. (0f) r7 += r0")
 __naked void ldabs(void)
 {
@@ -378,7 +378,6 @@ __naked void ldabs(void)
 }
 
 
-#ifdef __BPF_FEATURE_ADDR_SPACE_CAST
 SEC("?fentry.s/" SYS_PREFIX "sys_getpgid")
 __log_level(2)
 __msg(" 6: .12345.... (85) call bpf_arena_alloc_pages")
@@ -403,7 +402,6 @@ __naked void addr_space_cast(void)
 		  __imm_addr(arena)
 		: __clobber_all);
 }
-#endif
 
 static __used __naked int aux1(void)
 {
@@ -537,6 +535,19 @@ void gotox(void)
 }
 
 #endif /* gotox: x86, arm64, riscv64 */
+
+extern int bpf_stream_vprintk(int stream_id, const char *fmt__str, const void *args,
+			      __u32 len__sz) __weak __ksym;
+
+/* The verifier fills in the implicit argument of the kfunc. The prog does not pass r5. */
+SEC("syscall")
+__log_level(2)
+__msg(": .1234..... (85) call bpf_stream_vprintk")
+int kfunc_implicit_arg(void *ctx)
+{
+	bpf_stream_printk(1 /* BPF_STDOUT */, "x");
+	return 0;
+}
 
 /* to retain debug info for BTF generation */
 void kfunc_root(void)

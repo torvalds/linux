@@ -15,6 +15,10 @@ SYM_FUNC_START(arch_bpf_timed_may_goto)
 	pushq %rbp
 	movq %rsp, %rbp
 
+	/* r10 is the address after may_goto. A dump of the stack takes it as the return address. */
+	pushq 8(%rbp)
+	movq %r10, 8(%rbp)
+
 	/* Save r0-r5. */
 	pushq %rax
 	pushq %rdi
@@ -25,15 +29,17 @@ SYM_FUNC_START(arch_bpf_timed_may_goto)
 	/* Save stack argument 6. */
 	pushq %r9
 
-	/* r10 has the pointer to count and timestamp. Pass it as first argument. */
-	movq %r10, %rdi
+	/* r11 has the state. Pass it as first argument. */
+	pushq %r11
+	movq %r11, %rdi
 
 	/* Emit call depth accounting for call below. */
 	CALL_DEPTH_ACCOUNT
-	call bpf_check_timed_may_goto
+	call bpf_may_goto_slowpath
 
-	/* BPF_REG_AX=r10 will be stored into count, so move return value to it. */
-	movq %rax, %r10
+	/* The old state goes back in r10. */
+	popq %r10
+	movq %rax, %r11
 
 	popq %r9
 	/* Restore r5-r0. */
@@ -43,6 +49,7 @@ SYM_FUNC_START(arch_bpf_timed_may_goto)
 	popq %rsi
 	popq %rdi
 	popq %rax
+	popq 8(%rbp)
 
 	leave
 	RET

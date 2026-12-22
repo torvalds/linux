@@ -859,4 +859,33 @@ no_rewrite_ctx_access("fentry/bpf_modify_return_test", fentry, 8, u64);
 no_rewrite_ctx_access("cgroup/dev", cgroup_dev, 4, u32);
 no_rewrite_ctx_access("netfilter", netfilter, offsetof(struct bpf_nf_ctx, skb), u64);
 
+/*
+ * The offset is in the load insn, not in r1, so __check_ptr_off_reg()
+ * does not check it. Both offsets are multiples of the access size, so
+ * only tp_prog_is_valid_access() can reject the load.
+ */
+SEC("?tracepoint")
+__description("tracepoint: reject 8-byte ctx read at a negative insn offset")
+__failure __msg("invalid bpf_context access off=-8 size=8")
+__naked void tp_ctx_neg_insn_off_u64(void)
+{
+	asm volatile ("					\
+	r0 = *(u64 *)(r1 - 8);				\
+	r0 = 0;						\
+	exit;						\
+"	::: __clobber_all);
+}
+
+SEC("?tracepoint")
+__description("tracepoint: reject 4-byte ctx read at a negative insn offset")
+__failure __msg("invalid bpf_context access off=-612 size=4")
+__naked void tp_ctx_neg_insn_off_u32(void)
+{
+	asm volatile ("					\
+	r0 = *(u32 *)(r1 - 612);			\
+	r0 = 0;						\
+	exit;						\
+"	::: __clobber_all);
+}
+
 char _license[] SEC("license") = "GPL";
