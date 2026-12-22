@@ -454,7 +454,7 @@ static const struct mwifiex_sdio_device mwifiex_sdio_sd8887 = {
 	.can_dump_fw = false,
 	.can_auto_tdls = true,
 	.can_ext_scan = true,
-	.fw_ready_extra_delay = false,
+	.fw_ready_extra_delay = true,
 	.host_mlme = false,
 };
 
