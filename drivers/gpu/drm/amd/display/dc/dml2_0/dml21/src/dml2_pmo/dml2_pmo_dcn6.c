@@ -28,7 +28,7 @@ static const struct dml2_pmo_pstate_strategy base_pstate_strategy_list_1_display
 		.allow_state_increase = true,
 	},
 
-	// Even-Odd
+	// Alternate
 	{
 		.per_stream_pstate_method = { dml2_pstate_method_alternate, dml2_pstate_method_na, dml2_pstate_method_na, dml2_pstate_method_na },
 		.allow_state_increase = true,
@@ -68,9 +68,15 @@ static const struct dml2_pmo_pstate_strategy base_pstate_strategy_list_2_display
 		.allow_state_increase = true,
 	},
 
-	// Even-Odd
+	// All Alternate
 	{
 		.per_stream_pstate_method = { dml2_pstate_method_alternate, dml2_pstate_method_alternate, dml2_pstate_method_na, dml2_pstate_method_na },
+		.allow_state_increase = true,
+	},
+
+	// Alternate + DRR
+	{
+		.per_stream_pstate_method = { dml2_pstate_method_alternate, dml2_pstate_method_fw_drr, dml2_pstate_method_na, dml2_pstate_method_na },
 		.allow_state_increase = true,
 	},
 };
@@ -102,11 +108,26 @@ static const struct dml2_pmo_pstate_strategy base_pstate_strategy_list_3_display
 		.allow_state_increase = true,
 	},
 
-	// Even-Odd
+	// All Alternate
 	{
 		.per_stream_pstate_method = { dml2_pstate_method_alternate, dml2_pstate_method_alternate, dml2_pstate_method_alternate, dml2_pstate_method_na },
 		.allow_state_increase = true,
 	},
+
+	// Alternate x2 + DRR
+	{
+		.per_stream_pstate_method = { dml2_pstate_method_alternate, dml2_pstate_method_alternate, dml2_pstate_method_fw_drr, dml2_pstate_method_na },
+		.allow_state_increase = true,
+	},
+
+	// Alternate + DRR x2
+	/*
+	 * No modes are lost by removing these combinations. Remove them to reduce the number of base strategies
+	 * {
+	 *	.per_stream_pstate_method = { dml2_pstate_method_alternate, dml2_pstate_method_fw_drr, dml2_pstate_method_fw_drr, dml2_pstate_method_na },
+	 *	.allow_state_increase = true,
+	 * },
+	 */
 };
 
 static const int base_pstate_strategy_list_3_display_size = sizeof(base_pstate_strategy_list_3_display) / sizeof(struct dml2_pmo_pstate_strategy);
@@ -136,16 +157,37 @@ static const struct dml2_pmo_pstate_strategy base_pstate_strategy_list_4_display
 		.allow_state_increase = true,
 	},
 
-	// Even-Odd
+	// All Alternate
 	{
 		.per_stream_pstate_method = { dml2_pstate_method_alternate, dml2_pstate_method_alternate, dml2_pstate_method_alternate, dml2_pstate_method_alternate },
 		.allow_state_increase = true,
 	},
+
+	// Alternate x3 + DRR
+	{
+		.per_stream_pstate_method = { dml2_pstate_method_alternate, dml2_pstate_method_alternate, dml2_pstate_method_alternate, dml2_pstate_method_fw_drr },
+		.allow_state_increase = true,
+	},
+
+	/*
+	 * No modes are lost by removing these combinations. Remove them to reduce the number of base strategies
+	 * // Alternate x2 + DRR x2
+	 * {
+	 *	.per_stream_pstate_method = { dml2_pstate_method_alternate, dml2_pstate_method_alternate, dml2_pstate_method_fw_drr, dml2_pstate_method_fw_drr },
+	 *	.allow_state_increase = true,
+	 * },
+	 *
+	 * // Alternate + DRR x3
+	 * {
+	 *	.per_stream_pstate_method = { dml2_pstate_method_alternate, dml2_pstate_method_fw_drr, dml2_pstate_method_fw_drr, dml2_pstate_method_fw_drr },
+	 *	.allow_state_increase = true,
+	 * },
+	 */
 };
 
 static const int base_pstate_strategy_list_4_display_size = sizeof(base_pstate_strategy_list_4_display) / sizeof(struct dml2_pmo_pstate_strategy);
 
-static void dml2_pmo_dcn6_assign_pstate_strategies(struct dml2_pmo_instance *pmo)
+void dml2_pmo_dcn6_assign_pstate_strategies(struct dml2_pmo_instance *pmo)
 {
 	int i = 0;
 

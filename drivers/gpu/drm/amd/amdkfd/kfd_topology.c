@@ -466,6 +466,8 @@ static ssize_t node_show(struct kobject *kobj, struct attribute *attr,
 			      dev->node_props.cu_per_simd_array);
 	sysfs_show_32bit_prop(buffer, offs, "simd_per_cu",
 			      dev->node_props.simd_per_cu);
+	sysfs_show_32bit_prop(buffer, offs, "max_cu_per_engine",
+			      dev->node_props.max_cu_per_engine);
 	sysfs_show_32bit_prop(buffer, offs, "max_slots_scratch_cu",
 			      dev->node_props.max_slots_scratch_cu);
 	sysfs_show_32bit_prop(buffer, offs, "gfx_target_version",
@@ -996,7 +998,6 @@ static void kfd_add_non_crat_information(struct kfd_topology_device *kdev)
 int kfd_topology_init(void)
 {
 	void *crat_image = NULL;
-	size_t image_size = 0;
 	int ret;
 	struct list_head temp_topology_device_list;
 	int cpu_only_node = 0;
@@ -1023,8 +1024,7 @@ int kfd_topology_init(void)
 	 */
 	proximity_domain = 0;
 
-	ret = kfd_create_crat_image_virtual(&crat_image, &image_size,
-					    COMPUTE_UNIT_CPU, NULL,
+	ret = kfd_create_crat_image_virtual(&crat_image, COMPUTE_UNIT_CPU, NULL,
 					    proximity_domain);
 	cpu_only_node = 1;
 	if (ret) {
@@ -1039,9 +1039,6 @@ int kfd_topology_init(void)
 		pr_err("Error parsing VCRAT table for CPU\n");
 		goto err;
 	}
-
-	kdev = list_first_entry(&temp_topology_device_list,
-				struct kfd_topology_device, list);
 
 	down_write(&topology_lock);
 	kfd_topology_update_device_list(&temp_topology_device_list,
@@ -1424,6 +1421,9 @@ static int kfd_create_indirect_link_prop(struct kfd_topology_device *kdev, int g
 				    struct kfd_iolink_properties, list);
 
 	for (i = 0; i < num_cpu; i++) {
+		if (!node_online(i))
+			continue;
+
 		/* CPU <--> GPU */
 		if (gpu_link->node_to == i)
 			continue;
@@ -1442,7 +1442,7 @@ static int kfd_create_indirect_link_prop(struct kfd_topology_device *kdev, int g
 		}
 
 		if (!cpu_link)
-			return -ENOMEM;
+			continue;
 
 		/* CPU <--> CPU <--> GPU, GPU node*/
 		props = kfd_alloc_struct(props);
@@ -1464,8 +1464,8 @@ static int kfd_create_indirect_link_prop(struct kfd_topology_device *kdev, int g
 		if (ret < 0)
 			return ret;
 
-		/* for small Bar, no CPU --> GPU in-direct links */
-		if (kfd_dev_is_large_bar(kdev->gpu)) {
+		/* for small Bar or CPU-less NUMA nodes, no CPU --> GPU in-direct links */
+		if (kfd_dev_is_large_bar(kdev->gpu) && node_state(i, N_CPU)) {
 			/* CPU <--> CPU <--> GPU, CPU node*/
 			props2 = kfd_alloc_struct(props2);
 			if (!props2)
@@ -1871,11 +1871,9 @@ static int kfd_topology_add_device_locked(struct kfd_node *gpu,
 	int proximity_domain = ++topology_crat_proximity_domain;
 	struct list_head temp_topology_device_list;
 	void *crat_image = NULL;
-	size_t image_size = 0;
 	int res;
 
-	res = kfd_create_crat_image_virtual(&crat_image, &image_size,
-					    COMPUTE_UNIT_GPU, gpu,
+	res = kfd_create_crat_image_virtual(&crat_image, COMPUTE_UNIT_GPU, gpu,
 					    proximity_domain);
 	if (res) {
 		dev_err(gpu->adev->dev, "Error creating VCRAT\n");
@@ -2036,10 +2034,13 @@ static void kfd_topology_set_capabilities(struct kfd_topology_device *dev)
 		if (KFD_GC_VERSION(dev->gpu) >= IP_VERSION(12, 1, 0)) {
 			dev->node_props.capability |=
 				HSA_CAP_TRAP_DEBUG_PRECISE_MEMORY_OPERATIONS_SUPPORTED;
-			dev->node_props.capability |= HSA_CAP_PER_QUEUE_RESET_SUPPORTED;
 			dev->node_props.capability2 |=
 				HSA_CAP2_TRAP_DEBUG_LDS_OUT_OF_ADDR_RANGE_SUPPORTED;
 		}
+
+		if (KFD_GC_VERSION(dev->gpu) >= IP_VERSION(12, 1, 0) &&
+		    KFD_GC_VERSION(dev->gpu) < IP_VERSION(13, 0, 0))
+			dev->node_props.capability |= HSA_CAP_PER_QUEUE_RESET_SUPPORTED;
 	}
 
 	kfd_topology_set_dbg_firmware_support(dev);
@@ -2091,7 +2092,7 @@ int kfd_topology_add_device(struct kfd_node *gpu)
 	 * needed for the topology
 	 */
 	for (i = 0; i < KFD_TOPOLOGY_PUBLIC_NAME_SIZE-1; i++) {
-		dev->node_props.name[i] = __tolower(asic_name[i]);
+		dev->node_props.name[i] = tolower(asic_name[i]);
 		if (asic_name[i] == '\0')
 			break;
 	}
@@ -2099,6 +2100,8 @@ int kfd_topology_add_device(struct kfd_node *gpu)
 
 	dev->node_props.simd_arrays_per_engine =
 		gfx_info->max_sh_per_se;
+
+	dev->node_props.max_cu_per_engine = gpu->adev->gfx.config.max_cu_per_se;
 
 	dev->node_props.gfx_target_version =
 				gpu->kfd->device_info.gfx_target_version;

@@ -9,21 +9,19 @@ use core::ops::Deref;
 
 use kernel::{
     firmware,
+    num::casts::IntoSafeCast,
     prelude::*, //
 };
 
 use crate::{
-    falcon::{
-        FalconDmaLoadTarget,
-        FalconFirmware, //
-    },
+    falcon::FalconFirmware,
     gpu,
-    gsp::boot_firmware_files,
-    num::IntoSafeCast, //
+    gsp::boot_firmware_files, //
 };
 
 pub(crate) mod booter;
 pub(crate) mod fwsec;
+pub(crate) mod gen_bootloader;
 pub(crate) mod gsp;
 pub(crate) mod gsp_fmc;
 pub(crate) mod radix3;
@@ -147,10 +145,6 @@ pub(crate) trait FalconUCodeDescriptor {
         const HDR_SIZE_MASK: u32 = 0xffff0000;
         ((hdr & HDR_SIZE_MASK) >> HDR_SIZE_SHIFT).into_safe_cast()
     }
-
-    fn imem_sec_load_params(&self) -> FalconDmaLoadTarget;
-    fn imem_ns_load_params(&self) -> Option<FalconDmaLoadTarget>;
-    fn dmem_load_params(&self) -> FalconDmaLoadTarget;
 }
 
 impl FalconUCodeDescriptor for FalconUCodeDescV2 {
@@ -181,37 +175,6 @@ impl FalconUCodeDescriptor for FalconUCodeDescV2 {
     fn signature_versions(&self) -> u16 {
         0
     }
-
-    fn imem_sec_load_params(&self) -> FalconDmaLoadTarget {
-        // `imem_sec_base` is the *virtual* start address of the secure IMEM segment, so subtract
-        // `imem_virt_base` to get its physical offset.
-        let imem_sec_start = self.imem_sec_base.saturating_sub(self.imem_virt_base);
-
-        FalconDmaLoadTarget {
-            src_start: imem_sec_start,
-            dst_start: self.imem_phys_base.saturating_add(imem_sec_start),
-            len: self.imem_sec_size,
-        }
-    }
-
-    fn imem_ns_load_params(&self) -> Option<FalconDmaLoadTarget> {
-        Some(FalconDmaLoadTarget {
-            // Non-secure code always starts at offset 0.
-            src_start: 0,
-            dst_start: self.imem_phys_base,
-            // `imem_load_size` includes the size of the secure segment, so subtract it to
-            // get the correct amount of data to copy.
-            len: self.imem_load_size.saturating_sub(self.imem_sec_size),
-        })
-    }
-
-    fn dmem_load_params(&self) -> FalconDmaLoadTarget {
-        FalconDmaLoadTarget {
-            src_start: self.dmem_offset,
-            dst_start: self.dmem_phys_base,
-            len: self.dmem_load_size,
-        }
-    }
 }
 
 impl FalconUCodeDescriptor for FalconUCodeDescV3 {
@@ -241,29 +204,6 @@ impl FalconUCodeDescriptor for FalconUCodeDescV3 {
     }
     fn signature_versions(&self) -> u16 {
         self.signature_versions
-    }
-
-    fn imem_sec_load_params(&self) -> FalconDmaLoadTarget {
-        FalconDmaLoadTarget {
-            // IMEM segment always starts at offset 0.
-            src_start: 0,
-            dst_start: self.imem_phys_base,
-            len: self.imem_load_size,
-        }
-    }
-
-    fn imem_ns_load_params(&self) -> Option<FalconDmaLoadTarget> {
-        // Not used on V3 platforms
-        None
-    }
-
-    fn dmem_load_params(&self) -> FalconDmaLoadTarget {
-        FalconDmaLoadTarget {
-            // DMEM segment starts right after the IMEM one.
-            src_start: self.imem_load_size,
-            dst_start: self.dmem_phys_base,
-            len: self.dmem_load_size,
-        }
     }
 }
 
@@ -324,6 +264,17 @@ impl<F: FalconFirmware> FirmwareObject<F, Unsigned> {
     /// hardware.
     fn no_patch_signature(self) -> FirmwareObject<F, Signed> {
         FirmwareObject(self.0, PhantomData)
+    }
+}
+
+impl<F: FalconFirmware> FirmwareObject<F, Signed> {
+    /// Returns the `len` bytes of the firmware that start at offset `start`, or
+    /// `EINVAL` if they are not all within the firmware.
+    fn bytes(&self, start: u32, len: u32) -> Result<&[u8]> {
+        let start: usize = start.into_safe_cast();
+        let len: usize = len.into_safe_cast();
+
+        self.0.get(start..start + len).ok_or(EINVAL)
     }
 }
 

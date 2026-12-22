@@ -436,6 +436,21 @@ void enc401_stream_encoder_enable(
 	}
 }
 
+void enc401_stream_encoder_enable_with_hdmi_db_bypass(
+	struct stream_encoder *enc,
+	enum signal_type signal,
+	bool enable)
+{
+	struct dcn10_stream_encoder *enc1 = DCN10STRENC_FROM_STRENC(enc);
+
+	if (enable && signal == SIGNAL_TYPE_HDMI_TYPE_A) {
+		/* Bypass HDMI double buffering before enabling the stream. */
+		REG_UPDATE(HDMI_DB_CONTROL, HDMI_DB_DISABLE, 1);
+	}
+
+	enc401_stream_encoder_enable(enc, signal, enable);
+}
+
 void enc401_stream_encoder_dp_set_stream_attribute(
 	struct stream_encoder *enc,
 	struct dc_crtc_timing *crtc_timing,

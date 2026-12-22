@@ -117,19 +117,11 @@ struct amdgpu_virt_ops {
 	int (*req_ras_chk_criti)(struct amdgpu_device *adev, u64 addr);
 	int (*req_remote_ras_cmd)(struct amdgpu_device *adev,
 			u32 param1, u32 param2, u32 param3);
+	int (*req_init_xchg_region)(struct amdgpu_device *adev);
 	int (*req_ptl_update)(struct amdgpu_device *adev,
 			u32 req_code, u32 ptl_state, u32 fmt1, u32 fmt2);
 };
 
-/*
- * Firmware Reserve Frame buffer
- */
-struct amdgpu_virt_fw_reserve {
-	struct amd_sriov_msg_pf2vf_info_header *p_pf2vf;
-	struct amd_sriov_msg_vf2pf_info_header *p_vf2pf;
-	void *ras_telemetry;
-	unsigned int checksum_key;
-};
 
 /*
  * Legacy GIM header
@@ -288,9 +280,30 @@ struct amdgpu_virt_ras {
 
 DECLARE_ATTR_CAP_CLASS(amdgpu_virt, AMDGPU_VIRT_CAPS_LIST);
 
-struct amdgpu_virt_region {
+struct amdgpu_virt_xchg_region {
 	uint32_t offset;
 	uint32_t size_kb;
+};
+
+struct amdgpu_virt_xchg {
+	struct amdgpu_bo *bo;
+	uint32_t offset;
+	uint32_t size;
+	void *va;
+	u64 pa;
+	unsigned int checksum_key;
+
+
+	int req_init_data_ver;
+	struct amdgpu_virt_xchg_region header;
+	struct amdgpu_virt_xchg_region tbl[AMD_SRIOV_MSG_MAX_TABLE_ID];
+	bool dynamic;
+	bool sysmem;
+
+
+	struct amd_sriov_msg_pf2vf_info_header *p_pf2vf;
+	struct amd_sriov_msg_vf2pf_info_header *p_vf2pf;
+	void *ras_telemetry;
 };
 
 /* GPU virtualization */
@@ -310,21 +323,15 @@ struct amdgpu_virt {
 	struct amdgpu_mm_table		mm_table;
 	const struct amdgpu_virt_ops	*ops;
 	struct amdgpu_vf_error_buffer	vf_errors;
-	struct amdgpu_virt_fw_reserve	fw_reserve;
+	struct amdgpu_virt_xchg		xchg;
 	struct amdgpu_virt_caps virt_caps;
 	uint32_t gim_feature;
 	uint32_t reg_access_mode;
-	int req_init_data_ver;
 	bool tdr_debug;
 	struct amdgpu_virt_ras_err_handler_data *virt_eh_data;
 	bool ras_init_done;
 	uint32_t reg_access;
 
-	/* dynamic(v2) critical regions */
-	struct amdgpu_virt_region init_data_header;
-	struct amdgpu_virt_region crit_regn;
-	struct amdgpu_virt_region crit_regn_tbl[AMD_SRIOV_MSG_MAX_TABLE_ID];
-	bool is_dynamic_crit_regn_enabled;
 
 	/* vf2pf message */
 	struct delayed_work vf2pf_work;
@@ -358,6 +365,9 @@ struct amdgpu_virt {
 
 	/* hibernate and resume with different VF feature for xgmi enabled system */
 	bool is_xgmi_node_migrate_enabled;
+
+	/* RMA status maintained by the VF itself, set on IDH_UNRECOV_ERR_NOTIFICATION. */
+	bool unrecov_err;
 };
 
 struct amdgpu_video_codec_info;
@@ -417,7 +427,7 @@ struct amdgpu_video_codec_info;
 ((adev)->virt.gim_feature & AMDGIM_FEATURE_RAS_CAPS)
 
 #define amdgpu_sriov_ras_telemetry_en(adev) \
-(((adev)->virt.gim_feature & AMDGIM_FEATURE_RAS_TELEMETRY) && (adev)->virt.fw_reserve.ras_telemetry)
+(((adev)->virt.gim_feature & AMDGIM_FEATURE_RAS_TELEMETRY) && (adev)->virt.xchg.ras_telemetry)
 
 #define amdgpu_sriov_ras_telemetry_block_en(adev, sriov_blk) \
 (amdgpu_sriov_ras_telemetry_en((adev)) && (adev)->virt.ras_telemetry_en_caps.all & BIT(sriov_blk))
@@ -468,6 +478,7 @@ bool amdgpu_virt_mmio_blocked(struct amdgpu_device *adev);
 void amdgpu_virt_init_setting(struct amdgpu_device *adev);
 int amdgpu_virt_request_full_gpu(struct amdgpu_device *adev, bool init);
 int amdgpu_virt_release_full_gpu(struct amdgpu_device *adev, bool init);
+void amdgpu_virt_deactivate(struct amdgpu_device *adev);
 int amdgpu_virt_reset_gpu(struct amdgpu_device *adev);
 void amdgpu_virt_request_init_data(struct amdgpu_device *adev);
 int amdgpu_virt_ptl_request(struct amdgpu_device *adev, u32 req_code,
@@ -478,14 +489,7 @@ int amdgpu_virt_alloc_mm_table(struct amdgpu_device *adev);
 void amdgpu_virt_free_mm_table(struct amdgpu_device *adev);
 bool amdgpu_virt_rcvd_ras_interrupt(struct amdgpu_device *adev);
 void amdgpu_virt_release_ras_err_handler_data(struct amdgpu_device *adev);
-void amdgpu_virt_init_data_exchange(struct amdgpu_device *adev);
-void amdgpu_virt_exchange_data(struct amdgpu_device *adev);
-void amdgpu_virt_fini_data_exchange(struct amdgpu_device *adev);
 void amdgpu_virt_init(struct amdgpu_device *adev);
-
-int amdgpu_virt_init_critical_region(struct amdgpu_device *adev);
-int amdgpu_virt_get_dynamic_data_info(struct amdgpu_device *adev,
-	int data_id, uint8_t *binary, u32 *size);
 
 bool amdgpu_virt_can_access_debugfs(struct amdgpu_device *adev);
 int amdgpu_virt_enable_access_debugfs(struct amdgpu_device *adev);
@@ -523,4 +527,23 @@ void amdgpu_virt_request_bad_pages(struct amdgpu_device *adev);
 int amdgpu_virt_check_vf_critical_region(struct amdgpu_device *adev, u64 addr, bool *hit);
 int amdgpu_virt_send_remote_ras_cmd(struct amdgpu_device *adev,
 		uint64_t buf, uint32_t buf_len);
+int amdgpu_virt_xchg_request_init_region(struct amdgpu_device *adev);
+bool amdgpu_virt_ras_check_bad_page(struct amdgpu_device *adev, uint64_t retired_page);
+void amdgpu_virt_ras_reserve_bps(struct amdgpu_device *adev);
+bool amdgpu_virt_ras_add_bps(struct amdgpu_device *adev, const struct eeprom_table_record *bps, int pages);
+int amdgpu_virt_init_ras_err_handler_data(struct amdgpu_device *adev);
+void amdgpu_virt_update_vf2pf_work_item(struct work_struct *work);
+int amdgpu_virt_xchg_tbl_info(struct amdgpu_device *adev,
+			       enum amd_sriov_msg_table_id_enum tbl_id,
+			       uint64_t *offset, uint32_t *size);
+int amdgpu_virt_get_dynamic_data_info(struct amdgpu_device *adev, int data_id,
+				      uint8_t *binary, u32 *size);
+void amdgpu_virt_xchg_access(struct amdgpu_device *adev, uint64_t offset,
+			      void *buf, size_t size, bool write);
+void amdgpu_virt_read_pf2vf_data_early(struct amdgpu_device *adev);
+int amdgpu_virt_exchange_data(struct amdgpu_device *adev);
+int amdgpu_virt_xchg_notify_region(struct amdgpu_device *adev);
+int amdgpu_virt_xchg_init(struct amdgpu_device *adev);
+int amdgpu_virt_xchg_start_work(struct amdgpu_device *adev);
+void amdgpu_virt_xchg_stop_work(struct amdgpu_device *adev);
 #endif

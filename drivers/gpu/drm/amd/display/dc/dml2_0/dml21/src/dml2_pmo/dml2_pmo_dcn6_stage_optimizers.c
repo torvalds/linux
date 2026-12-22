@@ -403,22 +403,30 @@ static bool dcn6_is_pstate_schedulable(
 }
 
 static bool dcn6_update_worksheet_for_pstate_admissibility(struct dml2_optimization_worksheet *worksheet,
-		struct dml2_pstate_meta *per_stream_pstate_meta,
+		struct dml2_stage_optimizer_fclk_ppt_temp_read_pstate_optimize_locals *l,
 		enum dml2_pstate_type pstate_type)
 {
 	const double vblank_ratio = 0.8;
-	unsigned int plane_index, stream_index;
-	double ideal_relative_disallow, ideal_disallow_time_us, disallow_time_us;
+	const double min_vblank_unreserved_ratio = 0.15;
+	const double min_vblank_unreserved_time_us = 50.0;
+	// min reserved for prefetch + 1 line lost for max vstartup, and +1/4 for inefficiency from TSetup/TCalc, in quarter OTG vlines
+	const unsigned int min_vblank_unreserved_otg_vlines_x4 = (4 + 1) * 4 + 1; // 5.25
+
+	unsigned int plane_index, stream_index, stream_index1;
+	double ideal_disallow_time_us, disallow_time_us;
 	double extra_time_required_us;
 	double vblank_time_us;
 	double min_unreserved_vblank_time_us;
 	double min_det_fill_delay_us;
 	double delta_max_det_fill_delay_us;
 	double delta_reserved_vblank_time_us;
+	double smallest_allow_us;
 
 	int max_vactive_det_fill_delay_us;
 	long reserved_vblank_time_ns;
 	bool unvalidated_changes = false;
+
+	struct dml2_pstate_meta *per_stream_pstate_meta = l->per_stream_pstate_meta;
 
 	const struct dml2_display_cfg *display_config = worksheet->orig_dispcfg;
 	/* Two possible locations to obtain the extra time required to pass admissibility
@@ -428,54 +436,69 @@ static bool dcn6_update_worksheet_for_pstate_admissibility(struct dml2_optimizat
 	 * configs failing pstate admissibility tend to have a large vblank to vactive ratio.
 	 */
 
-	ideal_relative_disallow = 1.0;
-	if (display_config->num_streams > 1) {
-		/* The disallow region should be less than (0.5) ^ (number of displays - 1) * total frame time
-		* Calculation assumes identical displays / timings when performing the scheduling check
-		* Make the relative disallow 5% smaller than the ideal case to add extra margin
-		*/
-		ideal_relative_disallow = (double)math_pow(0.5, (float)(display_config->num_streams - 1)) * 0.95;
-	}
-
 	for (stream_index = 0; stream_index < display_config->num_streams; stream_index++) {
 		disallow_time_us = per_stream_pstate_meta[stream_index].method_vactive.common.disallow_time_us;
-		ideal_disallow_time_us = per_stream_pstate_meta[stream_index].method_vactive.common.period_us * ideal_relative_disallow;
+		ideal_disallow_time_us = disallow_time_us;
 
-		extra_time_required_us = 0.0;
+		/* find the smallest active to build the heurisitic for ideal disallow */
+		smallest_allow_us = 0.0;
+		for (stream_index1 = 0; stream_index1 < display_config->num_streams; stream_index1++) {
+			if (stream_index != stream_index1 &&
+					(smallest_allow_us == 0.0 ||
+					per_stream_pstate_meta[stream_index1].method_vactive.common.allow_time_us < smallest_allow_us)) {
+				smallest_allow_us = per_stream_pstate_meta[stream_index1].method_vactive.common.allow_time_us;
+			}
+		}
+
 		delta_max_det_fill_delay_us = 0.0;
 		delta_reserved_vblank_time_us = 0.0;
-		if (disallow_time_us > ideal_disallow_time_us) {
-			/* minimum unreserved 15% of blank, or 50us left over for prefetch */
-			vblank_time_us = display_config->stream_descriptors[stream_index].timing.vblank_nom *
+		if (worksheet->fclk_ppt_temp_read_pstate.index > 0) {
+			if (smallest_allow_us > 0.0 && display_config->num_streams > 1) {
+				ideal_disallow_time_us = smallest_allow_us / math_pow(2.0, (float)display_config->num_streams - 2) *
+					(1.0 / (2.0 - math_pow(2.0, (float)(2 - display_config->num_streams))));
+			}
+
+			ideal_disallow_time_us = math_min2(ideal_disallow_time_us, l->pstate_allow_delay_us / (double)display_config->num_streams);
+
+			extra_time_required_us = 0.0;
+			delta_max_det_fill_delay_us = 0.0;
+			delta_reserved_vblank_time_us = 0.0;
+			if (disallow_time_us > ideal_disallow_time_us) {
+				/* minimum unreserved 15% of blank, or 50us left over for prefetch */
+				vblank_time_us = display_config->stream_descriptors[stream_index].timing.vblank_nom *
 					per_stream_pstate_meta[stream_index].otg_vline_time_us;
-			min_unreserved_vblank_time_us = math_min2(vblank_time_us * 0.15, 50);
+				min_unreserved_vblank_time_us = math_max2(
+					per_stream_pstate_meta[stream_index].otg_vline_time_us * min_vblank_unreserved_otg_vlines_x4 / 4.0,
+					math_min2(vblank_time_us * min_vblank_unreserved_ratio,
+						min_vblank_unreserved_time_us));
 
-			/* minmum of blackout time (~2x VActive bandwidth) */
-			min_det_fill_delay_us = per_stream_pstate_meta[stream_index].blackout_otg_vlines *
+				/* minmum of blackout time (~2x VActive bandwidth) */
+				min_det_fill_delay_us = per_stream_pstate_meta[stream_index].blackout_otg_vlines *
 					per_stream_pstate_meta[stream_index].otg_vline_time_us;
 
-			extra_time_required_us = disallow_time_us - ideal_disallow_time_us;
+				extra_time_required_us = disallow_time_us - ideal_disallow_time_us;
 
-			/* try compressing VActive fill first */
-			delta_max_det_fill_delay_us = math_min2(extra_time_required_us * (1.0 - vblank_ratio),
+				/* try compressing VActive fill first */
+				delta_max_det_fill_delay_us = math_min2(extra_time_required_us * (1.0 - vblank_ratio),
 					math_max2(0.0,
-					per_stream_pstate_meta[stream_index].method_vactive.max_vactive_det_fill_delay_us - min_det_fill_delay_us));
-			delta_max_det_fill_delay_us = math_floor2(delta_max_det_fill_delay_us, per_stream_pstate_meta[stream_index].otg_vline_time_us);
-			extra_time_required_us -= delta_max_det_fill_delay_us;
+						per_stream_pstate_meta[stream_index].method_vactive.max_vactive_det_fill_delay_us - min_det_fill_delay_us));
+				delta_max_det_fill_delay_us = math_floor2(delta_max_det_fill_delay_us, per_stream_pstate_meta[stream_index].otg_vline_time_us);
+				extra_time_required_us -= delta_max_det_fill_delay_us;
 
-			/* try reserving VBlank */
-			delta_reserved_vblank_time_us = math_min2(extra_time_required_us,
+				/* try reserving VBlank */
+				delta_reserved_vblank_time_us = math_min2(extra_time_required_us,
 					math_max2(0.0,
-					vblank_time_us - per_stream_pstate_meta[stream_index].method_vactive.reserved_vblank_required_us - min_unreserved_vblank_time_us));
-			delta_reserved_vblank_time_us = math_floor2(delta_reserved_vblank_time_us, per_stream_pstate_meta[stream_index].otg_vline_time_us);
-			extra_time_required_us -= delta_reserved_vblank_time_us;
+						vblank_time_us - per_stream_pstate_meta[stream_index].method_vactive.reserved_vblank_required_us - min_unreserved_vblank_time_us));
+				delta_reserved_vblank_time_us = math_floor2(delta_reserved_vblank_time_us, per_stream_pstate_meta[stream_index].otg_vline_time_us);
+				extra_time_required_us -= delta_reserved_vblank_time_us;
 
-			if (extra_time_required_us > 0.0 &&
+				if (extra_time_required_us > 0.0 &&
 					per_stream_pstate_meta[stream_index].method_vactive.max_vactive_det_fill_delay_us > math_ceil2(delta_max_det_fill_delay_us + extra_time_required_us, per_stream_pstate_meta[stream_index].otg_vline_time_us)) {
-				/* final attempt to compress fill time */
-				delta_max_det_fill_delay_us = delta_max_det_fill_delay_us + extra_time_required_us;
-				delta_max_det_fill_delay_us = math_ceil2(delta_max_det_fill_delay_us, per_stream_pstate_meta[stream_index].otg_vline_time_us);
-				extra_time_required_us = 0.0;
+					/* final attempt to compress fill time */
+					delta_max_det_fill_delay_us = delta_max_det_fill_delay_us + extra_time_required_us;
+					delta_max_det_fill_delay_us = math_ceil2(delta_max_det_fill_delay_us, per_stream_pstate_meta[stream_index].otg_vline_time_us);
+					extra_time_required_us = 0.0;
+				}
 			}
 		}
 
@@ -580,6 +603,13 @@ static int dcn6_get_required_vactive_det_fill_delay_us(
 	return max_vactive_det_fill_delay_us;
 }
 
+static int dcn6_get_vstartup_lines(
+		const struct dml2_validation_result *validation_res,
+		int stream_idx)
+{
+	return validation_res->mode_support.cfg_support_info.stream_support_info[stream_idx].max_vstartup_lines;
+}
+
 static bool dcn6_all_timings_support_vactive(struct dml2_pmo_stage_optimizer *stage,
 		const struct dml2_display_cfg *display_config,
 		unsigned int mask)
@@ -598,6 +628,39 @@ static bool dcn6_all_timings_support_vactive(struct dml2_pmo_stage_optimizer *st
 	}
 
 	return valid;
+}
+
+static bool dcn6_all_timings_support_drr(struct dml2_pmo_stage_optimizer *stage,
+		const struct dml2_optimization_worksheet *worksheet,
+		const struct dml2_display_cfg *display_cfg,
+		unsigned int mask,
+		bool alternate_in_use)
+{
+	unsigned int i;
+
+	if (!dcn5_all_timings_support_drr(stage, worksheet, display_cfg, mask))
+		return false;
+
+	if (!alternate_in_use)
+		return true;
+
+	/* with alternate in use, FW gets the longer method_drr_with_alt stretch */
+	for (i = 0; i < display_cfg->num_streams; i++) {
+		const struct dml2_pstate_meta *stream_pstate_meta = &worksheet->uclk_pstate.stream_pstate_meta[i];
+		unsigned int max_instant_vtotal_delta = display_cfg->stream_descriptors[i].timing.drr_config.max_instant_vtotal_delta;
+
+		if (!is_bit_set_in_bitfield(mask, i))
+			continue;
+
+		if (stream_pstate_meta->method_drr_with_alt.stretched_vtotal > stream_pstate_meta->max_vtotal)
+			return false;
+
+		if (max_instant_vtotal_delta > 0 &&
+				stream_pstate_meta->method_drr_with_alt.stretched_vtotal - stream_pstate_meta->nom_vtotal > (int)max_instant_vtotal_delta)
+			return false;
+	}
+
+	return true;
 }
 
 static bool validate_pstate_support_strategy_cofunctionality(struct dml2_pmo_stage_optimizer *stage,
@@ -659,7 +722,8 @@ static bool validate_pstate_support_strategy_cofunctionality(struct dml2_pmo_sta
 	if (vblank_count > 0 && (pmo->options->disable_vblank || !dcn5_all_timings_support_vblank(stage, display_cfg, vblank_stream_mask)))
 		return false;
 
-	if (drr_count > 0 && (pmo->options->disable_drr_var || !dcn5_all_timings_support_drr(stage, worksheet, display_cfg, drr_stream_mask)))
+	if (drr_count > 0 && (pmo->options->disable_drr_var ||
+			!dcn6_all_timings_support_drr(stage, worksheet, display_cfg, drr_stream_mask, alternate_count > 0)))
 		return false;
 
 	if (alternate_count > 0 && pmo->options->disable_alternate_memory_training)
@@ -672,6 +736,42 @@ static bool validate_pstate_support_strategy_cofunctionality(struct dml2_pmo_sta
 		stage->func_locals->uclk_pstate_init.allow_delay_us,
 		&stage->func_locals->uclk_pstate_init.synchronized_timing_groups,
 		&stage->func_locals->uclk_pstate_init.scheduling_check_locals);
+}
+
+static void dcn6_build_drr_meta(const struct dml2_display_cfg *display_cfg,
+	const struct dml2_ip_capabilities *ip_caps,
+	const struct dml2_pstate_meta *stream_pstate_meta,
+	int blackout_otg_vlines,
+	/* output */
+	struct dml2_pstate_drr_meta *drr_meta)
+{
+	drr_meta->common.period_us = stream_pstate_meta->nom_frame_time_us;
+	drr_meta->programming_delay_otg_vlines =
+		(int)math_ceil(ip_caps->fams2.drr_programming_delay_us / stream_pstate_meta->otg_vline_time_us);
+	drr_meta->common.allow_start_otg_vline =
+		stream_pstate_meta->vblank_start +
+		stream_pstate_meta->allow_to_target_delay_otg_vlines;
+
+	if (display_cfg->num_streams <= 1) {
+		/* only need to stretch vblank for blackout time */
+		drr_meta->stretched_vtotal =
+			stream_pstate_meta->nom_vtotal +
+			stream_pstate_meta->allow_to_target_delay_otg_vlines +
+			stream_pstate_meta->min_allow_width_otg_vlines +
+			blackout_otg_vlines;
+	} else {
+		/* multi display needs to always be schedulable */
+		drr_meta->stretched_vtotal =
+			stream_pstate_meta->nom_vtotal * 2 +
+			stream_pstate_meta->allow_to_target_delay_otg_vlines +
+			stream_pstate_meta->min_allow_width_otg_vlines +
+			blackout_otg_vlines;
+	}
+	drr_meta->common.allow_end_otg_vline =
+		drr_meta->stretched_vtotal -
+		blackout_otg_vlines;
+
+	dcn5_build_method_scheduling_params(&drr_meta->common, stream_pstate_meta);
 }
 
 static void dcn6_build_pstate_meta_per_stream(const struct dml2_display_cfg *display_cfg,
@@ -688,6 +788,8 @@ static void dcn6_build_pstate_meta_per_stream(const struct dml2_display_cfg *dis
 {
 	const struct dml2_stream_parameters *stream_descriptor = &display_cfg->stream_descriptors[stream_index];
 	const struct dml2_timing_cfg *timing                   = &stream_descriptor->timing;
+	const struct core_stream_support_info *stream_support_info =
+		&worksheet->validation_result.mode_support.cfg_support_info.stream_support_info[stream_index];
 
 	int max_det_fill_delay_otg_vlines;
 	int min_reserved_blank_otg_vlines;
@@ -699,7 +801,7 @@ static void dcn6_build_pstate_meta_per_stream(const struct dml2_display_cfg *dis
 
 	/* common */
 	stream_pstate_meta->valid               = true;
-	stream_pstate_meta->nom_vtotal          = stream_descriptor->timing.vblank_nom + stream_descriptor->timing.v_active;
+	stream_pstate_meta->nom_vtotal          = stream_descriptor->timing.v_total;
 	stream_pstate_meta->otg_vline_time_us   = (double)timing->h_total / timing->pixel_clock_khz * 1000.0;
 	stream_pstate_meta->vblank_start        = timing->v_blank_end + timing->v_active;
 	stream_pstate_meta->nom_refresh_rate_hz = timing->pixel_clock_khz * 1000.0 /
@@ -750,6 +852,7 @@ static void dcn6_build_pstate_meta_per_stream(const struct dml2_display_cfg *dis
 	/* scheduling params should be built based on the worst case for allow_time:disallow_time */
 
 	/* vactive */
+	stream_pstate_meta->method_vactive.vstartup_lines = dcn6_get_vstartup_lines(&worksheet->validation_result, stream_index);
 	stream_pstate_meta->method_vactive.vactive_latency_hiding_us =
 			(double)dcn6_get_vactive_latency_hiding(&worksheet->validation_result, stream_plane_mask);
 	if (stream_pstate_meta->method_vactive.vactive_latency_hiding_us < watermark_us) {
@@ -817,8 +920,12 @@ static void dcn6_build_pstate_meta_per_stream(const struct dml2_display_cfg *dis
 	if (stream_pstate_meta->method_vactive.max_vactive_det_fill_delay_us > 0.0) {
 		stream_pstate_meta->method_vactive.common.allow_start_otg_vline =
 				timing->v_blank_end + stream_pstate_meta->method_vactive.max_vactive_det_fill_delay_otg_vlines;
+
 		stream_pstate_meta->method_vactive.common.allow_end_otg_vline =
-				stream_pstate_meta->vblank_start -
+				stream_pstate_meta->vblank_start +
+				stream_pstate_meta->nom_vtotal -
+				stream_descriptor->timing.v_active -
+				stream_pstate_meta->method_vactive.vstartup_lines -
 				stream_pstate_meta->blackout_otg_vlines +
 				stream_pstate_meta->method_vactive.reserved_blank_required_vlines;
 	} else {
@@ -844,33 +951,14 @@ static void dcn6_build_pstate_meta_per_stream(const struct dml2_display_cfg *dis
 		stream_pstate_meta->method_alternate.common.allow_end_otg_vline = stream_pstate_meta->nom_vtotal;
 
 		/* drr */
-		stream_pstate_meta->method_drr.common.period_us = stream_pstate_meta->nom_frame_time_us;
-		stream_pstate_meta->method_drr.programming_delay_otg_vlines =
-			(int)math_ceil(ip_caps->fams2.drr_programming_delay_us / stream_pstate_meta->otg_vline_time_us);
-		stream_pstate_meta->method_drr.common.allow_start_otg_vline =
-			stream_pstate_meta->vblank_start +
-			stream_pstate_meta->allow_to_target_delay_otg_vlines;
+		dcn6_build_drr_meta(display_cfg, ip_caps, stream_pstate_meta,
+			stream_pstate_meta->blackout_otg_vlines,
+			&stream_pstate_meta->method_drr);
+		/* alternate streams block both channels in turn, so the blank must outlast svp0 + svp1 */
+		dcn6_build_drr_meta(display_cfg, ip_caps, stream_pstate_meta,
+			(int)(stream_support_info->alternate_svp0_dst_lines + stream_support_info->alternate_svp1_dst_lines),
+			&stream_pstate_meta->method_drr_with_alt);
 
-		if (display_cfg->num_streams <= 1) {
-			/* only need to stretch vblank for blackout time */
-			stream_pstate_meta->method_drr.stretched_vtotal =
-				stream_pstate_meta->nom_vtotal +
-				stream_pstate_meta->allow_to_target_delay_otg_vlines +
-				stream_pstate_meta->min_allow_width_otg_vlines +
-				stream_pstate_meta->blackout_otg_vlines;
-		} else {
-			/* multi display needs to always be schedulable */
-			stream_pstate_meta->method_drr.stretched_vtotal =
-				stream_pstate_meta->nom_vtotal * 2 +
-				stream_pstate_meta->allow_to_target_delay_otg_vlines +
-				stream_pstate_meta->min_allow_width_otg_vlines +
-				stream_pstate_meta->blackout_otg_vlines;
-		}
-		stream_pstate_meta->method_drr.common.allow_end_otg_vline =
-			stream_pstate_meta->method_drr.stretched_vtotal -
-			stream_pstate_meta->blackout_otg_vlines;
-
-		dcn5_build_method_scheduling_params(&stream_pstate_meta->method_drr.common, stream_pstate_meta);
 		dcn5_build_method_scheduling_params(&stream_pstate_meta->method_alternate.common, stream_pstate_meta);
 	}
 
@@ -1688,9 +1776,21 @@ static void dml2_pmo_dcn6_stage_optimizer_fclk_ppt_temp_read_pstate_init(
 		struct dml2_pmo_stage_optimizer *stage, struct dml2_optimization_worksheet *worksheet)
 {
 	DML_LOG_COMP_IF_ENTER();
-	worksheet->fclk_ppt_temp_read_pstate.is_attempted = false;
+
+	static const enum dml2_pstate_type pstate_type_list[] = {
+		dml2_pstate_type_fclk,
+		dml2_pstate_type_ppt,
+		dml2_pstate_type_temp_read,
+	};
+
+	worksheet->fclk_ppt_temp_read_pstate.index = 0;
 	memset(&stage->func_locals->fclk_ppt_temp_read_pstate_optimize, 0,
 			sizeof(struct dml2_stage_optimizer_fclk_ppt_temp_read_pstate_optimize_locals));
+	memcpy(worksheet->fclk_ppt_temp_read_pstate.pstate_type_list, pstate_type_list,
+			sizeof(pstate_type_list));
+	worksheet->fclk_ppt_temp_read_pstate.num_pstate_types = ARRAY_SIZE(pstate_type_list);
+
+	DML_ASSERT_MSG(worksheet->fclk_ppt_temp_read_pstate.num_pstate_types < dml2_pstate_type_count, "Too many pstate types defined");
 	DML_LOG_COMP_IF_EXIT();
 }
 
@@ -1698,11 +1798,6 @@ static bool dml2_pmo_dcn6_stage_optimizer_fclk_ppt_temp_read_pstate_optimize_nex
 		struct dml2_pmo_stage_optimizer *stage, struct dml2_optimization_worksheet *worksheet)
 {
 	const struct dml2_pmo_instance *pmo = stage->pmo;
-	const enum dml2_pstate_type pstate_type_list[3] = {
-		dml2_pstate_type_fclk,
-		dml2_pstate_type_ppt,
-		dml2_pstate_type_temp_read,
-	};
 	struct dml2_stage_optimizer_fclk_ppt_temp_read_pstate_optimize_locals *l
 			= &stage->func_locals->fclk_ppt_temp_read_pstate_optimize;
 	const struct dml2_display_cfg *display_config = worksheet->orig_dispcfg;
@@ -1712,19 +1807,17 @@ static bool dml2_pmo_dcn6_stage_optimizer_fclk_ppt_temp_read_pstate_optimize_nex
 
 	DML_LOG_COMP_IF_ENTER();
 
-	if (worksheet->fclk_ppt_temp_read_pstate.is_attempted) {
+	if (worksheet->fclk_ppt_temp_read_pstate.index >= 2) {
 		DML_LOG_COMP_IF_EXIT();
 		return false;
 	}
 
-	worksheet->fclk_ppt_temp_read_pstate.is_attempted = true;
-
 	if (display_config->overrides.all_streams_blanked)
 		goto exit;
 
-	for (i = 0; i < 3; i++) {
+	for (i = 0; i < worksheet->fclk_ppt_temp_read_pstate.num_pstate_types; i++) {
 		dcn6_get_params_for_pstate_type(pmo, worksheet,
-				pstate_type_list[i],
+				worksheet->fclk_ppt_temp_read_pstate.pstate_type_list[i],
 				&l->pstate_allow_delay_us,
 				&l->pstate_blackout_us,
 				&l->pstate_watermark_us);
@@ -1744,7 +1837,7 @@ static bool dml2_pmo_dcn6_stage_optimizer_fclk_ppt_temp_read_pstate_optimize_nex
 			dcn6_build_pstate_meta_per_stream(display_config,
 					pmo->ip_caps,
 					worksheet,
-					pstate_type_list[i],
+					worksheet->fclk_ppt_temp_read_pstate.pstate_type_list[i],
 					l->pstate_watermark_us,
 					l->pstate_blackout_us,
 					l->pstate_allow_delay_us,
@@ -1755,11 +1848,14 @@ static bool dml2_pmo_dcn6_stage_optimizer_fclk_ppt_temp_read_pstate_optimize_nex
 
 		/* always update the worksheet with latest requirements */
 		if (dcn6_update_worksheet_for_pstate_admissibility(worksheet,
-				l->per_stream_pstate_meta, pstate_type_list[i])) {
+				l,
+				worksheet->fclk_ppt_temp_read_pstate.pstate_type_list[i])) {
 			modified = true;
 			DML_LOG_VERBOSE("fclk_ppt_temp_read pstate not admissible with current worksheet, adjusting the reserved vblank time\n");
 		}
 	}
+
+	worksheet->fclk_ppt_temp_read_pstate.index++;
 
 exit:
 	DML_LOG_DEBUG("%s exit with should_continue = %s\n", __func__, modified ? "true" : "false");

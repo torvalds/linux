@@ -189,6 +189,7 @@
 	SR(DCHUBBUB_CTRL_STATUS),\
 	SR(DCHUBBUB_TIMEOUT_DETECTION_CTRL1),\
 	SR(DCHUBBUB_TIMEOUT_DETECTION_CTRL2),\
+	SR(DCHUBBUB_TIMEOUT_INTERRUPT_STATUS),\
 	SR(DCHUBBUB_ARB_QOS_FORCE)
 
 
@@ -365,6 +366,7 @@ bool hubbub35_program_watermarks(
 	struct hubbub *hubbub,
 	union dcn_watermark_set *watermarks,
 	unsigned int refclk_mhz,
+	struct hubbub_watermark_policy policy,
 	bool safe_to_lower);
 void hubbub35_init_watermarks(struct hubbub *hubbub);
 void dcn35_program_compbuf_size(struct hubbub *hubbub,

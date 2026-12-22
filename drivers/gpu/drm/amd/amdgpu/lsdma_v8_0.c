@@ -29,6 +29,8 @@
 #include "lsdma/lsdma_8_0_1_offset.h"
 #include "lsdma/lsdma_8_0_1_sh_mask.h"
 
+MODULE_FIRMWARE("amdgpu/lsdma_8_0_1.bin");
+
 static int lsdma_v8_0_wait_pio_status(struct amdgpu_device *adev)
 {
 	u32 error_mask;

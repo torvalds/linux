@@ -1440,6 +1440,7 @@ gf100_grctx_generate(struct gf100_gr *gr, struct gf100_gr_chan *chan, struct nvk
 	struct nvkm_device *device = subdev->device;
 	struct nvkm_memory *data = NULL;
 	struct nvkm_vma *ctx = NULL;
+	const u32 aperture = nvkm_memory_aperture(inst->memory);
 	int ret, i;
 	u64 addr;
 
@@ -1492,7 +1493,7 @@ gf100_grctx_generate(struct gf100_gr *gr, struct gf100_gr_chan *chan, struct nvk
 	/* Make channel current. */
 	addr = inst->addr >> 12;
 	if (gr->firmware) {
-		ret = gf100_gr_fecs_bind_pointer(gr, 0x80000000 | addr);
+		ret = gf100_gr_fecs_bind_pointer(gr, 0x80000000 | (aperture << 28) | addr);
 		if (ret)
 			goto done_inst;
 
@@ -1528,7 +1529,7 @@ gf100_grctx_generate(struct gf100_gr *gr, struct gf100_gr_chan *chan, struct nvk
 			goto done_inst;
 		}
 	} else {
-		ret = gf100_gr_fecs_wfi_golden_save(gr, 0x80000000 | addr);
+		ret = gf100_gr_fecs_wfi_golden_save(gr, 0x80000000 | (aperture << 28) | addr);
 		if (ret)
 			goto done_inst;
 

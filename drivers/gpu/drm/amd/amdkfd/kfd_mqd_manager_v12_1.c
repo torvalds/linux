@@ -42,9 +42,9 @@ static inline struct v12_1_compute_mqd *get_mqd(void *mqd)
 	return (struct v12_1_compute_mqd *)mqd;
 }
 
-static inline struct v12_sdma_mqd *get_sdma_mqd(void *mqd)
+static inline struct v12_1_sdma_mqd *get_sdma_mqd(void *mqd)
 {
-	return (struct v12_sdma_mqd *)mqd;
+	return (struct v12_1_sdma_mqd *)mqd;
 }
 
 static void mqd_symmetrically_map_cu_mask_v12_1(struct mqd_manager *mm,
@@ -408,9 +408,9 @@ static void init_mqd_sdma(struct mqd_manager *mm, void **mqd,
 		struct kfd_mem_obj *mqd_mem_obj, uint64_t *gart_addr,
 		struct queue_properties *q)
 {
-	struct v12_sdma_mqd *m;
+	struct v12_1_sdma_mqd *m;
 
-	m = (struct v12_sdma_mqd *) mqd_mem_obj->cpu_ptr;
+	m = (struct v12_1_sdma_mqd *) mqd_mem_obj->cpu_ptr;
 
 	memset(m, 0, PAGE_SIZE);
 
@@ -427,39 +427,42 @@ static void update_mqd_sdma(struct mqd_manager *mm, void *mqd,
 		struct queue_properties *q,
 		struct mqd_update_info *minfo)
 {
-	struct v12_sdma_mqd *m;
+	struct v12_1_sdma_mqd *m;
 
 	m = get_sdma_mqd(mqd);
-	m->sdmax_rlcx_rb_cntl = (ffs(q->queue_size / sizeof(unsigned int)) - 1)
+	m->sdmax_queuen_rb_cntl = (ffs(q->queue_size / sizeof(unsigned int)) - 1)
 		<< SDMA0_SDMA_QUEUE0_RB_CNTL__RB_SIZE__SHIFT |
 		q->vmid << SDMA0_SDMA_QUEUE0_RB_CNTL__RB_VMID__SHIFT |
 		1 << SDMA0_SDMA_QUEUE0_RB_CNTL__RPTR_WRITEBACK_ENABLE__SHIFT |
 		6 << SDMA0_SDMA_QUEUE0_RB_CNTL__RPTR_WRITEBACK_TIMER__SHIFT |
 		1 << SDMA0_SDMA_QUEUE0_RB_CNTL__MCU_WPTR_POLL_ENABLE__SHIFT;
 
-	m->sdmax_rlcx_rb_base = lower_32_bits(q->queue_address >> 8);
-	m->sdmax_rlcx_rb_base_hi = upper_32_bits(q->queue_address >> 8);
-	m->sdmax_rlcx_rb_rptr_addr_lo = lower_32_bits((uint64_t)q->read_ptr);
-	m->sdmax_rlcx_rb_rptr_addr_hi = upper_32_bits((uint64_t)q->read_ptr);
-	m->sdmax_rlcx_rb_wptr_poll_addr_lo = lower_32_bits((uint64_t)q->write_ptr);
-	m->sdmax_rlcx_rb_wptr_poll_addr_hi = upper_32_bits((uint64_t)q->write_ptr);
-	m->sdmax_rlcx_doorbell_offset =
+	m->sdmax_queuen_rb_base = lower_32_bits(q->queue_address >> 8);
+	m->sdmax_queuen_rb_base_hi = upper_32_bits(q->queue_address >> 8);
+	m->sdmax_queuen_rb_rptr_addr_lo = lower_32_bits((uint64_t)q->read_ptr);
+	m->sdmax_queuen_rb_rptr_addr_hi = upper_32_bits((uint64_t)q->read_ptr);
+	m->sdmax_queuen_rb_wptr_poll_addr_lo = lower_32_bits((uint64_t)q->write_ptr);
+	m->sdmax_queuen_rb_wptr_poll_addr_hi = upper_32_bits((uint64_t)q->write_ptr);
+	m->sdmax_queuen_doorbell_offset =
 		q->doorbell_off << SDMA0_SDMA_QUEUE0_DOORBELL_OFFSET__OFFSET__SHIFT;
 
-	m->sdmax_rlcx_sched_cntl = (amdgpu_sdma_phase_quantum
+	m->sdmax_queuen_sched_cntl = (amdgpu_sdma_phase_quantum
 		<< SDMA0_SDMA_QUEUE0_SCHEDULE_CNTL__CONTEXT_QUANTUM__SHIFT)
 		 & SDMA0_SDMA_QUEUE0_SCHEDULE_CNTL__CONTEXT_QUANTUM_MASK;
 
 	m->sdma_engine_id = q->sdma_engine_id;
 	m->sdma_queue_id = q->sdma_queue_id;
 
-	m->sdmax_rlcx_dummy_reg = SDMA_RLC_DUMMY_DEFAULT;
+	m->sdmax_queuen_dummy_reg = SDMA_RLC_DUMMY_DEFAULT;
 
-	/* Allow context switch so we don't cross-process starve with a massive
-	* command buffer of long-running SDMA commands
-	* sdmax_rlcx_ib_cntl represent SDMA_QUEUE0_IB_CNTL register
-	*/
-	m->sdmax_rlcx_ib_cntl |= SDMA0_SDMA_QUEUE0_IB_CNTL__SWITCH_INSIDE_IB_MASK;
+	m->sdmax_queuen_dummy_reg1 = 1;
+
+	/* Enable IB execution; allow context switch inside an IB so one
+	 * queue cannot starve the engine.
+	 */
+	m->sdmax_queuen_ib_cntl |=
+		SDMA0_SDMA_QUEUE0_IB_CNTL__IB_ENABLE_MASK |
+		SDMA0_SDMA_QUEUE0_IB_CNTL__SWITCH_INSIDE_IB_MASK;
 
 	q->is_active = QUEUE_IS_ACTIVE(*q);
 }
@@ -662,52 +665,70 @@ static int debugfs_show_mqd(struct seq_file *m, void *data)
 static int debugfs_show_mqd_sdma(struct seq_file *m, void *data)
 {
 	seq_hex_dump(m, "    ", DUMP_PREFIX_OFFSET, 32, 4,
-		     data, sizeof(struct v12_sdma_mqd), false);
+		     data, sizeof(struct v12_1_sdma_mqd), false);
 	return 0;
 }
 
 #endif
 
-static void restore_mqd_v12_1(struct mqd_manager *mm, void **mqd,
-			       struct kfd_mem_obj *mqd_mem_obj, uint64_t *gart_addr,
-			       struct queue_properties *qp, const void *mqd_src,
-			       const void *ctl_stack_src, const u32 ctl_stack_size)
+static void checkpoint_mqd_v12_1(struct mqd_manager *mm, void *mqd,
+				 void *mqd_dst, void *ctl_stack_dst)
 {
-	u64 addr;
+	uint64_t stride = get_mqd(mqd)->cp_mqd_stride_size;
+	int xcc;
+
+	for (xcc = 0; xcc < NUM_XCC(mm->dev->xcc_mask); xcc++)
+		memcpy((uint8_t *)mqd_dst + sizeof(struct v12_1_compute_mqd) * xcc,
+		       get_mqd(mqd + stride * xcc),
+		       sizeof(struct v12_1_compute_mqd));
+}
+
+static void restore_mqd_v12_1(struct mqd_manager *mm, void **mqd,
+			      struct kfd_mem_obj *mqd_mem_obj, uint64_t *gart_addr,
+			      struct queue_properties *qp, const void *mqd_src,
+			      const void *ctl_stack_src, const u32 ctl_stack_size)
+{
+	struct kfd_mem_obj xcc_mqd_mem_obj;
 	struct v12_1_compute_mqd *m;
+	uint64_t offset = mm->mqd_stride(mm, qp);
+	uint64_t addr;
+	int xcc;
 
-	/*
-	 * GFX12.1 is multi-XCC capable but this restore handles XCC0 only.
-	 * Multi-XCC CRIU restore is currently unreachable because
-	 * kfd_criu_restore_queue() validates against unscaled mqd_size.
-	 */
-	if (NUM_XCC(mm->dev->xcc_mask) > 1)
-		pr_warn_once("GFX12.1 multi-XCC CRIU restore not fully supported\n");
+	memset(&xcc_mqd_mem_obj, 0x0, sizeof(struct kfd_mem_obj));
 
-	m = (struct v12_1_compute_mqd *)mqd_mem_obj->cpu_ptr;
-	addr = mqd_mem_obj->gpu_addr;
-
-	memset(m, 0, AMDGPU_MQD_SIZE_ALIGN(mm->mqd_size) *
-		     NUM_XCC(mm->dev->xcc_mask));
-	memcpy(m, mqd_src, sizeof(*m));
-	kfd_mqd_restore_ctl_stack(&m->cp_hqd_cntl_stack_size, &m->cp_hqd_cntl_stack_offset,
-				  &m->cp_hqd_wg_state_offset, qp->ctl_stack_size);
-
-	/* Update MQD base address to the newly allocated location */
-	m->cp_mqd_base_addr_lo = lower_32_bits(addr);
-	m->cp_mqd_base_addr_hi = upper_32_bits(addr);
-
-	m->cp_hqd_pq_doorbell_control &=
-		~CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_OFFSET_MASK;
-	m->cp_hqd_pq_doorbell_control |=
-		qp->doorbell_off << CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_OFFSET__SHIFT;
-	pr_debug("cp_hqd_pq_doorbell_control 0x%x\n", m->cp_hqd_pq_doorbell_control);
-
-	*mqd = m;
+	*mqd = mqd_mem_obj->cpu_ptr;
 	if (gart_addr)
-		*gart_addr = addr;
+		*gart_addr = mqd_mem_obj->gpu_addr;
 
 	qp->is_active = 0;
+
+	for (xcc = 0; xcc < NUM_XCC(mm->dev->xcc_mask); xcc++) {
+		get_xcc_mqd(mqd_mem_obj, &xcc_mqd_mem_obj, offset * xcc);
+		addr = xcc_mqd_mem_obj.gpu_addr;
+		m = (struct v12_1_compute_mqd *)xcc_mqd_mem_obj.cpu_ptr;
+
+		memset(m, 0, AMDGPU_MQD_SIZE_ALIGN(mm->mqd_size));
+		memcpy(m, (uint8_t *)mqd_src + xcc * sizeof(*m), sizeof(*m));
+
+		kfd_mqd_restore_ctl_stack(&m->cp_hqd_cntl_stack_size, &m->cp_hqd_cntl_stack_offset,
+					  &m->cp_hqd_wg_state_offset, qp->ctl_stack_size);
+
+		m->cp_mqd_base_addr_lo = lower_32_bits(addr);
+		m->cp_mqd_base_addr_hi = upper_32_bits(addr);
+
+		m->cp_hqd_pq_doorbell_control =
+			qp->doorbell_off << CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_OFFSET__SHIFT;
+	}
+}
+
+static void checkpoint_mqd_sdma_v12_1(struct mqd_manager *mm, void *mqd,
+				      void *mqd_dst, void *ctl_stack_dst)
+{
+	struct v12_1_sdma_mqd *m;
+
+	m = get_sdma_mqd(mqd);
+
+	memcpy(mqd_dst, m, sizeof(struct v12_1_sdma_mqd));
 }
 
 static void restore_mqd_sdma_v12_1(struct mqd_manager *mm, void **mqd,
@@ -718,15 +739,15 @@ static void restore_mqd_sdma_v12_1(struct mqd_manager *mm, void **mqd,
 				    const u32 ctl_stack_size)
 {
 	u64 addr;
-	struct v12_sdma_mqd *m;
+	struct v12_1_sdma_mqd *m;
 
-	m = (struct v12_sdma_mqd *)mqd_mem_obj->cpu_ptr;
+	m = (struct v12_1_sdma_mqd *)mqd_mem_obj->cpu_ptr;
 	addr = mqd_mem_obj->gpu_addr;
 
 	memset(m, 0, AMDGPU_MQD_SIZE_ALIGN(mm->mqd_size));
 	memcpy(m, mqd_src, sizeof(*m));
 
-	m->sdmax_rlcx_doorbell_offset =
+	m->sdmax_queuen_doorbell_offset =
 		qp->doorbell_off << SDMA0_SDMA_QUEUE0_DOORBELL_OFFSET__OFFSET__SHIFT;
 
 	*mqd = m;
@@ -763,6 +784,7 @@ struct mqd_manager *mqd_manager_init_v12_1(enum KFD_MQD_TYPE type,
 		mqd->mqd_size = sizeof(struct v12_1_compute_mqd);
 		mqd->get_wave_state = get_wave_state_v12_1;
 		mqd->mqd_stride = kfd_mqd_stride;
+		mqd->checkpoint_mqd = checkpoint_mqd_v12_1;
 		mqd->restore_mqd = restore_mqd_v12_1;
 #if defined(CONFIG_DEBUG_FS)
 		mqd->debugfs_show_mqd = debugfs_show_mqd;
@@ -808,8 +830,9 @@ struct mqd_manager *mqd_manager_init_v12_1(enum KFD_MQD_TYPE type,
 		mqd->update_mqd = update_mqd_sdma;
 		mqd->destroy_mqd = kfd_destroy_mqd_sdma;
 		mqd->is_occupied = kfd_is_occupied_sdma;
-		mqd->mqd_size = sizeof(struct v12_sdma_mqd);
+		mqd->mqd_size = sizeof(struct v12_1_sdma_mqd);
 		mqd->mqd_stride = kfd_mqd_stride;
+		mqd->checkpoint_mqd = checkpoint_mqd_sdma_v12_1;
 		mqd->restore_mqd = restore_mqd_sdma_v12_1;
 #if defined(CONFIG_DEBUG_FS)
 		mqd->debugfs_show_mqd = debugfs_show_mqd_sdma;

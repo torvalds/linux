@@ -719,6 +719,8 @@ static int vcn_v5_0_2_start_dpg_mode(struct amdgpu_vcn_inst *vinst,
 
 /**
  * vcn_v5_0_2_start_sriov - VCN start under SRIOV env
+ *
+ * @adev: amdgpu_device pointer
  */
 
 static int vcn_v5_0_2_start_sriov(struct amdgpu_device *adev)

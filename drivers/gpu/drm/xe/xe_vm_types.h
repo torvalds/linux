@@ -267,6 +267,14 @@ struct xe_vm {
 	/** @lru_bulk_move: Bulk LRU move list for this VM's BOs */
 	struct ttm_lru_bulk_move lru_bulk_move;
 
+	/**
+	 * @lru_stamp: jiffies at the last xe_vm_bump_lru(), which is where
+	 * @lru_bulk_move is moved to the LRU tail. Ages every BO in that
+	 * bulk move for the shrinker's minimum age gate. Protected by VM's
+	 * dma-resv lock.
+	 */
+	unsigned long lru_stamp;
+
 	u64 size;
 
 	struct xe_pt *pt_root[XE_MAX_TILES_PER_DEVICE];
@@ -350,6 +358,14 @@ struct xe_vm {
 		 * kicked on resume.
 		 */
 		struct list_head pm_activate_link;
+#if IS_ENABLED(CONFIG_DRM_XE_USERPTR_INVAL_INJECT)
+		/**
+		 * @inval_inject_tries: Number of rebind attempts in the
+		 * current rebind sequence. Used to force a retry for testing.
+		 * Protected by @lock.
+		 */
+		unsigned int inval_inject_tries;
+#endif
 	} preempt;
 
 	/** @exec_queues: Manages list of exec queues attached to this VM, protected by lock. */

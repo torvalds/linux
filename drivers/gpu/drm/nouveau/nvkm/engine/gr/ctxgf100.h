@@ -160,6 +160,7 @@ void gv100_grctx_generate_attrib_cb(struct gf100_gr_chan *, u64, u32);
 void gv100_grctx_generate_attrib(struct gf100_gr_chan *);
 void gv100_grctx_generate_rop_mapping(struct gf100_gr *);
 void gv100_grctx_generate_r400088(struct gf100_gr *, bool);
+void gv100_grctx_generate_sm_id(struct gf100_gr *, int, int, int);
 
 void tu102_grctx_generate_unknown(struct gf100_gr_chan *, u64, u32);
 

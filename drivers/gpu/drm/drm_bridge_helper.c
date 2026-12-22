@@ -19,6 +19,10 @@
  * As it relies on drm_atomic_helper_reset_crtc(), the same limitations
  * apply.
  *
+ * All the locks taken by this function use @ctx: the caller is
+ * responsible for releasing them with drm_modeset_drop_locks(), and
+ * for handling an -EDEADLK error with drm_modeset_backoff().
+ *
  * Returns:
  *
  * 0 on success or a negative error code on failure. If the error
@@ -33,26 +37,25 @@ int drm_bridge_helper_reset_crtc(struct drm_bridge *bridge,
 	struct drm_crtc *crtc;
 	int ret;
 
+	/*
+	 * Hold the connection mutex across the connector lookup and
+	 * the accesses to its state, so that a concurrent commit can't
+	 * re-route the connector in between. Every lock taken with @ctx
+	 * is released by the caller through drm_modeset_drop_locks(),
+	 * so we must not unlock it ourselves.
+	 */
 	ret = drm_modeset_lock(&dev->mode_config.connection_mutex, ctx);
 	if (ret)
 		return ret;
 
-	connector = drm_atomic_get_connector_for_encoder(encoder, ctx);
-	if (IS_ERR(connector)) {
-		ret = PTR_ERR(connector);
-		goto out;
-	}
-
-	if (!connector->state) {
-		ret = -EINVAL;
-		goto out;
-	}
+	connector = drm_atomic_get_connector_for_encoder_locked(encoder);
+	if (IS_ERR(connector))
+		return PTR_ERR(connector);
 
 	crtc = connector->state->crtc;
-	ret = drm_atomic_helper_reset_crtc(crtc, ctx);
+	if (!crtc)
+		return -EINVAL;
 
-out:
-	drm_modeset_unlock(&dev->mode_config.connection_mutex);
-	return ret;
+	return drm_atomic_helper_reset_crtc(crtc, ctx);
 }
 EXPORT_SYMBOL(drm_bridge_helper_reset_crtc);

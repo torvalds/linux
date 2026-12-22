@@ -57,6 +57,7 @@ static const struct hw_sequencer_funcs dcn10_funcs = {
 	.disable_audio_stream = dce110_disable_audio_stream,
 	.disable_plane = dcn10_disable_plane,
 	.build_pipe_control_lock_sequence = dce_build_pipe_control_lock_sequence,
+	.build_cursor_lock_sequence = dcn10_build_cursor_lock_sequence,
 	.tg_lock = dcn10_tg_lock,
 	.cursor_lock = dcn10_cursor_lock,
 	.interdependent_update_lock = dcn10_lock_all_pipes,

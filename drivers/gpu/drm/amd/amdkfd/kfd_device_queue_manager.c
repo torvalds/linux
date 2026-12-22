@@ -72,14 +72,18 @@ static inline void deallocate_hqd(struct device_queue_manager *dqm,
 				struct queue *q);
 static int allocate_hqd(struct device_queue_manager *dqm, struct queue *q);
 static int allocate_sdma_queue(struct device_queue_manager *dqm,
-				struct queue *q, const uint32_t *restore_sdma_id);
+				struct queue *q, struct qcm_process_device *qpd,
+				const uint32_t *restore_sdma_id);
 
 static int reset_queues_on_hws_hang(struct device_queue_manager *dqm, bool is_sdma);
 static struct queue *find_queue_by_doorbell_offset(struct device_queue_manager *dqm,
 						   u32 doorbell_offset);
 static void set_queue_as_reset(struct device_queue_manager *dqm, struct queue *q,
 			       struct qcm_process_device *qpd, bool verbose);
-static int reset_queues_mes(struct device_queue_manager *dqm, struct queue *q);
+static int reset_queues_mes(struct device_queue_manager *dqm,
+			    struct kfd_process_device *pdd,
+			    struct mes_remove_queue_input *queue_input,
+			    unsigned int *hung_queue_count);
 
 static inline
 enum KFD_MQD_TYPE get_mqd_type_from_queue_type(enum kfd_queue_type type)
@@ -299,17 +303,35 @@ static int add_queue_mes(struct device_queue_manager *dqm, struct queue *q,
 	return r;
 }
 
+/* A queue that is active and not reset is still in MES */
+static bool qpd_has_mes_queue(struct qcm_process_device *qpd)
+{
+	struct queue *q;
+
+	list_for_each_entry(q, &qpd->queues_list, list)
+		if (q->properties.is_active && !q->properties.is_reset)
+			return true;
+
+	return false;
+}
+
+/*
+ * Remove queue q from MES. If q is NULL, remove all queues of the process
+ * with a single request, see amdgpu_mes_remove_all_process_queues_supported().
+ * This must be done while the queues are still marked active.
+ */
 static int remove_queue_mes_on_reset_option(struct device_queue_manager *dqm, struct queue *q,
 					    struct qcm_process_device *qpd,
 					    bool is_for_reset,
 					    bool flush_mes_queue)
 {
 	struct amdgpu_device *adev = (struct amdgpu_device *)dqm->dev->adev;
+	unsigned int num_hung = 0;
 	int r;
 	struct mes_remove_queue_input queue_input;
 
-	/* queue was already removed during reset */
-	if (q->properties.is_reset)
+	/* queue(s) already removed during reset */
+	if (q ? q->properties.is_reset : !qpd_has_mes_queue(qpd))
 		return 0;
 
 	if (!dqm->sched_running || dqm->sched_halt)
@@ -318,12 +340,17 @@ static int remove_queue_mes_on_reset_option(struct device_queue_manager *dqm, st
 		return -EIO;
 
 	memset(&queue_input, 0x0, sizeof(struct mes_remove_queue_input));
-	queue_input.doorbell_offset = q->properties.doorbell_off;
-	queue_input.gang_context_addr = q->gang_ctx_gpu_addr;
-	queue_input.queue_type = convert_to_amdgpu_ring_type(q->properties.type);
-	queue_input.remove_queue_after_reset = flush_mes_queue;
+	if (q) {
+		queue_input.doorbell_offset = q->properties.doorbell_off;
+		queue_input.gang_context_addr = q->gang_ctx_gpu_addr;
+		queue_input.queue_type = convert_to_amdgpu_ring_type(q->properties.type);
+		queue_input.remove_queue_after_reset = flush_mes_queue;
+		queue_input.gang_context_array_index = q->gang_ctx_array_index;
+	} else {
+		queue_input.remove_all_process_queues = true;
+		queue_input.pasid = qpd_to_pdd(qpd)->pasid;
+	}
 	queue_input.xcc_id = ffs(dqm->dev->xcc_mask) - 1;
-	queue_input.gang_context_array_index = q->gang_ctx_array_index;
 
 	amdgpu_mes_lock(&adev->mes);
 	r = adev->mes.funcs->remove_hw_queue(&adev->mes, &queue_input);
@@ -335,38 +362,31 @@ static int remove_queue_mes_on_reset_option(struct device_queue_manager *dqm, st
 		return r;
 
 	/* remove_hw_queue failure indicates a queue hang. reset the queue */
-	r = reset_queues_mes(dqm, q);
+	queue_input.remove_queue_after_reset = false;
+	r = reset_queues_mes(dqm, qpd_to_pdd(qpd), &queue_input, &num_hung);
+
+	/* hung queues were reset and removed; remove the rest of the process */
+	if (!r && !q && num_hung && qpd_has_mes_queue(qpd)) {
+		if (!down_read_trylock(&adev->reset_domain->sem))
+			return -EIO;
+		amdgpu_mes_lock(&adev->mes);
+		r = adev->mes.funcs->remove_hw_queue(&adev->mes, &queue_input);
+		amdgpu_mes_unlock(&adev->mes);
+		up_read(&adev->reset_domain->sem);
+	}
+
 	if (r && amdgpu_gpu_recovery) {
-		dev_err(adev->dev, "failed to remove queue from MES, doorbell=0x%x\n",
-			q->properties.doorbell_off);
+		if (q)
+			dev_err(adev->dev, "failed to remove queue from MES, doorbell=0x%x\n",
+				q->properties.doorbell_off);
+		else
+			dev_err(adev->dev, "failed to remove queues of pasid 0x%x from MES\n",
+				queue_input.pasid);
 		dev_err(adev->dev, "MES might be in unrecoverable state, issue a GPU reset\n");
 		kfd_hws_hang(dqm);
 	}
 
 	return r;
-}
-
-static void set_perfcount(struct device_queue_manager *dqm, int enable)
-{
-	struct device_process_node *cur;
-	struct qcm_process_device *qpd;
-	struct queue *q;
-	struct mqd_update_info minfo = { 0 };
-
-	if (!dqm)
-		return;
-
-	minfo.update_flag = (enable == 1 ? UPDATE_FLAG_PERFCOUNT_ENABLE :
-						 UPDATE_FLAG_PERFCOUNT_DISABLE);
-	dqm_lock(dqm);
-	list_for_each_entry(cur, &dqm->queues, list) {
-		qpd = cur->qpd;
-		list_for_each_entry(q, &qpd->queues_list, list) {
-			pqm_update_mqd(qpd->pqm, q->properties.queue_id,
-						&minfo);
-		}
-	}
-	dqm_unlock(dqm);
 }
 
 static int remove_queue_mes(struct device_queue_manager *dqm, struct queue *q,
@@ -386,6 +406,8 @@ static int remove_queue_mes(struct device_queue_manager *dqm, struct queue *q,
 
 static int remove_all_kfd_queues_mes(struct device_queue_manager *dqm)
 {
+	struct amdgpu_device *adev = (struct amdgpu_device *)dqm->dev->adev;
+	bool remove_all = amdgpu_mes_remove_all_process_queues_supported(adev);
 	struct device_process_node *cur;
 	struct device *dev = dqm->dev->adev->dev;
 	struct qcm_process_device *qpd;
@@ -394,6 +416,16 @@ static int remove_all_kfd_queues_mes(struct device_queue_manager *dqm)
 
 	list_for_each_entry(cur, &dqm->queues, list) {
 		qpd = cur->qpd;
+		if (remove_all) {
+			retval = remove_queue_mes(dqm, NULL, qpd);
+			if (retval) {
+				dev_err(dev, "%s: Failed to remove queues of pasid 0x%x for dev %d",
+					__func__, qpd_to_pdd(qpd)->pasid, dqm->dev->id);
+				return retval;
+			}
+			continue;
+		}
+
 		list_for_each_entry(q, &qpd->queues_list, list) {
 			if (q->properties.is_active) {
 				retval = remove_queue_mes(dqm, q, qpd);
@@ -468,22 +500,33 @@ int kfd_reset_queue_mes(struct device_queue_manager *dqm, int queue_type,
 			int pipe, int queue, unsigned int db)
 {
 	struct queue *q;
+	int r;
 
 	q = find_queue_by_doorbell_offset(dqm, db);
 	if (!q)
 		return 0;
-	return reset_queue_mes(dqm, q, queue_type, pipe, queue, db);
+
+	r = reset_queue_mes(dqm, q, queue_type, pipe, queue, db);
+	if (r)
+		amdgpu_hws_hang_halt(AMDGPU_HWS_HALT_QUEUE_RESET);
+	return r;
 }
 
-static int reset_queues_mes(struct device_queue_manager *dqm, struct queue *q)
+/*
+ * queue_input is the remove request for the bad queue(s). If MES doesn't
+ * detect a hung queue, it is sent again before the queues are resumed.
+ * hung_queue_count (optional) returns the number of hung queues.
+ */
+static int reset_queues_mes(struct device_queue_manager *dqm,
+			    struct kfd_process_device *pdd,
+			    struct mes_remove_queue_input *queue_input,
+			    unsigned int *hung_queue_count)
 {
 	struct amdgpu_device *adev = (struct amdgpu_device *)dqm->dev->adev;
 	struct drm_wedge_task_info *info = NULL;
 	struct amdgpu_task_info *ti = NULL;
-	struct kfd_process_device *pdd;
 	unsigned int num_hung = 0;
 	int r = 0;
-	struct mes_remove_queue_input queue_input;
 
 	if (!amdgpu_mes_queue_reset_by_mes_supported(adev)) {
 		r = -ENOTRECOVERABLE;
@@ -494,22 +537,13 @@ static int reset_queues_mes(struct device_queue_manager *dqm, struct queue *q)
 	if (WARN_ON(dqm->detect_hang_count > 0))
 		return 0;
 
-	if (!amdgpu_gpu_recovery) {
-		r = -ENOTRECOVERABLE;
-		goto fail;
-	}
-
-	memset(&queue_input, 0x0, sizeof(struct mes_remove_queue_input));
-	queue_input.doorbell_offset = q->properties.doorbell_off;
-	queue_input.gang_context_addr = q->gang_ctx_gpu_addr;
-	queue_input.queue_type = convert_to_amdgpu_ring_type(q->properties.type);
-	queue_input.remove_queue_after_reset = false;
-	queue_input.xcc_id = ffs(dqm->dev->xcc_mask) - 1;
 	/* pass the known bad queue info to the reset function */
-	r = amdgpu_gfx_reset_mes_compute(adev, NULL, NULL, NULL, &num_hung, &queue_input);
+	r = amdgpu_gfx_reset_mes_compute(adev, dqm->dev->xcp, NULL, NULL, NULL, &num_hung,
+					 queue_input);
 	if (r)
 		goto fail;
-	pdd = kfd_get_process_device_data(q->device, q->process);
+	if (hung_queue_count)
+		*hung_queue_count = num_hung;
 	if (pdd) {
 		ti = amdgpu_vm_get_task_info_pasid(adev, pdd->pasid);
 		if (ti) {
@@ -831,7 +865,7 @@ static int create_queue_nocpsch(struct device_queue_manager *dqm,
 			q->pipe, q->queue);
 	} else if (q->properties.type == KFD_QUEUE_TYPE_SDMA ||
 		q->properties.type == KFD_QUEUE_TYPE_SDMA_XGMI) {
-		retval = allocate_sdma_queue(dqm, q, qd ? &qd->sdma_id : NULL);
+		retval = allocate_sdma_queue(dqm, q, qpd, qd ? &qd->sdma_id : NULL);
 		if (retval)
 			goto deallocate_vmid;
 		dqm->asic_ops.init_sdma_vm(dqm, q, qpd);
@@ -1116,7 +1150,42 @@ static int destroy_queue_nocpsch(struct device_queue_manager *dqm,
 	return retval;
 }
 
-static int update_queue(struct device_queue_manager *dqm, struct queue *q,
+/* Caller must hold the DQM lock and ensure the queue is unmapped. */
+static void update_queue_mqd(struct device_queue_manager *dqm, struct queue *q,
+			     struct qcm_process_device *qpd,
+			     struct mqd_update_info *minfo)
+{
+	struct mqd_manager *mqd_mgr =
+		dqm->mqd_mgrs[get_mqd_type_from_queue_type(q->properties.type)];
+	bool prev_active = q->properties.is_active;
+
+	mqd_mgr->update_mqd(mqd_mgr, q->mqd, &q->properties, minfo);
+
+	/*
+	 * Queue properties can change before the updater takes the DQM lock,
+	 * so even a perfcount update can change queue activity. Keep the
+	 * counters used to build the runlist in sync with the updated state.
+	 */
+	if (q->properties.is_active && !prev_active) {
+		increment_queue_count(dqm, qpd, q);
+	} else if (!q->properties.is_active && prev_active) {
+		decrement_queue_count(dqm, qpd, q);
+	} else if (q->gws && !q->properties.is_gws) {
+		if (q->properties.is_active) {
+			dqm->gws_queue_count++;
+			qpd->mapped_gws_queue = true;
+		}
+		q->properties.is_gws = true;
+	} else if (!q->gws && q->properties.is_gws) {
+		if (q->properties.is_active) {
+			dqm->gws_queue_count--;
+			qpd->mapped_gws_queue = false;
+		}
+		q->properties.is_gws = false;
+	}
+}
+
+static int update_queue_locked(struct device_queue_manager *dqm, struct queue *q,
 			struct mqd_update_info *minfo)
 {
 	int retval = 0;
@@ -1125,16 +1194,14 @@ static int update_queue(struct device_queue_manager *dqm, struct queue *q,
 	struct kfd_process_device *pdd;
 	bool prev_active = false;
 
-	dqm_lock(dqm);
 	pdd = kfd_get_process_device_data(q->device, q->process);
 	if (!pdd) {
-		retval = -ENODEV;
-		goto out_unlock;
+		return -ENODEV;
 	}
 	mqd_mgr = dqm->mqd_mgrs[get_mqd_type_from_queue_type(
 			q->properties.type)];
 
-	/* Save previous activity state for counters */
+	/* Save the activity state for queue removal. */
 	prev_active = q->properties.is_active;
 
 	/* Make sure the queue is unmapped before updating the MQD */
@@ -1147,13 +1214,12 @@ static int update_queue(struct device_queue_manager *dqm, struct queue *q,
 
 		/* queue is reset so inaccessable  */
 		if (pdd->has_reset_queue) {
-			retval = -EACCES;
-			goto out_unlock;
+			return -EACCES;
 		}
 
 		if (retval) {
 			dev_err(dev, "unmap queue failed\n");
-			goto out_unlock;
+			return retval;
 		}
 	} else if (prev_active &&
 		   (q->properties.type == KFD_QUEUE_TYPE_COMPUTE ||
@@ -1162,7 +1228,7 @@ static int update_queue(struct device_queue_manager *dqm, struct queue *q,
 
 		if (!dqm->sched_running) {
 			WARN_ONCE(1, "Update non-HWS queue while stopped\n");
-			goto out_unlock;
+			return retval;
 		}
 
 		retval = mqd_mgr->destroy_mqd(mqd_mgr, q->mqd,
@@ -1172,35 +1238,11 @@ static int update_queue(struct device_queue_manager *dqm, struct queue *q,
 				KFD_UNMAP_LATENCY_MS, q->pipe, q->queue);
 		if (retval) {
 			dev_err(dev, "destroy mqd failed\n");
-			goto out_unlock;
+			return retval;
 		}
 	}
 
-	mqd_mgr->update_mqd(mqd_mgr, q->mqd, &q->properties, minfo);
-
-	/*
-	 * check active state vs. the previous state and modify
-	 * counter accordingly. map_queues_cpsch uses the
-	 * dqm->active_queue_count to determine whether a new runlist must be
-	 * uploaded.
-	 */
-	if (q->properties.is_active && !prev_active) {
-		increment_queue_count(dqm, &pdd->qpd, q);
-	} else if (!q->properties.is_active && prev_active) {
-		decrement_queue_count(dqm, &pdd->qpd, q);
-	} else if (q->gws && !q->properties.is_gws) {
-		if (q->properties.is_active) {
-			dqm->gws_queue_count++;
-			pdd->qpd.mapped_gws_queue = true;
-		}
-		q->properties.is_gws = true;
-	} else if (!q->gws && q->properties.is_gws) {
-		if (q->properties.is_active) {
-			dqm->gws_queue_count--;
-			pdd->qpd.mapped_gws_queue = false;
-		}
-		q->properties.is_gws = false;
-	}
+	update_queue_mqd(dqm, q, &pdd->qpd, minfo);
 
 	if (dqm->sched_policy != KFD_SCHED_POLICY_NO_HWS) {
 		if (!dqm->dev->kfd->shared_resources.enable_mes)
@@ -1220,9 +1262,61 @@ static int update_queue(struct device_queue_manager *dqm, struct queue *q,
 						   &q->properties, current->mm);
 	}
 
-out_unlock:
-	dqm_unlock(dqm);
 	return retval;
+}
+
+static int update_queue(struct device_queue_manager *dqm, struct queue *q,
+			struct mqd_update_info *minfo)
+{
+	int retval;
+
+	dqm_lock(dqm);
+	retval = update_queue_locked(dqm, q, minfo);
+	dqm_unlock(dqm);
+
+	return retval;
+}
+
+static void set_perfcount(struct device_queue_manager *dqm, int enable)
+{
+	struct device_process_node *cur;
+	struct qcm_process_device *qpd;
+	struct queue *q;
+	struct mqd_update_info minfo = { 0 };
+	bool batch;
+
+	if (!dqm)
+		return;
+
+	minfo.update_flag = (enable == 1 ? UPDATE_FLAG_PERFCOUNT_ENABLE :
+						 UPDATE_FLAG_PERFCOUNT_DISABLE);
+	/* Preempt the non-MES HWS runlist once for all compute MQD updates. */
+	batch = dqm->sched_policy != KFD_SCHED_POLICY_NO_HWS &&
+		!dqm->dev->kfd->shared_resources.enable_mes;
+
+	dqm_lock(dqm);
+	if (batch && unmap_queues_cpsch(dqm, KFD_UNMAP_QUEUES_FILTER_DYNAMIC_QUEUES,
+					0, USE_DEFAULT_GRACE_PERIOD, false))
+		goto out;
+
+	list_for_each_entry(cur, &dqm->queues, list) {
+		qpd = cur->qpd;
+		if (batch && qpd_to_pdd(qpd)->has_reset_queue)
+			continue;
+		list_for_each_entry(q, &qpd->queues_list, list) {
+			if (!batch) {
+				update_queue_locked(dqm, q, &minfo);
+				continue;
+			}
+			if (q->properties.type == KFD_QUEUE_TYPE_COMPUTE)
+				update_queue_mqd(dqm, q, qpd, &minfo);
+		}
+	}
+
+	if (batch)
+		map_queues_cpsch(dqm);
+out:
+	dqm_unlock(dqm);
 }
 
 /* suspend_single_queue does not lock the dqm like the
@@ -1460,6 +1554,8 @@ static int evict_process_queues_cpsch(struct device_queue_manager *dqm,
 	struct queue *q;
 	struct device *dev = dqm->dev->adev->dev;
 	struct kfd_process_device *pdd;
+	bool remove_all;
+	bool runlist_changed = false;
 	int retval = 0;
 
 	dqm_lock(dqm);
@@ -1481,6 +1577,17 @@ static int evict_process_queues_cpsch(struct device_queue_manager *dqm,
 	if (dqm->dev->kfd->shared_resources.enable_mes)
 		pdd->last_evict_timestamp = get_jiffies_64();
 
+	remove_all = dqm->dev->kfd->shared_resources.enable_mes &&
+		     amdgpu_mes_remove_all_process_queues_supported(dqm->dev->adev);
+	if (remove_all) {
+		retval = remove_queue_mes(dqm, NULL, qpd);
+		if (retval) {
+			dev_err(dev, "Failed to evict queues of pasid 0x%x\n",
+				pdd->pasid);
+			goto out;
+		}
+	}
+
 	/* Mark all queues as evicted. Deactivate all active queues on
 	 * the qpd.
 	 */
@@ -1491,8 +1598,9 @@ static int evict_process_queues_cpsch(struct device_queue_manager *dqm,
 
 		q->properties.is_active = false;
 		decrement_queue_count(dqm, qpd, q);
+		runlist_changed = true;
 
-		if (dqm->dev->kfd->shared_resources.enable_mes) {
+		if (dqm->dev->kfd->shared_resources.enable_mes && !remove_all) {
 			retval = remove_queue_mes(dqm, q, qpd);
 			if (retval) {
 				dev_err(dev, "Failed to evict queue %d\n",
@@ -1514,11 +1622,16 @@ static int evict_process_queues_cpsch(struct device_queue_manager *dqm,
 
 	if (!dqm->dev->kfd->shared_resources.enable_mes) {
 		pdd->last_evict_timestamp = get_jiffies_64();
-		retval = execute_queues_cpsch(dqm,
-					      qpd->is_debug ?
-					      KFD_UNMAP_QUEUES_FILTER_ALL_QUEUES :
-					      KFD_UNMAP_QUEUES_FILTER_DYNAMIC_QUEUES, 0,
-					      USE_DEFAULT_GRACE_PERIOD);
+		/* Resubmitting the runlist preempts the queues of every
+		 * process on this device. Skip it if this process had no
+		 * active queue here, because the runlist is unchanged then.
+		 */
+		if (runlist_changed || qpd->is_debug)
+			retval = execute_queues_cpsch(dqm,
+						      qpd->is_debug ?
+						      KFD_UNMAP_QUEUES_FILTER_ALL_QUEUES :
+						      KFD_UNMAP_QUEUES_FILTER_DYNAMIC_QUEUES, 0,
+						      USE_DEFAULT_GRACE_PERIOD);
 	}
 
 out:
@@ -1678,6 +1791,7 @@ static int restore_process_queues_cpsch(struct device_queue_manager *dqm,
 	struct device *dev = dqm->dev->adev->dev;
 	struct kfd_process_device *pdd;
 	uint64_t eviction_duration;
+	bool runlist_changed = false;
 	int retval = 0;
 
 	pdd = qpd_to_pdd(qpd);
@@ -1712,6 +1826,7 @@ static int restore_process_queues_cpsch(struct device_queue_manager *dqm,
 
 		q->properties.is_active = true;
 		increment_queue_count(dqm, &pdd->qpd, q);
+		runlist_changed = true;
 
 		retval = dqm_repin_mqd_bo(dqm, q);
 		if (retval) {
@@ -1729,7 +1844,13 @@ static int restore_process_queues_cpsch(struct device_queue_manager *dqm,
 			}
 		}
 	}
-	if (!dqm->dev->kfd->shared_resources.enable_mes)
+	/*
+	 * Keep the unconditional runlist update for debug processes. Otherwise,
+	 * if no queue became active, defer the updated PD base to the next
+	 * runlist submission.
+	 */
+	if (!dqm->dev->kfd->shared_resources.enable_mes &&
+	    (runlist_changed || qpd->is_debug))
 		retval = execute_queues_cpsch(dqm,
 					      KFD_UNMAP_QUEUES_FILTER_DYNAMIC_QUEUES, 0, USE_DEFAULT_GRACE_PERIOD);
 	eviction_duration = get_jiffies_64() - pdd->last_evict_timestamp;
@@ -1921,8 +2042,131 @@ static int stop_nocpsch(struct device_queue_manager *dqm)
 	return 0;
 }
 
+/*
+ * Count how many of one physical SDMA engine's queue slots are already
+ * claimed by a queue, by any process sharing this device. Per-engine slots
+ * are interleaved in the bitmap with a stride of num_engines, i.e. engine
+ * "engine" owns bits {engine, engine + num_engines, engine + 2*num_engines, ...}.
+ */
+static uint32_t sdma_engine_busy_slots(unsigned long *bitmap, uint32_t num_engines,
+					uint32_t num_queues, uint32_t engine)
+{
+	uint32_t slot, busy = 0;
+
+	for (slot = engine; slot < num_queues; slot += num_engines)
+		if (!test_bit(slot, bitmap))
+			busy++;
+
+	return busy;
+}
+
+/*
+ * Count how many of this engine's busy slots (per sdma_engine_busy_slots())
+ * are already owned by the calling process itself, by walking its own
+ * (typically short) queue list rather than every queue on the device.
+ */
+static uint32_t sdma_engine_own_slots(struct qcm_process_device *qpd, uint32_t num_engines,
+				       bool is_xgmi, uint32_t engine)
+{
+	struct queue *cur;
+	uint32_t count = 0;
+
+	list_for_each_entry(cur, &qpd->queues_list, list) {
+		bool cur_is_xgmi = cur->properties.type == KFD_QUEUE_TYPE_SDMA_XGMI;
+
+		if (cur->properties.type != KFD_QUEUE_TYPE_SDMA &&
+		    cur->properties.type != KFD_QUEUE_TYPE_SDMA_XGMI)
+			continue;
+		if (cur_is_xgmi != is_xgmi)
+			continue;
+		if ((cur->sdma_id % num_engines) == engine)
+			count++;
+	}
+
+	return count;
+}
+
+/*
+ * KFD_QUEUE_TYPE_SDMA_BY_ENG_ID callers (ROCr in particular) always ask for
+ * one concrete engine id, picked with no visibility into what other
+ * processes sharing this GPU have already claimed. When several independent
+ * processes make the same locally-reasonable choice -- e.g. each one's
+ * round-robin or recommended-engine logic lands on "the first XGMI peer I
+ * ever talked to" -- they collide on one physical SDMA engine while sibling
+ * engines sit completely idle, splitting that one engine's bandwidth across
+ * every colliding process instead of spreading the traffic out.
+ *
+ * dqm->sdma_bitmap / xgmi_sdma_bitmap already record per-engine slot
+ * occupancy across every process on this device. Reuse that existing,
+ * cross-process-shared state with redirecting preferred order: requested
+ * engine not foreign-shared and still has room, a fully idle sibling,
+ * a sibling used only by this process, the requested engine if it still
+ * has room, then any sibling with room.
+ */
+static uint32_t pick_sdma_engine(struct qcm_process_device *qpd, unsigned long *bitmap,
+				  uint32_t num_engines, uint32_t num_queues, uint32_t reserved,
+				  bool is_xgmi, uint32_t requested_engine)
+{
+	uint32_t eng, user_busy, own, user_slots = num_queues / num_engines - reserved;
+	bool requested_has_room;
+	int fallback_own_eng = -1, fallback_any_eng = -1;
+
+	/*
+	 * Reserved slots are permanently cleared in the bitmap but belong to
+	 * no process, so exclude them before the idle and owner checks.
+	 */
+	user_busy = sdma_engine_busy_slots(bitmap, num_engines, num_queues,
+					   requested_engine) - reserved;
+	if (user_busy == 0)
+		return requested_engine;
+
+	requested_has_room = user_busy < user_slots;
+	own = sdma_engine_own_slots(qpd, num_engines, is_xgmi, requested_engine);
+	if (own == user_busy && requested_has_room)
+		return requested_engine;
+
+	/*
+	 * Single pass over sibling engines: return an idle one immediately.
+	 * Otherwise remember the first sibling with room, split into a
+	 * same-process-only candidate and a general one, so a fallback that
+	 * is merely shared with ourselves outranks one shared with another
+	 * process.
+	 */
+	for (eng = 0; eng < num_engines; eng++) {
+		uint32_t eng_busy, eng_own;
+
+		if (eng == requested_engine)
+			continue;
+
+		eng_busy = sdma_engine_busy_slots(bitmap, num_engines, num_queues, eng) -
+			   reserved;
+		if (eng_busy == 0)
+			return eng;
+		if (eng_busy >= user_slots)
+			continue;
+
+		if (fallback_any_eng < 0)
+			fallback_any_eng = eng;
+
+		if (fallback_own_eng < 0) {
+			eng_own = sdma_engine_own_slots(qpd, num_engines, is_xgmi, eng);
+			if (eng_own == eng_busy)
+				fallback_own_eng = eng;
+		}
+	}
+
+	if (fallback_own_eng >= 0)
+		return (uint32_t)fallback_own_eng;
+
+	if (requested_has_room)
+		return requested_engine;
+
+	return fallback_any_eng >= 0 ? (uint32_t)fallback_any_eng : requested_engine;
+}
+
 static int allocate_sdma_queue(struct device_queue_manager *dqm,
-				struct queue *q, const uint32_t *restore_sdma_id)
+				struct queue *q, struct qcm_process_device *qpd,
+				const uint32_t *restore_sdma_id)
 {
 	struct device *dev = dqm->dev->adev->dev;
 	int bit;
@@ -1993,7 +2237,9 @@ static int allocate_sdma_queue(struct device_queue_manager *dqm,
 			kfd_get_num_xgmi_sdma_engines(dqm->dev);
 	} else if (q->properties.type == KFD_QUEUE_TYPE_SDMA_BY_ENG_ID) {
 		int i, num_queues, num_engines, eng_offset = 0, start_engine;
+		uint32_t requested_engine;
 		bool free_bit_found = false, is_xgmi = false;
+		unsigned long *engine_bitmap;
 
 		if (q->properties.sdma_engine_id < kfd_get_num_sdma_engines(dqm->dev)) {
 			num_queues = get_num_sdma_queues(dqm);
@@ -2006,16 +2252,30 @@ static int allocate_sdma_queue(struct device_queue_manager *dqm,
 			q->properties.type = KFD_QUEUE_TYPE_SDMA_XGMI;
 			is_xgmi = true;
 		}
+		engine_bitmap = is_xgmi ? dqm->xgmi_sdma_bitmap : dqm->sdma_bitmap;
+
+		/*
+		 * Treat the caller's engine id as a preference, not a mandate:
+		 * redirect onto an idle sibling engine if the requested one is
+		 * already shared by another queue. See pick_sdma_engine().
+		 */
+		requested_engine = q->properties.sdma_engine_id - eng_offset;
+		start_engine = pick_sdma_engine(qpd, engine_bitmap, num_engines, num_queues,
+						dqm->dev->kfd->device_info.num_reserved_sdma_queues_per_engine,
+						is_xgmi, requested_engine);
+		if (start_engine != requested_engine)
+			pr_debug("SDMA engine %u shared or full, redirecting queue to engine %u\n",
+				 requested_engine + eng_offset, start_engine + eng_offset);
 
 		/* Scan available bit based on target engine ID. */
-		start_engine = q->properties.sdma_engine_id - eng_offset;
 		for (i = start_engine; i < num_queues; i += num_engines) {
 
-			if (!test_bit(i, is_xgmi ? dqm->xgmi_sdma_bitmap : dqm->sdma_bitmap))
+			if (!test_bit(i, engine_bitmap))
 				continue;
 
-			clear_bit(i, is_xgmi ? dqm->xgmi_sdma_bitmap : dqm->sdma_bitmap);
+			clear_bit(i, engine_bitmap);
 			q->sdma_id = i;
+			q->properties.sdma_engine_id = start_engine + eng_offset;
 			q->properties.sdma_queue_id = q->sdma_id / num_engines;
 			free_bit_found = true;
 			break;
@@ -2390,7 +2650,7 @@ static int create_queue_cpsch(struct device_queue_manager *dqm, struct queue *q,
 		q->properties.type == KFD_QUEUE_TYPE_SDMA_XGMI ||
 		q->properties.type == KFD_QUEUE_TYPE_SDMA_BY_ENG_ID) {
 		dqm_lock(dqm);
-		retval = allocate_sdma_queue(dqm, q, qd ? &qd->sdma_id : NULL);
+		retval = allocate_sdma_queue(dqm, q, qpd, qd ? &qd->sdma_id : NULL);
 		dqm_unlock(dqm);
 		if (retval)
 			goto out;
@@ -2505,8 +2765,7 @@ int amdkfd_fence_wait_timeout(struct device_queue_manager *dqm,
 			 * in order not to mess up CP states before doing
 			 * scandumps for FW debugging.
 			 */
-			while (halt_if_hws_hang)
-				schedule();
+			amdgpu_hws_hang_halt(AMDGPU_HWS_HALT_REMOVE_QUEUE);
 
 			return -ETIME;
 		}
@@ -2799,8 +3058,8 @@ static int reset_queues_on_hws_hang(struct device_queue_manager *dqm, bool is_sd
 {
 	struct amdgpu_device *adev = dqm->dev->adev;
 
-	while (halt_if_hws_hang)
-		schedule();
+	amdgpu_hws_hang_halt(AMDGPU_HWS_HALT_REMOVE_QUEUE |
+			     AMDGPU_HWS_HALT_QUEUE_RESET);
 
 	if (adev->debug_disable_gpu_ring_reset) {
 		dev_info_once(adev->dev,
@@ -3253,6 +3512,7 @@ static int process_termination_cpsch(struct device_queue_manager *dqm,
 	enum kfd_unmap_queues_filter filter =
 		KFD_UNMAP_QUEUES_FILTER_DYNAMIC_QUEUES;
 	bool found = false;
+	bool remove_all;
 
 	dqm_lock(dqm);
 
@@ -3265,6 +3525,15 @@ static int process_termination_cpsch(struct device_queue_manager *dqm,
 		filter = KFD_UNMAP_QUEUES_FILTER_ALL_QUEUES;
 	}
 
+	remove_all = dqm->dev->kfd->shared_resources.enable_mes &&
+		     amdgpu_mes_remove_all_process_queues_supported(dqm->dev->adev);
+	if (remove_all) {
+		retval = remove_queue_mes(dqm, NULL, qpd);
+		if (retval)
+			dev_err(dev, "Failed to remove queues of pasid 0x%x\n",
+				qpd_to_pdd(qpd)->pasid);
+	}
+
 	/* Clear all user mode queues */
 	list_for_each_entry(q, &qpd->queues_list, list) {
 		if (q->properties.type == KFD_QUEUE_TYPE_SDMA)
@@ -3275,7 +3544,7 @@ static int process_termination_cpsch(struct device_queue_manager *dqm,
 		if (q->properties.is_active) {
 			decrement_queue_count(dqm, qpd, q);
 
-			if (dqm->dev->kfd->shared_resources.enable_mes) {
+			if (dqm->dev->kfd->shared_resources.enable_mes && !remove_all) {
 				retval = remove_queue_mes(dqm, q, qpd);
 				if (retval)
 					dev_err(dev, "Failed to remove queue %d\n",
@@ -3502,7 +3771,9 @@ struct device_queue_manager *device_queue_manager_init(struct kfd_node *dev)
 		break;
 
 	default:
-		if (KFD_GC_VERSION(dev) >= IP_VERSION(12, 1, 0))
+		if (KFD_GC_VERSION(dev) >= IP_VERSION(13, 0, 0))
+			device_queue_manager_init_v13(&dqm->asic_ops);
+		else if (KFD_GC_VERSION(dev) >= IP_VERSION(12, 1, 0))
 			device_queue_manager_init_v12_1(&dqm->asic_ops);
 		else if (KFD_GC_VERSION(dev) >= IP_VERSION(12, 0, 0))
 			device_queue_manager_init_v12(&dqm->asic_ops);
@@ -3575,7 +3846,19 @@ int kfd_dqm_suspend_bad_queue_mes(struct kfd_node *knode, u32 pasid, u32 doorbel
 
 		list_for_each_entry(q, &qpd->queues_list, list) {
 			if (q->doorbell_id == doorbell_id && q->properties.is_active) {
-				reset_queues_mes(dqm, q);
+				struct mes_remove_queue_input queue_input;
+
+				memset(&queue_input, 0x0, sizeof(struct mes_remove_queue_input));
+				queue_input.doorbell_offset = q->properties.doorbell_off;
+				queue_input.gang_context_addr = q->gang_ctx_gpu_addr;
+				queue_input.gang_context_array_index = q->gang_ctx_array_index;
+				queue_input.queue_type =
+					convert_to_amdgpu_ring_type(q->properties.type);
+				queue_input.xcc_id = ffs(dqm->dev->xcc_mask) - 1;
+
+				if (reset_queues_mes(dqm, pdd, &queue_input, NULL))
+					dev_dbg(knode->adev->dev,
+					"Fail to remove bad queue. doorbell_id 0x%x\n", q->doorbell_id);
 				q->properties.is_evicted = true;
 				q->properties.is_active = false;
 				decrement_queue_count(dqm, qpd, q);

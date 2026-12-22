@@ -47,6 +47,7 @@ use crate::{
     regs::{
         mmu_control::mmu_as_control,
         mmu_control::mmu_as_control::*,
+        split_u64,
         MAX_AS, //
     },
     slot::{
@@ -72,27 +73,27 @@ struct AddressSpaceConfig {
 
 /// Virtual memory (VM) address space data for use in MMU operations.
 #[pin_data]
-pub(crate) struct VmAsData<'drm> {
+pub(crate) struct VmAsData<'res> {
     /// This address-space seat tracks this VM's binding to a hardware address space slot.
     /// It can only be accessed when holding the `Mmu::as_manager` lock.
-    as_seat: LockedSeat<AddressSpaceManager<'drm>, MAX_AS>,
+    as_seat: LockedSeat<AddressSpaceManager<'res>, MAX_AS>,
 
     /// Virtual address bits for this address space.
-    va_bits: u8,
+    va_bits: u32,
 
     /// The page table which maps GPU virtual addresses to physical addresses for this VM.
     #[pin]
-    pub(crate) page_table: IoPageTable<'drm, ARM64LPAES1>,
+    pub(crate) page_table: IoPageTable<'res, ARM64LPAES1>,
 }
 
-impl<'drm> VmAsData<'drm> {
+impl<'res> VmAsData<'res> {
     /// Creates VM address space data by initializing all of its fields.
     pub(crate) fn new<'a>(
-        mmu: &'a Mmu<'drm>,
-        dev: &'drm Device<Bound>,
+        mmu: &'a Mmu<'res>,
+        dev: &'res Device<Bound>,
         va_bits: u32,
         pa_bits: u32,
-    ) -> impl pin_init::PinInit<VmAsData<'drm>, Error> + 'a {
+    ) -> impl pin_init::PinInit<VmAsData<'res>, Error> + 'a {
         let pt_config = Config {
             quirks: 0,
             pgsize_bitmap: SZ_4K | SZ_2M,
@@ -105,7 +106,7 @@ impl<'drm> VmAsData<'drm> {
 
         try_pin_init!(Self {
             as_seat: LockedBy::new(&mmu.as_manager, Seat::NoSeat),
-            va_bits: va_bits as u8,
+            va_bits,
             page_table <- page_table_init,
         }? Error)
     }
@@ -147,27 +148,27 @@ impl<'drm> VmAsData<'drm> {
 
 /// Coordinates all hardware-level address space operations through MMIO register
 /// operations including enabling, disabling, flushing, and updating address spaces.
-pub(crate) struct AddressSpaceManager<'drm> {
+pub(crate) struct AddressSpaceManager<'a> {
     /// Parent device used for logging.
-    dev: &'drm Device<Bound>,
+    dev: &'a Device<Bound>,
 
     /// Memory-mapped I/O region for GPU register access.
-    iomem: Arc<IoMem<'drm>>,
+    iomem: &'a IoMem<'a>,
 
     /// Bitmask of present address space slots from GPU_AS_PRESENT register.
     as_present: u32,
 }
 
-impl<'drm> AddressSpaceManager<'drm> {
+impl<'a> AddressSpaceManager<'a> {
     /// Creates a new address space manager.
     ///
     /// Initializes the manager with references to the platform device and
     /// I/O memory region, along with the bitmask of available AS slots.
     pub(super) fn new(
-        dev: &'drm Device<Bound>,
-        iomem: Arc<IoMem<'drm>>,
+        dev: &'a Device<Bound>,
+        iomem: &'a IoMem<'a>,
         as_present: u32,
-    ) -> Result<AddressSpaceManager<'drm>> {
+    ) -> Result<AddressSpaceManager<'a>> {
         if as_present.trailing_ones() != as_present.count_ones() {
             dev_err!(
                 dev,
@@ -216,7 +217,7 @@ impl<'drm> AddressSpaceManager<'drm> {
     ///
     /// Returns an error if polling times out after 10ms or if register access fails.
     fn as_wait_ready(&self, as_nr: usize) -> Result {
-        let io = &*self.iomem;
+        let io = self.iomem;
         let op = || {
             let status_reg = STATUS::try_at(as_nr).ok_or(EINVAL)?;
             Ok(io.read(status_reg))
@@ -232,7 +233,7 @@ impl<'drm> AddressSpaceManager<'drm> {
     /// Returns an error if waiting for ready times out or if register write fails.
     fn as_send_cmd(&mut self, as_nr: usize, cmd: MmuCommand) -> Result {
         self.as_wait_ready(as_nr)?;
-        let io = &*self.iomem;
+        let io = self.iomem;
         let command_reg = COMMAND::try_at(as_nr).ok_or(EINVAL)?;
         io.write(command_reg, COMMAND::zeroed().with_command(cmd));
         Ok(())
@@ -253,36 +254,36 @@ impl<'drm> AddressSpaceManager<'drm> {
     fn as_enable(&mut self, as_nr: usize, as_config: &AddressSpaceConfig) -> Result {
         self.validate_as_slot(as_nr)?;
 
-        let io = &*self.iomem;
+        let io = self.iomem;
 
-        let transtab = as_config.transtab;
+        let (transtab_lo, transtab_hi) = split_u64(as_config.transtab);
         io.write(
             TRANSTAB_LO::try_at(as_nr).ok_or(EINVAL)?,
-            TRANSTAB_LO::from_raw(transtab as u32),
+            TRANSTAB_LO::from_raw(transtab_lo),
         );
         io.write(
             TRANSTAB_HI::try_at(as_nr).ok_or(EINVAL)?,
-            TRANSTAB_HI::from_raw((transtab >> 32) as u32),
+            TRANSTAB_HI::from_raw(transtab_hi),
         );
 
-        let transcfg = as_config.transcfg;
+        let (transcfg_lo, transcfg_hi) = split_u64(as_config.transcfg);
         io.write(
             TRANSCFG_LO::try_at(as_nr).ok_or(EINVAL)?,
-            TRANSCFG_LO::from_raw(transcfg as u32),
+            TRANSCFG_LO::from_raw(transcfg_lo),
         );
         io.write(
             TRANSCFG_HI::try_at(as_nr).ok_or(EINVAL)?,
-            TRANSCFG_HI::from_raw((transcfg >> 32) as u32),
+            TRANSCFG_HI::from_raw(transcfg_hi),
         );
 
-        let memattr = as_config.memattr;
+        let (memattr_lo, memattr_hi) = split_u64(as_config.memattr);
         io.write(
             MEMATTR_LO::try_at(as_nr).ok_or(EINVAL)?,
-            MEMATTR_LO::from_raw(memattr as u32),
+            MEMATTR_LO::from_raw(memattr_lo),
         );
         io.write(
             MEMATTR_HI::try_at(as_nr).ok_or(EINVAL)?,
-            MEMATTR_HI::from_raw((memattr >> 32) as u32),
+            MEMATTR_HI::from_raw(memattr_hi),
         );
 
         self.as_send_cmd_and_wait(as_nr, MmuCommand::Update)?;
@@ -299,7 +300,7 @@ impl<'drm> AddressSpaceManager<'drm> {
         // Flush AS before disabling
         self.as_send_cmd_and_wait(as_nr, MmuCommand::FlushMem)?;
 
-        let io = &*self.iomem;
+        let io = self.iomem;
 
         io.write(
             TRANSTAB_LO::try_at(as_nr).ok_or(EINVAL)?,
@@ -322,14 +323,15 @@ impl<'drm> AddressSpaceManager<'drm> {
         let transcfg = TRANSCFG::zeroed()
             .with_mode(AddressSpaceMode::Unmapped)
             .into_raw();
+        let (transcfg_lo, transcfg_hi) = split_u64(transcfg);
 
         io.write(
             TRANSCFG_LO::try_at(as_nr).ok_or(EINVAL)?,
-            TRANSCFG_LO::from_raw(transcfg as u32),
+            TRANSCFG_LO::from_raw(transcfg_lo),
         );
         io.write(
             TRANSCFG_HI::try_at(as_nr).ok_or(EINVAL)?,
-            TRANSCFG_HI::from_raw((transcfg >> 32) as u32),
+            TRANSCFG_HI::from_raw(transcfg_hi),
         );
 
         self.as_send_cmd_and_wait(as_nr, MmuCommand::Update)?;
@@ -362,7 +364,7 @@ impl<'drm> AddressSpaceManager<'drm> {
         // Count the number of trailing zero bits (zeros at the right/least-significant
         // end of the binary representation). For a power-of-two value, this equals the
         // base-2 exponent (e.g., 32 KiB = 2^15 → 15).
-        let lock_region_min_size_log2 = lock_region_min_size.trailing_zeros() as u8;
+        let lock_region_min_size_log2 = lock_region_min_size.trailing_zeros();
 
         // XOR the first and last addresses to identify which bits differ between them.
         // The highest set bit in the result determines the exponent of the smallest
@@ -373,11 +375,11 @@ impl<'drm> AddressSpaceManager<'drm> {
         //   highest set bit in 0x3FFF is bit 13
         //   minimum region size = 2^(13 + 1) = 16 KiB
         let addr_xor = region.start ^ (region.end - 1);
-        let region_size_log2 = 64 - addr_xor.leading_zeros() as u8;
+        let region_size_log2 = 64 - addr_xor.leading_zeros();
 
         let lock_region_log2 = core::cmp::max(region_size_log2, lock_region_min_size_log2);
 
-        let lock_region_size = 1u64.checked_shl(lock_region_log2.into()).ok_or(EINVAL)?;
+        let lock_region_size = 1u64.checked_shl(lock_region_log2).ok_or(EINVAL)?;
         // Align the LOCKADDR base address down to the lock region size (1 << lock_region_log2).
         //
         // The MMU ignores the low lock_region_log2 bits of LOCKADDR base, so ensure
@@ -394,7 +396,7 @@ impl<'drm> AddressSpaceManager<'drm> {
         // because log2(32 KiB) = 15.
         let lockaddr_size = lock_region_log2 - 1;
 
-        let io = &*self.iomem;
+        let io = self.iomem;
 
         // The LOCKADDR base field stores address bits 63:12, so remove the low 12 bits
         // before passing this value to the register macro helper.
@@ -405,14 +407,15 @@ impl<'drm> AddressSpaceManager<'drm> {
             .try_with_size(lockaddr_size)?
             .try_with_base(lockaddr_base_field)?
             .into_raw();
+        let (lockaddr_lo, lockaddr_hi) = split_u64(lockaddr_val);
 
         io.write(
             LOCKADDR_LO::try_at(as_nr).ok_or(EINVAL)?,
-            LOCKADDR_LO::from_raw(lockaddr_val as u32),
+            LOCKADDR_LO::from_raw(lockaddr_lo),
         );
         io.write(
             LOCKADDR_HI::try_at(as_nr).ok_or(EINVAL)?,
-            LOCKADDR_HI::from_raw((lockaddr_val >> 32) as u32),
+            LOCKADDR_HI::from_raw(lockaddr_hi),
         );
 
         self.as_send_cmd_and_wait(as_nr, MmuCommand::Lock)
@@ -436,9 +439,9 @@ impl<'drm> AddressSpaceManager<'drm> {
     }
 }
 
-impl<'drm> SlotOperations<MAX_AS> for AddressSpaceManager<'drm> {
+impl<'a> SlotOperations<MAX_AS> for AddressSpaceManager<'a> {
     /// VM address space data associated with a hardware slot.
-    type SlotData = Arc<VmAsData<'drm>>;
+    type SlotData = Arc<VmAsData<'a>>;
 
     fn seat(slot_data: &Self::SlotData) -> &LockedSeat<Self, MAX_AS> {
         &slot_data.as_seat
@@ -458,54 +461,71 @@ impl<'drm> SlotOperations<MAX_AS> for AddressSpaceManager<'drm> {
     }
 }
 
-impl<'drm> AsSlotManager<'drm> {
+impl<'res> AsSlotManager<'res> {
     /// Locks a region for translation table updates if the VM has an active slot.
     pub(super) fn start_vm_update(
         &mut self,
-        vm_as_data: &VmAsData<'drm>,
+        vm_as_data: &VmAsData<'res>,
         region: &Range<u64>,
     ) -> Result {
         let seat = vm_as_data.as_seat.access(self);
         match seat.slot() {
-            Some(slot) => {
-                let as_nr = slot as usize;
-                self.as_start_update(as_nr, region)
-            }
+            Some(slot) => self.as_start_update(slot, region),
+            _ => Ok(()),
+        }
+    }
+
+    /// Widens the active lock to cover a larger region.
+    ///
+    /// Re-issues the LOCKADDR and Lock command over `region`, which the
+    /// caller has computed as the union of the currently locked region and
+    /// the wider range it is about to rebuild. The hardware lock is replaced
+    /// in place, so `region` must contain the previously locked range to keep
+    /// the GPU stalled over it.
+    ///
+    /// If the region is empty or the VM is not resident in a hardware slot,
+    /// this is a no-op.
+    pub(super) fn extend_vm_update(
+        &mut self,
+        vm_as_data: &VmAsData<'res>,
+        region: &Range<u64>,
+    ) -> Result {
+        if region.is_empty() {
+            return Ok(());
+        }
+
+        let seat = vm_as_data.as_seat.access(self);
+        match seat.slot() {
+            Some(slot) => self.as_start_update(slot, region),
             _ => Ok(()),
         }
     }
 
     /// Completes translation table updates and unlocks the region.
-    pub(super) fn end_vm_update(&mut self, vm_as_data: &VmAsData<'drm>) -> Result {
+    pub(super) fn end_vm_update(&mut self, vm_as_data: &VmAsData<'res>) -> Result {
         let seat = vm_as_data.as_seat.access(self);
         match seat.slot() {
-            Some(slot) => {
-                let as_nr = slot as usize;
-                self.as_end_update(as_nr)
-            }
+            Some(slot) => self.as_end_update(slot),
             _ => Ok(()),
         }
     }
 
     /// Flushes the translation table cache if the VM has an active slot.
-    pub(super) fn flush_vm(&mut self, vm_as_data: &VmAsData<'drm>) -> Result {
+    pub(super) fn flush_vm(&mut self, vm_as_data: &VmAsData<'res>) -> Result {
         let seat = vm_as_data.as_seat.access(self);
         match seat.slot() {
-            Some(slot) => {
-                let as_nr = slot as usize;
-                self.as_flush(as_nr)
-            }
+            Some(slot) => self.as_flush(slot),
             _ => Ok(()),
         }
     }
 
     /// Activates a VM by assigning it to a hardware slot.
-    pub(super) fn activate_vm(&mut self, vm_as_data: ArcBorrow<'_, VmAsData<'drm>>) -> Result {
+    pub(super) fn activate_vm(&mut self, vm_as_data: ArcBorrow<'_, VmAsData<'res>>) -> Result {
         self.activate(vm_as_data.into())
     }
 
     /// Deactivates a VM by evicting it from its hardware slot.
-    pub(super) fn deactivate_vm(&mut self, vm_as_data: &VmAsData<'drm>) -> Result {
+    pub(super) fn deactivate_vm(&mut self, vm_as_data: &VmAsData<'res>) -> Result {
         self.evict(&vm_as_data.as_seat)
     }
 }

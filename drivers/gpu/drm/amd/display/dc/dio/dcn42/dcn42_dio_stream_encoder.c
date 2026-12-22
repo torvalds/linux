@@ -552,7 +552,7 @@ static const struct stream_encoder_funcs dcn42_str_enc_funcs = {
 	.dp_set_dsc_pps_info_packet = enc42_dp_set_dsc_pps_info_packet,
 	.set_dynamic_metadata = enc401_set_dynamic_metadata,
 	.hdmi_reset_stream_attribute = enc42_reset_hdmi_stream_attribute,
-	.enable_stream = enc401_stream_encoder_enable,
+	.enable_stream = enc401_stream_encoder_enable_with_hdmi_db_bypass,
 
 	.set_input_mode = enc401_set_dig_input_mode,
 	.enable_fifo = enc35_enable_fifo,

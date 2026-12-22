@@ -41,23 +41,23 @@ static int amdgpu_virt_ras_get_cmd_shared_mem(struct ras_core_context *ras_core,
 	uint64_t fw_vram_usage_start_offset = 0;
 	uint64_t ras_telemetry_offset = 0;
 
-	if (!adev->virt.fw_reserve.ras_telemetry)
+	if (!adev->virt.xchg.ras_telemetry)
 		return -EINVAL;
 
-	if (fw_va && fw_va <= adev->virt.fw_reserve.ras_telemetry) {
+	if (fw_va && fw_va <= adev->virt.xchg.ras_telemetry) {
 		fw_vram_usage_start_offset = adev->mman.resv_region[AMDGPU_RESV_FW_VRAM_USAGE].offset;
-		ras_telemetry_offset = (uintptr_t)adev->virt.fw_reserve.ras_telemetry -
+		ras_telemetry_offset = (uintptr_t)adev->virt.xchg.ras_telemetry -
 				(uintptr_t)fw_va;
-	} else if (drv_va && drv_va <= adev->virt.fw_reserve.ras_telemetry) {
+	} else if (drv_va && drv_va <= adev->virt.xchg.ras_telemetry) {
 		fw_vram_usage_start_offset = adev->mman.resv_region[AMDGPU_RESV_DRV_VRAM_USAGE].offset;
-		ras_telemetry_offset = (uintptr_t)adev->virt.fw_reserve.ras_telemetry -
+		ras_telemetry_offset = (uintptr_t)adev->virt.xchg.ras_telemetry -
 				(uintptr_t)drv_va;
 	} else {
 		return -EINVAL;
 	}
 
 	ras_telemetry_cpu =
-		(struct amdsriov_ras_telemetry *)adev->virt.fw_reserve.ras_telemetry;
+		(struct amdsriov_ras_telemetry *)adev->virt.xchg.ras_telemetry;
 	ras_telemetry_gpu =
 		(struct amdsriov_ras_telemetry *)(uintptr_t)(fw_vram_usage_start_offset +
 				ras_telemetry_offset);
@@ -297,8 +297,6 @@ static int amdgpu_virt_ras_get_cper_records(struct ras_core_context *ras_core,
 		kfree(batch_logs);
 		return RAS_CMD__ERROR_GENERIC;
 	}
-
-	memset(out_buf, 0, req->buf_size);
 
 	for (i = 0; i < req->cper_num; i++) {
 		batch_id = req->cper_start_id + i;

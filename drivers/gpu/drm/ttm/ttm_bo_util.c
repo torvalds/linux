@@ -976,6 +976,25 @@ void ttm_bo_lru_cursor_fini(struct ttm_bo_lru_cursor *curs)
 EXPORT_SYMBOL(ttm_bo_lru_cursor_fini);
 
 /**
+ * ttm_bo_lru_cursor_skip_priority() - Skip the rest of the current priority
+ * @curs: The cursor.
+ *
+ * Make the next ttm_bo_lru_cursor_next() skip the remaining buffer objects
+ * of the current LRU priority and continue at the next one, for example
+ * when the caller decides the rest of the priority isn't worth walking.
+ * If the current priority is the last one, the iteration ends.
+ */
+void ttm_bo_lru_cursor_skip_priority(struct ttm_bo_lru_cursor *curs)
+{
+	struct ttm_device *bdev = curs->res_curs.man->bdev;
+
+	spin_lock(&bdev->lru_lock);
+	ttm_resource_cursor_skip_priority(&curs->res_curs);
+	spin_unlock(&bdev->lru_lock);
+}
+EXPORT_SYMBOL(ttm_bo_lru_cursor_skip_priority);
+
+/**
  * ttm_bo_lru_cursor_init() - Initialize a struct ttm_bo_lru_cursor
  * @curs: The ttm_bo_lru_cursor to initialize.
  * @man: The ttm resource_manager whose LRU lists to iterate over.

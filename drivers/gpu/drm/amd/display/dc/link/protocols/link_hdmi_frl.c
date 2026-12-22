@@ -36,7 +36,7 @@
  */
 #include "link_hdmi_frl.h"
 #include "link_ddc.h"
-#include "link/link_dpms.h"
+#include "link/link_dpms_v1.h"
 #include "link/link_validation.h"
 #include "resource.h"
 #include "dccg.h"
@@ -461,7 +461,8 @@ static enum link_result hdmi_frl_perform_link_training(struct ddc_service *ddc_s
 			sizeof(offset), &test_req.byte, sizeof(test_req.byte));
 	FRL_INFO("FRL TEST REQ:  FLT_no_timeout = %d \n", test_req.fields.FLT_NO_TIMEOUT);
 
-	if (test_req.fields.FLT_NO_TIMEOUT && ddc_service->link->frl_flags.no_timeout) {
+	if (test_req.fields.FLT_NO_TIMEOUT && ddc_service->link->frl_flags.no_timeout &&
+			ddc_service->link->frl_flags.no_timeout_frl_link_rate == link_settings->frl_link_rate) {
 		bool de_emphasis_only = false;
 		bool pre_shoot_only = false;
 		bool no_ffe = false;
@@ -514,8 +515,7 @@ static enum link_result hdmi_frl_perform_link_training(struct ddc_service *ddc_s
 
 	do {
 		flt_poll_curr = dm_get_timestamp(ddc_service->ctx);
-					elapsed = dm_get_elapse_time_in_ns(ddc_service->ctx,
-						flt_poll_curr, flt_poll_start);
+		elapsed = dm_get_elapse_time_in_ns(ddc_service->ctx, flt_poll_curr, flt_poll_start);
 		if (elapsed < (num_polls * wait_time_ns))
 			continue;
 		num_polls++;
@@ -539,6 +539,7 @@ static enum link_result hdmi_frl_perform_link_training(struct ddc_service *ddc_s
 
 	if (test_req.fields.FLT_NO_TIMEOUT) {
 		ddc_service->link->frl_flags.no_timeout = true;
+		ddc_service->link->frl_flags.no_timeout_frl_link_rate = link_settings->frl_link_rate;
 
 		/*Specify FRL rate*/
 		write_buffer[0] = HDMI_SCDC_CONFIG_1;
@@ -622,8 +623,7 @@ static enum link_result hdmi_frl_perform_link_training(struct ddc_service *ddc_s
 
 		do {
 			flt_poll_curr = dm_get_timestamp(ddc_service->ctx);
-					elapsed = dm_get_elapse_time_in_ns(ddc_service->ctx,
-						flt_poll_curr, flt_poll_start);
+			elapsed = dm_get_elapse_time_in_ns(ddc_service->ctx, flt_poll_curr, flt_poll_start);
 			if (elapsed < (num_polls * wait_time_ns))
 				continue;
 			num_polls++;
@@ -781,6 +781,20 @@ static enum link_result hdmi_frl_perform_link_training(struct ddc_service *ddc_s
 	return result;
 }
 
+/* disable_link_output is a no-op while in FLT_no_timeout mode, so if the FRL
+ * rate changed since the no_timeout training, cycle the link off here so that
+ * the subsequent PHY setup properly applies the new link rate.
+ */
+void hdmi_frl_cycle_link_on_no_timeout_rate_change(struct dc_link *link)
+{
+	if (!link->frl_flags.no_timeout ||
+			link->frl_flags.no_timeout_frl_link_rate == link->frl_link_settings.frl_link_rate)
+		return;
+
+	link->hpo_frl_link_enc->funcs->disable_link_encoder(link->hpo_frl_link_enc);
+	link->link_enc->funcs->disable_output(link->link_enc, SIGNAL_TYPE_HDMI_FRL);
+}
+
 enum link_result hdmi_frl_perform_link_training_with_retries(
 	struct dc_link *link)
 {
@@ -835,6 +849,8 @@ enum link_result hdmi_frl_perform_link_training_with_fallback(
 		}
 
 		msleep(200);
+
+		hdmi_frl_cycle_link_on_no_timeout_rate_change(link);
 
 		link->ctx->dc->hwss.setup_hdmi_frl_link(link, 0,
 				frl_phy_clock_source_id);
@@ -893,8 +909,13 @@ void hdmi_frl_verify_link_cap(struct dc_link *link,
 	if (link->frl_flags.force_frl_rate == 0xF)
 		return;
 
+	/* Only honour the force FRL monitor patch when VBIOS reports the encoder
+	 * as FRL capable, otherwise the stream would be forced to a signal type
+	 * the ASIC cannot drive.
+	 */
 	if (link->local_sink &&
-		link->local_sink->edid_caps.panel_patch.force_frl)
+		link->local_sink->edid_caps.panel_patch.force_frl &&
+		link->link_enc->features.flags.bits.IS_HDMI_FRL_CAPABLE)
 			link->frl_flags.force_frl_always = true;
 
 	if (!link->frl_flags.force_frl_max &&
@@ -1025,8 +1046,8 @@ void hdmi_frl_set_preferred_link_settings(struct dc *dc,
 	link_stream->link->frl_link_settings = *link_setting;
 	link_stream->link->frl_verified_link_cap = *link_setting;
 
-	while (link_stat != LINK_RESULT_SUCCESS) {
-		link_set_dpms_off(pipe);
+	while (link_stat != LINK_RESULT_SUCCESS && link_stat != LINK_RESULT_NO_TIMEOUT) {
+		link->dc->link_srv->set_dpms_off(pipe);
 		/* For DCN3.0, can also have 4:1 combine mode.
 		 * TODO: Add function get_odm_combine_mode that has different
 		 *       implementation for DCN2/DCN3AG and DCN3.0
@@ -1094,6 +1115,8 @@ void hdmi_frl_set_preferred_link_settings(struct dc *dc,
 		/* Find proper clock source in HDMI FRL mode for phy used for DCCG */
 		frl_phy_clock_source_id = hdmi_frl_find_matching_phypll(link);
 
+		hdmi_frl_cycle_link_on_no_timeout_rate_change(link);
+
 		dc->hwss.setup_hdmi_frl_link(link,
 				(pipe->stream_res.hpo_frl_stream_enc->id - ENGINE_ID_HPO_0),
 				frl_phy_clock_source_id);
@@ -1103,7 +1126,7 @@ void hdmi_frl_set_preferred_link_settings(struct dc *dc,
 		link_stat = hdmi_frl_perform_link_training_with_retries(link_stream->link);
 
 		/* Enable FRL packet transmission */
-		if (link_stat == LINK_RESULT_SUCCESS) {
+		if (link_stat == LINK_RESULT_SUCCESS || link_stat == LINK_RESULT_NO_TIMEOUT) {
 			link_stream->link->hpo_frl_link_enc->funcs->enable_output(
 					link_stream->link->hpo_frl_link_enc);
 			if (link_stream->link->frl_flags.apply_vsdb_rcc_wa)

@@ -256,14 +256,9 @@ gm200_flcn_fw_load(struct nvkm_falcon_fw *fw)
 
 		nvkm_falcon_mask(falcon, 0x048, 0x00000001, 0x00000001);
 
-		switch (nvkm_memory_target(fw->inst)) {
-		case NVKM_MEM_TARGET_VRAM: target = 0; break;
-		case NVKM_MEM_TARGET_HOST: target = 2; break;
-		case NVKM_MEM_TARGET_NCOH: target = 3; break;
-		default:
-			WARN_ON(1);
-			return -EINVAL;
-		}
+		target = nvkm_memory_target_aperture(nvkm_memory_target(fw->inst));
+		if (WARN_ON(target < 0))
+			return target;
 
 		falcon->func->bind_inst(falcon, target, nvkm_memory_addr(fw->inst));
 

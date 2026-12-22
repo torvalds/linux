@@ -66,6 +66,8 @@ struct mailbox_channel {
 	struct work_struct		rx_work;
 	u32				i2x_head;
 	bool				bad_state;
+	void				*async_handle;
+	xdna_mailbox_async_cb_t		async_cb;
 
 	/* Pre-allocated message buffer pool */
 	void				*msg_buf;
@@ -302,6 +304,15 @@ mailbox_get_resp(struct mailbox_channel *mb_chann, struct xdna_msg_header *heade
 	u32 slot;
 
 	msg_id = header->id;
+	if (!msg_id && mb_chann->async_cb) {
+		ret = mb_chann->async_cb(mb_chann->async_handle, header->opcode,
+					 data, header->total_size);
+		if (ret)
+			MB_ERR(mb_chann, "Async handler for opcode 0x%x ret %d",
+			       header->opcode, ret);
+		return 0;
+	}
+
 	if (!mailbox_validate_msgid(msg_id)) {
 		MB_ERR(mb_chann, "Bad message ID 0x%x", msg_id);
 		return -EINVAL;
@@ -547,6 +558,13 @@ struct mailbox_channel *xdna_mailbox_alloc_channel(struct mailbox *mb)
 free_chann:
 	kfree(mb_chann);
 	return NULL;
+}
+
+void xdna_mailbox_set_async_cb(struct mailbox_channel *mb_chann, void *async_handle,
+			       xdna_mailbox_async_cb_t async_cb)
+{
+	mb_chann->async_handle = async_handle;
+	mb_chann->async_cb = async_cb;
 }
 
 void xdna_mailbox_free_channel(struct mailbox_channel *mb_chann)

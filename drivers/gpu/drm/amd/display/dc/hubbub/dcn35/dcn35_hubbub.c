@@ -301,6 +301,7 @@ bool hubbub35_program_watermarks(
 		struct hubbub *hubbub,
 		union dcn_watermark_set *watermarks,
 		unsigned int refclk_mhz,
+		struct hubbub_watermark_policy policy,
 		bool safe_to_lower)
 {
 	bool wm_pending = false;
@@ -328,10 +329,10 @@ bool hubbub35_program_watermarks(
 			DCHUBBUB_ARB_MIN_REQ_OUTSTAND_COMMIT_THRESHOLD, 0xA);/*hw delta*/
 	REG_UPDATE(DCHUBBUB_ARB_HOSTVM_CNTL, DCHUBBUB_ARB_MAX_QOS_COMMIT_THRESHOLD, 0xF);
 
-	if (safe_to_lower || hubbub->ctx->dc->debug.disable_stutter)
-		hubbub1_allow_self_refresh_control(hubbub, !hubbub->ctx->dc->debug.disable_stutter);
+	if (safe_to_lower || policy.disable_stutter)
+		hubbub1_allow_self_refresh_control(hubbub, !policy.disable_stutter);
 
-	hubbub32_force_usr_retraining_allow(hubbub, hubbub->ctx->dc->debug.force_usr_allow);
+	hubbub32_force_usr_retraining_allow(hubbub, policy.force_usr_allow);
 
 	return wm_pending;
 }
@@ -642,7 +643,8 @@ static const struct hubbub_funcs hubbub35_funcs = {
 	.force_usr_retraining_allow = hubbub32_force_usr_retraining_allow,
 	.dchubbub_init = hubbub35_init,
 	.hubbub_read_reg_state = hubbub3_read_reg_state,
-	.dchvm_init = dcn35_dchvm_init
+	.dchvm_init = dcn35_dchvm_init,
+	.global_timer_enable = dcn10_hubbub_global_timer_enable,
 };
 
 void hubbub35_construct(struct dcn20_hubbub *hubbub2,

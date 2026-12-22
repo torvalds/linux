@@ -18,6 +18,7 @@ struct nvkm_device {
 	const struct nvkm_device_quirk *quirk;
 	struct device *dev;
 	enum nvkm_device_type type;
+	bool cpu_coherent;
 	u64 handle;
 	const char *name;
 	const char *cfgopt;
@@ -98,7 +99,6 @@ struct nvkm_device_func {
 	int (*irq)(struct nvkm_device *);
 	resource_size_t (*resource_addr)(struct nvkm_device *, enum nvkm_bar_id);
 	resource_size_t (*resource_size)(struct nvkm_device *, enum nvkm_bar_id);
-	bool cpu_coherent;
 };
 
 struct nvkm_device_quirk {

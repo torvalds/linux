@@ -6,6 +6,7 @@
 use kernel::{
     io::Io,
     new_mutex,
+    num::casts::arch::IntoSafeCastArch,
     prelude::*,
     sync::Mutex, //
 };
@@ -25,11 +26,16 @@ use crate::{
         VramAddress,
         PAGE_SIZE, //
     },
-    num::IntoSafeCast,
 };
 
 #[cfg(CONFIG_NOVA_CORE_SELFTESTS)]
-use kernel::device;
+use kernel::{
+    device,
+    num::casts::{
+        arch::FromSafeCastArch,
+        IntoSafeCast, //
+    }, //
+};
 
 /// BAR1 user interface for virtual memory mappings.
 ///
@@ -61,7 +67,7 @@ impl<'a> BarUser<'a> {
     /// Map physical pages to a contiguous BAR1 virtual range.
     pub(crate) fn map(
         &self,
-        mm: &mut GpuMm<'_>,
+        mm: &GpuMm<'_>,
         pfns: &[Pfn],
         writable: bool,
     ) -> Result<BarUserAccess<'_>> {
@@ -91,7 +97,7 @@ pub(crate) struct BarUserAccess<'a> {
 #[expect(dead_code)]
 impl BarUserAccess<'_> {
     /// Tear down the BAR1 mapping.
-    pub(crate) fn release(mut self, mm: &mut GpuMm<'_>) -> Result {
+    pub(crate) fn release(mut self, mm: &GpuMm<'_>) -> Result {
         let mapped = self.mapped.take().ok_or(EINVAL)?;
         let mut vmm = self.bar_user.vmm.lock();
         vmm.unmap_pages(mm, mapped)?;
@@ -131,7 +137,7 @@ impl BarUserAccess<'_> {
             return Err(EINVAL);
         }
 
-        let base_vfn: usize = self.mapped().vfn_start.raw().into_safe_cast();
+        let base_vfn: usize = self.mapped().vfn_start.raw().into_safe_cast_arch();
         let base = base_vfn.checked_mul(PAGE_SIZE).ok_or(EOVERFLOW)?;
         base.checked_add(offset).ok_or(EOVERFLOW)
     }
@@ -183,7 +189,7 @@ impl Drop for BarUserAccess<'_> {
 #[cfg(CONFIG_NOVA_CORE_SELFTESTS)]
 pub(crate) fn run_self_test(
     dev: &device::Device<device::Bound>,
-    mm: &mut GpuMm<'_>,
+    mm: &GpuMm<'_>,
     bar_user: &BarUser<'_>,
     bar1_pdb: u64,
     chipset: Chipset,
@@ -195,6 +201,7 @@ pub(crate) fn run_self_test(
         },
         ptr::Alignment,
         sizes::{
+            SizeConstants,
             SZ_16K,
             SZ_32K,
             SZ_4K,
@@ -212,7 +219,12 @@ pub(crate) fn run_self_test(
     let pdb_addr = VramAddress::from_raw(bar1_pdb);
 
     // Check if initial page tables are in VRAM.
-    if crate::mm::pagetable::check_pdb_valid(mm.pramin_mut(), pdb_addr, chipset).is_err() {
+    if mm
+        .with_pramin_locked(|pramin| {
+            crate::mm::pagetable::check_pdb_valid(pramin, pdb_addr, chipset)
+        })
+        .is_err()
+    {
         dev_info!(dev, "MM: Self-test SKIPPED - no valid VRAM page tables\n");
         return Ok(());
     }
@@ -222,7 +234,7 @@ pub(crate) fn run_self_test(
         mm.buddy().alloc_blocks(
             GpuBuddyAllocMode::Simple,
             SZ_4K.into_safe_cast(),
-            Alignment::new::<SZ_4K>(),
+            Alignment::SZ_4K,
             GpuBuddyAllocFlags::default(),
         ),
         GFP_KERNEL,
@@ -239,16 +251,19 @@ pub(crate) fn run_self_test(
     let test_vfn = mapped.vfn_start;
 
     // Pre-compute test addresses for the PRAMIN to BAR1 read test.
-    let vfn_offset: usize = test_vfn.raw().into_safe_cast();
+    let vfn_offset: usize = test_vfn.raw().into_safe_cast_arch();
     let bar1_base_offset = vfn_offset.checked_mul(PAGE_SIZE).ok_or(EOVERFLOW)?;
     let bar1_read_offset: usize = bar1_base_offset + 0x100;
     let vram_read_addr = test_vram + 0x100;
 
     // Test 1: Write via PRAMIN, read via BAR1.
-    mm.pramin_mut()
-        .window_at::<u32>(vram_read_addr)?
-        .view()
-        .write_val(PATTERN_PRAMIN);
+    mm.with_pramin_locked(|pramin| -> Result {
+        pramin
+            .window_at::<u32>(vram_read_addr)?
+            .view()
+            .write_val(PATTERN_PRAMIN);
+        Ok(())
+    })?;
 
     // Read back via BAR1 aperture.
     let bar1_value = bar1.try_read32(bar1_read_offset)?;
@@ -299,7 +314,7 @@ pub(crate) fn run_self_test(
         mm.buddy().alloc_blocks(
             GpuBuddyAllocMode::Range(range_base + sz_16k..range_base + sz_16k + sz_4k),
             SZ_4K.into_safe_cast(),
-            Alignment::new::<SZ_4K>(),
+            Alignment::SZ_4K,
             GpuBuddyAllocFlags::default(),
         ),
         GFP_KERNEL,
@@ -311,7 +326,7 @@ pub(crate) fn run_self_test(
         mm.buddy().alloc_blocks(
             GpuBuddyAllocMode::Range(range_base..range_base + sz_32k_4k),
             SZ_32K.into_safe_cast(),
-            Alignment::new::<SZ_4K>(),
+            Alignment::SZ_4K,
             GpuBuddyAllocFlags::default(),
         ),
         GFP_KERNEL,
@@ -321,11 +336,11 @@ pub(crate) fn run_self_test(
     let mut total_size = 0usize;
 
     for block in blocks.iter() {
-        total_size += IntoSafeCast::<usize>::into_safe_cast(block.size());
+        total_size += usize::from_safe_cast_arch(block.size());
 
         // Map all pages of this block.
         let page_size: u64 = PAGE_SIZE.into_safe_cast();
-        let num_pages: usize = (block.size() / page_size).into_safe_cast();
+        let num_pages: usize = (block.size() / page_size).into_safe_cast_arch();
 
         let mut pfns = KVec::new();
         for j in 0..num_pages {
@@ -339,7 +354,7 @@ pub(crate) fn run_self_test(
         }
 
         let mapped = vmm.map_pages(mm, &pfns, None, true)?;
-        let bar1_base_vfn: usize = mapped.vfn_start.raw().into_safe_cast();
+        let bar1_base_vfn: usize = mapped.vfn_start.raw().into_safe_cast_arch();
         let bar1_base = bar1_base_vfn.checked_mul(PAGE_SIZE).ok_or(EOVERFLOW)?;
 
         for j in 0..num_pages {
@@ -352,11 +367,11 @@ pub(crate) fn run_self_test(
 
             bar1.try_write32(PATTERN_BAR1, page_bar1_off)?;
 
-            let pramin_val = mm
-                .pramin_mut()
-                .window_at::<u32>(VramAddress::from_raw(page_phys))?
-                .view()
-                .read_val();
+            let pramin_val = mm.with_pramin_locked(|pramin| {
+                pramin
+                    .window_at::<u32>(VramAddress::from_raw(page_phys))
+                    .map(|window| window.view().read_val())
+            })?;
 
             if pramin_val != PATTERN_BAR1 {
                 dev_err!(
@@ -391,10 +406,13 @@ pub(crate) fn run_self_test(
     let access = bar_user.map(mm, &[test_pfn], true)?;
 
     // Write pattern via PRAMIN, read via BarUserAccess.
-    mm.pramin_mut()
-        .window_at::<u32>(test_vram)?
-        .view()
-        .write_val(PATTERN_BAR1);
+    mm.with_pramin_locked(|pramin| -> Result {
+        pramin
+            .window_at::<u32>(test_vram)?
+            .view()
+            .write_val(PATTERN_BAR1);
+        Ok(())
+    })?;
 
     let readback = access.try_read32(0)?;
     let test4_passed = if readback == PATTERN_BAR1 {

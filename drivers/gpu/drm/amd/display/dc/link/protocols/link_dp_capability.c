@@ -241,20 +241,6 @@ static enum dc_link_rate linkRateInKHzToLinkRateMultiplier(uint32_t link_rate_in
 	return link_rate;
 }
 
-static union dp_cable_id intersect_cable_id(
-		union dp_cable_id *a, union dp_cable_id *b)
-{
-	union dp_cable_id out;
-
-	out.bits.UHBR10_20_CAPABILITY = MIN(a->bits.UHBR10_20_CAPABILITY,
-			b->bits.UHBR10_20_CAPABILITY);
-	out.bits.UHBR13_5_CAPABILITY = MIN(a->bits.UHBR13_5_CAPABILITY,
-			b->bits.UHBR13_5_CAPABILITY);
-	out.bits.CABLE_TYPE = MAX(a->bits.CABLE_TYPE, b->bits.CABLE_TYPE);
-
-	return out;
-}
-
 /*
  * Return PCON's post FRL link training supported BW if its non-zero, otherwise return max_supported_frl_bw.
  */
@@ -1496,6 +1482,10 @@ void dpcd_set_source_specific_data(struct dc_link *link)
 				link->dc->vendor_signature.data.raw,
 				sizeof(link->dc->vendor_signature.data.raw));
 	}
+
+	if (link->apple_imac_peer)
+		core_link_write_dpcd(link, DP_SOURCE_TABLE_REVISION,
+				     (const uint8_t[]){0x04, 0x1d, 0x03}, 3);
 }
 
 void dpcd_write_cable_id_to_dprx(struct dc_link *link)
@@ -1530,21 +1520,31 @@ static bool get_usbc_cable_id(struct dc_link *link, union dp_cable_id *cable_id)
 			cmd.cable_id.header.ret_status == 1) {
 		cable_id->raw = cmd.cable_id.data.output_raw;
 		DC_LOG_DC("usbc_cable_id = %d.\n", cable_id->raw);
+
+		/* Every PD cable report has a cable type; a reply without one carries no cable data */
+		if (cable_id->bits.CABLE_TYPE != DP_CABLE_TYPE_UNKNOWN)
+			return true;
 	}
-	return cmd.cable_id.header.ret_status == 1;
+
+	DC_LOG_DC("%s: no valid USB-C cable ID from DMUB, using DPCD 02217h\n", __func__);
+	return false;
 }
 
 static void retrieve_cable_id(struct dc_link *link)
 {
 	union dp_cable_id usbc_cable_id = {0};
 
+	/* The DPTX reads 02217h before writing 00110h, even when USB PD provides the cable ID */
 	link->dpcd_caps.cable_id.raw = 0;
 	core_link_read_dpcd(link, DP_CABLE_ATTRIBUTES_UPDATED_BY_DPRX,
 			&link->dpcd_caps.cable_id.raw, sizeof(uint8_t));
 
+	/* USB PD cable attributes take precedence over 02217h (DPAM v2.1b Table 5-15) */
 	if (get_usbc_cable_id(link, &usbc_cable_id))
-		link->dpcd_caps.cable_id = intersect_cable_id(
-				&link->dpcd_caps.cable_id, &usbc_cable_id);
+		link->dpcd_caps.cable_id = usbc_cable_id;
+
+	if (link->dpcd_caps.cable_id.bits.CABLE_TYPE > DP_CABLE_TYPE_MAX)
+		link->dpcd_caps.cable_id.bits.CABLE_TYPE = DP_CABLE_TYPE_UNKNOWN;
 }
 
 bool read_is_mst_supported(struct dc_link *link)
@@ -2433,6 +2433,12 @@ struct dc_link_settings dp_get_max_link_cap(struct dc_link *link)
 	if (link_dp_get_encoding_format(&max_link_cap) == DP_128b_132b_ENCODING &&
 			link->dc->debug.disable_uhbr)
 		max_link_cap.link_rate = LINK_RATE_HIGH3;
+
+	/* Misreporting RXs have only been seen to report 00h, so a typed cable ID is a valid report */
+	if (!link->dc->debug.ignore_cable_id &&
+			cable_max_link_rate == LINK_RATE_UNKNOWN &&
+			link->dpcd_caps.cable_id.bits.CABLE_TYPE != DP_CABLE_TYPE_UNKNOWN)
+		max_link_cap.link_rate = MIN(max_link_cap.link_rate, LINK_RATE_HIGH3);
 
 	return max_link_cap;
 }

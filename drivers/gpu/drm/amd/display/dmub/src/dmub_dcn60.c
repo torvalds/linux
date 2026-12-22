@@ -30,6 +30,7 @@ const struct dmub_srv_dcn60_regs dmub_srv_dcn60_regs = {
 #define MMHUB_SR(reg) .reg = MMHUB_REG_OFFSET(reg),
 	.offset = {
 		DMUB_DCN60_REGS()
+		DMUB_DCN60_IHC_REGS()
 		DMCUB_INTERNAL_REGS()
 		DCN60_EXTERNAL_MMHUB_REGS()
 	},
@@ -469,6 +470,36 @@ uint32_t dmub_dcn60_get_current_time(struct dmub_srv *dmub)
 	return REG_READ(DMCUB_TIMER_CURRENT);
 }
 
+static void dmub_dcn60_get_ihc_diagnostic_data(struct dmub_srv *dmub, struct dmub_ihc_diagnostic_data *ihc_data)
+{
+	ihc_data->int_status[0] = REG_READ(DISP_INTERRUPT_STATUS);
+	ihc_data->int_status[1] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE);
+	ihc_data->int_status[2] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE2);
+	ihc_data->int_status[3] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE3);
+	ihc_data->int_status[4] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE4);
+	ihc_data->int_status[5] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE5);
+	ihc_data->int_status[6] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE6);
+	ihc_data->int_status[7] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE7);
+	ihc_data->int_status[8] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE8);
+	ihc_data->int_status[9] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE9);
+	ihc_data->int_status[10] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE10);
+	ihc_data->int_status[11] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE11);
+	ihc_data->int_status[12] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE12);
+	ihc_data->int_status[13] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE13);
+	ihc_data->int_status[14] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE14);
+	ihc_data->int_status[15] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE15);
+	ihc_data->int_status[16] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE16);
+	ihc_data->int_status[17] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE17);
+	ihc_data->int_status[18] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE18);
+	ihc_data->int_status[19] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE19);
+	ihc_data->int_status[20] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE20);
+	ihc_data->int_status[21] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE21);
+	ihc_data->int_status[22] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE22);
+	ihc_data->int_status[23] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE23);
+	ihc_data->int_status[24] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE24);
+	ihc_data->int_status[25] = REG_READ(DISP_INTERRUPT_STATUS_CONTINUE25);
+}
+
 void dmub_dcn60_get_diagnostic_data(struct dmub_srv *dmub, struct dmub_hw_diagnostic_data *hw_data)
 {
 	uint32_t is_dmub_enabled, is_soft_reset, is_sec_reset, is_pwait;
@@ -544,7 +575,14 @@ void dmub_dcn60_get_diagnostic_data(struct dmub_srv *dmub, struct dmub_hw_diagno
 	hw_data->is_cw6_enabled = (uint8_t)is_cw6_enabled;
 
 	hw_data->gpint_datain0 = REG_READ(DMCUB_GPINT_DATAIN0);
+
+	hw_data->int_status = REG_READ(DMCUB_INTERRUPT_STATUS);
+	hw_data->ext_int_ctx_id = REG_READ(DMCUB_EXT_INTERRUPT_CTXID);
+	hw_data->ext_int_id = REG_READ(DMCUB_EXT_INTERRUPT_STATUS);
+
+	dmub_dcn60_get_ihc_diagnostic_data(dmub, &hw_data->ihc);
 }
+
 void dmub_dcn60_configure_dmub_in_system_memory(struct dmub_srv *dmub)
 {
 	/* DMCUB_REGION3_TMR_AXI_SPACE values:

@@ -37,10 +37,12 @@
 })
 
 struct xe_gt *xe_gt_alloc(struct xe_tile *tile);
+void xe_gt_flr_prepare(struct xe_gt *gt);
 int xe_gt_init_early(struct xe_gt *gt);
 int xe_gt_init(struct xe_gt *gt);
+int xe_gt_reinit(struct xe_gt *gt);
 void xe_gt_mmio_init(struct xe_gt *gt);
-void xe_gt_declare_wedged(struct xe_gt *gt);
+void xe_gt_wedge_declare(struct xe_gt *gt);
 int xe_gt_record_default_lrcs(struct xe_gt *gt);
 
 /**
@@ -58,6 +60,7 @@ void xe_gt_record_user_engines(struct xe_gt *gt);
 void xe_gt_suspend_prepare(struct xe_gt *gt);
 int xe_gt_suspend(struct xe_gt *gt);
 void xe_gt_shutdown(struct xe_gt *gt);
+void xe_gt_resume_early(struct xe_gt *gt);
 int xe_gt_resume(struct xe_gt *gt);
 void xe_gt_reset_async(struct xe_gt *gt);
 int xe_gt_runtime_resume(struct xe_gt *gt);
@@ -171,6 +174,16 @@ static inline bool xe_gt_supports_multi_queue(const struct xe_gt *gt,
 static inline bool xe_gt_has_multi_queue(const struct xe_gt *gt)
 {
 	return gt && gt->info.multi_queue_engine_class_mask;
+}
+
+/**
+ * xe_gt_disable_multi_queue() - Disable multi-queue on all engine classes.
+ *
+ * @gt: the GT object
+ */
+static inline void xe_gt_disable_multi_queue(struct xe_gt *gt)
+{
+	gt->info.multi_queue_engine_class_mask = 0;
 }
 
 #endif

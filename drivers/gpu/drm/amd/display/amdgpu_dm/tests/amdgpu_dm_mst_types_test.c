@@ -203,7 +203,7 @@ static void dm_mst_test_needs_dsc_aux_workaround_match(struct kunit *test)
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.branch_dev_id = DP_BRANCH_DEVICE_ID_90CC24;
 	link->dpcd_caps.dpcd_rev.raw = DPCD_REV_14;
@@ -223,7 +223,7 @@ static void dm_mst_test_needs_dsc_aux_workaround_rev12(struct kunit *test)
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.branch_dev_id = DP_BRANCH_DEVICE_ID_90CC24;
 	link->dpcd_caps.dpcd_rev.raw = DPCD_REV_12;
@@ -243,7 +243,7 @@ static void dm_mst_test_needs_dsc_aux_workaround_wrong_dev_id(struct kunit *test
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.branch_dev_id = 0x123456;
 	link->dpcd_caps.dpcd_rev.raw = DPCD_REV_14;
@@ -263,7 +263,7 @@ static void dm_mst_test_needs_dsc_aux_workaround_wrong_rev(struct kunit *test)
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.branch_dev_id = DP_BRANCH_DEVICE_ID_90CC24;
 	link->dpcd_caps.dpcd_rev.raw = 0x11; /* DPCD 1.1 */
@@ -283,7 +283,7 @@ static void dm_mst_test_needs_dsc_aux_workaround_low_sink_count(struct kunit *te
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.branch_dev_id = DP_BRANCH_DEVICE_ID_90CC24;
 	link->dpcd_caps.dpcd_rev.raw = DPCD_REV_14;
@@ -303,7 +303,7 @@ static void dm_mst_test_needs_dsc_aux_workaround_zero_sink_count(struct kunit *t
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.branch_dev_id = DP_BRANCH_DEVICE_ID_90CC24;
 	link->dpcd_caps.dpcd_rev.raw = DPCD_REV_14;
@@ -1162,7 +1162,7 @@ static void dm_mst_test_connector_destroy(struct drm_connector *connector)
 }
 
 static const struct drm_connector_funcs dm_mst_test_connector_funcs = {
-	.reset = drm_atomic_helper_connector_reset,
+	.atomic_create_state = drm_atomic_helper_connector_create_state,
 	.destroy = dm_mst_test_connector_destroy,
 	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
@@ -1476,6 +1476,8 @@ static void dm_mst_test_add_mst_connector_inherits_props(struct kunit *test)
 	KUNIT_EXPECT_PTR_EQ(test, connector->colorspace_property,
 			    ctx.master->base.colorspace_property);
 	KUNIT_EXPECT_TRUE(test, dm_mst_test_has_prop(connector, connector->max_bpc_property));
+	KUNIT_EXPECT_TRUE(test,
+			  dm_mst_test_has_prop(connector, connector->vrr_capable_property));
 	KUNIT_EXPECT_TRUE(test, dm_mst_test_has_prop(connector, connector->colorspace_property));
 
 	dm_dp_mst_connector_destroy(connector);
@@ -3709,7 +3711,7 @@ static void dm_mst_test_pre_compute_configs_no_recompute(struct kunit *test)
 /* Tests for compute_mst_dsc_configs_for_link */
 
 static const struct drm_connector_funcs dm_mst_test_dsc_link_conn_funcs = {
-	.reset = drm_atomic_helper_connector_reset,
+	.atomic_create_state = drm_atomic_helper_connector_create_state,
 	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 };
@@ -3717,6 +3719,11 @@ static const struct drm_connector_funcs dm_mst_test_dsc_link_conn_funcs = {
 static enum dp_link_encoding dm_mst_test_mst_encoding_format(const struct dc_link *link)
 {
 	return DP_8b_10b_ENCODING;
+}
+
+static enum dp_link_encoding dm_mst_test_mst_encoding_format_128b132b(const struct dc_link *link)
+{
+	return DP_128b_132b_ENCODING;
 }
 
 struct dm_mst_test_dsc_link_ctx {
@@ -3793,7 +3800,9 @@ dm_mst_test_alloc_dsc_link_ctx(struct kunit *test, int total_avail_slots)
 			drmm_connector_init(ctx->drm, &ctx->aconnector->base,
 					    &dm_mst_test_dsc_link_conn_funcs,
 					    DRM_MODE_CONNECTOR_DisplayPort, NULL), 0);
-	drm_mode_config_reset(ctx->drm);
+
+	KUNIT_ASSERT_EQ(test,
+			drm_mode_config_create_initial_state(ctx->drm), 0);
 
 	KUNIT_ASSERT_EQ(test,
 			drm_dp_mst_topology_mgr_init(&ctx->aconnector->mst_mgr, ctx->drm,
@@ -3807,6 +3816,12 @@ dm_mst_test_alloc_dsc_link_ctx(struct kunit *test, int total_avail_slots)
 	ctx->drm->mode_config.acquire_ctx = &ctx->acquire_ctx;
 	KUNIT_ASSERT_EQ(test,
 			kunit_add_action_or_reset(test, dm_mst_test_dsc_link_drop_locks, ctx), 0);
+
+	/* Must be allocated prior to drm_kunit_helper_atomic_state_alloc to prevent
+	 * use-after-free on cleanup
+	 */
+	port = kunit_kzalloc(test, sizeof(*port), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, port);
 
 	ctx->state = drm_kunit_helper_atomic_state_alloc(test, ctx->drm, &ctx->acquire_ctx);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, ctx->state);
@@ -3833,11 +3848,9 @@ dm_mst_test_alloc_dsc_link_ctx(struct kunit *test, int total_avail_slots)
 	link_srv = kunit_kzalloc(test, sizeof(*link_srv), GFP_KERNEL);
 	res_pool = kunit_kzalloc(test, sizeof(*res_pool), GFP_KERNEL);
 	sink = kunit_kzalloc(test, sizeof(*sink), GFP_KERNEL);
-	port = kunit_kzalloc(test, sizeof(*port), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, link_srv);
 	KUNIT_ASSERT_NOT_NULL(test, res_pool);
 	KUNIT_ASSERT_NOT_NULL(test, sink);
-	KUNIT_ASSERT_NOT_NULL(test, port);
 
 	link_srv->mst_decide_link_encoding_format = dm_mst_test_mst_encoding_format;
 
@@ -4036,6 +4049,59 @@ static void dm_mst_test_dsc_link_bpp_between_limits(struct kunit *test)
 	KUNIT_EXPECT_LT(test, vars[0].bpp_x16, 16 * 16);
 }
 
+/**
+ * dm_mst_test_dsc_link_full_128b132b_link - all 64 slots taken leaves no share
+ * @test: KUnit test context
+ *
+ * A 128b/132b link has 64 time slots. At 160 MHz the maximum compression PBN
+ * is 191, which needs exactly 64 slots of 3 PBN, so nothing is free and the
+ * optimisation loop must leave the stream at the policy minimum rather than
+ * take PBN away from it.
+ */
+static void dm_mst_test_dsc_link_full_128b132b_link(struct kunit *test)
+{
+	struct dsc_mst_fairness_vars vars[MAX_PIPES] = {};
+	struct dm_mst_test_dsc_link_ctx *ctx;
+
+	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 64);
+	ctx->aconnector->dc_link->dc->link_srv->mst_decide_link_encoding_format =
+		dm_mst_test_mst_encoding_format_128b132b;
+	ctx->mst_state->pbn_div.full = dfixed_const(3);
+	ctx->stream->timing.pix_clk_100hz = 1600000;
+
+	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_TRUE(test, vars[0].dsc_enabled);
+	KUNIT_EXPECT_EQ(test, vars[0].pbn, 191);
+	KUNIT_EXPECT_GE(test, vars[0].bpp_x16, 8 * 16);
+	KUNIT_EXPECT_EQ(test, ctx->stream->timing.dsc_cfg.bits_per_pixel, vars[0].bpp_x16);
+}
+
+/**
+ * dm_mst_test_dsc_link_fractional_pbn_div - slots are counted like DRM does
+ * @test: KUnit test context
+ *
+ * UHBR rates give a fractional PBN per time slot. The 178 PBN maximum
+ * compression allocation takes 62 slots of 2.875 PBN, leaving two free on a
+ * 64 slot link. Counting slots with the divider truncated to 2 would claim 89
+ * are in use and shrink the stream instead of growing it.
+ */
+static void dm_mst_test_dsc_link_fractional_pbn_div(struct kunit *test)
+{
+	struct dsc_mst_fairness_vars vars[MAX_PIPES] = {};
+	struct dm_mst_test_dsc_link_ctx *ctx;
+
+	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 64);
+	ctx->aconnector->dc_link->dc->link_srv->mst_decide_link_encoding_format =
+		dm_mst_test_mst_encoding_format_128b132b;
+	ctx->mst_state->pbn_div.full = dfixed_const(23) / 8;
+
+	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_TRUE(test, vars[0].dsc_enabled);
+	KUNIT_EXPECT_GT(test, vars[0].pbn, 178);
+	KUNIT_EXPECT_GT(test, vars[0].bpp_x16, 8 * 16);
+	KUNIT_EXPECT_EQ(test, ctx->stream->timing.dsc_cfg.bits_per_pixel, vars[0].bpp_x16);
+}
+
 static struct kunit_case dm_mst_types_test_cases[] = {
 	/* needs_dsc_aux_workaround tests */
 	KUNIT_CASE(dm_mst_test_needs_dsc_aux_workaround_match),
@@ -4182,6 +4248,8 @@ static struct kunit_case dm_mst_types_test_cases[] = {
 	KUNIT_CASE(dm_mst_test_dsc_link_bpp_overwrite),
 	KUNIT_CASE(dm_mst_test_dsc_link_compression_disabled),
 	KUNIT_CASE(dm_mst_test_dsc_link_bpp_between_limits),
+	KUNIT_CASE(dm_mst_test_dsc_link_full_128b132b_link),
+	KUNIT_CASE(dm_mst_test_dsc_link_fractional_pbn_div),
 	{}
 };
 

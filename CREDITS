@@ -3087,6 +3087,13 @@ S: 2364 Old Trail Drive
 S: Reston, Virginia 20191
 S: USA
 
+N: Jani Nikula
+E: jani@nikula.dev
+D: The drm/i915 driver, DRM subsystem, Sphinx-based documentation system
+D: drm/i915 and Intel display maintainer 2014-2026
+D: drm-misc maintainer 2016-2017
+S: Finland
+
 N: Sekhar Nori
 E: nori.sekhar@gmail.com
 D: Maintainer of Texas Instruments DaVinci machine support, contributor

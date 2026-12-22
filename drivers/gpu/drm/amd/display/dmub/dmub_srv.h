@@ -79,6 +79,9 @@
 #define PSP_FOOTER_BYTES_512 0x200 // 512 bytes
 #define PSP_FOOTER_BYTES_1932 0x78C // 1932 bytes
 
+#define MAX_IHC_INT_REG 32
+#define MAX_IHC_CLIENT_DEBUG_REG 5
+
 /* Forward declarations */
 struct dmub_srv;
 struct dmub_srv_common_regs;
@@ -394,10 +397,16 @@ struct dmub_timeout_info {
 	struct dmub_trace_snapshot trace_snapshot;
 };
 
+struct dmub_ihc_diagnostic_data {
+	uint32_t int_status[MAX_IHC_INT_REG];
+	uint32_t client_debug[MAX_IHC_CLIENT_DEBUG_REG];
+};
+
 /**
  * struct dmub_hw_diagnostic_data - Hardware diagnostic data for the DMUB
  */
 struct dmub_hw_diagnostic_data {
+	struct dmub_ihc_diagnostic_data ihc;
 	uint32_t dmcub_version;
 	uint32_t scratch[17];
 	uint32_t pc[DMUB_PC_SNAPSHOT_COUNT];
@@ -414,6 +423,9 @@ struct dmub_hw_diagnostic_data {
 	uint32_t outbox1_wptr;
 	uint32_t outbox1_size;
 	uint32_t gpint_datain0;
+	uint32_t int_status;
+	uint32_t ext_int_ctx_id;
+	uint32_t ext_int_id;
 	uint8_t is_dmcub_enabled : 1;
 	uint8_t is_dmcub_soft_reset : 1;
 	uint8_t is_dmcub_secure_reset : 1;

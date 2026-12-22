@@ -129,6 +129,8 @@ struct adreno_info {
 	 */
 	struct adreno_speedbin *speedbins;
 	u64 preempt_record_size;
+
+	const void *snapshot_block_list;
 };
 
 #define ADRENO_CHIP_IDS(tbl...) (uint32_t[]) { tbl, 0 }
@@ -559,6 +561,11 @@ static inline int adreno_is_a750(struct adreno_gpu *gpu)
 	return gpu->info->chip_ids[0] == 0x43051401;
 }
 
+static inline int adreno_is_a753(struct adreno_gpu *gpu)
+{
+	return gpu->info->chip_ids[0] == 0x43051701;
+}
+
 static inline int adreno_is_x185(struct adreno_gpu *gpu)
 {
 	return gpu->info->chip_ids[0] == 0x43050c01;
@@ -610,6 +617,11 @@ static inline int adreno_is_x285_family(const struct adreno_gpu *gpu)
 		return false;
 	return gpu->info->chip_ids[0] == 0x44060000 ||
 	       gpu->info->chip_ids[0] == 0x44070001;
+}
+
+static inline int adreno_is_a829(struct adreno_gpu *gpu)
+{
+	return gpu->info->chip_ids[0] == 0x44030a00;
 }
 
 static inline int adreno_is_a830(struct adreno_gpu *gpu)
@@ -678,6 +690,8 @@ int adreno_gpu_state_get(struct msm_gpu *gpu, struct msm_gpu_state *state);
 int adreno_gpu_state_put(struct msm_gpu_state *state);
 void adreno_show_object(struct drm_printer *p, void **ptr, int len,
 		bool *encoded);
+void adreno_gmu_register(void);
+void adreno_gmu_unregister(void);
 
 /*
  * Common helper function to initialize the default address space for arm-smmu

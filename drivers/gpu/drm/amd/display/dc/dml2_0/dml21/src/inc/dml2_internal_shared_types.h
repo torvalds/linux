@@ -122,6 +122,7 @@ struct dml2_utm_soc_bb {
 	double hostvm_inefficiency_fraction;
 	unsigned int max_lsdma_bandwidth_kbps;
 	unsigned int dchub_refclk_mhz;
+	unsigned int dprefclk_mhz;
 	unsigned int max_outstanding_reqs;
 	unsigned long return_bus_width_bytes;
 	double phy_downspread_percent;
@@ -162,6 +163,7 @@ struct dml2_clock_granularity_adjuster {
 	double dispclk_dppclk_vco_speed_mhz;
 	double dispclk_ramp_margin_percent;
 	double max_dispclk_mhz;
+	double max_adjusted_dispclk_mhz;
 	void (*initialize)(const struct dml2_cga_initialize_in_out *in_out);
 	double (*adjust_dispclk_mhz)(const struct dml2_clock_granularity_adjuster *adjuster, double dispclk_mhz);
 	void (*adjust_dppclks_mhz)(const struct dml2_clock_granularity_adjuster *adjuster, unsigned int count,
@@ -436,6 +438,12 @@ struct dml2_pstate_per_method_common_meta {
 	double period_us;
 };
 
+struct dml2_pstate_drr_meta {
+	int programming_delay_otg_vlines;
+	int stretched_vtotal;
+	struct dml2_pstate_per_method_common_meta common;
+};
+
 struct dml2_pstate_meta {
 	bool valid;
 	double otg_vline_time_us;
@@ -460,6 +468,7 @@ struct dml2_pstate_meta {
 		double reserved_vblank_required_us;
 		int max_vactive_det_fill_delay_otg_vlines;
 		int reserved_blank_required_vlines;
+		int vstartup_lines;
 		struct dml2_pstate_per_method_common_meta common;
 	} method_vactive;
 	struct {
@@ -479,11 +488,8 @@ struct dml2_pstate_meta {
 		int pmfw_throttle_delay_otg_vlines; // PMFW time it takes to throttle other clients + assert DF P-State allow
 		struct dml2_pstate_per_method_common_meta common;
 	} method_alternate;
-	struct {
-		int programming_delay_otg_vlines;
-		int stretched_vtotal;
-		struct dml2_pstate_per_method_common_meta common;
-	} method_drr;
+	struct dml2_pstate_drr_meta method_drr;
+	struct dml2_pstate_drr_meta method_drr_with_alt;
 };
 
 /* mask of synchronized timings by stream index */
@@ -643,7 +649,10 @@ struct dml2_optimization_worksheet {
 	} dcfclk_vmin;
 
 	struct {
-		bool is_attempted;
+		unsigned int index;
+
+		enum dml2_pstate_type pstate_type_list[dml2_pstate_type_count];
+		unsigned int num_pstate_types;
 	} fclk_ppt_temp_read_pstate;
 
 	/*
@@ -1089,6 +1098,7 @@ struct dml2_pmo_scratch {
 			struct dml2_pstate_meta stream_pstate_meta[DML2_MAX_PLANES];
 
 			unsigned int optimal_vblank_reserved_time_for_stutter_us[DML2_PMO_STUTTER_CANDIDATE_LIST_SIZE];
+			bool stutter_candidate_is_z8[DML2_PMO_STUTTER_CANDIDATE_LIST_SIZE];
 			unsigned int num_stutter_candidates;
 			unsigned int cur_stutter_candidate;
 			bool z8_vblank_optimizable;
@@ -1216,7 +1226,7 @@ struct dml2_pmo_instance {
 	 * return - stage optimizer count
 	 */
 	int (*get_ordered_mandatory_stage_optimizers)(struct dml2_pmo_instance *pmo,
-			struct dml2_pmo_stage_optimizer **optimers);
+			struct dml2_pmo_stage_optimizer **stages);
 	/*
 	 * obtain a list of option stage optimizers ordered by priority, Caller must perform stage optimization in the
 	 * same order. Caller must complete stage optimization for all mandatory stage optimizers before performing
@@ -1224,7 +1234,7 @@ struct dml2_pmo_instance {
 	 * return - stage optimizer count
 	 */
 	int (*get_ordered_optional_stage_optimizers)(struct dml2_pmo_instance *pmo,
-			struct dml2_pmo_stage_optimizer **optimers);
+			struct dml2_pmo_stage_optimizer **stages);
 	/*
 	 * initialize an optimization worksheet based on the display config passed in.
 	 */

@@ -41,16 +41,16 @@ use kernel::{
         ARM64LPAES1, //
     },
     new_mutex,
+    num::casts::FromSafeCast,
     prelude::*,
-    sizes::{
-        SZ_1G,
-        SZ_2M,
-        SZ_4K, //
+    ptr::{
+        Alignable,
+        Alignment, //
     },
+    sizes::SizeConstants,
     sync::{
         aref::ARef,
         Arc,
-        ArcBorrow,
         Mutex, //
     },
     uapi, //
@@ -83,11 +83,13 @@ impl_flags!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum VmFlag {
         /// Map as read-only.
-        Readonly = uapi::drm_panthor_vm_bind_op_flags_DRM_PANTHOR_VM_BIND_OP_MAP_READONLY as u32,
+        Readonly =
+            cv!(uapi::drm_panthor_vm_bind_op_flags_DRM_PANTHOR_VM_BIND_OP_MAP_READONLY => u32),
         /// Map as non-executable.
-        Noexec = uapi::drm_panthor_vm_bind_op_flags_DRM_PANTHOR_VM_BIND_OP_MAP_NOEXEC as u32,
+        Noexec = cv!(uapi::drm_panthor_vm_bind_op_flags_DRM_PANTHOR_VM_BIND_OP_MAP_NOEXEC => u32),
         /// Map as uncached.
-        Uncached = uapi::drm_panthor_vm_bind_op_flags_DRM_PANTHOR_VM_BIND_OP_MAP_UNCACHED as u32,
+        Uncached =
+            cv!(uapi::drm_panthor_vm_bind_op_flags_DRM_PANTHOR_VM_BIND_OP_MAP_UNCACHED => u32),
     }
 );
 
@@ -142,19 +144,19 @@ impl fmt::Display for VmMapFlags {
 }
 
 /// Arguments for a virtual memory map operation.
-struct VmMapArgs<'drm> {
+struct VmMapArgs<'res> {
     /// Access permissions and caching behavior for the mapping.
     flags: VmMapFlags,
     /// GEM buffer object registered with the GPUVM framework.
-    vm_bo: ARef<GpuVmBo<GpuVmData<'drm>>>,
+    vm_bo: ARef<GpuVmBo<GpuVmData<'res>>>,
     /// Offset in bytes from the start of the buffer object.
     bo_offset: u64,
 }
 
 /// Type of virtual memory operation.
-enum VmOpType<'drm> {
+enum VmOpType<'res> {
     /// Map a GEM buffer object into the virtual address space.
-    Map(VmMapArgs<'drm>),
+    Map(VmMapArgs<'res>),
     /// Unmap a region from the virtual address space.
     Unmap,
 }
@@ -164,20 +166,20 @@ enum VmOpType<'drm> {
 /// VM operations may require allocating new GPUVA objects to track mappings.
 /// To avoid allocation failures during the operation, preallocate the
 /// maximum number of GPUVAs that might be needed.
-struct VmOpResources<'drm> {
+struct VmOpResources<'res> {
     /// Preallocated GPUVA objects for remap operations.
     ///
     /// Partial unmap requests or map requests overlapping existing mappings
     /// will trigger a remap call, which needs to register up to three VA
     /// objects (one for the new mapping, and two for the previous and next
     /// mappings).
-    preallocated_gpuvas: [Option<GpuVaAlloc<GpuVmData<'drm>>>; 3],
+    preallocated_gpuvas: [Option<GpuVaAlloc<GpuVmData<'res>>>; 3],
 }
 
 /// Request to execute a virtual memory operation.
-struct VmOpRequest<'drm> {
+struct VmOpRequest<'res> {
     /// Request type.
-    op_type: VmOpType<'drm>,
+    op_type: VmOpType<'res>,
 
     /// Region of the virtual address space covered by this request.
     region: Range<u64>,
@@ -205,18 +207,18 @@ enum PtOpType {
 /// automatically flushes changes when dropped. It ensures that the
 /// Memory Management Unit (MMU) state is properly managed and Translation
 /// Lookaside Buffer (TLB) entries are flushed.
-pub(crate) struct PtUpdateContext<'ctx, 'drm> {
+pub(crate) struct PtUpdateContext<'a, 'res> {
     /// Device used for DMA-mapping GEM shmem SG tables.
-    dev: &'ctx Device<Bound>,
+    dev: &'a Device<Bound>,
 
     /// Page table.
-    pt: &'ctx IoPageTable<'drm, ARM64LPAES1>,
+    pt: &'a IoPageTable<'res, ARM64LPAES1>,
 
     /// MMU manager.
-    mmu: &'ctx Mmu<'drm>,
+    mmu: &'a Mmu<'res>,
 
     /// Reference to the address space data to pass to the MMU functions.
-    as_data: &'ctx VmAsData<'drm>,
+    as_data: &'a VmAsData<'res>,
 
     /// Region of the virtual address space covered by this request.
     region: Range<u64>,
@@ -225,24 +227,24 @@ pub(crate) struct PtUpdateContext<'ctx, 'drm> {
     op_type: PtOpType,
 
     /// Preallocated resources that can be used when executing the request.
-    resources: &'ctx mut VmOpResources<'drm>,
+    resources: &'a mut VmOpResources<'res>,
 }
 
-impl<'ctx, 'drm> PtUpdateContext<'ctx, 'drm> {
+impl<'a, 'res> PtUpdateContext<'a, 'res> {
     /// Creates a new page table update context.
     ///
     /// This prepares the MMU for a page table update.
     /// The context will automatically flush the TLB and
     /// complete the update when dropped.
     fn new(
-        dev: &'ctx Device<Bound>,
-        pt: &'ctx IoPageTable<'drm, ARM64LPAES1>,
-        mmu: &'ctx Mmu<'drm>,
-        as_data: &'ctx VmAsData<'drm>,
+        dev: &'a Device<Bound>,
+        pt: &'a IoPageTable<'res, ARM64LPAES1>,
+        mmu: &'a Mmu<'res>,
+        as_data: &'a VmAsData<'res>,
         region: Range<u64>,
         op_type: PtOpType,
-        resources: &'ctx mut VmOpResources<'drm>,
-    ) -> Result<PtUpdateContext<'ctx, 'drm>> {
+        resources: &'a mut VmOpResources<'res>,
+    ) -> Result<PtUpdateContext<'a, 'res>> {
         mmu.start_vm_update(as_data, &region)?;
 
         Ok(Self {
@@ -257,7 +259,7 @@ impl<'ctx, 'drm> PtUpdateContext<'ctx, 'drm> {
     }
 
     /// Finds one of our pre-allocated VAs.
-    fn preallocated_gpuva(&mut self) -> Result<GpuVaAlloc<GpuVmData<'drm>>> {
+    fn preallocated_gpuva(&mut self) -> Result<GpuVaAlloc<GpuVmData<'res>>> {
         self.resources
             .preallocated_gpuvas
             .iter_mut()
@@ -267,7 +269,7 @@ impl<'ctx, 'drm> PtUpdateContext<'ctx, 'drm> {
 
     /// Returns an unused GPUVA object to the preallocated pool.
     /// If the pool is already full, the unused allocation is simply dropped.
-    fn return_preallocated_gpuva(&mut self, gpuva: GpuVaAlloc<GpuVmData<'drm>>) {
+    fn return_preallocated_gpuva(&mut self, gpuva: GpuVaAlloc<GpuVmData<'res>>) {
         if let Some(slot) = self
             .resources
             .preallocated_gpuvas
@@ -276,6 +278,22 @@ impl<'ctx, 'drm> PtUpdateContext<'ctx, 'drm> {
         {
             *slot = Some(gpuva);
         }
+    }
+
+    /// Widens the AS lock to also cover `region`.
+    ///
+    /// A remap can rebuild fragments beyond the originally locked request,
+    /// so the lock is grown to the union of the two before those fragments
+    /// are torn down. The locked region only ever grows, so several remaps
+    /// in one unmap union onto a single widening lock.
+    fn extend_lock(&mut self, region: Range<u64>) -> Result {
+        let union =
+            u64::min(self.region.start, region.start)..u64::max(self.region.end, region.end);
+        if union != self.region {
+            self.mmu.extend_vm_update(self.as_data, &union)?;
+            self.region = union;
+        }
+        Ok(())
     }
 }
 
@@ -295,88 +313,98 @@ impl Drop for PtUpdateContext<'_, '_> {
 ///
 /// Implements [`DriverGpuVm`] to provide VM operation callbacks (map, unmap, remap)
 /// and associated types for buffer objects, virtual addresses, and contexts.
-pub(crate) struct GpuVmData<'drm> {
-    _phantom: PhantomData<&'drm ()>,
+pub(crate) struct GpuVmData<'a> {
+    _phantom: PhantomData<&'a ()>,
+}
+
+/// Per-mapping private data stored on each `GpuVa`.
+///
+/// A remap splits an existing mapping and may have to rebuild page-table
+/// entries for the surviving fragments. Those fragments keep the protection
+/// of the original mapping, so the protection flags are recorded here.
+pub(crate) struct GpuVaData {
+    /// Memory protection flags of this mapping, as passed to `pt_map`.
+    prot: u32,
 }
 
 /// GPU virtual address space.
 ///
 /// Each VM can be mapped into a hardware address space slot.
 #[pin_data]
-pub(crate) struct Vm<'drm> {
+pub(crate) struct Vm<'a, 'res> {
     /// Data referenced by an AS when the VM is active
-    as_data: Arc<VmAsData<'drm>>,
+    as_data: Arc<VmAsData<'res>>,
     /// MMU manager.
-    mmu: Arc<Mmu<'drm>>,
+    mmu: &'a Mmu<'res>,
     /// Parent device used for DMA mapping and page-table operations.
-    dev: &'drm Device<Bound>,
+    dev: &'res Device<Bound>,
     /// DRM GPUVM core for managing virtual address space.
     #[pin]
-    gpuvm_unique: Mutex<UniqueRefGpuVm<GpuVmData<'drm>>>,
+    gpuvm_unique: Mutex<UniqueRefGpuVm<GpuVmData<'res>>>,
     /// Non-core part of the GPUVM. Can be used for stuff that doesn't modify the
     /// internal mapping tree, like GpuVm::obtain()
-    gpuvm: ARef<GpuVm<GpuVmData<'drm>>>,
+    gpuvm: ARef<GpuVm<GpuVmData<'res>>>,
     /// VA range for this VM.
     va_range: Range<u64>,
 }
 
-impl<'drm> Vm<'drm> {
+impl<'a, 'res> Vm<'a, 'res> {
     /// Creates a new GPU virtual address space.
     ///
     /// The VM is initialized with a page table configured according to the GPU's
     /// address translation capabilities and registered with the GPUVM framework.
-    pub(crate) fn new(
-        dev: &'drm Device<Bound>,
-        ddev: &TyrDrmDevice,
-        mmu: ArcBorrow<'_, Mmu<'drm>>,
-        gpu_info: &GpuInfo,
-    ) -> Result<Arc<Vm<'drm>>> {
-        let mmu_features = MMU_FEATURES::from_raw(gpu_info.mmu_features);
-        let va_bits = mmu_features.va_bits().get();
-        let pa_bits = mmu_features.pa_bits().get();
+    pub(crate) fn new<'b>(
+        dev: &'res Device<Bound>,
+        ddev: &'b TyrDrmDevice,
+        mmu: &'a Mmu<'res>,
+        gpu_info: &'b GpuInfo,
+    ) -> impl PinInit<Self, Error> + 'b
+    where
+        'a: 'b,
+    {
+        pin_init::pin_init_scope(move || {
+            let mmu_features = MMU_FEATURES::from_raw(gpu_info.mmu_features);
+            let va_bits = mmu_features.va_bits().get();
+            let pa_bits = mmu_features.pa_bits().get();
 
-        let range = 0..(1u64 << va_bits);
-        let reserve_range = 0..0u64;
+            let range = 0..(1u64 << va_bits);
+            let reserve_range = 0..0u64;
 
-        // dummy_obj is used to initialize the GPUVM tree.
-        let dummy_obj = gem::new_dummy_object(ddev).inspect_err(|e| {
-            dev_err!(dev, "Failed to create dummy GEM object: {:?}", e);
-        })?;
+            // dummy_obj is used to initialize the GPUVM tree.
+            let dummy_obj = gem::new_dummy_object(ddev).inspect_err(|e| {
+                dev_err!(dev, "Failed to create dummy GEM object: {:?}", e);
+            })?;
 
-        let gpuvm_unique = GpuVm::new::<Error, _>(
-            c"Tyr::GpuVm",
-            ddev,
-            &*dummy_obj,
-            range.clone(),
-            reserve_range,
-            GpuVmData::<'drm> {
-                _phantom: PhantomData::<&()>,
-            },
-        )
-        .inspect_err(|e| {
-            dev_err!(dev, "Failed to create GpuVm: {:?}", e);
-        })?;
-        let gpuvm = ARef::from(&*gpuvm_unique);
+            let gpuvm_unique = GpuVm::new::<Error, _>(
+                c"Tyr::GpuVm",
+                ddev,
+                &*dummy_obj,
+                range.clone(),
+                reserve_range,
+                GpuVmData::<'res> {
+                    _phantom: PhantomData::<&()>,
+                },
+            )
+            .inspect_err(|e| {
+                dev_err!(dev, "Failed to create GpuVm: {:?}", e);
+            })?;
+            let gpuvm = ARef::from(&*gpuvm_unique);
 
-        let as_data = Arc::pin_init(VmAsData::new(&mmu, dev, va_bits, pa_bits), GFP_KERNEL)?;
+            let as_data = Arc::pin_init(VmAsData::new(mmu, dev, va_bits, pa_bits), GFP_KERNEL)?;
 
-        let vm = Arc::pin_init(
-            pin_init!(Self{
+            Ok(try_pin_init!(Self {
                 as_data,
                 dev,
-                mmu: mmu.into(),
+                mmu,
                 gpuvm,
                 gpuvm_unique <- new_mutex!(gpuvm_unique),
                 va_range: range,
-            }),
-            GFP_KERNEL,
-        )?;
-
-        Ok(vm)
+            }))
+        })
     }
 
     /// Returns the parent device used by this VM for DMA mapping and page-table operations.
-    pub(crate) fn dev(&self) -> &'drm Device<Bound> {
+    pub(crate) fn dev(&self) -> &'res Device<Bound> {
         self.dev
     }
 
@@ -411,11 +439,11 @@ impl<'drm> Vm<'drm> {
     ///
     /// This handles both map and unmap operations by coordinating between the
     /// GPUVM framework and the hardware page table.
-    fn exec_op<'a>(
+    fn exec_op<'b>(
         &self,
-        gpuvm_unique: &mut UniqueRefGpuVm<GpuVmData<'drm>>,
-        req: VmOpRequest<'drm>,
-        resources: &'a mut VmOpResources<'drm>,
+        gpuvm_unique: &mut UniqueRefGpuVm<GpuVmData<'res>>,
+        req: VmOpRequest<'res>,
+        resources: &'b mut VmOpResources<'res>,
     ) -> Result {
         let pt = &self.as_data.page_table;
 
@@ -424,7 +452,7 @@ impl<'drm> Vm<'drm> {
                 let mut pt_upd = PtUpdateContext::new(
                     self.dev,
                     pt,
-                    &self.mmu,
+                    self.mmu,
                     &self.as_data,
                     req.region,
                     PtOpType::Map(PtMapArgs {
@@ -446,7 +474,7 @@ impl<'drm> Vm<'drm> {
                 let mut pt_upd = PtUpdateContext::new(
                     self.dev,
                     pt,
-                    &self.mmu,
+                    self.mmu,
                     &self.as_data,
                     req.region,
                     PtOpType::Unmap,
@@ -478,9 +506,9 @@ impl<'drm> Vm<'drm> {
         flags: VmMapFlags,
     ) -> Result {
         if map_size == 0
-            || va % SZ_4K as u64 != 0
-            || bo_offset % SZ_4K as u64 != 0
-            || map_size % SZ_4K as u64 != 0
+            || va % u64::SZ_4K != 0
+            || bo_offset % u64::SZ_4K != 0
+            || map_size % u64::SZ_4K != 0
         {
             return Err(EINVAL);
         }
@@ -511,9 +539,9 @@ impl<'drm> Vm<'drm> {
         };
         let mut resources = VmOpResources {
             preallocated_gpuvas: [
-                Some(GpuVaAlloc::<GpuVmData<'drm>>::new(GFP_KERNEL)?),
-                Some(GpuVaAlloc::<GpuVmData<'drm>>::new(GFP_KERNEL)?),
-                Some(GpuVaAlloc::<GpuVmData<'drm>>::new(GFP_KERNEL)?),
+                Some(GpuVaAlloc::<GpuVmData<'res>>::new(GFP_KERNEL)?),
+                Some(GpuVaAlloc::<GpuVmData<'res>>::new(GFP_KERNEL)?),
+                Some(GpuVaAlloc::<GpuVmData<'res>>::new(GFP_KERNEL)?),
             ],
         };
         let result = {
@@ -532,7 +560,7 @@ impl<'drm> Vm<'drm> {
     /// This removes any existing mappings in the specified range, freeing the
     /// virtual address space for reuse.
     pub(crate) fn unmap_range(&self, va: u64, size: u64) -> Result {
-        if size == 0 || va % SZ_4K as u64 != 0 || size % SZ_4K as u64 != 0 {
+        if size == 0 || va % u64::SZ_4K != 0 || size % u64::SZ_4K != 0 {
             return Err(EINVAL);
         }
 
@@ -564,9 +592,9 @@ impl<'drm> Vm<'drm> {
                 [None, None, None]
             } else {
                 [
-                    Some(GpuVaAlloc::<GpuVmData<'drm>>::new(GFP_KERNEL)?),
-                    Some(GpuVaAlloc::<GpuVmData<'drm>>::new(GFP_KERNEL)?),
-                    Some(GpuVaAlloc::<GpuVmData<'drm>>::new(GFP_KERNEL)?),
+                    Some(GpuVaAlloc::<GpuVmData<'res>>::new(GFP_KERNEL)?),
+                    Some(GpuVaAlloc::<GpuVmData<'res>>::new(GFP_KERNEL)?),
+                    Some(GpuVaAlloc::<GpuVmData<'res>>::new(GFP_KERNEL)?),
                 ]
             },
         };
@@ -582,13 +610,13 @@ impl<'drm> Vm<'drm> {
     }
 }
 
-impl<'drm> DriverGpuVm for GpuVmData<'drm> {
+impl<'a> DriverGpuVm for GpuVmData<'a> {
     type Driver = TyrDrmDriver;
     type Object = Bo;
     type VmBoData = ();
-    type VaData = ();
+    type VaData = GpuVaData;
     type SmContext<'ctx>
-        = PtUpdateContext<'ctx, 'drm>
+        = PtUpdateContext<'ctx, 'a>
     where
         Self: 'ctx;
 
@@ -607,7 +635,7 @@ impl<'drm> DriverGpuVm for GpuVmData<'drm> {
         // end of the GEM buffer itself.
         let gem_range_end = op.gem_offset().checked_add(op.length()).ok_or(EINVAL)?;
 
-        if gem_range_end > op.obj().size() as u64 {
+        if gem_range_end > u64::from_safe_cast(op.obj().size()) {
             dev_err!(
                 context.dev,
                 "Requested GEM range ends at {} which is beyond the GEM buffer size {}",
@@ -688,7 +716,7 @@ impl<'drm> DriverGpuVm for GpuVmData<'drm> {
         }
 
         let gpuva = context.preallocated_gpuva()?;
-        let op = op.insert(gpuva, pin_init::init_zeroed());
+        let op = op.insert(gpuva, GpuVaData { prot });
 
         Ok(op)
     }
@@ -736,10 +764,50 @@ impl<'drm> DriverGpuVm for GpuVmData<'drm> {
             op.va_to_unmap().addr() + op.va_to_unmap().length()
         };
 
-        let unmap_length = unmap_end - unmap_start;
+        // The surviving fragments inherit the protection of the mapping being
+        // split.
+        let prot = op.va_to_unmap().data().prot;
 
-        if unmap_length > 0 {
-            let region = unmap_start..(unmap_start + unmap_length);
+        let block = Alignment::SZ_2M;
+        let aligned_start = unmap_start.align_down(block);
+        let aligned_end = unmap_end.align_up(block).ok_or(EINVAL)?;
+
+        // An end may only be expanded if the fragment the expansion sweeps and
+        // rebuilds is fully mapped and physically contiguous, because the
+        // rebuild maps it linearly from a single recovered address. A genuine
+        // 2MB block is always contiguous, so this never misses one and the
+        // partial-block unmap can never reach arm-lpae. A fragmented region is
+        // never expanded, so its sub-range unmap stays correct.
+        let head_paddr = match op.prev() {
+            Some(prev) if aligned_start < unmap_start && prev.addr() <= aligned_start => {
+                contiguous_phys(context.pt, aligned_start..unmap_start)
+            }
+            _ => None,
+        };
+        let tail_paddr = match op.next() {
+            Some(next) if aligned_end > unmap_end && next.addr() + next.length() >= aligned_end => {
+                contiguous_phys(context.pt, unmap_end..aligned_end)
+            }
+            _ => None,
+        };
+
+        let region_start = if head_paddr.is_some() {
+            aligned_start
+        } else {
+            unmap_start
+        };
+        let region_end = if tail_paddr.is_some() {
+            aligned_end
+        } else {
+            unmap_end
+        };
+
+        let prev_va = context.preallocated_gpuva()?;
+        let next_va = context.preallocated_gpuva()?;
+
+        if region_end > region_start {
+            let region = region_start..region_end;
+            context.extend_lock(region.clone())?;
             pt_unmap(context.dev, context.pt, region.clone()).inspect_err(|e| {
                 dev_err!(
                     context.dev,
@@ -751,14 +819,29 @@ impl<'drm> DriverGpuVm for GpuVmData<'drm> {
             })?;
         }
 
-        let prev_va = context.preallocated_gpuva()?;
-        let next_va = context.preallocated_gpuva()?;
+        if let Some(head_paddr) = head_paddr {
+            pt_map(
+                context.dev,
+                context.pt,
+                aligned_start,
+                head_paddr,
+                unmap_start - aligned_start,
+                prot,
+            )?;
+        }
+        if let Some(tail_paddr) = tail_paddr {
+            pt_map(
+                context.dev,
+                context.pt,
+                unmap_end,
+                tail_paddr,
+                aligned_end - unmap_end,
+                prot,
+            )?;
+        }
 
-        let (op_remapped, remap_ret) = op.remap(
-            [prev_va, next_va],
-            pin_init::init_zeroed(),
-            pin_init::init_zeroed(),
-        );
+        let (op_remapped, remap_ret) =
+            op.remap([prev_va, next_va], GpuVaData { prot }, GpuVaData { prot });
 
         if let Some(unused_va) = remap_ret.unused_va {
             context.return_preallocated_gpuva(unused_va);
@@ -766,6 +849,42 @@ impl<'drm> DriverGpuVm for GpuVmData<'drm> {
 
         Ok(op_remapped)
     }
+}
+
+/// Returns the base physical address of `range` if every 4KB page in it is
+/// mapped and the whole range is physically contiguous, otherwise `None`.
+///
+/// `range` is a sub-block fragment, so its length is below 2MB and the walk
+/// visits at most 511 pages.
+fn contiguous_phys(pt: &IoPageTable<'_, ARM64LPAES1>, range: Range<u64>) -> Option<u64> {
+    let start_usize = usize::try_from(range.start).ok()?;
+
+    // SAFETY: The page table is exclusively accessed through the
+    // `&mut UniqueRefGpuVm` held under the `gpuvm_unique` mutex for the duration of
+    // the VM update, so no other io-pgtable operation runs concurrently.
+    let base = unsafe { pt.iova_to_phys(start_usize) }?;
+    // Expressly convert to u64 to work with arm 32-bit builds.
+    #[allow(clippy::useless_conversion)]
+    let base = u64::from(base);
+
+    let mut iova = range.start + u64::SZ_4K;
+    while iova < range.end {
+        let offset = iova - range.start;
+        let iova_usize = usize::try_from(iova).ok()?;
+        // SAFETY: The page table is exclusively accessed through the
+        // `&mut UniqueRefGpuVm` held under the `gpuvm_unique` mutex, so no
+        // concurrent io-pgtable operation runs.
+        let paddr = unsafe { pt.iova_to_phys(iova_usize) }?;
+        // Expressly convert to u64 to work with arm 32-bit builds.
+        #[allow(clippy::useless_conversion)]
+        let paddr = u64::from(paddr);
+        if paddr != base + offset {
+            return None;
+        }
+        iova += u64::SZ_4K;
+    }
+
+    Some(base)
 }
 
 /// This function selects the largest supported block size (currently 4KB or 2MB)
@@ -776,29 +895,36 @@ impl<'drm> DriverGpuVm for GpuVmData<'drm> {
 /// can be mapped before we hit the 2MB boundary. Or, if mapping 2MB pages,
 /// figure out how many pages can be mapped before hitting the 1GB boundary
 /// Returns the page size (4KB or 2MB) and the number of pages that can be mapped at that size.
-fn get_pgsize(addr: u64, size: u64) -> (u64, u64) {
+fn get_pgsize(addr: u64, size: u64) -> (usize, usize) {
     // Get the distance to the next boundary of 2MB block
-    let blk_offset_2m = addr.wrapping_neg() % (SZ_2M as u64);
+    let blk_offset_2m = addr.wrapping_neg() % u64::SZ_2M;
 
     // Use 4K blocks if the address is not 2MB aligned, or we have less than 2MB to map
-    if blk_offset_2m != 0 || size < SZ_2M as u64 {
+    if blk_offset_2m != 0 || size < u64::SZ_2M {
         let pgcount = if blk_offset_2m == 0 {
-            size / SZ_4K as u64
+            size / u64::SZ_4K
         } else {
-            u64::min(blk_offset_2m, size) / SZ_4K as u64
+            u64::min(blk_offset_2m, size) / u64::SZ_4K
         };
-        return (SZ_4K as u64, pgcount);
+        // CAST: This path covers less than one 2MB block, so `pgcount` is below 512.
+        #[expect(clippy::as_conversions)]
+        let pgcount = pgcount as usize;
+
+        return (usize::SZ_4K, pgcount);
     }
 
-    let blk_offset_1g = addr.wrapping_neg() % (SZ_1G as u64);
+    let blk_offset_1g = addr.wrapping_neg() % u64::SZ_1G;
     let blk_offset = if blk_offset_1g == 0 {
-        SZ_1G as u64
+        u64::SZ_1G
     } else {
         blk_offset_1g
     };
-    let pgcount = u64::min(blk_offset, size) / SZ_2M as u64;
+    let pgcount = u64::min(blk_offset, size) / u64::SZ_2M;
+    // CAST: `blk_offset` is at most 1GB, so `pgcount` is at most 512.
+    #[expect(clippy::as_conversions)]
+    let pgcount = pgcount as usize;
 
-    (SZ_2M as u64, pgcount)
+    (usize::SZ_2M, pgcount)
 }
 
 /// Maps a physical address range into the page table at the specified virtual address.
@@ -847,22 +973,18 @@ fn pt_map(
             }
         };
 
+        // CAST: `PhysAddr` is as wide as a DMA address on the platforms we care about.
+        #[expect(clippy::as_conversions)]
+        let curr_paddr = curr_paddr as PhysAddr;
+
         // SAFETY:
         // No other io-pgtable operation can currently access this range because Tyr holds
         // the gpuvm_unique mutex for the entire sm_map() operation.
         // The addresses being mapped won't overlap any existing mappings in this
         // page table because drm_gpuvm_sm_map() checks each requested mapping and either unmaps
         // or remaps any overlap before creating the new mapping.
-        let (mapped, result) = unsafe {
-            pt.map_pages(
-                curr_iova,
-                curr_paddr as PhysAddr,
-                pgsize as usize,
-                pgcount as usize,
-                prot,
-                GFP_KERNEL,
-            )
-        };
+        let (mapped, result) =
+            unsafe { pt.map_pages(curr_iova, curr_paddr, pgsize, pgcount, prot, GFP_KERNEL) };
 
         if let Err(e) = result {
             // If map_pages fails, mapped will be zero because the ARM LPAE backend
@@ -882,7 +1004,7 @@ fn pt_map(
             return Err(ENOMEM);
         }
 
-        segment_mapped += mapped as u64;
+        segment_mapped += u64::from_safe_cast(mapped);
     }
 
     Ok(segment_mapped)
@@ -921,15 +1043,16 @@ fn pt_unmap(dev: &Device, pt: &IoPageTable<'_, ARM64LPAES1>, range: Range<u64>) 
         // We know that this page table has one or more consecutive mappings
         // starting at `iova` with the total size of `pgcount * pgsize` because
         // gpuvm callbacks provide exactly the range that was previously mapped.
-        let unmapped = unsafe { pt.unmap_pages(iova_usize, pgsize as usize, pgcount as usize) };
+        let unmapped = unsafe { pt.unmap_pages(iova_usize, pgsize, pgcount) };
 
         if unmapped == 0 {
             dev_err!(dev, "Failed to unmap any bytes at iova {:#x}", iova_usize);
             return Err(EINVAL);
         }
 
-        bytes_left_to_unmap -= unmapped as u64;
-        iova += unmapped as u64;
+        let unmapped = u64::from_safe_cast(unmapped);
+        bytes_left_to_unmap = bytes_left_to_unmap.checked_sub(unmapped).ok_or(EINVAL)?;
+        iova += unmapped;
     }
 
     Ok(())

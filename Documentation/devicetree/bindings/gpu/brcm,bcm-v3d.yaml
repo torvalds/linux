@@ -18,16 +18,20 @@ properties:
     enum:
       - brcm,2711-v3d
       - brcm,2712-v3d
-      - brcm,7268-v3d
-      - brcm,7278-v3d
 
   reg:
+    items:
+      - description: hub register
+      - description: core0 register
+      - description: SMS state manager register
     minItems: 2
-    maxItems: 4
 
   reg-names:
+    items:
+      - const: hub
+      - const: core0
+      - const: sms
     minItems: 2
-    maxItems: 4
 
   interrupts:
     items:
@@ -49,6 +53,7 @@ required:
   - reg
   - reg-names
   - interrupts
+  - resets
 
 allOf:
   - if:
@@ -59,13 +64,9 @@ allOf:
     then:
       properties:
         reg:
-          items:
-            - description: hub register
-            - description: core0 register
+          maxItems: 2
         reg-names:
-          items:
-            - const: hub
-            - const: core0
+          maxItems: 2
   - if:
       properties:
         compatible:
@@ -74,65 +75,25 @@ allOf:
     then:
       properties:
         reg:
-          items:
-            - description: hub register
-            - description: core0 register
-            - description: SMS state manager register
+          minItems: 3
         reg-names:
-          items:
-            - const: hub
-            - const: core0
-            - const: sms
-  - if:
-      properties:
-        compatible:
-          contains:
-            const: brcm,7268-v3d
-    then:
-      properties:
-        reg:
-          items:
-            - description: hub register
-            - description: core0 register
-            - description: GCA cache controller register
-            - description: bridge register
-        reg-names:
-          items:
-            - const: hub
-            - const: core0
-            - const: gca
-            - const: bridge
-  - if:
-      properties:
-        compatible:
-          contains:
-            const: brcm,7278-v3d
-    then:
-      properties:
-        reg:
-          items:
-            - description: hub register
-            - description: core0 register
-            - description: bridge register
-        reg-names:
-          items:
-            - const: hub
-            - const: core0
-            - const: bridge
+          minItems: 3
 
 additionalProperties: false
 
 examples:
   - |
-    gpu@f1200000 {
-      compatible = "brcm,7268-v3d";
-      reg = <0xf1200000 0x4000>,
-            <0xf1208000 0x4000>,
-            <0xf1204100 0x100>,
-            <0xf1204000 0x100>;
-      reg-names = "hub", "core0", "gca", "bridge";
-      interrupts = <0 78 4>,
-                   <0 77 4>;
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/soc/bcm2835-pm.h>
+
+    gpu@7ec00000 {
+      compatible = "brcm,2711-v3d";
+      reg = <0x7ec00000 0x4000>,
+            <0x7ec04000 0x4000>;
+      reg-names = "hub", "core0";
+      interrupts = <GIC_SPI 74 IRQ_TYPE_LEVEL_HIGH>;
+      power-domains = <&pm BCM2835_POWER_DOMAIN_GRAFX_V3D>;
+      resets = <&pm BCM2835_RESET_V3D>;
     };
 
 ...

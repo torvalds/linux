@@ -59,6 +59,7 @@ extern const struct kfd2kgd_calls gfx_v10_3_kfd2kgd;
 extern const struct kfd2kgd_calls gfx_v11_kfd2kgd;
 extern const struct kfd2kgd_calls gfx_v12_kfd2kgd;
 extern const struct kfd2kgd_calls gfx_v12_1_kfd2kgd;
+extern const struct kfd2kgd_calls gfx_v13_kfd2kgd;
 
 static int kfd_gtt_sa_init(struct kfd_dev *kfd, unsigned int buf_size,
 				unsigned int chunk_size);
@@ -111,6 +112,7 @@ static void kfd_device_info_set_sdma_info(struct kfd_dev *kfd)
 	case IP_VERSION(7, 0, 0):
 	case IP_VERSION(7, 0, 1):
 	case IP_VERSION(7, 1, 0):
+	case IP_VERSION(8, 0, 1):
 		kfd->device_info.num_sdma_queues_per_engine = 8;
 		/* Reserve 1 for paging and 1 for gfx */
 		kfd->device_info.num_reserved_sdma_queues_per_engine = 2;
@@ -176,7 +178,8 @@ static void kfd_device_info_set_event_interrupt_class(struct kfd_dev *kfd)
 		break;
 	case IP_VERSION(12, 0, 0):
 	case IP_VERSION(12, 0, 1):
-		/* GFX12_TODO: Change to v12 version. */
+	case IP_VERSION(13, 0, 1):
+	case IP_VERSION(13, 0, 4):
 		kfd->device_info.event_interrupt_class = &event_interrupt_class_v11;
 		break;
 	case IP_VERSION(12, 1, 0):
@@ -236,6 +239,8 @@ static void kfd_device_info_init(struct kfd_dev *kfd,
 		} else if (gc_version < IP_VERSION(13, 0, 0)) {
 			kfd->device_info.needs_pci_atomics = true;
 			kfd->device_info.no_atomic_fw_version = 2090;
+		} else if (gc_version < IP_VERSION(14, 0, 0)) {
+		    kfd->device_info.needs_pci_atomics = true;
 		} else {
 			kfd->device_info.needs_pci_atomics = true;
 		}
@@ -474,6 +479,12 @@ struct kfd_dev *kgd2kfd_probe(struct amdgpu_device *adev, bool vf)
 			gfx_target_version = 120500;
 			f2g = &gfx_v12_1_kfd2kgd;
 			break;
+		case IP_VERSION(13, 0, 1):
+		case IP_VERSION(13, 0, 4):
+			/* Compiler target version for GC 13.0.x is 13.1.0. */
+			gfx_target_version = 130100;
+			f2g = &gfx_v13_kfd2kgd;
+			break;
 		default:
 			break;
 		}
@@ -564,11 +575,22 @@ static void kfd_cwsr_init(struct kfd_dev *kfd)
 					     > KFD_CWSR_TMA_OFFSET);
 			kfd->cwsr_isa = cwsr_trap_gfx12_hex;
 			kfd->cwsr_isa_size = sizeof(cwsr_trap_gfx12_hex);
-		} else {
-			BUILD_BUG_ON(sizeof(cwsr_trap_gfx12_1_0_hex)
+		} else if (KFD_GC_VERSION(kfd) == IP_VERSION(12, 1, 0) &&
+			(kfd->adev->rev_id & 0xF) == 0) {
+			BUILD_BUG_ON(sizeof(cwsr_trap_gfx12_1_0_rev_0_hex)
 					     > KFD_CWSR_TMA_OFFSET);
-			kfd->cwsr_isa = cwsr_trap_gfx12_1_0_hex;
-			kfd->cwsr_isa_size = sizeof(cwsr_trap_gfx12_1_0_hex);
+			kfd->cwsr_isa = cwsr_trap_gfx12_1_0_rev_0_hex;
+			kfd->cwsr_isa_size = sizeof(cwsr_trap_gfx12_1_0_rev_0_hex);
+		} else if (KFD_GC_VERSION(kfd) < IP_VERSION(13, 0, 0)) {
+			BUILD_BUG_ON(sizeof(cwsr_trap_gfx12_1_0_rev_1_hex)
+					     > KFD_CWSR_TMA_OFFSET);
+			kfd->cwsr_isa = cwsr_trap_gfx12_1_0_rev_1_hex;
+			kfd->cwsr_isa_size = sizeof(cwsr_trap_gfx12_1_0_rev_1_hex);
+		} else {
+			BUILD_BUG_ON(sizeof(cwsr_trap_gfx13_hex)
+					     > KFD_CWSR_TMA_OFFSET);
+			kfd->cwsr_isa = cwsr_trap_gfx13_hex;
+			kfd->cwsr_isa_size = sizeof(cwsr_trap_gfx13_hex);
 		}
 
 		kfd->cwsr_enabled = true;

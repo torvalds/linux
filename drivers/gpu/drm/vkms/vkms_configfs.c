@@ -296,7 +296,7 @@ static ssize_t plane_type_show(struct config_item *item, char *page)
 	scoped_guard(mutex, &plane->dev->lock)
 		type = vkms_config_plane_get_type(plane->config);
 
-	return sprintf(page, "%u", type);
+	return sprintf(page, "%u\n", type);
 }
 
 static ssize_t plane_type_store(struct config_item *item, const char *page,
@@ -333,13 +333,9 @@ static struct configfs_attribute *plane_item_attrs[] = {
 
 static void plane_release(struct config_item *item)
 {
-	struct vkms_configfs_plane *plane;
-	struct mutex *lock;
+	struct vkms_configfs_plane *plane = plane_item_to_vkms_configfs_plane(item);
 
-	plane = plane_item_to_vkms_configfs_plane(item);
-	lock = &plane->dev->lock;
-
-	scoped_guard(mutex, lock) {
+	scoped_guard(mutex, &plane->dev->lock) {
 		vkms_config_destroy_plane(plane->config);
 		kfree(plane);
 	}
@@ -529,7 +525,7 @@ static ssize_t connector_status_show(struct config_item *item, char *page)
 	scoped_guard(mutex, &connector->dev->lock)
 		status = vkms_config_connector_get_status(connector->config);
 
-	return sprintf(page, "%u", status);
+	return sprintf(page, "%u\n", status);
 }
 
 static ssize_t connector_status_store(struct config_item *item,

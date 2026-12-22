@@ -201,6 +201,7 @@ struct dcn_hubbub_registers {
 	uint32_t DCHUBBUB_ARB_FRAC_URG_BW_MALL_B;
 	uint32_t DCHUBBUB_TIMEOUT_DETECTION_CTRL1;
 	uint32_t DCHUBBUB_TIMEOUT_DETECTION_CTRL2;
+	uint32_t DCHUBBUB_TIMEOUT_INTERRUPT_STATUS;
 	uint32_t DCHUBBUB_CTRL_STATUS;
 	uint32_t DCHUBBUB_ARB_BUFFER_FULLNESS_WATERMARK_A;
 	uint32_t DCHUBBUB_ARB_BUFFER_FULLNESS_WATERMARK_B;
@@ -606,6 +607,7 @@ bool hubbub1_program_watermarks(
 		struct hubbub *hubbub,
 		union dcn_watermark_set *watermarks,
 		unsigned int refclk_mhz,
+		struct hubbub_watermark_policy policy,
 		bool safe_to_lower);
 
 void hubbub1_allow_self_refresh_control(struct hubbub *hubbub, bool allow);

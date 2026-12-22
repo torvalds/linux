@@ -69,6 +69,7 @@
 enum amd_sriov_crit_region_version {
 	GPU_CRIT_REGION_V1 = 1,
 	GPU_CRIT_REGION_V2 = 2,
+	GPU_CRIT_REGION_V3 = 3,
 };
 
 /* v2 layout offset enum (in order of allocation) */
@@ -418,6 +419,7 @@ enum amd_sriov_mailbox_request_message {
 	MB_REQ_MSG_REQ_GPU_RESET_ACCESS,
 	MB_REQ_MSG_REQ_GPU_INIT_DATA,
 	MB_REQ_MSG_PSP_VF_CMD_RELAY,
+	MB_REQ_MSG_REQ_GPU_INIT_XCHG_REGION = 8,
 
 	MB_REQ_MSG_LOG_VF_ERROR = 200,
 	MB_REQ_MSG_READY_TO_RESET = 201,
@@ -451,6 +453,8 @@ enum amd_sriov_mailbox_response_message {
 	MB_RES_RAS_CHK_CRITI_READY		= 18,
 	MB_RES_RAS_REMOTE_CMD_READY		= 19,
 	MB_RES_MSG_PTL_UPDATE_READY		= 20,
+	MB_RES_MSG_REQ_GPU_INIT_XCHG_REGION_READY = 21,
+
 	MB_RES_MSG_TEXT_MESSAGE			= 255
 };
 

@@ -20,7 +20,10 @@ use kernel::{
         Io, //
     },
     irq,
-    num::Bounded,
+    num::{
+        casts::IntoSafeCast,
+        Bounded, //
+    },
     pci::{
         self,
         IrqType, //
@@ -30,8 +33,7 @@ use kernel::{
 
 use crate::{
     driver::Bar0,
-    gpu::Chipset,
-    num, //
+    gpu::Chipset, //
 };
 
 use super::{
@@ -59,10 +61,10 @@ const MAX_NUM_LEAVES: u32 = MAX_NUM_SUBTREES * LEAVES_PER_SUBTREE;
 const VECTOR_BITS: u32 = (MAX_NUM_LEAVES * VECTORS_PER_LEAF).ilog2();
 
 /// Width of the vector field in the leaf trigger register.
-const TRIGGER_VECTOR_BITS: u32 = {
+const TRIGGER_VECTOR_BITS: u32 = cv!({
     let range = NV_VIRTUAL_FUNCTION_PRIV_CPU_INTR_LEAF_TRIGGER::VECTOR_RANGE;
-    num::u8_as_u32(*range.end() - *range.start() + 1)
-};
+    *range.end() - *range.start() + 1
+});
 
 /// Index of a leaf register within the widest supported tree. An 8-leaf tree implements only the
 /// lower half of the range.
@@ -85,8 +87,8 @@ impl LeafCount {
         self as u32
     }
 
-    pub(super) const fn into_raw(self) -> usize {
-        num::u32_as_usize(self.into_u32())
+    pub(super) fn into_raw(self) -> usize {
+        self.into_u32().into_safe_cast()
     }
 
     /// Returns the number of subtrees a tree of this size implements.
@@ -368,7 +370,7 @@ impl<'a> Tree<'a> {
         }
 
         let entry = match self.msi_type {
-            MsiType::MsiX => num::u32_as_usize(subtree.index()),
+            MsiType::MsiX => subtree.index().into_safe_cast(),
             MsiType::Msi => 0,
         };
 

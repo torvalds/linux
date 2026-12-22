@@ -181,7 +181,7 @@ v3d_hub_irq(int irq, void *arg)
 			u32 begin;
 			u32 end;
 			const char *client;
-		} v3d41_axi_ids[] = {
+		} v3d42_axi_ids[] = {
 			{0x00, 0x20, "L2T"},
 			{0x20, 0x21, "PTB"},
 			{0x40, 0x41, "PSE"},
@@ -202,12 +202,11 @@ v3d_hub_irq(int irq, void *arg)
 			{0x7F, 0x80, "GMP"},
 		};
 		const char *client = "?";
+		size_t i;
 
 		V3D_WRITE(V3D_MMU_CTL, V3D_READ(V3D_MMU_CTL));
 
 		if (v3d->ver >= V3D_GEN_71) {
-			size_t i;
-
 			axi_id = axi_id & 0x7F;
 			for (i = 0; i < ARRAY_SIZE(v3d71_axi_ids); i++) {
 				if (axi_id >= v3d71_axi_ids[i].begin &&
@@ -216,14 +215,12 @@ v3d_hub_irq(int irq, void *arg)
 					break;
 				}
 			}
-		} else if (v3d->ver >= V3D_GEN_41) {
-			size_t i;
-
+		} else {
 			axi_id = axi_id & 0xFF;
-			for (i = 0; i < ARRAY_SIZE(v3d41_axi_ids); i++) {
-				if (axi_id >= v3d41_axi_ids[i].begin &&
-				    axi_id < v3d41_axi_ids[i].end) {
-					client = v3d41_axi_ids[i].client;
+			for (i = 0; i < ARRAY_SIZE(v3d42_axi_ids); i++) {
+				if (axi_id >= v3d42_axi_ids[i].begin &&
+				    axi_id < v3d42_axi_ids[i].end) {
+					client = v3d42_axi_ids[i].client;
 					break;
 				}
 			}

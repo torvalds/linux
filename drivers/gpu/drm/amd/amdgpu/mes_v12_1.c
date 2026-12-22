@@ -38,10 +38,14 @@ MODULE_FIRMWARE("amdgpu/gc_12_1_0_uni_mes.bin");
 
 static int mes_v12_1_hw_init(struct amdgpu_ip_block *ip_block);
 static int mes_v12_1_xcc_hw_init(struct amdgpu_ip_block *ip_block, int xcc_id);
+static int mes_v12_1_xcc_hw_fini(struct amdgpu_ip_block *ip_block, int xcc_id);
 static int mes_v12_1_hw_fini(struct amdgpu_ip_block *ip_block);
 static int mes_v12_1_kiq_hw_init(struct amdgpu_device *adev, uint32_t xcc_id);
 static int mes_v12_1_kiq_hw_fini(struct amdgpu_device *adev, uint32_t xcc_id);
 static int mes_v12_1_setup_coop_mode(struct amdgpu_device *adev, int xcc_id);
+static int mes_v12_1_enable_dbgext_irq_xcc(struct amdgpu_mes *mes,
+					   bool enable, u32 xcc_id);
+static int mes_v12_1_enable_dbgext_irq(struct amdgpu_mes *mes, bool enable);
 
 #define MES_EOP_SIZE   2048
 #define MES12_HUNG_DB_OFFSET_ARRAY_SIZE 8 /* [0:3] = db offset [4:7] hqd info */
@@ -150,6 +154,20 @@ static const char *mes_v12_1_get_misc_op_string(union MESAPI__MISC *x_pkt)
 	return op_str;
 }
 
+static u32 mes_v12_1_hws_halt_point(union MESAPI__MISC *x_pkt)
+{
+	switch (x_pkt->header.opcode) {
+	case MES_SCH_API_REMOVE_QUEUE:
+		return AMDGPU_HWS_HALT_REMOVE_QUEUE;
+	case MES_SCH_API_SUSPEND:
+		return AMDGPU_HWS_HALT_MES_SUSPEND;
+	case MES_SCH_API_RESET:
+		return AMDGPU_HWS_HALT_QUEUE_RESET;
+	default:
+		return AMDGPU_HWS_HALT_MES_OTHER;
+	}
+}
+
 static int mes_v12_1_submit_pkt_and_poll_completion(struct amdgpu_mes *mes,
 					    int xcc_id, int pipe, void *pkt,
 					    int size, int api_status_off)
@@ -247,8 +265,7 @@ static int mes_v12_1_submit_pkt_and_poll_completion(struct amdgpu_mes *mes,
 				"MES(%d, %d) failed to respond to msg=%d fence_wait_ret=%ld status=0x%x\n",
 				xcc_id, pipe, x_pkt->header.opcode, r, *status_ptr);
 
-		while (halt_if_hws_hang)
-			schedule();
+		amdgpu_hws_hang_halt(mes_v12_1_hws_halt_point(x_pkt));
 
 		r = -ETIMEDOUT;
 		goto error_wb_free;
@@ -359,10 +376,15 @@ static int mes_v12_1_remove_hw_queue(struct amdgpu_mes *mes,
 	mes_remove_queue_pkt.header.opcode = MES_SCH_API_REMOVE_QUEUE;
 	mes_remove_queue_pkt.header.dwsize = API_FRAME_SIZE_IN_DWORDS;
 
-	mes_remove_queue_pkt.doorbell_offset = input->doorbell_offset;
-	mes_remove_queue_pkt.gang_context_addr = input->gang_context_addr;
-	mes_remove_queue_pkt.queue_type =
-		convert_to_mes_queue_type(input->queue_type);
+	if (input->remove_all_process_queues) {
+		mes_remove_queue_pkt.remove_all_process_queues = 1;
+		mes_remove_queue_pkt.pasid = input->pasid;
+	} else {
+		mes_remove_queue_pkt.doorbell_offset = input->doorbell_offset;
+		mes_remove_queue_pkt.gang_context_addr = input->gang_context_addr;
+		mes_remove_queue_pkt.queue_type =
+			convert_to_mes_queue_type(input->queue_type);
+	}
 
 	return mes_v12_1_submit_pkt_and_poll_completion(mes,
 			xcc_id, AMDGPU_MES_SCHED_PIPE,
@@ -572,6 +594,8 @@ static int mes_v12_1_misc_op(struct amdgpu_mes *mes,
 	case MES_MISC_OP_READ_REG:
 		misc_pkt.opcode = MESAPI_MISC__READ_REG;
 		misc_pkt.read_reg.buffer_addr = input->read_reg.buffer_addr;
+		misc_pkt.read_reg.option.bits.read64Bits =
+			input->read_reg.read64_bits;
 		mes_v12_1_get_rrmt(input->read_reg.reg_offset,
 				   GET_INST(GC, input->xcc_id),
 				   &misc_pkt.read_reg.rrmt_opt,
@@ -622,6 +646,12 @@ static int mes_v12_1_misc_op(struct amdgpu_mes *mes,
 		memcpy(misc_pkt.set_shader_debugger.tcp_watch_cntl,
 				input->set_shader_debugger.tcp_watch_cntl,
 				sizeof(misc_pkt.set_shader_debugger.tcp_watch_cntl));
+		for (int i = 0; i < 4; i++) {
+			misc_pkt.set_shader_debugger.tcp_watch_addr_lo[i] =
+				lower_32_bits(input->set_shader_debugger.watch_addresses[i]);
+			misc_pkt.set_shader_debugger.tcp_watch_addr_hi[i] =
+				upper_32_bits(input->set_shader_debugger.watch_addresses[i]) & 0xffff;
+		}
 		misc_pkt.set_shader_debugger.trap_en = input->set_shader_debugger.trap_en;
 		break;
 	case MES_MISC_OP_CHANGE_CONFIG:
@@ -632,6 +662,17 @@ static int mes_v12_1_misc_op(struct amdgpu_mes *mes,
 			input->change_config.option.limit_single_process;
 		/* The scheduler pipe is the one that enforces this. */
 		pipe = AMDGPU_MES_SCHED_PIPE;
+		break;
+	case MES_MISC_OP_SETUP_MES_DBGEXT:
+		/* The log buffer attaches to the pipe that receives this packet. */
+		if (input->setup_mes_dbgext.pipe >= AMDGPU_MAX_MES_PIPES)
+			return -EINVAL;
+		pipe = input->setup_mes_dbgext.pipe;
+		misc_pkt.opcode = MESAPI_MISC__SETUP_MES_DBGEXT;
+		misc_pkt.dbgext_init_data.dbg_ext_mc_addr =
+				input->setup_mes_dbgext.log_buffer_mc_addr;
+		misc_pkt.dbgext_init_data.u64_all =
+				input->setup_mes_dbgext.log_options;
 		break;
 	default:
 		DRM_ERROR("unsupported misc op (%d) \n", input->op);
@@ -667,6 +708,14 @@ static int mes_v12_1_set_hw_resources_1(struct amdgpu_mes *mes,
 		mes_set_hw_res_1_pkt.coop_sch_shared_mc_addr =
 			mes->shared_cmd_buf_gpu_addr[MES_PIPE_INST(master_xcc_id, pipe)];
 	}
+
+	dev_dbg(mes->adev->dev,
+		"MES(%d, %d) SET_HW_RSRC_1 coop=%u enable_coop=%u kiq_ver=0x%x mode=%s\n",
+		xcc_id, pipe, mes_set_hw_res_1_pkt.mes_coop_mode,
+		mes->enable_coop_mode,
+		mes->kiq_version & AMDGPU_MES_VERSION_MASK,
+		amdgpu_gfx_compute_mode_desc(mes->adev->xcp_mgr ?
+					     mes->adev->xcp_mgr->mode : -1));
 
 	return mes_v12_1_submit_pkt_and_poll_completion(mes, xcc_id, pipe,
 			&mes_set_hw_res_1_pkt, sizeof(mes_set_hw_res_1_pkt),
@@ -895,7 +944,7 @@ static int mes_v12_1_detect_and_reset_hung_queues(struct amdgpu_mes *mes,
 	mes_reset_queue_pkt.queue_type =
 		convert_to_mes_queue_type(input->queue_type);
 	mes_reset_queue_pkt.doorbell_offset_addr =
-		mes->hung_queue_db_array_gpu_addr[0];
+		mes->hung_queue_db_array_gpu_addr;
 
 	if (input->detect_only)
 		mes_reset_queue_pkt.hang_detect_only = 1;
@@ -956,6 +1005,70 @@ static int mes_v12_1_inv_tlbs_pasid(struct amdgpu_mes *mes,
 
 }
 
+/*
+ * Enable/disable delivery of the MES firmware host interrupts at the CP.  The
+ * MES firmware debug-message ("mes_dbgext") interrupt is delivered to the IH
+ * as a CP EOP (src_id 181) on the MES scheduler pipe (me 3) and handled in
+ * gfx_v12_1_eop_irq(); it is gated by CPC_INT_CNTL in the me3/MES pipe context,
+ * selected via GRBM_GFX_CNTL.  Must run in process context (takes srbm_mutex).
+ *
+ * Although the firmware C code passes Rs64HostIntrGeneric1IntEnable, the RS64
+ * library routine that actually raises the interrupt (AsmRs64SetHostIntr)
+ * hardcodes the TIME_STAMP assertion bit (CP_INT_STAT_DEBUG bit 26).  So
+ * TIME_STAMP_INT_ENABLE - not GENERIC1_INT_ENABLE - is the CPC_INT_CNTL bit
+ * that lets the CP forward the assertion to the host IH.  CPC_INT_CNTL is
+ * per-(me,pipe); the enable must be set on both me3 pipes (0 and 1)
+ * - setting it only on the scheduler pipe is not sufficient.
+ * xcc_id selects the logical XCC.  That XCC runs its own MES, and both
+ * of its ME3 pipes are updated because either pipe can raise the
+ * debug-message interrupt.
+ */
+static int mes_v12_1_enable_dbgext_irq_xcc(struct amdgpu_mes *mes,
+					   bool enable, u32 xcc_id)
+{
+	struct amdgpu_device *adev = mes->adev;
+	int num_xcc = NUM_XCC(adev->gfx.xcc_mask);
+	u32 cp_int_cntl;
+	int pipe, inst;
+
+	if (xcc_id >= num_xcc)
+		return -EINVAL;
+
+	mutex_lock(&adev->srbm_mutex);
+
+	inst = GET_INST(GC, xcc_id);
+
+	for (pipe = 0; pipe < 2; pipe++) {
+		soc_v1_0_grbm_select(adev, 3, pipe, 0, 0, inst);
+
+		cp_int_cntl = RREG32_SOC15(GC, inst, regCPC_INT_CNTL);
+		cp_int_cntl = REG_SET_FIELD(cp_int_cntl, CPC_INT_CNTL,
+					    TIME_STAMP_INT_ENABLE, enable ? 1 : 0);
+		WREG32_SOC15(GC, inst, regCPC_INT_CNTL, cp_int_cntl);
+	}
+
+	soc_v1_0_grbm_select(adev, 0, 0, 0, 0, inst);
+
+	mutex_unlock(&adev->srbm_mutex);
+
+	return 0;
+}
+
+static int mes_v12_1_enable_dbgext_irq(struct amdgpu_mes *mes, bool enable)
+{
+	u32 num_xcc = NUM_XCC(mes->adev->gfx.xcc_mask);
+	u32 xcc_id;
+	int r;
+
+	for (xcc_id = 0; xcc_id < num_xcc; xcc_id++) {
+		r = mes_v12_1_enable_dbgext_irq_xcc(mes, enable, xcc_id);
+		if (r)
+			return r;
+	}
+
+	return 0;
+}
+
 static const struct amdgpu_mes_funcs mes_v12_1_funcs = {
 	.add_hw_queue = mes_v12_1_add_hw_queue,
 	.remove_hw_queue = mes_v12_1_remove_hw_queue,
@@ -967,6 +1080,8 @@ static const struct amdgpu_mes_funcs mes_v12_1_funcs = {
 	.reset_hw_queue = mes_v12_1_reset_hw_queue,
 	.detect_and_reset_hung_queues = mes_v12_1_detect_and_reset_hung_queues,
 	.invalidate_tlbs_pasid = mes_v12_1_inv_tlbs_pasid,
+	.enable_dbgext_irq = mes_v12_1_enable_dbgext_irq,
+	.enable_dbgext_irq_xcc = mes_v12_1_enable_dbgext_irq_xcc,
 };
 
 static int mes_v12_1_allocate_ucode_buffer(struct amdgpu_device *adev,
@@ -1526,6 +1641,15 @@ static int mes_v12_1_sw_init(struct amdgpu_ip_block *ip_block)
 	adev->mes.kiq_hw_fini = &mes_v12_1_kiq_hw_fini;
 	adev->mes.enable_legacy_queue_map = true;
 
+	/*
+	 * Enable mes_dbgext by default on mes12.1: seed an 8 KB runtime
+	 * request so hw_init() -> amdgpu_mes_dbgext_start() brings the log up at
+	 * boot with no mes_dbgext_buffer_size module param needed.  The
+	 * collection mode still follows mes_dbgext_options (default bit0 = 1,
+	 * interrupt-driven).  Both module params continue to override this.
+	 */
+	adev->mes.dbgext_runtime_kb = 8;
+
 	adev->mes.event_log_size = AMDGPU_MAX_MES_PIPES *
 				   AMDGPU_MES_LOG_BUFFER_SIZE * num_xcc;
 
@@ -1702,16 +1826,33 @@ static int mes_v12_1_kiq_hw_init(struct amdgpu_device *adev, uint32_t xcc_id)
 			goto failure;
 	}
 
+	/*
+	 * Partition resume restarts this XCC here and does not run
+	 * mes_v12_1_hw_init(), where dbgext is first armed.  Rearm only this
+	 * XCC.  Boot and full-device resume no-op: dbgext_stop() has cleared
+	 * dbgext_active, and hw_init() arms every XCC afterwards.
+	 */
+	r = amdgpu_mes_dbgext_rearm_xcc(adev, xcc_id);
+	if (r)
+		goto failure;
+
 	return r;
 
 failure:
-	mes_v12_1_hw_fini(ip_block);
+	mes_v12_1_xcc_hw_fini(ip_block, xcc_id);
 	return r;
 }
 
 static int mes_v12_1_kiq_hw_fini(struct amdgpu_device *adev, uint32_t xcc_id)
 {
 	int inst = MES_PIPE_INST(xcc_id, AMDGPU_MES_SCHED_PIPE);
+
+	/*
+	 * Drain this XCC and stop reading it before its MES is halted.
+	 * A full suspend or unload has already cleared dbgext_active, so
+	 * this returns immediately there.
+	 */
+	amdgpu_mes_dbgext_disarm_xcc(adev, xcc_id);
 
 	if (adev->mes.ring[inst].sched.ready) {
 		amdgpu_mes_unmap_legacy_queue(adev, &adev->mes.ring[inst],
@@ -1805,7 +1946,11 @@ out:
 	return 0;
 
 failure:
-	mes_v12_1_hw_fini(ip_block);
+	/*
+	 * Fini this XCC only.  hw_fini() stops dbgext for every XCC, which
+	 * must not happen when one scheduler pipe fails.
+	 */
+	mes_v12_1_xcc_hw_fini(ip_block, xcc_id);
 	return r;
 }
 
@@ -1820,11 +1965,26 @@ static int mes_v12_1_hw_init(struct amdgpu_ip_block *ip_block)
 			return r;
 	}
 
+	amdgpu_mes_dbgext_start(adev);
+
+	return 0;
+}
+
+static int mes_v12_1_xcc_hw_fini(struct amdgpu_ip_block *ip_block, int xcc_id)
+{
 	return 0;
 }
 
 static int mes_v12_1_hw_fini(struct amdgpu_ip_block *ip_block)
 {
+	struct amdgpu_device *adev = ip_block->adev;
+	int xcc_id, num_xcc = NUM_XCC(adev->gfx.xcc_mask);
+
+	amdgpu_mes_dbgext_stop(adev);
+
+	for (xcc_id = 0; xcc_id < num_xcc; xcc_id++)
+		mes_v12_1_xcc_hw_fini(ip_block, xcc_id);
+
 	return 0;
 }
 

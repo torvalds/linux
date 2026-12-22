@@ -2780,16 +2780,79 @@ EXPORT_SYMBOL(drm_edid_read);
  * drm_edid_get_product_id - Get the vendor and product identification
  * @drm_edid: EDID
  * @id: Where to place the product id
+ *
+ * Return: Zero on success, or a negative errno code otherwise.
  */
-void drm_edid_get_product_id(const struct drm_edid *drm_edid,
-			     struct drm_edid_product_id *id)
+int drm_edid_get_product_id(const struct drm_edid *drm_edid,
+			    struct drm_edid_product_id *id)
 {
-	if (drm_edid && drm_edid->edid && drm_edid->size >= EDID_LENGTH)
+	if (drm_edid && drm_edid->edid && drm_edid->size >= EDID_LENGTH) {
 		memcpy(id, &drm_edid->edid->product_id, sizeof(*id));
-	else
-		memset(id, 0, sizeof(*id));
+
+		return 0;
+	}
+
+	memset(id, 0, sizeof(*id));
+
+	return -EINVAL;
 }
 EXPORT_SYMBOL(drm_edid_get_product_id);
+
+static bool displayid_is_product_id_block(const struct displayid_iter *iter,
+					  const struct displayid_block *block)
+{
+	return (displayid_version(iter) < DISPLAY_ID_STRUCTURE_VER_20 &&
+		block->tag == DATA_BLOCK_PRODUCT_ID) ||
+		(displayid_version(iter) == DISPLAY_ID_STRUCTURE_VER_20 &&
+		 block->tag == DATA_BLOCK_2_PRODUCT_ID);
+}
+
+/**
+ * drm_edid_get_displayid_product_id - Get the vendor and product identification from DisplayID
+ * @drm_edid: EDID
+ * @id: Where to place the product id
+ *
+ * Return: Zero on success, or a negative errno code otherwise.
+ */
+int drm_edid_get_displayid_product_id(const struct drm_edid *drm_edid,
+				      struct drm_displayid_product_id *id)
+{
+	const struct displayid_block *block;
+	struct displayid_iter iter;
+	int ret = -ENOENT;
+
+	memset(id, 0, sizeof(*id));
+
+	if (!drm_edid)
+		return -EINVAL;
+
+	displayid_iter_edid_begin(drm_edid, &iter);
+	displayid_iter_for_each(block, &iter) {
+		const struct displayid_product_id_block *prod_id =
+			(struct displayid_product_id_block *)block;
+
+		if (!displayid_is_product_id_block(&iter, block))
+			continue;
+
+		if (block->num_bytes < sizeof(*prod_id) - sizeof(prod_id->base))
+			continue;
+
+		id->vendor_id[0] = prod_id->vendor_id[0];
+		id->vendor_id[1] = prod_id->vendor_id[1];
+		id->vendor_id[2] = prod_id->vendor_id[2];
+		id->product_code = prod_id->product_code;
+		id->serial_number = prod_id->serial_number;
+		id->week_of_manufacture = prod_id->week_of_manufacture;
+		id->year_of_manufacture = prod_id->year_of_manufacture;
+
+		ret = 0;
+		break;
+	}
+	displayid_iter_end(&iter);
+
+	return ret;
+}
+EXPORT_SYMBOL(drm_edid_get_displayid_product_id);
 
 static void decode_date(struct seq_buf *s, const struct drm_edid_product_id *id)
 {

@@ -157,13 +157,10 @@ static enum drm_connector_status detect_reg(struct hdmi *hdmi)
 	int ret;
 
 	ret = pm_runtime_resume_and_get(&hdmi->pdev->dev);
-	if (ret)
-		goto out;
-
-	hpd_int_status = hdmi_read(hdmi, REG_HDMI_HPD_INT_STATUS);
-
-out:
-	pm_runtime_put(&hdmi->pdev->dev);
+	if (!ret) {
+		hpd_int_status = hdmi_read(hdmi, REG_HDMI_HPD_INT_STATUS);
+		pm_runtime_put(&hdmi->pdev->dev);
+	}
 
 	return (hpd_int_status & HDMI_HPD_INT_STATUS_CABLE_DETECTED) ?
 			connector_status_connected : connector_status_disconnected;

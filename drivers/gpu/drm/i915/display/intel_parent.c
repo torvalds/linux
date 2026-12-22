@@ -451,6 +451,11 @@ bool intel_parent_has_fenced_regions(struct intel_display *display)
 	return display->parent->has_fenced_regions && display->parent->has_fenced_regions(display->drm);
 }
 
+void __iomem *intel_parent_mmio_regs(struct intel_display *display)
+{
+	return display->parent->mmio_regs(display->drm);
+}
+
 void intel_parent_transient_data_flush(struct intel_display *display)
 {
 	if (display->parent->transient_data_flush)

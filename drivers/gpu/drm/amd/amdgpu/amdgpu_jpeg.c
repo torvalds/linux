@@ -501,6 +501,7 @@ int amdgpu_jpeg_reg_dump_init(struct amdgpu_device *adev,
 static void amdgpu_jpeg_reg_dump_fini(struct amdgpu_device *adev)
 {
 	kfree(adev->jpeg.ip_dump);
+	adev->jpeg.ip_dump = NULL;
 	adev->jpeg.reg_list = NULL;
 	adev->jpeg.reg_count = 0;
 }
@@ -610,6 +611,12 @@ int amdgpu_jpeg_dec_parse_cs(struct amdgpu_cs_parser *parser,
 		case PACKETJ_TYPE3:
 			if (cond != PACKETJ_CONDITION_CHECK3 ||
 			    !amdgpu_jpeg_reg_valid(reg)) {
+				dev_err(adev->dev, "Invalid packet [0x%08x]!\n", ib->ptr[i]);
+				return -EINVAL;
+			}
+			break;
+		case PACKETJ_TYPE4:
+			if (!amdgpu_jpeg_reg_valid(reg)) {
 				dev_err(adev->dev, "Invalid packet [0x%08x]!\n", ib->ptr[i]);
 				return -EINVAL;
 			}

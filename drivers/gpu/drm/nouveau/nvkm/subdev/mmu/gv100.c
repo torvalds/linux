@@ -42,3 +42,20 @@ gv100_mmu_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst,
 {
 	return nvkm_mmu_new_(&gv100_mmu, device, type, inst, pmmu);
 }
+
+static const struct nvkm_mmu_func
+gv11b_mmu = {
+	.dma_bits = 38,
+	.mmu = {{ -1, -1, NVIF_CLASS_MMU_GF100}},
+	.mem = {{ -1, -1, NVIF_CLASS_MEM_GF100}, .umap = gf100_mem_map },
+	.vmm = {{ -1,  0, NVIF_CLASS_VMM_GP100}, gv100_vmm_new },
+	.kind = gm200_mmu_kind,
+	.kind_sys = true,
+};
+
+int
+gv11b_mmu_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst,
+	      struct nvkm_mmu **pmmu)
+{
+	return nvkm_mmu_new_(&gv11b_mmu, device, type, inst, pmmu);
+}

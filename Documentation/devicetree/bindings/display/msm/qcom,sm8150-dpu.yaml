@@ -14,8 +14,12 @@ $ref: /schemas/display/msm/dpu-common.yaml#
 properties:
   compatible:
     enum:
+      - qcom,sm7250-dpu
       - qcom,sm8150-dpu
       - qcom,sm8250-dpu
+
+  power-domains:
+    maxItems: 1
 
   reg:
     items:

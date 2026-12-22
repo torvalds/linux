@@ -47,6 +47,7 @@ int gp102_acr_wpr_parse(struct nvkm_acr *);
 u32 gp102_acr_wpr_layout(struct nvkm_acr *);
 int gp102_acr_wpr_alloc(struct nvkm_acr *, u32 wpr_size);
 int gp102_acr_wpr_build(struct nvkm_acr *, struct nvkm_acr_lsf *);
+int gp102_acr_wpr_build_(struct nvkm_acr *, struct nvkm_acr_lsf *, enum nvkm_acr_lsf_id);
 int gp102_acr_wpr_build_lsb(struct nvkm_acr *, struct nvkm_acr_lsfw *);
 int gp102_acr_wpr_patch(struct nvkm_acr *, s64);
 

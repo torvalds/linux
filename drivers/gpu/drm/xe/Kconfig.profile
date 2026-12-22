@@ -74,3 +74,30 @@ config DRM_XE_ENABLE_SCHEDTIMEOUT_LIMIT
 	  to apply to applicable user. For elevated user, all above MIN
 	  and MAX values will apply when this configuration is enable to
 	  apply limitation. By default limitation is applied.
+
+config DRM_XE_SHRINKER_NON_PURGEABLE_SEEKS
+	int "Default seeks value of the non-purgeable bo shrinker"
+	default 8
+	range 1 64
+	help
+	  Default for the per-device shrinker_non_purgeable_seeks sysfs
+	  attribute. This is the cost, as reported to the core shrinker, of
+	  recreating non-purgeable buffer objects relative to purgeable
+	  ones, which use DEFAULT_SEEKS (2). Higher values reduce memory
+	  reclaim pressure on non-purgeable buffer objects, which need
+	  GPU idling and writeback to be reclaimed, in favour of purgeable
+	  ones and other kernel caches.
+
+config DRM_XE_SHRINKER_MIN_AGE_MS
+	int "Default minimum BO age before shrinker backup (ms)"
+	default 0
+	range 0 1000000
+	help
+	  Default for the per-device shrinker_min_age_ms sysfs attribute. The
+	  shrinker won't back up a BO that was moved into TT, or bumped on the
+	  LRU by an exec, less than this many milliseconds ago. BOs already
+	  evicted to system memory are not part of a working set and are
+	  never protected. This applies at every reclaim priority: a working
+	  set kept younger than this is never backed up and can cause OOM.
+	  Only set if that risk is preferred over thrashing a hot working
+	  set. 0 disables.

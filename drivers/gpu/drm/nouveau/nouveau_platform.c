@@ -59,17 +59,20 @@ static SIMPLE_DEV_PM_OPS(nouveau_pm_ops, nouveau_platform_suspend,
 
 #if IS_ENABLED(CONFIG_OF)
 static const struct nvkm_device_tegra_func gk20a_platform_data = {
+	.dma_bits = 34,
 	.iommu_bit = 34,
 	.require_vdd = true,
 };
 
 static const struct nvkm_device_tegra_func gm20b_platform_data = {
+	.dma_bits = 34,
 	.iommu_bit = 34,
 	.require_vdd = true,
 	.require_ref_clk = true,
 };
 
 static const struct nvkm_device_tegra_func gp10b_platform_data = {
+	.dma_bits = 36,
 	.iommu_bit = 36,
 	/* power provided by generic PM domains */
 	.require_vdd = false,

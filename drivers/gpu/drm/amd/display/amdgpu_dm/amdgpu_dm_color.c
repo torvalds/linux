@@ -534,6 +534,21 @@ void __drm_lut_to_dc_gamma(const struct drm_color_lut *lut,
 }
 EXPORT_IF_KUNIT(__drm_lut_to_dc_gamma);
 
+/*
+ * Convert a 32-bit DRM LUT value to S31.32 fixed point, i.e. v / 0xFFFFFFFF.
+ *
+ * Bit-exact replacement for dc_fixpt_from_fraction(v, MAX_DRM_LUT32_VALUE),
+ * which does a 64-bit division plus a 32-iteration long division per value.
+ * With d = 2^32 - 1:  v * 2^32 / d = v + v / d,  and v / d is in [0, 1], so
+ * the rounded result is v + 1 when v / d >= 1/2, i.e. when v >= 2^31.
+ */
+static inline struct fixed31_32 __drm_lut32_value_to_fixpt(u32 v)
+{
+	struct fixed31_32 res = { .value = (long long)v + (v >= 0x80000000u) };
+
+	return res;
+}
+
 /**
  * __drm_lut32_to_dc_gamma - convert the drm_color_lut to dc_gamma.
  * @lut: DRM lookup table for color conversion
@@ -547,9 +562,9 @@ void __drm_lut32_to_dc_gamma(const struct drm_color_lut32 *lut, struct dc_gamma 
 	int i;
 
 	for (i = 0; i < MAX_COLOR_LUT_ENTRIES; i++) {
-		gamma->entries.red[i] = dc_fixpt_from_fraction(lut[i].red, MAX_DRM_LUT32_VALUE);
-		gamma->entries.green[i] = dc_fixpt_from_fraction(lut[i].green, MAX_DRM_LUT32_VALUE);
-		gamma->entries.blue[i] = dc_fixpt_from_fraction(lut[i].blue, MAX_DRM_LUT32_VALUE);
+		gamma->entries.red[i] = __drm_lut32_value_to_fixpt(lut[i].red);
+		gamma->entries.green[i] = __drm_lut32_value_to_fixpt(lut[i].green);
+		gamma->entries.blue[i] = __drm_lut32_value_to_fixpt(lut[i].blue);
 	}
 }
 EXPORT_IF_KUNIT(__drm_lut32_to_dc_gamma);
@@ -1525,7 +1540,7 @@ __set_dm_plane_degamma(struct drm_plane_state *plane_state,
 				     degamma_lut, degamma_size);
 		if (ret)
 			return ret;
-       } else {
+	} else {
 	       /* Check if format requires post-scale color processing (subsampled formats) */
 		is_subsampled_format = (dc_plane_state->format >= SURFACE_PIXEL_FORMAT_VIDEO_BEGIN &&
 					dc_plane_state->format < SURFACE_PIXEL_FORMAT_SUBSAMPLE_END);

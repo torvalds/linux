@@ -516,4 +516,10 @@ enum dc_status dcn42b_validate_bandwidth(struct dc *dc,
 
 void dcn42b_prepare_mcache_programming(struct dc *dc, struct dc_state *context);
 
+struct pipe_ctx *dcn42b_acquire_free_pipe_as_secondary_opp_head(
+		const struct dc_state *cur_ctx,
+		struct dc_state *new_ctx,
+		const struct resource_pool *pool,
+		const struct pipe_ctx *otg_master);
+
 #endif /* _DCN42B_RESOURCE_H_ */

@@ -12,6 +12,8 @@ struct gf100_barN {
 struct gf100_bar {
 	struct nvkm_bar base;
 	bool bar2_halve;
+	/* GPU-only BAR2 size in bytes. Zero selects the PCI resource. */
+	u64 virtual_bar2_size;
 	struct gf100_barN bar[2];
 };
 

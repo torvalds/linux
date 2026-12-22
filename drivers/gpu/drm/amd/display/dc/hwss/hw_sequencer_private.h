@@ -74,6 +74,8 @@ struct tg_color;
 struct output_pixel_processor;
 struct mpcc_blnd_cfg;
 struct rmcm;
+struct dc_transfer_func;
+struct dc_3dlut;
 
 struct hwseq_private_funcs {
 
@@ -135,6 +137,9 @@ struct hwseq_private_funcs {
 			struct dce_hwseq *hws,
 			unsigned int dpp_inst,
 			bool clock_on);
+	bool (*is_dpp_root_clock_control_supported)(
+			bool root_clock_optimization_dpp,
+			bool clock_on);
 	void (*dpstream_root_clock_control)(
 			struct dce_hwseq *hws,
 			unsigned int dpp_inst,
@@ -147,11 +152,14 @@ struct hwseq_private_funcs {
 			unsigned int phy_inst,
 			bool clock_on);
 	void (*dpp_pg_control)(struct dce_hwseq *hws,
-			unsigned int dpp_inst,
-			bool power_on);
+			struct dpp *dpp,
+			bool power_on,
+			bool disable_power_gate);
 	void (*hubp_pg_control)(struct dce_hwseq *hws,
 			unsigned int hubp_inst,
-			bool power_on);
+			bool power_on,
+			bool disable_power_gate,
+			bool ignore_pg);
 	void (*dsc_pg_control)(struct dce_hwseq *hws,
 			unsigned int dsc_inst,
 			bool power_on);
@@ -187,19 +195,21 @@ struct hwseq_private_funcs {
 	bool (*wait_for_blank_complete)(struct output_pixel_processor *opp);
 	void (*dccg_init)(struct dce_hwseq *hws);
 	bool (*set_blend_lut)(struct dpp *dpp,
-			struct dc_plane_state *plane_state);
+			const struct dc_transfer_func *blend_func);
 	bool (*set_shaper_3dlut)(struct dpp *dpp,
-			struct dc_plane_state *plane_state);
-	bool (*set_mcm_luts)(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
-			struct hubp *primary_hubp, struct mpc *mpc, int mpcc_id,
-			struct dc_stream_state *stream,
-			struct dc_plane_state *plane_state);
-	bool (*set_rmcm_luts)(struct set_input_transfer_func_params *params);
+			const struct dc_transfer_func *shaper_func,
+			const struct dc_3dlut *lut3d_func);
+	bool (*set_mcm_luts)(const struct set_mcm_luts_params *params);
+	bool (*set_rmcm_luts)(const struct set_rmcm_luts_params *params);
 	void (*disable_mcm_luts)(struct mpc *mpc, int mpcc_id);
-	void (*disable_rmcm_luts)(struct dc *dc, struct rmcm *rmcm, struct hubp *hubp, int mpcc_id);
+	void (*disable_rmcm_luts)(struct rmcm **rmcm_pool, int rmcm_count,
+			struct rmcm *rmcm, struct hubp *hubp, int mpcc_id);
 	void (*PLAT_58856_wa)(struct dc_state *context,
 			struct pipe_ctx *pipe_ctx);
 	void (*setup_hpo_hw_control)(const struct dce_hwseq *hws, bool enable);
+	void (*init_odm_mem_power)(struct dce_hwseq *hws);
+	void (*power_down_vga_mem)(struct dce_hwseq *hws);
+	void (*dcfclk_gating_control)(struct dce_hwseq *hws, bool enable);
 	void (*enable_plane)(struct dc *dc, struct pipe_ctx *pipe_ctx,
 			       struct dc_state *context);
 	void (*program_mall_pipe_config)(struct dc *dc, struct dc_state *context);
@@ -225,7 +235,9 @@ struct hwseq_private_funcs {
 			struct hubp *primary_hubp);
 	void (*wait_for_pipe_update_if_needed)(struct dc *dc, struct pipe_ctx *pipe_ctx, bool is_surface_update_only);
 	void (*set_wait_for_update_needed_for_pipe)(struct dc *dc, struct pipe_ctx *pipe_ctx);
-	void (*dc_ip_request_cntl)(struct dc *dc, bool enable);
+	void (*dc_ip_request_cntl)(struct dce_hwseq *hws, bool enable);
+	void (*dc_ip_request_status)(struct dce_hwseq *hws);
+	bool (*pg_needs_ip_request)(const struct dc *dc);
 	void (*program_cm_hist)(struct dc *dc,
 		struct pipe_ctx *pipe_ctx,
 		const struct dc_plane_state *plane_state);
@@ -242,6 +254,9 @@ struct dce_hwseq {
 	struct dce_hwseq_wa wa;
 	struct hwseq_wa_state wa_state;
 	struct hwseq_private_funcs funcs;
+
+	/* Set by dc_ip_request_status(), cleared by the closing dc_ip_request_cntl(). */
+	bool ip_request_already_enabled;
 
 	PHYSICAL_ADDRESS_LOC fb_base;
 	PHYSICAL_ADDRESS_LOC fb_top;

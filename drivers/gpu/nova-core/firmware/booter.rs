@@ -10,6 +10,7 @@ use core::marker::PhantomData;
 use kernel::{
     device,
     dma::Coherent,
+    num::casts::IntoSafeCast,
     prelude::*, //
 };
 
@@ -18,9 +19,11 @@ use crate::{
         sec2::Sec2,
         Falcon,
         FalconBromParams,
-        FalconDmaLoadTarget,
-        FalconDmaLoadable,
-        FalconFirmware, //
+        FalconDmemSegment,
+        FalconFirmware,
+        FalconImage,
+        FalconImemSegment,
+        FalconSegmentSource, //
     },
     firmware::{
         tlv::{
@@ -33,7 +36,6 @@ use crate::{
         Unsigned, //
     },
     gpu::Chipset,
-    num::IntoSafeCast,
 };
 
 /// Signature for Booter firmware. Their size is encoded into the header and not known a compile
@@ -48,15 +50,21 @@ impl<'a> AsRef<[u8]> for BooterSignature<'a> {
 
 impl<'a> FirmwareSignature<BooterFirmware> for BooterSignature<'a> {}
 
+/// Offset and size in bytes of a section of the Booter image.
+struct BooterSection {
+    offset: u32,
+    size: u32,
+}
+
 /// The `Booter` loader firmware, responsible for loading the GSP.
 pub(crate) struct BooterFirmware {
-    // Load parameters for Secure `IMEM` falcon memory.
-    imem_sec_load_target: FalconDmaLoadTarget,
-    // Load parameters for Non-Secure `IMEM` falcon memory,
+    // Section of the image to load into secure `IMEM` falcon memory.
+    imem_sec: BooterSection,
+    // Section of the image to load into non-secure `IMEM` falcon memory,
     // used only on Turing and GA100
-    imem_ns_load_target: Option<FalconDmaLoadTarget>,
-    // Load parameters for `DMEM` falcon memory.
-    dmem_load_target: FalconDmaLoadTarget,
+    imem_ns: Option<BooterSection>,
+    // Section of the image to load into `DMEM` falcon memory.
+    dmem: BooterSection,
     // BROM falcon parameters.
     brom_params: FalconBromParams,
     // Device-mapped firmware image.
@@ -148,30 +156,20 @@ impl BooterFirmware {
         // GA102+.  The extraction of the IMEM sections differs between the two
         // versions.  Unfortunately, the file names are the same, and the headers
         // don't indicate the versions.  The only way to differentiate is by the Chipset.
-        let (imem_sec_dst_start, imem_ns_load_target) = if chipset <= Chipset::GA100 {
-            (
-                app0_code_offset,
-                Some(FalconDmaLoadTarget {
-                    src_start: 0,
-                    dst_start: os_code_offset,
-                    len: os_code_size,
-                }),
-            )
-        } else {
-            (0, None)
-        };
+        let imem_ns = (chipset <= Chipset::GA100).then_some(BooterSection {
+            offset: os_code_offset,
+            size: os_code_size,
+        });
 
         Ok(Self {
-            imem_sec_load_target: FalconDmaLoadTarget {
-                src_start: app0_code_offset,
-                dst_start: imem_sec_dst_start,
-                len: app0_code_size,
+            imem_sec: BooterSection {
+                offset: app0_code_offset,
+                size: app0_code_size,
             },
-            imem_ns_load_target,
-            dmem_load_target: FalconDmaLoadTarget {
-                src_start: os_data_offset,
-                dst_start: 0,
-                len: os_data_size,
+            imem_ns,
+            dmem: BooterSection {
+                offset: os_data_offset,
+                size: os_data_size,
             },
             brom_params,
             ucode: ucode_signed,
@@ -189,9 +187,9 @@ impl BooterFirmware {
         wpr_meta: &Coherent<'_, T>,
     ) -> Result {
         sec2_falcon.reset()?;
-        sec2_falcon.load(self)?;
         let wpr_dma_address = wpr_meta.dma_address();
         let (mbox0, mbox1) = sec2_falcon.boot(
+            self,
             Some(wpr_dma_address as u32),
             Some((wpr_dma_address >> 32) as u32),
         )?;
@@ -206,36 +204,50 @@ impl BooterFirmware {
     }
 }
 
-impl FalconDmaLoadable for BooterFirmware {
-    fn as_slice(&self) -> &[u8] {
-        self.ucode.0.as_slice()
-    }
-
-    fn imem_sec_load_params(&self) -> FalconDmaLoadTarget {
-        self.imem_sec_load_target.clone()
-    }
-
-    fn imem_ns_load_params(&self) -> Option<FalconDmaLoadTarget> {
-        self.imem_ns_load_target.clone()
-    }
-
-    fn dmem_load_params(&self) -> FalconDmaLoadTarget {
-        self.dmem_load_target.clone()
-    }
-}
-
 impl FalconFirmware for BooterFirmware {
     type Target = Sec2;
+
+    fn image(&self) -> Result<FalconImage<'_>> {
+        // Booter code runs at the virtual address equal to its offset in the
+        // image.
+        let imem = |section: &BooterSection, dst_start| {
+            Ok::<_, Error>(FalconImemSegment {
+                source: FalconSegmentSource::Sysmem(
+                    self.ucode.bytes(section.offset, section.size)?,
+                ),
+                dst_start,
+                va: section.offset,
+            })
+        };
+
+        // With the non-secure code, both code sections are loaded at their
+        // offsets in the image. Without it, the secure code is loaded at the
+        // start of `IMEM`.
+        let (imem_ns, imem_sec_dst_start) = match &self.imem_ns {
+            Some(ns) => (Some(imem(ns, ns.offset)?), self.imem_sec.offset),
+            None => (None, 0),
+        };
+
+        Ok(FalconImage {
+            imem_ns,
+            imem_sec: Some(imem(&self.imem_sec, imem_sec_dst_start)?),
+            dmem: FalconDmemSegment {
+                source: FalconSegmentSource::Sysmem(
+                    self.ucode.bytes(self.dmem.offset, self.dmem.size)?,
+                ),
+                dst_start: 0,
+                va: None,
+            },
+        })
+    }
 
     fn brom_params(&self) -> FalconBromParams {
         self.brom_params.clone()
     }
 
     fn boot_addr(&self) -> u32 {
-        if let Some(ns_target) = &self.imem_ns_load_target {
-            ns_target.dst_start
-        } else {
-            self.imem_sec_load_target.src_start
-        }
+        // Execution starts in the non-secure code if it is loaded, else in the
+        // secure code.
+        self.imem_ns.as_ref().unwrap_or(&self.imem_sec).offset
     }
 }

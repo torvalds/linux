@@ -136,6 +136,28 @@ static int msm_edp_bridge_atomic_check(struct drm_bridge *drm_bridge,
 	return 0;
 }
 
+static void msm_edp_bridge_atomic_pre_enable(struct drm_bridge *drm_bridge,
+					     struct drm_atomic_commit *state)
+{
+	struct drm_crtc *crtc;
+	struct drm_crtc_state *old_crtc_state;
+
+	/*
+	 * When exiting PSR, msm_edp_bridge_atomic_enable() skips the full
+	 * enable sequence, just like msm_edp_bridge_atomic_post_disable()
+	 * skipped the full disable sequence when entering it. The link is
+	 * still up and the mode is unchanged, so skip the pre-enable step too.
+	 */
+	crtc = drm_atomic_get_new_crtc_for_encoder(state, drm_bridge->encoder);
+	if (crtc) {
+		old_crtc_state = drm_atomic_get_old_crtc_state(state, crtc);
+		if (old_crtc_state && old_crtc_state->self_refresh_active)
+			return;
+	}
+
+	msm_dp_bridge_atomic_pre_enable(drm_bridge, state);
+}
+
 static void msm_edp_bridge_atomic_enable(struct drm_bridge *drm_bridge,
 					 struct drm_atomic_commit *state)
 {
@@ -249,11 +271,6 @@ static enum drm_mode_status msm_edp_bridge_mode_valid(struct drm_bridge *bridge,
 
 	dp = to_dp_bridge(bridge)->msm_dp_display;
 
-	if (!dp || !mode_pclk_khz || !dp->connector) {
-		DRM_ERROR("invalid params\n");
-		return -EINVAL;
-	}
-
 	if (msm_dp_wide_bus_available(dp))
 		mode_pclk_khz /= 2;
 
@@ -276,7 +293,7 @@ static void msm_edp_bridge_debugfs_init(struct drm_bridge *bridge, struct dentry
 }
 
 static const struct drm_bridge_funcs msm_edp_bridge_ops = {
-	.atomic_pre_enable = msm_dp_bridge_atomic_pre_enable,
+	.atomic_pre_enable = msm_edp_bridge_atomic_pre_enable,
 	.atomic_enable = msm_edp_bridge_atomic_enable,
 	.atomic_disable = msm_edp_bridge_atomic_disable,
 	.atomic_post_disable = msm_edp_bridge_atomic_post_disable,

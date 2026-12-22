@@ -125,7 +125,7 @@ static bool amdgpu_read_bios_from_vram(struct amdgpu_device *adev)
 	 * the vbios image is put at a dynamic offset of VRAM in the VF.
 	 * If dynamic critical region is disabled, follow the existing logic as on baremetal.
 	 */
-	if (amdgpu_sriov_vf(adev) && adev->virt.is_dynamic_crit_regn_enabled) {
+	if (amdgpu_sriov_vf(adev) && adev->virt.xchg.dynamic) {
 		if (amdgpu_virt_get_dynamic_data_info(adev,
 				AMD_SRIOV_MSG_VBIOS_IMG_TABLE_ID, adev->bios, &size)) {
 			amdgpu_bios_release(adev);
@@ -174,7 +174,7 @@ static bool amdgpu_read_bios_from_spm(struct amdgpu_device *adev)
 	 * the vbios image is put at a dynamic offset of VRAM in the VF.
 	 * If dynamic critical region is disabled, read it from SPM.
 	 */
-	if (amdgpu_sriov_vf(adev) && adev->virt.is_dynamic_crit_regn_enabled) {
+	if (amdgpu_sriov_vf(adev) && adev->virt.xchg.dynamic) {
 		if (amdgpu_virt_get_dynamic_data_info(adev,
 						      AMD_SRIOV_MSG_VBIOS_IMG_TABLE_ID,
 						      adev->bios, &size)) {

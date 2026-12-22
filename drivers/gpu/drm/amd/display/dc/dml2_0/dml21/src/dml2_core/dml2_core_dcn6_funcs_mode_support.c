@@ -126,7 +126,8 @@ bool dcn6_ms_check_scaler_support(
 	for (k = 0; k < display_cfg->num_planes; k++) {
 		plane = &display_cfg->plane_descriptors[k];
 		if (plane->composition.scaler_info.enabled == false
-				&& (dml2_core_utils_is_420(plane->pixel_format) || dml2_core_utils_is_422_planar(plane->pixel_format) || dml2_core_utils_is_422_packed(plane->pixel_format)
+			&& (((dml2_core_utils_is_420(plane->pixel_format) || dml2_core_utils_is_422_planar(plane->pixel_format)
+					|| dml2_core_utils_is_422_packed(plane->pixel_format)) && plane->composition.scaler_info.upsp_enabled == false)
 						|| plane->composition.scaler_info.plane0.h_ratio != 1.0
 						|| plane->composition.scaler_info.plane0.h_taps != 1.0
 						|| plane->composition.scaler_info.plane0.v_ratio != 1.0
@@ -328,7 +329,7 @@ void dcn6_ms_calculate_writeback_bandwidth(
 		}
 	}
 
-	DML_LOG_DEBUG_2D_ARRAY_DOUBLE(outputs->WriteBandwidth, display_cfg->num_planes, DML2_MAX_WRITEBACK);;
+	DML_LOG_DEBUG_2D_ARRAY_DOUBLE(outputs->WriteBandwidth, display_cfg->num_planes, DML2_MAX_WRITEBACK);
 	DML_LOG_FUNC_EXIT();
 }
 
@@ -859,7 +860,6 @@ void dcn6_ms_calculate_odm_mode(
 {
 	const struct dml2_display_cfg *display_cfg = ctx->display_cfg;
 	const struct dml2_core_ip_params *ip = ctx->ip;
-	const struct dml2_utm_soc_bb *soc_bb = ctx->soc_bb;
 	struct dml2_core_internal_mode_support *inputs = states;
 	struct dml2_core_internal_mode_support *outputs = states;
 	const struct dml2_stream_parameters *stream;
@@ -879,7 +879,7 @@ void dcn6_ms_calculate_odm_mode(
 				stream->output.output_format,
 				stream->output.output_encoder,
 				stream->overrides.odm_mode,
-				((double) soc_bb->max_dispclk_khz / 1000),
+				ctx->clock_adjuster->max_dispclk_mhz,
 				inputs->RequiresDSC[k], // DSCEnable
 				totalNumberOfActiveDPP,
 				ip->max_num_dpp,
@@ -1017,6 +1017,7 @@ static void dcn6_ms_calculate_num_of_dpp_required(
 				outputs->NoOfDPP[k] = 2;
 			}
 		}
+		outputs->effective_number_of_dpp[k] = outputs->NoOfDPP[k];
 		DML_LOG_VERBOSE("DML::%s: k=%d, NoOfDPP = %d\n", __func__, k,
 			outputs->NoOfDPP[k]);
 	}
@@ -1174,7 +1175,7 @@ bool dcn6_ms_check_dispclk_and_dppclk_support(
 	struct dml2_core_internal_mode_support *outputs = states;
 
 	DML_LOG_FUNC_ENTER();
-	outputs->support.DISPCLK_DPPCLK_Support = (inputs->RequiredDISPCLK <= ((double) soc_bb->max_dispclk_khz / 1000))
+	outputs->support.DISPCLK_DPPCLK_Support = (inputs->RequiredDISPCLK <= ctx->clock_adjuster->max_adjusted_dispclk_mhz)
 			&& (inputs->GlobalDPPCLK <= ((double) soc_bb->max_dppclk_khz / 1000));
 
 	DML_LOG_DEBUG_BOOL(outputs->support.DISPCLK_DPPCLK_Support);
@@ -1515,13 +1516,30 @@ bool dcn6_ms_check_dscclk_support(
 	const struct dml2_utm_soc_bb *soc_bb = ctx->soc_bb;
 
 	DML_LOG_FUNC_ENTER();
-	for (k = 0; k < display_cfg->num_planes; k++)
+	for (k = 0; k < display_cfg->num_planes; k++) {
 		if (inputs->required_dscclk_freq_mhz[k] > (double) soc_bb->max_dscclk_khz / 1000) {
 			outputs->support.DSCCLKRequiredMoreThanSupported = true;
 			DML_LOG_VERBOSE("DML::%s: k=%u, DSCCLKRequiredMoreThanSupported = %u\n",
 					__func__, k, outputs->support.DSCCLKRequiredMoreThanSupported);
 			break;
 		}
+
+		unsigned int num_dsc_units;
+
+		if (inputs->ODMMode[k] == dml2_odm_mode_combine_4to1)
+			num_dsc_units = 4;
+		else if (inputs->ODMMode[k] == dml2_odm_mode_combine_3to1)
+			num_dsc_units = 3;
+		else if (inputs->ODMMode[k] == dml2_odm_mode_combine_2to1)
+			num_dsc_units = 2;
+		else
+			num_dsc_units = 1;
+
+		if (inputs->required_dscclk_freq_mhz[k] > ((double)soc_bb->dprefclk_mhz / 5.0) &&
+				(inputs->support.NumberOfDSCSlices[k] / num_dsc_units) == 1) {
+			outputs->support.DSCCLKRequiredMoreThanSupported = true;
+		}
+	}
 
 	DML_LOG_DEBUG_BOOL(outputs->support.DSCCLKRequiredMoreThanSupported);
 	DML_LOG_FUNC_EXIT();
@@ -2187,7 +2205,7 @@ void dcn6_ms_calculate_min_dcfclk_deepsleep_clock(
 			inputs->BytePerPixelC,
 			inputs->SwathWidthY,
 			inputs->SwathWidthC,
-			inputs->NoOfDPP,
+			inputs->effective_number_of_dpp,
 			inputs->PSCL_FACTOR,
 			inputs->PSCL_FACTOR_CHROMA,
 			inputs->RequiredDPPCLK,
@@ -2379,6 +2397,7 @@ void dcn6_ms_calculate_max_vstartup(
 	struct dml2_core_internal_mode_support *outputs = states;
 	const struct dml2_display_cfg *display_cfg = ctx->display_cfg;
 	const struct dml2_core_ip_params *ip = ctx->ip;
+	const struct dml2_utm_soc_bb *soc_bb = ctx->soc_bb;
 	unsigned int k, stream_index;
 	const struct dml2_stream_parameters *stream;
 
@@ -2389,11 +2408,11 @@ void dcn6_ms_calculate_max_vstartup(
 		stream = &display_cfg->stream_descriptors[stream_index];
 		outputs->MaximumVStartup[k] = get_calcs(ctx)->calculate_max_vstartup(
 				ip->ptoi_supported,
+				ip->alt_channel_supported,
 				ip->vblank_nom_default_us,
 				&stream->timing,
-				display_cfg->plane_descriptors[k].overrides.uclk_pstate_change_strategy,
 				inputs->WritebackDelayTime[k],
-				inputs->svp0_dst_lines[stream_index] + inputs->svp1_dst_lines[stream_index]);
+				soc_bb->power_management_parameters.dram_clk_change_blackout_us);
 		outputs->MaxVStartupLines[k] = outputs->MaximumVStartup[k];
 	}
 	DML_LOG_VERBOSE("DML::%s: k=%u, MaximumVStartup = %u\n", __func__, k, outputs->MaximumVStartup[k]);
@@ -2646,7 +2665,7 @@ void dcn6_ms_calculate_hostvm_inefficiency_factor(
 			ip->remote_iommu_outstanding_translations,
 			soc_bb->max_outstanding_reqs,
 			1.0,
-			0.5);
+			soc_bb->hostvm_inefficiency_fraction);
 
 	DML_LOG_DEBUG_DOUBLE(outputs->HostVMInefficiencyFactorPrefetch);
 	DML_LOG_DEBUG_DOUBLE(outputs->HostVMInefficiencyFactor);
@@ -2724,7 +2743,7 @@ void dcn6_ms_calculate_urgent_latency(
 			ip->pixel_chunk_size_kbytes,
 			inputs->min_available_urgent_bandwidth_MBps,
 			display_cfg->num_planes,
-			inputs->NoOfDPP,
+			inputs->effective_number_of_dpp,
 			inputs->dpte_group_bytes,
 			inputs->tdlut_bytes_per_group,
 			inputs->HostVMInefficiencyFactor,
@@ -3416,6 +3435,9 @@ bool dcn6_ms_check_mode_support(
 		goto fail;
 	if (inputs->support.dcfclk_support == false)
 		goto fail;
+	// it is better to increase the state than to clamp dcfclk deep sleep to dcfclk, so we check if the dcfclk deep sleep is less than or equal to dcfclk
+	if (inputs->support.dcfclk_deep_sleep_support == false)
+		goto fail;
 	if (inputs->support.qos_bandwidth_support == false)
 		goto fail;
 	if (inputs->support.global_dram_clock_change_supported == false)
@@ -3661,12 +3683,17 @@ bool dcn6_ms_check_dcfclk_support(
 			&& inputs->DCFCLK <= soc_bb->max_dcfclk_khz / 1000.0
 			&& inputs->DCFCLK >= soc_bb->min_dcfclk_khz / 1000.0;
 
+	// it is better to increase the state than to clamp dcfclk deep sleep to dcfclk, so we check if the dcfclk deep sleep is less than or equal to dcfclk
+	outputs->support.dcfclk_deep_sleep_support = inputs->dcfclk_deepsleep <= inputs->DCFCLK;
+
 	DML_LOG_VERBOSE("outputs->support.dcfclk_support = %s\n", outputs->support.dcfclk_support ? "true" : "false");
+	DML_LOG_VERBOSE("outputs->support.dcfclk_deepsleep_support = %s\n", outputs->support.dcfclk_deep_sleep_support ? "true" : "false");
 
 	DML_LOG_DEBUG_BOOL(outputs->support.dcfclk_support);
+	DML_LOG_DEBUG_BOOL(outputs->support.dcfclk_deep_sleep_support);
 	DML_LOG_FUNC_EXIT();
 
-	return outputs->support.dcfclk_support;
+	return outputs->support.dcfclk_support && outputs->support.dcfclk_deep_sleep_support;
 }
 
 void dcn6_ms_check_alternate_channel_size_support(
@@ -3755,7 +3782,7 @@ void dcn6_ms_calculate_watermarks(
 	//CalculateWatermarks_params->LBBitPerPixel = 57; // FIXME_STAGE2, need a new ip param?
 	p->SwathWidthY = inputs->SwathWidthY;
 	p->SwathWidthC = inputs->SwathWidthC;
-	p->DPPPerSurface = inputs->NoOfDPP;
+	p->DPPPerSurface = inputs->effective_number_of_dpp;
 	p->BytePerPixelDETY = inputs->BytePerPixelInDETY;
 	p->BytePerPixelDETC = inputs->BytePerPixelInDETC;
 	p->DSTXAfterScaler = inputs->DSTXAfterScaler;
@@ -3819,6 +3846,7 @@ void dcn6_ms_calculate_pstate_schedule_windows(
 	struct dml2_core_calcs_mode_support_locals *dummies = ctx->dummies;
 	unsigned int *v_blank_start = dummies->dummy_integer_array[0];
 	unsigned int *v_blank_end = dummies->dummy_integer_array[1];
+	unsigned int *v_total = dummies->dummy_integer_array[2];
 	double *otg_vline_time_us = dummies->dummy_double_array[0];
 	double *reserved_vblank_us = dummies->dummy_double_array[1];
 	const struct dml2_plane_parameters *plane = NULL;
@@ -3831,6 +3859,7 @@ void dcn6_ms_calculate_pstate_schedule_windows(
 		stream = &display_cfg->stream_descriptors[plane->stream_index];
 		v_blank_start[k] = stream->timing.v_blank_end + stream->timing.v_active;
 		v_blank_end[k] = stream->timing.v_blank_end;
+		v_total[k] = stream->timing.v_total;
 		otg_vline_time_us[k] = (double)stream->timing.h_total / stream->timing.pixel_clock_khz * 1000.0;
 		reserved_vblank_us[k] = plane->overrides.reserved_vblank_time_ns / 1000.0;
 	}
@@ -3841,6 +3870,8 @@ void dcn6_ms_calculate_pstate_schedule_windows(
 			display_cfg->num_planes,
 			v_blank_start,
 			v_blank_end,
+			inputs->MaxVStartupLines,
+			v_total,
 			otg_vline_time_us,
 			inputs->pstate_vactive_det_fill_delay_us[dml2_pstate_type_fclk],
 			reserved_vblank_us,
@@ -3856,6 +3887,8 @@ void dcn6_ms_calculate_pstate_schedule_windows(
 			display_cfg->num_planes,
 			v_blank_start,
 			v_blank_end,
+			inputs->MaxVStartupLines,
+			v_total,
 			otg_vline_time_us,
 			inputs->pstate_vactive_det_fill_delay_us[dml2_pstate_type_ppt],
 			reserved_vblank_us,
@@ -3873,6 +3906,8 @@ void dcn6_ms_calculate_pstate_schedule_windows(
 			display_cfg->num_planes,
 			v_blank_start,
 			v_blank_end,
+			inputs->MaxVStartupLines,
+			v_total,
 			otg_vline_time_us,
 			inputs->pstate_vactive_det_fill_delay_us[dml2_pstate_type_temp_read],
 			reserved_vblank_us,
@@ -4255,7 +4290,7 @@ enum dml2_status dml2_core_dcn6_funcs_validate_solution(struct dml2_core_instanc
 	enum dml2_status status = DML2_STATUS_OK;
 	struct dml2_core_calculate_ms_context *calc_ms_ctx = &core->scratch.mode_support_locals.calc_ms_ctx;
 	struct dml2_calculate_mcache_allocation_in_out *calc_mcache_allocation_params =
-			&core->scratch.mode_support_locals.calc_mcache_allocation_params;;
+			&core->scratch.mode_support_locals.calc_mcache_allocation_params;
 	struct dml2_core_internal_display_mode_lib *mode_lib = &core->clean_me_up.mode_lib;
 	unsigned int i;
 

@@ -429,6 +429,8 @@ static void jpeg_v5_0_2_init_jrbc(struct amdgpu_ring *ring)
 
 /**
  * jpeg_v5_0_2_start_sriov - start JPEG block under SRIOV env
+ *
+ * @adev: amdgpu_device pointer
  */
 static int jpeg_v5_0_2_start_sriov(struct amdgpu_device *adev)
 {

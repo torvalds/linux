@@ -15,9 +15,11 @@
 #include <drm/drm_kunit_helpers.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_mode_object.h>
+#include <drm/display/drm_dp_helper.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_modeset_helper_vtables.h>
 #include <drm/drm_property.h>
+#include <drm/display/drm_dp_mst_helper.h>
 #include <linux/hdmi.h>
 #include <linux/i2c.h>
 
@@ -29,6 +31,7 @@
 #include "amdgpu_dm_connector.h"
 #include "amdgpu_dm_backlight.h"
 #include "amdgpu_dm_hdcp.h"
+#include "amdgpu_dm_irq.h"
 #include "amdgpu_dm_psr.h"
 #include "include/grph_object_id.h"
 #include "amdgpu_dm_kunit_test_helpers.h"
@@ -46,7 +49,7 @@ static void dm_test_subconnector_type_none(struct kunit *test)
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.dongle_type = DISPLAY_DONGLE_NONE;
 	KUNIT_EXPECT_EQ(test, (int)get_subconnector_type(link), (int)DRM_MODE_SUBCONNECTOR_Native);
@@ -60,7 +63,7 @@ static void dm_test_subconnector_type_vga(struct kunit *test)
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.dongle_type = DISPLAY_DONGLE_DP_VGA_CONVERTER;
 	KUNIT_EXPECT_EQ(test, (int)get_subconnector_type(link), (int)DRM_MODE_SUBCONNECTOR_VGA);
@@ -74,7 +77,7 @@ static void dm_test_subconnector_type_dvi_converter(struct kunit *test)
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.dongle_type = DISPLAY_DONGLE_DP_DVI_CONVERTER;
 	KUNIT_EXPECT_EQ(test, (int)get_subconnector_type(link), (int)DRM_MODE_SUBCONNECTOR_DVID);
@@ -88,7 +91,7 @@ static void dm_test_subconnector_type_dvi_dongle(struct kunit *test)
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.dongle_type = DISPLAY_DONGLE_DP_DVI_DONGLE;
 	KUNIT_EXPECT_EQ(test, (int)get_subconnector_type(link), (int)DRM_MODE_SUBCONNECTOR_DVID);
@@ -102,7 +105,7 @@ static void dm_test_subconnector_type_hdmi_converter(struct kunit *test)
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.dongle_type = DISPLAY_DONGLE_DP_HDMI_CONVERTER;
 	KUNIT_EXPECT_EQ(test, (int)get_subconnector_type(link), (int)DRM_MODE_SUBCONNECTOR_HDMIA);
@@ -116,7 +119,7 @@ static void dm_test_subconnector_type_hdmi_dongle(struct kunit *test)
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.dongle_type = DISPLAY_DONGLE_DP_HDMI_DONGLE;
 	KUNIT_EXPECT_EQ(test, (int)get_subconnector_type(link), (int)DRM_MODE_SUBCONNECTOR_HDMIA);
@@ -130,7 +133,7 @@ static void dm_test_subconnector_type_mismatched(struct kunit *test)
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.dongle_type = DISPLAY_DONGLE_DP_HDMI_MISMATCHED_DONGLE;
 	KUNIT_EXPECT_EQ(test, (int)get_subconnector_type(link), (int)DRM_MODE_SUBCONNECTOR_Unknown);
@@ -144,7 +147,7 @@ static void dm_test_subconnector_type_default_unknown(struct kunit *test)
 {
 	struct dc_link *link = kunit_kzalloc(test, sizeof(*link), GFP_KERNEL);
 
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, link);
+	KUNIT_ASSERT_NOT_NULL(test, link);
 
 	link->dpcd_caps.dongle_type = (typeof(link->dpcd_caps.dongle_type))0x7f;
 	KUNIT_EXPECT_EQ(test, (int)get_subconnector_type(link), (int)DRM_MODE_SUBCONNECTOR_Unknown);
@@ -887,7 +890,7 @@ static void dm_test_color_depth_from_info_bpc8(struct kunit *test)
 	struct drm_connector *connector;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector);
+	KUNIT_ASSERT_NOT_NULL(test, connector);
 
 	connector->display_info.bpc = 8;
 	KUNIT_EXPECT_EQ(test, (int)amdgpu_dm_convert_color_depth_from_display_info(connector, false, 0),
@@ -903,7 +906,7 @@ static void dm_test_color_depth_from_info_bpc10(struct kunit *test)
 	struct drm_connector *connector;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector);
+	KUNIT_ASSERT_NOT_NULL(test, connector);
 
 	connector->display_info.bpc = 10;
 	KUNIT_EXPECT_EQ(test, (int)amdgpu_dm_convert_color_depth_from_display_info(connector, false, 0),
@@ -920,7 +923,7 @@ static void dm_test_color_depth_from_info_zero_bpc_defaults_888(struct kunit *te
 	struct drm_connector *connector;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector);
+	KUNIT_ASSERT_NOT_NULL(test, connector);
 
 	connector->display_info.bpc = 0;
 	KUNIT_EXPECT_EQ(test, (int)amdgpu_dm_convert_color_depth_from_display_info(connector, false, 0),
@@ -936,7 +939,7 @@ static void dm_test_color_depth_from_info_requested_bpc_caps(struct kunit *test)
 	struct drm_connector *connector;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector);
+	KUNIT_ASSERT_NOT_NULL(test, connector);
 
 	/* Display supports 12bpc but user requests max 10 */
 	connector->display_info.bpc = 12;
@@ -953,7 +956,7 @@ static void dm_test_color_depth_from_info_y420_default(struct kunit *test)
 	struct drm_connector *connector;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector);
+	KUNIT_ASSERT_NOT_NULL(test, connector);
 
 	/* No Y420 DC modes set → 8bpc */
 	KUNIT_EXPECT_EQ(test, (int)amdgpu_dm_convert_color_depth_from_display_info(connector, true, 0),
@@ -969,7 +972,7 @@ static void dm_test_color_depth_from_info_y420_10bpc(struct kunit *test)
 	struct drm_connector *connector;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector);
+	KUNIT_ASSERT_NOT_NULL(test, connector);
 
 	connector->display_info.hdmi.y420_dc_modes = DRM_EDID_YCBCR420_DC_30;
 	KUNIT_EXPECT_EQ(test, (int)amdgpu_dm_convert_color_depth_from_display_info(connector, true, 0),
@@ -985,7 +988,7 @@ static void dm_test_color_depth_from_info_y420_12bpc(struct kunit *test)
 	struct drm_connector *connector;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector);
+	KUNIT_ASSERT_NOT_NULL(test, connector);
 
 	connector->display_info.hdmi.y420_dc_modes = DRM_EDID_YCBCR420_DC_36;
 	KUNIT_EXPECT_EQ(test, (int)amdgpu_dm_convert_color_depth_from_display_info(connector, true, 0),
@@ -1001,7 +1004,7 @@ static void dm_test_color_depth_from_info_y420_16bpc(struct kunit *test)
 	struct drm_connector *connector;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector);
+	KUNIT_ASSERT_NOT_NULL(test, connector);
 
 	connector->display_info.hdmi.y420_dc_modes = DRM_EDID_YCBCR420_DC_48;
 	KUNIT_EXPECT_EQ(test, (int)amdgpu_dm_convert_color_depth_from_display_info(connector, true, 0),
@@ -1017,7 +1020,7 @@ static void dm_test_color_depth_from_info_requested_odd_bpc(struct kunit *test)
 	struct drm_connector *connector;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector);
+	KUNIT_ASSERT_NOT_NULL(test, connector);
 
 	connector->display_info.bpc = 12;
 	KUNIT_EXPECT_EQ(test, (int)amdgpu_dm_convert_color_depth_from_display_info(connector, false, 11),
@@ -1033,7 +1036,7 @@ static void dm_test_color_depth_from_info_unsupported_bpc(struct kunit *test)
 	struct drm_connector *connector;
 
 	connector = kunit_kzalloc(test, sizeof(*connector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, connector);
+	KUNIT_ASSERT_NOT_NULL(test, connector);
 
 	connector->display_info.bpc = 9;
 	KUNIT_EXPECT_EQ(test, (int)amdgpu_dm_convert_color_depth_from_display_info(connector, false, 0),
@@ -1178,8 +1181,9 @@ static void dm_test_is_duplicate_mode_empty_list(struct kunit *test)
 	struct drm_display_mode mode = {};
 
 	aconnector = kunit_kzalloc(test, sizeof(*aconnector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, aconnector);
+	KUNIT_ASSERT_NOT_NULL(test, aconnector);
 
+	INIT_LIST_HEAD(&aconnector->base.modes);
 	INIT_LIST_HEAD(&aconnector->base.probed_modes);
 	mode.hdisplay = 1920;
 	mode.vdisplay = 1080;
@@ -1198,8 +1202,36 @@ static void dm_test_is_duplicate_mode_match(struct kunit *test)
 	struct drm_display_mode candidate = {};
 
 	aconnector = kunit_kzalloc(test, sizeof(*aconnector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, aconnector);
+	KUNIT_ASSERT_NOT_NULL(test, aconnector);
 
+	INIT_LIST_HEAD(&aconnector->base.modes);
+	INIT_LIST_HEAD(&aconnector->base.probed_modes);
+	existing.hdisplay = 1920;
+	existing.vdisplay = 1080;
+	existing.clock = 148500;
+	list_add_tail(&existing.head, &aconnector->base.modes);
+
+	candidate.hdisplay = 1920;
+	candidate.vdisplay = 1080;
+	candidate.clock = 148500;
+
+	KUNIT_EXPECT_TRUE(test, is_duplicate_mode(aconnector, &candidate));
+}
+
+/**
+ * dm_test_is_duplicate_mode_probed_match - Test probed mode duplicate match
+ * @test: The KUnit test context
+ */
+static void dm_test_is_duplicate_mode_probed_match(struct kunit *test)
+{
+	struct amdgpu_dm_connector *aconnector;
+	struct drm_display_mode existing = {};
+	struct drm_display_mode candidate = {};
+
+	aconnector = kunit_kzalloc(test, sizeof(*aconnector), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, aconnector);
+
+	INIT_LIST_HEAD(&aconnector->base.modes);
 	INIT_LIST_HEAD(&aconnector->base.probed_modes);
 	existing.hdisplay = 1920;
 	existing.vdisplay = 1080;
@@ -1224,13 +1256,14 @@ static void dm_test_is_duplicate_mode_no_match(struct kunit *test)
 	struct drm_display_mode candidate = {};
 
 	aconnector = kunit_kzalloc(test, sizeof(*aconnector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, aconnector);
+	KUNIT_ASSERT_NOT_NULL(test, aconnector);
 
 	INIT_LIST_HEAD(&aconnector->base.probed_modes);
+	INIT_LIST_HEAD(&aconnector->base.modes);
 	existing.hdisplay = 1920;
 	existing.vdisplay = 1080;
 	existing.clock = 148500;
-	list_add_tail(&existing.head, &aconnector->base.probed_modes);
+	list_add_tail(&existing.head, &aconnector->base.modes);
 
 	candidate.hdisplay = 2560;
 	candidate.vdisplay = 1440;
@@ -1251,13 +1284,14 @@ static void dm_test_is_duplicate_mode_same_size_different_clock(struct kunit *te
 	struct drm_display_mode candidate = {};
 
 	aconnector = kunit_kzalloc(test, sizeof(*aconnector), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, aconnector);
-
+	KUNIT_ASSERT_NOT_NULL(test, aconnector);
 	INIT_LIST_HEAD(&aconnector->base.probed_modes);
+
+	INIT_LIST_HEAD(&aconnector->base.modes);
 	existing.hdisplay = 1920;
 	existing.vdisplay = 1080;
 	existing.clock = 148500;
-	list_add_tail(&existing.head, &aconnector->base.probed_modes);
+	list_add_tail(&existing.head, &aconnector->base.modes);
 
 	candidate.hdisplay = 1920;
 	candidate.vdisplay = 1080;
@@ -1277,7 +1311,7 @@ static void dm_test_encoder_crtc_mask_1(struct kunit *test)
 	struct amdgpu_device *adev;
 
 	adev = kunit_kzalloc(test, sizeof(*adev), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, adev);
+	KUNIT_ASSERT_NOT_NULL(test, adev);
 
 	adev->mode_info.num_crtc = 1;
 	KUNIT_EXPECT_EQ(test, amdgpu_dm_get_encoder_crtc_mask(adev), 0x1);
@@ -1292,7 +1326,7 @@ static void dm_test_encoder_crtc_mask_2(struct kunit *test)
 	struct amdgpu_device *adev;
 
 	adev = kunit_kzalloc(test, sizeof(*adev), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, adev);
+	KUNIT_ASSERT_NOT_NULL(test, adev);
 
 	adev->mode_info.num_crtc = 2;
 	KUNIT_EXPECT_EQ(test, amdgpu_dm_get_encoder_crtc_mask(adev), 0x3);
@@ -1307,7 +1341,7 @@ static void dm_test_encoder_crtc_mask_3(struct kunit *test)
 	struct amdgpu_device *adev;
 
 	adev = kunit_kzalloc(test, sizeof(*adev), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, adev);
+	KUNIT_ASSERT_NOT_NULL(test, adev);
 
 	adev->mode_info.num_crtc = 3;
 	KUNIT_EXPECT_EQ(test, amdgpu_dm_get_encoder_crtc_mask(adev), 0x7);
@@ -1322,7 +1356,7 @@ static void dm_test_encoder_crtc_mask_4(struct kunit *test)
 	struct amdgpu_device *adev;
 
 	adev = kunit_kzalloc(test, sizeof(*adev), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, adev);
+	KUNIT_ASSERT_NOT_NULL(test, adev);
 
 	adev->mode_info.num_crtc = 4;
 	KUNIT_EXPECT_EQ(test, amdgpu_dm_get_encoder_crtc_mask(adev), 0xf);
@@ -1337,7 +1371,7 @@ static void dm_test_encoder_crtc_mask_5(struct kunit *test)
 	struct amdgpu_device *adev;
 
 	adev = kunit_kzalloc(test, sizeof(*adev), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, adev);
+	KUNIT_ASSERT_NOT_NULL(test, adev);
 
 	adev->mode_info.num_crtc = 5;
 	KUNIT_EXPECT_EQ(test, amdgpu_dm_get_encoder_crtc_mask(adev), 0x1f);
@@ -1352,7 +1386,7 @@ static void dm_test_encoder_crtc_mask_6(struct kunit *test)
 	struct amdgpu_device *adev;
 
 	adev = kunit_kzalloc(test, sizeof(*adev), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, adev);
+	KUNIT_ASSERT_NOT_NULL(test, adev);
 
 	adev->mode_info.num_crtc = 6;
 	KUNIT_EXPECT_EQ(test, amdgpu_dm_get_encoder_crtc_mask(adev), 0x3f);
@@ -1367,7 +1401,7 @@ static void dm_test_encoder_crtc_mask_default(struct kunit *test)
 	struct amdgpu_device *adev;
 
 	adev = kunit_kzalloc(test, sizeof(*adev), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, adev);
+	KUNIT_ASSERT_NOT_NULL(test, adev);
 
 	/* Values > 6 use the default case */
 	adev->mode_info.num_crtc = 8;
@@ -1663,23 +1697,24 @@ static void dm_test_decide_crtc_timing_inserted_mode(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, drm_mode.crtc_vdisplay, 2160);
 }
 
-/* Tests for amdgpu_dm_connector_funcs_reset() */
+/* Tests for amdgpu_dm_connector_atomic_create_state() */
 
 static const struct drm_connector_funcs dm_test_connector_funcs = {
-	.reset = amdgpu_dm_connector_funcs_reset,
+	.atomic_create_state = amdgpu_dm_connector_atomic_create_state,
 	.atomic_duplicate_state = amdgpu_dm_connector_atomic_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 };
 
 /**
- * dm_test_funcs_reset_sets_defaults - Test funcs_reset sets defaults
+ * dm_test_atomic_create_sets_defaults - Test funcs_reset sets defaults
  * @test: The KUnit test context
  */
-static void dm_test_funcs_reset_sets_defaults(struct kunit *test)
+static void dm_test_atomic_create_sets_defaults(struct kunit *test)
 {
 	struct device *dev;
 	struct drm_device *drm;
 	struct drm_connector *connector;
+	struct drm_connector_state *conn_state;
 	struct dm_connector_state *dm_state;
 
 	dev = drm_kunit_helper_alloc_device(test);
@@ -1696,9 +1731,11 @@ static void dm_test_funcs_reset_sets_defaults(struct kunit *test)
 	drmm_connector_init(drm, connector, &dm_test_connector_funcs,
 			    DRM_MODE_CONNECTOR_DisplayPort, NULL);
 
-	amdgpu_dm_connector_funcs_reset(connector);
+	conn_state = amdgpu_dm_connector_atomic_create_state(connector);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
 
-	KUNIT_ASSERT_NOT_NULL(test, connector->state);
+	connector->state = conn_state;
+
 	dm_state = to_dm_connector_state(connector->state);
 	KUNIT_EXPECT_EQ(test, (int)dm_state->scaling, (int)RMX_OFF);
 	KUNIT_EXPECT_FALSE(test, dm_state->underscan_enable);
@@ -1710,14 +1747,15 @@ static void dm_test_funcs_reset_sets_defaults(struct kunit *test)
 }
 
 /**
- * dm_test_funcs_reset_edp_abm_level - Test funcs_reset eDP sets ABM
+ * dm_test_atomic_create_edp_abm_level - Test funcs_reset eDP sets ABM
  * @test: The KUnit test context
  */
-static void dm_test_funcs_reset_edp_abm_level(struct kunit *test)
+static void dm_test_atomic_create_edp_abm_level(struct kunit *test)
 {
 	struct device *dev;
 	struct drm_device *drm;
 	struct drm_connector *connector;
+	struct drm_connector_state *conn_state;
 	struct dm_connector_state *dm_state;
 	int saved_abm_level = amdgpu_dm_get_abm_level_param();
 
@@ -1737,9 +1775,12 @@ static void dm_test_funcs_reset_edp_abm_level(struct kunit *test)
 
 	/* Test with abm_level > 0 */
 	amdgpu_dm_set_abm_level_param(3);
-	amdgpu_dm_connector_funcs_reset(connector);
 
-	KUNIT_ASSERT_NOT_NULL(test, connector->state);
+	conn_state = amdgpu_dm_connector_atomic_create_state(connector);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
+
+	connector->state = conn_state;
+
 	dm_state = to_dm_connector_state(connector->state);
 	KUNIT_EXPECT_EQ(test, (int)dm_state->abm_level, 3);
 
@@ -1747,15 +1788,16 @@ static void dm_test_funcs_reset_edp_abm_level(struct kunit *test)
 }
 
 /**
- * dm_test_funcs_reset_edp_abm_disabled - Test funcs_reset eDP ABM
+ * dm_test_atomic_create_edp_abm_disabled - Test funcs_reset eDP ABM
  * disabled
  * @test: The KUnit test context
  */
-static void dm_test_funcs_reset_edp_abm_disabled(struct kunit *test)
+static void dm_test_atomic_create_edp_abm_disabled(struct kunit *test)
 {
 	struct device *dev;
 	struct drm_device *drm;
 	struct drm_connector *connector;
+	struct drm_connector_state *conn_state;
 	struct dm_connector_state *dm_state;
 	int saved_abm_level = amdgpu_dm_get_abm_level_param();
 
@@ -1775,9 +1817,12 @@ static void dm_test_funcs_reset_edp_abm_disabled(struct kunit *test)
 
 	/* Test with abm_level <= 0 → immediate disable */
 	amdgpu_dm_set_abm_level_param(-1);
-	amdgpu_dm_connector_funcs_reset(connector);
 
-	KUNIT_ASSERT_NOT_NULL(test, connector->state);
+	conn_state = amdgpu_dm_connector_atomic_create_state(connector);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
+
+	connector->state = conn_state;
+
 	dm_state = to_dm_connector_state(connector->state);
 	KUNIT_EXPECT_EQ(test, (int)dm_state->abm_level,
 			(int)ABM_LEVEL_IMMEDIATE_DISABLE);
@@ -1797,6 +1842,7 @@ static void dm_test_atomic_dup_state_copies_fields(struct kunit *test)
 	struct device *dev;
 	struct drm_device *drm;
 	struct drm_connector *connector;
+	struct drm_connector_state *conn_state;
 	struct dm_connector_state *dm_state;
 	struct dm_connector_state *new_dm_state;
 	struct drm_connector_state *new_state;
@@ -1815,8 +1861,10 @@ static void dm_test_atomic_dup_state_copies_fields(struct kunit *test)
 	drmm_connector_init(drm, connector, &dm_test_connector_funcs,
 			    DRM_MODE_CONNECTOR_HDMIA, NULL);
 
-	amdgpu_dm_connector_funcs_reset(connector);
-	KUNIT_ASSERT_NOT_NULL(test, connector->state);
+	conn_state = amdgpu_dm_connector_atomic_create_state(connector);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
+
+	connector->state = conn_state;
 
 	/* Modify original state fields */
 	dm_state = to_dm_connector_state(connector->state);
@@ -1844,7 +1892,7 @@ static void dm_test_atomic_dup_state_copies_fields(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, new_dm_state->vcpi_slots, 4);
 	KUNIT_EXPECT_EQ(test, (int)new_dm_state->pbn, 1234);
 
-	kfree(new_dm_state);
+	connector->funcs->atomic_destroy_state(connector, new_state);
 }
 
 /* Tests for amdgpu_dm_fill_hdr_info_packet() */
@@ -2572,9 +2620,9 @@ static void setup_cacp_fixture(struct kunit *test,
 	fixture->aconnector = kunit_kzalloc(test, sizeof(*fixture->aconnector),
 					    GFP_KERNEL);
 	fixture->link = kunit_kzalloc(test, sizeof(*fixture->link), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fixture->adev);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fixture->aconnector);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fixture->link);
+	KUNIT_ASSERT_NOT_NULL(test, fixture->adev);
+	KUNIT_ASSERT_NOT_NULL(test, fixture->aconnector);
+	KUNIT_ASSERT_NOT_NULL(test, fixture->link);
 
 	fixture->aconnector->dc_link = fixture->link;
 	fixture->aconnector->base.dev = &fixture->adev->ddev;
@@ -2720,11 +2768,11 @@ static void setup_panel_type_fixture(struct kunit *test,
 
 	fixture->aconnector = drmm_kzalloc(fixture->drm, sizeof(*fixture->aconnector),
 					   GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fixture->aconnector);
+	KUNIT_ASSERT_NOT_NULL(test, fixture->aconnector);
 	fixture->link = kunit_kzalloc(test, sizeof(*fixture->link), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fixture->link);
+	KUNIT_ASSERT_NOT_NULL(test, fixture->link);
 	fixture->sink = kunit_kzalloc(test, sizeof(*fixture->sink), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, fixture->sink);
+	KUNIT_ASSERT_NOT_NULL(test, fixture->sink);
 
 	fixture->aconnector->dc_link = fixture->link;
 	drmm_connector_init(fixture->drm, &fixture->aconnector->base,
@@ -4226,7 +4274,8 @@ struct dm_test_stream_ctx {
 	struct drm_display_mode *mode;
 };
 
-static struct dm_test_stream_ctx *dm_test_stream_ctx_alloc(struct kunit *test)
+static struct dm_test_stream_ctx *
+dm_test_stream_ctx_alloc_type(struct kunit *test, int connector_type)
 {
 	struct dm_test_stream_ctx *ctx;
 	struct device *dev;
@@ -4247,7 +4296,7 @@ static struct dm_test_stream_ctx *dm_test_stream_ctx_alloc(struct kunit *test)
 	KUNIT_ASSERT_EQ(test,
 		drmm_connector_init(ctx->drm, &ctx->aconnector->base,
 				    &dm_test_connector_funcs,
-				    DRM_MODE_CONNECTOR_DisplayPort, NULL), 0);
+				    connector_type, NULL), 0);
 
 	ctx->dc_ctx = kunit_kzalloc(test, sizeof(*ctx->dc_ctx), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, ctx->dc_ctx);
@@ -4272,6 +4321,11 @@ static struct dm_test_stream_ctx *dm_test_stream_ctx_alloc(struct kunit *test)
 	ctx->mode->clock = 148500;
 
 	return ctx;
+}
+
+static struct dm_test_stream_ctx *dm_test_stream_ctx_alloc(struct kunit *test)
+{
+	return dm_test_stream_ctx_alloc_type(test, DRM_MODE_CONNECTOR_DisplayPort);
 }
 
 /**
@@ -4592,6 +4646,215 @@ static void dm_test_create_stream_hdmi_vsif(struct kunit *test)
 	dc_sink_release(sink);
 }
 
+enum dm_test_native {
+	/*
+	 * The list also keeps a 3840x2400 mode at half the native clock, as if
+	 * mode_valid had rejected the native timing and no limit applied
+	 */
+	DM_TEST_NATIVE_LISTED = BIT(0),
+	/* The scaled mode is the preferred one */
+	DM_TEST_NATIVE_PREFERRED = BIT(1),
+	DM_TEST_NATIVE_NO_CLOCK = BIT(2),
+	DM_TEST_NATIVE_NO_EDID = BIT(3),
+};
+
+/*
+ * Build a stream after a probe with size limits below the native mode, such as
+ * fbdev emulation's. That probe leaves only a 1920x1200 scaled mode in the
+ * connector's mode list, while the encoder keeps the 3840x2400 native mode.
+ * @flags is a mask of enum dm_test_native
+ */
+static struct dc_stream_state *
+dm_test_native_mode_stream(struct kunit *test, int connector_type, unsigned int flags)
+{
+	static const u8 edid[EDID_LENGTH];
+	struct dm_test_stream_ctx *ctx = dm_test_stream_ctx_alloc_type(test, connector_type);
+	struct amdgpu_encoder *aenc;
+	struct dc_stream_state *stream;
+	struct drm_display_mode *native;
+
+	aenc = drmm_kzalloc(ctx->drm, sizeof(*aenc), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, aenc);
+	KUNIT_ASSERT_EQ(test, drmm_encoder_init(ctx->drm, &aenc->base, NULL,
+						DRM_MODE_ENCODER_TMDS, NULL), 0);
+	KUNIT_ASSERT_EQ(test, drm_connector_attach_encoder(&ctx->aconnector->base, &aenc->base), 0);
+
+	native = &aenc->native_mode;
+	native->clock = 592500;
+	native->hdisplay = 3840;
+	native->hsync_start = 3888;
+	native->hsync_end = 3920;
+	native->htotal = 4000;
+	native->vdisplay = 2400;
+	native->vsync_start = 2403;
+	native->vsync_end = 2409;
+	native->vtotal = 2469;
+	/* Cached by the first, unlimited probe */
+	drm_mode_copy(&ctx->aconnector->freesync_vid_base, native);
+
+	drm_mode_copy(ctx->mode, native);
+	ctx->mode->hdisplay = 1920;
+	ctx->mode->vdisplay = 1200;
+	drm_mode_set_crtcinfo(ctx->mode, CRTC_INTERLACE_HALVE_V);
+	dm_test_stream_add_mode(test, ctx, flags & DM_TEST_NATIVE_PREFERRED ?
+				DRM_MODE_TYPE_PREFERRED : 0);
+
+	/* After the scaled mode, so that taking the first mode can't pass */
+	if (flags & DM_TEST_NATIVE_LISTED) {
+		struct drm_display_mode *listed = drm_mode_duplicate(ctx->drm, ctx->mode);
+
+		KUNIT_ASSERT_NOT_NULL(test, listed);
+		listed->hdisplay = native->hdisplay;
+		listed->vdisplay = native->vdisplay;
+		listed->clock /= 2;
+		drm_mode_set_crtcinfo(listed, CRTC_INTERLACE_HALVE_V);
+		list_add_tail(&listed->head, &ctx->aconnector->base.modes);
+	}
+	ctx->dm_state->scaling = RMX_FULL;
+
+	if (flags & DM_TEST_NATIVE_NO_CLOCK)
+		native->clock = 0;
+	if (!(flags & DM_TEST_NATIVE_NO_EDID)) {
+		ctx->aconnector->drm_edid = drm_edid_alloc(edid, sizeof(edid));
+		KUNIT_ASSERT_NOT_NULL(test, ctx->aconnector->drm_edid);
+	}
+
+	stream = create_stream_for_sink(&ctx->aconnector->base, ctx->mode,
+					ctx->dm_state, NULL, 8,
+					PIXEL_ENCODING_RGB, false);
+
+	drm_edid_free(ctx->aconnector->drm_edid);
+	ctx->aconnector->drm_edid = NULL;
+	KUNIT_ASSERT_NOT_NULL(test, stream);
+
+	return stream;
+}
+
+/* Expect the stream to be driven with the 1920x1200 mode left in the list */
+static void dm_test_expect_first_mode(struct kunit *test, struct dc_stream_state *stream)
+{
+	KUNIT_EXPECT_EQ(test, (int)stream->timing.h_addressable, 1920);
+	KUNIT_EXPECT_EQ(test, (int)stream->timing.v_addressable, 1200);
+	KUNIT_EXPECT_EQ(test, (int)stream->src.width, 1920);
+	KUNIT_EXPECT_EQ(test, (int)stream->src.height, 1200);
+	dc_stream_release(stream);
+}
+
+/**
+ * dm_test_create_stream_native_mode_pruned_edp - Test eDP gets native timing
+ * @test: The KUnit test context
+ *
+ * The scaled mode must still be driven with the panel's native timing, kept in
+ * the encoder
+ */
+static void dm_test_create_stream_native_mode_pruned_edp(struct kunit *test)
+{
+	struct dc_stream_state *stream =
+		dm_test_native_mode_stream(test, DRM_MODE_CONNECTOR_eDP, 0);
+
+	KUNIT_EXPECT_EQ(test, (int)stream->timing.h_addressable, 3840);
+	KUNIT_EXPECT_EQ(test, (int)stream->timing.v_addressable, 2400);
+	KUNIT_EXPECT_EQ(test, (int)stream->timing.pix_clk_100hz, 5925000);
+	KUNIT_EXPECT_EQ(test, (int)stream->src.width, 1920);
+	KUNIT_EXPECT_EQ(test, (int)stream->src.height, 1200);
+	dc_stream_release(stream);
+}
+
+/**
+ * dm_test_create_stream_native_mode_pruned_lvds - Test LVDS gets native timing
+ * @test: The KUnit test context
+ */
+static void dm_test_create_stream_native_mode_pruned_lvds(struct kunit *test)
+{
+	struct dc_stream_state *stream =
+		dm_test_native_mode_stream(test, DRM_MODE_CONNECTOR_LVDS, 0);
+
+	KUNIT_EXPECT_EQ(test, (int)stream->timing.h_addressable, 3840);
+	KUNIT_EXPECT_EQ(test, (int)stream->timing.v_addressable, 2400);
+	KUNIT_EXPECT_EQ(test, (int)stream->timing.pix_clk_100hz, 5925000);
+	KUNIT_EXPECT_EQ(test, (int)stream->src.width, 1920);
+	KUNIT_EXPECT_EQ(test, (int)stream->src.height, 1200);
+	dc_stream_release(stream);
+}
+
+/**
+ * dm_test_create_stream_native_mode_pruned_hdmi - Test HDMI uses the first mode
+ * @test: The KUnit test context
+ *
+ * On a connector that is not a panel, mode_valid may have dropped the native
+ * mode, so the first mode left in the list must drive the timing
+ */
+static void dm_test_create_stream_native_mode_pruned_hdmi(struct kunit *test)
+{
+	dm_test_expect_first_mode(test,
+				  dm_test_native_mode_stream(test, DRM_MODE_CONNECTOR_HDMIA, 0));
+}
+
+/**
+ * dm_test_create_stream_native_size_listed_edp - Test eDP prefers a listed mode
+ * @test: The KUnit test context
+ *
+ * When the mode list still has a mode of the native size, that mode's timing
+ * must drive the panel instead of the encoder's copy, which mode_valid may
+ * have rejected
+ */
+static void dm_test_create_stream_native_size_listed_edp(struct kunit *test)
+{
+	struct dc_stream_state *stream =
+		dm_test_native_mode_stream(test, DRM_MODE_CONNECTOR_eDP,
+					   DM_TEST_NATIVE_LISTED);
+
+	KUNIT_EXPECT_EQ(test, (int)stream->timing.h_addressable, 3840);
+	KUNIT_EXPECT_EQ(test, (int)stream->timing.v_addressable, 2400);
+	KUNIT_EXPECT_EQ(test, (int)stream->timing.pix_clk_100hz, 2962500);
+	KUNIT_EXPECT_EQ(test, (int)stream->src.width, 1920);
+	KUNIT_EXPECT_EQ(test, (int)stream->src.height, 1200);
+	dc_stream_release(stream);
+}
+
+/**
+ * dm_test_create_stream_native_preferred_edp - Test a listed preferred mode
+ * wins on eDP
+ * @test: The KUnit test context
+ */
+static void dm_test_create_stream_native_preferred_edp(struct kunit *test)
+{
+	dm_test_expect_first_mode(test,
+				  dm_test_native_mode_stream(test, DRM_MODE_CONNECTOR_eDP,
+							     DM_TEST_NATIVE_LISTED |
+							     DM_TEST_NATIVE_PREFERRED));
+}
+
+/**
+ * dm_test_create_stream_native_mode_no_clock_edp - Test an empty native mode
+ * isn't used
+ * @test: The KUnit test context
+ *
+ * amdgpu_dm_get_native_mode() zeroes the clock and then copies only a
+ * preferred mode at the head of probed_modes. When there is none, the size
+ * left in the encoder is stale and must not pick a listed mode
+ */
+static void dm_test_create_stream_native_mode_no_clock_edp(struct kunit *test)
+{
+	dm_test_expect_first_mode(test,
+				  dm_test_native_mode_stream(test, DRM_MODE_CONNECTOR_eDP,
+							     DM_TEST_NATIVE_LISTED |
+							     DM_TEST_NATIVE_NO_CLOCK));
+}
+
+/**
+ * dm_test_create_stream_native_mode_no_edid_edp - Test the fallback needs an
+ * EDID
+ * @test: The KUnit test context
+ */
+static void dm_test_create_stream_native_mode_no_edid_edp(struct kunit *test)
+{
+	dm_test_expect_first_mode(test,
+				  dm_test_native_mode_stream(test, DRM_MODE_CONNECTOR_eDP,
+							     DM_TEST_NATIVE_LISTED |
+							     DM_TEST_NATIVE_NO_EDID));
+}
+
 /* Tests for amdgpu_dm_connector_detect() */
 
 /*
@@ -4692,7 +4955,8 @@ static void dm_test_detect_no_sink(struct kunit *test)
  * A 256-byte EDID whose DisplayID extension carries a tiled display
  * topology block placing this connector at tile location (h=1, v=0), i.e.
  * a secondary tile. drm_edid_connector_update() parses it to set has_tile
- * and the non-origin tile location.
+ * and the non-origin tile location. The block carries the full 22-byte
+ * payload (9-byte topology ID); DRM ignores shorter tiled blocks.
  */
 static const u8 dm_test_detect_tile_edid[256] = {
 	0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x10, 0xac, 0x00, 0x00,
@@ -4705,10 +4969,10 @@ static const u8 dm_test_detect_tile_edid[256] = {
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xc4, 0x70, 0x12, 0x18, 0x00,
-	0x00, 0x12, 0x00, 0x15, 0x00, 0x11, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xc4, 0x70, 0x12, 0x19, 0x00,
+	0x00, 0x12, 0x00, 0x16, 0x00, 0x11, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-	0x00, 0x8d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x8b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -5083,7 +5347,7 @@ static struct dm_test_destroy_ctx *dm_test_destroy_ctx_alloc(struct kunit *test)
  * directly; the connector is removed from the device before teardown).
  */
 static const struct drm_connector_funcs dm_test_destroy_funcs = {
-	.reset = amdgpu_dm_connector_funcs_reset,
+	.atomic_create_state = amdgpu_dm_connector_atomic_create_state,
 	.atomic_duplicate_state = amdgpu_dm_connector_atomic_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 	.destroy = amdgpu_dm_connector_destroy,
@@ -5142,6 +5406,11 @@ static void dm_test_destroy_releases_dc_sink(struct kunit *test)
 	/* Extra reference so the sink survives destroy for inspection. */
 	dc_sink_retain(sink);
 	aconnector->dc_sink = sink;
+	dc_sink_retain(sink);
+	aconnector->hdmi_prev_sink = sink;
+	aconnector->hdmi_hpd_debounce_delay_ms = 100;
+	INIT_DELAYED_WORK(&aconnector->hdmi_hpd_debounce_work, amdgpu_dm_hdmi_hpd_debounce_work);
+	aconnector->bl_idx = 0;
 
 	amdgpu_dm_connector_destroy(&aconnector->base);
 
@@ -5246,6 +5515,18 @@ struct dm_test_atomic_check_ctx {
 	struct dm_connector_state *dm_state;
 	struct drm_crtc_state *crtc_state;
 };
+
+/* Load CEA VIC 16 (1080p60) into @mode and mark it YCbCr 4:2:0 capable on @conn. */
+static void dm_test_set_420_also_mode(struct kunit *test, struct drm_device *drm,
+				      struct drm_connector *conn, struct drm_display_mode *mode)
+{
+	struct drm_display_mode *cea = drm_display_mode_from_cea_vic(drm, 16);
+
+	KUNIT_ASSERT_NOT_NULL(test, cea);
+	drm_mode_copy(mode, cea);
+	drm_mode_destroy(drm, cea);
+	set_bit(16, conn->display_info.hdmi.y420_cmdb_modes);
+}
 
 static struct dm_test_atomic_check_ctx *
 dm_test_atomic_check_ctx_alloc(struct kunit *test, int connector_type)
@@ -5515,6 +5796,9 @@ static void dm_test_atomic_check_mst_finds_vcpi_slots(struct kunit *test)
 	dm_test_atomic_check_mst_scaffold(test, ctx, &s, true);
 	s.state->duplicated = false;
 	ctx->dm_state->base.max_requested_bpc = 8;
+	dm_test_set_420_also_mode(test, ctx->drm, &ctx->aconnector->base,
+				  &ctx->crtc_state->adjusted_mode);
+	ctx->aconnector->force_yuv_pixel_format = PIXEL_ENCODING_YCBCR420;
 
 	KUNIT_EXPECT_EQ(test,
 		dm_encoder_helper_atomic_check(&ctx->aenc->base,
@@ -6013,6 +6297,8 @@ static void dm_test_add_common_modes_edp_adds(struct kunit *test)
 	mutex_lock(&ctx->drm->mode_config.mutex);
 	amdgpu_dm_connector_add_common_modes(&ctx->aenc->base,
 					     &ctx->aconnector->base);
+	/* A second pass finds every common mode already probed. */
+	amdgpu_dm_connector_add_common_modes(&ctx->aenc->base, &ctx->aconnector->base);
 	mutex_unlock(&ctx->drm->mode_config.mutex);
 
 	KUNIT_EXPECT_EQ(test, ctx->aconnector->num_modes, 10);
@@ -6137,6 +6423,27 @@ static void dm_test_add_fs_modes_skips_illegal(struct kunit *test)
 
 	aconnector->freesync_vid_base.vtotal = 1133;
 	aconnector->min_vfreq = 59;
+	aconnector->max_vfreq = 60;
+
+	KUNIT_EXPECT_EQ(test, (int)add_fs_modes(aconnector), 0);
+}
+
+/**
+ * dm_test_add_fs_modes_skips_oversized_vtotal - Test vtotals above U16_MAX are dropped
+ * @test: The KUnit test context
+ *
+ * A 600MHz reference clock with an 8 pixel htotal refreshes at ~66.7kHz, so
+ * every standard rate in [min_vfreq, max_vfreq] clears the refresh check but
+ * derives a target vtotal above U16_MAX. add_fs_modes() skips each rate
+ * instead of truncating the vtotal and returns 0.
+ */
+static void dm_test_add_fs_modes_skips_oversized_vtotal(struct kunit *test)
+{
+	struct amdgpu_dm_connector *aconnector = dm_test_fs_setup(test);
+
+	aconnector->freesync_vid_base.clock = 600000;
+	aconnector->freesync_vid_base.htotal = 8;
+	aconnector->min_vfreq = 20;
 	aconnector->max_vfreq = 60;
 
 	KUNIT_EXPECT_EQ(test, (int)add_fs_modes(aconnector), 0);
@@ -6297,6 +6604,46 @@ static void dm_test_i2c_xfer_oem_no_device(struct kunit *test)
 	ctx->i2c->oem = true;
 
 	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&ctx->i2c->base, msgs, 1), -EIO);
+}
+
+/**
+ * dm_test_i2c_xfer_rejects_ten_bit_addr - Test 10-bit addressed messages are rejected
+ * @test: The KUnit test context
+ *
+ * DC only supports 7-bit i2c addresses, so a message flagged I2C_M_TEN is
+ * rejected with -EINVAL before anything is submitted.
+ */
+static void dm_test_i2c_xfer_rejects_ten_bit_addr(struct kunit *test)
+{
+	struct dm_test_i2c_ctx *ctx = dm_test_i2c_setup(test);
+	u8 buf[2];
+	struct i2c_msg msgs[] = {
+		{ .addr = 0x50, .flags = I2C_M_TEN | I2C_M_RD,
+		  .len = sizeof(buf), .buf = buf },
+	};
+
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&ctx->i2c->base, msgs, 1), -EINVAL);
+}
+
+/**
+ * dm_test_i2c_xfer_rejects_addr_above_7bit - Test addresses above 0x7f are rejected
+ * @test: The KUnit test context
+ *
+ * An address that does not fit in 7 bits would be truncated by DC, so it is
+ * rejected with -EINVAL. Placing it after a valid message also checks that
+ * the partially filled payload list is released on the error path.
+ */
+static void dm_test_i2c_xfer_rejects_addr_above_7bit(struct kunit *test)
+{
+	struct dm_test_i2c_ctx *ctx = dm_test_i2c_setup(test);
+	u8 buf[2] = { 0x12, 0x34 };
+	struct i2c_msg msgs[] = {
+		{ .addr = 0x50, .flags = 0, .len = sizeof(buf), .buf = buf },
+		{ .addr = 0x80, .flags = I2C_M_RD, .len = sizeof(buf), .buf = buf },
+	};
+
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&ctx->i2c->base, msgs, 1), -EIO);
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_i2c_xfer(&ctx->i2c->base, msgs, 2), -EINVAL);
 }
 
 /* Fake ddc_service chain for amdgpu_dm_create_i2c() tests. */
@@ -6462,13 +6809,17 @@ static void dm_test_restore_state_no_encoder(struct kunit *test)
 {
 	struct drm_device *drm = dm_test_alloc_drm(test);
 	struct amdgpu_dm_connector *aconnector;
+	struct drm_connector_state *conn_state;
 
 	aconnector = dm_test_add_connector(test, drm,
 					   DRM_MODE_CONNECTOR_HDMIA);
 	aconnector->dc_sink = kunit_kzalloc(test, 1, GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, aconnector->dc_sink);
-	aconnector->base.funcs->reset(&aconnector->base);
-	KUNIT_ASSERT_NOT_NULL(test, aconnector->base.state);
+
+	conn_state = aconnector->base.funcs->atomic_create_state(&aconnector->base);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
+
+	aconnector->base.state = conn_state;
 	/* connector->encoder left NULL. */
 
 	dm_restore_drm_connector_state(drm, &aconnector->base);
@@ -6486,6 +6837,7 @@ static void dm_test_restore_state_no_encoder(struct kunit *test)
 static void dm_test_restore_state_no_stream(struct kunit *test)
 {
 	struct drm_device *drm = dm_test_alloc_drm(test);
+	struct drm_connector_state *conn_state;
 	struct amdgpu_dm_connector *aconnector;
 	struct dm_crtc_state *acrtc_state;
 	struct drm_encoder *enc;
@@ -6495,7 +6847,11 @@ static void dm_test_restore_state_no_stream(struct kunit *test)
 					   DRM_MODE_CONNECTOR_HDMIA);
 	aconnector->dc_sink = kunit_kzalloc(test, 1, GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, aconnector->dc_sink);
-	aconnector->base.funcs->reset(&aconnector->base);
+
+	conn_state = aconnector->base.funcs->atomic_create_state(&aconnector->base);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
+
+	aconnector->base.state = conn_state;
 
 	enc = kunit_kzalloc(test, sizeof(*enc), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, enc);
@@ -6524,6 +6880,7 @@ static void dm_test_restore_state_no_stream(struct kunit *test)
 static void dm_test_restore_state_same_sink(struct kunit *test)
 {
 	struct drm_device *drm = dm_test_alloc_drm(test);
+	struct drm_connector_state *conn_state;
 	struct amdgpu_dm_connector *aconnector;
 	struct dm_crtc_state *acrtc_state;
 	struct dc_stream_state *stream;
@@ -6534,7 +6891,11 @@ static void dm_test_restore_state_same_sink(struct kunit *test)
 					   DRM_MODE_CONNECTOR_HDMIA);
 	aconnector->dc_sink = kunit_kzalloc(test, 1, GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, aconnector->dc_sink);
-	aconnector->base.funcs->reset(&aconnector->base);
+
+	conn_state = aconnector->base.funcs->atomic_create_state(&aconnector->base);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
+
+	aconnector->base.state = conn_state;
 
 	enc = kunit_kzalloc(test, sizeof(*enc), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, enc);
@@ -6678,6 +7039,12 @@ static void dm_test_parse_displayid_vrr_sets_range(struct kunit *test)
 
 	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.min_vfreq, 40);
 	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.max_vfreq, 144);
+
+	/* Flags bit 0 extends max vfreq with two bits from the next byte. */
+	ext[2] = 0x01;
+	ext[12] = 0x01;
+	parse_edid_displayid_vrr(connector, edid);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.max_vfreq, 400);
 }
 
 /**
@@ -6888,7 +7255,7 @@ static void dm_test_create_validate_stream_writeback(struct kunit *test)
 	wbcon = drmm_kzalloc(drm, sizeof(*wbcon), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, wbcon);
 	KUNIT_ASSERT_EQ(test,
-			drmm_connector_init(drm, &wbcon->base.base,
+			drmm_connector_init(drm, &wbcon->base,
 			&dm_test_connector_funcs,
 			DRM_MODE_CONNECTOR_WRITEBACK, NULL), 0);
 
@@ -6902,7 +7269,7 @@ static void dm_test_create_validate_stream_writeback(struct kunit *test)
 
 	dm_state = kunit_kzalloc(test, sizeof(*dm_state), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, dm_state);
-	dm_state->base.connector = &wbcon->base.base;
+	dm_state->base.connector = &wbcon->base;
 	dm_state->scaling = RMX_OFF;
 
 	mode = kunit_kzalloc(test, sizeof(*mode), GFP_KERNEL);
@@ -6911,7 +7278,7 @@ static void dm_test_create_validate_stream_writeback(struct kunit *test)
 	mode->vdisplay = 1080;
 	mode->clock = 148500;
 
-	stream = amdgpu_dm_create_validate_stream_for_sink(&wbcon->base.base,
+	stream = amdgpu_dm_create_validate_stream_for_sink(&wbcon->base,
 							   mode, dm_state, NULL);
 	KUNIT_ASSERT_NOT_NULL(test, stream);
 	dc_stream_release(stream);
@@ -6937,15 +7304,23 @@ static void dm_test_create_validate_stream_no_valid_bpc(struct kunit *test)
 							   ctx->mode,
 							   ctx->dm_state, NULL);
 	KUNIT_EXPECT_NULL(test, stream);
+
+	/* Same result when the sink-reported bpc is the limiting cap. */
+	ctx->dm_state->base.max_requested_bpc = 16;
+	ctx->aconnector->base.display_info.bpc = 4;
+	stream = amdgpu_dm_create_validate_stream_for_sink(&ctx->aconnector->base, ctx->mode,
+							   ctx->dm_state, NULL);
+	KUNIT_EXPECT_NULL(test, stream);
 }
 
 /**
  * dm_test_create_validate_stream_hdmi_ycbcr - Test the HDMI encoding mask
  * @test: The KUnit test context
  *
- * A native HDMI sink advertising YCbCr 4:4:4 and 4:2:2 exercises HDMI endpoint
- * detection and the YCbCr444/YCbCr422 mask branches; the low bpc cap still
- * prunes every depth, so the helper returns NULL.
+ * A native HDMI sink advertising YCbCr 4:4:4 and 4:2:2, driving a YCbCr 4:2:0
+ * capable mode, exercises HDMI endpoint detection and the YCbCr444, YCbCr422
+ * and YCbCr420 mask branches; the low bpc cap still prunes every depth, so the
+ * helper returns NULL.
  */
 static void dm_test_create_validate_stream_hdmi_ycbcr(struct kunit *test)
 {
@@ -6957,6 +7332,7 @@ static void dm_test_create_validate_stream_hdmi_ycbcr(struct kunit *test)
 	ctx->aconnector->base.display_info.color_formats =
 		BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444) |
 		BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422);
+	dm_test_set_420_also_mode(test, ctx->drm, &ctx->aconnector->base, ctx->mode);
 
 	stream = amdgpu_dm_create_validate_stream_for_sink(&ctx->aconnector->base,
 							   ctx->mode,
@@ -7277,6 +7653,7 @@ static void dm_test_mode_valid_force_on_no_stream(struct kunit *test)
 {
 	struct dm_test_cvs_ctx *ctx =
 		dm_test_cvs_ctx_alloc(test, DRM_MODE_CONNECTOR_DisplayPort);
+	struct drm_connector_state *conn_state;
 	struct dc_sink *em_sink;
 
 	em_sink = kunit_kzalloc(test, sizeof(*em_sink), GFP_KERNEL);
@@ -7289,8 +7666,10 @@ static void dm_test_mode_valid_force_on_no_stream(struct kunit *test)
 	/* drm_connector_cleanup() kfree()s connector->state, so it must not
 	 * point at KUnit-managed memory.
 	 */
-	amdgpu_dm_connector_funcs_reset(&ctx->aconnector->base);
-	KUNIT_ASSERT_NOT_NULL(test, ctx->aconnector->base.state);
+	conn_state = amdgpu_dm_connector_atomic_create_state(&ctx->aconnector->base);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
+
+	ctx->aconnector->base.state = conn_state;
 	ctx->aconnector->base.state->max_requested_bpc = 4;
 
 	KUNIT_EXPECT_EQ(test,
@@ -7385,6 +7764,11 @@ static void dm_test_conn_atomic_check_no_crtc(struct kunit *test)
 	ret = amdgpu_dm_connector_atomic_check(&ctx->aconn->base, ctx->state);
 
 	KUNIT_EXPECT_EQ(test, ret, 0);
+
+	/* A connector missing from the commit is rejected (WARN only). */
+	ctx->state->connectors[0].old_state = NULL;
+	ret = amdgpu_dm_connector_atomic_check(&ctx->aconn->base, ctx->state);
+	KUNIT_EXPECT_EQ(test, ret, -EINVAL);
 }
 
 /**
@@ -7443,8 +7827,7 @@ static void dm_test_conn_ac_bind_crtc(struct kunit *test,
 	ctx->crtc_state = kunit_kzalloc(test, sizeof(*ctx->crtc_state), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, ctx->crtc_state);
 
-	ctx->state->crtcs = kunit_kcalloc(test, 1, sizeof(*ctx->state->crtcs),
-					  GFP_KERNEL);
+	ctx->state->crtcs = kunit_kzalloc(test, sizeof(*ctx->state->crtcs), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, ctx->state->crtcs);
 	ctx->state->crtcs[0].ptr = ctx->crtc;
 	ctx->state->crtcs[0].new_state = ctx->crtc_state;
@@ -7614,6 +7997,168 @@ static void dm_test_update_after_detect_sink_unchanged(struct kunit *test)
 	KUNIT_EXPECT_NULL(test, aconnector->dc_sink);
 }
 
+/* Tests for amdgpu_dm_manage_secondary_link() */
+
+struct dm_test_secondary_link_aux {
+	unsigned int read_count;
+	unsigned int busy_reads;
+	unsigned int write_count;
+	u8 write_value;
+};
+
+struct dm_test_secondary_link_ctx {
+	struct amdgpu_device *adev;
+	struct amdgpu_dm_connector *aconnector;
+	struct dc_link *link;
+	struct dc *dc;
+	struct resource_pool *pool;
+	struct resource_caps *caps;
+	struct dm_test_secondary_link_aux *aux_mock;
+};
+
+static ssize_t dm_test_aux_transfer(struct drm_dp_aux *aux, struct drm_dp_aux_msg *msg)
+{
+	struct dm_test_secondary_link_aux *mock = aux->ddc.algo_data;
+	u8 *data = msg->buffer;
+	u8 request = msg->request & ~DP_AUX_I2C_MOT;
+
+	if (msg->address != 0x427 || msg->size != sizeof(*data))
+		return -EINVAL;
+
+	if (request == DP_AUX_NATIVE_READ) {
+		mock->read_count++;
+		*data = mock->read_count <= mock->busy_reads ? BIT(7) : 0;
+	} else if (request == DP_AUX_NATIVE_WRITE) {
+		mock->write_count++;
+		mock->write_value = *data;
+	} else {
+		return -EINVAL;
+	}
+
+	msg->reply = DP_AUX_NATIVE_REPLY_ACK;
+	return msg->size;
+}
+
+static struct dm_test_secondary_link_ctx *
+dm_test_secondary_link_ctx_alloc(struct kunit *test)
+{
+	struct dm_test_secondary_link_ctx *ctx;
+	struct dc_sink *sink;
+	struct drm_dp_aux *aux;
+
+	ctx = kunit_kzalloc(test, sizeof(*ctx), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ctx);
+	ctx->adev = dm_kunit_alloc_adev(test);
+	ctx->link = dm_kunit_alloc_link(test);
+	ctx->dc = dm_kunit_alloc_dc_with_ctx(test);
+	ctx->pool = kunit_kzalloc(test, sizeof(*ctx->pool), GFP_KERNEL);
+	ctx->caps = kunit_kzalloc(test, sizeof(*ctx->caps), GFP_KERNEL);
+	ctx->aux_mock = kunit_kzalloc(test, sizeof(*ctx->aux_mock), GFP_KERNEL);
+	sink = kunit_kzalloc(test, sizeof(*sink), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ctx->pool);
+	KUNIT_ASSERT_NOT_NULL(test, ctx->caps);
+	KUNIT_ASSERT_NOT_NULL(test, ctx->aux_mock);
+	KUNIT_ASSERT_NOT_NULL(test, sink);
+
+	ctx->aconnector = dm_kunit_alloc_connector(test, ctx->adev, ctx->link);
+	ctx->dc->ctx->driver_context = ctx->adev;
+	ctx->dc->res_pool = ctx->pool;
+	ctx->pool->res_cap = ctx->caps;
+	ctx->dc->debug.disable_dsc = true;
+	ctx->link->ctx = ctx->dc->ctx;
+	ctx->link->dc = ctx->dc;
+	ctx->link->priv = ctx->aconnector;
+	ctx->link->connector_signal = SIGNAL_TYPE_DISPLAY_PORT;
+	ctx->link->local_sink = sink;
+	sink->sink_signal = SIGNAL_TYPE_DISPLAY_PORT;
+	ctx->aconnector->manage_secondary_link = true;
+
+	aux = &ctx->aconnector->dm_dp_aux.aux;
+	aux->drm_dev = &ctx->adev->ddev;
+	aux->dev = ctx->adev->ddev.dev;
+	aux->transfer = dm_test_aux_transfer;
+	drm_dp_aux_init(aux);
+	drm_dp_dpcd_set_probe(aux, false);
+	aux->ddc.algo_data = ctx->aux_mock;
+
+	return ctx;
+}
+
+/**
+ * dm_test_manage_secondary_link_dsc - Test DSC-capable link disables secondary
+ * @test: The KUnit test context
+ *
+ * The helper retries while the control register is busy, then disables the
+ * secondary link when DSC and FEC are available.
+ */
+static void dm_test_manage_secondary_link_dsc(struct kunit *test)
+{
+	struct dm_test_secondary_link_ctx *ctx =
+		dm_test_secondary_link_ctx_alloc(test);
+
+	ctx->dc->debug.disable_dsc = false;
+	ctx->caps->num_dsc = 1;
+	ctx->link->dpcd_caps.fec_cap.bits.FEC_CAPABLE = 1;
+	ctx->link->dpcd_caps.dsc_caps.dsc_basic_caps.fields.dsc_support.DSC_SUPPORT = 1;
+	ctx->aux_mock->busy_reads = 2;
+
+	amdgpu_dm_manage_secondary_link(ctx->aconnector);
+
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->read_count, 3U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_count, 1U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_value, (u8)0x81);
+}
+
+/**
+ * dm_test_manage_secondary_link_no_dsc - Test unavailable DSC enables link
+ * @test: The KUnit test context
+ */
+static void dm_test_manage_secondary_link_no_dsc(struct kunit *test)
+{
+	struct dm_test_secondary_link_ctx *ctx =
+		dm_test_secondary_link_ctx_alloc(test);
+
+	amdgpu_dm_manage_secondary_link(ctx->aconnector);
+
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->read_count, 1U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_count, 1U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_value, (u8)0x83);
+}
+
+/**
+ * dm_test_manage_secondary_link_busy_timeout - Test busy control times out
+ * @test: The KUnit test context
+ */
+static void dm_test_manage_secondary_link_busy_timeout(struct kunit *test)
+{
+	struct dm_test_secondary_link_ctx *ctx =
+		dm_test_secondary_link_ctx_alloc(test);
+
+	ctx->aux_mock->busy_reads = 20;
+	amdgpu_dm_manage_secondary_link(ctx->aconnector);
+
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->read_count, 20U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_count, 0U);
+}
+
+/**
+ * dm_test_manage_secondary_link_skips_secondary_tile - Test secondary tile is
+ * not programmed
+ * @test: The KUnit test context
+ */
+static void dm_test_manage_secondary_link_skips_secondary_tile(struct kunit *test)
+{
+	struct dm_test_secondary_link_ctx *ctx =
+		dm_test_secondary_link_ctx_alloc(test);
+
+	ctx->aconnector->base.has_tile = true;
+	ctx->aconnector->base.tile_h_loc = 1;
+	amdgpu_dm_manage_secondary_link(ctx->aconnector);
+
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->read_count, 0U);
+	KUNIT_EXPECT_EQ(test, ctx->aux_mock->write_count, 0U);
+}
+
 /* Tests for amdgpu_dm_update_connector_after_detect() */
 
 /*
@@ -7755,6 +8300,8 @@ static void dm_test_update_after_detect_connect_edid(struct kunit *test)
 	KUNIT_EXPECT_PTR_EQ(test, ctx->aconnector->dc_sink, sink);
 	KUNIT_EXPECT_NOT_NULL(test, ctx->aconnector->timing_requested);
 
+	drm_edid_free(ctx->aconnector->drm_edid);
+	ctx->aconnector->drm_edid = NULL;
 	kfree(ctx->aconnector->timing_requested);
 	ctx->aconnector->timing_requested = NULL;
 }
@@ -7789,6 +8336,9 @@ static void dm_test_update_after_detect_replace_no_edid(struct kunit *test)
 	KUNIT_EXPECT_PTR_EQ(test, ctx->aconnector->dc_sink, new_sink);
 	KUNIT_EXPECT_EQ(test, (int)new_sink->sink_signal,
 			(int)SIGNAL_TYPE_HDMI_FRL);
+
+	kfree(ctx->aconnector->timing_requested);
+	ctx->aconnector->timing_requested = NULL;
 }
 
 /**
@@ -7804,6 +8354,7 @@ static void dm_test_update_after_detect_disconnect(struct kunit *test)
 		dm_test_uad_ctx_alloc(test, DRM_MODE_CONNECTOR_HDMIA);
 	struct dc_sink *old_sink = dm_test_uad_owned_sink();
 	struct dc_crtc_timing *timing = kzalloc_obj(*timing);
+	struct drm_connector_state *conn_state;
 
 	KUNIT_ASSERT_NOT_NULL(test, old_sink);
 	KUNIT_ASSERT_NOT_NULL(test, timing);
@@ -7815,8 +8366,10 @@ static void dm_test_update_after_detect_disconnect(struct kunit *test)
 	ctx->aconnector->audio_inst = 5;
 	ctx->link->local_sink = NULL;
 
-	amdgpu_dm_connector_funcs_reset(&ctx->aconnector->base);
-	KUNIT_ASSERT_NOT_NULL(test, ctx->aconnector->base.state);
+	conn_state = amdgpu_dm_connector_atomic_create_state(&ctx->aconnector->base);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
+
+	ctx->aconnector->base.state = conn_state;
 	ctx->aconnector->base.state->content_protection =
 		DRM_MODE_CONTENT_PROTECTION_ENABLED;
 
@@ -8941,6 +9494,12 @@ static void dm_test_frl_skips_zero_rate(struct kunit *test)
 	dm_test_frl_run(ctx);
 
 	KUNIT_EXPECT_EQ(test, dm_test_frl_poll_calls, 0);
+
+	/* An inactive link is skipped as well. */
+	link->frl_link_settings.frl_link_rate = HDMI_FRL_LINK_RATE_3GBPS;
+	link->link_status.link_active = false;
+	dm_test_frl_run(ctx);
+	KUNIT_EXPECT_EQ(test, dm_test_frl_poll_calls, 0);
 }
 
 /**
@@ -9330,16 +9889,25 @@ static void dm_test_init_helper_hpd_debounce_disabled(struct kunit *test)
  * dm_test_initialize_hdmi_cec_registers - Test the CEC notifier is registered
  * @test: The KUnit test context
  *
- * Without DC_DISABLE_HDMI_CEC in the debug mask a CEC notifier is created for
- * the connector.
+ * With DC_DISABLE_HDMI_CEC in the debug mask CEC setup is skipped with -EINVAL.
+ * Without it a CEC notifier is created for the connector, and setting and
+ * unsetting the EDID are forwarded to that notifier.
  */
 static void dm_test_initialize_hdmi_cec_registers(struct kunit *test)
 {
 	struct dm_test_init_helper_ctx *ctx =
 		dm_test_init_helper_ctx_alloc(test, DRM_MODE_CONNECTOR_HDMIA);
+	uint saved_mask = amdgpu_dm_get_dc_debug_mask();
+
+	amdgpu_dm_set_dc_debug_mask(saved_mask | DC_DISABLE_HDMI_CEC);
+	KUNIT_EXPECT_EQ(test, amdgpu_dm_initialize_hdmi_connector(ctx->aconnector), -EINVAL);
+	amdgpu_dm_set_dc_debug_mask(saved_mask);
 
 	KUNIT_EXPECT_EQ(test, amdgpu_dm_initialize_hdmi_connector(ctx->aconnector), 0);
 	KUNIT_EXPECT_NOT_NULL(test, ctx->aconnector->notifier);
+
+	amdgpu_dm_hdmi_cec_set_edid(ctx->aconnector);
+	hdmi_cec_unset_edid(ctx->aconnector);
 }
 
 /* Tests for amdgpu_dm_update_freesync_caps() */
@@ -9398,6 +9966,7 @@ dm_test_fs_edid_displayid(struct kunit *test, u8 min_vfreq, u8 max_vfreq)
 	ext[1] = 0x25;
 	ext[2] = 0x00;
 	ext[3] = 9;
+	ext[5] = -(ext[1] + ext[2] + ext[3] + ext[4]);
 	ext[10] = min_vfreq;
 	ext[11] = max_vfreq;
 
@@ -9459,6 +10028,7 @@ struct dm_test_fs_caps_ctx {
 static struct dm_test_fs_caps_ctx *
 dm_test_fs_caps_ctx_alloc(struct kunit *test, enum signal_type sink_signal)
 {
+	struct drm_connector_state *conn_state;
 	struct dm_test_fs_caps_ctx *ctx;
 	struct dc_context *dc_ctx;
 	struct device *dev;
@@ -9484,8 +10054,11 @@ dm_test_fs_caps_ctx_alloc(struct kunit *test, enum signal_type sink_signal)
 			drmm_connector_init(ctx->drm, &ctx->aconnector->base,
 					    &dm_test_connector_funcs,
 					    DRM_MODE_CONNECTOR_DisplayPort, NULL), 0);
-	amdgpu_dm_connector_funcs_reset(&ctx->aconnector->base);
-	KUNIT_ASSERT_NOT_NULL(test, ctx->aconnector->base.state);
+
+	conn_state = amdgpu_dm_connector_atomic_create_state(&ctx->aconnector->base);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
+
+	ctx->aconnector->base.state = conn_state;
 	KUNIT_ASSERT_EQ(test,
 			drm_connector_attach_vrr_capable_property(&ctx->aconnector->base), 0);
 
@@ -9587,6 +10160,131 @@ static void dm_test_fs_caps_dp_msa_not_allowed(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, dm_test_fs_caps_capable(ctx));
 }
 
+struct dm_test_mst_vrr_aux {
+	struct drm_dp_mst_port port;
+	u8 port_count;
+	bool fail;
+	unsigned int calls;
+};
+
+static ssize_t dm_test_mst_vrr_transfer(struct drm_dp_aux *aux,
+					struct drm_dp_aux_msg *msg)
+{
+	struct drm_dp_mst_port *port = container_of(aux, struct drm_dp_mst_port, aux);
+	struct dm_test_mst_vrr_aux *mock =
+		container_of(port, struct dm_test_mst_vrr_aux, port);
+
+	mock->calls++;
+	if (mock->fail)
+		return -EIO;
+	if (msg->request != DP_AUX_NATIVE_READ)
+		return -EINVAL;
+	memset(msg->buffer, 0, msg->size);
+	if (msg->address == DP_DOWN_STREAM_PORT_COUNT && msg->size)
+		((u8 *)msg->buffer)[0] = mock->port_count;
+	msg->reply = DP_AUX_NATIVE_REPLY_ACK;
+	return msg->size;
+}
+
+static void dm_test_fs_caps_mst_leaf(struct kunit *test)
+{
+	struct dm_test_fs_caps_ctx *ctx =
+		dm_test_fs_caps_ctx_alloc(test, SIGNAL_TYPE_DISPLAY_PORT_MST);
+	const struct drm_edid *drm_edid = dm_test_fs_edid_displayid(test, 96, 240);
+	struct dm_test_mst_vrr_aux *mock;
+
+	mock = kunit_kzalloc(test, sizeof(*mock), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, mock);
+	mock->port.aux.drm_dev = ctx->drm;
+	mock->port.aux.dev = ctx->drm->dev;
+	mock->port.aux.transfer = dm_test_mst_vrr_transfer;
+	drm_dp_aux_init(&mock->port.aux);
+	ctx->aconnector->mst_output_port = &mock->port;
+
+	mock->port_count = DP_MSA_TIMING_PAR_IGNORED;
+	amdgpu_dm_update_freesync_caps(&ctx->aconnector->base, drm_edid, false);
+	KUNIT_EXPECT_TRUE(test, dm_test_fs_caps_capable(ctx));
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->min_vfreq, 96);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->max_vfreq, 240);
+	KUNIT_EXPECT_EQ(test, (int)ctx->aconnector->as_type,
+			(int)ADAPTIVE_SYNC_TYPE_NONE);
+
+	/* Root-link caps must not make an unsupported MST leaf capable. */
+	ctx->link->dpcd_caps.allow_invalid_MSA_timing_param = true;
+	mock->port_count = 0;
+	amdgpu_dm_update_freesync_caps(&ctx->aconnector->base, drm_edid, false);
+	KUNIT_EXPECT_FALSE(test, dm_test_fs_caps_capable(ctx));
+
+	mock->fail = true;
+	amdgpu_dm_update_freesync_caps(&ctx->aconnector->base, drm_edid, false);
+	KUNIT_EXPECT_FALSE(test, dm_test_fs_caps_capable(ctx));
+}
+
+struct dm_test_fs_caps_non_mst_param {
+	const char *name;
+	enum signal_type signal;
+	bool pcon;
+	bool displayid_range;
+};
+
+static const struct dm_test_fs_caps_non_mst_param
+dm_test_fs_caps_non_mst_params[] = {
+	{ "dp_displayid_range", SIGNAL_TYPE_DISPLAY_PORT, false, true },
+	{ "dp_pcon", SIGNAL_TYPE_DISPLAY_PORT, true, false },
+	{ "hdmi_type_a", SIGNAL_TYPE_HDMI_TYPE_A, false, false },
+	{ "hdmi_frl", SIGNAL_TYPE_HDMI_FRL, false, false },
+};
+
+KUNIT_ARRAY_PARAM_DESC(dm_test_fs_caps_non_mst,
+		       dm_test_fs_caps_non_mst_params, name);
+
+/**
+ * dm_test_fs_caps_non_mst_unchanged - Ensure non-MST sinks do not query MST AUX
+ * @test: The KUnit test context
+ *
+ * Non-MST FreeSync detection uses its usual EDID and PCON inputs without
+ * issuing the MST-leaf downstream-port AUX query.
+ */
+static void dm_test_fs_caps_non_mst_unchanged(struct kunit *test)
+{
+	const struct dm_test_fs_caps_non_mst_param *param = test->param_value;
+	struct dm_test_fs_caps_ctx *ctx =
+		dm_test_fs_caps_ctx_alloc(test, param->signal);
+	const struct drm_edid *drm_edid = param->displayid_range ?
+		dm_test_fs_edid_displayid(test, 48, 144) :
+		dm_test_fs_edid_amd_vsdb(test, 1);
+	struct dm_test_mst_vrr_aux *mock;
+	struct dpcd_caps *caps = &ctx->link->dpcd_caps;
+	struct adaptive_sync_caps *adaptive_sync_caps =
+		&caps->adaptive_sync_caps;
+	enum adaptive_sync_type expected_type = ADAPTIVE_SYNC_TYPE_NONE;
+
+	mock = kunit_kzalloc(test, sizeof(*mock), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, mock);
+	mock->port.aux.drm_dev = ctx->drm;
+	mock->port.aux.dev = ctx->drm->dev;
+	mock->port.aux.transfer = dm_test_mst_vrr_transfer;
+	mock->fail = true;
+	drm_dp_aux_init(&mock->port.aux);
+	ctx->aconnector->mst_output_port = &mock->port;
+
+	caps->allow_invalid_MSA_timing_param = true;
+	if (param->pcon) {
+		adaptive_sync_caps->dp_adap_sync_caps.bits.ADAPTIVE_SYNC_SDP_SUPPORT = 1;
+		caps->dongle_type = DISPLAY_DONGLE_DP_HDMI_CONVERTER;
+		caps->branch_dev_id = DP_BRANCH_DEVICE_ID_0060AD;
+		expected_type = FREESYNC_TYPE_PCON_IN_WHITELIST;
+	}
+
+	amdgpu_dm_update_freesync_caps(&ctx->aconnector->base, drm_edid, false);
+
+	KUNIT_EXPECT_TRUE(test, dm_test_fs_caps_capable(ctx));
+	KUNIT_EXPECT_EQ(test, (int)ctx->aconnector->as_type,
+			(int)expected_type);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->pack_sdp_v1_3, param->pcon);
+	KUNIT_EXPECT_EQ(test, mock->calls, 0U);
+}
+
 /**
  * dm_test_fs_caps_edp_replay_mode - Test an eDP panel advertising replay
  * @test: The KUnit test context
@@ -9623,6 +10321,150 @@ static void dm_test_fs_caps_hdmi_no_vsdb(struct kunit *test)
 
 	KUNIT_EXPECT_FALSE(test, ctx->aconnector->vsdb_info.freesync_supported);
 	KUNIT_EXPECT_EQ(test, ctx->aconnector->max_vfreq, 0);
+	KUNIT_EXPECT_FALSE(test, dm_test_fs_caps_capable(ctx));
+}
+
+/*
+ * A CTA-861 extension carrying an HDMI Forum VSDB whose gaming bytes hold the
+ * HDMI 2.1 VRRmin/VRRmax, which drm_parse_hdmi_gaming_info() turns into
+ * connector->display_info.hdmi.vrr_cap. The base block has no range
+ * descriptor, so monitor_range.max_vfreq stays 0.
+ */
+static const struct drm_edid *
+dm_test_fs_edid_hdmi_vrr(struct kunit *test, u8 vrr_min, u16 vrr_max)
+{
+	u8 ext[EDID_LENGTH] = {0};
+
+	ext[0] = DM_TEST_CEA_EXT;
+	ext[1] = 3;
+	ext[2] = 4 + 1 + 10;
+	ext[4] = (3 << 5) | 10;		/* vendor data block, 10-byte payload */
+	ext[5] = 0xd8;			/* HDMI Forum IEEE OUI, LSB first */
+	ext[6] = 0x5d;
+	ext[7] = 0xc4;
+	ext[8] = 1;			/* HF-VSDB version */
+	ext[13] = (vrr_min & DRM_EDID_VRR_MIN_MASK) |
+		  ((vrr_max >> 2) & DRM_EDID_VRR_MAX_UPPER_MASK);
+	ext[14] = vrr_max & 0xff;
+
+	return dm_test_fs_edid_alloc(test, ext);
+}
+
+/**
+ * dm_test_fs_caps_hdmi_vrr_max - Test the HDMI 2.1 VRR range from the HF-VSDB
+ * @test: The KUnit test context
+ *
+ * Without an AMD VSDB an HDMI sink falls back to the HF-VSDB VRR range. A
+ * non-zero VRRmax is used as is and published as the monitor range.
+ */
+static void dm_test_fs_caps_hdmi_vrr_max(struct kunit *test)
+{
+	struct dm_test_fs_caps_ctx *ctx =
+		dm_test_fs_caps_ctx_alloc(test, SIGNAL_TYPE_HDMI_TYPE_A);
+	const struct drm_edid *drm_edid = dm_test_fs_edid_hdmi_vrr(test, 40, 120);
+	struct drm_connector *connector = &ctx->aconnector->base;
+
+	amdgpu_dm_update_freesync_caps(connector, drm_edid, false);
+
+	KUNIT_EXPECT_TRUE(test, connector->display_info.hdmi.vrr_cap.supported);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->max_vfreq, 120);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.max_vfreq, 120);
+	KUNIT_EXPECT_TRUE(test, dm_test_fs_caps_capable(ctx));
+}
+
+/*
+ * Give the connector a fixed highest-refresh mode so
+ * amdgpu_dm_get_highest_refresh_rate_mode() returns it as the Base Refresh
+ * Rate timing.
+ */
+static void dm_test_fs_caps_set_brr_mode(struct dm_test_fs_caps_ctx *ctx,
+					 int clock, u16 htotal)
+{
+	struct drm_display_mode *m = &ctx->aconnector->freesync_vid_base;
+
+	m->clock = clock;
+	m->hdisplay = 1920;
+	m->htotal = htotal;
+	m->vdisplay = 1080;
+	m->vsync_start = 1084;
+	m->vsync_end = 1089;
+	m->vtotal = 1125;
+}
+
+/**
+ * dm_test_fs_caps_hdmi_vrr_brr_fallback - Test VRRmax = 0 falls back to the BRR
+ * @test: The KUnit test context
+ *
+ * With VRRmax = 0 and no EDID monitor range max, the maximum refresh is taken
+ * from the 60Hz Base Refresh Rate mode, leaving a 40-60Hz range that is wide
+ * enough to mark the connector FreeSync capable.
+ */
+static void dm_test_fs_caps_hdmi_vrr_brr_fallback(struct kunit *test)
+{
+	struct dm_test_fs_caps_ctx *ctx =
+		dm_test_fs_caps_ctx_alloc(test, SIGNAL_TYPE_HDMI_TYPE_A);
+	const struct drm_edid *drm_edid = dm_test_fs_edid_hdmi_vrr(test, 40, 0);
+	struct drm_connector *connector = &ctx->aconnector->base;
+
+	dm_test_fs_caps_set_brr_mode(ctx, 148500, 2200);
+
+	amdgpu_dm_update_freesync_caps(connector, drm_edid, false);
+
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->max_vfreq, 60);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.max_vfreq, 60);
+	KUNIT_EXPECT_TRUE(test, dm_test_fs_caps_capable(ctx));
+}
+
+/**
+ * dm_test_fs_caps_hdmi_vrr_no_brr_mode - Test VRRmax = 0 without any BRR mode
+ * @test: The KUnit test context
+ *
+ * With no mode to derive a Base Refresh Rate from, the maximum refresh stays
+ * 0 and the connector is not FreeSync capable.
+ */
+static void dm_test_fs_caps_hdmi_vrr_no_brr_mode(struct kunit *test)
+{
+	struct dm_test_fs_caps_ctx *ctx =
+		dm_test_fs_caps_ctx_alloc(test, SIGNAL_TYPE_HDMI_TYPE_A);
+	const struct drm_edid *drm_edid = dm_test_fs_edid_hdmi_vrr(test, 40, 0);
+	struct drm_connector *connector = &ctx->aconnector->base;
+
+	amdgpu_dm_update_freesync_caps(connector, drm_edid, false);
+
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->max_vfreq, 0);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.max_vfreq, 0);
+	KUNIT_EXPECT_FALSE(test, dm_test_fs_caps_capable(ctx));
+}
+
+/**
+ * dm_test_fs_caps_hdmi_vrr_brr_out_of_range - Test an oversized BRR is ignored
+ * @test: The KUnit test context
+ *
+ * A Base Refresh Rate mode refreshing at ~66.7kHz exceeds U16_MAX and cannot
+ * be stored as a refresh rate, so it is ignored: the maximum refresh stays 0
+ * and the connector is not FreeSync capable.
+ */
+static void dm_test_fs_caps_hdmi_vrr_brr_out_of_range(struct kunit *test)
+{
+	struct dm_test_fs_caps_ctx *ctx =
+		dm_test_fs_caps_ctx_alloc(test, SIGNAL_TYPE_HDMI_TYPE_A);
+	const struct drm_edid *drm_edid = dm_test_fs_edid_hdmi_vrr(test, 40, 0);
+	struct drm_connector *connector = &ctx->aconnector->base;
+
+	dm_test_fs_caps_set_brr_mode(ctx, 600000, 8);
+	KUNIT_ASSERT_GT(test, drm_mode_vrefresh(&ctx->aconnector->freesync_vid_base),
+			U16_MAX);
+
+	amdgpu_dm_update_freesync_caps(connector, drm_edid, false);
+
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->min_vfreq, 40);
+	KUNIT_EXPECT_EQ(test, ctx->aconnector->max_vfreq, 0);
+	KUNIT_EXPECT_EQ(test, connector->display_info.monitor_range.max_vfreq, 0);
 	KUNIT_EXPECT_FALSE(test, dm_test_fs_caps_capable(ctx));
 }
 
@@ -9700,11 +10542,13 @@ static void dm_test_fs_caps_disables_replay(struct kunit *test)
 /*
  * amdgpu_dm_create_i2c() parents the adapter on adev->pdev->dev, so
  * devm_i2c_add_adapter() needs a registered device there. Provide one by
- * registering the device embedded in a KUnit allocated pci_dev.
+ * registering the device embedded in a pci_dev managed by adev->dev's devres.
+ * The adapter is devres managed on adev->dev too and is added later, so it is
+ * deleted before its parent is unregistered and freed.
  */
 static void dm_test_conn_init_release_dev(struct device *dev)
 {
-	/* Backing storage is KUnit managed, so there is nothing to free. */
+	/* Backing storage is devres managed, so there is nothing to free. */
 }
 
 static void dm_test_conn_init_unregister_dev(void *data)
@@ -9747,7 +10591,7 @@ dm_test_conn_init_ctx_alloc(struct kunit *test, enum signal_type signal)
 	ctx->adev->mode_info.num_crtc = 1;
 	dm_test_create_mode_props(test, ctx->adev);
 
-	pdev = kunit_kzalloc(test, sizeof(*pdev), GFP_KERNEL);
+	pdev = devm_kzalloc(dev, sizeof(*pdev), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, pdev);
 	device_initialize(&pdev->dev);
 	pdev->dev.parent = dev;
@@ -9755,8 +10599,8 @@ dm_test_conn_init_ctx_alloc(struct kunit *test, enum signal_type signal)
 	KUNIT_ASSERT_EQ(test, dev_set_name(&pdev->dev, "dm-test-i2c-parent"), 0);
 	KUNIT_ASSERT_EQ(test, device_add(&pdev->dev), 0);
 	KUNIT_ASSERT_EQ(test,
-			kunit_add_action_or_reset(test, dm_test_conn_init_unregister_dev,
-						  &pdev->dev), 0);
+			devm_add_action_or_reset(dev, dm_test_conn_init_unregister_dev,
+						 &pdev->dev), 0);
 	ctx->adev->pdev = pdev;
 
 	ctx->dm = &ctx->adev->dm;
@@ -9895,7 +10739,7 @@ dm_test_force_dup_state_fail(struct drm_connector *connector)
 }
 
 static const struct drm_connector_funcs dm_test_force_fail_funcs = {
-	.reset = amdgpu_dm_connector_funcs_reset,
+	.atomic_create_state = amdgpu_dm_connector_atomic_create_state,
 	.atomic_duplicate_state = dm_test_force_dup_state_fail,
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 };
@@ -9972,7 +10816,8 @@ dm_test_force_ctx_alloc(struct kunit *test, const struct drm_connector_funcs *fu
 	encoder->crtc = crtc;
 	ctx->aconnector->base.encoder = encoder;
 
-	drm_mode_config_reset(ctx->drm);
+	KUNIT_ASSERT_EQ(test,
+			drm_mode_config_create_initial_state(ctx->drm), 0);
 
 	drm_modeset_acquire_init(&ctx->acquire_ctx, 0);
 	ctx->drm->mode_config.acquire_ctx = &ctx->acquire_ctx;
@@ -10094,6 +10939,7 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	/* is_duplicate_mode */
 	KUNIT_CASE(dm_test_is_duplicate_mode_empty_list),
 	KUNIT_CASE(dm_test_is_duplicate_mode_match),
+	KUNIT_CASE(dm_test_is_duplicate_mode_probed_match),
 	KUNIT_CASE(dm_test_is_duplicate_mode_no_match),
 	KUNIT_CASE(dm_test_is_duplicate_mode_same_size_different_clock),
 	/* amdgpu_dm_get_encoder_crtc_mask */
@@ -10120,10 +10966,10 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_decide_crtc_timing_no_crtc_clock),
 	KUNIT_CASE(dm_test_decide_crtc_timing_sink_mode_same_totals),
 	KUNIT_CASE(dm_test_decide_crtc_timing_inserted_mode),
-	/* amdgpu_dm_connector_funcs_reset */
-	KUNIT_CASE(dm_test_funcs_reset_sets_defaults),
-	KUNIT_CASE(dm_test_funcs_reset_edp_abm_level),
-	KUNIT_CASE(dm_test_funcs_reset_edp_abm_disabled),
+	/* amdgpu_dm_connector_atomic_create_state */
+	KUNIT_CASE(dm_test_atomic_create_sets_defaults),
+	KUNIT_CASE(dm_test_atomic_create_edp_abm_level),
+	KUNIT_CASE(dm_test_atomic_create_edp_abm_disabled),
 	/* amdgpu_dm_connector_atomic_duplicate_state */
 	KUNIT_CASE(dm_test_atomic_dup_state_copies_fields),
 	/* amdgpu_dm_fill_hdr_info_packet */
@@ -10250,6 +11096,13 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_create_stream_dp_vsc_colorimetry),
 	KUNIT_CASE(dm_test_create_stream_dp_colorimetry_quirk),
 	KUNIT_CASE(dm_test_create_stream_hdmi_vsif),
+	KUNIT_CASE(dm_test_create_stream_native_mode_pruned_edp),
+	KUNIT_CASE(dm_test_create_stream_native_mode_pruned_lvds),
+	KUNIT_CASE(dm_test_create_stream_native_mode_pruned_hdmi),
+	KUNIT_CASE(dm_test_create_stream_native_size_listed_edp),
+	KUNIT_CASE(dm_test_create_stream_native_preferred_edp),
+	KUNIT_CASE(dm_test_create_stream_native_mode_no_clock_edp),
+	KUNIT_CASE(dm_test_create_stream_native_mode_no_edid_edp),
 	/* amdgpu_dm_connector_detect */
 	KUNIT_CASE(dm_test_detect_force_on),
 	KUNIT_CASE(dm_test_detect_force_on_digital),
@@ -10312,6 +11165,9 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_prune_removes_per_tile),
 	/* dm_validate_stream_and_context */
 	KUNIT_CASE(dm_test_validate_stream_null_stream),
+	KUNIT_CASE(dm_test_fs_caps_mst_leaf),
+	KUNIT_CASE_PARAM(dm_test_fs_caps_non_mst_unchanged,
+			dm_test_fs_caps_non_mst_gen_params),
 	KUNIT_CASE(dm_test_validate_stream_dc_ok_no_pipe),
 	/* amdgpu_dm_connector_to_encoder */
 	KUNIT_CASE(dm_test_to_encoder_no_encoder),
@@ -10332,6 +11188,7 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_add_fs_modes_generates),
 	KUNIT_CASE(dm_test_add_fs_modes_out_of_range),
 	KUNIT_CASE(dm_test_add_fs_modes_skips_illegal),
+	KUNIT_CASE(dm_test_add_fs_modes_skips_oversized_vtotal),
 	/* amdgpu_dm_connector_add_freesync_modes */
 	KUNIT_CASE(dm_test_add_freesync_modes_null_edid_noop),
 	/* amdgpu_dm_i2c_func */
@@ -10340,6 +11197,8 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_i2c_xfer_no_ddc_pin),
 	KUNIT_CASE(dm_test_i2c_xfer_hw_submit_fails),
 	KUNIT_CASE(dm_test_i2c_xfer_oem_no_device),
+	KUNIT_CASE(dm_test_i2c_xfer_rejects_ten_bit_addr),
+	KUNIT_CASE(dm_test_i2c_xfer_rejects_addr_above_7bit),
 	/* amdgpu_dm_create_i2c */
 	KUNIT_CASE(dm_test_create_i2c_oem),
 	KUNIT_CASE(dm_test_create_i2c_hw_bus),
@@ -10380,6 +11239,11 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_create_validate_stream_prune_context),
 	KUNIT_CASE(dm_test_create_validate_stream_hdmi_rgb_first),
 	/* amdgpu_dm_update_connector_after_detect */
+	/* amdgpu_dm_manage_secondary_link */
+	KUNIT_CASE(dm_test_manage_secondary_link_dsc),
+	KUNIT_CASE(dm_test_manage_secondary_link_no_dsc),
+	KUNIT_CASE(dm_test_manage_secondary_link_busy_timeout),
+	KUNIT_CASE(dm_test_manage_secondary_link_skips_secondary_tile),
 	KUNIT_CASE(dm_test_update_after_detect_mst_noop),
 	KUNIT_CASE(dm_test_update_after_detect_sink_unchanged),
 	KUNIT_CASE(dm_test_update_after_detect_mst_sink),
@@ -10424,6 +11288,10 @@ static struct kunit_case amdgpu_dm_connector_tests[] = {
 	KUNIT_CASE(dm_test_fs_caps_dp_msa_not_allowed),
 	KUNIT_CASE(dm_test_fs_caps_edp_replay_mode),
 	KUNIT_CASE(dm_test_fs_caps_hdmi_no_vsdb),
+	KUNIT_CASE(dm_test_fs_caps_hdmi_vrr_max),
+	KUNIT_CASE(dm_test_fs_caps_hdmi_vrr_brr_fallback),
+	KUNIT_CASE(dm_test_fs_caps_hdmi_vrr_no_brr_mode),
+	KUNIT_CASE(dm_test_fs_caps_hdmi_vrr_brr_out_of_range),
 	KUNIT_CASE(dm_test_fs_caps_force_min_hz_quirk),
 	KUNIT_CASE(dm_test_fs_caps_mccs_clears_capability),
 	KUNIT_CASE(dm_test_fs_caps_disables_replay),

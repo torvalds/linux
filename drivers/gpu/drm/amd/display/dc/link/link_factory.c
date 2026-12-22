@@ -30,7 +30,8 @@
 #include "link_detection.h"
 #include "link_resource.h"
 #include "link_validation.h"
-#include "link_dpms.h"
+#include "link_dpms_v1.h"
+#include "link_dpms_v2.h"
 #include "accessories/link_dp_cts.h"
 #include "accessories/link_dp_trace.h"
 #include "protocols/link_ddc.h"
@@ -46,6 +47,9 @@
 #include "protocols/link_hpd.h"
 #include "gpio_service_interface.h"
 #include "atomfirmware.h"
+#include "dc/inc/link_tx.h"
+#include "dc/link/tx/link_tx_v1.h"
+#include "dc/link/tx/link_tx_v2.h"
 
 #define DC_LOGGER \
 	dc_ctx->logger
@@ -111,10 +115,16 @@ static void construct_link_service_validation(struct link_service *link_srv)
  * with the link and link's enable/disable sequences as result of the stream's
  * dpms state change.
  */
-static void construct_link_service_dpms(struct link_service *link_srv)
+static void construct_link_service_dpms(struct link_service *link_srv, struct link_service_options options)
 {
-	link_srv->set_dpms_on = link_set_dpms_on;
-	link_srv->set_dpms_off = link_set_dpms_off;
+	if (options.enable_dpms_v2) {
+		link_srv->set_dpms_on = link_set_dpms_on_v2;
+		link_srv->set_dpms_off = link_set_dpms_off_v2;
+	} else {
+		link_srv->set_dpms_on = link_set_dpms_on_v1;
+		link_srv->set_dpms_off = link_set_dpms_off_v1;
+	}
+
 	link_srv->resume = link_resume;
 	link_srv->blank_all_dp_displays = link_blank_all_dp_displays;
 	link_srv->blank_all_edp_displays = link_blank_all_edp_displays;
@@ -305,7 +315,7 @@ static void construct_link_service_dp_trace(struct link_service *link_srv)
 	link_srv->dp_trace_source_sequence = dp_trace_source_sequence;
 }
 
-static void construct_link_service(struct link_service *link_srv)
+static void construct_link_service(struct link_service *link_srv, struct link_service_options options)
 {
 	/* All link service functions should fall under some sub categories.
 	 * If a new function doesn't perfectly fall under an existing sub
@@ -318,7 +328,7 @@ static void construct_link_service(struct link_service *link_srv)
 	construct_link_service_detection(link_srv);
 	construct_link_service_resource(link_srv);
 	construct_link_service_validation(link_srv);
-	construct_link_service_dpms(link_srv);
+	construct_link_service_dpms(link_srv, options);
 	construct_link_service_ddc(link_srv);
 	construct_link_service_dp_capability(link_srv);
 	construct_link_service_dp_phy_or_dpia(link_srv);
@@ -330,14 +340,14 @@ static void construct_link_service(struct link_service *link_srv)
 	construct_link_service_dp_trace(link_srv);
 }
 
-struct link_service *link_create_link_service(void)
+struct link_service *link_create_link_service(struct link_service_options options)
 {
 	struct link_service *link_srv = kzalloc_obj(*link_srv);
 
 	if (link_srv == NULL)
 		goto fail;
 
-	construct_link_service(link_srv);
+	construct_link_service(link_srv, options);
 
 	return link_srv;
 fail:
@@ -409,6 +419,36 @@ static bool encoder_is_external_dp(
 	}
 }
 
+static void link_destroy_dpms_ctx(struct link_dpms_ctx *ctx)
+{
+	if (!ctx)
+		return;
+
+	kfree(ctx);
+}
+
+// Do not dereference the pointer, as it is mid-construction
+static struct link_dpms_ctx *link_create_dpms_ctx(struct dc_link *link)
+{
+	struct link_dpms_ctx *ctx = kzalloc_obj(*ctx);
+
+	if (!ctx)
+		return NULL;
+
+	*ctx = (struct link_dpms_ctx){
+		.link = link,
+		.tx = link->tx_inst,
+	};
+
+	return ctx;
+}
+
+static void link_destroy_tx(struct link_tx *tx)
+{
+	if (tx && tx->funcs && tx->funcs->destroy)
+		tx->funcs->destroy(tx);
+}
+
 static void link_destruct(struct dc_link *link)
 {
 	unsigned int i;
@@ -438,6 +478,12 @@ static void link_destruct(struct dc_link *link)
 
 	for (i = 0; i < link->sink_count; ++i)
 		dc_sink_release(link->remote_sinks[i]);
+
+	if (link->dpms_ctx)
+		link_destroy_dpms_ctx(link->dpms_ctx);
+
+	if (link->tx_inst)
+		link_destroy_tx(link->tx_inst);
 }
 
 static enum channel_id get_ddc_line(struct dc_link *link)
@@ -889,12 +935,31 @@ static bool construct_phy(struct dc_link *link,
 		}
 	}
 
+	if (!init_params->dc->config.enable_dpms_v2) {
+		link->tx_inst = link_tx_create_v1(link);
+	} else {
+		link->tx_inst = link_tx_create_v2(link);
+
+		link->dpms_ctx = link_create_dpms_ctx(link);
+		if (!link->dpms_ctx) {
+			DC_ERROR("Failed to create dpms_ctx!\n");
+			goto fail;
+		}
+	}
+
+	if (!link->tx_inst) {
+		DC_ERROR("Failed to create tx!\n");
+		goto fail;
+	}
+
 	link->psr_settings.psr_vtotal_control_support = false;
 	link->psr_settings.psr_version = DC_PSR_VERSION_UNSUPPORTED;
 	link->replay_settings.config.replay_version = DC_REPLAY_VERSION_UNSUPPORTED;
 
 	DC_LOG_DC("BIOS object table - %s finished successfully.\n", __func__);
 	return true;
+
+fail:
 hpo_enc_create_fail:
 device_tag_fail:
 link_enc_create_fail:
@@ -907,6 +972,10 @@ create_fail:
 		link->panel_cntl->funcs->destroy(&link->panel_cntl);
 	if (link->link_enc)
 		link->link_enc->funcs->destroy(&link->link_enc);
+	if (link->dpms_ctx)
+		link_destroy_dpms_ctx(link->dpms_ctx);
+	if (link->tx_inst)
+		link_destroy_tx(link->tx_inst);
 
 	DC_LOG_DC("BIOS object table - %s failed.\n", __func__);
 	return false;
@@ -958,7 +1027,24 @@ static bool construct_dpia(struct dc_link *link,
 	link->ddc = link_create_ddc_service(&ddc_service_init_data);
 	if (!link->ddc) {
 		DC_ERROR("Failed to create ddc_service!\n");
-		goto ddc_create_fail;
+		goto fail;
+	}
+
+	if (!init_params->dc->config.enable_dpms_v2) {
+		link->tx_inst = link_tx_create_v1(link);
+	} else {
+		link->tx_inst = link_tx_create_v2(link);
+
+		link->dpms_ctx = link_create_dpms_ctx(link);
+		if (!link->dpms_ctx) {
+			DC_ERROR("Failed to create dpms_ctx!\n");
+			goto fail;
+		}
+	}
+
+	if (!link->tx_inst) {
+		DC_ERROR("Failed to create tx!\n");
+		goto fail;
 	}
 
 	/* Set dpia port index : 0 to number of dpia ports */
@@ -975,7 +1061,14 @@ static bool construct_dpia(struct dc_link *link,
 
 	return true;
 
-ddc_create_fail:
+fail:
+	if (link->ddc)
+		link_destroy_ddc_service(&link->ddc);
+	if (link->dpms_ctx)
+		link_destroy_dpms_ctx(link->dpms_ctx);
+	if (link->tx_inst)
+		link_destroy_tx(link->tx_inst);
+
 	return false;
 }
 

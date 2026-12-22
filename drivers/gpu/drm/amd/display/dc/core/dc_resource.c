@@ -1244,9 +1244,15 @@ static void calculate_recout(struct pipe_ctx *pipe_ctx)
 		pipe_ctx->plane_res.scl_data.recout = shift_rec(
 				&overlapping_area,
 				-odm_slice_src.x, -odm_slice_src.y);
-		adjust_recout_for_visual_confirm(
-				&pipe_ctx->plane_res.scl_data.recout,
-				pipe_ctx);
+		/* Non-SPL path: shrinking the recout here, before the viewport is
+		 * derived from it, shrinks the viewport too (legacy behavior). To keep
+		 * the HW viewport full, skip this and shrink the recout for HW only at
+		 * the tail of resource_build_scaling_params.
+		 */
+		if (!pipe_ctx->stream->ctx->dc->debug.visual_confirm_full_viewport)
+			adjust_recout_for_visual_confirm(
+					&pipe_ctx->plane_res.scl_data.recout,
+					pipe_ctx);
 	} else {
 		/* if there is no overlap, zero recout */
 		memset(&pipe_ctx->plane_res.scl_data.recout, 0,
@@ -1560,25 +1566,6 @@ void resource_build_test_pattern_params(struct resource_context *res_ctx,
 	}
 }
 
-enum upsp_mode resource_is_upsp_required(enum surface_pixel_format format,
-		enum dc_scaling_linearity scaling_linearity)
-{
-	bool scaling_in_linear = (scaling_linearity == DC_SCALING_LINEARITY_LINEAR);
-	bool is_420_format = (format >= SURFACE_PIXEL_FORMAT_VIDEO_BEGIN &&
-			format <= SURFACE_PIXEL_FORMAT_VIDEO_420_10bpc_YCrCb);
-	bool is_422_format = (format > SURFACE_PIXEL_FORMAT_VIDEO_420_10bpc_YCrCb &&
-			format < SURFACE_PIXEL_FORMAT_SUBSAMPLE_END);
-
-	/* UPSP (chroma upsampling) is only needed when subsampled YUV is scaled in
-	 * linear space.
-	 */
-	if (scaling_in_linear && is_420_format)
-		return UPSP_HORIZONTAL_VERTICAL_UPSAMPLING;
-	if (scaling_in_linear && is_422_format)
-		return UPSP_HORIZONTAL_UPSAMPLING_ONLY;
-	return UPSP_BYPASS;
-}
-
 bool resource_build_scaling_params(struct pipe_ctx *pipe_ctx)
 {
 	const struct dc_plane_state *plane_state = pipe_ctx->plane_state;
@@ -1624,14 +1611,26 @@ bool resource_build_scaling_params(struct pipe_ctx *pipe_ctx)
 			pipe_ctx->plane_res.scl_data.lb_params.depth = LB_PIXEL_DEPTH_30BPP;
 
 		pipe_ctx->plane_res.scl_data.lb_params.alpha_en = plane_state->per_pixel_alpha;
-		pipe_ctx->plane_res.scl_data.upsp = resource_is_upsp_required(plane_state->format, plane_state->scaling_linearity);
+		pipe_ctx->plane_res.scl_data.upsp = resource_is_upsp_required((bool)plane_state->ctx->dc->caps.color.dpp.upsp_pre_scaler, plane_state->format, plane_state->scaling_linearity);
 
 		// Convert pipe_ctx to respective input params for SPL
 		translate_SPL_in_params_from_pipe_ctx(pipe_ctx, spl_in);
-		/* Pass visual confirm debug information */
-		calculate_adjust_recout_for_visual_confirm(pipe_ctx,
-			&spl_in->debug.visual_confirm_base_offset,
-			&spl_in->debug.visual_confirm_dpp_offset);
+		/* Pass visual confirm debug information. These offsets are SPL inputs:
+		 * SPL subtracts them from the recout and then derives the viewport from
+		 * that shrunk recout, so the viewport shrinks together with the recout.
+		 */
+		if (pipe_ctx->stream->ctx->dc->debug.visual_confirm_full_viewport) {
+			/* pass 0 so SPL keeps both recout and viewport full; the recout is
+			 * shrunk for HW only at the tail of this function
+			 */
+			spl_in->debug.visual_confirm_base_offset = 0;
+			spl_in->debug.visual_confirm_dpp_offset = 0;
+		} else {
+			/* legacy: let SPL shrink both the recout and the viewport */
+			calculate_adjust_recout_for_visual_confirm(pipe_ctx,
+				&spl_in->debug.visual_confirm_base_offset,
+				&spl_in->debug.visual_confirm_dpp_offset);
+		}
 		// Set SPL output parameters to dscl_prog_data to be used for hw registers
 		spl_out->dscl_prog_data = resource_get_dscl_prog_data(pipe_ctx);
 		// Calculate scaler parameters from SPL
@@ -1745,6 +1744,29 @@ bool resource_build_scaling_params(struct pipe_ctx *pipe_ctx)
 #ifdef CONFIG_DRM_AMD_DC_FP
 	}
 #endif
+	/* Common tail for both paths (legacy and SPL): the viewport has now been derived from the
+	 * full recout, so shrink the recout for HW only. This runs only when
+	 * keeping the viewport full; the legacy paths above already shrank the
+	 * recout before the viewport was computed.
+	 */
+	if (pipe_ctx->stream->ctx->dc->debug.visual_confirm_full_viewport) {
+		/* A zero-area recout is the disabled-pipe sentinel (no overlap with this
+		 * ODM slice); only shrink a recout that actually draws, else the height
+		 * offset drives it negative and the pipe no longer reads as disabled.
+		 */
+		if (pipe_ctx->plane_res.scl_data.recout.width > 0 &&
+				pipe_ctx->plane_res.scl_data.recout.height > 0)
+			adjust_recout_for_visual_confirm(
+					&pipe_ctx->plane_res.scl_data.recout, pipe_ctx);
+		/* SPL programs the HW recout from dscl_prog_data, not scl_data.recout */
+		if (pipe_ctx->stream->ctx->dc->config.use_spl &&
+				!pipe_ctx->stream->ctx->dc->debug.disable_spl &&
+				pipe_ctx->plane_res.scl_data.dscl_prog_data.recout.width > 0 &&
+				pipe_ctx->plane_res.scl_data.dscl_prog_data.recout.height > 0)
+			adjust_recout_for_visual_confirm((struct rect *)
+					&pipe_ctx->plane_res.scl_data.dscl_prog_data.recout,
+					pipe_ctx);
+	}
 	DC_LOG_SCALER("%s pipe %d:\nViewport: height:%d width:%d x:%d y:%d  Recout: height:%d width:%d x:%d y:%d  HACTIVE:%d VACTIVE:%d\n"
 			"src_rect: height:%d width:%d x:%d y:%d  dst_rect: height:%d width:%d x:%d y:%d  clip_rect: height:%d width:%d x:%d y:%d\n",
 			__func__,
@@ -2153,6 +2175,38 @@ int resource_get_dpp_pipes_for_opp_head(const struct pipe_ctx *opp_head,
 		pipe = pipe->bottom_pipe;
 	}
 	return i;
+}
+
+int resource_get_opp_heads_for_stream(const struct dc_stream_state *stream,
+		struct resource_context *res_ctx,
+		struct pipe_ctx *opp_heads[MAX_PIPES])
+{
+	struct pipe_ctx *otg_master = resource_get_otg_master_for_stream(
+			res_ctx, stream);
+
+	if (!otg_master)
+		return 0;
+	return resource_get_opp_heads_for_otg_master(otg_master, res_ctx,
+			opp_heads);
+}
+
+int resource_get_dpp_pipes_for_stream(const struct dc_stream_state *stream,
+		struct resource_context *res_ctx,
+		struct pipe_ctx *dpp_pipes[MAX_PIPES])
+{
+	struct pipe_ctx *opp_heads[MAX_PIPES];
+	struct pipe_ctx *slice_pipes[MAX_PIPES];
+	int opp_head_count = resource_get_opp_heads_for_stream(stream, res_ctx,
+			opp_heads);
+	int i, j, slice_count, count = 0;
+
+	for (i = 0; i < opp_head_count; i++) {
+		slice_count = resource_get_dpp_pipes_for_opp_head(opp_heads[i],
+				res_ctx, slice_pipes);
+		for (j = 0; j < slice_count && count < MAX_PIPES; j++)
+			dpp_pipes[count++] = slice_pipes[j];
+	}
+	return count;
 }
 
 int resource_get_dpp_pipes_for_plane(const struct dc_plane_state *plane,
@@ -4242,6 +4296,48 @@ static void mark_seamless_boot_stream(const struct dc  *dc,
 }
 
 /*
+ * Some ASICs (e.g. DCN 2.0.1 and DCN 4.2B) have more pipes than OTGs. A pipe
+ * without its own OTG can only be a secondary DPP pipe. As an OTG master it
+ * would share the OTG and OPP of another stream.
+ */
+static bool can_pipe_be_otg_master(const struct resource_pool *pool,
+		int pipe_idx)
+{
+	return pipe_idx >= 0 &&
+			(unsigned int)pipe_idx < pool->timing_generator_count;
+}
+
+/*
+ * Remove the ODM slices of the first stream that has more than one and return
+ * the first free pipe. DML re-evaluates the ODM slice count of that stream
+ * during validation. It adds the slices back if the timing needs them and
+ * enough OPPs are left, and fails validation otherwise.
+ */
+static int release_odm_slices_of_a_stream(
+		const struct dc_state *cur_ctx,
+		struct dc_state *new_ctx,
+		const struct resource_pool *pool)
+{
+	unsigned int i;
+
+	for (i = 0; i < pool->pipe_count; i++) {
+		struct pipe_ctx *otg_master = &new_ctx->res_ctx.pipe_ctx[i];
+
+		if (!resource_is_pipe_type(otg_master, OTG_MASTER) ||
+				resource_get_odm_slice_count(otg_master) == 1)
+			continue;
+
+		if (!resource_update_pipes_for_stream_with_slice_count(new_ctx,
+				cur_ctx, pool, otg_master->stream, 1))
+			return FREE_PIPE_INDEX_NOT_FOUND;
+
+		return resource_find_any_free_pipe(&new_ctx->res_ctx, pool);
+	}
+
+	return FREE_PIPE_INDEX_NOT_FOUND;
+}
+
+/*
  * Acquire a pipe as OTG master and assign to the stream in new dc context.
  * return - true if OTG master pipe is acquired and new dc context is updated.
  * false if it fails to acquire an OTG master pipe for this stream.
@@ -4295,7 +4391,7 @@ static bool acquire_otg_master_pipe_for_stream(
 	 * Try to acquire a pipe not used in current resource context to avoid
 	 * pipe swapping.
 	 */
-	if (pipe_idx == FREE_PIPE_INDEX_NOT_FOUND)
+	if (!can_pipe_be_otg_master(pool, pipe_idx))
 		pipe_idx = recource_find_free_pipe_not_used_in_cur_res_ctx(
 				&cur_ctx->res_ctx, &new_ctx->res_ctx, pool);
 	/*
@@ -4303,12 +4399,19 @@ static bool acquire_otg_master_pipe_for_stream(
 	 * secondary DPP pipe in current state as we prioritize to support more
 	 * streams over supporting MPO planes.
 	 */
-	if (pipe_idx == FREE_PIPE_INDEX_NOT_FOUND)
+	if (!can_pipe_be_otg_master(pool, pipe_idx))
 		pipe_idx = resource_find_free_pipe_used_as_cur_sec_dpp(
 				&cur_ctx->res_ctx, &new_ctx->res_ctx, pool);
-	if (pipe_idx == FREE_PIPE_INDEX_NOT_FOUND)
+	if (!can_pipe_be_otg_master(pool, pipe_idx))
 		pipe_idx = resource_find_any_free_pipe(&new_ctx->res_ctx, pool);
-	if (pipe_idx != FREE_PIPE_INDEX_NOT_FOUND) {
+	/*
+	 * If the only free pipes have no OTG (e.g. pipe 3 on DCN 4.2B), free a
+	 * pipe that has one by removing the ODM slices of another stream.
+	 */
+	if (pipe_idx != FREE_PIPE_INDEX_NOT_FOUND &&
+			!can_pipe_be_otg_master(pool, pipe_idx))
+		pipe_idx = release_odm_slices_of_a_stream(cur_ctx, new_ctx, pool);
+	if (can_pipe_be_otg_master(pool, pipe_idx)) {
 		pipe_ctx = &new_ctx->res_ctx.pipe_ctx[pipe_idx];
 		memset(pipe_ctx, 0, sizeof(*pipe_ctx));
 		pipe_ctx->pipe_idx = (uint8_t)pipe_idx;
@@ -4321,13 +4424,6 @@ static bool acquire_otg_master_pipe_for_stream(
 		pipe_ctx->stream_res.opp = pool->opps[pipe_idx];
 		if (pool->dpps[pipe_idx])
 			pipe_ctx->plane_res.mpcc_inst = (uint8_t)pool->dpps[pipe_idx]->inst;
-
-		if ((unsigned int)pipe_idx >= pool->timing_generator_count && pool->timing_generator_count != 0) {
-			int tg_inst = pool->timing_generator_count - 1;
-
-			pipe_ctx->stream_res.tg = pool->timing_generators[tg_inst];
-			pipe_ctx->stream_res.opp = pool->opps[tg_inst];
-		}
 
 		pipe_ctx->stream = stream;
 	} else {
@@ -4584,33 +4680,75 @@ enum dc_status resource_validate_probe_set(struct dc *dc,
 		return DC_NOT_SUPPORTED;
 
 	for (i = 0; i < probe_count; i++) {
-		switch (probes[i].type) {
-		/* These global probes support a one-frame measurement and reset. */
+		const struct dc_probe_state *probe = &probes[i];
+		bool supports_polling = false;
+		bool supports_window = false;
+		bool supports_disallow_pstate = false;
+
+		switch (probe->type) {
+		/* This probe supports a one-frame measurement and reset. */
+		case DC_PROBE_PREFETCH_DATA_SIZE:
+			break;
+		/* These also support a one-frame measurement with P-state disallowed. */
 		case DC_PROBE_PEAK_MEM_BW:
 		case DC_PROBE_PEAK_MEM_BW_STRESSED:
-		case DC_PROBE_AVG_MEM_BW:
 		case DC_PROBE_MEM_LATENCY:
-		case DC_PROBE_PREFETCH_DATA_SIZE:
-			if (probes[i].scope.type != DC_PROBE_SCOPE_GLOBAL)
-				return DC_NOT_SUPPORTED;
-			if (probes[i].target_state != DC_PROBE_NOT_MEASURING &&
-					probes[i].target_state != DC_PROBE_MEASURED)
+			supports_disallow_pstate = true;
+			break;
+		/* Average bandwidth also supports a one-shot stream window. */
+		case DC_PROBE_AVG_MEM_BW:
+			supports_window = true;
+			supports_disallow_pstate = true;
+			break;
+		/* The urgent counters additionally support polling, and a stream window. */
+		case DC_PROBE_URGENT_ASSERTION_COUNT:
+		case DC_PROBE_URGENT_REQUEST_COUNT:
+			supports_polling = true;
+			supports_window = true;
+			break;
+		default:
+			return DC_NOT_SUPPORTED;
+		}
+
+		if (probe->scope.type != DC_PROBE_SCOPE_GLOBAL && probe->scope.type != DC_PROBE_SCOPE_STREAM)
+			return DC_NOT_SUPPORTED;
+
+		if (dc_probe_scope_is_windowed(&probe->scope) && !supports_window)
+			return DC_NOT_SUPPORTED;
+
+		/* Only a one-shot measurement ends, so only it has a point to allow P-state again. */
+		if (probe->scope.disallow_pstate
+				&& (!supports_disallow_pstate
+					|| probe->target_state != DC_PROBE_MEASURED
+					|| !dc->res_pool->hubbub
+					|| !dc->res_pool->hubbub->funcs
+					|| !dc->res_pool->hubbub->funcs->force_pstate_change_control))
+			return DC_NOT_SUPPORTED;
+
+		switch (probe->target_state) {
+		case DC_PROBE_NOT_MEASURING:
+			/* A release names the probe by its type only, so it has no stream. */
+			if (probe->scope.type != DC_PROBE_SCOPE_GLOBAL)
 				return DC_NOT_SUPPORTED;
 			break;
-		/* The global urgent assertion counter additionally supports polling. */
-		case DC_PROBE_URGENT_ASSERTION_COUNT:
-			if (probes[i].scope.type != DC_PROBE_SCOPE_GLOBAL)
+		case DC_PROBE_MEASURING:
+			/* Polling cannot be limited to a window, a counter only stops when it is reset. */
+			if (!supports_polling || dc_probe_scope_is_windowed(&probe->scope))
 				return DC_NOT_SUPPORTED;
-			if (probes[i].target_state != DC_PROBE_NOT_MEASURING &&
-					probes[i].target_state != DC_PROBE_MEASURING &&
-					probes[i].target_state != DC_PROBE_MEASURED)
+			break;
+		case DC_PROBE_MEASURED:
+			/* A one-shot measurement is timed by the frame edges of a stream. */
+			if (probe->scope.type != DC_PROBE_SCOPE_STREAM)
+				return DC_NOT_SUPPORTED;
+			/* A window must end on a line. Without lines, one whole frame is measured. */
+			if (dc_probe_scope_is_windowed(&probe->scope) && probe->scope.u.stream.end_line == 0)
 				return DC_NOT_SUPPORTED;
 			break;
 		default:
 			return DC_NOT_SUPPORTED;
 		}
 
-		if (probes[i].type == DC_PROBE_PEAK_MEM_BW_STRESSED &&
+		if (probe->type == DC_PROBE_PEAK_MEM_BW_STRESSED &&
 				!dc->res_pool->lsdma_scratch.buffer)
 			return DC_NO_DRAM_BUFFER_RESOURCE;
 	}
@@ -5335,47 +5473,25 @@ static void set_hfvs_info_packet(
 	*info_packet = stream->hfvsif_infopacket;
 }
 
-static void adaptive_sync_override_dp_info_packets_sdp_line_num(
-		const struct dc_crtc_timing *timing,
-		struct enc_sdp_line_num *sdp_line_num,
-		unsigned int vstartup_start)
-{
-	uint32_t asic_blank_start = 0;
-	uint32_t asic_blank_end   = 0;
-	uint32_t v_update = 0;
-
-	const struct dc_crtc_timing *tg = timing;
-
-	/* blank_start = frame end - front porch */
-	asic_blank_start = tg->v_total - tg->v_front_porch;
-
-	/* blank_end = blank_start - active */
-	asic_blank_end = (asic_blank_start - tg->v_border_bottom -
-						tg->v_addressable - tg->v_border_top);
-
-	if (vstartup_start > asic_blank_end) {
-		v_update = (tg->v_total - (vstartup_start - asic_blank_end));
-		sdp_line_num->adaptive_sync_line_num_valid = true;
-		sdp_line_num->adaptive_sync_line_num = (tg->v_total - v_update - 1);
-	} else {
-		sdp_line_num->adaptive_sync_line_num_valid = false;
-		sdp_line_num->adaptive_sync_line_num = 0;
-	}
-}
-
 static void set_adaptive_sync_info_packet(
 		struct dc_info_packet *info_packet,
 		const struct dc_stream_state *stream,
 		struct encoder_info_frame *info_frame,
 		unsigned int vstartup_start)
 {
+	const struct resource_pool *pool = stream->ctx->dc->res_pool;
+
 	if (!stream->adaptive_sync_infopacket.valid)
 		return;
 
-	adaptive_sync_override_dp_info_packets_sdp_line_num(
-			&stream->timing,
-			&info_frame->sdp_line_num,
-			vstartup_start);
+	/* The SDP line depends on where the ASIC's OTG SOF event fires */
+	if (pool->funcs->get_adaptive_sync_sdp_line_num) {
+		pool->funcs->get_adaptive_sync_sdp_line_num(&stream->timing,
+				vstartup_start, &info_frame->sdp_line_num);
+	} else {
+		info_frame->sdp_line_num.adaptive_sync_line_num_valid = false;
+		info_frame->sdp_line_num.adaptive_sync_line_num = 0;
+	}
 
 	*info_packet = stream->adaptive_sync_infopacket;
 }

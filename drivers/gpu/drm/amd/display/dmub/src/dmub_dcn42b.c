@@ -20,6 +20,7 @@ void dmub_srv_dcn42b_regs_init(struct dmub_srv *dmub, struct dc_context *ctx)
 
 #define DMUB_SR(reg) REG_STRUCT->offset.reg = REG_OFFSET_EXP(reg);
 	DMUB_DCN42_REGS()
+	DMUB_DCN42_IHC_REGS()
 	DMCUB_INTERNAL_REGS()
 #undef DMUB_SR
 

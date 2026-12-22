@@ -30,6 +30,8 @@ enum amdxdna_error_num {
 	AMDXDNA_ERROR_NUM_AIE_LOCK,
 	AMDXDNA_ERROR_NUM_AIE_DMA,
 	AMDXDNA_ERROR_NUM_AIE_MEM_PARITY,
+	AMDXDNA_ERROR_NUM_KDS_CU = 13,
+	AMDXDNA_ERROR_NUM_KDS_EXEC,
 	AMDXDNA_ERROR_NUM_UNKNOWN = 15,
 };
 
@@ -55,6 +57,14 @@ enum amdxdna_error_module {
 #define AMDXDNA_EXTRA_ERR_ENCODE(row, col)				\
 	(FIELD_PREP(AMDXDNA_EXTRA_ERR_COL_MASK, col) |			\
 	 FIELD_PREP(AMDXDNA_EXTRA_ERR_ROW_MASK, row))
+
+/* Extra error code of a context error: firmware context status and ID. */
+#define AMDXDNA_EXTRA_ERR_CTX_ID_MASK		GENMASK_U64(31, 0)
+#define AMDXDNA_EXTRA_ERR_CTX_STATUS_MASK	GENMASK_U64(63, 32)
+
+#define AMDXDNA_EXTRA_ERR_CTX_ENCODE(status, ctx_id)			\
+	(FIELD_PREP(AMDXDNA_EXTRA_ERR_CTX_ID_MASK, ctx_id) |		\
+	 FIELD_PREP(AMDXDNA_EXTRA_ERR_CTX_STATUS_MASK, status))
 
 /*
  * Maximum number of async event buffers. This value is used in two places:

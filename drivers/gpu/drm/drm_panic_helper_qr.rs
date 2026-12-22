@@ -569,7 +569,10 @@ impl EncodedMsg<'_> {
             }
             let log_lead_coeff = usize::from(LOG_TABLE[lead_coeff]);
             for (u, &v) in tmp[i + 1..].iter_mut().zip(self.poly.iter()) {
-                *u ^= EXP_TABLE[(usize::from(v) + log_lead_coeff) % 255];
+                // Both exponents are below 255, so at most one subtraction is needed.
+                let sum = usize::from(v) + log_lead_coeff;
+                let index = if sum >= 255 { sum - 255 } else { sum };
+                *u ^= EXP_TABLE[index];
             }
         }
         self.data[ec_offset..ec_offset + self.ec_size]
@@ -691,12 +694,6 @@ impl QrImage<'_> {
         self.data[off] = v;
     }
 
-    /// Invert a module color.
-    fn xor(&mut self, x: u8, y: u8) {
-        let off = y as usize * self.stride as usize + x as usize / 8;
-        self.data[off] ^= 0x80 >> (x % 8);
-    }
-
     /// Draw a light square at (x, y) top left corner.
     fn draw_square(&mut self, x: u8, y: u8, size: u8) {
         for k in 0..size {
@@ -746,17 +743,14 @@ impl QrImage<'_> {
 
     fn is_alignment(&self, x: u8, y: u8) -> bool {
         let positions = self.version.alignment_pattern();
-        for &ax in positions.iter() {
-            for &ay in positions.iter() {
-                if self.is_finder(ax, ay) {
-                    continue;
-                }
-                if x >= ax - 2 && x <= ax + 2 && y >= ay - 2 && y <= ay + 2 {
-                    return true;
-                }
-            }
-        }
-        false
+        // Centers are at least 12 modules apart, so their five-module spans are disjoint.
+        let Some(&ax) = positions.iter().find(|&&center| x.abs_diff(center) <= 2) else {
+            return false;
+        };
+        let Some(&ay) = positions.iter().find(|&&center| y.abs_diff(center) <= 2) else {
+            return false;
+        };
+        !self.is_finder(ax, ay)
     }
 
     // Timing pattern: 2 dotted line between the finder patterns.
@@ -867,34 +861,28 @@ impl QrImage<'_> {
         (x, y)
     }
 
+    /// Draw an unreserved module with checkerboard mask 0.
+    fn draw_data_module(&mut self, x: u8, y: u8, bit: bool) {
+        let invert = (x ^ y) % 2 == 0;
+        if !(bit ^ invert) {
+            self.set(x, y);
+        }
+    }
+
     fn draw_data(&mut self, data: impl Iterator<Item = u8>) {
         let (mut x, mut y) = (self.width - 1, self.width - 1);
         for byte in data {
             for s in 0..8 {
-                if byte & (0x80 >> s) == 0 {
-                    self.set(x, y);
-                }
+                self.draw_data_module(x, y, byte & (0x80 >> s) != 0);
                 (x, y) = self.next_available(x, y);
             }
         }
-        // Set the remaining modules (0, 3 or 7 depending on version).
-        // because 0 correspond to a light module.
+        // The remaining modules encode zero before masking.
         while !self.is_last(x, y) {
             if !self.is_reserved(x, y) {
-                self.set(x, y);
+                self.draw_data_module(x, y, false);
             }
             (x, y) = self.next(x, y);
-        }
-    }
-
-    /// Apply checkerboard mask to all non-reserved modules.
-    fn apply_mask(&mut self) {
-        for x in 0..self.width {
-            for y in 0..self.width {
-                if (x ^ y) % 2 == 0 && !self.is_reserved(x, y) {
-                    self.xor(x, y);
-                }
-            }
         }
     }
 
@@ -908,7 +896,6 @@ impl QrImage<'_> {
         self.draw_version_info();
         self.draw_data(data);
         self.draw_maskinfo();
-        self.apply_mask();
     }
 }
 

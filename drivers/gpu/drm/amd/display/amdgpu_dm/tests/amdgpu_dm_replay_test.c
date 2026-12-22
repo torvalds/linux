@@ -47,6 +47,7 @@ static struct replay_test_ctx *alloc_replay_ctx(struct kunit *test)
 	KUNIT_ASSERT_NOT_NULL(test, ctx->dm_state);
 
 	ctx->stream = dm_kunit_alloc_stream(test, ctx->link);
+	ctx->stream->dm_stream_context = ctx->aconnector;
 
 	/* Wire connector state so to_dm_connector_state() works */
 	ctx->aconnector->base.state = &ctx->dm_state->base;
@@ -377,6 +378,7 @@ static void dm_test_replay_link_setup_already_enabled(struct kunit *test)
 	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
 	struct mod_vrr_params vrr_params = { 0 };
 
+	ctx->link->replay_settings.config.replay_cap_support = true;
 	ctx->link->replay_settings.config.replay_supported = true;
 	ctx->link->replay_settings.replay_feature_enabled = true;
 
@@ -396,6 +398,8 @@ static void dm_test_replay_link_setup_success(struct kunit *test)
 	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
 	struct mod_vrr_params vrr_params = { 0 };
 
+	set_all_replay_caps(ctx);
+	ctx->link->replay_settings.config.replay_cap_support = true;
 	ctx->link->replay_settings.config.replay_supported = true;
 	ctx->link->replay_settings.config.replay_version = DC_FREESYNC_REPLAY;
 
@@ -423,6 +427,126 @@ static void dm_test_replay_link_setup_success(struct kunit *test)
 	KUNIT_EXPECT_EQ(test,
 			ctx->link->replay_settings.link_off_frame_count,
 			(uint32_t)4);
+}
+
+/*
+ * Helper: prepare a FreeSync Replay capable link with a 1125/2200 timing and
+ * the given max deviation line, so link off frame count is
+ * 2200 * max_deviation_line / (4 * 1125).
+ */
+static void setup_link_off_ctx(struct replay_test_ctx *ctx, uint16_t max_deviation_line)
+{
+	set_all_replay_caps(ctx);
+	ctx->link->replay_settings.config.replay_cap_support = true;
+	ctx->link->replay_settings.config.replay_supported = true;
+	ctx->link->replay_settings.config.replay_version = DC_FREESYNC_REPLAY;
+
+	ctx->stream->timing.v_total = 1125;
+	ctx->stream->timing.h_total = 2200;
+	ctx->stream->timing.pix_clk_100hz = 1485000;
+	ctx->link->dpcd_caps.pr_info.pixel_deviation_per_line = 4;
+	ctx->link->dpcd_caps.pr_info.max_deviation_line = max_deviation_line;
+}
+
+/**
+ * dm_test_replay_link_setup_link_off_below_good - Verify link off gate
+ * @test: KUnit test context
+ *
+ * When the link off frame count of the timing is below
+ * PR_LINK_OFF_FRAME_COUNT_GOOD, Replay must be disabled for this timing.
+ */
+static void dm_test_replay_link_setup_link_off_below_good(struct kunit *test)
+{
+	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
+	struct mod_vrr_params vrr_params = { 0 };
+
+	/* 2200*3/(4*1125) = 1 */
+	setup_link_off_ctx(ctx, 3);
+
+	KUNIT_EXPECT_FALSE(test, amdgpu_dm_link_setup_replay(ctx->stream, &vrr_params));
+	KUNIT_EXPECT_EQ(test, ctx->link->replay_settings.link_off_frame_count, (uint32_t)1);
+	KUNIT_EXPECT_FALSE(test, ctx->link->replay_settings.config.replay_supported);
+}
+
+/**
+ * dm_test_replay_link_setup_link_off_at_good - Verify link off gate boundary
+ * @test: KUnit test context
+ *
+ * A link off frame count equal to PR_LINK_OFF_FRAME_COUNT_GOOD keeps Replay
+ * supported.
+ */
+static void dm_test_replay_link_setup_link_off_at_good(struct kunit *test)
+{
+	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
+	struct mod_vrr_params vrr_params = { 0 };
+
+	/* 2200*5/(4*1125) = 2 */
+	setup_link_off_ctx(ctx, 5);
+
+	KUNIT_EXPECT_TRUE(test, amdgpu_dm_link_setup_replay(ctx->stream, &vrr_params));
+	KUNIT_EXPECT_EQ(test, ctx->link->replay_settings.link_off_frame_count, (uint32_t)2);
+	KUNIT_EXPECT_TRUE(test, ctx->link->replay_settings.config.replay_supported);
+}
+
+/**
+ * dm_test_replay_link_setup_link_off_restored - Verify Replay is restored
+ * @test: KUnit test context
+ *
+ * After a timing disabled Replay by the link off gate, a later timing with a
+ * sufficient link off frame count must make Replay supported again.
+ */
+static void dm_test_replay_link_setup_link_off_restored(struct kunit *test)
+{
+	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
+	struct mod_vrr_params vrr_params = { 0 };
+
+	setup_link_off_ctx(ctx, 3);
+	KUNIT_EXPECT_FALSE(test, amdgpu_dm_link_setup_replay(ctx->stream, &vrr_params));
+	KUNIT_EXPECT_FALSE(test, ctx->link->replay_settings.config.replay_supported);
+
+	ctx->link->dpcd_caps.pr_info.max_deviation_line = 10;
+	KUNIT_EXPECT_TRUE(test, amdgpu_dm_link_setup_replay(ctx->stream, &vrr_params));
+	KUNIT_EXPECT_TRUE(test, ctx->link->replay_settings.config.replay_supported);
+}
+
+/**
+ * dm_test_replay_link_setup_disallowed_by_debugfs - Verify debugfs is honored
+ * @test: KUnit test context
+ *
+ * A sufficient link off frame count must not re-enable Replay while
+ * disallow_edp_enter_replay is set.
+ */
+static void dm_test_replay_link_setup_disallowed_by_debugfs(struct kunit *test)
+{
+	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
+	struct mod_vrr_params vrr_params = { 0 };
+
+	setup_link_off_ctx(ctx, 10);
+	ctx->aconnector->disallow_edp_enter_replay = true;
+	ctx->link->replay_settings.config.replay_supported = false;
+
+	KUNIT_EXPECT_FALSE(test, amdgpu_dm_link_setup_replay(ctx->stream, &vrr_params));
+	KUNIT_EXPECT_FALSE(test, ctx->link->replay_settings.config.replay_supported);
+}
+
+/**
+ * dm_test_replay_link_setup_freesync_not_capable - Verify freesync is honored
+ * @test: KUnit test context
+ *
+ * A sufficient link off frame count must not re-enable Replay while the
+ * connector is not freesync capable.
+ */
+static void dm_test_replay_link_setup_freesync_not_capable(struct kunit *test)
+{
+	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
+	struct mod_vrr_params vrr_params = { 0 };
+
+	setup_link_off_ctx(ctx, 10);
+	ctx->dm_state->freesync_capable = false;
+	ctx->link->replay_settings.config.replay_supported = false;
+
+	KUNIT_EXPECT_FALSE(test, amdgpu_dm_link_setup_replay(ctx->stream, &vrr_params));
+	KUNIT_EXPECT_FALSE(test, ctx->link->replay_settings.config.replay_supported);
 }
 
 /* Tests for amdgpu_dm_replay_set_event() */
@@ -505,17 +629,11 @@ static void dm_test_replay_set_event_missing_power_module(struct kunit *test)
 							    replay_event_vsync, false));
 }
 
-/**
- * dm_test_replay_set_event_already_set - Verify no-op when event already active
- * @test: KUnit test context
- *
- * When the requested event is already in the desired state, the function should
- * return true without calling mod_power_set_replay_event().
- */
-static void dm_test_replay_set_event_already_set(struct kunit *test)
+static struct amdgpu_display_manager *alloc_replay_dm(struct kunit *test,
+						      struct dc_stream_state *stream,
+						      unsigned int replay_events)
 {
 	struct amdgpu_display_manager *dm;
-	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
 	struct core_power *core_power;
 	struct power_entity *map;
 
@@ -528,12 +646,26 @@ static void dm_test_replay_set_event_already_set(struct kunit *test)
 	map = kunit_kzalloc(test, sizeof(*map), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, map);
 
-	/* Wire the power module so mod_power_get_replay_event() succeeds */
-	map->stream = ctx->stream;
-	map->replay_events = replay_event_vsync;
+	map->stream = stream;
+	map->replay_events = replay_events;
 	core_power->map = map;
 	core_power->num_entities = 1;
 	dm->power_module = &core_power->mod_public;
+
+	return dm;
+}
+
+/**
+ * dm_test_replay_set_event_already_set - Verify no-op when event already active
+ * @test: KUnit test context
+ *
+ * When the requested event is already in the desired state, the function should
+ * return true without calling mod_power_set_replay_event().
+ */
+static void dm_test_replay_set_event_already_set(struct kunit *test)
+{
+	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
+	struct amdgpu_display_manager *dm = alloc_replay_dm(test, ctx->stream, replay_event_vsync);
 
 	ctx->link->replay_settings.replay_feature_enabled = true;
 
@@ -551,32 +683,66 @@ static void dm_test_replay_set_event_already_set(struct kunit *test)
  */
 static void dm_test_replay_set_event_already_clear(struct kunit *test)
 {
-	struct amdgpu_display_manager *dm;
 	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
-	struct core_power *core_power;
-	struct power_entity *map;
-
-	dm = kunit_kzalloc(test, sizeof(*dm), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, dm);
-
-	core_power = kunit_kzalloc(test, sizeof(*core_power), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, core_power);
-
-	map = kunit_kzalloc(test, sizeof(*map), GFP_KERNEL);
-	KUNIT_ASSERT_NOT_NULL(test, map);
-
-	/* Wire the power module — replay_events has NO vsync bit */
-	map->stream = ctx->stream;
-	map->replay_events = 0;
-	core_power->map = map;
-	core_power->num_entities = 1;
-	dm->power_module = &core_power->mod_public;
+	struct amdgpu_display_manager *dm = alloc_replay_dm(test, ctx->stream, 0);
 
 	ctx->link->replay_settings.replay_feature_enabled = true;
 
 	/* Clearing an event that's already clear — should return true */
 	KUNIT_EXPECT_TRUE(test, amdgpu_dm_replay_set_event(dm, ctx->stream, false,
 							   replay_event_vsync, false));
+}
+
+/* Tests for amdgpu_dm_replay_event_is_set() */
+
+/**
+ * dm_test_replay_event_is_set_feature_disabled - Disabled Replay reports no event
+ * @test: KUnit test context
+ */
+static void dm_test_replay_event_is_set_feature_disabled(struct kunit *test)
+{
+	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
+	struct amdgpu_display_manager *dm;
+
+	dm = alloc_replay_dm(test, ctx->stream, replay_event_vsync);
+
+	KUNIT_EXPECT_FALSE(test, amdgpu_dm_replay_event_is_set(dm, ctx->stream,
+							       replay_event_vsync));
+}
+
+/**
+ * dm_test_replay_event_is_set_missing_power_module - Missing power module reports no event
+ * @test: KUnit test context
+ */
+static void dm_test_replay_event_is_set_missing_power_module(struct kunit *test)
+{
+	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
+	struct amdgpu_display_manager *dm;
+
+	dm = kunit_kzalloc(test, sizeof(*dm), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dm);
+	ctx->link->replay_settings.replay_feature_enabled = true;
+
+	KUNIT_EXPECT_FALSE(test, amdgpu_dm_replay_event_is_set(dm, ctx->stream,
+							       replay_event_vsync));
+}
+
+/**
+ * dm_test_replay_event_is_set_reports_events - Only events in mod_power are set
+ * @test: KUnit test context
+ */
+static void dm_test_replay_event_is_set_reports_events(struct kunit *test)
+{
+	struct replay_test_ctx *ctx = alloc_replay_ctx(test);
+	struct amdgpu_display_manager *dm;
+
+	dm = alloc_replay_dm(test, ctx->stream, replay_event_vsync);
+	ctx->link->replay_settings.replay_feature_enabled = true;
+
+	KUNIT_EXPECT_TRUE(test, amdgpu_dm_replay_event_is_set(dm, ctx->stream,
+							      replay_event_vsync));
+	KUNIT_EXPECT_FALSE(test, amdgpu_dm_replay_event_is_set(dm, ctx->stream,
+							       replay_event_hw_programming));
 }
 
 static struct kunit_case dm_replay_test_cases[] = {
@@ -604,6 +770,11 @@ static struct kunit_case dm_replay_test_cases[] = {
 	KUNIT_CASE(dm_test_replay_link_setup_not_supported),
 	KUNIT_CASE(dm_test_replay_link_setup_already_enabled),
 	KUNIT_CASE(dm_test_replay_link_setup_success),
+	KUNIT_CASE(dm_test_replay_link_setup_link_off_below_good),
+	KUNIT_CASE(dm_test_replay_link_setup_link_off_at_good),
+	KUNIT_CASE(dm_test_replay_link_setup_link_off_restored),
+	KUNIT_CASE(dm_test_replay_link_setup_disallowed_by_debugfs),
+	KUNIT_CASE(dm_test_replay_link_setup_freesync_not_capable),
 	/* amdgpu_dm_replay_set_event */
 	KUNIT_CASE(dm_test_replay_set_event_null_stream),
 	KUNIT_CASE(dm_test_replay_set_event_null_link),
@@ -611,6 +782,10 @@ static struct kunit_case dm_replay_test_cases[] = {
 	KUNIT_CASE(dm_test_replay_set_event_missing_power_module),
 	KUNIT_CASE(dm_test_replay_set_event_already_set),
 	KUNIT_CASE(dm_test_replay_set_event_already_clear),
+	/* amdgpu_dm_replay_event_is_set */
+	KUNIT_CASE(dm_test_replay_event_is_set_feature_disabled),
+	KUNIT_CASE(dm_test_replay_event_is_set_missing_power_module),
+	KUNIT_CASE(dm_test_replay_event_is_set_reports_events),
 	{}
 };
 

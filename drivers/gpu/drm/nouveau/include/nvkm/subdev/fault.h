@@ -25,7 +25,7 @@ struct nvkm_fault_data {
 	u64  addr;
 	u64  inst;
 	u64  time;
-	u8 engine;
+	u16 engine;
 	u8  valid;
 	u8    gpc;
 	u8    hub;

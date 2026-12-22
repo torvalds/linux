@@ -8,6 +8,10 @@
 use kernel::{
     gpu::buddy::AllocatedBlocks,
     maple_tree::MapleTreeAlloc,
+    num::casts::{
+        arch::IntoSafeCastArch,
+        IntoSafeCast, //
+    },
     prelude::*,
     rbtree::RBTree, //
 };
@@ -34,10 +38,7 @@ use crate::{
         Vfn,
         VramAddress,
         PAGE_SIZE, //
-    },
-    num::{
-        IntoSafeCast, //
-    },
+    }, //
 };
 
 /// Multi-page prepared mapping -- VA range allocated, ready for execute.
@@ -155,7 +156,7 @@ impl Vmm {
         va_size: u64,
     ) -> Result<Self> {
         let page_size: u64 = PAGE_SIZE.into_safe_cast();
-        let va_pages: usize = (va_size / page_size).into_safe_cast();
+        let va_pages: usize = (va_size / page_size).into_safe_cast_arch();
         let virt_alloc = KBox::pin_init(MapleTreeAlloc::<()>::new(), GFP_KERNEL)?;
 
         Ok(Self {
@@ -181,8 +182,8 @@ impl Vmm {
                 if range_size != size {
                     return Err(EINVAL);
                 }
-                let start_vfn: usize = (r.start / page_size).into_safe_cast();
-                let end_vfn: usize = (r.end / page_size).into_safe_cast();
+                let start_vfn: usize = (r.start / page_size).into_safe_cast_arch();
+                let end_vfn: usize = (r.end / page_size).into_safe_cast_arch();
                 self.virt_alloc
                     .insert_range(start_vfn..end_vfn, (), GFP_KERNEL)?;
                 start_vfn
@@ -197,14 +198,14 @@ impl Vmm {
 
     /// Free a virtual frame number range back to the maple tree.
     fn free_vfn(&self, vfn: Vfn) {
-        let vfn_index: usize = vfn.raw().into_safe_cast();
+        let vfn_index: usize = vfn.raw().into_safe_cast_arch();
         if self.virt_alloc.erase(vfn_index).is_none() {
             kernel::pr_warn!("free_vfn: VFN {} not found in maple tree\n", vfn_index);
         }
     }
 
     /// Read the [`Pfn`] for a mapped [`Vfn`] if one is mapped.
-    pub(super) fn read_mapping(&self, mm: &mut GpuMm<'_>, vfn: Vfn) -> Result<Option<Pfn>> {
+    pub(super) fn read_mapping(&self, mm: &GpuMm<'_>, vfn: Vfn) -> Result<Option<Pfn>> {
         match self.pt_walk.walk_to_pte(mm, vfn)? {
             WalkResult::Mapped { pfn, .. } => Ok(Some(pfn)),
             WalkResult::Unmapped { .. } | WalkResult::PageTableMissing => Ok(None),
@@ -220,7 +221,7 @@ impl Vmm {
     /// to call outside the fence signalling critical path.
     pub(crate) fn prepare_map(
         &mut self,
-        mm: &mut GpuMm<'_>,
+        mm: &GpuMm<'_>,
         num_pages: usize,
         va_range: Option<Range<u64>>,
     ) -> Result<PreparedMapping> {
@@ -254,7 +255,7 @@ impl Vmm {
     /// Installs all prepared PDEs and writes PTEs into the page table, then flushes TLB.
     pub(crate) fn execute_map(
         &mut self,
-        mm: &mut GpuMm<'_>,
+        mm: &GpuMm<'_>,
         prepared: PreparedMapping,
         pfns: &[Pfn],
         writable: bool,
@@ -297,7 +298,7 @@ impl Vmm {
     /// [`Vmm::execute_map()`] will be called separately.
     pub(crate) fn map_pages(
         &mut self,
-        mm: &mut GpuMm<'_>,
+        mm: &GpuMm<'_>,
         pfns: &[Pfn],
         va_range: Option<Range<u64>>,
         writable: bool,
@@ -324,7 +325,7 @@ impl Vmm {
     }
 
     /// Unmap all pages in a [`MappedRange`] with a single TLB flush.
-    pub(crate) fn unmap_pages(&mut self, mm: &mut GpuMm<'_>, range: MappedRange) -> Result {
+    pub(crate) fn unmap_pages(&mut self, mm: &GpuMm<'_>, range: MappedRange) -> Result {
         let result = self
             .pt_map
             .invalidate_ptes(mm, range.vfn_start, range.num_pages);

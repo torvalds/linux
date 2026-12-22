@@ -57,9 +57,9 @@ gv100_fault_buffer_process(struct work_struct *work)
 		nvkm_wr32(device, buffer->get, get);
 
 		info.addr   = ((u64)addrhi << 32) | addrlo;
-		info.inst   = ((u64)insthi << 32) | instlo;
+		info.inst   = ((u64)insthi << 32) | (instlo & 0xfffff000);
 		info.time   = ((u64)timehi << 32) | timelo;
-		info.engine = (info0 & 0x000000ff);
+		info.engine = (info0 & 0x000001ff);
 		info.valid  = (info1 & 0x80000000) >> 31;
 		info.gpc    = (info1 & 0x1f000000) >> 24;
 		info.hub    = (info1 & 0x00100000) >> 20;
@@ -140,7 +140,7 @@ gv100_fault_intr_fault(struct nvkm_fault *fault)
 	info.addr = ((u64)addrhi << 32) | addrlo;
 	info.inst = ((u64)insthi << 32) | (info0 & 0xfffff000);
 	info.time = 0;
-	info.engine = (info0 & 0x000000ff);
+	info.engine = (info0 & 0x000001ff);
 	info.valid  = (info1 & 0x80000000) >> 31;
 	info.gpc    = (info1 & 0x1f000000) >> 24;
 	info.hub    = (info1 & 0x00100000) >> 20;
@@ -211,6 +211,17 @@ gv100_fault_oneinit(struct nvkm_fault *fault)
 	return 0;
 }
 
+static u64
+gv100_fault_buffer_pin(struct nvkm_fault_buffer *buffer)
+{
+	struct nvkm_memory *mem = buffer->mem;
+
+	if (mem->func->bar2)
+		return nvkm_memory_bar2(mem);
+
+	return nvkm_memory_addr(mem) | (nvkm_memory_aperture(mem) << 1) | 1;
+}
+
 static const struct nvkm_fault_func
 gv100_fault = {
 	.oneinit = gv100_fault_oneinit,
@@ -220,7 +231,7 @@ gv100_fault = {
 	.buffer.nr = 2,
 	.buffer.entry_size = 32,
 	.buffer.info = gv100_fault_buffer_info,
-	.buffer.pin = gp100_fault_buffer_pin,
+	.buffer.pin = gv100_fault_buffer_pin,
 	.buffer.init = gv100_fault_buffer_init,
 	.buffer.fini = gv100_fault_buffer_fini,
 	.buffer.intr = gv100_fault_buffer_intr,

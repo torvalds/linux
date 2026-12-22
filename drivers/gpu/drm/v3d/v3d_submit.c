@@ -11,7 +11,6 @@
 #include <drm/drm_syncobj.h>
 
 #include "v3d_drv.h"
-#include "v3d_regs.h"
 #include "v3d_trace.h"
 
 /* Takes the reservation lock on all the BOs being referenced, so that
@@ -692,8 +691,6 @@ v3d_get_cpu_indirect_csd_params(struct drm_file *file_priv,
 				struct drm_v3d_extension __user *ext,
 				struct v3d_cpu_job *job)
 {
-	struct v3d_file_priv *v3d_priv = file_priv->driver_priv;
-	struct v3d_dev *v3d = v3d_priv->v3d;
 	struct drm_v3d_indirect_csd indirect_csd;
 	struct v3d_indirect_csd_info *info = &job->indirect_csd;
 
@@ -702,11 +699,6 @@ v3d_get_cpu_indirect_csd_params(struct drm_file *file_priv,
 
 	if (copy_from_user(&indirect_csd, ext, sizeof(indirect_csd)))
 		return -EFAULT;
-
-	if (!v3d_has_csd(v3d)) {
-		drm_warn(&v3d->drm, "Attempting CSD submit on non-CSD hardware.\n");
-		return -EINVAL;
-	}
 
 	job->job_type = V3D_CPU_JOB_TYPE_INDIRECT_CSD;
 	info->args = indirect_csd.submit;
@@ -1213,11 +1205,20 @@ v3d_submit_tfu_ioctl(struct drm_device *dev, void *data,
 	struct v3d_submit submit = { .v3d = to_v3d_dev(dev), .file_priv = file_priv };
 	struct drm_v3d_submit_tfu *args = data;
 	struct drm_syncobj *sync_out = NULL;
+	struct v3d_dev *v3d = submit.v3d;
 	struct v3d_submit_ext se = {0};
 	struct v3d_tfu_job *job;
 	int ret = 0;
 
 	trace_v3d_submit_tfu_ioctl(dev, args->iia);
+
+	if (v3d->ver < V3D_GEN_71 && !mem_is_zero(&args->v71, sizeof(args->v71))) {
+		drm_dbg(dev, "v71 fields set on V3D %d\n", v3d->ver);
+		return -EINVAL;
+	}
+
+	if (args->v71.pad)
+		return -EINVAL;
 
 	if (args->flags && !(args->flags & DRM_V3D_SUBMIT_EXTENSION)) {
 		drm_dbg(dev, "invalid flags: %d\n", args->flags);
@@ -1317,11 +1318,6 @@ v3d_submit_csd_ioctl(struct drm_device *dev, void *data,
 
 	if (args->pad)
 		return -EINVAL;
-
-	if (!v3d_has_csd(submit.v3d)) {
-		drm_warn(dev, "Attempting CSD submit on non-CSD hardware\n");
-		return -EINVAL;
-	}
 
 	if (args->flags && !(args->flags & DRM_V3D_SUBMIT_EXTENSION)) {
 		drm_dbg(dev, "invalid flags: %d\n", args->flags);

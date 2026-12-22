@@ -28,6 +28,8 @@
 #include "dcn20/dcn20_optc.h"
 #include "dce/dmub_hw_lock_mgr.h"
 #include "dcn42/dcn42_resource.h"
+#include "dcn42/dcn42_pg_cntl.h"
+#include "dcn10/dcn10_hubp.h"
 #include "link_service.h"
 #include "../dcn10/dcn10_hwseq.h"
 #include "../dcn20/dcn20_hwseq.h"
@@ -58,6 +60,34 @@ static void print_pg_status(struct dc *dc, const char *debug_func, const char *d
 			dc->res_pool->pg_cntl->funcs->print_pg_status(dc->res_pool->pg_cntl, debug_func, debug_log);
 	}
 }
+
+/*
+ * init_hw programs DCHUBBUB and resets every HUBP/DPP before the PG status is
+ * initialized, so make sure none of those domains is left power gated, e.g. by
+ * a previous driver instance that did not release the HW.
+ */
+static void dcn42_power_up_hubbub_hubp_dpp(struct dc *dc)
+{
+	struct pg_cntl *pg_cntl = dc->res_pool->pg_cntl;
+	unsigned int i;
+
+	if (!pg_cntl)
+		return;
+
+	if (pg_cntl->funcs->mem_pg_control)
+		pg_cntl->funcs->mem_pg_control(pg_cntl, true);
+
+	if (!pg_cntl->funcs->hubp_dpp_pg_control)
+		return;
+
+	for (i = 0; i < dc->res_pool->pipe_count; i++) {
+		struct hubp *hubp = dc->res_pool->hubps[i];
+
+		if (hubp)
+			pg_cntl->funcs->hubp_dpp_pg_control(pg_cntl, hubp->inst, true);
+	}
+}
+
 void dcn42_init_hw(struct dc *dc)
 {
 	struct abm **abms = dc->res_pool->multiple_abms;
@@ -84,6 +114,8 @@ void dcn42_init_hw(struct dc *dc)
 	if (res_pool->dccg->funcs->dccg_init)
 		res_pool->dccg->funcs->dccg_init(res_pool->dccg);
 
+	dcn42_power_up_hubbub_hubp_dpp(dc);
+
 	// Disable DMUB Initialization until IPS state programming is finalized
 	//if (!dcb->funcs->is_accelerated_mode(dcb)) {
 	//	hws->funcs.bios_golden_init(dc);
@@ -102,6 +134,8 @@ void dcn42_init_hw(struct dc *dc)
 
 	if (dc->ctx->dc_bios->fw_info_valid) {
 		res_pool->ref_clocks.xtalin_clock_inKhz =
+				dc->ctx->dc_bios->fw_info.pll_info.crystal_frequency;
+		res_pool->ref_clocks.dmub_timer_refclk_khz =
 				dc->ctx->dc_bios->fw_info.pll_info.crystal_frequency;
 
 		if (res_pool->hubbub) {
@@ -446,12 +480,16 @@ static void dcn42_detach_rmcm(struct rmcm *rmcm)
  * instance that could still point at this MPCC. One the driver has not programmed yet counts,
  * as its MPC_RMCM_CNTL may still hold a boot value.
  */
-void dcn42_release_rmcm_from_mpcc(struct dc *dc, int mpcc_id, const struct rmcm *keep)
+void dcn42_release_rmcm_from_mpcc(struct rmcm **rmcm_pool, int rmcm_count,
+		int mpcc_id, const struct rmcm *keep)
 {
 	int i;
 
-	for (i = 0; i < dc->res_pool->res_cap->num_rmcm && i < MAX_RMCM_INST; i++) {
-		struct rmcm *rmcm = dc->res_pool->rmcm[i];
+	if (!rmcm_pool)
+		return;
+
+	for (i = 0; i < rmcm_count && i < MAX_RMCM_INST; i++) {
+		struct rmcm *rmcm = rmcm_pool[i];
 
 		if (!rmcm || !rmcm->funcs)
 			continue;
@@ -470,7 +508,8 @@ void dcn42_release_rmcm_from_mpcc(struct dc *dc, int mpcc_id, const struct rmcm 
 /* Leaves mpcc_id with no RMCM in its path. A NULL hubp keeps the shared 3DLUT fast load
  * untouched, for when another block already owns that HUBP.
  */
-void dcn42_disable_rmcm_luts(struct dc *dc, struct rmcm *rmcm, struct hubp *hubp, int mpcc_id)
+void dcn42_disable_rmcm_luts(struct rmcm **rmcm_pool, int rmcm_count,
+		struct rmcm *rmcm, struct hubp *hubp, int mpcc_id)
 {
 	if (rmcm && rmcm->funcs) {
 		/* HW blocks 3DLUT writes until FL mode is cleared from HUBP on VUpdate, so
@@ -483,14 +522,15 @@ void dcn42_disable_rmcm_luts(struct dc *dc, struct rmcm *rmcm, struct hubp *hubp
 		dcn42_detach_rmcm(rmcm);
 	}
 
-	dcn42_release_rmcm_from_mpcc(dc, mpcc_id, NULL);
+	dcn42_release_rmcm_from_mpcc(rmcm_pool, rmcm_count, mpcc_id, NULL);
 }
 
-bool dcn42_set_rmcm_luts(struct set_input_transfer_func_params *params)
+bool dcn42_set_rmcm_luts(const struct set_rmcm_luts_params *params)
 {
 	struct dpp *dpp_base = params->dpp;
 	struct hubp *hubp = params->hubp;
-	const struct dc_plane_cm *cm = &params->plane_state->cm;
+	const struct dc_transfer_func *shaper_func = &params->cm->shaper_func;
+	const struct dc_3dlut_dma *cm_lut3d_dma = &params->cm->lut3d_dma;
 	struct rmcm *rmcm = params->rmcm;
 	int rmcm_inst;
 	union rmcm_lut_params m_lut_params = {0};
@@ -524,15 +564,15 @@ bool dcn42_set_rmcm_luts(struct set_input_transfer_func_params *params)
 	}
 
 	/* Shaper */
-	lut_enable = cm->flags.bits.shaper_enable != 0;
+	lut_enable = params->shaper_enable;
 	if (lut_enable) {
 		memset(&m_lut_params, 0, sizeof(m_lut_params));
-		if (cm->shaper_func.type == TF_TYPE_HWPWL)
-			m_lut_params.pwl = &cm->shaper_func.pwl;
-		else if (cm->shaper_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
+		if (shaper_func->type == TF_TYPE_HWPWL)
+			m_lut_params.pwl = &shaper_func->pwl;
+		else if (shaper_func->type == TF_TYPE_DISTRIBUTED_POINTS) {
 			ASSERT(false);
-			rval = cm_helper_translate_curve_to_hw_format(params->plane_state->ctx,
-					&cm->shaper_func,
+			rval = cm_helper_translate_curve_to_hw_format(dpp_base->ctx,
+					shaper_func,
 					&dpp_base->shaper_params,
 					true);
 			m_lut_params.pwl = rval ? &dpp_base->shaper_params : NULL;
@@ -556,13 +596,13 @@ bool dcn42_set_rmcm_luts(struct set_input_transfer_func_params *params)
 	*/
 
 	/* 3DLUT */
-	lut_enable = cm->flags.bits.lut3d_enable != 0;
-	if (lut_enable && cm->flags.bits.lut3d_dma_enable) {
+	lut_enable = params->lut3d_enable;
+	if (lut_enable && params->lut3d_dma_enable) {
 		/* Fast (DMA) Load Mode */
 		if (rmcm->funcs->program_lut_mode)
 			rmcm->funcs->program_lut_mode(rmcm, MCM_LUT_3DLUT, lut_enable, lut_bank_a,
-				cm->lut3d_dma.size,
-				cm->lut3d_dma.bias, cm->lut3d_dma.scale,
+				cm_lut3d_dma->size,
+				cm_lut3d_dma->bias, cm_lut3d_dma->scale,
 				rmcm_inst);
 
 		if (rmcm->funcs->program_lut_read_write_control)
@@ -573,13 +613,13 @@ bool dcn42_set_rmcm_luts(struct set_input_transfer_func_params *params)
 
 		/* HUBP */
 		if (hubp->funcs->hubp_program_3dlut_fl_config)
-			hubp->funcs->hubp_program_3dlut_fl_config(hubp, &cm->lut3d_dma);
+			hubp->funcs->hubp_program_3dlut_fl_config(hubp, cm_lut3d_dma);
 
 		if (hubp->funcs->hubp_program_3dlut_fl_crossbar)
-			hubp->funcs->hubp_program_3dlut_fl_crossbar(hubp, cm->lut3d_dma.format);
+			hubp->funcs->hubp_program_3dlut_fl_crossbar(hubp, cm_lut3d_dma->format);
 
 		if (hubp->funcs->hubp_program_3dlut_fl_addr)
-			hubp->funcs->hubp_program_3dlut_fl_addr(hubp, &cm->lut3d_dma.addr);
+			hubp->funcs->hubp_program_3dlut_fl_addr(hubp, &cm_lut3d_dma->addr);
 
 		if (hubp->funcs->hubp_enable_3dlut_fl) {
 			hubp->funcs->hubp_enable_3dlut_fl(hubp, true);
@@ -616,7 +656,7 @@ bool dcn42_set_rmcm_luts(struct set_input_transfer_func_params *params)
 	/* Connect to the MPCC only once the LUTs are loaded. Teardown is done by
 	 * disable_rmcm_luts, at plane teardown or when the plane switches back to MCM.
 	 */
-	dcn42_release_rmcm_from_mpcc(params->dc, params->mpcc_id, rmcm);
+	dcn42_release_rmcm_from_mpcc(params->rmcm_pool, params->rmcm_count, params->mpcc_id, rmcm);
 
 	if (rmcm->funcs->connect_mpcc)
 		rmcm->funcs->connect_mpcc(rmcm, rmcm_inst, params->mpcc_id);
@@ -624,16 +664,12 @@ bool dcn42_set_rmcm_luts(struct set_input_transfer_func_params *params)
 	return result;
 }
 
-bool dcn42_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
-				struct hubp *primary_hubp, struct mpc *mpc, int mpcc_id,
-				struct dc_stream_state *stream,
-				struct dc_plane_state *plane_state)
+bool dcn42_set_mcm_luts(const struct set_mcm_luts_params *params)
 {
 	bool result;
 
 	/* MCM */
-	result = dcn401_set_mcm_luts(dc, dpp, hubp, primary_hubp, mpc, mpcc_id,
-			stream, plane_state);
+	result = dcn401_set_mcm_luts(params);
 
 	return result;
 }
@@ -1117,7 +1153,8 @@ void dcn42_root_clock_control(struct dc *dc,
 		for (i = 0; i < dc->res_pool->pipe_count; i++) {
 			if (update_state->pg_pipe_res_update[PG_HUBP][i] &&
 				update_state->pg_pipe_res_update[PG_DPP][i]) {
-				if (dc->hwseq->funcs.dpp_root_clock_control)
+				if (dc->hwseq->funcs.dpp_root_clock_control &&
+				    hwss_is_dpp_root_clock_control_allowed(dc->hwseq, power_on))
 					dc->hwseq->funcs.dpp_root_clock_control(dc->hwseq, i, power_on);
 			}
 			if (update_state->pg_pipe_res_update[PG_DPSTREAM][i])
@@ -1150,7 +1187,8 @@ void dcn42_root_clock_control(struct dc *dc,
 		for (i = 0; i < dc->res_pool->pipe_count; i++) {
 			if (update_state->pg_pipe_res_update[PG_HUBP][i] &&
 				update_state->pg_pipe_res_update[PG_DPP][i]) {
-				if (dc->hwseq->funcs.dpp_root_clock_control)
+				if (dc->hwseq->funcs.dpp_root_clock_control &&
+				    hwss_is_dpp_root_clock_control_allowed(dc->hwseq, power_on))
 					dc->hwseq->funcs.dpp_root_clock_control(dc->hwseq, i, power_on);
 			}
 			if (update_state->pg_pipe_res_update[PG_DPSTREAM][i])
@@ -1263,4 +1301,159 @@ void dcn42_power_down_on_boot(struct dc *dc)
 	 */
 	if (dc->clk_mgr->funcs->set_low_power_state)
 		dc->clk_mgr->funcs->set_low_power_state(dc->clk_mgr);
+}
+
+/* HUBPn/DPPn registers must not be accessed while DOMAINn is power gated. */
+static bool dcn42_is_hubp_dpp_powered_on(struct dce_hwseq *hws, unsigned int hubp_dpp_inst)
+{
+	uint32_t pwr_status = DCN42_PGFSM_PWR_STATUS_ON;
+
+	switch (hubp_dpp_inst) {
+	case 0:
+		REG_GET(DOMAIN0_PG_STATUS, DOMAIN_PGFSM_PWR_STATUS, &pwr_status);
+		break;
+	case 1:
+		REG_GET(DOMAIN1_PG_STATUS, DOMAIN_PGFSM_PWR_STATUS, &pwr_status);
+		break;
+	case 2:
+		REG_GET(DOMAIN2_PG_STATUS, DOMAIN_PGFSM_PWR_STATUS, &pwr_status);
+		break;
+	case 3:
+		REG_GET(DOMAIN3_PG_STATUS, DOMAIN_PGFSM_PWR_STATUS, &pwr_status);
+		break;
+	default:
+		break;
+	}
+
+	return pwr_status == DCN42_PGFSM_PWR_STATUS_ON;
+}
+
+/* DCHUBBUB, DCHUBBUBMEMn and DCHVM are in DOMAIN23. */
+static bool dcn42_is_hubbub_powered_on(struct dce_hwseq *hws)
+{
+	uint32_t pwr_status = DCN42_PGFSM_PWR_STATUS_ON;
+
+	REG_GET(DOMAIN23_PG_STATUS, DOMAIN_PGFSM_PWR_STATUS, &pwr_status);
+
+	return pwr_status == DCN42_PGFSM_PWR_STATUS_ON;
+}
+
+static bool dcn42_is_dsc_powered_on(struct dce_hwseq *hws, unsigned int dsc_inst)
+{
+	return !hws->funcs.dsc_pg_status || hws->funcs.dsc_pg_status(hws, dsc_inst);
+}
+
+/* Same as dcn30_get_underflow_debug_data(), but skips power gated blocks. */
+void dcn42_get_underflow_debug_data(const struct dc *dc,
+	struct timing_generator *tg,
+	struct dc_underflow_debug_data *out_data)
+{
+	(void)tg;
+	struct dce_hwseq *hws = dc->hwseq;
+	struct hubbub *hubbub = dc->res_pool->hubbub;
+
+	if (hubbub && hubbub->funcs->hubbub_read_reg_state) {
+		if (dcn42_is_hubbub_powered_on(hws))
+			hubbub->funcs->hubbub_read_reg_state(hubbub, out_data->hubbub_reg_state);
+		else if (out_data->hubbub_reg_state)
+			memset(out_data->hubbub_reg_state, 0, sizeof(*out_data->hubbub_reg_state));
+	}
+
+	for (int i = 0; i < MAX_PIPES; i++) {
+		struct hubp *hubp = dc->res_pool->hubps[i];
+		struct dpp *dpp = dc->res_pool->dpps[i];
+		struct output_pixel_processor *opp = dc->res_pool->opps[i];
+		struct display_stream_compressor *dsc = dc->res_pool->dscs[i];
+		struct mpc *mpc = dc->res_pool->mpc;
+		struct timing_generator *optc = dc->res_pool->timing_generators[i];
+		struct dccg *dccg = dc->res_pool->dccg;
+
+		if (hubp && hubp->funcs->hubp_read_reg_state) {
+			if (dcn42_is_hubp_dpp_powered_on(hws, hubp->inst))
+				hubp->funcs->hubp_read_reg_state(hubp, out_data->hubp_reg_state[i]);
+			else if (out_data->hubp_reg_state[i])
+				memset(out_data->hubp_reg_state[i], 0, sizeof(*out_data->hubp_reg_state[i]));
+		}
+
+		if (dpp && dpp->funcs->dpp_read_reg_state) {
+			if (dcn42_is_hubp_dpp_powered_on(hws, dpp->inst))
+				dpp->funcs->dpp_read_reg_state(dpp, out_data->dpp_reg_state[i]);
+			else if (out_data->dpp_reg_state[i])
+				memset(out_data->dpp_reg_state[i], 0, sizeof(*out_data->dpp_reg_state[i]));
+		}
+
+		if (opp && opp->funcs->opp_read_reg_state)
+			opp->funcs->opp_read_reg_state(opp, out_data->opp_reg_state[i]);
+
+		if (dsc && dsc->funcs->dsc_read_reg_state) {
+			if (dcn42_is_dsc_powered_on(hws, dsc->inst))
+				dsc->funcs->dsc_read_reg_state(dsc, out_data->dsc_reg_state[i]);
+			else if (out_data->dsc_reg_state[i])
+				memset(out_data->dsc_reg_state[i], 0, sizeof(*out_data->dsc_reg_state[i]));
+		}
+
+		if (mpc && mpc->funcs->mpc_read_reg_state)
+			mpc->funcs->mpc_read_reg_state(mpc, i, out_data->mpc_reg_state[i]);
+
+		if (optc && optc->funcs->optc_read_reg_state)
+			optc->funcs->optc_read_reg_state(optc, out_data->optc_reg_state[i]);
+
+		if (dccg && dccg->funcs->dccg_read_reg_state)
+			dccg->funcs->dccg_read_reg_state(dccg, out_data->dccg_reg_state[i]);
+	}
+}
+
+/* Same as dcn10_get_dcc_en_bits(), but skips power gated HUBPs. */
+void dcn42_get_dcc_en_bits(struct dc *dc, int *dcc_en_bits)
+{
+	struct resource_pool *pool = dc->res_pool;
+	unsigned int i;
+
+	for (i = 0; i < pool->pipe_count; i++) {
+		struct hubp *hubp = pool->hubps[i];
+		struct dcn_hubp_state *s = &(TO_DCN10_HUBP(hubp)->state);
+
+		if (!dcn42_is_hubp_dpp_powered_on(dc->hwseq, hubp->inst))
+			continue;
+
+		hubp->funcs->hubp_read_state(hubp);
+
+		if (!s->blank_en)
+			dcc_en_bits[i] = s->dcc_en ? 1 : 0;
+	}
+}
+
+/*
+ * Same as dcn10_clear_status_bits(), but the HUBP underflow status is only
+ * read and cleared on HUBPs that are not power gated.
+ */
+void dcn42_clear_status_bits(struct dc *dc, unsigned int mask)
+{
+	/* Mask bit used by dcn10_clear_status_bits() for HUBP underflow */
+	const unsigned int hubp_underflow_mask = 0x1;
+	struct resource_pool *pool = dc->res_pool;
+	unsigned int i;
+
+	if (mask == 0x0)
+		mask = 0xFFFFFFFF;
+
+	if (mask & hubp_underflow_mask) {
+		for (i = 0; i < pool->pipe_count; i++) {
+			struct hubp *hubp = pool->hubps[i];
+			struct dcn_hubp_state *s = &(TO_DCN10_HUBP(hubp)->state);
+
+			if (!dcn42_is_hubp_dpp_powered_on(dc->hwseq, hubp->inst))
+				continue;
+
+			hubp->funcs->hubp_read_state(hubp);
+
+			if (!s->blank_en && hubp->funcs->hubp_clear_underflow)
+				hubp->funcs->hubp_clear_underflow(hubp);
+		}
+	}
+
+	/* A zero mask would make dcn10_clear_status_bits() clear everything. */
+	mask &= ~hubp_underflow_mask;
+	if (mask)
+		dcn10_clear_status_bits(dc, mask);
 }

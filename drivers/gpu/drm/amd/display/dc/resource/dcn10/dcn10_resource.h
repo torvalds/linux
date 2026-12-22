@@ -53,6 +53,10 @@ struct stream_encoder *dcn10_find_first_free_match_stream_enc_for_link(
 
 unsigned int dcn10_get_vstartup_for_pipe(struct pipe_ctx *pipe_ctx);
 
+void dcn10_get_adaptive_sync_sdp_line_num(const struct dc_crtc_timing *timing,
+		unsigned int vstartup_start,
+		struct enc_sdp_line_num *sdp_line_num);
+
 void dcn10_get_default_tiling_info(struct dc_tiling_info *tiling_info);
 
 #endif /* __DC_RESOURCE_DCN10_H__ */

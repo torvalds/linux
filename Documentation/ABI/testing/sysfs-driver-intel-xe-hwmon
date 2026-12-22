@@ -266,6 +266,14 @@ Description:	RO. Fan 3 speed in RPM.
 
 		Only supported for particular Intel Xe graphics platforms.
 
+What:		/sys/bus/pci/drivers/xe/.../hwmon/hwmon<i>/fan[1-3]_max
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	intel-xe@lists.freedesktop.org
+Description:	RO. Maximum fan speed in RPM for each fan channel.
+
+		Only supported for particular Intel Xe graphics platforms.
+
 What:		/sys/bus/pci/drivers/xe/.../hwmon/hwmon<i>/power1_cap
 Date:		May 2025
 KernelVersion:	6.15
@@ -296,6 +304,31 @@ Description:	RW. Package burst (PL2) power limit in microwatts.
 
 		Only supported for particular Intel Xe graphics platforms.
 
+What:		/sys/bus/pci/drivers/xe/.../hwmon/hwmon<i>/power1_cap_max
+Date:		November 2026
+KernelVersion:	7.5
+Contact:	intel-xe@lists.freedesktop.org
+Description:	RO. Card default burst (PL2) power limit in microwatts.
+
+		This is the firmware-provided default limit and the maximum
+		value accepted for power1_cap. Writes exceeding this limit
+		will be clamped.
+
+		Only supported for particular Intel Xe graphics platforms where
+		PL2 is enabled.
+
+What:		/sys/bus/pci/drivers/xe/.../hwmon/hwmon<i>/power2_cap_max
+Date:		November 2026
+KernelVersion:	7.5
+Contact:	intel-xe@lists.freedesktop.org
+Description:	RO. Package default burst (PL2) power limit in microwatts.
+
+		This is the firmware-provided default limit and the maximum
+		value accepted for power2_cap.
+
+		Only supported for particular Intel Xe graphics platforms where
+		PL2 is enabled.
+
 What:		/sys/bus/pci/drivers/xe/.../hwmon/hwmon<i>/power1_cap_interval
 Date:		May 2025
 KernelVersion:	6.15
@@ -311,5 +344,79 @@ KernelVersion:	6.15
 Contact:	intel-xe@lists.freedesktop.org
 Description:	RW. Package burst power limit interval (Tau in PL2/Tau) in
 		milliseconds over which sustained power is averaged.
+
+		Only supported for particular Intel Xe graphics platforms.
+
+What:		/sys/bus/pci/drivers/xe/.../hwmon/hwmon<i>/pwm[1-3]
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	intel-xe@lists.freedesktop.org
+Description:	RW. Target fan PWM duty value in the range 0..255, where 255
+		is 100% fan speed.
+
+		Writing requires the corresponding pwm[1-3]_enable to be set to
+		1 (manual user-table mode) first; otherwise the write is
+		rejected with -EINVAL.
+
+		Only supported for particular Intel Xe graphics platforms.
+
+What:		/sys/bus/pci/drivers/xe/.../hwmon/hwmon<i>/pwm[1-3]_enable
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	intel-xe@lists.freedesktop.org
+Description:	RW. Fan control mode selector.
+
+		Use value 0 to run fans at full speed. Use value 1 to enable
+		user table control and value 2 to use firmware default behavior.
+
+		The user fan curve is kept across modes 0 and 2, and re-applied
+		when switching back to 1. Without a user curve, mode 1 starts
+		from the firmware stock curve.
+
+		Only supported for particular Intel Xe graphics platforms.
+
+What:		/sys/bus/pci/drivers/xe/.../hwmon/hwmon<i>/pwm[1-3]_auto_point[1-10]_temp
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	intel-xe@lists.freedesktop.org
+Description:	RW. Temperature of fan curve point in millidegree Celsius.
+
+		Reads return the point of the stock fan curve when
+		pwm[1-3]_enable is 2 and of the user fan curve otherwise. Unused
+		points read 0. Reads fail with -ENODATA while the fan control
+		mode is not established.
+
+		Writes stage the user curve point and require pwm[1-3]_enable
+		to be 1; otherwise they are rejected with -EINVAL. See
+		pwm[1-3]_auto_point[1-10]_pwm for how the curve is committed.
+
+		Only supported for particular Intel Xe graphics platforms.
+
+What:		/sys/bus/pci/drivers/xe/.../hwmon/hwmon<i>/pwm[1-3]_auto_point[1-10]_pwm
+Date:		December 2026
+KernelVersion:	7.5
+Contact:	intel-xe@lists.freedesktop.org
+Description:	RW. Fan PWM duty of fan curve point in the range 0..255, where
+		255 is 100% fan speed. Firmware stores the duty in percent, so
+		reads return the value rounded to the nearest percent step.
+
+		Reads return the point of the stock fan curve when
+		pwm[1-3]_enable is 2 and of the user fan curve otherwise. Unused
+		points read 0. Reads fail with -ENODATA while the fan control
+		mode is not established.
+
+		Writes stage the user curve point and require pwm[1-3]_enable
+		to be 1; otherwise they are rejected with -EINVAL. Nonzero
+		values are kept at least 1%.
+
+		The staged curve is programmed once points 1..K all have both a
+		temperature and a PWM value and either point K+1 is set to
+		temperature 0 and PWM 0, or K is 10. The end marker is not part
+		of the curve. The curve needs at least two points, temperature
+		must increase and PWM must not decrease from one point to the
+		next; otherwise the completing write fails with -EINVAL. A
+		completing write that fails drops all staged points. If
+		firmware does not accept the curve, the fan falls back to
+		pwm[1-3]_enable 2 and the write fails.
 
 		Only supported for particular Intel Xe graphics platforms.

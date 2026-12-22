@@ -120,3 +120,27 @@ config DRM_NOUVEAU_SIL164
 	help
 	  Support for sil164 and similar single-link (or dual-link
 	  when used in pairs) TMDS transmitters.
+
+config DRM_NOUVEAU_BIND_GSP
+	bool "Make nouveau the default driver for GSP-capable GPUs"
+	depends on DRM_NOUVEAU && NOVA_CORE
+	default y
+	help
+	  Make nouveau bind to all NVIDIA GPUs by default, as it always
+	  has.
+
+	  If another NVIDIA driver, such as nova-core, should claim the
+	  GSP-capable (Turing and later) GPUs instead, say N here; nouveau
+	  then leaves those GPUs alone and continues to bind to pre-Turing
+	  GPUs itself.
+
+	  To override this choice for a single boot, set both module
+	  parameters: nouveau.bind_gsp=1 nova-core.bind_gsp=0 for nouveau,
+	  or nouveau.bind_gsp=0 nova-core.bind_gsp=1 for nova-core. Each
+	  parameter only controls its own driver.
+
+	  This option is only available when nova-core is built as well; in
+	  configurations without nova-core, nouveau claims GSP-capable GPUs
+	  by default.
+
+	  If unsure, say Y.

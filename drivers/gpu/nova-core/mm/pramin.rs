@@ -13,14 +13,18 @@ use kernel::{
         Io,
         Mmio, //
     },
+    num::casts::{
+        arch::IntoSafeCastArch,
+        IntoSafeCast, //
+    },
     prelude::*,
     ptr::{
         Alignable,
         Alignment, //
     },
     sizes::{
-        SZ_1M,
-        SZ_64K, //
+        SizeConstants,
+        SZ_1M, //
     },
 };
 
@@ -37,7 +41,6 @@ use crate::{
         },
         VramAddress, //
     },
-    num::IntoSafeCast, //
 };
 
 /// Size of the PRAMIN window (1 MiB).
@@ -103,7 +106,7 @@ where
 
 impl<'gpu> Pramin<'gpu> {
     /// Alignment required by the PRAMIN window.
-    const BASE_ALIGN: Alignment = Alignment::new::<SZ_64K>();
+    const BASE_ALIGN: Alignment = Alignment::SZ_64K;
 
     /// Creates the window manager for the given VRAM region.
     pub(super) fn new(
@@ -156,7 +159,7 @@ impl<'gpu> Pramin<'gpu> {
             self.window_range = window_range;
         }
 
-        Ok((addr - self.window_range.start).into_safe_cast())
+        Ok((addr - self.window_range.start).into_safe_cast_arch())
     }
 
     /// Return a typed MMIO view of a `T` at `vram_addr`.

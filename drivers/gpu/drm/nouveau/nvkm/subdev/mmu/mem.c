@@ -22,6 +22,9 @@
 #define nvkm_mem(p) container_of((p), struct nvkm_mem, memory)
 #include "mem.h"
 
+#include <linux/dma-mapping.h>
+#include <linux/highmem.h>
+
 #include <core/memory.h>
 
 #include <nvif/if000a.h>
@@ -96,6 +99,59 @@ nvkm_mem_dtor(struct nvkm_memory *memory)
 	return mem;
 }
 
+static u32
+nvkm_mem_rd32(struct nvkm_memory *memory, u64 offset)
+{
+	struct nvkm_mem *mem = nvkm_mem(memory);
+	void *map;
+	u32 data;
+
+	map = kmap_local_page(mem->mem[0]);
+	data = READ_ONCE(*(u32 *)(map + offset));
+	kunmap_local(map);
+
+	return data;
+}
+
+static void
+nvkm_mem_wr32(struct nvkm_memory *memory, u64 offset, u32 data)
+{
+	struct nvkm_mem *mem = nvkm_mem(memory);
+	void *map;
+
+	map = kmap_local_page(mem->mem[0]);
+	WRITE_ONCE(*(u32 *)(map + offset), data);
+	kunmap_local(map);
+}
+
+static const struct nvkm_memory_ptrs
+nvkm_mem_ptrs = {
+	.rd32 = nvkm_mem_rd32,
+	.wr32 = nvkm_mem_wr32,
+};
+
+static void __iomem *
+nvkm_mem_acquire(struct nvkm_memory *memory)
+{
+	return NULL;
+}
+
+static void
+nvkm_mem_release(struct nvkm_memory *memory)
+{
+	dma_wmb();
+}
+
+static int
+nvkm_mem_kmap(struct nvkm_memory *memory, struct nvkm_memory **pmemory)
+{
+	if (!memory->ptrs)
+		return -EOPNOTSUPP;
+
+	*pmemory = nvkm_memory_ref(memory);
+	return 0;
+}
+
 static const struct nvkm_memory_func
 nvkm_mem_dma = {
 	.dtor = nvkm_mem_dtor,
@@ -104,6 +160,9 @@ nvkm_mem_dma = {
 	.addr = nvkm_mem_addr,
 	.size = nvkm_mem_size,
 	.map = nvkm_mem_map_dma,
+	.acquire = nvkm_mem_acquire,
+	.release = nvkm_mem_release,
+	.kmap = nvkm_mem_kmap,
 };
 
 static int
@@ -216,6 +275,10 @@ nvkm_mem_new_host(struct nvkm_mmu *mmu, int type, u8 page, u64 size,
 
 		mem->mem[mem->pages] = p;
 	}
+
+	if (mem->pages == 1 && target == NVKM_MEM_TARGET_HOST &&
+	    !dma_need_sync(dev, mem->dma[0]))
+		mem->memory.ptrs = &nvkm_mem_ptrs;
 
 	return 0;
 }

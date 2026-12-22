@@ -39,6 +39,8 @@ static void drm_test_rect_clip_scaled_div_by_zero(struct kunit *test)
 
 	KUNIT_EXPECT_FALSE_MSG(test, visible, "Destination not be visible\n");
 	KUNIT_EXPECT_FALSE_MSG(test, drm_rect_visible(&src), "Source should not be visible\n");
+	KUNIT_EXPECT_EQ(test, drm_rect_width(&dst), 0);
+	KUNIT_EXPECT_EQ(test, drm_rect_height(&dst), 0);
 
 	drm_rect_init(&src, 0, 0, 0, 0);
 	drm_rect_init(&dst, 3, 3, 0, 0);
@@ -47,6 +49,8 @@ static void drm_test_rect_clip_scaled_div_by_zero(struct kunit *test)
 
 	KUNIT_EXPECT_FALSE_MSG(test, visible, "Destination not be visible\n");
 	KUNIT_EXPECT_FALSE_MSG(test, drm_rect_visible(&src), "Source should not be visible\n");
+	KUNIT_EXPECT_EQ(test, drm_rect_width(&dst), 0);
+	KUNIT_EXPECT_EQ(test, drm_rect_height(&dst), 0);
 }
 
 static void drm_test_rect_clip_scaled_not_clipped(struct kunit *test)
@@ -208,6 +212,30 @@ static void drm_test_rect_clip_scaled_signed_vs_unsigned(struct kunit *test)
 
 	KUNIT_EXPECT_FALSE_MSG(test, visible, "Destination should not be visible\n");
 	KUNIT_EXPECT_FALSE_MSG(test, drm_rect_visible(&src), "Source should not be visible\n");
+}
+
+static void drm_test_rect_clip_scaled_extreme_coordinates(struct kunit *test)
+{
+	const struct drm_rect clip = DRM_RECT_INIT(0, 0, 32, 32);
+	const struct drm_rect positions[] = {
+		DRM_RECT_INIT(INT_MIN, 0, 32, 32),
+		DRM_RECT_INIT(0, INT_MIN, 32, 32),
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(positions); i++) {
+		struct drm_rect src = DRM_RECT_INIT(0, 0, 32 << 16, 32 << 16);
+		struct drm_rect dst = positions[i];
+
+		KUNIT_EXPECT_FALSE(test, drm_rect_clip_scaled(&src, &dst, &clip));
+		KUNIT_EXPECT_FALSE(test, drm_rect_visible(&src));
+
+		/* Clip the opposite edge across the same distance. */
+		dst = clip;
+		drm_rect_init(&src, 0, 0, 32 << 16, 32 << 16);
+		KUNIT_EXPECT_FALSE(test, drm_rect_clip_scaled(&src, &dst, &positions[i]));
+		KUNIT_EXPECT_FALSE(test, drm_rect_visible(&src));
+	}
 }
 
 struct drm_rect_intersect_case {
@@ -545,6 +573,7 @@ static struct kunit_case drm_rect_tests[] = {
 	KUNIT_CASE(drm_test_rect_clip_scaled_not_clipped),
 	KUNIT_CASE(drm_test_rect_clip_scaled_clipped),
 	KUNIT_CASE(drm_test_rect_clip_scaled_signed_vs_unsigned),
+	KUNIT_CASE(drm_test_rect_clip_scaled_extreme_coordinates),
 	KUNIT_CASE_PARAM(drm_test_rect_intersect, drm_rect_intersect_gen_params),
 	KUNIT_CASE_PARAM(drm_test_rect_calc_hscale, drm_rect_scale_gen_params),
 	KUNIT_CASE_PARAM(drm_test_rect_calc_vscale, drm_rect_scale_gen_params),

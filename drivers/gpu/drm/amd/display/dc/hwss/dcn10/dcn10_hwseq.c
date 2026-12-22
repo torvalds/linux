@@ -766,6 +766,10 @@ void dcn10_log_hw_state(struct dc *dc,
 		struct hpo_frl_link_encoder *hpo_frl_link_enc = dc->links[i]->hpo_frl_link_enc;
 		bool printed_header = false;
 
+		/* An unused encoder can have its DTBCLK_P stopped; do not read it. */
+		if (!dc->current_state->res_ctx.is_hpo_frl_stream_enc_acquired[i])
+			continue;
+
 		hpo_frl_stream_enc->funcs->read_state(hpo_frl_stream_enc, &hpo_se_state);
 		if (hpo_se_state.stream_enc_enabled)
 			hpo_frl_link_enc->funcs->read_state(hpo_frl_link_enc, &hpo_le_state);
@@ -802,6 +806,9 @@ void dcn10_log_hw_state(struct dc *dc,
 			for (i = 0; i < pool->hpo_dp_stream_enc_count; i++) {
 				struct hpo_dp_stream_encoder_state hpo_dp_se_state = {0};
 				struct hpo_dp_stream_encoder *hpo_dp_stream_enc = pool->hpo_dp_stream_enc[i];
+
+				if (!dc->current_state->res_ctx.is_hpo_dp_stream_enc_acquired[i])
+					continue;
 
 				if (hpo_dp_stream_enc && hpo_dp_stream_enc->funcs->read_state) {
 					hpo_dp_stream_enc->funcs->read_state(hpo_dp_stream_enc, &hpo_dp_se_state);
@@ -935,25 +942,27 @@ void dcn10_disable_vga(
  * dcn10_dpp_pg_control - DPP power gate control.
  *
  * @hws: dce_hwseq reference.
- * @dpp_inst: DPP instance reference.
+ * @dpp: DPP instance reference.
  * @power_on: true if we want to enable power gate, false otherwise.
+ * @disable_power_gate: true if DPP power gating is disabled by debug policy.
  *
  * Enable or disable power gate in the specific DPP instance.
  */
 void dcn10_dpp_pg_control(
 		struct dce_hwseq *hws,
-		unsigned int dpp_inst,
-		bool power_on)
+		struct dpp *dpp,
+		bool power_on,
+		bool disable_power_gate)
 {
 	uint32_t power_gate = power_on ? 0 : 1;
 	uint32_t pwr_status = power_on ? PGFSM_POWER_ON : PGFSM_POWER_OFF;
 
-	if (hws->ctx->dc->debug.disable_dpp_power_gate)
+	if (disable_power_gate)
 		return;
 	if (REG(DOMAIN1_PG_CONFIG) == 0)
 		return;
 
-	switch (dpp_inst) {
+	switch (dpp->inst) {
 	case 0: /* DPP0 */
 		REG_UPDATE(DOMAIN1_PG_CONFIG,
 				DOMAIN1_POWER_GATE, power_gate);
@@ -998,18 +1007,24 @@ void dcn10_dpp_pg_control(
  * @hws: dce_hwseq reference.
  * @hubp_inst: DPP instance reference.
  * @power_on: true if we want to enable power gate, false otherwise.
+ * @disable_power_gate: true if HUBP power gating is disabled by debug policy.
+ * @ignore_pg: unused on DCN10.
  *
  * Enable or disable power gate in the specific HUBP instance.
  */
 void dcn10_hubp_pg_control(
 		struct dce_hwseq *hws,
 		unsigned int hubp_inst,
-		bool power_on)
+		bool power_on,
+		bool disable_power_gate,
+		bool ignore_pg)
 {
 	uint32_t power_gate = power_on ? 0 : 1;
 	uint32_t pwr_status = power_on ? PGFSM_POWER_ON : PGFSM_POWER_OFF;
 
-	if (hws->ctx->dc->debug.disable_hubp_power_gate)
+	(void)ignore_pg;
+
+	if (disable_power_gate)
 		return;
 	if (REG(DOMAIN0_PG_CONFIG) == 0)
 		return;
@@ -1055,11 +1070,15 @@ void dcn10_hubp_pg_control(
 
 static void power_on_plane_resources(
 	struct dce_hwseq *hws,
+	struct dpp *dpp,
 	int plane_id)
 {
+	struct dc *dc = hws->ctx->dc;
+
 	DC_LOGGER_INIT(hws->ctx);
 
-	if (hws->funcs.dpp_root_clock_control)
+	if (hws->funcs.dpp_root_clock_control &&
+	    hwss_is_dpp_root_clock_control_allowed(hws, true))
 		hws->funcs.dpp_root_clock_control(hws, plane_id, true);
 
 	if (REG(DC_IP_REQUEST_CNTL)) {
@@ -1067,10 +1086,12 @@ static void power_on_plane_resources(
 				IP_REQUEST_EN, 1);
 
 		if (hws->funcs.dpp_pg_control)
-			hws->funcs.dpp_pg_control(hws, plane_id, true);
+			hws->funcs.dpp_pg_control(hws, dpp, true,
+					dc->debug.disable_dpp_power_gate);
 
 		if (hws->funcs.hubp_pg_control)
-			hws->funcs.hubp_pg_control(hws, plane_id, true);
+			hws->funcs.hubp_pg_control(hws, plane_id, true,
+					dc->debug.disable_hubp_power_gate, dc->debug.ignore_pg);
 
 		REG_SET(DC_IP_REQUEST_CNTL, 0,
 				IP_REQUEST_EN, 0);
@@ -1092,7 +1113,8 @@ static void undo_DEGVIDCN10_253_wa(struct dc *dc)
 	REG_SET(DC_IP_REQUEST_CNTL, 0,
 			IP_REQUEST_EN, 1);
 
-	hws->funcs.hubp_pg_control(hws, 0, false);
+	hws->funcs.hubp_pg_control(hws, 0, false, dc->debug.disable_hubp_power_gate,
+			dc->debug.ignore_pg);
 	REG_SET(DC_IP_REQUEST_CNTL, 0,
 			IP_REQUEST_EN, 0);
 
@@ -1121,7 +1143,8 @@ static void apply_DEGVIDCN10_253_wa(struct dc *dc)
 	REG_SET(DC_IP_REQUEST_CNTL, 0,
 			IP_REQUEST_EN, 1);
 
-	hws->funcs.hubp_pg_control(hws, 0, true);
+	hws->funcs.hubp_pg_control(hws, 0, true, dc->debug.disable_hubp_power_gate,
+			dc->debug.ignore_pg);
 	REG_SET(DC_IP_REQUEST_CNTL, 0,
 			IP_REQUEST_EN, 0);
 
@@ -1349,12 +1372,7 @@ static void dcn10_reset_back_end_for_pipe(
 	 * screen only, the dpms_off would be true but
 	 * VBIOS lit up eDP, so check link status too.
 	 */
-	if (link->connector_signal == SIGNAL_TYPE_EDP &&
-	    link->forced_psr_active) {
-		/* forced psr is active for seamless switch; skip dpms-off. */
-		if (pipe_ctx->stream_res.audio)
-			dc->hwss.disable_audio_stream(pipe_ctx);
-	} else if (!pipe_ctx->stream->dpms_off || link->link_status.link_active)
+	if (!pipe_ctx->stream->dpms_off || link->link_status.link_active)
 		dc->link_srv->set_dpms_off(pipe_ctx);
 	else if (pipe_ctx->stream_res.audio)
 		dc->hwss.disable_audio_stream(pipe_ctx);
@@ -1378,15 +1396,13 @@ static void dcn10_reset_back_end_for_pipe(
 	 * parent pipe.
 	 */
 	if (pipe_ctx->top_pipe == NULL) {
-		if (!(link->connector_signal == SIGNAL_TYPE_EDP &&
-			link->forced_psr_active)) {
-			if (pipe_ctx->stream_res.abm)
-				dc->hwss.set_abm_immediate_disable(pipe_ctx);
 
-			pipe_ctx->stream_res.tg->funcs->disable_crtc(pipe_ctx->stream_res.tg);
+		if (pipe_ctx->stream_res.abm)
+			dc->hwss.set_abm_immediate_disable(pipe_ctx);
 
-			pipe_ctx->stream_res.tg->funcs->enable_optc_clock(pipe_ctx->stream_res.tg, false);
-		}
+		pipe_ctx->stream_res.tg->funcs->disable_crtc(pipe_ctx->stream_res.tg);
+
+		pipe_ctx->stream_res.tg->funcs->enable_optc_clock(pipe_ctx->stream_res.tg, false);
 		set_drr_and_clear_adjust_pending(pipe_ctx, pipe_ctx->stream, NULL);
 		if (dc_is_hdmi_tmds_signal(pipe_ctx->stream->signal))
 			pipe_ctx->stream->link->phy_state.symclk_ref_cnts.otg = 0;
@@ -1552,10 +1568,12 @@ void dcn10_plane_atomic_power_down(struct dc *dc,
 				IP_REQUEST_EN, 1);
 
 		if (hws->funcs.dpp_pg_control)
-			hws->funcs.dpp_pg_control(hws, dpp->inst, false);
+			hws->funcs.dpp_pg_control(hws, dpp, false,
+					dc->debug.disable_dpp_power_gate);
 
 		if (hws->funcs.hubp_pg_control)
-			hws->funcs.hubp_pg_control(hws, hubp->inst, false);
+			hws->funcs.hubp_pg_control(hws, hubp->inst, false,
+					dc->debug.disable_hubp_power_gate, dc->debug.ignore_pg);
 
 		hubp->funcs->hubp_reset(hubp);
 		dpp->funcs->dpp_reset(dpp);
@@ -1566,7 +1584,8 @@ void dcn10_plane_atomic_power_down(struct dc *dc,
 				"Power gated front end %d\n", hubp->inst);
 	}
 
-	if (hws->funcs.dpp_root_clock_control)
+	if (hws->funcs.dpp_root_clock_control &&
+	    hwss_is_dpp_root_clock_control_allowed(hws, false))
 		hws->funcs.dpp_root_clock_control(hws, dpp->inst, false);
 }
 
@@ -2107,19 +2126,16 @@ void dcn10_update_plane_addr(const struct dc *dc, struct pipe_ctx *pipe_ctx)
 bool dcn10_set_input_transfer_func(struct set_input_transfer_func_params *params)
 {
 	struct dpp *dpp = params->dpp;
-	struct dc_plane_state *plane_state = params->plane_state;
-	const struct dc_transfer_func *tf = NULL;
+	const struct dc_transfer_func *tf = params->in_transfer_func;
 	bool result = true;
 
-	if (dpp == NULL)
+	if (dpp == NULL || tf == NULL)
 		return false;
 
-	tf = &plane_state->in_transfer_func;
-
-	if (!dpp->ctx->dc->debug.always_use_regamma
-		&& !plane_state->gamma_correction.is_identity
-			&& dce_use_lut(plane_state->format))
-		dpp->funcs->dpp_program_input_lut(dpp, &plane_state->gamma_correction);
+	if (!params->always_use_regamma
+		&& !params->gamma_correction->is_identity
+			&& dce_use_lut(params->format))
+		dpp->funcs->dpp_program_input_lut(dpp, params->gamma_correction);
 
 	if (tf->type == TF_TYPE_PREDEFINED) {
 		switch (tf->tf) {
@@ -2239,96 +2255,60 @@ void dcn10_tg_lock(struct tg_lock_params *params)
 		hws->funcs.verify_allow_pstate_change_high(params->dc);
 }
 
-/**
- * delay_cursor_until_vupdate() - Delay cursor update if too close to VUPDATE.
- *
- * Software keepout workaround to prevent cursor update locking from stalling
- * out cursor updates indefinitely or from old values from being retained in
- * the case where the viewport changes in the same frame as the cursor.
- *
- * The idea is to calculate the remaining time from VPOS to VUPDATE. If it's
- * too close to VUPDATE, then stall out until VUPDATE finishes.
- *
- * TODO: Optimize cursor programming to be once per frame before VUPDATE
- *       to avoid the need for this workaround.
- *
- * @dc: Current DC state
- * @pipe_ctx: Pipe_ctx pointer for delayed cursor update
- *
- * Return: void
- */
-static void delay_cursor_until_vupdate(struct dc *dc, struct pipe_ctx *pipe_ctx)
+bool dcn10_build_cursor_lock_sequence(struct dc *dc, struct pipe_ctx *pipe, bool lock,
+		struct cursor_lock_sequence_params *params)
 {
-	struct dc_stream_state *stream = pipe_ctx->stream;
-	struct crtc_position position;
-	uint32_t vupdate_start, vupdate_end;
-	unsigned int lines_to_vupdate, us_to_vupdate, vpos;
-	unsigned int us_per_line, us_vupdate;
+	/* cursor lock is per MPCC tree, so only need to lock one pipe per stream */
+	if (!pipe || pipe->top_pipe)
+		return false;
 
-	if (!dc->hwss.calc_vupdate_position || !dc->hwss.get_position)
-		return;
-
-	if (!pipe_ctx->stream_res.stream_enc || !pipe_ctx->stream_res.tg)
-		return;
-
-	dc->hwss.calc_vupdate_position(dc, pipe_ctx, &vupdate_start,
-				       &vupdate_end);
-
-	dc->hwss.get_position(&pipe_ctx, 1, &position);
-	vpos = position.vertical_count;
-
-	if (vpos <= vupdate_start) {
-		/* VPOS is in VACTIVE or back porch. */
-		lines_to_vupdate = vupdate_start - vpos;
-	} else {
-		lines_to_vupdate = stream->timing.v_total - vpos + vupdate_start;
+	/* Prevent cursor lock from stalling out cursor updates. */
+	if (lock && dc->hwss.calc_vupdate_position && dc->hwss.get_position &&
+			pipe->stream_res.stream_enc && pipe->stream_res.tg) {
+		params->delay_until_vupdate = true;
+		params->delay.tg = pipe->stream_res.tg;
+		params->delay.h_total = pipe->stream->timing.h_total;
+		params->delay.v_total = pipe->stream->timing.v_total;
+		params->delay.pix_clk_100hz = pipe->stream->timing.pix_clk_100hz;
+		dc->hwss.calc_vupdate_position(dc, pipe, &params->delay.vupdate_start,
+				&params->delay.vupdate_end);
 	}
 
-	/* Calculate time until VUPDATE in microseconds. */
-	us_per_line =
-		stream->timing.h_total * 10000u / stream->timing.pix_clk_100hz;
-	us_to_vupdate = lines_to_vupdate * us_per_line;
+	if (pipe->stream && should_use_dmub_inbox1_lock(dc, pipe->stream->link)) {
+		params->use_dmub_inbox1 = true;
+		params->dmub_lock.dmub_srv = dc->ctx->dmub_srv;
+		params->dmub_lock.lock = lock;
+		params->dmub_lock.hw_locks.bits.lock_cursor = 1;
+		params->dmub_lock.inst_flags.opp_inst = (uint8_t)pipe->stream_res.opp->inst;
+	} else {
+		params->mpc_lock.mpc = dc->res_pool->mpc;
+		params->mpc_lock.opp_inst = pipe->stream_res.opp->inst;
+		params->mpc_lock.lock = lock;
+	}
 
-	/* Stall out until the cursor update completes. */
-	if (vupdate_end < vupdate_start)
-		vupdate_end += stream->timing.v_total;
-
-	/* Position is in the range of vupdate start and end*/
-	if (lines_to_vupdate > stream->timing.v_total - vupdate_end + vupdate_start)
-		us_to_vupdate = 0;
-
-	/* 70 us is a conservative estimate of cursor update time*/
-	if (us_to_vupdate > 70)
-		return;
-
-	us_vupdate = (vupdate_end - vupdate_start + 1) * us_per_line;
-	udelay(us_to_vupdate + us_vupdate);
+	return true;
 }
 
 void dcn10_cursor_lock(struct dc *dc, struct pipe_ctx *pipe, bool lock)
 {
-	/* cursor lock is per MPCC tree, so only need to lock one pipe per stream */
-	if (!pipe || pipe->top_pipe)
+	struct cursor_lock_sequence_params sequence = { 0 };
+	union block_sequence_params params;
+
+	if (!dcn10_build_cursor_lock_sequence(dc, pipe, lock, &sequence))
 		return;
 
-	/* Prevent cursor lock from stalling out cursor updates. */
-	if (lock)
-		delay_cursor_until_vupdate(dc, pipe);
+	if (sequence.delay_until_vupdate) {
+		params.tg_delay_cursor_until_vupdate_params = sequence.delay;
+		hwss_tg_delay_cursor_until_vupdate(&params);
+	}
 
-	if (pipe->stream && should_use_dmub_inbox1_lock(dc, pipe->stream->link)) {
-		union dmub_hw_lock_flags hw_locks = { 0 };
-		struct dmub_hw_lock_inst_flags inst_flags = { 0 };
-
-		hw_locks.bits.lock_cursor = 1;
-		inst_flags.opp_inst = (uint8_t)pipe->stream_res.opp->inst;
-
-		dmub_hw_lock_mgr_cmd(dc->ctx->dmub_srv,
-					lock,
-					&hw_locks,
-					&inst_flags);
-	} else
-		dc->res_pool->mpc->funcs->cursor_lock(dc->res_pool->mpc,
-				pipe->stream_res.opp->inst, lock);
+	if (sequence.use_dmub_inbox1) {
+		params.dmub_hw_lock_mgr_cmd_params = sequence.dmub_lock;
+		hwss_dmub_hw_lock_mgr_cmd(&params);
+	} else {
+		params.mpc_cursor_lock_params = sequence.mpc_lock;
+		hwss_mpc_cursor_lock(&params);
+	}
 }
 
 static bool wait_for_reset_trigger_to_occur(
@@ -2811,6 +2791,7 @@ static void dcn10_enable_plane(
 	undo_DEGVIDCN10_253_wa(dc);
 
 	power_on_plane_resources(dc->hwseq,
+		pipe_ctx->plane_res.dpp,
 		pipe_ctx->plane_res.hubp->inst);
 
 	/* enable DCFCLK current DCHUB */
@@ -2941,7 +2922,8 @@ static void dcn10_update_dpp(struct dpp *dpp, struct dc_plane_state *plane_state
 			EXPANSION_MODE_ZERO,
 			plane_state->input_csc_color_matrix,
 			plane_state->color_space,
-			NULL);
+			NULL,
+			0);
 
 	//set scale and bias registers
 	build_prescale_params(&bns_params, plane_state);
@@ -2954,6 +2936,9 @@ void dcn10_update_visual_confirm_color(struct dc *dc,
 		int mpcc_id)
 {
 	struct mpc *mpc = dc->res_pool->mpc;
+
+	if (!should_driver_program_visual_confirm(dc, dc->current_state))
+		return;
 
 	if (mpc->funcs->set_bg_color) {
 		mpc->funcs->set_bg_color(mpc, &(pipe_ctx->visual_confirm_color), mpcc_id);
@@ -3424,6 +3409,7 @@ void dcn10_prepare_bandwidth(
 {
 	struct dce_hwseq *hws = dc->hwseq;
 	struct hubbub *hubbub = dc->res_pool->hubbub;
+	struct hubbub_program_watermarks_params wm;
 	int min_fclk_khz, min_dcfclk_khz, socclk_khz;
 
 	if (dc->debug.sanity_checks)
@@ -3437,10 +3423,10 @@ void dcn10_prepare_bandwidth(
 			context,
 			false);
 
+	wm = hwss_prepare_hubbub_program_watermarks(dc, hubbub, &context->bw_ctx.bw.dcn.watermarks,
+			dc->res_pool->ref_clocks.dchub_ref_clock_inKhz / 1000, true);
 	dc->optimized_required = hubbub->funcs->program_watermarks(hubbub,
-			&context->bw_ctx.bw.dcn.watermarks,
-			dc->res_pool->ref_clocks.dchub_ref_clock_inKhz / 1000,
-			true);
+			wm.watermarks, wm.refclk_mhz, wm.policy, wm.safe_to_lower);
 	dcn10_stereo_hw_frame_pack_wa(dc, context);
 
 	if (dc->debug.pplib_wm_report_mode == WM_REPORT_OVERRIDE) {
@@ -3462,6 +3448,7 @@ void dcn10_optimize_bandwidth(
 {
 	struct dce_hwseq *hws = dc->hwseq;
 	struct hubbub *hubbub = dc->res_pool->hubbub;
+	struct hubbub_program_watermarks_params wm;
 	int min_fclk_khz, min_dcfclk_khz, socclk_khz;
 
 	if (dc->debug.sanity_checks)
@@ -3475,10 +3462,10 @@ void dcn10_optimize_bandwidth(
 			context,
 			true);
 
+	wm = hwss_prepare_hubbub_program_watermarks(dc, hubbub, &context->bw_ctx.bw.dcn.watermarks,
+			dc->res_pool->ref_clocks.dchub_ref_clock_inKhz / 1000, true);
 	hubbub->funcs->program_watermarks(hubbub,
-			&context->bw_ctx.bw.dcn.watermarks,
-			dc->res_pool->ref_clocks.dchub_ref_clock_inKhz / 1000,
-			true);
+			wm.watermarks, wm.refclk_mhz, wm.policy, wm.safe_to_lower);
 
 	dcn10_stereo_hw_frame_pack_wa(dc, context);
 

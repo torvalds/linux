@@ -49,6 +49,7 @@ struct intel_fbdev;
 struct intel_fdi_funcs;
 struct intel_hotplug_irq_funcs;
 struct intel_initial_plane_config;
+struct intel_mmio_funcs;
 struct intel_opregion;
 struct intel_overlay;
 struct task_struct;
@@ -529,6 +530,32 @@ struct intel_display {
 		/* Top level crtc-ish functions */
 		const struct intel_modeset_funcs *funcs;
 	} modeset;
+
+	struct {
+		/*
+		 * Simultaneous accesses to the same cacheline of
+		 * registers may hang IVB/HSW systems. This lock
+		 * serializes all display register accesses done
+		 * using intel_de_{read,write}(), but not those
+		 * done using intel_de_{read,write}_fw().
+		 */
+		spinlock_t lock;
+
+		void __iomem *regs;
+		const struct intel_mmio_funcs *funcs;
+
+		/*
+		 * Oneshot mmio_debug mode enabled if
+		 * intel_de_arm_unclaimed_mmio_detection()
+		 * detects a previous unclaimed register access.
+		 */
+		bool mmio_debug_oneshot;
+		/*
+		 * Perform intel_de_arm_unclaimed_mmio_detection()
+		 * checks at predetermined points?
+		 */
+		bool unclaimed_mmio_check;
+	} mmio;
 
 	struct {
 		/* protected by wm.wm_mutex */

@@ -502,6 +502,8 @@ struct ttm_bo_lru_cursor {
 
 void ttm_bo_lru_cursor_fini(struct ttm_bo_lru_cursor *curs);
 
+void ttm_bo_lru_cursor_skip_priority(struct ttm_bo_lru_cursor *curs);
+
 struct ttm_bo_lru_cursor *
 ttm_bo_lru_cursor_init(struct ttm_bo_lru_cursor *curs,
 		       struct ttm_resource_manager *man,

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 OR MIT */
 /*
- * Copyright 2014-2022 Advanced Micro Devices, Inc.
+ * Copyright 2014-2025 Advanced Micro Devices, Inc.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
  * copy of this software and associated documentation files (the "Software"),
@@ -307,6 +307,8 @@ void device_queue_manager_init_v11(
 void device_queue_manager_init_v12(
 		struct device_queue_manager_asic_ops *asic_ops);
 void device_queue_manager_init_v12_1(
+		struct device_queue_manager_asic_ops *asic_ops);
+void device_queue_manager_init_v13(
 		struct device_queue_manager_asic_ops *asic_ops);
 void program_sh_mem_settings(struct device_queue_manager *dqm,
 					struct qcm_process_device *qpd);

@@ -243,11 +243,11 @@ static void v3d_perfmon_hw_start(struct v3d_dev *v3d, struct v3d_perfmon *perfmo
 		i++;
 		channel |= V3D_SET_FIELD_VER(i < ncounters ? perfmon->counters[i] : 0,
 					     V3D_PCTR_S3, v3d->ver);
-		V3D_CORE_WRITE(0, V3D_V4_PCTR_0_SRC_X(source), channel);
+		V3D_CORE_WRITE(0, V3D_PCTR_0_SRC_X(source), channel);
 	}
 
-	V3D_CORE_WRITE(0, V3D_V4_PCTR_0_EN, mask);
-	V3D_CORE_WRITE(0, V3D_V4_PCTR_0_CLR, mask);
+	V3D_CORE_WRITE(0, V3D_PCTR_0_EN, mask);
+	V3D_CORE_WRITE(0, V3D_PCTR_0_CLR, mask);
 	V3D_CORE_WRITE(0, V3D_PCTR_0_OVERFLOW, mask);
 }
 
@@ -258,7 +258,7 @@ static void v3d_perfmon_hw_capture(struct v3d_dev *v3d, struct v3d_perfmon *perf
 	for (int i = 0; i < perfmon->ncounters; i++)
 		perfmon->values[i] += V3D_CORE_READ(0, V3D_PCTR_0_PCTRX(i));
 
-	V3D_CORE_WRITE(0, V3D_V4_PCTR_0_CLR, mask);
+	V3D_CORE_WRITE(0, V3D_PCTR_0_CLR, mask);
 }
 
 static void v3d_perfmon_hw_stop(struct v3d_dev *v3d, struct v3d_perfmon *perfmon,
@@ -267,7 +267,7 @@ static void v3d_perfmon_hw_stop(struct v3d_dev *v3d, struct v3d_perfmon *perfmon
 	if (capture)
 		v3d_perfmon_hw_capture(v3d, perfmon);
 
-	V3D_CORE_WRITE(0, V3D_V4_PCTR_0_EN, 0);
+	V3D_CORE_WRITE(0, V3D_PCTR_0_EN, 0);
 }
 
 void v3d_perfmon_start(struct v3d_dev *v3d, struct v3d_perfmon *perfmon)

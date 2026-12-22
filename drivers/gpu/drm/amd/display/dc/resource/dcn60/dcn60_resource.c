@@ -107,6 +107,8 @@ enum dcn60_clk_src_array_id {
 static const uint32_t MCACHE_ID_UNASSIGNED = 0xF;
 static const uint32_t SPLIT_LOCATION_UNDEFINED = 0xFFFF;
 
+#define DCN60_DMUB_TIMER_REFCLK_KHZ 100000
+
 /* DCN */
 #define BASE_INNER(seg) ctx->dcn_reg_offsets[seg]
 
@@ -291,7 +293,7 @@ static const struct dcn31_vpg_mask vpg_mask = {
 #define apg_regs_init(id)\
 	APG_DCN31_REG_LIST_RI(id)
 
-static struct dcn31_apg_registers apg_regs[5];
+static struct dcn31_apg_registers apg_regs[9];
 
 static const struct dcn31_apg_shift apg_shift = {
 	DCN31_APG_MASK_SH_LIST(__SHIFT)
@@ -675,6 +677,7 @@ static const struct dc_debug_options debug_defaults_drv = {
 		}
 	},
 	.force_cositing = CHROMA_COSITING_NONE + 1,
+	.visual_confirm_full_viewport = true,
 };
 
 static const struct dc_check_config config_defaults = {
@@ -1391,7 +1394,11 @@ static struct apg *dcn60_apg_create(
 	apg_regs_init(1),
 	apg_regs_init(2),
 	apg_regs_init(3),
-	apg_regs_init(4);
+	apg_regs_init(4),
+	apg_regs_init(5),
+	apg_regs_init(6),
+	apg_regs_init(7),
+	apg_regs_init(8);
 
 	apg31_construct(apg60, ctx, inst,
 			&apg_regs[inst],
@@ -1522,20 +1529,20 @@ static struct hpo_dp_stream_encoder *dcn60_hpo_dp_stream_encoder_create(
 	hpo_dp_inst = eng_id - ENGINE_ID_HPO_DP_0;
 
 	/* Mapping of VPG register blocks to HPO DP block instance:
-	 * VPG[6] -> HPO_DP[0]
-	 * VPG[7] -> HPO_DP[1]
-	 * VPG[8] -> HPO_DP[2]
-	 * VPG[9] -> HPO_DP[3]
+	 * VPG[5] -> HPO_DP[0]
+	 * VPG[6] -> HPO_DP[1]
+	 * VPG[7] -> HPO_DP[2]
+	 * VPG[8] -> HPO_DP[3]
 	 */
 	vpg_inst = hpo_dp_inst + 5;
 
 	/* Mapping of APG register blocks to HPO DP block instance:
-	 * APG[0] -> HPO_DP[0]
-	 * APG[1] -> HPO_DP[1]
-	 * APG[2] -> HPO_DP[2]
-	 * APG[3] -> HPO_DP[3]
+	 * APG[5] -> HPO_DP[0]
+	 * APG[6] -> HPO_DP[1]
+	 * APG[7] -> HPO_DP[2]
+	 * APG[8] -> HPO_DP[3]
 	 */
-	apg_inst = hpo_dp_inst;
+	apg_inst = hpo_dp_inst + 5;
 
 	/* allocate HPO stream encoder and create VPG sub-block */
 	hpo_dp_enc60 = kzalloc_obj(struct dcn31_hpo_dp_stream_encoder);
@@ -1924,6 +1931,18 @@ static int dcn60_get_power_profile(const struct dc_state *context)
 	return dpm_level;
 }
 
+/* OTG SOF is ~VSYNC on DCN6, so line 0 is already the VSYNC leading edge */
+void dcn60_get_adaptive_sync_sdp_line_num(const struct dc_crtc_timing *timing,
+		unsigned int vstartup_start,
+		struct enc_sdp_line_num *sdp_line_num)
+{
+	(void)timing;
+	(void)vstartup_start;
+
+	sdp_line_num->adaptive_sync_line_num_valid = true;
+	sdp_line_num->adaptive_sync_line_num = 0;
+}
+
 static struct resource_funcs dcn60_res_pool_funcs = {
 	.destroy = dcn60_destroy_resource_pool,
 	.link_enc_create = dcn60_link_encoder_create,
@@ -1951,7 +1970,9 @@ static struct resource_funcs dcn60_res_pool_funcs = {
 	.build_pipe_pix_clk_params = dcn60_build_pipe_pix_clk_params,
 	.get_power_profile = dcn60_get_power_profile,
 	.program_mcache_pipe_config = dcn60_program_mcache_pipe_config,
-	.get_default_tiling_info = dcn401_get_default_tiling_info
+	.get_default_tiling_info = dcn401_get_default_tiling_info,
+	.get_vstartup_for_pipe = dcn401_get_vstartup_for_pipe,
+	.get_adaptive_sync_sdp_line_num = dcn60_get_adaptive_sync_sdp_line_num
 };
 
 static uint32_t read_pipe_fuses(struct dc_context *ctx)
@@ -2002,6 +2023,8 @@ static bool dcn60_resource_construct(
 
 	pool->base.res_cap = &res_cap_dcn6_0;
 
+	pool->base.ref_clocks.dmub_timer_refclk_khz = DCN60_DMUB_TIMER_REFCLK_KHZ;
+
 	/* max number of pipes for ASIC before checking for pipe fuses */
 	num_pipes  = pool->base.res_cap->num_timing_generator;
 	pipe_fuses = read_pipe_fuses(ctx);
@@ -2050,6 +2073,7 @@ static bool dcn60_resource_construct(
 	dc->caps.dmcub_support = true;
 	dc->caps.utm_support = true;
 	dc->caps.max_v_total = (1 << 15) - 1;
+	dc->caps.vtotal_limited_by_fp2 = true;
 
 	pool->base.ctx = ctx;
 

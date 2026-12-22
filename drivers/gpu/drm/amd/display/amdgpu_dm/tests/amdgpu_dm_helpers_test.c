@@ -274,6 +274,37 @@ static void dm_test_apply_edid_quirks_disable_second_tile(struct kunit *test)
 }
 
 /**
+ * dm_test_apply_edid_quirks_manage_secondary_link - Test Apple XDR IDs
+ * @test: The KUnit test context
+ */
+static void dm_test_apply_edid_quirks_manage_secondary_link(struct kunit *test)
+{
+	static const u32 panel_ids[] = {
+		drm_edid_encode_panel_id('A', 'P', 'P', 0xAE22),
+		drm_edid_encode_panel_id('A', 'P', 'P', 0xAE2E),
+	};
+	struct dc_edid_caps edid_caps = {0};
+	struct dc_link *link = dm_test_quirk_link(test);
+	struct amdgpu_dm_connector *aconnector = link->priv;
+	struct edid *unknown_edid;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(panel_ids); i++) {
+		struct edid *edid = dm_test_edid_with_panel_id(test, panel_ids[i]);
+
+		aconnector->manage_secondary_link = false;
+		apply_edid_quirks(link, edid, &edid_caps);
+		KUNIT_EXPECT_TRUE(test, aconnector->manage_secondary_link);
+	}
+
+	aconnector->manage_secondary_link = true;
+	unknown_edid = dm_test_edid_with_panel_id(test,
+						  drm_edid_encode_panel_id('X', 'Y', 'Z', 0));
+	apply_edid_quirks(link, unknown_edid, &edid_caps);
+	KUNIT_EXPECT_FALSE(test, aconnector->manage_secondary_link);
+}
+
+/**
  * dm_test_apply_edid_quirks_force_freesync_min_60 - Test Lenovo G34w-30 FreeSync min quirk
  * @test: The KUnit test context
  */
@@ -2119,7 +2150,12 @@ static void dm_test_init_panel_settings_dsc(struct kunit *test)
 	dm_helpers_init_panel_settings(NULL, &panel_config, sink);
 
 	KUNIT_EXPECT_FALSE(test, panel_config.dsc.disable_dsc_edp);
-	KUNIT_EXPECT_EQ(test, panel_config.dsc.force_dsc_edp_policy, 0U);
+	KUNIT_EXPECT_EQ(test, panel_config.dsc.force_dsc_edp_policy, 1U);
+}
+
+static bool dm_test_dp_should_enable_fec(const struct dc_link *link)
+{
+	return true;
 }
 
 /* Tests for dm_helpers_override_panel_settings() */
@@ -2133,14 +2169,20 @@ static void dm_test_override_panel_settings_debug_mask_disables_dsc(struct kunit
 	struct dc_context *ctx;
 	struct dc_link *link;
 	struct dc *dc;
+	struct link_service *link_srv;
 	uint old_debug_mask;
 
 	ctx = kunit_kzalloc(test, sizeof(*ctx), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, ctx);
 	dc = kunit_kzalloc(test, sizeof(*dc), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, dc);
+	link_srv = kunit_kzalloc(test, sizeof(*link_srv), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, link_srv);
 	link = dm_kunit_alloc_link(test);
 	ctx->dc = dc;
+	dc->link_srv = link_srv;
+	link->dc = dc;
+	link_srv->dp_should_enable_fec = dm_test_dp_should_enable_fec;
 	link->connector_signal = SIGNAL_TYPE_DISPLAY_PORT;
 
 	old_debug_mask = dm_helpers_get_dc_debug_mask();
@@ -2161,15 +2203,22 @@ static void dm_test_override_panel_settings_second_edp_disables_psr(struct kunit
 	struct dc_link *first_link;
 	struct dc_link *second_link;
 	struct dc *dc;
+	struct link_service *link_srv;
 
 	ctx = kunit_kzalloc(test, sizeof(*ctx), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, ctx);
 	dc = kunit_kzalloc(test, sizeof(*dc), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, dc);
+	link_srv = kunit_kzalloc(test, sizeof(*link_srv), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, link_srv);
 	first_link = dm_kunit_alloc_link(test);
 	second_link = dm_kunit_alloc_link(test);
 
 	ctx->dc = dc;
+	dc->link_srv = link_srv;
+	link_srv->dp_should_enable_fec = dm_test_dp_should_enable_fec;
+	first_link->dc = dc;
+	second_link->dc = dc;
 	dc->link_count = 2;
 	dc->links[0] = first_link;
 	dc->links[1] = second_link;
@@ -4319,7 +4368,7 @@ static void dm_test_is_dp_sink_present_queries_link_service(struct kunit *test)
  * device pointer, so build a real one here.
  */
 static const struct drm_connector_funcs dm_test_connector_funcs = {
-	.reset = drm_atomic_helper_connector_reset,
+	.atomic_create_state = drm_atomic_helper_connector_create_state,
 	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 };
@@ -4847,6 +4896,7 @@ static struct kunit_case amdgpu_dm_helpers_test_cases[] = {
 	KUNIT_CASE(dm_test_apply_edid_quirks_dpcd_poweroff_delay),
 	KUNIT_CASE(dm_test_apply_edid_quirks_disable_fams),
 	KUNIT_CASE(dm_test_apply_edid_quirks_remove_sink_ext_caps),
+	KUNIT_CASE(dm_test_apply_edid_quirks_manage_secondary_link),
 	KUNIT_CASE(dm_test_apply_edid_quirks_disable_colorimetry),
 	KUNIT_CASE(dm_test_apply_edid_quirks_psr_phy_power_down),
 	KUNIT_CASE(dm_test_apply_edid_quirks_skip_phy_ssc),

@@ -674,6 +674,17 @@ ttm_resource_cursor_check_bulk(struct ttm_resource_cursor *cursor,
 	}
 }
 
+static bool ttm_resource_cursor_next_priority(struct ttm_resource_cursor *cursor)
+{
+	if (cursor->priority + 1 >= TTM_MAX_BO_PRIORITY)
+		return false;
+
+	list_move(&cursor->hitch.link, &cursor->man->lru[++cursor->priority]);
+	ttm_resource_cursor_clear_bulk(cursor);
+
+	return true;
+}
+
 /**
  * ttm_resource_manager_first() - Start iterating over the resources
  * of a resource manager
@@ -723,14 +734,28 @@ ttm_resource_manager_next(struct ttm_resource_cursor *cursor)
 			}
 		}
 
-		if (++cursor->priority >= TTM_MAX_BO_PRIORITY)
+		if (!ttm_resource_cursor_next_priority(cursor))
 			break;
-
-		list_move(&cursor->hitch.link, &man->lru[cursor->priority]);
-		ttm_resource_cursor_clear_bulk(cursor);
 	}
 
 	return NULL;
+}
+
+/**
+ * ttm_resource_cursor_skip_priority() - Skip the rest of the current priority
+ * @cursor: cursor to record the position
+ *
+ * Make the next ttm_resource_manager_next() continue at the next priority,
+ * or end the iteration if the current priority is the last one. Done by
+ * parking the hitch at the end of the current priority, which the iteration
+ * already handles.
+ */
+void ttm_resource_cursor_skip_priority(struct ttm_resource_cursor *cursor)
+{
+	lockdep_assert_held(&cursor->man->bdev->lru_lock);
+
+	list_move_tail(&cursor->hitch.link, &cursor->man->lru[cursor->priority]);
+	ttm_resource_cursor_clear_bulk(cursor);
 }
 
 /**

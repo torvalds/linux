@@ -40,3 +40,31 @@ gm20b_bar_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst,
 		(*pbar)->iomap_uncached = true;
 	return ret;
 }
+
+static const struct nvkm_bar_func
+gv11b_bar_func = {
+	.dtor = gf100_bar_dtor,
+	.oneinit = gf100_bar_oneinit,
+	.bar1.init = gf100_bar_bar1_init,
+	.bar1.fini = gf100_bar_bar1_fini,
+	.bar1.wait = gm107_bar_bar1_wait,
+	.bar1.vmm = gf100_bar_bar1_vmm,
+	.bar2.init = gf100_bar_bar2_init,
+	.bar2.fini = gf100_bar_bar2_fini,
+	.bar2.wait = gm107_bar_bar2_wait,
+	.bar2.vmm = gf100_bar_bar2_vmm,
+	.flush = g84_bar_flush,
+};
+
+int
+gv11b_bar_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst,
+	      struct nvkm_bar **pbar)
+{
+	int ret = gf100_bar_new_(&gv11b_bar_func, device, type, inst, pbar);
+
+	if (!ret) {
+		gf100_bar(*pbar)->virtual_bar2_size = SZ_32M;
+		(*pbar)->iomap_uncached = true;
+	}
+	return ret;
+}

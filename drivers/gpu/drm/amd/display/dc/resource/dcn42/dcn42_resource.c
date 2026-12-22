@@ -816,7 +816,6 @@ static const struct dc_debug_options debug_defaults_drv = {
 	.min_deep_sleep_dcfclk_khz = 8000,
 	.replay_skip_crtc_disabled = true,
 	.psr_skip_crtc_disable = true,
-	.force_odm2to1_for_edp_pixclk_mhz = 0, // disable the policy for now
 	.iommu_mismatch_temp_wka = 0x7,
 };
 
@@ -1885,10 +1884,6 @@ enum dc_status dcn42_validate_bandwidth(struct dc *dc,
 	bool out = false;
 
 	DC_FP_START();
-	if (validate_mode == DC_VALIDATE_MODE_AND_PROGRAMMING) {
-		/*only do this when programing HW*/
-		dcn42_decide_odm_override(dc, context);
-	}
 
 	out = dml2_validate(dc, context, context->bw_ctx.dml2,
 						validate_mode);
@@ -1984,6 +1979,7 @@ static struct resource_funcs dcn42_res_pool_funcs = {
 	.build_pipe_pix_clk_params = dcn42_build_pipe_pix_clk_params,
 	.get_power_profile = dcn401_get_power_profile,
 	.get_vstartup_for_pipe = dcn401_get_vstartup_for_pipe,
+	.get_adaptive_sync_sdp_line_num = dcn10_get_adaptive_sync_sdp_line_num,
 	.get_max_hw_cursor_size = dcn42_get_max_hw_cursor_size,
 	.get_default_tiling_info = dcn10_get_default_tiling_info
 };
@@ -2468,6 +2464,8 @@ static bool dcn42_resource_construct(
 	dc->dml2_options.hostvm_enable = true;
 
 	dc->dml2_options.pmo.force_mandatory_uclk_pstate_support = true;
+
+	dc->dml2_options.pmo.relax_stutter_constraint_for_drr = true;
 
 	/* SPL */
 	dc->caps.scl_caps.sharpener_support = true;

@@ -64,6 +64,16 @@ bool dcn42_program_hpd_filter(struct link_encoder *enc, int delay_on_connect_in_
 	return true;
 }
 
+/* DMs load debug options after link encoders are constructed */
+static void dcn42_link_encoder_get_max_link_cap(struct link_encoder *enc,
+	struct dc_link_settings *link_settings)
+{
+	dcn32_link_encoder_get_max_link_cap(enc, link_settings);
+
+	if (enc->ctx->dc->debug.force_dp_link_rate != LINK_RATE_UNKNOWN)
+		link_settings->link_rate = enc->ctx->dc->debug.force_dp_link_rate;
+}
+
 static const struct link_encoder_funcs dcn42_link_enc_funcs = {
 	.read_state = link_enc2_read_state,
 	.validate_output_with_stream =
@@ -92,7 +102,7 @@ static const struct link_encoder_funcs dcn42_link_enc_funcs = {
 	.get_dig_frontend = dcn10_get_dig_frontend,
 	.get_dig_mode = dcn401_get_dig_mode,
 	.is_in_alt_mode = dcn32_link_encoder_is_in_alt_mode,
-	.get_max_link_cap = dcn32_link_encoder_get_max_link_cap,
+	.get_max_link_cap = dcn42_link_encoder_get_max_link_cap,
 	.dpcstx_set_order_invert_18_bit = NULL,
 	.set_phy_source = NULL,
 	.dpcs_initialize_phy = NULL,

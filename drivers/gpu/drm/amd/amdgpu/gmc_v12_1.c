@@ -586,6 +586,13 @@ static void gmc_v12_1_get_vm_pde(struct amdgpu_device *adev, int level,
 		*addr = adev->vm_manager.vram_base_offset + *addr -
 			adev->gmc.vram_start;
 
+	/* SPM VRAM is reached at a system physical address. Set S after the
+	 * translation above so that translation is not skipped. A cleared
+	 * PDE or an NPA leaf has VALID clear and keeps S clear.
+	 */
+	if (amdgpu_virt_vram_is_spm(adev) && (*flags & AMDGPU_PTE_VALID))
+		*flags |= AMDGPU_PTE_SYSTEM;
+
 	if (*addr & ~adev->gmc.pte_addr_mask) {
 		dev_err(adev->dev, "Invalid PDE address: %llx\n", *addr);
 		*addr = 0;
@@ -616,7 +623,6 @@ static void gmc_v12_1_get_npa_flags(struct amdgpu_device *adev,
 	*flags |= AMDGPU_PTE_SNOOPED | AMDGPU_PTE_PRT_GFX12 |
 		   AMDGPU_PTE_BUS_ATOMICS;
 	*flags &= ~AMDGPU_PTE_VALID;
-	*flags &= ~AMDGPU_PTE_SYSTEM;
 	*flags &= ~AMDGPU_PTE_EXECUTABLE;
 }
 
@@ -630,15 +636,19 @@ static void gmc_v12_1_get_mtypes(struct amdgpu_device *adev,
 				 unsigned int *mtype_remote)
 {
 	bool is_aid_a1 = SOC_V1_0_DIE_REV_AID(adev->rev_id) == 1;
+	bool is_xcd_a0 = SOC_V1_0_DIE_REV_XCD(adev->rev_id) == 0;
 
-	/* Local memory: ASIC default depends on the AID stepping. */
-	*mtype_local = is_aid_a1 ? MTYPE_RW : MTYPE_NC;
+	/* Local memory: Only AID A1 support MTYPE_RW. On AID A0 the default
+	 * MTYPE depends on the XCD revision due to ISA changes
+	 */
+	*mtype_local = is_aid_a1 ? MTYPE_RW :
+		       is_xcd_a0 ? MTYPE_NC : MTYPE_UC;
 	if (amdgpu_mtype_local == 0)
 		*mtype_local = MTYPE_RW;
 	else if (amdgpu_mtype_local == 1)
 		*mtype_local = MTYPE_NC;
 	else if (amdgpu_mtype_local == 2)
-		DRM_INFO_ONCE("MTYPE_CC not supported for local memory\n");
+		*mtype_local = MTYPE_UC;
 
 	/* Remote memory defaults to MTYPE_UC on GFX 12.1. */
 	*mtype_remote = MTYPE_UC;
@@ -648,7 +658,8 @@ static void gmc_v12_1_get_mtypes(struct amdgpu_device *adev,
 		*mtype_remote = MTYPE_UC;
 
 	DRM_INFO_ONCE("Using %s for local memory and %s for remote memory\n",
-		      *mtype_local == MTYPE_RW ? "MTYPE_RW" : "MTYPE_NC",
+		      *mtype_local == MTYPE_RW ? "MTYPE_RW" :
+		      *mtype_local == MTYPE_NC ? "MTYPE_NC" : "MTYPE_UC",
 		      *mtype_remote == MTYPE_NC ? "MTYPE_NC" : "MTYPE_UC");
 }
 
@@ -754,6 +765,11 @@ static void gmc_v12_1_get_vm_pte(struct amdgpu_device *adev,
 
 	if (bo) {
 		mem = bo->tbo.resource;
+		if (amdgpu_virt_vram_is_spm(adev) &&
+		    (*flags & AMDGPU_PTE_VALID) &&
+		    mem && mem->mem_type == TTM_PL_VRAM)
+			*flags |= AMDGPU_PTE_SYSTEM;
+
 		if (mem && mem->mem_type == AMDGPU_PL_NPA) {
 			dev_dbg(adev->dev,
 				"Setting PTE for NPA BO, mem->type: %d, mem->start: %lx, mem->size: %u, cur_flags: %llx\n",
@@ -762,6 +778,12 @@ static void gmc_v12_1_get_vm_pte(struct amdgpu_device *adev,
 		} else if (*flags & AMDGPU_PTE_VALID) {
 			gmc_v12_1_get_coherence_flags(adev, bo, flags);
 		}
+	} else if (amdgpu_virt_vram_is_spm(adev) &&
+		   (*flags & AMDGPU_PTE_VALID)) {
+		/* SVM has no BO and sets VALID first. System memory already
+		 * has S. PRT and a clear have VALID clear and stay unchanged.
+		 */
+		*flags |= AMDGPU_PTE_SYSTEM;
 	}
 }
 

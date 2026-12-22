@@ -59,10 +59,13 @@ static enum idh_event xgpu_nv_mailbox_peek_msg(struct amdgpu_device *adev)
 
 
 static int xgpu_nv_mailbox_rcv_msg(struct amdgpu_device *adev,
-				   enum idh_event event)
+				   enum idh_event event, u32 *msg)
 {
 	int r = 0;
 	u32 reg;
+
+	if (!(RREG8(NV_MAIBOX_CONTROL_RCV_OFFSET_BYTE) & NV_MAILBOX_RCV_MSG_VALID))
+		return -ENOENT;
 
 	reg = RREG32_NO_KIQ(mmMAILBOX_MSGBUF_RCV_DW0);
 	if (reg == IDH_FAIL)
@@ -71,6 +74,12 @@ static int xgpu_nv_mailbox_rcv_msg(struct amdgpu_device *adev,
 		r = -ENODEV;
 	else if (reg != event)
 		return -ENOENT;
+
+	/* host clears the msg buffer once it sees the ack */
+	msg[0] = reg;
+	msg[1] = RREG32_NO_KIQ(mmMAILBOX_MSGBUF_RCV_DW1);
+	msg[2] = RREG32_NO_KIQ(mmMAILBOX_MSGBUF_RCV_DW2);
+	msg[3] = RREG32_NO_KIQ(mmMAILBOX_MSGBUF_RCV_DW3);
 
 	xgpu_nv_mailbox_send_ack(adev);
 
@@ -103,27 +112,33 @@ static int xgpu_nv_poll_ack(struct amdgpu_device *adev)
 	return -ETIME;
 }
 
-static int xgpu_nv_poll_msg(struct amdgpu_device *adev, enum idh_event event)
+static void xgpu_nv_set_unrecov_err(struct amdgpu_device *adev)
+{
+	if (adev->virt.unrecov_err)
+		return;
+
+	adev->virt.unrecov_err = true;
+
+	dev_err(adev->dev, "VF is in an unrecoverable state. Runtime Services are halted.\n");
+}
+
+static int xgpu_nv_poll_msg(struct amdgpu_device *adev, enum idh_event event,
+			    u32 *msg)
 {
 	int r;
 	uint64_t timeout, now;
-	struct amdgpu_ras *ras = amdgpu_ras_get_context(adev);
 
 	now = (uint64_t)ktime_to_ms(ktime_get());
 	timeout = now + NV_MAILBOX_POLL_MSG_TIMEDOUT;
 
 	do {
-		r = xgpu_nv_mailbox_rcv_msg(adev, event);
+		r = xgpu_nv_mailbox_rcv_msg(adev, event, msg);
 		if (!r) {
 			dev_dbg(adev->dev, "rcv_msg 0x%x after %llu ms\n",
 					event, NV_MAILBOX_POLL_MSG_TIMEDOUT - timeout + now);
 			return 0;
 		} else if (r == -ENODEV) {
-			if (!amdgpu_ras_is_rma(adev)) {
-				ras->is_rma = true;
-				dev_err(adev->dev, "VF is in an unrecoverable state. "
-						"Runtime Services are halted.\n");
-			}
+			xgpu_nv_set_unrecov_err(adev);
 			return r;
 		}
 
@@ -177,6 +192,7 @@ static int xgpu_nv_send_access_requests_with_param(struct amdgpu_device *adev,
 {
 	struct amdgpu_virt *virt = &adev->virt;
 	int r = 0, retry = 1;
+	u32 msg[4] = {0};
 	enum idh_event event = -1;
 
 	mutex_lock(&virt->access_req_mutex);
@@ -197,6 +213,9 @@ send_request:
 		break;
 	case IDH_REQ_GPU_INIT_DATA:
 		event = IDH_REQ_GPU_INIT_DATA_READY;
+		break;
+	case IDH_REQ_GPU_INIT_XCHG_REGION:
+		event = IDH_REQ_GPU_INIT_XCHG_REGION_READY;
 		break;
 	case IDH_RAS_POISON:
 		if (data1 != 0)
@@ -222,7 +241,7 @@ send_request:
 	}
 
 	if (event != -1) {
-		r = xgpu_nv_poll_msg(adev, event);
+		r = xgpu_nv_poll_msg(adev, event, msg);
 		if (r) {
 			if (retry++ < 5)
 				goto send_request;
@@ -231,46 +250,54 @@ send_request:
 				dev_err(adev->dev, "Doesn't get msg:%d from pf, error=%d\n", event, r);
 				goto out;
 			} else /* host doesn't support REQ_GPU_INIT_DATA handshake */
-				adev->virt.req_init_data_ver = 0;
+				adev->virt.xchg.req_init_data_ver = 0;
 		} else {
 			if (req == IDH_REQ_GPU_INIT_DATA) {
-				switch (RREG32_NO_KIQ(mmMAILBOX_MSGBUF_RCV_DW1)) {
+				switch (msg[1]) {
 				case GPU_CRIT_REGION_V2:
-					adev->virt.req_init_data_ver = GPU_CRIT_REGION_V2;
-					adev->virt.init_data_header.offset =
-						RREG32_NO_KIQ(mmMAILBOX_MSGBUF_RCV_DW2);
-					adev->virt.init_data_header.size_kb =
-						RREG32_NO_KIQ(mmMAILBOX_MSGBUF_RCV_DW3);
+					adev->virt.xchg.req_init_data_ver = GPU_CRIT_REGION_V2;
+					adev->virt.xchg.header.offset = msg[2];
+					adev->virt.xchg.header.size_kb = msg[3];
+					break;
+				case GPU_CRIT_REGION_V3:
+					adev->virt.xchg.req_init_data_ver = GPU_CRIT_REGION_V3;
+					adev->virt.xchg.size = msg[2];
 					break;
 				default:
-					adev->virt.req_init_data_ver = GPU_CRIT_REGION_V1;
-					adev->virt.init_data_header.offset = -1;
-					adev->virt.init_data_header.size_kb = 0;
+					adev->virt.xchg.req_init_data_ver = GPU_CRIT_REGION_V1;
+					adev->virt.xchg.header.offset = -1;
+					adev->virt.xchg.header.size_kb = 0;
+					break;
+				}
+			}
+			if (req == IDH_REQ_GPU_INIT_XCHG_REGION) {
+				switch (msg[1]) {
+				case GPU_CRIT_REGION_V3:
+					adev->virt.xchg.header.offset = msg[2];
+					adev->virt.xchg.header.size_kb = msg[3];
+					break;
+				default:
 					break;
 				}
 			}
 		}
 
 		/* Retrieve checksum from mailbox2 */
-		if (req == IDH_REQ_GPU_INIT_ACCESS || req == IDH_REQ_GPU_RESET_ACCESS) {
-			adev->virt.fw_reserve.checksum_key =
-				RREG32_NO_KIQ(mmMAILBOX_MSGBUF_RCV_DW2);
-		}
+		if (req == IDH_REQ_GPU_INIT_ACCESS || req == IDH_REQ_GPU_RESET_ACCESS)
+			adev->virt.xchg.checksum_key = msg[2];
 
 		/* Retrieve PTL response from mailbox */
 		if (req == IDH_REQ_PTL_UPDATE) {
-			u32 dw1 = RREG32_NO_KIQ(mmMAILBOX_MSGBUF_RCV_DW1);
-			u32 dw2 = RREG32_NO_KIQ(mmMAILBOX_MSGBUF_RCV_DW2);
-			u32 status = AMD_SRIOV_PTL_UNPACK_STATUS(dw1);
+			u32 status = AMD_SRIOV_PTL_UNPACK_STATUS(msg[1]);
 
 			if (status == AMD_SRIOV_RESP_UNSUPPORTED) {
 				r = -EOPNOTSUPP;
 			} else if (status == AMD_SRIOV_RESP_FAIL) {
 				r = -EIO;
 			} else {
-				adev->virt.ptl_state = AMD_SRIOV_PTL_UNPACK_STATE(dw1);
-				adev->virt.ptl_pref_format1 = AMD_SRIOV_PTL_UNPACK_FMT1(dw2);
-				adev->virt.ptl_pref_format2 = AMD_SRIOV_PTL_UNPACK_FMT2(dw2);
+				adev->virt.ptl_state = AMD_SRIOV_PTL_UNPACK_STATE(msg[1]);
+				adev->virt.ptl_pref_format1 = AMD_SRIOV_PTL_UNPACK_FMT1(msg[2]);
+				adev->virt.ptl_pref_format2 = AMD_SRIOV_PTL_UNPACK_FMT2(msg[2]);
 			}
 		}
 	}
@@ -326,7 +353,16 @@ static int xgpu_nv_release_full_gpu_access(struct amdgpu_device *adev,
 static int xgpu_nv_request_init_data(struct amdgpu_device *adev)
 {
 	return xgpu_nv_send_access_requests_with_param(adev, IDH_REQ_GPU_INIT_DATA,
-			0, GPU_CRIT_REGION_V2, 0);
+			0, GPU_CRIT_REGION_V3, 0);
+}
+
+static int xgpu_nv_request_init_xchg_region(struct amdgpu_device *adev)
+{
+	return xgpu_nv_send_access_requests_with_param(adev,
+						       IDH_REQ_GPU_INIT_XCHG_REGION,
+						       upper_32_bits(adev->virt.xchg.pa),
+						       lower_32_bits(adev->virt.xchg.pa),
+						       adev->virt.xchg.size);
 }
 
 static int xgpu_nv_mailbox_ack_irq(struct amdgpu_device *adev,
@@ -381,7 +417,7 @@ static void xgpu_nv_mailbox_flr_work(struct work_struct *work)
 	struct amdgpu_device *adev = container_of(virt, struct amdgpu_device, virt);
 	struct amdgpu_reset_context reset_context = { 0 };
 
-	amdgpu_virt_fini_data_exchange(adev);
+	amdgpu_virt_xchg_stop_work(adev);
 
 	/* Trigger recovery for world switch failure if no TDR */
 	if (amdgpu_device_should_recover_gpu(adev)
@@ -406,7 +442,7 @@ static void xgpu_nv_mailbox_req_bad_pages_work(struct work_struct *work)
 	struct amdgpu_device *adev = container_of(virt, struct amdgpu_device, virt);
 
 	if (down_read_trylock(&adev->reset_domain->sem)) {
-		amdgpu_virt_fini_data_exchange(adev);
+		amdgpu_virt_xchg_stop_work(adev);
 		amdgpu_virt_request_bad_pages(adev);
 		up_read(&adev->reset_domain->sem);
 	}
@@ -425,8 +461,8 @@ static void xgpu_nv_mailbox_handle_bad_pages_work(struct work_struct *work)
 	struct amdgpu_device *adev = container_of(virt, struct amdgpu_device, virt);
 
 	if (down_read_trylock(&adev->reset_domain->sem)) {
-		amdgpu_virt_fini_data_exchange(adev);
-		amdgpu_virt_init_data_exchange(adev);
+		amdgpu_virt_xchg_stop_work(adev);
+		amdgpu_virt_xchg_start_work(adev);
 		up_read(&adev->reset_domain->sem);
 	}
 }
@@ -453,7 +489,6 @@ static int xgpu_nv_mailbox_rcv_irq(struct amdgpu_device *adev,
 				   struct amdgpu_iv_entry *entry)
 {
 	enum idh_event event = xgpu_nv_mailbox_peek_msg(adev);
-	struct amdgpu_ras *ras = amdgpu_ras_get_context(adev);
 
 	switch (event) {
 	case IDH_RAS_BAD_PAGES_READY:
@@ -468,10 +503,7 @@ static int xgpu_nv_mailbox_rcv_irq(struct amdgpu_device *adev,
 		break;
 	case IDH_UNRECOV_ERR_NOTIFICATION:
 		xgpu_nv_mailbox_send_ack(adev);
-		if (!amdgpu_ras_is_rma(adev)) {
-			ras->is_rma = true;
-			dev_err(adev->dev, "VF is in an unrecoverable state. Runtime Services are halted.\n");
-		}
+		xgpu_nv_set_unrecov_err(adev);
 
 		if (amdgpu_sriov_runtime(adev))
 			WARN_ONCE(!amdgpu_reset_domain_schedule(adev->reset_domain,
@@ -567,7 +599,7 @@ static void xgpu_nv_ras_poison_handler(struct amdgpu_device *adev,
 	if (amdgpu_ip_version(adev, UMC_HWIP, 0) < IP_VERSION(12, 0, 0)) {
 		xgpu_nv_send_access_requests(adev, IDH_RAS_POISON);
 	} else {
-		amdgpu_virt_fini_data_exchange(adev);
+		amdgpu_virt_xchg_stop_work(adev);
 		xgpu_nv_send_access_requests_with_param(adev,
 					IDH_RAS_POISON,	block, 0, 0);
 	}
@@ -628,6 +660,7 @@ const struct amdgpu_virt_ops xgpu_nv_virt_ops = {
 	.req_full_gpu	= xgpu_nv_request_full_gpu_access,
 	.rel_full_gpu	= xgpu_nv_release_full_gpu_access,
 	.req_init_data  = xgpu_nv_request_init_data,
+	.req_init_xchg_region = xgpu_nv_request_init_xchg_region,
 	.reset_gpu = xgpu_nv_request_reset,
 	.ready_to_reset = xgpu_nv_ready_to_reset,
 	.wait_reset = xgpu_nv_wait_reset,

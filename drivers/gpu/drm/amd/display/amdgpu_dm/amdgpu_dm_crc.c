@@ -174,6 +174,9 @@ static void update_phy_id_mapping(struct amdgpu_device *adev)
 		if (connector->status != connector_status_connected)
 			continue;
 
+		if (connector->connector_type == DRM_MODE_CONNECTOR_WRITEBACK)
+			continue;
+
 		if (idx >= AMDGPU_DM_MAX_CRTC) {
 			drm_warn(adev_to_drm(adev),
 				"%s connected connectors exceed max crtc\n",
@@ -577,9 +580,13 @@ int amdgpu_dm_crtc_configure_crc_source(struct drm_crtc *crtc,
 	int ret = 0;
 	enum crc_poly_mode crc_poly_mode = CRC_POLY_MODE_16;
 
-	/* Configuration will be deferred to stream enable. */
+	/*
+	 * Enabling is deferred to stream enable. Disabling with no stream (e.g.
+	 * DPMS off) has nothing to program, but must still succeed so the caller
+	 * clears crc_src and the skip count.
+	 */
 	if (!stream_state)
-		return -EINVAL;
+		return enable ? -EINVAL : 0;
 
 	mutex_lock(&adev->dm.dc_lock);
 
@@ -696,6 +703,10 @@ int amdgpu_dm_crtc_set_crc_source(struct drm_crtc *crtc, const char *src_name)
 			ret = -ETIMEDOUT;
 			goto cleanup;
 		}
+
+		/* Wait succeeded; don't leak the remaining jiffies. */
+		if (ret > 0)
+			ret = 0;
 	}
 
 	enable = amdgpu_dm_is_valid_crc_source(source);

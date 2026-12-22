@@ -68,6 +68,7 @@
 #include <drm/display/drm_hdcp_helper.h>
 
 #include <linux/backlight.h>
+#include <linux/delay.h>
 
 #include <media/cec-notifier.h>
 
@@ -255,6 +256,8 @@ STATIC_IFN_KUNIT void update_subconnector_property(struct amdgpu_dm_connector *a
 EXPORT_IF_KUNIT(update_subconnector_property);
 
 STATIC_IFN_KUNIT int amdgpu_dm_connector_get_modes(struct drm_connector *connector);
+STATIC_IFN_KUNIT struct drm_encoder *amdgpu_dm_connector_to_encoder(
+	struct drm_connector *connector);
 
 STATIC_IFN_KUNIT void amdgpu_dm_fbc_init(struct drm_connector *connector)
 {
@@ -496,6 +499,58 @@ STATIC_IFN_KUNIT void amdgpu_dm_update_cacp_caps(struct amdgpu_dm_connector *aco
 }
 EXPORT_IF_KUNIT(amdgpu_dm_update_cacp_caps);
 
+#define DP_APPLE_SECONDARY_LINK_CTRL 0x427
+#define DP_APPLE_SECONDARY_LINK_CTRL_BUSY BIT(7)
+#define DP_APPLE_SECONDARY_LINK_CTRL_RETRIES 20
+#define DP_APPLE_SECONDARY_LINK_CTRL_DISABLE 0x81
+#define DP_APPLE_SECONDARY_LINK_CTRL_ENABLE 0x83
+
+STATIC_IFN_KUNIT void amdgpu_dm_manage_secondary_link(struct amdgpu_dm_connector *aconnector)
+{
+	struct dc_link *link = aconnector->dc_link;
+	u8 secondary_link_ctrl;
+	u8 read_link_ctrl;
+	unsigned int retry;
+	bool dsc_available;
+
+	if (!aconnector->manage_secondary_link || !link || !link->local_sink ||
+	    link->local_sink->sink_signal != SIGNAL_TYPE_DISPLAY_PORT)
+		return;
+
+	if (aconnector->base.has_tile &&
+	    (aconnector->base.tile_h_loc || aconnector->base.tile_v_loc))
+		return;
+
+	dsc_available = !link->dc->debug.disable_dsc &&
+		link->dpcd_caps.fec_cap.bits.FEC_CAPABLE &&
+		link->dpcd_caps.dsc_caps.dsc_basic_caps.fields.dsc_support.DSC_SUPPORT &&
+		dc_resource_is_dsc_encoding_supported(link->dc);
+	secondary_link_ctrl = dsc_available ? DP_APPLE_SECONDARY_LINK_CTRL_DISABLE :
+			DP_APPLE_SECONDARY_LINK_CTRL_ENABLE;
+	drm_dbg_driver(aconnector->base.dev,
+		       "Apple secondary link: DSC %s, writing DPCD 0x427=0x%02x\n",
+		       dsc_available ? "available" : "unavailable",
+		       secondary_link_ctrl);
+
+	for (retry = 0; retry < DP_APPLE_SECONDARY_LINK_CTRL_RETRIES; retry++) {
+		if (dm_helpers_dp_read_dpcd(link->ctx, link, DP_APPLE_SECONDARY_LINK_CTRL,
+					    &read_link_ctrl, sizeof(read_link_ctrl)) &&
+		    !(read_link_ctrl & DP_APPLE_SECONDARY_LINK_CTRL_BUSY)) {
+			if (!dm_helpers_dp_write_dpcd(link->ctx, link,
+						      DP_APPLE_SECONDARY_LINK_CTRL,
+						      &secondary_link_ctrl,
+						      sizeof(secondary_link_ctrl)))
+				drm_dbg_driver(aconnector->base.dev,
+					       "Failed to update Apple secondary link control\n");
+			return;
+		}
+
+		fsleep(1000);
+	}
+}
+
+EXPORT_IF_KUNIT(amdgpu_dm_manage_secondary_link);
+
 DEFINE_FREE(sink_release, struct dc_sink *, if (_T) dc_sink_release(_T))
 
 void amdgpu_dm_update_connector_after_detect(
@@ -515,6 +570,7 @@ void amdgpu_dm_update_connector_after_detect(
 	if (sink)
 		dc_sink_retain(sink);
 
+	amdgpu_dm_manage_secondary_link(aconnector);
 	/*
 	 * Edid mgmt connector gets first update only in mode_valid hook and then
 	 * the connector sink is set to either fake or physical sink depends on link status.
@@ -842,12 +898,16 @@ STATIC_IFN_KUNIT bool adjust_colour_depth_from_display_info(
 {
 	enum dc_color_depth depth = timing_out->display_color_depth;
 	int normalized_clk;
+	u32 clk;
 
 	do {
-		normalized_clk = timing_out->pix_clk_100hz / 10;
+		clk = timing_out->pix_clk_100hz / 10;
 		/* YCbCr 4:2:0 requires additional adjustment of 1/2 */
 		if (timing_out->pixel_encoding == PIXEL_ENCODING_YCBCR420)
-			normalized_clk /= 2;
+			clk /= 2;
+		if (clk > INT_MAX / 48)
+			return false;
+		normalized_clk = clk;
 		/* Adjusting pix clock following on HDMI spec based on colour depth */
 		switch (depth) {
 		case COLOR_DEPTH_888:
@@ -890,6 +950,8 @@ STATIC_IFN_KUNIT void fill_stream_properties_from_drm_display_mode(
 	struct hdmi_vendor_infoframe hv_frame;
 	struct hdmi_avi_infoframe avi_frame;
 	ssize_t err;
+	u32 v_start, v_end, v_disp;
+	int crtc_clock;
 
 	if (connector->connector_type != DRM_MODE_CONNECTOR_WRITEBACK)
 		aconnector = to_amdgpu_dm_connector(connector);
@@ -956,7 +1018,9 @@ STATIC_IFN_KUNIT void fill_stream_properties_from_drm_display_mode(
 		timing_out->h_front_porch = mode_in->hsync_start - mode_in->hdisplay;
 		timing_out->v_total = mode_in->vtotal;
 		timing_out->v_addressable = mode_in->vdisplay;
-		timing_out->v_front_porch = mode_in->vsync_start - mode_in->vdisplay;
+		v_start = mode_in->vsync_start;
+		v_disp = mode_in->vdisplay;
+		timing_out->v_front_porch = v_start >= v_disp ? v_start - v_disp : 0;
 		timing_out->v_sync_width = mode_in->vsync_end - mode_in->vsync_start;
 		timing_out->pix_clk_100hz = mode_in->clock * 10;
 	} else {
@@ -966,9 +1030,17 @@ STATIC_IFN_KUNIT void fill_stream_properties_from_drm_display_mode(
 		timing_out->h_front_porch = mode_in->crtc_hsync_start - mode_in->crtc_hdisplay;
 		timing_out->v_total = mode_in->crtc_vtotal;
 		timing_out->v_addressable = mode_in->crtc_vdisplay;
-		timing_out->v_front_porch = mode_in->crtc_vsync_start - mode_in->crtc_vdisplay;
-		timing_out->v_sync_width = mode_in->crtc_vsync_end - mode_in->crtc_vsync_start;
-		timing_out->pix_clk_100hz = mode_in->crtc_clock * 10;
+		v_start = mode_in->crtc_vsync_start;
+		v_end = mode_in->crtc_vsync_end;
+		v_disp = mode_in->crtc_vdisplay;
+		timing_out->v_front_porch = v_start >= v_disp ? v_start - v_disp : 0;
+		timing_out->v_sync_width = v_end >= v_start ? v_end - v_start : 0;
+		crtc_clock = mode_in->crtc_clock;
+		if (crtc_clock < 0)
+			crtc_clock = 0;
+		if (crtc_clock > INT_MAX / 10)
+			crtc_clock = INT_MAX / 10;
+		timing_out->pix_clk_100hz = crtc_clock * 10;
 	}
 
 	timing_out->aspect_ratio = get_aspect_ratio(mode_in);
@@ -1400,6 +1472,26 @@ static void apply_dsc_policy_for_stream(struct amdgpu_dm_connector *aconnector,
 }
 #endif
 
+STATIC_IFN_KUNIT bool is_duplicate_mode(struct amdgpu_dm_connector *aconnector,
+					const struct drm_display_mode *mode)
+{
+	struct drm_display_mode *m;
+
+	list_for_each_entry(m, &aconnector->base.probed_modes, head) {
+		if (drm_mode_equal(m, mode))
+			return true;
+	}
+
+	list_for_each_entry(m, &aconnector->base.modes, head) {
+		if (drm_mode_equal(m, mode))
+			return true;
+	}
+
+	return false;
+}
+
+EXPORT_IF_KUNIT(is_duplicate_mode);
+
 void amdgpu_dm_update_stream_scaling_settings(struct drm_device *dev,
 					   const struct drm_display_mode *mode,
 					   const struct dm_connector_state *dm_state,
@@ -1437,8 +1529,8 @@ void amdgpu_dm_update_stream_scaling_settings(struct drm_device *dev,
 			dst = src;
 		}
 
-		dst.x = (stream->timing.h_addressable - dst.width) / 2;
-		dst.y = (stream->timing.v_addressable - dst.height) / 2;
+		dst.x = ((int)stream->timing.h_addressable - dst.width) / 2;
+		dst.y = ((int)stream->timing.v_addressable - dst.height) / 2;
 
 		if (dm_state->underscan_enable) {
 			dst.x += dm_state->underscan_hborder / 2;
@@ -1469,13 +1561,14 @@ create_stream_for_sink(struct drm_connector *connector,
 	struct drm_device *dev = connector->dev;
 	struct amdgpu_dm_connector *aconnector = NULL;
 	struct drm_display_mode *preferred_mode = NULL;
+	struct drm_display_mode *connector_mode;
 	const struct drm_connector_state *con_state = &dm_state->base;
 	struct dc_stream_state *stream = NULL;
 	struct drm_display_mode mode;
 	struct drm_display_mode saved_mode;
 	struct drm_display_mode *freesync_mode = NULL;
-	bool native_mode_found = false;
 	bool recalculate_timing = false;
+	bool unadvertised_mode = false;
 	bool scale = dm_state->scaling != RMX_OFF;
 	int mode_refresh;
 	int preferred_refresh = 0;
@@ -1494,11 +1587,9 @@ create_stream_for_sink(struct drm_connector *connector,
 		aconnector = to_amdgpu_dm_connector(connector);
 		link = aconnector->dc_link;
 	} else {
-		struct drm_writeback_connector *wbcon = NULL;
 		struct amdgpu_dm_wb_connector *dm_wbcon = NULL;
 
-		wbcon = drm_connector_to_writeback(connector);
-		dm_wbcon = to_amdgpu_dm_wb_connector(wbcon);
+		dm_wbcon = to_amdgpu_dm_wb_connector(connector);
 		link = dm_wbcon->link;
 	}
 
@@ -1525,14 +1616,59 @@ create_stream_for_sink(struct drm_connector *connector,
 	stream->timing.flags.LTE_340MCSC_SCRAMBLE =
 		connector->display_info.hdmi.scdc.scrambling.low_rates;
 
-	list_for_each_entry(preferred_mode, &connector->modes, head) {
+	list_for_each_entry(connector_mode, &connector->modes, head) {
 		/* Search for preferred mode */
-		if (preferred_mode->type & DRM_MODE_TYPE_PREFERRED) {
-			native_mode_found = true;
+		if (connector_mode->type & DRM_MODE_TYPE_PREFERRED) {
+			preferred_mode = connector_mode;
 			break;
 		}
 	}
-	if (!native_mode_found)
+
+	/*
+	 * After a probe with size limits smaller than the preferred mode,
+	 * connector->modes no longer has that mode, and the first mode left
+	 * would become the stream timing. fbdev emulation probes with limits
+	 * that video= can set below the native size. Only eDP and LVDS panels
+	 * get a fallback here, since they take only their native size. On other
+	 * connectors mode_valid can also reject the preferred mode, and then
+	 * the first valid mode is the right one
+	 *
+	 * Take a mode of the native size from connector->modes if one is left,
+	 * since mode_valid may have rejected the preferred timing itself. The
+	 * probe sorts the list, so the first one has the highest refresh rate
+	 * left. If the limits pruned them all, use the copy of the preferred
+	 * mode that amdgpu_dm_get_native_mode() keeps in the encoder. It is
+	 * made on every probe, before the limits apply
+	 */
+	if (!preferred_mode && aconnector && aconnector->drm_edid &&
+	    (connector->connector_type == DRM_MODE_CONNECTOR_eDP ||
+	     connector->connector_type == DRM_MODE_CONNECTOR_LVDS)) {
+		struct drm_encoder *encoder = amdgpu_dm_connector_to_encoder(connector);
+		const struct drm_display_mode *enc_native =
+			encoder ? &to_amdgpu_encoder(encoder)->native_mode : NULL;
+
+		if (enc_native && enc_native->clock) {
+			list_for_each_entry(connector_mode, &connector->modes, head) {
+				if (connector_mode->hdisplay == enc_native->hdisplay &&
+				    connector_mode->vdisplay == enc_native->vdisplay) {
+					preferred_mode = connector_mode;
+					break;
+				}
+			}
+
+			/*
+			 * saved_mode is only used for FreeSync video modes, and
+			 * that path doesn't read preferred_mode
+			 */
+			if (!preferred_mode) {
+				drm_mode_init(&saved_mode, enc_native);
+				drm_mode_set_crtcinfo(&saved_mode, CRTC_INTERLACE_HALVE_V);
+				preferred_mode = &saved_mode;
+			}
+		}
+	}
+
+	if (!preferred_mode)
 		preferred_mode = list_first_entry_or_null(
 				&connector->modes,
 				struct drm_display_mode,
@@ -1562,6 +1698,13 @@ create_stream_for_sink(struct drm_connector *connector,
 					&mode, preferred_mode, scale);
 
 			preferred_refresh = drm_mode_vrefresh(preferred_mode);
+			unadvertised_mode = !is_duplicate_mode(aconnector, drm_mode);
+
+			if (unadvertised_mode && dm_state->scaling == RMX_OFF)
+				drm_dbg_driver(dev,
+					       "Unadvertised mode %dx%d@%d with RMX_OFF\n",
+					       drm_mode->hdisplay, drm_mode->vdisplay,
+					       drm_mode_vrefresh(drm_mode));
 		}
 	}
 
@@ -1740,7 +1883,7 @@ static bool amdgpu_dm_hide_secondary_tile_from_userspace(struct drm_connector *c
 		return false;
 
 	drm_dbg_kms(connector->dev,
-		    "[CONNECTOR:%d:%s] hiding secondary Apple Studio Display tile from userspace\n",
+		    "[CONNECTOR:%d:%s] hiding secondary Apple tile from userspace\n",
 		    connector->base.id, connector->name);
 
 	return true;
@@ -1969,22 +2112,16 @@ STATIC_IFN_KUNIT void amdgpu_dm_connector_destroy(struct drm_connector *connecto
 }
 EXPORT_IF_KUNIT(amdgpu_dm_connector_destroy);
 
-void amdgpu_dm_connector_funcs_reset(struct drm_connector *connector)
+struct drm_connector_state *
+amdgpu_dm_connector_atomic_create_state(struct drm_connector *connector)
 {
-	struct dm_connector_state *old_state =
-		to_dm_connector_state(connector->state);
 	struct dm_connector_state *state;
 
 	state = kzalloc_obj(*state);
 	if (!state)
-		return;
+		return ERR_PTR(-ENOMEM);
 
-	if (connector->state)
-		__drm_atomic_helper_connector_destroy_state(connector->state);
-
-	kfree(old_state);
-
-	__drm_atomic_helper_connector_reset(connector, &state->base);
+	__drm_atomic_helper_connector_state_init(&state->base, connector);
 
 	state->scaling = RMX_OFF;
 	state->underscan_enable = false;
@@ -2000,8 +2137,10 @@ void amdgpu_dm_connector_funcs_reset(struct drm_connector *connector)
 		else
 			state->abm_level = amdgpu_dm_abm_level;
 	}
+
+	return &state->base;
 }
-EXPORT_IF_KUNIT(amdgpu_dm_connector_funcs_reset);
+EXPORT_IF_KUNIT(amdgpu_dm_connector_atomic_create_state);
 
 struct drm_connector_state *
 amdgpu_dm_connector_atomic_duplicate_state(struct drm_connector *connector)
@@ -2100,10 +2239,10 @@ STATIC_IFN_KUNIT void amdgpu_dm_connector_funcs_force(struct drm_connector *conn
 EXPORT_IF_KUNIT(amdgpu_dm_connector_funcs_force);
 
 static const struct drm_connector_funcs amdgpu_dm_connector_funcs = {
-	.reset = amdgpu_dm_connector_funcs_reset,
 	.detect = amdgpu_dm_connector_detect,
 	.fill_modes = drm_helper_probe_single_connector_modes,
 	.destroy = amdgpu_dm_connector_destroy,
+	.atomic_create_state = amdgpu_dm_connector_atomic_create_state,
 	.atomic_duplicate_state = amdgpu_dm_connector_atomic_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 	.atomic_set_property = amdgpu_dm_connector_atomic_set_property,
@@ -2339,7 +2478,7 @@ amdgpu_dm_create_validate_stream_for_sink(struct drm_connector *connector,
 	 * Since we check for it a few times below, cache the result.
 	 */
 	is_hdmi_ep = (signal == SIGNAL_TYPE_HDMI_TYPE_A ||
-		     signal == SIGNAL_TYPE_HDMI_FRL 	||
+		     signal == SIGNAL_TYPE_HDMI_FRL	||
 		     aconnector->dc_link->dpcd_caps.dongle_type ==
 			     DISPLAY_DONGLE_DP_HDMI_CONVERTER);
 	is_dp_or_hdmi = dc_is_hdmi_signal(signal) || dc_is_dp_signal(signal);
@@ -2354,14 +2493,14 @@ amdgpu_dm_create_validate_stream_for_sink(struct drm_connector *connector,
 	 *  - A 420-only mode collapses the mask to YCbCr420 alone.
 	 *  - The debugfs force_yuv_pixel_format override pins the encoding to a
 	 *    single dc_pixel_encoding when set (PIXEL_ENCODING_UNDEFINED means
-	 *    "no override"). An explicit YCbCr420 force is honoured even on
-	 *    modes the sink only lists as RGB/4:4:4 capable
-	 *    (drm_mode_is_420_also() clear), as required for HDMI compliance
-	 *    testing; dc_validate_stream() still rejects anything the link
-	 *    genuinely cannot carry. The YCbCr422/YCbCr444 forces stay gated on
-	 *    the sink's advertised caps. An RGB force pins to RGB alone and is
-	 *    always honoured, since RGB is the mandatory baseline every sink
-	 *    (DP or HDMI) supports.
+	 *    "no override"). A YCbCr420 force is gated on the mode actually
+	 *    advertising 4:2:0 (drm_mode_is_420_only()/drm_mode_is_420_also());
+	 *    HDMI 2.0/CTA-861 only permit 4:2:0 on those VICs, so forcing it on
+	 *    an RGB/4:4:4-only mode would violate the "Y420 Not Allowed"
+	 *    compliance requirement (HF1-31/HF1-32). The YCbCr422/YCbCr444
+	 *    forces stay gated on the sink's advertised caps. An RGB force pins
+	 *    to RGB alone and is always honoured, since RGB is the mandatory
+	 *    baseline every sink (DP or HDMI) supports.
 	 */
 	want_420 = (aconnector->force_yuv_pixel_format == PIXEL_ENCODING_YCBCR420) ||
 		(drm_state && drm_state->color_format == DRM_CONNECTOR_COLOR_FORMAT_YCBCR420);
@@ -2963,7 +3102,7 @@ STATIC_IFN_KUNIT void amdgpu_dm_prune_primary_tile_modes(struct drm_connector *c
 			continue;
 
 		drm_dbg_kms(connector->dev,
-			    "[CONNECTOR:%d:%s] pruning per-tile %dx%d timing from primary Apple Studio Display tile\n",
+			    "[CONNECTOR:%d:%s] pruning per-tile %dx%d timing from primary Apple tile\n",
 			    connector->base.id, connector->name,
 			    mode->hdisplay, mode->vdisplay);
 
@@ -3010,19 +3149,6 @@ STATIC_IFN_KUNIT void amdgpu_dm_connector_ddc_get_modes(struct drm_connector *co
 }
 EXPORT_IF_KUNIT(amdgpu_dm_connector_ddc_get_modes);
 
-STATIC_IFN_KUNIT bool is_duplicate_mode(struct amdgpu_dm_connector *aconnector,
-			      struct drm_display_mode *mode)
-{
-	struct drm_display_mode *m;
-
-	list_for_each_entry(m, &aconnector->base.probed_modes, head) {
-		if (drm_mode_equal(m, mode))
-			return true;
-	}
-
-	return false;
-}
-EXPORT_IF_KUNIT(is_duplicate_mode);
 
 STATIC_IFN_KUNIT uint add_fs_modes(struct amdgpu_dm_connector *aconnector)
 {
@@ -3059,7 +3185,8 @@ STATIC_IFN_KUNIT uint add_fs_modes(struct amdgpu_dm_connector *aconnector)
 		return 0;
 
 	for (i = 0; i < ARRAY_SIZE(common_rates); i++) {
-		u64 target_vtotal, target_vtotal_diff;
+		u64 target_vtotal;
+		int target_vtotal_diff;
 		u64 num, den;
 
 		if (drm_mode_vrefresh(m) * 1000 < common_rates[i])
@@ -3071,8 +3198,10 @@ STATIC_IFN_KUNIT uint add_fs_modes(struct amdgpu_dm_connector *aconnector)
 
 		num = (unsigned long long)m->clock * 1000 * 1000;
 		den = common_rates[i] * (unsigned long long)m->htotal;
-		target_vtotal = div_u64(num, den);
-		target_vtotal_diff = target_vtotal - m->vtotal;
+		target_vtotal = div64_u64(num, den);
+		if (target_vtotal > U16_MAX)
+			continue;
+		target_vtotal_diff = (int)target_vtotal - m->vtotal;
 
 		/* Check for illegal modes */
 		if (m->vsync_start + target_vtotal_diff < m->vdisplay ||
@@ -3120,7 +3249,7 @@ STATIC_IFN_KUNIT void amdgpu_dm_connector_add_freesync_modes(struct drm_connecto
 	    amdgpu_dm_connector->dc_sink->edid_caps.analog)
 		return;
 
-	if (amdgpu_dm_connector->max_vfreq - amdgpu_dm_connector->min_vfreq > 10)
+	if ((s64)amdgpu_dm_connector->max_vfreq - amdgpu_dm_connector->min_vfreq > 10)
 		amdgpu_dm_connector->num_modes +=
 			add_fs_modes(amdgpu_dm_connector);
 }
@@ -3236,8 +3365,16 @@ void amdgpu_dm_connector_init_helper(struct amdgpu_display_manager *dm,
 	 * Some of the properties below require access to state, like bpc.
 	 * Allocate some default initial connector state with our reset helper.
 	 */
-	if (aconnector->base.funcs->reset)
-		aconnector->base.funcs->reset(&aconnector->base);
+	if (!aconnector->base.state &&
+	    aconnector->base.funcs->atomic_create_state) {
+		struct drm_connector_state *conn_state;
+
+		conn_state = aconnector->base.funcs->atomic_create_state(&aconnector->base);
+		if (IS_ERR(conn_state))
+			return;
+
+		aconnector->base.state = conn_state;
+	}
 
 	aconnector->connector_id = link_index;
 	aconnector->bl_idx = -1;
@@ -3250,6 +3387,7 @@ void amdgpu_dm_connector_init_helper(struct amdgpu_display_manager *dm,
 	aconnector->audio_inst = -1;
 	aconnector->pack_sdp_v1_3 = false;
 	aconnector->as_type = ADAPTIVE_SYNC_TYPE_NONE;
+	aconnector->vrr_override = AMDGPU_DM_VRR_OVERRIDE_AUTO;
 	memset(&aconnector->vsdb_info, 0, sizeof(aconnector->vsdb_info));
 	mutex_init(&aconnector->hpd_lock);
 	mutex_init(&aconnector->handle_mst_msg_ready);
@@ -3381,6 +3519,22 @@ STATIC_IFN_KUNIT int amdgpu_dm_i2c_xfer(struct i2c_adapter *i2c_adap,
 	if (!ddc_service->ddc_pin)
 		return result;
 
+	if (!i2c->oem) {
+		struct dc_link *link = ddc_service->link;
+		struct amdgpu_dm_connector *aconnector = link->priv;
+
+		/*
+		 * DDC to a native DisplayPort sink is tunneled over the AUX
+		 * channel; the physical i2c pins only reach DVI/HDMI sinks
+		 * (e.g. DP++ with a passive adapter).  Route accordingly so
+		 * the connector's single "ddc" bus works for either sink.
+		 */
+		if (aconnector && link->local_sink &&
+		    dc_is_dp_signal(link->local_sink->sink_signal) &&
+		    aconnector->dm_dp_aux.aux.ddc.algo)
+			return i2c_transfer(&aconnector->dm_dp_aux.aux.ddc, msgs, num);
+	}
+
 	cmd.payloads = kzalloc_objs(struct i2c_payload, num);
 
 	if (!cmd.payloads)
@@ -3391,8 +3545,14 @@ STATIC_IFN_KUNIT int amdgpu_dm_i2c_xfer(struct i2c_adapter *i2c_adap,
 	cmd.speed = 100;
 
 	for (i = 0; i < num; i++) {
+		u16 addr = msgs[i].addr;
+
+		if ((msgs[i].flags & I2C_M_TEN) || addr > 0x7f) {
+			result = -EINVAL;
+			goto out;
+		}
 		cmd.payloads[i].write = !(msgs[i].flags & I2C_M_RD);
-		cmd.payloads[i].address = msgs[i].addr;
+		cmd.payloads[i].address = addr;
 		cmd.payloads[i].length = msgs[i].len;
 		cmd.payloads[i].data = msgs[i].buf;
 	}
@@ -3410,6 +3570,7 @@ STATIC_IFN_KUNIT int amdgpu_dm_i2c_xfer(struct i2c_adapter *i2c_adap,
 			result = num;
 	}
 
+out:
 	kfree(cmd.payloads);
 	return result;
 }
@@ -3712,6 +3873,58 @@ STATIC_IFN_KUNIT int get_amd_vsdb(struct amdgpu_dm_connector *aconnector,
 }
 EXPORT_IF_KUNIT(get_amd_vsdb);
 
+static bool amdgpu_dm_apply_hdmi_vrr_override(struct drm_connector *connector,
+					      struct dc_sink *sink,
+					      bool *force_hdmi_vrr)
+{
+	struct amdgpu_dm_connector *aconnector =
+		to_amdgpu_dm_connector(connector);
+	struct amdgpu_device *adev = drm_to_adev(connector->dev);
+
+	if (aconnector->vrr_override ==
+			AMDGPU_DM_VRR_OVERRIDE_DISABLE_VRR) {
+		drm_dbg_driver(adev_to_drm(adev),
+			       "VRR: FreeSync/VRR disabled by debugfs override on %s\n",
+			       connector->name);
+		aconnector->min_vfreq = 0;
+		aconnector->max_vfreq = 0;
+		connector->display_info.monitor_range.min_vfreq = 0;
+		connector->display_info.monitor_range.max_vfreq = 0;
+		connector->display_info.hdmi.vrr_cap.supported = false;
+		connector->display_info.hdmi.vrr_cap.vrr_min = 0;
+		connector->display_info.hdmi.vrr_cap.vrr_max = 0;
+		aconnector->as_type = ADAPTIVE_SYNC_TYPE_NONE;
+		aconnector->pack_sdp_v1_3 = false;
+		memset(&aconnector->vsdb_info, 0,
+		       sizeof(aconnector->vsdb_info));
+		sink->edid_caps.freesync_vcp_code = 0;
+
+		return true;
+	}
+
+	*force_hdmi_vrr = aconnector->vrr_override ==
+		AMDGPU_DM_VRR_OVERRIDE_FORCE_HDMI_VRR;
+	if (*force_hdmi_vrr && connector->display_info.hdmi.vrr_cap.supported) {
+		drm_dbg_driver(adev_to_drm(adev),
+			       "VRR: HDMI_VRR forced by debugfs override on %s\n",
+			       connector->name);
+		aconnector->min_vfreq = 0;
+		aconnector->max_vfreq = 0;
+		aconnector->as_type = ADAPTIVE_SYNC_TYPE_NONE;
+		aconnector->pack_sdp_v1_3 = false;
+		memset(&aconnector->vsdb_info, 0,
+		       sizeof(aconnector->vsdb_info));
+		sink->edid_caps.freesync_vcp_code = 0;
+	} else if (*force_hdmi_vrr) {
+		drm_dbg_driver(adev_to_drm(adev),
+			       "VRR: HDMI_VRR force override ignored on %s (unsupported)\n",
+			       connector->name);
+		*force_hdmi_vrr = false;
+	}
+
+	return false;
+}
+
 /**
  * amdgpu_dm_update_freesync_caps - Update Freesync capabilities
  *
@@ -3738,7 +3951,9 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 	struct amdgpu_device *adev = drm_to_adev(connector->dev);
 	struct amdgpu_hdmi_vsdb_info vsdb_info = {0};
 	const struct edid *edid;
+	bool force_hdmi_vrr = false;
 	bool freesync_capable = false;
+	bool mst_ignore_msa = false;
 	enum adaptive_sync_type as_type = ADAPTIVE_SYNC_TYPE_NONE;
 
 	if (!connector->state) {
@@ -3749,6 +3964,11 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 	sink = amdgpu_dm_connector->dc_sink ?
 		amdgpu_dm_connector->dc_sink :
 		amdgpu_dm_connector->dc_em_sink;
+
+	if (sink && sink->sink_signal == SIGNAL_TYPE_DISPLAY_PORT_MST) {
+		amdgpu_dm_connector->as_type = ADAPTIVE_SYNC_TYPE_NONE;
+		amdgpu_dm_connector->pack_sdp_v1_3 = false;
+	}
 
 	drm_edid_connector_update(connector, drm_edid);
 
@@ -3804,8 +4024,29 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 		amdgpu_dm_connector->max_vfreq = connector->display_info.monitor_range.max_vfreq;
 	}
 
-	if (sink->sink_signal == SIGNAL_TYPE_DISPLAY_PORT ||
-	    sink->sink_signal == SIGNAL_TYPE_EDP) {
+	if (edid && sink->sink_signal == SIGNAL_TYPE_DISPLAY_PORT_MST &&
+	    amdgpu_dm_connector->mst_output_port) {
+		struct drm_dp_aux *aux = &amdgpu_dm_connector->mst_output_port->aux;
+		u8 port_count = 0;
+		int msa_ret;
+
+		/* Read IGNORE_MSA from the downstream MST receiver. */
+		msa_ret = drm_dp_dpcd_readb(aux, DP_DOWN_STREAM_PORT_COUNT, &port_count);
+		mst_ignore_msa = msa_ret == 1 &&
+			(port_count & DP_MSA_TIMING_PAR_IGNORED);
+		freesync_capable = mst_ignore_msa &&
+			amdgpu_dm_connector->min_vfreq > 0 &&
+			amdgpu_dm_connector->max_vfreq > amdgpu_dm_connector->min_vfreq &&
+			amdgpu_dm_connector->max_vfreq - amdgpu_dm_connector->min_vfreq > 10;
+
+		drm_info(connector->dev,
+			 "VRR: MST leaf %s port=%u msa_ret=%d ignore_msa=%d range=%d-%dHz capable=%d\n",
+			 connector->name, amdgpu_dm_connector->mst_output_port->port_num,
+			 msa_ret, mst_ignore_msa,
+			 amdgpu_dm_connector->min_vfreq, amdgpu_dm_connector->max_vfreq,
+			 freesync_capable);
+	} else if (sink->sink_signal == SIGNAL_TYPE_DISPLAY_PORT ||
+		   sink->sink_signal == SIGNAL_TYPE_EDP) {
 		if (amdgpu_dm_connector->dc_link &&
 		    amdgpu_dm_connector->dc_link->dpcd_caps.allow_invalid_MSA_timing_param &&
 		    amdgpu_dm_connector->max_vfreq - amdgpu_dm_connector->min_vfreq > 10)
@@ -3816,17 +4057,21 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 		}
 	} else if (has_vsdb && (sink->sink_signal == SIGNAL_TYPE_HDMI_TYPE_A ||
 				sink->sink_signal == SIGNAL_TYPE_HDMI_FRL)) {
-		amdgpu_dm_connector->vsdb_info = vsdb_info;
-		sink->edid_caps.freesync_vcp_code = vsdb_info.freesync_mccs_vcp_code;
+		if (amdgpu_dm_apply_hdmi_vrr_override(connector, sink, &force_hdmi_vrr))
+			goto update;
+		if (!force_hdmi_vrr) {
+			amdgpu_dm_connector->vsdb_info = vsdb_info;
+			sink->edid_caps.freesync_vcp_code = vsdb_info.freesync_mccs_vcp_code;
 
-		if (vsdb_info.freesync_supported) {
-			amdgpu_dm_connector->min_vfreq = vsdb_info.min_refresh_rate_hz;
-			amdgpu_dm_connector->max_vfreq = vsdb_info.max_refresh_rate_hz;
-			if (amdgpu_dm_connector->max_vfreq - amdgpu_dm_connector->min_vfreq > 10)
-				freesync_capable = true;
+			if (vsdb_info.freesync_supported) {
+				amdgpu_dm_connector->min_vfreq = vsdb_info.min_refresh_rate_hz;
+				amdgpu_dm_connector->max_vfreq = vsdb_info.max_refresh_rate_hz;
+				if ((s64)amdgpu_dm_connector->max_vfreq - amdgpu_dm_connector->min_vfreq > 10)
+					freesync_capable = true;
 
-			connector->display_info.monitor_range.min_vfreq = vsdb_info.min_refresh_rate_hz;
-			connector->display_info.monitor_range.max_vfreq = vsdb_info.max_refresh_rate_hz;
+				connector->display_info.monitor_range.min_vfreq = vsdb_info.min_refresh_rate_hz;
+				connector->display_info.monitor_range.max_vfreq = vsdb_info.max_refresh_rate_hz;
+			}
 		}
 	}
 
@@ -3850,8 +4095,10 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 			       connector->display_info.monitor_range.max_vfreq);
 
 		if (vrr_cap->supported && vrr_cap->vrr_min > 0) {
+			int max_vfreq;
+
 			amdgpu_dm_connector->min_vfreq = vrr_cap->vrr_min;
-			amdgpu_dm_connector->max_vfreq = vrr_cap->vrr_max ?
+			max_vfreq = vrr_cap->vrr_max ?
 				vrr_cap->vrr_max :
 				connector->display_info.monitor_range.max_vfreq;
 
@@ -3863,27 +4110,27 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 			 * timing) so a valid VRR range is still reported to
 			 * userspace.
 			 */
-			if (!amdgpu_dm_connector->max_vfreq) {
+			if (!max_vfreq) {
 				struct drm_display_mode *brr_mode =
 					amdgpu_dm_get_highest_refresh_rate_mode(amdgpu_dm_connector, true);
+				int brr = brr_mode ? drm_mode_vrefresh(brr_mode) : 0;
 
-				if (brr_mode)
-					amdgpu_dm_connector->max_vfreq =
-						drm_mode_vrefresh(brr_mode);
+				if (brr > 0 && brr <= U16_MAX)
+					max_vfreq = brr;
 			}
+			amdgpu_dm_connector->max_vfreq = max_vfreq;
 
-			if (amdgpu_dm_connector->max_vfreq -
-			    amdgpu_dm_connector->min_vfreq > 10)
+			if (max_vfreq - vrr_cap->vrr_min > 10)
 				freesync_capable = true;
 
 			connector->display_info.monitor_range.min_vfreq =
 				amdgpu_dm_connector->min_vfreq;
-			connector->display_info.monitor_range.max_vfreq =
-				amdgpu_dm_connector->max_vfreq;
+			connector->display_info.monitor_range.max_vfreq = max_vfreq;
 		}
 	}
 
-	if (amdgpu_dm_connector->dc_link)
+	if (amdgpu_dm_connector->dc_link &&
+	    sink->sink_signal != SIGNAL_TYPE_DISPLAY_PORT_MST)
 		as_type = dm_get_adaptive_sync_support_type(amdgpu_dm_connector->dc_link);
 
 	if (has_vsdb && as_type == FREESYNC_TYPE_PCON_IN_WHITELIST) {
@@ -3910,12 +4157,6 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
 			amdgpu_dm_connector->min_vfreq;
 	}
 
-	/* HDMI/PCON without an EDID FreeSync VCP code is not FreeSync-capable. */
-	if ((sink->sink_signal == SIGNAL_TYPE_HDMI_TYPE_A ||
-	     as_type == FREESYNC_TYPE_PCON_IN_WHITELIST) &&
-	    !sink->edid_caps.freesync_vcp_code)
-		freesync_capable = false;
-
 	/* Handle MCCS */
 	if (do_mccs) {
 		dm_helpers_read_mccs_caps(adev->dm.dc->ctx, amdgpu_dm_connector->dc_link, sink);
@@ -3932,7 +4173,7 @@ update:
 		dm_con_state->freesync_capable = freesync_capable;
 
 	drm_dbg_driver(adev_to_drm(adev),
-		       "VRR: caps result: freesync_capable=%d min_vfreq=%d max_vfreq=%d\n",
+		       "VRR: caps result: vrr_capable=%d min_vfreq=%d max_vfreq=%d\n",
 		       freesync_capable, amdgpu_dm_connector->min_vfreq,
 		       amdgpu_dm_connector->max_vfreq);
 

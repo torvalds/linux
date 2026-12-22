@@ -875,6 +875,7 @@ static const struct dc_debug_options debug_defaults_drv = {
 	.min_deep_sleep_dcfclk_khz = 8000,
 	.replay_skip_crtc_disabled = true,
 	.psr_skip_crtc_disable = true,
+	.iommu_mismatch_temp_wka = 0x7,
 };
 
 static const struct dc_check_config config_defaults = {
@@ -1945,6 +1946,86 @@ static unsigned int dcn42b_get_max_hw_cursor_size(const struct dc *dc,
 	return dc->caps.max_cursor_size;
 }
 
+/*
+ * DCN 4.2B has 4 pipes but only 3 OPPs. An OPP head needs its own OPP, so the
+ * pipe without one can only be a secondary DPP pipe.
+ */
+static bool dcn42b_can_pipe_be_opp_head(const struct resource_pool *pool,
+		int pipe_idx)
+{
+	return pipe_idx >= 0 && pool->opps[pipe_idx];
+}
+
+static int dcn42b_find_optimal_free_pipe_as_secondary_opp_head(
+		const struct resource_context *cur_res_ctx,
+		struct resource_context *new_res_ctx,
+		const struct resource_pool *pool,
+		const struct pipe_ctx *new_otg_master)
+{
+	const struct pipe_ctx *cur_otg_master;
+	int free_pipe_idx;
+
+	cur_otg_master = &cur_res_ctx->pipe_ctx[new_otg_master->pipe_idx];
+	free_pipe_idx = resource_find_free_pipe_used_as_sec_opp_head_by_cur_otg_master(
+			cur_res_ctx, new_res_ctx, cur_otg_master);
+
+	if (!dcn42b_can_pipe_be_opp_head(pool, free_pipe_idx))
+		free_pipe_idx = recource_find_free_pipe_not_used_in_cur_res_ctx(
+				cur_res_ctx, new_res_ctx, pool);
+
+	if (!dcn42b_can_pipe_be_opp_head(pool, free_pipe_idx))
+		free_pipe_idx = resource_find_any_free_pipe(new_res_ctx, pool);
+
+	if (!dcn42b_can_pipe_be_opp_head(pool, free_pipe_idx))
+		return FREE_PIPE_INDEX_NOT_FOUND;
+
+	return free_pipe_idx;
+}
+
+struct pipe_ctx *dcn42b_acquire_free_pipe_as_secondary_opp_head(
+		const struct dc_state *cur_ctx,
+		struct dc_state *new_ctx,
+		const struct resource_pool *pool,
+		const struct pipe_ctx *otg_master)
+{
+	int free_pipe_idx = dcn42b_find_optimal_free_pipe_as_secondary_opp_head(
+			&cur_ctx->res_ctx, &new_ctx->res_ctx,
+			pool, otg_master);
+	struct pipe_ctx *free_pipe;
+
+	if (free_pipe_idx >= 0) {
+		free_pipe = &new_ctx->res_ctx.pipe_ctx[free_pipe_idx];
+		free_pipe->pipe_idx = (uint8_t)free_pipe_idx;
+		free_pipe->stream = otg_master->stream;
+		free_pipe->stream_res.tg = otg_master->stream_res.tg;
+		free_pipe->stream_res.dsc = NULL;
+		free_pipe->stream_res.opp = pool->opps[free_pipe_idx];
+		free_pipe->plane_res.mi = pool->mis[free_pipe_idx];
+		free_pipe->plane_res.hubp = pool->hubps[free_pipe_idx];
+		free_pipe->plane_res.ipp = pool->ipps[free_pipe_idx];
+		free_pipe->plane_res.xfm = pool->transforms[free_pipe_idx];
+		free_pipe->plane_res.dpp = pool->dpps[free_pipe_idx];
+		free_pipe->plane_res.mpcc_inst = (uint8_t)pool->dpps[free_pipe_idx]->inst;
+		free_pipe->dsc_padding_params = otg_master->dsc_padding_params;
+		if (free_pipe->stream->timing.flags.DSC == 1) {
+			dcn20_acquire_dsc(free_pipe->stream->ctx->dc,
+					&new_ctx->res_ctx,
+					&free_pipe->stream_res.dsc,
+					free_pipe_idx);
+			ASSERT(free_pipe->stream_res.dsc);
+			if (free_pipe->stream_res.dsc == NULL) {
+				memset(free_pipe, 0, sizeof(*free_pipe));
+				free_pipe = NULL;
+			}
+		}
+	} else {
+		ASSERT(otg_master);
+		free_pipe = NULL;
+	}
+
+	return free_pipe;
+}
+
 static struct resource_funcs dcn42b_res_pool_funcs = {
 	.destroy = dcn42b_destroy_resource_pool,
 	.link_enc_create = dcn42b_link_encoder_create,
@@ -1956,7 +2037,7 @@ static struct resource_funcs dcn42b_res_pool_funcs = {
 	.calculate_wm_and_dlg = NULL,
 	.populate_dml_pipes = NULL,
 	.acquire_free_pipe_as_secondary_dpp_pipe = dcn32_acquire_free_pipe_as_secondary_dpp_pipe,
-	.acquire_free_pipe_as_secondary_opp_head = dcn32_acquire_free_pipe_as_secondary_opp_head,
+	.acquire_free_pipe_as_secondary_opp_head = dcn42b_acquire_free_pipe_as_secondary_opp_head,
 	.release_pipe = dcn20_release_pipe,
 	.add_stream_to_ctx = dcn30_add_stream_to_ctx,
 	.add_dsc_to_stream_resource = dcn20_add_dsc_to_stream_resource,
@@ -1975,6 +2056,7 @@ static struct resource_funcs dcn42b_res_pool_funcs = {
 	.build_pipe_pix_clk_params = dcn42b_build_pipe_pix_clk_params,
 	.get_power_profile = dcn401_get_power_profile,
 	.get_vstartup_for_pipe = dcn401_get_vstartup_for_pipe,
+	.get_adaptive_sync_sdp_line_num = dcn10_get_adaptive_sync_sdp_line_num,
 	.get_default_tiling_info = dcn401_get_default_tiling_info,
 	.get_max_hw_cursor_size = dcn42b_get_max_hw_cursor_size,
 };

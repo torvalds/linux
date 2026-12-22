@@ -25,9 +25,9 @@ MODULE_AUTHOR("Jocelyn Falempe");
 MODULE_DESCRIPTION("DRM boot logger");
 MODULE_LICENSE("GPL");
 
-static unsigned int scale = 1;
+static unsigned int scale;
 module_param(scale, uint, 0444);
-MODULE_PARM_DESC(scale, "Integer scaling factor for drm_log, default is 1");
+MODULE_PARM_DESC(scale, "Integer scaling factor for drm_log, default is 0 (auto)");
 
 /**
  * DOC: overview
@@ -42,6 +42,7 @@ struct drm_log_scanout {
 	const struct font_desc *font;
 	u32 rows;
 	u32 columns;
+	u32 scale;
 	u32 scaled_font_h;
 	u32 scaled_font_w;
 	u32 line;
@@ -72,17 +73,17 @@ static struct drm_log *console_to_drm_log(struct console *con)
 
 static void drm_log_blit(struct iosys_map *dst, unsigned int dst_pitch,
 			 const u8 *src, unsigned int src_pitch,
-			 u32 height, u32 width, u32 px_width, u32 color)
+			 u32 height, u32 width, u32 blit_scale, u32 px_width, u32 color)
 {
 	switch (px_width) {
 	case 2:
-		drm_draw_blit16(dst, dst_pitch, src, src_pitch, height, width, scale, color);
+		drm_draw_blit16(dst, dst_pitch, src, src_pitch, height, width, blit_scale, color);
 		break;
 	case 3:
-		drm_draw_blit24(dst, dst_pitch, src, src_pitch, height, width, scale, color);
+		drm_draw_blit24(dst, dst_pitch, src, src_pitch, height, width, blit_scale, color);
 		break;
 	case 4:
-		drm_draw_blit32(dst, dst_pitch, src, src_pitch, height, width, scale, color);
+		drm_draw_blit32(dst, dst_pitch, src, src_pitch, height, width, blit_scale, color);
 		break;
 	default:
 		WARN_ONCE(1, "Can't blit with pixel width %d\n", px_width);
@@ -122,7 +123,7 @@ static void drm_log_draw_line(struct drm_log_scanout *scanout, const char *s,
 		if (src)
 			drm_log_blit(&map, fb->pitches[0], src, font_pitch,
 				     scanout->scaled_font_h, scanout->scaled_font_w,
-				     px_width, color);
+				     scanout->scale, px_width, color);
 		iosys_map_incr(&map, scanout->scaled_font_w * px_width);
 	}
 
@@ -206,6 +207,15 @@ static u32 drm_log_find_usable_format(struct drm_plane *plane)
 	return DRM_FORMAT_INVALID;
 }
 
+/* Find the biggest integer scaling to get about 120x50 chars on the screen */
+static int auto_scale(unsigned int cols, unsigned int rows)
+{
+	unsigned int scale_w = DIV_ROUND_CLOSEST(cols, 120);
+	unsigned int scale_h = DIV_ROUND_CLOSEST(rows, 50);
+
+	return max(min(scale_w, scale_h), 1);
+}
+
 static int drm_log_setup_modeset(struct drm_client_dev *client,
 				 struct drm_mode_set *mode_set,
 				 struct drm_log_scanout *scanout)
@@ -230,8 +240,13 @@ static int drm_log_setup_modeset(struct drm_client_dev *client,
 		return -ENOMEM;
 	}
 	mode_set->fb = scanout->buffer->fb;
-	scanout->scaled_font_h = scanout->font->height * scale;
-	scanout->scaled_font_w = scanout->font->width * scale;
+	if (scale)
+		scanout->scale = scale;
+	else
+		scanout->scale = auto_scale(width / scanout->font->width,
+					    height / scanout->font->height);
+	scanout->scaled_font_h = scanout->font->height * scanout->scale;
+	scanout->scaled_font_w = scanout->font->width * scanout->scale;
 	scanout->rows = height / scanout->scaled_font_h;
 	scanout->columns = width / scanout->scaled_font_w;
 	if (!scanout->rows || !scanout->columns) {
@@ -443,9 +458,6 @@ static void drm_log_register_console(struct console *con)
 void drm_log_register(struct drm_device *dev)
 {
 	struct drm_log *new;
-
-	if (!scale)
-		scale = 1;
 
 	new = kzalloc_obj(*new);
 	if (!new)

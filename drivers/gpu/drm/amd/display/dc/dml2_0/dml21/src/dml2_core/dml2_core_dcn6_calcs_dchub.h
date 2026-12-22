@@ -8,11 +8,11 @@
 
 unsigned int dcn6_calculate_max_vstartup(
 	bool ptoi_supported,
+	bool alt_channel_supported,
 	unsigned int vblank_nom_default_us,
 	const struct dml2_timing_cfg *timing,
-	enum dml2_uclk_pstate_change_strategy pstate_strategy,
 	double write_back_delay_us,
-	unsigned int svp_lines);
+	double uclk_pstate_latency_us);
 void dcn6_calculate_alternate_params(struct dml2_core_calcs_calculate_alternate_params *p);
 void dcn6_calculate_alternate_svp_lines(struct dml2_core_calcs_calculate_alternate_svp_lines *p);
 void dcn6_calculate_alternate_lead_lines(struct dml2_core_calcs_calculate_alternate_lead_lines *p);
@@ -74,6 +74,8 @@ void dcn6_calculate_pstate_schedule_windows(
 		int num_active_planes,
 		const unsigned int v_blank_start[DML2_MAX_PLANES],
 		const unsigned int v_blank_end[DML2_MAX_PLANES],
+		const unsigned int v_startup[DML2_MAX_PLANES],
+		const unsigned int v_total[DML2_MAX_PLANES],
 		const double otg_vline_time_us[DML2_MAX_PLANES],
 		const double det_fill_delay_us[DML2_MAX_PLANES],
 		const double reserved_vblank_us[DML2_MAX_PLANES],

@@ -10,6 +10,8 @@
 #include <drm/drm_managed.h>
 #include <drm/drm_print.h>
 
+#include <generated/xe_wa_oob.h>
+
 #include "abi/guc_actions_sriov_abi.h"
 #include "abi/guc_communication_mmio_abi.h"
 #include "abi/guc_klvs_abi.h"
@@ -19,6 +21,7 @@
 #include "xe_assert.h"
 #include "xe_device.h"
 #include "xe_ggtt.h"
+#include "xe_gt.h"
 #include "xe_gt_sriov_printk.h"
 #include "xe_gt_sriov_vf.h"
 #include "xe_gt_sriov_vf_types.h"
@@ -37,7 +40,8 @@
 #include "xe_tile_sriov_vf.h"
 #include "xe_tlb_inval.h"
 #include "xe_uc_fw.h"
-#include "xe_wopcm.h"
+#include "xe_wa.h"
+#include "xe_wedge.h"
 
 #define make_u64_from_u32(hi, lo) ((u64)((u64)(u32)(hi) << 32 | (u32)(lo)))
 
@@ -534,9 +538,12 @@ static int vf_get_ggtt_info(struct xe_gt *gt)
 	 * xe_ggtt_shift_nodes() may be called multiple times for each migration,
 	 * but will be a noop if the base is unchanged.
 	 */
-	xe_ggtt_shift_nodes(tile->mem.ggtt, start);
+	err = xe_ggtt_shift_nodes(tile->mem.ggtt, start);
+	if (err)
+		xe_gt_sriov_err(gt, "Failed to move GGTT to %#llx-%#llx (%pe)\n",
+				start, start + size - 1, ERR_PTR(err));
 
-	return 0;
+	return err;
 }
 
 static int vf_get_lmem_info(struct xe_gt *gt)
@@ -726,6 +733,70 @@ int xe_gt_sriov_vf_query_config(struct xe_gt *gt)
 		return err;
 
 	return 0;
+}
+
+/* Wa_14028597154: check that the PF has enabled the GuC part of the WA */
+static bool vf_low_4m_wa_enabled(struct xe_gt *gt)
+{
+	u32 key = GUC_FEATURE_KLV_DISABLE_PPHWSP_ACCESS_FOR_MULTIQ_SEM_TOKEN_64;
+	u32 enabled;
+	int err;
+
+	err = guc_action_query_single_klv32(&gt->uc.guc, key, &enabled);
+	if (err) {
+		xe_gt_sriov_dbg(gt, "Failed to query Wa_14028597154 status (%pe)\n",
+				ERR_PTR(err));
+		return false;
+	}
+
+	return enabled;
+}
+
+/**
+ * xe_gt_sriov_vf_check_multi_queue() - Check if multi-queue is enabled in GuC.
+ * @gt: the &xe_gt
+ *
+ * The GuC is shared with the PF, which may have disabled multi-queue in it.
+ * Query the GuC and don't use multi-queue on the VF if it is disabled there.
+ * If the GuC can't report it, assume multi-queue is enabled.
+ *
+ * If Wa_14028597154 applies, also don't use multi-queue if the GuC part of
+ * the WA is not enabled.
+ *
+ * This function is for VF use only.
+ */
+void xe_gt_sriov_vf_check_multi_queue(struct xe_gt *gt)
+{
+	u32 disabled;
+	int err;
+
+	xe_gt_assert(gt, IS_SRIOV_VF(gt_to_xe(gt)));
+
+	if (!xe_gt_has_multi_queue(gt))
+		return;
+
+	err = guc_action_query_single_klv32(&gt->uc.guc,
+					    GUC_FEATURE_KLV_DISABLE_MULTI_QUEUE,
+					    &disabled);
+	if (err) {
+		xe_gt_sriov_dbg(gt, "Failed to query multi-queue status (%pe), assuming enabled\n",
+				ERR_PTR(err));
+		return;
+	}
+
+	xe_gt_sriov_dbg(gt, "multi-queue %s\n", str_enabled_disabled(!disabled));
+
+	if (disabled) {
+		xe_gt_sriov_info(gt, "Multi-queue disabled by the PF\n");
+		xe_gt_disable_multi_queue(gt);
+		return;
+	}
+
+	if (XE_GT_WA(gt, 14028597154) && !vf_low_4m_wa_enabled(gt)) {
+		xe_gt_sriov_notice(gt,
+				   "Wa_14028597154 not enabled in GuC, disabling multi-queue\n");
+		xe_gt_disable_multi_queue(gt);
+	}
 }
 
 /**
@@ -1462,7 +1533,7 @@ static void vf_post_migration_recovery(struct xe_gt *gt)
 fail:
 	vf_post_migration_abort(gt);
 	xe_gt_sriov_err(gt, "migration recovery failed (%pe)\n", ERR_PTR(err));
-	xe_device_declare_wedged(xe, DRM_WEDGE_RECOVERY_REBIND | DRM_WEDGE_RECOVERY_BUS_RESET);
+	xe_wedge_declare(xe, DRM_WEDGE_RECOVERY_REBIND | DRM_WEDGE_RECOVERY_BUS_RESET);
 	return;
 
 queue:

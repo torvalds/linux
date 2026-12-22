@@ -387,6 +387,8 @@ EXPORT_IF_KUNIT(amdgpu_dm_irq_unregister_interrupt);
  *
  * The low context table requires special steps to initialize, since handlers
  * will be deferred to a workqueue. See &struct irq_list_head.
+ *
+ * Return: 0 on success or -ENOMEM if workqueue allocation fails.
  */
 int amdgpu_dm_irq_init(struct amdgpu_device *adev)
 {
@@ -719,6 +721,8 @@ EXPORT_IF_KUNIT(amdgpu_dm_irq_ack);
  *
  * Calls all registered high irq work immediately, and schedules work for low
  * irq. The DM IRQ table is used to find the corresponding handlers.
+ *
+ * Return: 0 after processing a valid interrupt or ignoring an invalid IRQ source.
  */
 STATIC_IFN_KUNIT int amdgpu_dm_irq_handler(struct amdgpu_device *adev,
 				 struct amdgpu_irq_src *source,
@@ -1444,10 +1448,12 @@ STATIC_IFN_KUNIT void handle_hpd_irq_helper(struct amdgpu_dm_connector *aconnect
 		if (delayed_work_pending(&aconnector->hdmi_hpd_debounce_work))
 			return;
 
-		scoped_guard(mutex, &adev->dm.dc_lock) {
-			dc_exit_ips_for_hw_access(dc);
-			ret = dc_link_detect(aconnector->dc_link, reason);
-		}
+		if (!amdgpu_in_reset(adev))
+			mutex_lock(&adev->dm.dc_lock);
+		dc_exit_ips_for_hw_access(dc);
+		ret = dc_link_detect(aconnector->dc_link, reason);
+		if (!amdgpu_in_reset(adev))
+			mutex_unlock(&adev->dm.dc_lock);
 		if (ret) {
 			/* w/a delay for certain panels */
 			amdgpu_dm_apply_delay_after_dpcd_poweroff(adev, aconnector->dc_sink);
