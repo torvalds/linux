@@ -374,7 +374,6 @@ KUNIT_ARRAY_PARAM(gso_test, cases, gso_test_case_to_desc);
 
 static void gso_test_func(struct kunit *test)
 {
-	const int shinfo_size = SKB_DATA_ALIGN(sizeof(struct skb_shared_info));
 	struct sk_buff *skb, *segs, *cur, *next, *last;
 	const struct gso_test_case *tcase;
 	netdev_features_t features;
@@ -388,7 +387,7 @@ static void gso_test_func(struct kunit *test)
 	} else {
 		page = alloc_page(GFP_KERNEL);
 		KUNIT_ASSERT_NOT_NULL(test, page);
-		skb = build_skb(page_address(page), sizeof(hdr) + tcase->linear_len + shinfo_size);
+		skb = build_skb(page_address(page), PAGE_SIZE);
 	}
 	KUNIT_ASSERT_NOT_NULL(test, skb);
 	__skb_put(skb, sizeof(hdr) + tcase->linear_len);
@@ -428,8 +427,7 @@ static void gso_test_func(struct kunit *test)
 			} else {
 				page = alloc_page(GFP_KERNEL);
 				KUNIT_ASSERT_NOT_NULL(test, page);
-				frag_skb = build_skb(page_address(page),
-						     frag_size + shinfo_size);
+				frag_skb = build_skb(page_address(page), PAGE_SIZE);
 			}
 			KUNIT_ASSERT_NOT_NULL(test, frag_skb);
 			__skb_put(frag_skb, frag_size);
