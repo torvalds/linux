@@ -54,6 +54,7 @@
 #include <linux/reset.h>
 #include <linux/of_mdio.h>
 #include "dwmac1000.h"
+#include "dwmac4_descs.h"
 #include "dwxgmac2.h"
 #include "hwif.h"
 
@@ -5350,18 +5351,36 @@ static unsigned int stmmac_rx_buf2_len(struct stmmac_priv *priv,
 	return plen > len ? plen - len : 0;
 }
 
+static int stmmac_xdp_max_buf_len(struct stmmac_priv *priv)
+{
+	if (dwmac_is_xmac(priv->plat->core_type))
+		return BUF_SIZE_16KiB;
+
+	if (!priv->plat->enh_desc)
+		return FIELD_MAX(TDES1_BUFFER1_SIZE_MASK);
+
+	/* In ring mode enh_set_tx_desc_len_on_ring() splits buffers larger
+	 * than BUF_SIZE_4KiB into buffer1/buffer2, but the XDP path never
+	 * programs the buffer2 address, so stay within buffer1.
+	 */
+	if (priv->descriptor_mode == STMMAC_RING_MODE)
+		return BUF_SIZE_4KiB;
+
+	return FIELD_MAX(ETDES1_BUFFER1_SIZE_MASK);
+}
+
 static int stmmac_xdp_xmit_xdpf(struct stmmac_priv *priv, int queue,
 				struct xdp_frame *xdpf, bool dma_map)
 {
 	struct skb_shared_info *sinfo = xdp_get_shared_info_from_frame(xdpf);
 	struct stmmac_tx_queue *tx_q = &priv->dma_conf.tx_queue[queue];
+	int i = 0, max_buf_len = stmmac_xdp_max_buf_len(priv);
 	unsigned int txq_thr = STMMAC_TX_THRESH(priv);
 	unsigned int first_entry = tx_q->cur_tx;
 	unsigned int entry = tx_q->cur_tx;
 	unsigned int num_frames = 1;
 	struct dma_desc *desc;
 	u32 tx_coal;
-	int i = 0;
 
 	if (unlikely(xdp_frame_has_frags(xdpf)))
 		num_frames += sinfo->nr_frags;
@@ -5376,12 +5395,25 @@ static int stmmac_xdp_xmit_xdpf(struct stmmac_priv *priv, int queue,
 		return STMMAC_XDP_CONSUMED;
 	}
 
+	/* On GMAC4/XGMAC the total frame length is stored in the 15-bit
+	 * TDES3 packet-size field (TDES3_PACKET_SIZE_MASK/XGMAC_TDES3_FL).
+	 * The per-buffer check below does not bound the total length of
+	 * multi-buffer frames, e.g. XDP_TX of a multi-buffer RX frame grown
+	 * with bpf_xdp_adjust_tail(), so drop frames that do not fit.
+	 */
+	if (dwmac_is_xmac(priv->plat->core_type) &&
+	    xdp_get_frame_len(xdpf) > FIELD_MAX(TDES3_PACKET_SIZE_MASK))
+		return STMMAC_XDP_CONSUMED;
+
 	while (true) {
 		skb_frag_t *frag = i ? &sinfo->frags[i - 1] : NULL;
 		int len = frag ? skb_frag_size(frag) : xdpf->len;
 		bool last_frame = i == num_frames - 1;
 		enum stmmac_txbuf_type buf_type;
 		dma_addr_t dma_addr;
+
+		if (len > max_buf_len)
+			goto error_drop;
 
 		desc = stmmac_get_tx_desc(priv, tx_q, entry);
 		if (dma_map) {
@@ -5394,7 +5426,7 @@ static int stmmac_xdp_xmit_xdpf(struct stmmac_priv *priv, int queue,
 							  xdpf->data, len,
 							  DMA_TO_DEVICE);
 			if (dma_mapping_error(priv->device, dma_addr))
-				goto error_dma_unmap;
+				goto error_drop;
 
 			buf_type = STMMAC_TXBUF_T_XDP_NDO;
 		} else {
@@ -5454,7 +5486,7 @@ static int stmmac_xdp_xmit_xdpf(struct stmmac_priv *priv, int queue,
 
 	return STMMAC_XDP_TX;
 
-error_dma_unmap:
+error_drop:
 	while (first_entry != entry) {
 		desc = stmmac_get_tx_desc(priv, tx_q, first_entry);
 		stmmac_release_tx_desc(priv, desc, priv->descriptor_mode);
