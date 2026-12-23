@@ -20,6 +20,7 @@
 #include <linux/printk.h>
 #include <linux/kthread.h>
 #include <linux/sched.h>
+#include <linux/sched/task.h>
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
 #include <linux/vmalloc.h>
@@ -59,9 +60,6 @@ static int num_test_devs;
  * enum kmod_test_case - linker table test case
  * @TEST_KMOD_DRIVER: stress tests request_module()
  * @TEST_KMOD_FS_TYPE: stress tests get_fs_type()
- *
- * If you add a  test case, please be sure to review if you need to set
- * @need_mod_put for your tests case.
  */
 enum kmod_test_case {
 	/* private: */
@@ -90,23 +88,17 @@ struct kmod_test_device;
  *
  * @ret_sync: return value if request_module() is used, sync request for
  * 	@TEST_KMOD_DRIVER
- * @fs_sync: return value of get_fs_type() for @TEST_KMOD_FS_TYPE
+ * @fs_found: whether get_fs_type() succeeded for @TEST_KMOD_FS_TYPE
  * @task_sync: kthread's task_struct or %NULL if not running
  * @thread_idx: thread ID
  * @test_dev: test device test is being performed under
- * @need_mod_put: Some tests (get_fs_type() is one) requires putting the module
- *	(module_put(fs_sync->owner)) when done, otherwise you will not be able
- *	to unload the respective modules and re-test. We use this to keep
- *	accounting of when we need this and to help out in case we need to
- *	error out and deal with module_put() on error.
  */
 struct kmod_test_device_info {
 	int ret_sync;
-	struct file_system_type *fs_sync;
+	bool fs_found;
 	struct task_struct *task_sync;
 	unsigned int thread_idx;
 	struct kmod_test_device *test_dev;
-	bool need_mod_put;
 };
 
 /**
@@ -191,41 +183,22 @@ static void kmod_test_done_check(struct kmod_test_device *test_dev,
 	}
 }
 
-static void test_kmod_put_module(struct kmod_test_device_info *info)
-{
-	struct kmod_test_device *test_dev = info->test_dev;
-	struct test_config *config = &test_dev->config;
-
-	if (!info->need_mod_put)
-		return;
-
-	switch (config->test_case) {
-	case TEST_KMOD_DRIVER:
-		break;
-	case TEST_KMOD_FS_TYPE:
-		if (info->fs_sync && info->fs_sync->owner)
-			module_put(info->fs_sync->owner);
-		break;
-	default:
-		BUG();
-	}
-
-	info->need_mod_put = true;
-}
-
 static int run_request(void *data)
 {
 	struct kmod_test_device_info *info = data;
 	struct kmod_test_device *test_dev = info->test_dev;
 	struct test_config *config = &test_dev->config;
+	struct file_system_type *fs;
 
 	switch (config->test_case) {
 	case TEST_KMOD_DRIVER:
 		info->ret_sync = request_module("%s", config->test_driver);
 		break;
 	case TEST_KMOD_FS_TYPE:
-		info->fs_sync = get_fs_type(config->test_fs);
-		info->need_mod_put = true;
+		fs = get_fs_type(config->test_fs);
+		info->fs_found = !!fs;
+		if (fs)
+			module_put(fs->owner);
 		break;
 	default:
 		/* __trigger_config_run() already checked for test sanity */
@@ -234,8 +207,6 @@ static int run_request(void *data)
 	}
 
 	dev_dbg(test_dev->dev, "Ran thread %u\n", info->thread_idx);
-
-	test_kmod_put_module(info);
 
 	mutex_lock(&test_dev->thread_mutex);
 	info->task_sync = NULL;
@@ -265,10 +236,10 @@ static int tally_work_test(struct kmod_test_device_info *info)
 		break;
 	case TEST_KMOD_FS_TYPE:
 		/* For now we make this simple */
-		if (!info->fs_sync)
+		if (!info->fs_found)
 			err_ret = -EINVAL;
 		dev_info(test_dev->dev, "Sync thread %u fs: %s\n",
-			 info->thread_idx, info->fs_sync ? config->test_fs :
+			 info->thread_idx, info->fs_found ? config->test_fs :
 			 "NULL");
 		break;
 	default:
@@ -346,33 +317,31 @@ err_out:
 	return fail_ret;
 }
 
+/* Both callers hold trigger_mutex and config_mutex. */
 static void test_dev_kmod_stop_tests(struct kmod_test_device *test_dev)
 {
 	struct test_config *config = &test_dev->config;
-	struct kmod_test_device_info *info;
 	unsigned int i;
 
 	dev_info(test_dev->dev, "Ending request_module() tests\n");
 
 	mutex_lock(&test_dev->thread_mutex);
 
-	for (i=0; i < config->num_threads; i++) {
-		info = &test_dev->info[i];
-		if (info->task_sync && !IS_ERR(info->task_sync)) {
-			dev_info(test_dev->dev,
-				 "Stopping still-running thread %i\n", i);
-			kthread_stop(info->task_sync);
-		}
+	for (i = 0; i < config->num_threads; i++) {
+		struct task_struct *task = test_dev->info[i].task_sync;
 
-		/*
-		 * info->task_sync is well protected, it can only be
-		 * NULL or a pointer to a struct. If its NULL we either
-		 * never ran, or we did and we completed the work. Completed
-		 * tasks *always* put the module for us. This is a sanity
-		 * check -- just in case.
-		 */
-		if (info->task_sync && info->need_mod_put)
-			test_kmod_put_module(info);
+		if (!task)
+			continue;
+
+		get_task_struct(task);
+		mutex_unlock(&test_dev->thread_mutex);
+
+		dev_info(test_dev->dev, "Stopping still-running thread %u\n", i);
+		kthread_stop_put(task);
+
+		mutex_lock(&test_dev->thread_mutex);
+		/* The thread may have stopped before run_request(). */
+		test_dev->info[i].task_sync = NULL;
 	}
 
 	mutex_unlock(&test_dev->thread_mutex);
