@@ -18,6 +18,7 @@ import os
 import signal
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from typing import Iterable
 
 import kunit_config
@@ -725,6 +726,19 @@ class KUnitJUnitTest(unittest.TestCase):
 		self.assertTrue("tests=\"0\"" in result)
 		self.assertFalse("testcase" in result)
 
+	def test_nested_test_classnames_junit(self):
+		result = self._junit_string('test_is_test_passed-all_passed_nested.log')
+		testcases = ET.fromstring(result).iter('testcase')
+		self.assertEqual([
+			('main.sysctl_test', 'sysctl_test_dointvec_null_tbl_data'),
+			('main.sysctl_test.example', 'example_simple_test'),
+			('main.sysctl_test.example', 'example_mock_test'),
+			('main.sysctl_test', 'sysctl_test_dointvec_table_len_is_zero'),
+			('main.sysctl_test', 'sysctl_test_dointvec_table_read_but_position_set'),
+			('main.example', 'example_simple_test'),
+			('main.example', 'example_mock_test'),
+		], [(case.get('classname'), case.get('name')) for case in testcases])
+
 
 class KUnitMainTest(unittest.TestCase):
 	def setUp(self):
@@ -990,6 +1004,24 @@ class KUnitMainTest(unittest.TestCase):
 		got = kunit._list_tests(self.linux_source_mock,
 				     kunit.KunitExecRequest(None, None, None, False, False, '.kunit', 300, 'suite*', '', None, None, 'suite', False, False, False))
 		self.assertEqual(got, want)
+
+	def test_list_tests_executor_error(self):
+		self.linux_source_mock.run_kernel.return_value = [
+			'[    0.100000] kunit executor: attribute not found: nosuchattr=1',
+			'[    0.100000] kunit executor: error filtering suites: -22']
+
+		with self.assertRaises(SystemExit) as e:
+			kunit.main(['exec', '--list_tests'])
+		self.assertEqual(e.exception.code, 1)
+		self.print_mock.assert_any_call(StrContains('attribute not found: nosuchattr=1'))
+
+	def test_list_tests_no_output(self):
+		self.linux_source_mock.run_kernel.return_value = []
+
+		with self.assertRaises(SystemExit) as e:
+			kunit.main(['exec', '--list_suites'])
+		self.assertEqual(e.exception.code, 1)
+		self.print_mock.assert_any_call(StrContains('Could not find any KTAP output'))
 
 	@mock.patch.object(kunit, '_list_tests')
 	def test_run_isolated_by_suite(self, mock_tests):
