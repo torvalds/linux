@@ -781,7 +781,6 @@ static int gmux_probe(struct pnp_dev *pnp, const struct pnp_device_id *id)
 {
 	struct apple_gmux_data *gmux_data;
 	struct resource *res;
-	struct backlight_properties props;
 	struct backlight_device *bdev = NULL;
 	u8 ver_major, ver_minor, ver_release;
 	bool register_bdev = true;
@@ -857,32 +856,36 @@ get_version:
 	pr_info("Found gmux version %d.%d.%d [%s]\n", ver_major, ver_minor,
 		ver_release, gmux_data->config->name);
 
-	memset(&props, 0, sizeof(props));
-	props.type = BACKLIGHT_PLATFORM;
-
-	/*
-	 * All MMIO gmux's have 0xffff as max brightness, but some iMacs incorrectly
-	 * report 0x03ff, despite the firmware being happy to set 0xffff as the brightness
-	 * at boot. Force 0xffff for all MMIO gmux's so they all have the correct brightness
-	 * range.
-	 */
-	if (type == APPLE_GMUX_TYPE_MMIO)
-		props.max_brightness = MMIO_GMUX_MAX_BRIGHTNESS;
-	else
-		props.max_brightness = gmux_read32(gmux_data, GMUX_PORT_MAX_BRIGHTNESS);
-
 #if IS_REACHABLE(CONFIG_ACPI_VIDEO)
 	register_bdev = acpi_video_get_backlight_type() == acpi_backlight_apple_gmux;
 #endif
 	if (register_bdev) {
+		struct backlight_properties props = {
+			.type = BACKLIGHT_PLATFORM,
+		};
+		u32 max_brightness;
+
 		/*
-		 * Currently it's assumed that the maximum brightness is less than
-		 * 2^24 for compatibility with old gmux versions. Cap the max
-		 * brightness at this value, but print a warning if the hardware
-		 * reports something higher so that it can be fixed.
+		 * Some iMacs incorrectly report 0x03ff as the maximum
+		 * brightness even though the firmware accepts 0xffff at boot.
+		 * Use the full brightness range for all MMIO gmux devices.
 		 */
-		if (WARN_ON(props.max_brightness > GMUX_MAX_BRIGHTNESS))
-			props.max_brightness = GMUX_MAX_BRIGHTNESS;
+		if (type == APPLE_GMUX_TYPE_MMIO)
+			max_brightness = MMIO_GMUX_MAX_BRIGHTNESS;
+		else
+			max_brightness = gmux_read32(gmux_data, GMUX_PORT_MAX_BRIGHTNESS);
+
+		/*
+		 * Keep the maximum brightness below 2^24 for compatibility with
+		 * older gmux versions.
+		 */
+		if (max_brightness > GMUX_MAX_BRIGHTNESS) {
+			dev_warn(&pnp->dev,
+				 "Maximum brightness %#x exceeds limit, capping to %#x\n",
+				 max_brightness, GMUX_MAX_BRIGHTNESS);
+			max_brightness = GMUX_MAX_BRIGHTNESS;
+		}
+		props.max_brightness = max_brightness;
 
 		bdev = backlight_device_register("gmux_backlight", &pnp->dev,
 						 gmux_data, &gmux_bl_ops, &props);

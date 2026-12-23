@@ -49,6 +49,7 @@
 #define SLIM7X11_EC_KBLT_LEVEL	GENMASK(1, 0)
 #define SLIM7X11_EC_KBLT_AUTO	3
 #define SLIM7X11_EC_KBLT_MAX	2
+#define SLIM7X11_EC_KBLT_MIC_MUTE	BIT(6)
 
 #define SLIM7X11_EC_TEMP_FIRST	0x12
 #define SLIM7X11_EC_NUM_TEMP	6
@@ -60,6 +61,7 @@ struct slim7x11_ec {
 	struct mutex lock;
 	unsigned long temp_present;
 	struct led_classdev kbd_led;
+	struct led_classdev mic_led;
 	u8 kblt_level;
 	bool kblt_restore;
 	struct input_dev *keys;
@@ -232,6 +234,39 @@ static int slim7x11_ec_kbd_led_set(struct led_classdev *led, enum led_brightness
 	guard(mutex)(&ec->lock);
 
 	return slim7x11_ec_kbd_led_level(ec, brightness, NULL);
+}
+
+static enum led_brightness slim7x11_ec_mic_led_get(struct led_classdev *led)
+{
+	struct slim7x11_ec *ec = container_of(led, struct slim7x11_ec, mic_led);
+	u8 raw;
+
+	guard(mutex)(&ec->lock);
+
+	if (slim7x11_ec_ram_read(ec, SLIM7X11_EC_KBLT, &raw))
+		return 0;
+
+	return !!(raw & SLIM7X11_EC_KBLT_MIC_MUTE);
+}
+
+static int slim7x11_ec_mic_led_set(struct led_classdev *led, enum led_brightness brightness)
+{
+	struct slim7x11_ec *ec = container_of(led, struct slim7x11_ec, mic_led);
+	u8 raw;
+	int ret;
+
+	guard(mutex)(&ec->lock);
+
+	ret = slim7x11_ec_ram_read(ec, SLIM7X11_EC_KBLT, &raw);
+	if (ret)
+		return ret;
+
+	if (brightness)
+		raw |= SLIM7X11_EC_KBLT_MIC_MUTE;
+	else
+		raw &= ~SLIM7X11_EC_KBLT_MIC_MUTE;
+
+	return slim7x11_ec_ram_write(ec, SLIM7X11_EC_KBLT, raw);
 }
 
 static const struct hwmon_ops slim7x11_ec_hwmon_ops = {
@@ -452,6 +487,17 @@ static int slim7x11_ec_probe(struct i2c_client *client)
 	ret = devm_led_classdev_register(dev, &ec->kbd_led);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register keyboard backlight\n");
+
+	ec->mic_led.name = "platform::micmute";
+	ec->mic_led.max_brightness = 1;
+	ec->mic_led.default_trigger = "audio-micmute";
+	ec->mic_led.flags = LED_CORE_SUSPENDRESUME;
+	ec->mic_led.brightness_get = slim7x11_ec_mic_led_get;
+	ec->mic_led.brightness_set_blocking = slim7x11_ec_mic_led_set;
+
+	ret = devm_led_classdev_register(dev, &ec->mic_led);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register the mic mute LED\n");
 
 	if (client->irq) {
 		slim7x11_ec_register_keys(ec);

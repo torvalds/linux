@@ -695,11 +695,31 @@ static void arl_h_d3_fixup(void)
 	pmc_core_set_device_d3(ARL_H_GNA_PCI_DEV);
 }
 
+static void arl_suspend(struct pmc_dev *pmcdev)
+{
+	/*
+	 * A runtime resume of a driverless device leaves it in D0, so put
+	 * the devices back in D3 before entering s2idle.
+	 */
+	arl_d3_fixup();
+	cnl_suspend(pmcdev);
+}
+
 static int arl_resume(struct pmc_dev *pmcdev)
 {
 	arl_d3_fixup();
 
 	return cnl_resume(pmcdev);
+}
+
+static void arl_h_suspend(struct pmc_dev *pmcdev)
+{
+	/*
+	 * A runtime resume of a driverless device leaves it in D0, so put
+	 * the devices back in D3 before entering s2idle.
+	 */
+	arl_h_d3_fixup();
+	cnl_suspend(pmcdev);
 }
 
 static int arl_h_resume(struct pmc_dev *pmcdev)
@@ -729,7 +749,7 @@ struct pmc_dev_info arl_pmc_dev = {
 	.regmap_list = arl_pmc_info_list,
 	.map = &arl_socs_reg_map,
 	.sub_req_show = &pmc_core_substate_req_regs_fops,
-	.suspend = cnl_suspend,
+	.suspend = arl_suspend,
 	.resume = arl_resume,
 	.init = arl_core_init,
 	.sub_req = pmc_core_pmt_get_lpm_req,
@@ -745,7 +765,7 @@ struct pmc_dev_info arl_h_pmc_dev = {
 	.regmap_list = arl_pmc_info_list,
 	.map = &mtl_socm_reg_map,
 	.sub_req_show = &pmc_core_substate_req_regs_fops,
-	.suspend = cnl_suspend,
+	.suspend = arl_h_suspend,
 	.resume = arl_h_resume,
 	.init = arl_h_core_init,
 	.sub_req = pmc_core_pmt_get_lpm_req,

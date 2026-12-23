@@ -67,7 +67,7 @@ static ssize_t audit_log_entries_show(struct kobject *kobj,
 	 * The show() api will not work if the audit logs ever go
 	 * beyond 4KB
 	 */
-	if (count * LOG_ENTRY_SIZE > PAGE_SIZE)
+	if (count > LOG_MAX_ENTRIES || count > PAGE_SIZE / LOG_ENTRY_SIZE)
 		return -EIO;
 
 	/*
@@ -119,12 +119,21 @@ static const struct attribute_group sure_start_attr_group = {
 
 void hp_exit_sure_start_attributes(void)
 {
-	sysfs_remove_group(bioscfg_drv.sure_start_attr_kobj,
-			   &sure_start_attr_group);
+	if (bioscfg_drv.sure_start_attr_kobj) {
+		sysfs_remove_group(bioscfg_drv.sure_start_attr_kobj,
+				   &sure_start_attr_group);
+		bioscfg_drv.sure_start_attr_kobj = NULL;
+	}
 }
 
 int hp_populate_sure_start_data(struct kobject *attr_name_kobj)
 {
+	int ret;
+
+	ret = sysfs_create_group(attr_name_kobj, &sure_start_attr_group);
+	if (ret)
+		return ret;
+
 	bioscfg_drv.sure_start_attr_kobj = attr_name_kobj;
-	return sysfs_create_group(attr_name_kobj, &sure_start_attr_group);
+	return 0;
 }

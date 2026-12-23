@@ -45,6 +45,8 @@ Description:
 		socket_power		__u32	   Socket power consumption
 		bios_input[10]		__u32	   Custom BIOS input parameters
 		bios_output[10]		__u32	   Custom BIOS output parameters
+		bios_input_ext[10]	__u32	   Custom BIOS input parameters
+						   11-20 (APMF 2.03)
 		======================= ========== ================================
 
 		Feature Support Flags (features_supported bitmask):

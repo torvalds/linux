@@ -10,6 +10,7 @@ struct notifier_block;
 
 enum lwmi_events_type {
 	LWMI_EVENT_THERMAL_MODE = 1,
+	LWMI_EVENT_YOGA_MODE_CHANGE = 2,
 };
 
 int lwmi_events_register_notifier(struct notifier_block *nb);

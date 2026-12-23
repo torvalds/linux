@@ -110,12 +110,18 @@ enum hp_thermal_profile {
 	HP_THERMAL_PROFILE_QUIET			= 0x03,
 };
 
+/*
+ * Some firmware returns status flags in bits 31:8 of the thermal profile
+ * query; only bits 7:0 hold the profile.
+ */
+#define HP_THERMAL_PROFILE_MASK				GENMASK(7, 0)
 
 struct thermal_profile_params {
 	u8 performance;
 	u8 balanced;
 	u8 low_power;
 	u8 ec_tp_offset;
+	bool restore_on_resume;
 };
 
 static const struct thermal_profile_params victus_s_thermal_params = {
@@ -123,6 +129,14 @@ static const struct thermal_profile_params victus_s_thermal_params = {
 	.balanced	= HP_VICTUS_S_THERMAL_PROFILE_DEFAULT,
 	.low_power	= HP_VICTUS_S_THERMAL_PROFILE_DEFAULT,
 	.ec_tp_offset	= HP_EC_OFFSET_UNKNOWN,
+};
+
+static const struct thermal_profile_params victus_s_ec_thermal_params = {
+	.performance	= HP_VICTUS_THERMAL_PROFILE_PERFORMANCE,
+	.balanced	= HP_VICTUS_THERMAL_PROFILE_DEFAULT,
+	.low_power	= HP_VICTUS_THERMAL_PROFILE_QUIET,
+	.ec_tp_offset	= HP_OMEN_EC_THERMAL_PROFILE_OFFSET,
+	.restore_on_resume = true,
 };
 
 static const struct thermal_profile_params omen_v1_thermal_params = {
@@ -148,12 +162,19 @@ static const struct thermal_profile_params omen_v1_no_ec_thermal_params = {
 
 struct hp_wmi_fan_profile_params {
 	int (*get_fan_speed)(int fan);
+	bool fan_speed_auto_reapply;
 	bool fan_table;
 };
 
 struct hp_wmi_board_params {
 	const struct thermal_profile_params *thermal_profile;
 	const struct hp_wmi_fan_profile_params *fan_profile;
+	/*
+	 * Set when SET_POWER_LIMITS applies HP_POWER_LIMIT_DEFAULT as a literal
+	 * 0 W CPU limit instead of restoring the defaults, so the power limits
+	 * must not be refreshed on power source changes.
+	 */
+	bool no_power_limit_reset;
 };
 
 static int hp_wmi_get_fan_speed_victus_s(int fan);
@@ -163,9 +184,20 @@ static const struct hp_wmi_fan_profile_params victus_s_fan_profile_params = {
 	.fan_table	= true,
 };
 
+static const struct hp_wmi_fan_profile_params victus_s_ec_fan_profile_params = {
+	.get_fan_speed	= hp_wmi_get_fan_speed_victus_s,
+	.fan_speed_auto_reapply = true,
+	.fan_table	= true,
+};
+
 static const struct hp_wmi_board_params victus_s_board_params = {
 	.thermal_profile	= &victus_s_thermal_params,
 	.fan_profile		= &victus_s_fan_profile_params,
+};
+
+static const struct hp_wmi_board_params victus_s_ec_board_params = {
+	.thermal_profile	= &victus_s_ec_thermal_params,
+	.fan_profile		= &victus_s_ec_fan_profile_params,
 };
 
 static const struct hp_wmi_board_params omen_v1_board_params = {
@@ -176,6 +208,12 @@ static const struct hp_wmi_board_params omen_v1_board_params = {
 static const struct hp_wmi_board_params omen_v1_legacy_board_params = {
 	.thermal_profile	= &omen_v1_legacy_thermal_params,
 	.fan_profile		= &victus_s_fan_profile_params,
+};
+
+static const struct hp_wmi_board_params omen_v1_legacy_no_pl_reset_board_params = {
+	.thermal_profile	= &omen_v1_legacy_thermal_params,
+	.fan_profile		= &victus_s_fan_profile_params,
+	.no_power_limit_reset	= true,
 };
 
 static const struct hp_wmi_board_params omen_v1_no_ec_board_params = {
@@ -193,6 +231,13 @@ static const struct thermal_profile_params *hp_wmi_thermal_profile(void)
 	return active_board_params->thermal_profile;
 }
 
+static bool hp_wmi_thermal_profile_restore_on_resume(void)
+{
+	const struct thermal_profile_params *params = hp_wmi_thermal_profile();
+
+	return params && params->restore_on_resume;
+}
+
 /* DMI board names of devices that should use the omen specific path for
  * thermal profiles.
  * This was obtained by taking a look in the windows omen command center
@@ -208,7 +253,7 @@ static const char * const omen_thermal_profile_boards[] = {
 	"8600", "8601", "8602", "8603", "8604", "8605", "8606", "8607", "860A",
 	"8746", "8747", "8748", "8749", "874A", "8786", "8787", "8788", "878A",
 	"878B", "878C", "87B5",
-	"886B", "886C", "88C8", "88CB", "88D1", "88D2", "88F4", "88F5", "88F6",
+	"886B", "886C", "88C8", "88CB", "88D1", "88F4", "88F5", "88F6",
 	"88F7", "88FD", "88FE", "88FF",
 	"8900", "8901", "8902", "8912", "8917", "8918", "8949", "894A", "89EB",
 	"8A15", "8A17", "8A18", "8A42", "8A43",
@@ -246,12 +291,16 @@ static const char * const victus_thermal_profile_boards[] = {
 /* DMI board-specific feature data for Omen and Victus laptops. */
 static const struct dmi_system_id hp_wmi_feature_boards[] __initconst = {
 	{
+		.matches = { DMI_MATCH(DMI_BOARD_NAME, "88D2") },
+		.driver_data = (void *)&omen_v1_legacy_no_pl_reset_board_params,
+	},
+	{
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8902") },
 		.driver_data = (void *)&omen_v1_legacy_board_params,
 	},
 	{
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8A3D") },
-		.driver_data = (void *)&victus_s_board_params,
+		.driver_data = (void *)&victus_s_ec_board_params,
 	},
 	{
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8A44") },
@@ -306,6 +355,10 @@ static const struct dmi_system_id hp_wmi_feature_boards[] __initconst = {
 		.driver_data = (void *)&victus_s_board_params,
 	},
 	{
+		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8C30") },
+		.driver_data = (void *)&victus_s_board_params,
+	},
+	{
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8C76") },
 		.driver_data = (void *)&omen_v1_board_params,
 	},
@@ -322,8 +375,20 @@ static const struct dmi_system_id hp_wmi_feature_boards[] __initconst = {
 		.driver_data = (void *)&victus_s_board_params,
 	},
 	{
+		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8C9A") },
+		.driver_data = (void *)&victus_s_board_params,
+	},
+	{
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8C9C") },
 		.driver_data = (void *)&victus_s_board_params,
+	},
+	{
+		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8CC0") },
+		.driver_data = (void *)&omen_v1_board_params,
+	},
+	{
+		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8D24") },
+		.driver_data = (void *)&omen_v1_legacy_board_params,
 	},
 	{
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8D26") },
@@ -374,7 +439,15 @@ static const struct dmi_system_id hp_wmi_feature_boards[] __initconst = {
 		.driver_data = (void *)&omen_v1_legacy_board_params,
 	},
 	{
+		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8F06") },
+		.driver_data = (void *)&omen_v1_legacy_board_params,
+	},
+	{
 		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8F1C") },
+		.driver_data = (void *)&omen_v1_legacy_board_params,
+	},
+	{
+		.matches = { DMI_MATCH(DMI_BOARD_NAME, "8F21") },
 		.driver_data = (void *)&omen_v1_legacy_board_params,
 	},
 	{},
@@ -410,6 +483,7 @@ enum hp_wmi_event_ids {
 	HPWMI_FN_P_HOTKEY		= 0x1B,
 	HPWMI_OMEN_KEY			= 0x1D,
 	HPWMI_SMART_EXPERIENCE_APP	= 0x21,
+	HPWMI_DYNAMIC_SAR		= 0x24,
 };
 
 /*
@@ -632,6 +706,13 @@ static const struct dmi_system_id hp_wmi_charge_control_quirks[] __initconst = {
 		.matches = {
 			DMI_MATCH(DMI_BOARD_VENDOR, "HP"),
 			DMI_MATCH(DMI_BOARD_NAME, "8C15"),
+		},
+	},
+	{
+		/* HP OmniBook 7 14-fr0xxx */
+		.matches = {
+			DMI_MATCH(DMI_BOARD_VENDOR, "HP"),
+			DMI_MATCH(DMI_BOARD_NAME, "8E3B"),
 		},
 	},
 	{}
@@ -1735,6 +1816,8 @@ static void hp_wmi_notify(union acpi_object *obj, void *context)
 		break;
 	case HPWMI_SMART_EXPERIENCE_APP:
 		break;
+	case HPWMI_DYNAMIC_SAR:
+		break;
 	default:
 		pr_info("Unknown event_id - %d - 0x%x\n", event_id, event_data);
 		break;
@@ -2117,7 +2200,13 @@ static int platform_profile_omen_set(struct device *dev,
 
 static int thermal_profile_get(void)
 {
-	return hp_wmi_read_int(HPWMI_THERMAL_PROFILE_QUERY);
+	int tp;
+
+	tp = hp_wmi_read_int(HPWMI_THERMAL_PROFILE_QUERY);
+	if (tp < 0)
+		return tp;
+
+	return tp & HP_THERMAL_PROFILE_MASK;
 }
 
 static int thermal_profile_set(int thermal_profile)
@@ -2274,6 +2363,13 @@ static bool hp_wmi_fan_control_supported(void)
 	return params && params->get_fan_speed;
 }
 
+static bool hp_wmi_fan_speed_auto_reapply(void)
+{
+	const struct hp_wmi_fan_profile_params *params = hp_wmi_fan_profile();
+
+	return params && params->fan_speed_auto_reapply;
+}
+
 static bool hp_wmi_fan_table_supported(void)
 {
 	const struct hp_wmi_fan_profile_params *params = hp_wmi_fan_profile();
@@ -2389,6 +2485,24 @@ static int platform_profile_victus_s_get_ec(enum platform_profile_option *profil
 	ret = ec_read(params->ec_tp_offset, &tp);
 	if (ret)
 		return ret;
+
+	/*
+	 * Boards like 8A3D use distinct EC thermal profile values
+	 * (0x00, 0x01, 0x03) without sharing balanced and low-power
+	 * modes via GPU CTGP/PPAB states, so skip comparing them.
+	 */
+	if (params->low_power != params->balanced) {
+		if (tp == params->performance)
+			*profile = PLATFORM_PROFILE_PERFORMANCE;
+		else if (tp == params->balanced)
+			*profile = PLATFORM_PROFILE_BALANCED;
+		else if (tp == params->low_power)
+			*profile = PLATFORM_PROFILE_LOW_POWER;
+		else
+			return -EINVAL;
+
+		return 0;
+	}
 
 	/*
 	 * Boards like 8C78 have tp == 0x0 || tp == 0x1 after cold boot,
@@ -2621,7 +2735,8 @@ static int victus_s_powersource_event(struct notifier_block *nb,
 	 * Seen on HP 16-s1034nf (board 8C9C) with F.11 and F.13 BIOS versions.
 	 */
 
-	if (actual_profile == PLATFORM_PROFILE_PERFORMANCE) {
+	if (actual_profile == PLATFORM_PROFILE_PERFORMANCE &&
+	    !active_board_params->no_power_limit_reset) {
 		pr_debug("Triggering CPU PL1/PL2 actualization\n");
 		err = victus_s_set_cpu_pl1_pl2(HP_POWER_LIMIT_DEFAULT,
 					       HP_POWER_LIMIT_DEFAULT);
@@ -2808,6 +2923,8 @@ static int __init hp_wmi_bios_setup(struct platform_device *device)
 			hp_wmi_rfkill2_setup(device);
 	}
 
+	thermal_profile_setup(device);
+
 	err = hp_wmi_hwmon_init();
 
 	if (err < 0)
@@ -2816,8 +2933,6 @@ static int __init hp_wmi_bios_setup(struct platform_device *device)
 	err = hp_wmi_charge_control_setup(&device->dev);
 	if (err)
 		return err;
-
-	thermal_profile_setup(device);
 
 	return 0;
 }
@@ -2879,6 +2994,16 @@ static int hp_wmi_resume_handler(struct device *device)
 				  hp_wmi_get_sw_state(HPWMI_WWAN),
 				  hp_wmi_get_hw_state(HPWMI_WWAN));
 
+	if (!IS_ERR_OR_NULL(platform_profile_device) &&
+	    hp_wmi_thermal_profile_restore_on_resume()) {
+		int err;
+
+		guard(mutex)(&active_platform_profile_lock);
+		err = platform_profile_victus_s_set_ec(active_platform_profile);
+		if (err < 0)
+			dev_warn(device, "Failed to restore platform profile (%d)\n", err);
+	}
+
 	return 0;
 }
 
@@ -2929,7 +3054,20 @@ static int hp_wmi_apply_fan_settings(struct hp_wmi_hwmon_priv *priv)
 				 secs_to_jiffies(KEEP_ALIVE_DELAY_SECS));
 		return 0;
 	case PWM_MODE_AUTO:
-		if (hp_wmi_fan_control_supported()) {
+		/*
+		 * Victus models like 8A3D, calling
+		 * hp_wmi_fan_speed_max_reset() freezes fans at 0 RPM
+		 * under load. Instead, disable max fans and re-apply
+		 * the active platform profile, so the EC firmware
+		 * thermal curves regain control.
+		 */
+		if (hp_wmi_fan_speed_auto_reapply()) {
+			ret = hp_wmi_fan_speed_max_set(0);
+			if (ret < 0)
+				return ret;
+			guard(mutex)(&active_platform_profile_lock);
+			ret = platform_profile_victus_s_set_ec(active_platform_profile);
+		} else if (hp_wmi_fan_control_supported()) {
 			ret = hp_wmi_get_fan_count_userdefine_trigger();
 			if (ret < 0)
 				return ret;

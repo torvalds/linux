@@ -172,6 +172,13 @@ static const struct dmi_system_id button_array_table[] = {
 			DMI_MATCH(DMI_PRODUCT_NAME, "HP EliteBook x360 1030 G2"),
 		},
 	},
+	{
+		.ident = "Huawei MateBook 2016 (HZ-W19)",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "HUAWEI"),
+			DMI_MATCH(DMI_BOARD_NAME, "HZ-W19"),
+		},
+	},
 	{ }
 };
 
@@ -240,6 +247,12 @@ static const struct dmi_system_id dmi_auto_add_switch[] = {
 	{
 		.matches = {
 			DMI_EXACT_MATCH(DMI_CHASSIS_TYPE, "32" /* Detachable */),
+		},
+	},
+	{
+		.matches = {
+			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "H3C"),
+			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "H3C MegaBook 14"),
 		},
 	},
 	{} /* Array terminator */

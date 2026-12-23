@@ -12,7 +12,7 @@
 #include "core.h"
 
 /* PMC SSRAM PMT Telemetry GUIDS */
-#define PCDH_LPM_REQ_GUID 0x01093101
+#define PCDH_LPM_REQ_GUID 0x01093102
 #define PCHS_LPM_REQ_GUID 0x01092101
 #define PCDS_LPM_REQ_GUID 0x01091103
 
@@ -1485,6 +1485,16 @@ static void nvl_d3_fixup(void)
 	pmc_core_set_device_d3(NVL_NPU_PCI_DEV);
 }
 
+static void nvl_suspend(struct pmc_dev *pmcdev)
+{
+	/*
+	 * A runtime resume of a driverless device leaves it in D0, so put
+	 * the devices back in D3 before entering s2idle.
+	 */
+	nvl_d3_fixup();
+	cnl_suspend(pmcdev);
+}
+
 static int nvl_resume(struct pmc_dev *pmcdev)
 {
 	nvl_d3_fixup();
@@ -1504,7 +1514,7 @@ struct pmc_dev_info nvl_s_pmc_dev = {
 	.regmap_list = nvl_pmc_info_list,
 	.map = &nvl_pcds_reg_map,
 	.sub_req_show = &pmc_core_substate_blk_req_fops,
-	.suspend = cnl_suspend,
+	.suspend = nvl_suspend,
 	.resume = nvl_resume,
 	.init = nvl_core_init,
 	.sub_req = pmc_core_pmt_get_blk_sub_req,
@@ -1524,7 +1534,7 @@ struct pmc_dev_info nvl_h_pmc_dev = {
 	.regmap_list = nvl_pmc_info_list,
 	.map = &nvl_pcdh_reg_map,
 	.sub_req_show = &pmc_core_substate_blk_req_fops,
-	.suspend = cnl_suspend,
+	.suspend = nvl_suspend,
 	.resume = nvl_resume,
 	.init = nvl_core_init,
 	.sub_req = pmc_core_pmt_get_blk_sub_req,

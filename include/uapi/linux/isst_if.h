@@ -260,8 +260,6 @@ struct isst_tpmi_instance_count {
  * struct isst_perf_level_info - Structure to get information on SST-PP levels
  * @socket_id:	Socket/package id
  * @power_domain_id:	Power Domain id
- * @logical_cpu: CPU number
- * @clos:	Clos ID to assign to the logical CPU
  * @max_level: Maximum performance level supported by the platform
  * @feature_rev: The feature revision for SST-PP supported by the platform
  * @level_mask: Mask of supported performance levels

@@ -51,7 +51,7 @@ struct tpmi_plr_die {
 	void __iomem *base;
 	struct mutex lock; /* Protect access to PLR mailbox */
 	int package_id;
-	int die_id;
+	int power_domain_id;
 	struct tpmi_plr *plr;
 };
 
@@ -201,10 +201,13 @@ static int plr_status_show(struct seq_file *s, void *unused)
 	seq_puts(s, "cpus");
 	plr_print_bits(s, val, 32);
 
+	if (plr_die->power_domain_id < 0)
+		return 0;
+
 	guard(mutex)(&plr_die->lock);
 
 	for (int cpu = 0; cpu < nr_cpu_ids; cpu++) {
-		if (plr_die->die_id != tpmi_get_power_domain_id(cpu))
+		if (plr_die->power_domain_id != tpmi_get_power_domain_id(cpu))
 			continue;
 
 		if (plr_die->package_id != topology_physical_package_id(cpu))
@@ -241,10 +244,13 @@ static ssize_t plr_status_write(struct file *filp, const char __user *ubuf,
 
 	plr_write(0, plr_die, PLR_DIE_LEVEL);
 
+	if (plr_die->power_domain_id < 0)
+		return count;
+
 	guard(mutex)(&plr_die->lock);
 
 	for (int cpu = 0; cpu < nr_cpu_ids; cpu++) {
-		if (plr_die->die_id != tpmi_get_power_domain_id(cpu))
+		if (plr_die->power_domain_id != tpmi_get_power_domain_id(cpu))
 			continue;
 
 		if (plr_die->package_id != topology_physical_package_id(cpu))
@@ -279,6 +285,23 @@ static int intel_plr_register_notifier(struct notifier_block *nb)
 static void intel_plr_unregister_notifier(struct notifier_block *nb)
 {
 	tpmi_unregister_notifier(nb);
+}
+
+static int plr_power_domain_id(const struct oobmsm_plat_info *plat_info, int index)
+{
+	u16 mask = plat_info->cdie_mask;
+	int id = index;
+
+	/* Resource indices are relative to the partition's first compute die. */
+	if (mask)
+		id += __ffs(mask);
+	else if (plat_info->partition)
+		return -ENODEV;
+
+	if (id >= MAX_POWER_DOMAINS || (mask && !(mask & BIT(id))))
+		return -ENODEV;
+
+	return id;
 }
 
 static int intel_plr_probe(struct auxiliary_device *auxdev, const struct auxiliary_device_id *id)
@@ -340,7 +363,7 @@ static int intel_plr_probe(struct auxiliary_device *auxdev, const struct auxilia
 
 		plr->die_info[i].base = base;
 		plr->die_info[i].package_id = plat_info->package_id;
-		plr->die_info[i].die_id = i;
+		plr->die_info[i].power_domain_id = plr_power_domain_id(plat_info, i);
 		plr->die_info[i].plr = plr;
 		mutex_init(&plr->die_info[i].lock);
 

@@ -90,30 +90,30 @@ static struct kobj_attribute password_is_password_set = __ATTR_RO(is_enabled);
 static int store_password_instance(struct kobject *kobj, const char *buf,
 				   size_t count, bool is_current)
 {
-	char *buf_cp;
-	int id, ret = 0;
+	char *buf_cp __free(kfree) = kstrdup(buf, GFP_KERNEL);
+	int id, ret;
 
-	buf_cp = kstrdup(buf, GFP_KERNEL);
 	if (!buf_cp)
 		return -ENOMEM;
 
 	ret = hp_enforce_single_line_input(buf_cp, count);
-	if (!ret) {
-		id = get_password_instance_id(kobj);
+	if (ret)
+		return ret;
 
-		if (id >= 0)
-			ret = validate_password_input(id, buf_cp, is_current);
-	}
+	id = get_password_instance_id(kobj);
+	if (id < 0)
+		return id;
 
-	if (!ret) {
-		if (is_current)
-			strscpy(bioscfg_drv.password_data[id].current_password, buf_cp);
-		else
-			strscpy(bioscfg_drv.password_data[id].new_password, buf_cp);
-	}
+	ret = validate_password_input(id, buf_cp, is_current);
+	if (ret)
+		return ret;
 
-	kfree(buf_cp);
-	return ret < 0 ? ret : count;
+	if (is_current)
+		strscpy(bioscfg_drv.password_data[id].current_password, buf_cp);
+	else
+		strscpy(bioscfg_drv.password_data[id].new_password, buf_cp);
+
+	return count;
 }
 
 static ssize_t current_password_store(struct kobject *kobj,

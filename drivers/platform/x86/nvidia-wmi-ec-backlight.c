@@ -5,6 +5,7 @@
 
 #include <linux/acpi.h>
 #include <linux/backlight.h>
+#include <linux/limits.h>
 #include <linux/module.h>
 #include <linux/platform_data/x86/nvidia-wmi-ec-backlight.h>
 #include <linux/types.h>
@@ -28,7 +29,8 @@ MODULE_PARM_DESC(force, "Force loading (disable acpi_backlight=xxx checks");
  *
  * Returns 0 on success, or a negative error number on failure.
  */
-static int wmi_brightness_notify(struct wmi_device *w, enum wmi_brightness_method id, enum wmi_brightness_mode mode, u32 *val)
+static int wmi_brightness_notify(struct wmi_device *w, enum wmi_brightness_method id,
+				 enum wmi_brightness_mode mode, int *val)
 {
 	struct wmi_brightness_args args = {
 		.mode = mode,
@@ -53,8 +55,11 @@ static int wmi_brightness_notify(struct wmi_device *w, enum wmi_brightness_metho
 		return -EIO;
 	}
 
-	if (mode != WMI_BRIGHTNESS_MODE_SET)
+	if (mode != WMI_BRIGHTNESS_MODE_SET) {
+		if (args.ret > INT_MAX)
+			return -ERANGE;
 		*val = args.ret;
+	}
 
 	return 0;
 }
@@ -68,18 +73,29 @@ static int nvidia_wmi_ec_backlight_update_status(struct backlight_device *bd)
 			             &bd->props.brightness);
 }
 
-static int nvidia_wmi_ec_backlight_get_brightness(struct backlight_device *bd)
+static int read_brightness(struct wmi_device *wdev, int max_brightness)
 {
-	struct wmi_device *wdev = bl_get_data(bd);
-	u32 level;
+	int level;
 	int ret;
 
 	ret = wmi_brightness_notify(wdev, WMI_BRIGHTNESS_METHOD_LEVEL,
 	                            WMI_BRIGHTNESS_MODE_GET, &level);
-	if (ret < 0)
+	if (ret)
 		return ret;
 
+	if (level > max_brightness) {
+		dev_warn_once(&wdev->dev, "Clamping brightness %d to %d\n", level, max_brightness);
+		return max_brightness;
+	}
+
 	return level;
+}
+
+static int nvidia_wmi_ec_backlight_get_brightness(struct backlight_device *bd)
+{
+	struct wmi_device *wdev = bl_get_data(bd);
+
+	return read_brightness(wdev, bd->props.max_brightness);
 }
 
 static const struct backlight_ops nvidia_wmi_ec_backlight_ops = {
@@ -91,7 +107,7 @@ static int nvidia_wmi_ec_backlight_probe(struct wmi_device *wdev, const void *ct
 {
 	struct backlight_properties props = {};
 	struct backlight_device *bdev;
-	int ret;
+	int brightness, ret;
 
 	/* drivers/acpi/video_detect.c also checks that SOURCE == EC */
 	if (!force && acpi_video_get_backlight_type() != acpi_backlight_nvidia_wmi_ec)
@@ -109,10 +125,11 @@ static int nvidia_wmi_ec_backlight_probe(struct wmi_device *wdev, const void *ct
 	if (ret)
 		return ret;
 
-	ret = wmi_brightness_notify(wdev, WMI_BRIGHTNESS_METHOD_LEVEL,
-	                           WMI_BRIGHTNESS_MODE_GET, &props.brightness);
-	if (ret)
-		return ret;
+	brightness = read_brightness(wdev, props.max_brightness);
+	if (brightness < 0)
+		return brightness;
+
+	props.brightness = brightness;
 
 	bdev = devm_backlight_device_register(&wdev->dev,
 	                                      "nvidia_wmi_ec_backlight",

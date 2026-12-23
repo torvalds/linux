@@ -16,7 +16,7 @@
 #define TOTAL_DATA 4
 
 /**
- * Structure wwan_device_mode_info - device mode information
+ * struct wwan_device_mode_info - device mode information
  * Holds the data that needs to be passed to userspace.
  * The data is updated from the BIOS sensor information.
  * @device_mode: Specific mode of the device
@@ -32,7 +32,7 @@ struct wwan_device_mode_info {
 };
 
 /**
- * Structure wwan_device_mode_configuration - device configuration
+ * struct wwan_device_mode_configuration - device configuration
  * Holds the data that is configured and obtained on probe event.
  * The data is updated from the BIOS sensor information.
  * @version: Mode configuration version
@@ -46,7 +46,7 @@ struct wwan_device_mode_configuration {
 };
 
 /**
- * Structure wwan_supported_info - userspace datastore
+ * struct wwan_supported_info - userspace datastore
  * Holds the data that is obtained from userspace
  * The data is updated from the userspace and send value back in the
  * structure format that is mentioned here.
@@ -61,7 +61,7 @@ struct wwan_supported_info {
 };
 
 /**
- * Structure wwan_sar_context - context of SAR
+ * struct wwan_sar_context - context of SAR
  * Holds the complete context as long as the driver is in existence
  * The context holds instance of the data used for different cases.
  * @guid: Group id
@@ -69,7 +69,6 @@ struct wwan_supported_info {
  * @reg_value: regulatory value
  * Regulatory 0: FCC, 1: CE, 2: ISED
  * @sar_device: platform_device type
- * @sar_kobject: kobject for sysfs
  * @supported_data: wwan_supported_info struct
  * @sar_data: wwan_device_mode_info struct
  * @config_data: wwan_device_mode_configuration array struct

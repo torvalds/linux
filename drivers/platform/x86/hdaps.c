@@ -435,8 +435,10 @@ static ssize_t hdaps_invert_store(struct device *dev,
 	    invert < 0 || invert > HDAPS_BOTH_AXES)
 		return -EINVAL;
 
+	mutex_lock(&hdaps_mtx);
 	hdaps_invert = invert;
 	hdaps_calibrate();
+	mutex_unlock(&hdaps_mtx);
 
 	return count;
 }

@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -47,13 +48,13 @@ static void pmf_print_features(uint32_t flags)
 		printf("  [%c] %s\n", (flags & (1U << i)) ? 'x' : ' ', feature_names[i]);
 }
 
-/* Print BIOS parameters */
-static void pmf_print_bios_params(const char *type, const __u32 *params)
+/* Print BIOS parameters, numbered from first */
+static void pmf_print_bios_params(const char *type, const __u32 *params, int first)
 {
 	int i;
 
 	for (i = 0; i < AMD_PMF_BIOS_PARAMS_MAX; i++)
-		printf("  Custom BIOS %s%d: %u\n", type, i + 1, params[i]);
+		printf("  Custom BIOS %s%d: %u\n", type, first + i, params[i]);
 }
 
 /* Open the PMF device */
@@ -113,9 +114,13 @@ static void pmf_print_info(const struct amd_pmf_info *info)
 
 	/* BIOS parameters */
 	printf("\nCustom BIOS Input Parameters:\n");
-	pmf_print_bios_params("Input", info->bios_input);
+	pmf_print_bios_params("Input", info->bios_input, 1);
+	/* Older kernels do not fill inputs 11-20 */
+	if (info->size >= offsetof(struct amd_pmf_info, bios_input_ext) +
+			  sizeof(info->bios_input_ext))
+		pmf_print_bios_params("Input", info->bios_input_ext, AMD_PMF_BIOS_PARAMS_MAX + 1);
 	printf("\nCustom BIOS Output Parameters:\n");
-	pmf_print_bios_params("Output", info->bios_output);
+	pmf_print_bios_params("Output", info->bios_output, 1);
 
 	printf("\n=================================================\n");
 }

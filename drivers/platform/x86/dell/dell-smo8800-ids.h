@@ -8,7 +8,7 @@
 #ifndef _DELL_SMO8800_IDS_H_
 #define _DELL_SMO8800_IDS_H_
 
-#include <linux/mod_devicetable.h>
+#include <linux/device-id/acpi.h>
 #include <linux/module.h>
 
 static const struct acpi_device_id smo8800_ids[] = {

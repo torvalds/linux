@@ -113,12 +113,13 @@ config EC_LENOVO_YOGA_SLIM7X_GEN11
 	depends on HWMON
 	select NEW_LEDS
 	select LEDS_CLASS
+	select SND_CTL_LED if SND
 	help
 	  Say Y here to enable the EC driver for the (Snapdragon X2 Elite,
 	  glymur-based) Lenovo Yoga Slim 7x Gen 11 laptop. The EC provides
 	  thermistors and CPU fan speed as hwmon channels, the keyboard
-	  backlight as an LED, Fn-lock as a sysfs attribute, and the mic-mute
-	  and airplane-mode keys.
+	  backlight and the mic-mute indicator as LEDs, Fn-lock as a sysfs
+	  attribute, and the mic-mute and airplane-mode keys.
 
 	  This is the Gen 11 (glymur) machine specifically. Its EC is a Compal
 	  design at i2c address 0x70 and speaks a different protocol from the

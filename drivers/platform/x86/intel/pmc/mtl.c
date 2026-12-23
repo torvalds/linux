@@ -981,6 +981,16 @@ static void mtl_d3_fixup(void)
 	pmc_core_set_device_d3(MTL_VPU_PCI_DEV);
 }
 
+static void mtl_suspend(struct pmc_dev *pmcdev)
+{
+	/*
+	 * A runtime resume of a driverless device leaves it in D0, so put
+	 * the devices back in D3 before entering s2idle.
+	 */
+	mtl_d3_fixup();
+	cnl_suspend(pmcdev);
+}
+
 static int mtl_resume(struct pmc_dev *pmcdev)
 {
 	mtl_d3_fixup();
@@ -1002,7 +1012,7 @@ struct pmc_dev_info mtl_pmc_dev = {
 	.regmap_list = mtl_pmc_info_list,
 	.map = &mtl_socm_reg_map,
 	.sub_req_show = &pmc_core_substate_req_regs_fops,
-	.suspend = cnl_suspend,
+	.suspend = mtl_suspend,
 	.resume = mtl_resume,
 	.init = mtl_core_init,
 	.sub_req = pmc_core_pmt_get_lpm_req,

@@ -26,7 +26,7 @@
  * application they're hardcoded
  */
 static const char *ioctl_devfs = "/dev/wmi/dell-smbios";
-static const char *token_sysfs =
+static const char token_sysfs[] =
 			"/sys/bus/platform/devices/dell-smbios.0/tokens";
 
 static void show_buffer(struct dell_wmi_smbios_buffer *buffer)
@@ -52,15 +52,16 @@ static int run_wmi_smbios_cmd(struct dell_wmi_smbios_buffer *buffer)
 
 static int find_token(__u16 token, __u16 *location, __u16 *value)
 {
-	char location_sysfs[60];
-	char value_sysfs[57];
+	char location_sysfs[sizeof(token_sysfs) + sizeof("/XXXX_location")];
+	char value_sysfs[sizeof(token_sysfs) + sizeof("/XXXX_value")];
 	char buf[4096];
 	FILE *f;
 	int ret;
 
-	ret = sprintf(value_sysfs, "%s/%04x_value", token_sysfs, token);
-	if (ret < 0) {
-		printf("sprintf value failed\n");
+	ret = snprintf(value_sysfs, sizeof(value_sysfs),
+		      "%s/%04x_value", token_sysfs, token);
+	if (ret < 0 || ret >= sizeof(value_sysfs)) {
+		printf("snprintf value failed\n");
 		return 2;
 	}
 	f = fopen(value_sysfs, "rb");
@@ -72,9 +73,10 @@ static int find_token(__u16 token, __u16 *location, __u16 *value)
 	fclose(f);
 	*value = (__u16) strtol(buf, NULL, 16);
 
-	ret = sprintf(location_sysfs, "%s/%04x_location", token_sysfs, token);
-	if (ret < 0) {
-		printf("sprintf location failed\n");
+	ret = snprintf(location_sysfs, sizeof(location_sysfs),
+		      "%s/%04x_location", token_sysfs, token);
+	if (ret < 0 || ret >= sizeof(location_sysfs)) {
+		printf("snprintf location failed\n");
 		return 1;
 	}
 	f = fopen(location_sysfs, "rb");

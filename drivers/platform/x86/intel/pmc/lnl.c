@@ -559,6 +559,16 @@ static void lnl_d3_fixup(void)
 	pmc_core_set_device_d3(LNL_NPU_PCI_DEV);
 }
 
+static void lnl_suspend(struct pmc_dev *pmcdev)
+{
+	/*
+	 * A runtime resume of a driverless device leaves it in D0, so put
+	 * the devices back in D3 before entering s2idle.
+	 */
+	lnl_d3_fixup();
+	cnl_suspend(pmcdev);
+}
+
 static int lnl_resume(struct pmc_dev *pmcdev)
 {
 	lnl_d3_fixup();
@@ -578,7 +588,7 @@ struct pmc_dev_info lnl_pmc_dev = {
 	.regmap_list = lnl_pmc_info_list,
 	.map = &lnl_socm_reg_map,
 	.sub_req_show = &pmc_core_substate_req_regs_fops,
-	.suspend = cnl_suspend,
+	.suspend = lnl_suspend,
 	.resume = lnl_resume,
 	.init = lnl_core_init,
 	.sub_req = pmc_core_pmt_get_lpm_req,

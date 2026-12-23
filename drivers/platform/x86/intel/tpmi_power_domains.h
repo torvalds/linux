@@ -10,6 +10,8 @@
 
 #include <linux/cpumask.h>
 
+#define MAX_POWER_DOMAINS	8
+
 int tpmi_get_linux_cpu_number(int package_id, int die_id, int punit_core_id);
 int tpmi_get_punit_core_number(int cpu_no);
 int tpmi_get_power_domain_id(int cpu_no);

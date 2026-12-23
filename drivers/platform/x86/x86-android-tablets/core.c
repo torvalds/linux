@@ -224,11 +224,15 @@ static __init int x86_instantiate_i2c_client(const struct x86_dev_info *dev_info
 	}
 
 	i2c_clients[idx] = i2c_new_client_device(adap, &board_info);
-	put_device(&adap->dev);
-	if (IS_ERR(i2c_clients[idx]))
-		return dev_err_probe(&adap->dev, PTR_ERR(i2c_clients[idx]),
-				      "creating I2C-client %d\n", idx);
+	if (IS_ERR(i2c_clients[idx])) {
+		int ret = dev_err_probe(&adap->dev, PTR_ERR(i2c_clients[idx]),
+					"creating I2C-client %d\n", idx);
 
+		put_device(&adap->dev);
+		return ret;
+	}
+
+	put_device(&adap->dev);
 	return 0;
 }
 

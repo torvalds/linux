@@ -3,20 +3,26 @@
  * lenovo-ymc.c - Lenovo Yoga Mode Control driver
  *
  * Copyright © 2022 Gergo Koteles <soyer@irl.hu>
+ * Copyright © 2026 Rong Zhang <i@rong.moe>
  */
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
-#include <linux/acpi.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/cleanup.h>
+#include <linux/container_of.h>
 #include <linux/dmi.h>
 #include <linux/input.h>
 #include <linux/input/sparse-keymap.h>
+#include <linux/mutex.h>
+#include <linux/notifier.h>
+#include <linux/pm.h>
 #include <linux/wmi.h>
 #include "ideapad-laptop.h"
+#include "wmi-events.h"
+#include "wmi-helpers.h"
 
-#define LENOVO_YMC_EVENT_GUID	"06129D99-6083-4164-81AD-F092F9D773A6"
 #define LENOVO_YMC_QUERY_GUID	"09B0EE6E-C3FD-4243-8DA1-7911FF80BB8C"
 
 #define LENOVO_YMC_QUERY_INSTANCE 0
@@ -59,63 +65,69 @@ static const struct dmi_system_id allowed_chasis_types_dmi_table[] = {
 };
 
 struct lenovo_ymc_private {
+	struct wmi_device *wdev;
 	struct input_dev *input_dev;
+	struct mutex mutex; /* Protects event handling. */
+	struct notifier_block nb;
 };
 
 static const struct key_entry lenovo_ymc_keymap[] = {
 	/* Ignore the uninitialized state */
-	{ KE_IGNORE, 0x00 },
-	/* Laptop */
-	{ KE_SW, 0x01, { .sw = { SW_TABLET_MODE, 0 } } },
-	/* Tablet */
-	{ KE_SW, 0x02, { .sw = { SW_TABLET_MODE, 1 } } },
-	/* Drawing Board */
-	{ KE_SW, 0x03, { .sw = { SW_TABLET_MODE, 1 } } },
-	/* Tent */
-	{ KE_SW, 0x04, { .sw = { SW_TABLET_MODE, 1 } } },
+	{ KE_IGNORE,	YMC_POSTURE_UNKNOWN },
+	{ KE_SW,	YMC_POSTURE_LAPTOP,		{ .sw = { SW_TABLET_MODE, 0 } } },
+	{ KE_SW,	YMC_POSTURE_TABLET,		{ .sw = { SW_TABLET_MODE, 1 } } },
+	{ KE_SW,	YMC_POSTURE_DRAWING_BOARD,	{ .sw = { SW_TABLET_MODE, 1 } } },
+	{ KE_SW,	YMC_POSTURE_TENT,		{ .sw = { SW_TABLET_MODE, 1 } } },
 	{ KE_END },
 };
 
-static void lenovo_ymc_notify(struct wmi_device *wdev, union acpi_object *data)
+static void lenovo_ymc_refresh(struct lenovo_ymc_private *priv, u32 code)
 {
-	struct lenovo_ymc_private *priv = dev_get_drvdata(&wdev->dev);
-	u32 input_val = 0;
-	struct acpi_buffer input = { sizeof(input_val), &input_val };
-	struct acpi_buffer output = { ACPI_ALLOCATE_BUFFER, NULL };
-	union acpi_object *obj;
-	acpi_status status;
-	int code;
+	struct wmi_device *wdev = priv->wdev;
+	u32 input = 0, output;
+	int ret;
 
-	status = wmi_evaluate_method(LENOVO_YMC_QUERY_GUID,
-				LENOVO_YMC_QUERY_INSTANCE,
-				LENOVO_YMC_QUERY_METHOD,
-				&input, &output);
+	guard(mutex)(&priv->mutex);
 
-	if (ACPI_FAILURE(status)) {
-		dev_warn(&wdev->dev,
-			"Failed to evaluate query method: %s\n",
-			acpi_format_exception(status));
-		return;
-	}
-
-	obj = output.pointer;
-
-	if (obj->type != ACPI_TYPE_INTEGER) {
-		dev_warn(&wdev->dev,
-			"WMI event data is not an integer\n");
-		goto free_obj;
-	}
+	ret = lwmi_dev_evaluate_int(wdev, LENOVO_YMC_QUERY_INSTANCE, LENOVO_YMC_QUERY_METHOD,
+				    (unsigned char *)&input, sizeof(input), &output);
+	if (ret)
+		dev_warn(&wdev->dev, "Failed to invoke query method: %d\n", ret);
+	else
+		code = output;
 
 	/* strip upper bits (e.g. 0x50000) on newer devices */
-	code = FIELD_GET(LENOVO_YMC_STATE_MASK, obj->integer.value);
+	code = FIELD_GET(LENOVO_YMC_STATE_MASK, code);
 
 	if (!sparse_keymap_report_event(priv->input_dev, code, 1, true))
 		dev_warn(&wdev->dev, "Unknown key %d pressed\n", code);
 
-free_obj:
-	kfree(obj);
 	ideapad_laptop_call_notifier(IDEAPAD_LAPTOP_YMC_EVENT, &code);
 }
+
+static int lenovo_ymc_notify(struct notifier_block *nb, unsigned long action, void *data)
+{
+	struct lenovo_ymc_private *priv = container_of(nb, struct lenovo_ymc_private, nb);
+	const u32 *p = data;
+
+	switch (action) {
+	case LWMI_EVENT_YOGA_MODE_CHANGE:
+		lenovo_ymc_refresh(priv, *p);
+		return NOTIFY_OK;
+	default:
+		return NOTIFY_DONE;
+	}
+}
+
+static int lenovo_ymc_resume(struct device *dev)
+{
+	struct lenovo_ymc_private *priv = dev_get_drvdata(dev);
+
+	lenovo_ymc_refresh(priv, YMC_POSTURE_UNKNOWN);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(lenovo_ymc_pm_ops, NULL, lenovo_ymc_resume);
 
 static int lenovo_ymc_probe(struct wmi_device *wdev, const void *ctx)
 {
@@ -141,8 +153,12 @@ static int lenovo_ymc_probe(struct wmi_device *wdev, const void *ctx)
 	if (!input_dev)
 		return -ENOMEM;
 
+	err = devm_mutex_init(&wdev->dev, &priv->mutex);
+	if (err)
+		return err;
+
 	input_dev->name = "Lenovo Yoga Tablet Mode Control switch";
-	input_dev->phys = LENOVO_YMC_EVENT_GUID "/input0";
+	input_dev->phys = LENOVO_YMC_QUERY_GUID "/input0";
 	input_dev->id.bustype = BUS_HOST;
 	input_dev->dev.parent = &wdev->dev;
 	err = sparse_keymap_setup(input_dev, lenovo_ymc_keymap, NULL);
@@ -159,16 +175,24 @@ static int lenovo_ymc_probe(struct wmi_device *wdev, const void *ctx)
 		return err;
 	}
 
+	priv->wdev = wdev;
 	priv->input_dev = input_dev;
+	priv->nb.notifier_call = lenovo_ymc_notify;
 	dev_set_drvdata(&wdev->dev, priv);
 
+	err = devm_lwmi_events_register_notifier(&wdev->dev, &priv->nb);
+	if (err) {
+		dev_err(&wdev->dev, "Could not register YMC events notifier: %d\n", err);
+		return err;
+	}
+
 	/* Report the state for the first time on probe */
-	lenovo_ymc_notify(wdev, NULL);
+	lenovo_ymc_refresh(priv, YMC_POSTURE_UNKNOWN);
 	return 0;
 }
 
 static const struct wmi_device_id lenovo_ymc_wmi_id_table[] = {
-	{ .guid_string = LENOVO_YMC_EVENT_GUID },
+	{ .guid_string = LENOVO_YMC_QUERY_GUID },
 	{ }
 };
 MODULE_DEVICE_TABLE(wmi, lenovo_ymc_wmi_id_table);
@@ -176,16 +200,20 @@ MODULE_DEVICE_TABLE(wmi, lenovo_ymc_wmi_id_table);
 static struct wmi_driver lenovo_ymc_driver = {
 	.driver = {
 		.name = "lenovo-ymc",
+		.pm = pm_sleep_ptr(&lenovo_ymc_pm_ops),
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.id_table = lenovo_ymc_wmi_id_table,
-	.min_event_size = sizeof(u32),
 	.probe = lenovo_ymc_probe,
-	.notify = lenovo_ymc_notify,
+	.no_singleton = true,
 };
 
 module_wmi_driver(lenovo_ymc_driver);
 
 MODULE_AUTHOR("Gergo Koteles <soyer@irl.hu>");
+MODULE_AUTHOR("Rong Zhang <i@rong.moe>");
 MODULE_DESCRIPTION("Lenovo Yoga Mode Control driver");
 MODULE_LICENSE("GPL");
 MODULE_IMPORT_NS("IDEAPAD_LAPTOP");
+MODULE_IMPORT_NS("LENOVO_WMI_EVENTS");
+MODULE_IMPORT_NS("LENOVO_WMI_HELPERS");

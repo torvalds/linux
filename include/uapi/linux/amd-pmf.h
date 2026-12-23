@@ -202,6 +202,9 @@ struct amd_pmf_info {
 
 	/* align to 64 bit boundary */
 	__u32 __pad;
+
+	/* Custom BIOS inputs 11-20 (APMF 2.03) */
+	__u32 bios_input_ext[AMD_PMF_BIOS_PARAMS_MAX];
 };
 
 #endif /* _UAPI_LINUX_AMD_PMF_H */

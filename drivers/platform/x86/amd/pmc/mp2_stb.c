@@ -213,10 +213,10 @@ void amd_mp2_stb_deinit(struct amd_pmc_dev *dev)
 		if (mp2->mmio)
 			pci_clear_master(pdev);
 
-		pci_dev_put(pdev);
-
 		if (mp2->devres_gid)
 			devres_release_group(&pdev->dev, mp2->devres_gid);
+
+		pci_dev_put(pdev);
 
 		dev->mp2 = NULL;
 	}

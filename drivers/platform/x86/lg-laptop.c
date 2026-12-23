@@ -32,7 +32,7 @@
 #define LED_DEVICE(_name, max, flag) struct led_classdev _name = { \
 	.name           = __stringify(_name),   \
 	.max_brightness = max,                  \
-	.brightness_set = _name##_set,          \
+	.brightness_set_blocking = _name##_set, \
 	.brightness_get = _name##_get,          \
 	.flags = flag,                          \
 }
@@ -138,6 +138,10 @@ static const struct key_entry wmi_keymap[] = {
 	{ KE_IGNORE,	0x30010001,	{ KEY_UNKNOWN }},
 	/* Change fan mode */
 	{ KE_KEY,	0x30010051,	{ KEY_PERFORMANCE }},
+	/* Super key pressed */
+	{ KE_IGNORE,    0x30020000,     { KEY_LEFTMETA }},
+	/* Super key released */
+	{ KE_IGNORE,    0x30020001,     { KEY_LEFTMETA }},
 	/* Disable camera */
 	{ KE_KEY,	0x40020000,	{ KEY_CAMERA_ACCESS_TOGGLE }},
 	/* Mute microphone */
@@ -599,10 +603,9 @@ static const struct attribute_group dev_attribute_group = {
 	.attrs = dev_attributes,
 };
 
-static void tpad_led_set(struct led_classdev *cdev,
-			 enum led_brightness brightness)
+static int tpad_led_set(struct led_classdev *cdev, enum led_brightness brightness)
 {
-	lg_wmab_set(cdev->dev->parent, WM_TLED, brightness > LED_OFF);
+	return lg_wmab_set(cdev->dev->parent, WM_TLED, brightness > LED_OFF);
 }
 
 static enum led_brightness tpad_led_get(struct led_classdev *cdev)
@@ -612,8 +615,7 @@ static enum led_brightness tpad_led_get(struct led_classdev *cdev)
 
 static LED_DEVICE(tpad_led, 1, 0);
 
-static void kbd_backlight_set(struct led_classdev *cdev,
-			      enum led_brightness brightness)
+static int kbd_backlight_set(struct led_classdev *cdev, enum led_brightness brightness)
 {
 	/* Must always be written */
 	u32 value = KBD_LED_STATUS;
@@ -633,7 +635,7 @@ static void kbd_backlight_set(struct led_classdev *cdev,
 	value |= FIELD_PREP(KBD_LED_BRIGHTNESS_MASK, bright);
 	value |= FIELD_PREP(KBD_LED_MODE_MASK, mode);
 
-	lg_wmab_set(cdev->dev->parent, WM_KEY_LIGHT, value);
+	return lg_wmab_set(cdev->dev->parent, WM_KEY_LIGHT, value);
 }
 
 static enum led_brightness get_kbd_backlight_level(struct device *dev)
@@ -643,10 +645,10 @@ static enum led_brightness get_kbd_backlight_level(struct device *dev)
 
 	ret = lg_wmab_get(dev, WM_KEY_LIGHT, &value);
 	if (ret < 0)
-		return LED_OFF;
+		return ret;
 
 	if (FIELD_GET(KBD_LED_MAGIC_MASK, value) != KBD_LED_MAGIC)
-		return LED_OFF;
+		return -EIO;
 
 	if (FIELD_GET(KBD_LED_MODE_MASK, value) == KBD_LED_MODE_OFF)
 		return LED_OFF;
@@ -705,7 +707,7 @@ static int lg_laptop_get_event_data(acpi_handle handle, u32 value, u32 *data)
 
 static void lg_laptop_handle_input_event(struct input_dev *input_dev, u32 value, u32 data)
 {
-	unsigned int kbd_brightness;
+	int kbd_brightness;
 
 	switch (value) {
 	case LG_NOTIFY_HOTKEY:
@@ -721,6 +723,9 @@ static void lg_laptop_handle_input_event(struct input_dev *input_dev, u32 value,
 				break;
 
 			kbd_brightness = get_kbd_backlight_level(kbd_backlight.dev->parent);
+			if (kbd_brightness < 0)
+				kbd_brightness = LED_OFF;
+
 			led_classdev_notify_brightness_hw_changed(&kbd_backlight, kbd_brightness);
 			break;
 		default:
@@ -823,6 +828,21 @@ static int lg_laptop_input_init(struct device *dev, acpi_handle handle)
 	}
 
 	return 0;
+}
+
+static int lg_laptop_kbd_backlight_init(struct device *dev)
+{
+	int ret;
+
+	/*
+	 * Devices that do not support the keyboard backlight feature
+	 * usually return a error when trying to read the backlight level.
+	 */
+	ret = get_kbd_backlight_level(dev);
+	if (ret < 0)
+		return ret;
+
+	return devm_led_classdev_register(dev, &kbd_backlight);
 }
 
 static acpi_status lg_laptop_address_space_write(struct device *dev, acpi_physical_address address,
@@ -1037,7 +1057,7 @@ static int acpi_probe(struct platform_device *pdev)
 		battery_limit_use_wmbb = 1;
 
 	/* LEDs are optional */
-	ret = devm_led_classdev_register(&pdev->dev, &kbd_backlight);
+	ret = lg_laptop_kbd_backlight_init(&pdev->dev);
 	if (ret < 0)
 		kbd_backlight_available = false;
 	else

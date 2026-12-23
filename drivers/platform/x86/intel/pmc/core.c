@@ -1147,6 +1147,7 @@ static ssize_t pmc_core_lpm_latch_mode_write(struct file *file,
 	struct pmc_dev *pmcdev = s->private;
 	struct pmc *pmc = pmcdev->pmcs[PMC_IDX_MAIN];
 	bool clear = false, c10 = false;
+	bool matched = false;
 	unsigned char buf[8];
 	int mode;
 	u32 reg;
@@ -1165,13 +1166,17 @@ static ssize_t pmc_core_lpm_latch_mode_write(struct file *file,
 	 *	'clear'
 	 */
 	mode = sysfs_match_string(pmc_lpm_modes, buf);
+	if (mode >= 0) {
+		/* Check string matches enabled mode */
+		pmc_for_each_mode(m, pmc) {
+			if (mode == m) {
+				matched = true;
+				break;
+			}
+		}
+	}
 
-	/* Check string matches enabled mode */
-	pmc_for_each_mode(m, pmc)
-		if (mode == m)
-			break;
-
-	if (mode != m || mode < 0) {
+	if (!matched) {
 		if (sysfs_streq(buf, "clear"))
 			clear = true;
 		else if (sysfs_streq(buf, "c10"))
@@ -2051,12 +2056,17 @@ static inline bool pmc_core_is_deepest_pkgc_failed(struct pmc_dev *pmcdev)
 
 static inline bool pmc_core_is_s0ix_failed(struct pmc_dev *pmcdev)
 {
-	u64 s0ix_counter;
+	struct pmc *pmc = pmcdev->pmcs[PMC_IDX_MAIN];
+	u64 s0ix_counter, hw_sleep;
 
-	if (pmc_core_dev_state_get(pmcdev->pmcs[PMC_IDX_MAIN], &s0ix_counter))
+	if (pmc_core_dev_state_get(pmc, &s0ix_counter))
 		return false;
 
-	pm_report_hw_sleep_time((u32)(s0ix_counter - pmcdev->s0ix_counter));
+	/* The 32-bit residency counter can wrap during a long suspend */
+	hw_sleep = s0ix_counter - pmcdev->s0ix_counter;
+	if (s0ix_counter < pmcdev->s0ix_counter)
+		hw_sleep += pmc_core_adjust_slp_s0_step(pmc, 1) << 32;
+	pm_report_hw_sleep_time(hw_sleep);
 
 	if (s0ix_counter == pmcdev->s0ix_counter)
 		return true;

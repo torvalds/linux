@@ -16,6 +16,7 @@ config IDEAPAD_LAPTOP
 	select INPUT_SPARSEKMAP
 	select NEW_LEDS
 	select LEDS_CLASS
+	select LEDS_TRIGGERS
 	help
 	  This is a driver for Lenovo IdeaPad netbooks contains drivers for
 	  rfkill switch, hotkey, fan control and backlight control.
@@ -63,6 +64,8 @@ config LENOVO_YMC
 	depends on INPUT
 	depends on IDEAPAD_LAPTOP
 	select INPUT_SPARSEKMAP
+	select LENOVO_WMI_EVENTS
+	select LENOVO_WMI_HELPERS
 	help
 	  This driver maps the Tablet Mode Control switch to SW_TABLET_MODE input
 	  events for Lenovo Yoga notebooks.
@@ -83,6 +86,7 @@ config THINKPAD_ACPI
 	select NVRAM
 	select NEW_LEDS
 	select LEDS_CLASS
+	select LEDS_TRIGGERS
 	select INPUT_SPARSEKMAP
 	help
 	  This is a driver for the IBM and Lenovo ThinkPad laptops. It adds
@@ -160,6 +164,9 @@ config THINKPAD_ACPI_UNSAFE_LEDS
 	  Users that know what they are doing can enable this option
 	  and the driver will allow control of every LED, including
 	  the ones on the dock stations.
+
+	  This is also configurable via the "unrestricted_leds" module
+	  parameter.
 
 	  Never enable this option on a distribution kernel.
 

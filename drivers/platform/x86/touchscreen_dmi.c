@@ -369,6 +369,20 @@ static const struct ts_dmi_data dexp_ursus_kx210i_data = {
 	.properties	= dexp_ursus_kx210i_props,
 };
 
+static const struct property_entry digma_citi_1804_props[] = {
+	PROPERTY_ENTRY_U32("touchscreen-size-x", 1728),
+	PROPERTY_ENTRY_U32("touchscreen-size-y", 1152),
+	PROPERTY_ENTRY_BOOL("touchscreen-swapped-x-y"),
+	PROPERTY_ENTRY_STRING("firmware-name", "gsl1680-digma-citi-1804.fw"),
+	PROPERTY_ENTRY_BOOL("silead,home-button"),
+	{ }
+};
+
+static const struct ts_dmi_data digma_citi_1804_data = {
+	.acpi_name	= "MSSL1680:00",
+	.properties	= digma_citi_1804_props,
+};
+
 static const struct property_entry digma_citi_e200_props[] = {
 	PROPERTY_ENTRY_U32("touchscreen-size-x", 1980),
 	PROPERTY_ENTRY_U32("touchscreen-size-y", 1500),
@@ -1306,6 +1320,15 @@ const struct dmi_system_id touchscreen_dmi_table[] = {
 		.matches = {
 			DMI_MATCH(DMI_SYS_VENDOR, "INSYDE Corp."),
 			DMI_MATCH(DMI_PRODUCT_NAME, "S107I"),
+		},
+	},
+	{
+		/* Digma CITI 1804 (CS1069EW) */
+		.driver_data = (void *)&digma_citi_1804_data,
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "Digma"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "CITI 1804 CS1069EW"),
+			DMI_MATCH(DMI_BOARD_NAME, "J210Z"),
 		},
 	},
 	{
