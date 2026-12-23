@@ -526,7 +526,7 @@ static void *saved_cmdlines_next(struct seq_file *m, void *v, loff_t *pos)
 
 	for (; ptr < &savedcmd->map_cmdline_to_pid[savedcmd->cmdline_num];
 	     ptr++) {
-		if (*ptr == -1 || *ptr == NO_CMDLINE_MAP)
+		if (*ptr == NO_CMDLINE_MAP)
 			continue;
 
 		return ptr;

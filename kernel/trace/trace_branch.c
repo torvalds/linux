@@ -38,7 +38,7 @@ probe_likely_condition(struct ftrace_likely_data *f, int val, int expect)
 	unsigned int trace_ctx;
 	const char *p;
 
-	if (current->trace_recursion & TRACE_BRANCH_BIT)
+	if (trace_recursion_test(TRACE_BRANCH_BIT))
 		return;
 
 	/*
@@ -52,7 +52,7 @@ probe_likely_condition(struct ftrace_likely_data *f, int val, int expect)
 		return;
 
 	raw_local_irq_save(flags);
-	current->trace_recursion |= TRACE_BRANCH_BIT;
+	trace_recursion_set(TRACE_BRANCH_BIT);
 	if (!tracer_tracing_is_on_cpu(tr, raw_smp_processor_id()))
 		goto out;
 
@@ -80,7 +80,7 @@ probe_likely_condition(struct ftrace_likely_data *f, int val, int expect)
 	trace_buffer_unlock_commit_nostack(buffer, event);
 
  out:
-	current->trace_recursion &= ~TRACE_BRANCH_BIT;
+	trace_recursion_clear(TRACE_BRANCH_BIT);
 	raw_local_irq_restore(flags);
 }
 

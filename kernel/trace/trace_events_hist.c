@@ -249,7 +249,11 @@ static u64 hist_field_dynstring(struct hist_field *hist_field,
 {
 	u32 str_item = *(u32 *)(event + hist_field->field->offset);
 	int str_loc = str_item & 0xffff;
+	int str_len = str_item >> 16;
 	char *addr = (char *)(event + str_loc);
+
+	if (!str_len)
+		return (u64)(unsigned long)"";
 
 	return (u64)(unsigned long)addr;
 }
@@ -1435,7 +1439,7 @@ static int parse_map_size(char *str)
 		goto out;
 	}
 
-	map_bits = ilog2(roundup_pow_of_two(size));
+	map_bits = order_base_2(size);
 	if (map_bits < TRACING_MAP_BITS_MIN ||
 	    map_bits > TRACING_MAP_BITS_MAX)
 		ret = -EINVAL;
@@ -1514,11 +1518,11 @@ static int parse_assignment(struct trace_array *tr,
 			goto out;
 		}
 	} else if (str_has_prefix(str, "name=")) {
-		attrs->name = kstrdup(str, GFP_KERNEL);
-		if (!attrs->name) {
-			ret = -ENOMEM;
-			goto out;
-		}
+		pr_warn("Named histogram triggers are no longer supported\n");
+		pr_warn("  If you actually use them for real work,\n");
+		pr_warn("  report it to linux-trace-kernel@vger.kernel.org\n");
+		ret = -EOPNOTSUPP;
+		goto out;
 	} else if ((len = str_has_prefix(str, "clock="))) {
 		str += len;
 
@@ -4387,9 +4391,14 @@ static u64 hist_field_stack(struct hist_field *hist_field,
 			    struct ring_buffer_event *rbe,
 			    void *event)
 {
+	static const unsigned long empty_stack;
 	u32 str_item = *(u32 *)(event + hist_field->field->offset);
 	int str_loc = str_item & 0xffff;
+	int str_len = str_item >> 16;
 	char *addr = (char *)(event + str_loc);
+
+	if (str_len < sizeof(unsigned long))
+		return (u64)(unsigned long)&empty_stack;
 
 	return (u64)(unsigned long)addr;
 }
@@ -5454,7 +5463,8 @@ static void event_hist_trigger(struct event_trigger_data *data,
 
 				field_contents = hist_fn_call(key_field, elt, buffer, rbe, rec);
 				stack = (unsigned long *)(long)field_contents;
-				n_entries = *stack;
+				n_entries = min_t(unsigned long, *stack,
+						  HIST_STACKTRACE_DEPTH);
 				memcpy(entries, ++stack, n_entries * sizeof(unsigned long));
 			} else {
 				stack_trace_save(entries, HIST_STACKTRACE_DEPTH,
@@ -6704,18 +6714,17 @@ static int hist_register_trigger(char *glob,
 static int hist_trigger_enable(struct event_trigger_data *data,
 			       struct trace_event_file *file)
 {
-	int ret = 0;
+	int ret;
 
 	list_add_tail_rcu(&data->list, &file->triggers);
 
 	update_cond_flag(file);
 
-	/*
-	 * On failure the caller undoes the registration, and
-	 * hist_unregister_trigger() can only find the trigger here.
-	 */
-	if (trace_event_trigger_enable_disable(file, 1) < 0)
-		ret--;
+	ret = trace_event_trigger_enable_disable(file, 1);
+	if (ret < 0) {
+		list_del_rcu(&data->list);
+		update_cond_flag(file);
+	}
 
 	return ret;
 }
@@ -7004,8 +7013,11 @@ static int event_hist_trigger_parse(struct event_command *cmd_ops,
 
 	return ret;
  out_unreg:
-	event_trigger_unregister(cmd_ops, file, glob+1, trigger_data);
-	/* The unregister frees trigger_data, skip out_free */
+	hist_data = trigger_data->private_data;
+	if (hist_data->enable_timestamps)
+		tracing_set_filter_buffering(file->tr, false);
+	if (trigger_data->cmd_ops->free)
+		trigger_data->cmd_ops->free(trigger_data);
 	goto out;
  out_free:
 	remove_hist_vars(hist_data);
