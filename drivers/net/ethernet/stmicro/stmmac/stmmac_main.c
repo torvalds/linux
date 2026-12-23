@@ -7696,11 +7696,7 @@ static int stmmac_hw_init(struct stmmac_priv *priv)
 					ilog2(priv->hw->multicast_filter_bins);
 		}
 
-		/* TXCOE doesn't work in thresh DMA mode */
-		if (priv->plat->force_thresh_dma_mode)
-			priv->plat->tx_coe = false;
-		else
-			priv->plat->tx_coe = priv->dma_cap.tx_coe;
+		priv->plat->tx_coe = priv->dma_cap.tx_coe;
 
 		/* In case of GMAC4 rx_coe is from HW cap register. */
 		priv->plat->rx_coe = priv->dma_cap.rx_coe;
@@ -7714,6 +7710,10 @@ static int stmmac_hw_init(struct stmmac_priv *priv)
 	} else {
 		dev_info(priv->device, "No HW DMA feature register supported\n");
 	}
+
+	/* TXCOE doesn't work in thresh DMA mode */
+	if (priv->plat->force_thresh_dma_mode)
+		priv->plat->tx_coe = false;
 
 	if (priv->plat->rx_coe) {
 		priv->hw->rx_csum = priv->plat->rx_coe;
