@@ -125,6 +125,30 @@ static void __init test_bitfields_variables(struct kunit *context)
 	CHECK(u64, 0x0000001f8000000ull);
 }
 
+#define CHECK_FIT(mask, val, res) do {					\
+		bool fit = FIELD_FIT(mask, val);			\
+									\
+		KUNIT_EXPECT_EQ_MSG(context, fit, res,			\
+				    "FIELD_FIT(%s, %s)", #mask, #val);	\
+	} while (0)
+
+static void __init test_bitfields_fit(struct kunit *context)
+{
+	s32 big = BIT(24), neg = -1, min = S32_MIN;
+	u32 three = 3, four = 4;
+
+	CHECK_FIT((u32)0x00000300, three, true);
+	CHECK_FIT((u32)0x00000300, four, false);
+	CHECK_FIT((u32)0x00000300, neg, false);
+	/* These must not pass by having their high bits shifted out */
+	CHECK_FIT((u32)0x00000300, big, false);
+	CHECK_FIT((u32)0x00000300, min, false);
+	CHECK_FIT((u32)0xf0000000, big, false);
+
+	CHECK_FIT(GENMASK(9, 8), big, false);
+	CHECK_FIT(GENMASK(9, 8), min, false);
+}
+
 #ifdef TEST_BITFIELD_COMPILE
 static void __init test_bitfields_compile(struct kunit *context)
 {
@@ -140,6 +164,7 @@ static void __init test_bitfields_compile(struct kunit *context)
 static struct kunit_case __refdata bitfields_test_cases[] = {
 	KUNIT_CASE(test_bitfields_constants),
 	KUNIT_CASE(test_bitfields_variables),
+	KUNIT_CASE(test_bitfields_fit),
 	{}
 };
 
