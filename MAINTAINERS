@@ -15672,13 +15672,14 @@ N:	litex
 
 LIVE PATCHING
 M:	Josh Poimboeuf <jpoimboe@kernel.org>
-M:	Miroslav Benes <mbenes@suse.cz>
+M:	Miroslav Benes <mbenes@kernel.org>
 M:	Petr Mladek <pmladek@suse.com>
 M:	Joe Lawrence <joe.lawrence@redhat.com>
 M:	Song Liu <song@kernel.org>
 L:	live-patching@vger.kernel.org
 S:	Maintained
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/livepatching/livepatching.git
+F:	Documentation/ABI/removed/sysfs-kernel-livepatch
 F:	Documentation/ABI/testing/sysfs-kernel-livepatch
 F:	Documentation/livepatch/
 F:	arch/powerpc/include/asm/livepatch.h
