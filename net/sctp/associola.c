@@ -336,6 +336,13 @@ void sctp_association_free(struct sctp_association *asoc)
 	 */
 	asoc->base.dead = true;
 
+	/* Waiters in sctp_wait_for_sndbuf() and sctp_wait_for_connect()
+	 * sleep exclusively on asoc->wait.  The asoc is no longer on
+	 * ep->asocs, so sctp_write_space() will never reach them: wake
+	 * them all so they see base.dead.
+	 */
+	wake_up_interruptible_all(&asoc->wait);
+
 	/* Dispose of any data lying around in the outqueue. */
 	sctp_outq_free(&asoc->outqueue);
 
