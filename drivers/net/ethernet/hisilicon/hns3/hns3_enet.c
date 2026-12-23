@@ -1430,7 +1430,8 @@ static int hns3_set_l4_csum_length(struct sk_buff *skb, union l4_hdr_info l4,
 		break;
 	case IPPROTO_UDP:
 		if (hns3_tunnel_csum_bug(skb)) {
-			int ret = skb_put_padto(skb, HNS3_MIN_TUN_PKT_LEN);
+			int ret = __skb_put_padto(skb, HNS3_MIN_TUN_PKT_LEN,
+						  false);
 
 			return ret ? ret : skb_checksum_help(skb);
 		}
