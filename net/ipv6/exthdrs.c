@@ -619,10 +619,15 @@ looped_back:
 
 	skb_push(skb, chdr_len);
 	skb_reset_network_header(skb);
-	skb_mac_header_rebuild(skb);
 	skb_set_transport_header(skb, nhlen);
 
-	memmove(ipv6_hdr(skb), oldhdr, nhlen);
+	if (ipv6_hdr(skb) < oldhdr) {
+		skb_mac_header_rebuild(skb);
+		memmove(ipv6_hdr(skb), oldhdr, nhlen);
+	} else {
+		memmove(ipv6_hdr(skb), oldhdr, nhlen);
+		skb_mac_header_rebuild(skb);
+	}
 	memcpy(skb_transport_header(skb), chdr, (chdr->hdrlen + 1) << 3);
 
 	ipv6_hdr(skb)->daddr = addr;
