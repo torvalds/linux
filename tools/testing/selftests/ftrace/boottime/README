@@ -45,7 +45,6 @@ Additional feature-specific config options enable respective testcases:
 - `CONFIG_EPROBE_EVENTS=y` (for eprobe tests)
 - `CONFIG_FPROBE_EVENTS=y` (for fprobe and tracepoint probe tests)
 - `CONFIG_FUNCTION_TRACER=y` (for tracer options)
-- `CONFIG_RESERVE_MEM=y` (for persistent ring buffer tests)
 
 Usage
 -----

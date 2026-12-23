@@ -25,6 +25,12 @@ if ! lsmod | grep -q trace_events_sample; then
   modprobe trace-events-sample || exit_unresolved
 fi
 
+# The sample_timer_cb() probes need the BTF of the module
+SAMPLE_BTF=
+if [ -e /sys/kernel/btf/trace_events_sample ] ; then
+  SAMPLE_BTF=yes
+fi
+
 if [ "$FPROBES" ] ; then
   # 1. Test basic typecast on fprobe
   echo 'f:fpevent1 vfs_read name=(file)file->f_path.dentry->d_name.name:string' >> dynamic_events
@@ -42,8 +48,10 @@ if [ "$FPROBES" ] ; then
   echo 'f:fpevent8 vfs_read pid=(task_struct,group_leader)$current->pid' >> dynamic_events
 
   # Test this_cpu_read and this_cpu_ptr on fprobe
-  echo 'f:fpevent9 sample_timer_cb name=(foo_timer_data,timer)t->name:string count=this_cpu_read((foo_timer_data,timer)t->counter)' >> dynamic_events
-  echo 'f:fpevent10 sample_timer_cb ptr=this_cpu_ptr((foo_timer_data,timer)t->counter)' >> dynamic_events
+  if [ "$SAMPLE_BTF" ] ; then
+    echo 'f:fpevent9 sample_timer_cb name=(foo_timer_data,timer)t->name:string count=this_cpu_read((foo_timer_data,timer)t->counter)' >> dynamic_events
+    echo 'f:fpevent10 sample_timer_cb ptr=this_cpu_ptr((foo_timer_data,timer)t->counter)' >> dynamic_events
+  fi
 fi
 
 if [ "$KPROBES" ] ; then
@@ -63,8 +71,10 @@ if [ "$KPROBES" ] ; then
   echo 'p:kpevent8 vfs_read pid=(task_struct,group_leader)$current->pid' >> dynamic_events
 
   # Test this_cpu_read and this_cpu_ptr on kprobe
-  echo 'p:kpevent9 sample_timer_cb name=(foo_timer_data,timer)t->name:string count=this_cpu_read((foo_timer_data,timer)t->counter)' >> dynamic_events
-  echo 'p:kpevent10 sample_timer_cb ptr=this_cpu_ptr((foo_timer_data,timer)t->counter)' >> dynamic_events
+  if [ "$SAMPLE_BTF" ] ; then
+    echo 'p:kpevent9 sample_timer_cb name=(foo_timer_data,timer)t->name:string count=this_cpu_read((foo_timer_data,timer)t->counter)' >> dynamic_events
+    echo 'p:kpevent10 sample_timer_cb ptr=this_cpu_ptr((foo_timer_data,timer)t->counter)' >> dynamic_events
+  fi
 fi
 
 # Verify the events exist in dynamic_events
@@ -77,7 +87,7 @@ if [ "$FPROBES" ] ; then
   grep -q "fpevent6 " dynamic_events
   grep -q "fpevent7 " dynamic_events
   grep -q "fpevent8 " dynamic_events
-  if lsmod | grep -q trace_events_sample; then
+  if [ "$SAMPLE_BTF" ] ; then
     grep -q "fpevent9 " dynamic_events
     grep -q "fpevent10 " dynamic_events
   fi
@@ -92,7 +102,7 @@ if [ "$KPROBES" ] ; then
   grep -q "kpevent6 " dynamic_events
   grep -q "kpevent7 " dynamic_events
   grep -q "kpevent8 " dynamic_events
-  if lsmod | grep -q trace_events_sample; then
+  if [ "$SAMPLE_BTF" ] ; then
     grep -q "kpevent9 " dynamic_events
     grep -q "kpevent10 " dynamic_events
   fi

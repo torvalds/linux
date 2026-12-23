@@ -8,6 +8,9 @@ if ! lsmod | grep -q trace_events_sample; then
   modprobe trace-events-sample || exit_unresolved
 fi
 
+# The typecast below needs the BTF of the module
+[ -e /sys/kernel/btf/trace_events_sample ] || exit_unsupported
+
 echo 0 > events/enable
 echo > dynamic_events
 
