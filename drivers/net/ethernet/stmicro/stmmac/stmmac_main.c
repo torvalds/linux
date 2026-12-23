@@ -4928,8 +4928,8 @@ static bool stmmac_has_ip_ethertype(struct stmmac_priv *priv,
 	proto = vlan_get_protocol_offset_inline(skb, h_proto,
 						skb_mac_offset(skb), &depth);
 
-	max_l2_hlen = xmit || stmmac_rx_8021q_offload(priv) ? ETH_HLEN
-							    : VLAN_ETH_HLEN;
+	max_l2_hlen = xmit || dwmac_is_xmac(priv->plat->core_type)
+		      ? ETH_HLEN : VLAN_ETH_HLEN;
 	return depth <= max_l2_hlen &&
 	       (proto == htons(ETH_P_IP) || proto == htons(ETH_P_IPV6));
 }
