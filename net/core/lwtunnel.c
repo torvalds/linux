@@ -445,6 +445,11 @@ int lwtunnel_input(struct sk_buff *skb)
 		goto drop;
 	}
 
+	if (unlikely(skb_headroom(skb) > SKB_MAX_RX_HEADROOM)) {
+		kfree_skb_reason(skb, SKB_DROP_REASON_SKB_RX_HEADROOM);
+		return -EINVAL;
+	}
+
 	dst = skb_dst(skb);
 	if (!dst) {
 		ret = -EINVAL;
