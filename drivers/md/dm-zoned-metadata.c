@@ -974,7 +974,7 @@ static int dmz_check_sb(struct dmz_metadata *zmd, struct dmz_sb *dsb,
 {
 	struct dmz_super *sb = dsb->sb;
 	struct dmz_dev *dev = dsb->dev;
-	unsigned int nr_meta_zones, nr_data_zones;
+	unsigned int nr_meta_zones, nr_data_zones, i;
 	u32 crc, stored_crc;
 	u64 gen, sb_block;
 
@@ -1059,6 +1059,27 @@ static int dmz_check_sb(struct dmz_metadata *zmd, struct dmz_sb *dsb,
 		return -ENXIO;
 	}
 
+	/* The secondary set immediately follows the primary set */
+	if (dsb == &zmd->sb[1] &&
+	    dsb->zone->id != zmd->sb[0].zone->id + nr_meta_zones) {
+		dmz_dev_err(dev, "Invalid secondary superblock zone %u",
+			    dsb->zone->id);
+		return -ENXIO;
+	}
+
+	for (i = 0; i < nr_meta_zones << 1; i++) {
+		struct dm_zone *zone = dmz_get(zmd, zmd->sb[0].zone->id + i);
+
+		if (!zone || zone->dev != dev) {
+			dmz_dev_err(dev, "metadata zone %u not present", i);
+			return -ENXIO;
+		}
+		if (!dmz_is_rnd(zone) && !dmz_is_cache(zone)) {
+			dmz_dev_err(dev, "metadata zone %u is not random", i);
+			return -ENXIO;
+		}
+	}
+
 	if (!le32_to_cpu(sb->nr_reserved_seq) ||
 	    le32_to_cpu(sb->nr_reserved_seq) >= (zmd->nr_useable_zones - nr_meta_zones)) {
 		dmz_dev_err(dev, "Invalid number of reserved sequential zones");
@@ -1104,10 +1125,11 @@ static int dmz_read_sb(struct dmz_metadata *zmd, struct dmz_sb *sb, int set)
  */
 static int dmz_lookup_secondary_sb(struct dmz_metadata *zmd)
 {
-	unsigned int zone_nr_blocks = zmd->zone_nr_blocks;
+	unsigned int nr_zones = zmd->nr_devs > 1 ? zmd->nr_cache_zones :
+						   zmd->nr_rnd_zones;
 	struct dmz_mblock *mblk;
 	unsigned int zone_id = zmd->sb[0].zone->id;
-	int i;
+	unsigned int i;
 
 	/* Allocate a block */
 	mblk = dmz_alloc_mblock(zmd, 0);
@@ -1118,16 +1140,14 @@ static int dmz_lookup_secondary_sb(struct dmz_metadata *zmd)
 	zmd->sb[1].sb = mblk->data;
 
 	/* Bad first super block: search for the second one */
-	zmd->sb[1].block = zmd->sb[0].block + zone_nr_blocks;
-	zmd->sb[1].zone = dmz_get(zmd, zone_id + 1);
 	zmd->sb[1].dev = zmd->sb[0].dev;
-	for (i = 1; i < zmd->nr_rnd_zones; i++) {
+	for (i = 1; i < nr_zones; i++) {
+		zmd->sb[1].block = zmd->sb[0].block + i * zmd->zone_nr_blocks;
+		zmd->sb[1].zone = dmz_get(zmd, zone_id + i);
 		if (dmz_read_sb(zmd, &zmd->sb[1], 1) != 0)
 			break;
 		if (le32_to_cpu(zmd->sb[1].sb->magic) == DMZ_MAGIC)
 			return 0;
-		zmd->sb[1].block += zone_nr_blocks;
-		zmd->sb[1].zone = dmz_get(zmd, zone_id + i);
 	}
 
 	dmz_free_mblock(zmd, mblk);
@@ -1256,7 +1276,7 @@ static int dmz_load_sb(struct dmz_metadata *zmd)
 		ret = dmz_lookup_secondary_sb(zmd);
 
 	if (ret) {
-		dmz_dev_err(zmd->sb[1].dev, "Read secondary super block failed");
+		dmz_dev_err(zmd->sb[0].dev, "Read secondary super block failed");
 		return ret;
 	}
 
@@ -1327,7 +1347,6 @@ static int dmz_load_sb(struct dmz_metadata *zmd)
 			if (ret) {
 				dmz_dev_err(sb->dev,
 					    "Read tertiary super block failed");
-				dmz_free_mblock(zmd, sb->mblk);
 				goto out_kfree;
 			}
 			ret = dmz_check_sb(zmd, sb, true);
@@ -2901,18 +2920,6 @@ int dmz_ctr_metadata(struct dmz_dev *dev, int num_dev,
 	/* Set metadata zones starting from sb_zone */
 	for (i = 0; i < zmd->nr_meta_zones << 1; i++) {
 		zone = dmz_get(zmd, zmd->sb[0].zone->id + i);
-		if (!zone) {
-			dmz_zmd_err(zmd,
-				    "metadata zone %u not present", i);
-			ret = -ENXIO;
-			goto err;
-		}
-		if (!dmz_is_rnd(zone) && !dmz_is_cache(zone)) {
-			dmz_zmd_err(zmd,
-				    "metadata zone %d is not random", i);
-			ret = -ENXIO;
-			goto err;
-		}
 		set_bit(DMZ_META, &zone->flags);
 	}
 	/* Load mapping table */

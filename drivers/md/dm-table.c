@@ -165,16 +165,14 @@ int dm_table_create(struct dm_table **result, blk_mode_t mode,
 
 static void free_devices(struct list_head *devices, struct mapped_device *md)
 {
-	struct dm_dev_internal *dd, *dd_next;
-	struct dm_dev_ref *ref, *ref_next;
+	struct list_head *tmp, *next;
 
-	list_for_each_entry_safe(dd, dd_next, devices, list) {
-		list_for_each_entry_safe(ref, ref_next, &dd->refs, list) {
-			DMWARN("%s: dm_table_destroy: dm_put_device call missing for %s",
-			       dm_device_name(md), ref->dm_dev->name);
-			dm_put_table_device(md, ref->dm_dev);
-			kfree(ref);
-		}
+	list_for_each_safe(tmp, next, devices) {
+		struct dm_dev_internal *dd =
+		    list_entry(tmp, struct dm_dev_internal, list);
+		DMWARN("%s: dm_table_destroy: dm_put_device call missing for %s",
+		       dm_device_name(md), dd->dm_dev->name);
+		dm_put_table_device(md, dd->dm_dev);
 		kfree(dd);
 	}
 }
@@ -185,6 +183,9 @@ void dm_table_destroy(struct dm_table *t)
 {
 	if (!t)
 		return;
+
+	/* allow the destructors to put their devices */
+	t->devices_frozen = false;
 
 	/* free the indexes */
 	if (t->depth >= 2)
@@ -203,6 +204,7 @@ void dm_table_destroy(struct dm_table *t)
 	kvfree(t->highs);
 
 	/* free the device list */
+	kvfree(t->bdevs);
 	free_devices(&t->devices, t->md);
 
 	dm_free_md_mempools(t->mempools);
@@ -213,30 +215,18 @@ void dm_table_destroy(struct dm_table *t)
 }
 
 /*
- * See if we've already got a device in the list.
+ * See if we've already got the device in the list, opened with a mode
+ * that covers the requested one.
  */
-static struct dm_dev_internal *find_device(struct list_head *l, dev_t dev)
+static struct dm_dev_internal *find_device(struct list_head *l, dev_t dev,
+					   blk_mode_t mode)
 {
 	struct dm_dev_internal *dd;
 
 	list_for_each_entry(dd, l, list)
-		if (dd->bdev->bd_dev == dev)
+		if (dd->dm_dev->bdev->bd_dev == dev &&
+		    (dd->dm_dev->mode & mode) == mode)
 			return dd;
-
-	return NULL;
-}
-
-/*
- * See if the device is already open with a mode that covers the
- * requested one.
- */
-static struct dm_dev_ref *find_ref(struct dm_dev_internal *dd, blk_mode_t mode)
-{
-	struct dm_dev_ref *ref;
-
-	list_for_each_entry(ref, &dd->refs, list)
-		if ((ref->dm_dev->mode & mode) == mode)
-			return ref;
 
 	return NULL;
 }
@@ -362,10 +352,13 @@ int dm_get_device(struct dm_target *ti, const char *path, blk_mode_t mode,
 	int r;
 	dev_t dev;
 	struct dm_dev_internal *dd;
-	struct dm_dev_ref *ref;
 	struct dm_table *t = ti->table;
 
 	BUG_ON(!t);
+
+	/* t->bdevs doesn't change after the table is complete */
+	if (WARN_ON_ONCE(t->devices_frozen))
+		return -EINVAL;
 
 	r = dm_devt_from_path(path, &dev);
 	if (r)
@@ -374,47 +367,26 @@ int dm_get_device(struct dm_target *ti, const char *path, blk_mode_t mode,
 	if (dev == disk_devt(t->md->disk))
 		return -EINVAL;
 
-	dd = find_device(&t->devices, dev);
-	if (dd) {
-		ref = find_ref(dd, mode);
-		if (ref) {
-			refcount_inc(&ref->count);
-			goto out;
-		}
-	} else {
+	dd = find_device(&t->devices, dev, mode);
+	if (!dd) {
 		dd = kmalloc_obj(*dd);
 		if (!dd)
 			return -ENOMEM;
-		INIT_LIST_HEAD(&dd->refs);
-	}
 
-	ref = kmalloc_obj(*ref);
-	if (!ref) {
-		r = -ENOMEM;
-		goto bad;
-	}
+		r = dm_get_table_device(t->md, dev, mode, &dd->dm_dev);
+		if (r) {
+			kfree(dd);
+			return r;
+		}
 
-	r = dm_get_table_device(t->md, dev, mode, &ref->dm_dev);
-	if (r) {
-		kfree(ref);
-		goto bad;
-	}
-	refcount_set(&ref->count, 1);
-
-	/* A device in the list always has at least one ref */
-	if (list_empty(&dd->refs)) {
-		dd->bdev = ref->dm_dev->bdev;
+		refcount_set(&dd->count, 1);
 		list_add(&dd->list, &t->devices);
+		goto out;
 	}
-	list_add_tail(&ref->list, &dd->refs);
+	refcount_inc(&dd->count);
 out:
-	*result = ref->dm_dev;
+	*result = dd->dm_dev;
 	return 0;
-
-bad:
-	if (list_empty(&dd->refs))
-		kfree(dd);
-	return r;
 }
 EXPORT_SYMBOL(dm_get_device);
 
@@ -464,28 +436,27 @@ static int dm_set_device_limits(struct dm_target *ti, struct dm_dev *dev,
  */
 void dm_put_device(struct dm_target *ti, struct dm_dev *d)
 {
+	int found = 0;
 	struct list_head *devices = &ti->table->devices;
 	struct dm_dev_internal *dd;
-	struct dm_dev_ref *ref;
 
-	list_for_each_entry(dd, devices, list)
-		list_for_each_entry(ref, &dd->refs, list)
-			if (ref->dm_dev == d)
-				goto found;
-
-	DMERR("%s: device %s not in table devices list",
-	      dm_device_name(ti->table->md), d->name);
-	return;
-
-found:
-	if (!refcount_dec_and_test(&ref->count))
+	/* t->bdevs doesn't change after the table is complete */
+	if (WARN_ON_ONCE(ti->table->devices_frozen))
 		return;
 
-	dm_put_table_device(ti->table->md, d);
-	list_del(&ref->list);
-	kfree(ref);
-
-	if (list_empty(&dd->refs)) {
+	list_for_each_entry(dd, devices, list) {
+		if (dd->dm_dev == d) {
+			found = 1;
+			break;
+		}
+	}
+	if (!found) {
+		DMERR("%s: device %s not in table devices list",
+		      dm_device_name(ti->table->md), d->name);
+		return;
+	}
+	if (refcount_dec_and_test(&dd->count)) {
+		dm_put_table_device(ti->table->md, d);
 		list_del(&dd->list);
 		kfree(dd);
 	}
@@ -983,16 +954,8 @@ verify_rq_based:
 		return -EINVAL;
 	}
 
-	if (list_empty(devices)) {
-		int srcu_idx;
-		struct dm_table *live_table = dm_get_live_table(t->md, &srcu_idx);
-
-		/* inherit live table's type */
-		if (live_table)
-			t->type = live_table->type;
-		dm_put_live_table(t->md, srcu_idx);
+	if (list_empty(devices))
 		return 0;
-	}
 
 	ti = dm_table_get_immutable_target(t);
 	if (!ti) {
@@ -1515,12 +1478,53 @@ static void dm_update_crypto_profile(struct request_queue *q,
 #endif /* !CONFIG_BLK_INLINE_ENCRYPTION */
 
 /*
+ * Collect the distinct block devices of the table. The devices list only
+ * changes while the targets are constructed or destroyed, so the result
+ * stays valid while the table can be used for I/O.
+ */
+static int dm_table_build_bdevs(struct dm_table *t)
+{
+	struct dm_dev_internal *dd;
+	unsigned int n = 0;
+
+	list_for_each_entry(dd, &t->devices, list)
+		n++;
+	if (!n)
+		return 0;
+
+	t->bdevs = kvmalloc_objs(*t->bdevs, n);
+	if (!t->bdevs)
+		return -ENOMEM;
+
+	list_for_each_entry(dd, &t->devices, list) {
+		struct block_device *bdev = dd->dm_dev->bdev;
+		unsigned int i;
+
+		for (i = 0; i < t->num_bdevs; i++)
+			if (t->bdevs[i] == bdev)
+				break;
+		if (i == t->num_bdevs)
+			t->bdevs[t->num_bdevs++] = bdev;
+	}
+
+	return 0;
+}
+
+/*
  * Prepares the table for use by building the indices,
  * setting the type, and allocating mempools.
  */
 int dm_table_complete(struct dm_table *t)
 {
 	int r;
+
+	t->devices_frozen = true;
+
+	r = dm_table_build_bdevs(t);
+	if (r) {
+		DMERR("unable to allocate block device array");
+		return r;
+	}
 
 	r = dm_table_determine_type(t);
 	if (r) {

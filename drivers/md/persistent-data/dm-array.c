@@ -204,10 +204,10 @@ static void fill_ablock(struct dm_array_info *info, struct array_block *ab,
 
 	nr_entries = le32_to_cpu(ab->nr_entries);
 	delta = new_nr - nr_entries;
-	if (vt->inc)
-		vt->inc(vt->context, value, delta);
 	for (i = nr_entries; i < new_nr; i++)
 		memcpy(element_at(info, ab, i), value, vt->size);
+	if (vt->inc)
+		vt->inc(vt->context, element_at(info, ab, nr_entries), delta);
 	ab->nr_entries = cpu_to_le32(new_nr);
 }
 
@@ -228,7 +228,7 @@ static void trim_ablock(struct dm_array_info *info, struct array_block *ab,
 	nr_entries = le32_to_cpu(ab->nr_entries);
 	delta = nr_entries - new_nr;
 	if (vt->dec)
-		vt->dec(vt->context, element_at(info, ab, new_nr - 1), delta);
+		vt->dec(vt->context, element_at(info, ab, new_nr), delta);
 	ab->nr_entries = cpu_to_le32(new_nr);
 }
 

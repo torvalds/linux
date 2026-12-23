@@ -201,6 +201,8 @@ struct pcache_cache {
 
 struct workqueue_struct *cache_get_wq(struct pcache_cache *cache);
 
+void cache_exit(struct pcache_cache *cache);
+
 struct dm_pcache;
 struct pcache_cache_options {
 	u32	cache_mode:4;

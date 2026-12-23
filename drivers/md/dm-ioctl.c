@@ -1765,19 +1765,11 @@ static int table_clear(struct file *filp, struct dm_ioctl *param, size_t param_s
 static void retrieve_deps(struct dm_table *table,
 			  struct dm_ioctl *param, size_t param_size)
 {
-	unsigned int count = 0;
-	struct list_head *tmp;
+	unsigned int count = table->num_bdevs;
 	size_t len, needed;
-	struct dm_dev_internal *dd;
 	struct dm_target_deps *deps;
 
 	deps = get_result_buffer(param, param_size, &len);
-
-	/*
-	 * Count the devices.
-	 */
-	list_for_each(tmp, dm_table_get_devices(table))
-		count++;
 
 	/*
 	 * Check we have enough space.
@@ -1792,9 +1784,8 @@ static void retrieve_deps(struct dm_table *table,
 	 * Fill in the devices.
 	 */
 	deps->count = count;
-	count = 0;
-	list_for_each_entry(dd, dm_table_get_devices(table), list)
-		deps->dev[count++] = huge_encode_dev(dd->bdev->bd_dev);
+	for (unsigned int i = 0; i < count; i++)
+		deps->dev[i] = huge_encode_dev(table->bdevs[i]->bd_dev);
 
 	param->data_size = param->data_start + needed;
 }

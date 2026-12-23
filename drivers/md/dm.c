@@ -628,12 +628,12 @@ static struct bio *alloc_tio(struct clone_info *ci, struct dm_target *ti,
 		if (!clone)
 			return NULL;
 
-		/* REQ_DM_POLL_LIST shouldn't be inherited */
-		clone->bi_opf &= ~REQ_DM_POLL_LIST;
-
 		tio = clone_to_tio(clone);
 		tio->flags = 0; /* also clears DM_TIO_INSIDE_DM_IO */
 	}
+
+	/* REQ_DM_POLL_LIST shouldn't be inherited */
+	clone->bi_opf &= ~REQ_DM_POLL_LIST;
 
 	tio->magic = DM_TIO_MAGIC;
 	tio->io = ci->io;
@@ -1570,14 +1570,12 @@ static void __send_empty_flush(struct clone_info *ci)
 		}
 	} else {
 		/*
-		 * Note that there's no need to grab t->devices_lock here
-		 * because the targets that support flush optimization don't
-		 * modify the list of devices.
+		 * Note that there's no need for locking here because
+		 * t->bdevs doesn't change after the table is complete.
 		 */
-		struct list_head *devices = dm_table_get_devices(t);
 		unsigned int len = 0;
-		struct dm_dev_internal *dd;
-		list_for_each_entry(dd, devices, list) {
+
+		for (unsigned int i = 0; i < t->num_bdevs; i++) {
 			struct bio *clone;
 			/*
 			 * Note that the structure dm_target_io is not
@@ -1588,7 +1586,7 @@ static void __send_empty_flush(struct clone_info *ci)
 			 */
 			clone = alloc_tio(ci, NULL, 0, &len, GFP_NOIO);
 			atomic_add(1, &ci->io->io_count);
-			bio_set_dev(clone, dd->bdev);
+			bio_set_dev(clone, t->bdevs[i]);
 			clone->bi_end_io = clone_endio;
 			dm_submit_bio_remap(clone, NULL);
 		}
@@ -2026,11 +2024,9 @@ static void dm_split_and_process_bio(struct mapped_device *md,
 		 * linear target or multiple linear targets pointing to the same
 		 * device), we can send the flush with data directly to it.
 		 */
-		if (bio->bi_iter.bi_size && map->flush_bypasses_map) {
-			struct list_head *devices = dm_table_get_devices(map);
-			if (devices->next == devices->prev)
-				goto send_preflush_with_data;
-		}
+		if (bio->bi_iter.bi_size && map->flush_bypasses_map &&
+		    map->num_bdevs == 1)
+			goto send_preflush_with_data;
 		if (bio->bi_iter.bi_size)
 			io->requeue_flush_with_data = true;
 		__send_empty_flush(&ci);

@@ -206,6 +206,11 @@ struct dm_table {
 	bool singleton:1;
 	/* set if all the targets in the table have "flush_bypasses_map" set */
 	bool flush_bypasses_map:1;
+	/*
+	 * Set from dm_table_complete() until dm_table_destroy(). The devices
+	 * list doesn't change during this time.
+	 */
+	bool devices_frozen:1;
 
 	/*
 	 * Indicates the rw permissions for the new logical device.  This
@@ -215,6 +220,13 @@ struct dm_table {
 
 	/* a list of devices used by this table */
 	struct list_head devices;
+
+	/*
+	 * The distinct block devices in the devices list. They are set by
+	 * dm_table_complete() and don't change afterwards.
+	 */
+	unsigned int num_bdevs;
+	struct block_device **bdevs;
 
 	/* events get handed up using this callback */
 	void (*event_fn)(void *data);

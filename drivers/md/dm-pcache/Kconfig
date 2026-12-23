@@ -2,6 +2,7 @@ config DM_PCACHE
 	tristate "Persistent cache for Block Device (Experimental)"
 	depends on BLK_DEV_DM
 	depends on DEV_DAX
+	depends on FS_DAX
 	help
 	  PCACHE provides a mechanism to use persistent memory (e.g., CXL persistent memory,
 	  DAX-enabled devices) as a high-performance cache layer in front of
