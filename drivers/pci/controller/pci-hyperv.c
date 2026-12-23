@@ -68,6 +68,7 @@ enum pci_protocol_version_t {
 	PCI_PROTOCOL_VERSION_1_2 = PCI_MAKE_VERSION(1, 2),	/* RS1 */
 	PCI_PROTOCOL_VERSION_1_3 = PCI_MAKE_VERSION(1, 3),	/* Vibranium */
 	PCI_PROTOCOL_VERSION_1_4 = PCI_MAKE_VERSION(1, 4),	/* WS2022 */
+	PCI_PROTOCOL_VERSION_1_5 = PCI_MAKE_VERSION(1, 5),	/* GE, device reset */
 };
 
 #define CPU_AFFINITY_ALL	-1ULL
@@ -77,6 +78,7 @@ enum pci_protocol_version_t {
  * first.
  */
 static enum pci_protocol_version_t pci_protocol_versions[] = {
+	PCI_PROTOCOL_VERSION_1_5,
 	PCI_PROTOCOL_VERSION_1_4,
 	PCI_PROTOCOL_VERSION_1_3,
 	PCI_PROTOCOL_VERSION_1_2,
@@ -90,6 +92,7 @@ static enum pci_protocol_version_t pci_protocol_versions[] = {
 #define MAX_SUPPORTED_MSI_MESSAGES 0x400
 
 #define STATUS_REVISION_MISMATCH 0xC0000059
+#define STATUS_NOT_SUPPORTED     0xC00000BB
 
 /* space for 32bit serial number as string */
 #define SLOT_NAME_SIZE 11
@@ -136,6 +139,7 @@ enum pci_message_type {
 	PCI_BUS_RELATIONS2		= PCI_MESSAGE_BASE + 0x19,
 	PCI_RESOURCES_ASSIGNED3         = PCI_MESSAGE_BASE + 0x1A,
 	PCI_CREATE_INTERRUPT_MESSAGE3   = PCI_MESSAGE_BASE + 0x1B,
+	PCI_RESET_DEVICE                = PCI_MESSAGE_BASE + 0x1C,
 	PCI_MESSAGE_MAXIMUM
 };
 
@@ -765,12 +769,13 @@ static unsigned int hv_msi_get_int_vector(struct irq_data *irqd)
  */
 static void hv_pci_vec_irq_free(struct irq_domain *domain,
 				unsigned int virq,
+				irq_hw_number_t hwirq,
 				unsigned int nr_bm_irqs,
 				unsigned int nr_dom_irqs)
 {
 	struct hv_pci_chip_data *chip_data = domain->host_data;
-	struct irq_data *d = irq_domain_get_irq_data(domain, virq);
-	int first = d->hwirq - HV_PCI_MSI_SPI_START;
+	int first = hwirq - HV_PCI_MSI_SPI_START;
+	struct irq_data *d;
 	int i;
 
 	mutex_lock(&chip_data->map_lock);
@@ -779,19 +784,21 @@ static void hv_pci_vec_irq_free(struct irq_domain *domain,
 			      get_count_order(nr_bm_irqs));
 	mutex_unlock(&chip_data->map_lock);
 	for (i = 0; i < nr_dom_irqs; i++) {
-		if (i)
-			d = irq_domain_get_irq_data(domain, virq + i);
+		d = irq_domain_get_irq_data(domain, virq + i);
 		irq_domain_reset_irq_data(d);
 	}
 
-	irq_domain_free_irqs_parent(domain, virq, nr_dom_irqs);
+	if (nr_dom_irqs)
+		irq_domain_free_irqs_parent(domain, virq, nr_dom_irqs);
 }
 
 static void hv_pci_vec_irq_domain_free(struct irq_domain *domain,
 				       unsigned int virq,
 				       unsigned int nr_irqs)
 {
-	hv_pci_vec_irq_free(domain, virq, nr_irqs, nr_irqs);
+	struct irq_data *d = irq_domain_get_irq_data(domain, virq);
+
+	hv_pci_vec_irq_free(domain, virq, d->hwirq, nr_irqs, nr_irqs);
 }
 
 static int hv_pci_vec_alloc_device_irq(struct irq_domain *domain,
@@ -847,7 +854,11 @@ static int hv_pci_vec_irq_gic_domain_alloc(struct irq_domain *domain,
 	 */
 	d = irq_domain_get_irq_data(domain->parent, virq);
 
-	return d->chip->irq_set_type(d, IRQ_TYPE_EDGE_RISING);
+	ret = d->chip->irq_set_type(d, IRQ_TYPE_EDGE_RISING);
+	if (ret)
+		irq_domain_free_irqs_parent(domain, virq, 1);
+
+	return ret;
 }
 
 static int hv_pci_vec_irq_domain_alloc(struct irq_domain *domain,
@@ -866,7 +877,7 @@ static int hv_pci_vec_irq_domain_alloc(struct irq_domain *domain,
 		ret = hv_pci_vec_irq_gic_domain_alloc(domain, virq + i,
 						      hwirq + i);
 		if (ret) {
-			hv_pci_vec_irq_free(domain, virq, nr_irqs, i);
+			hv_pci_vec_irq_free(domain, virq, hwirq, nr_irqs, i);
 			return ret;
 		}
 
@@ -1418,6 +1429,52 @@ static int hv_pcifront_write_config(struct pci_bus *bus, unsigned int devfn,
 
 	put_pcichild(hpdev);
 	return PCIBIOS_SUCCESSFUL;
+}
+
+static int hv_pci_reset_device(struct pci_host_bridge *bridge,
+			       struct pci_dev *pdev)
+{
+	struct hv_pcibus_device *hbus =
+		container_of(bridge->sysdata, struct hv_pcibus_device, sysdata);
+	struct pci_child_message reset = {};
+	struct hv_pci_compl comp_pkt;
+	struct pci_packet pkt = {
+		.completion_func = hv_pci_generic_compl,
+		.compl_ctxt = &comp_pkt,
+	};
+	enum hv_pcibus_state state;
+	int ret;
+
+	/* Do not take state_lock: eject holds it while removing/locking pdev. */
+	state = READ_ONCE(hbus->state);
+	if (state != hv_pcibus_probed && state != hv_pcibus_installed)
+		return -ENODEV;
+
+	init_completion(&comp_pkt.host_event);
+	reset.message_type.type = PCI_RESET_DEVICE;
+	reset.wslot.slot = devfn_to_wslot(pdev->devfn);
+
+	ret = vmbus_sendpacket(hbus->hdev->channel, &reset, sizeof(reset),
+			       (unsigned long)&pkt, VM_PKT_DATA_INBAND,
+			       VMBUS_DATA_PACKET_FLAG_COMPLETION_REQUESTED);
+	if (ret)
+		return ret;
+
+	ret = wait_for_response(hbus->hdev, &comp_pkt.host_event,
+				"PCI_RESET_DEVICE");
+	if (ret)
+		return ret;
+
+	if (comp_pkt.completion_status == STATUS_NOT_SUPPORTED)
+		return -ENOTTY;
+
+	if (comp_pkt.completion_status) {
+		pci_err(pdev, "Hyper-V device reset failed: %#x\n",
+			comp_pkt.completion_status);
+		return -EIO;
+	}
+
+	return 0;
 }
 
 /* PCIe operations */
@@ -2021,6 +2078,7 @@ static void hv_compose_msi_msg(struct irq_data *data, struct msi_msg *msg)
 		break;
 
 	case PCI_PROTOCOL_VERSION_1_4:
+	case PCI_PROTOCOL_VERSION_1_5:
 		size = hv_compose_msi_req_v3(&ctxt.int_pkts.v3,
 					cpu,
 					hpdev->desc.win_slot.slot,
@@ -2549,13 +2607,16 @@ static int create_root_hv_pci_bus(struct hv_pcibus_device *hbus)
 	bridge->sysdata = &hbus->sysdata;
 	bridge->ops = &hv_pcifront_ops;
 
+	if (hbus->protocol_version >= PCI_PROTOCOL_VERSION_1_5)
+		bridge->reset_root_port = hv_pci_reset_device;
+
 	error = pci_scan_root_bus_bridge(bridge);
 	if (error)
 		return error;
 
 	pci_lock_rescan_remove();
 	hv_pci_assign_numa_node(hbus);
-	pci_bus_assign_resources(bridge->bus);
+	pci_assign_unassigned_bus_resources(bridge->bus);
 	hv_pci_assign_slots(hbus);
 	pci_bus_add_devices(bridge->bus);
 	pci_unlock_rescan_remove();
@@ -3416,6 +3477,7 @@ static int hv_pci_allocate_bridge_windows(struct hv_pcibus_device *hbus)
 
 release_low_mmio:
 	if (hbus->low_mmio_res) {
+		hbus->low_mmio_res->flags |= IORESOURCE_BUSY;
 		vmbus_free_mmio(hbus->low_mmio_res->start,
 				resource_size(hbus->low_mmio_res));
 	}

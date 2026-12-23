@@ -197,8 +197,7 @@ static int pci_epf_test_data_transfer(struct pci_epf_test *epf_test,
 
 	reinit_completion(&epf_test->transfer_complete);
 	epf_test->transfer_chan = chan;
-	tx->callback = pci_epf_test_dma_callback;
-	tx->callback_param = epf_test;
+	dmaengine_desc_set_callback(tx, pci_epf_test_dma_callback, NULL, epf_test);
 	epf_test->transfer_cookie = dmaengine_submit(tx);
 
 	ret = dma_submit_error(epf_test->transfer_cookie);
@@ -238,8 +237,8 @@ static bool epf_dma_filter_fn(struct dma_chan *chan, void *node)
 	memset(&caps, 0, sizeof(caps));
 	dma_get_slave_caps(chan, &caps);
 
-	return chan->device->dev == filter->dev
-		&& (filter->dma_mask & caps.directions);
+	return dmaengine_get_provider_device(chan) == filter->dev &&
+	       (filter->dma_mask & caps.directions);
 }
 
 /**
@@ -372,7 +371,7 @@ static void pci_epf_test_copy(struct pci_epf_test *epf_test,
 	orig_size = copy_size = le32_to_cpu(reg->size);
 
 	if (flags & FLAG_USE_DMA) {
-		if (!dma_has_cap(DMA_MEMCPY, epf_test->dma_chan_tx->device->cap_mask)) {
+		if (!dmaengine_has_cap(epf_test->dma_chan_tx, DMA_MEMCPY)) {
 			dev_err(dev, "DMA controller doesn't support MEMCPY\n");
 			ret = -EINVAL;
 			goto set_status;
@@ -1441,7 +1440,7 @@ CONFIGFS_ATTR(pci_epf_test_, bar3_size);
 CONFIGFS_ATTR(pci_epf_test_, bar4_size);
 CONFIGFS_ATTR(pci_epf_test_, bar5_size);
 
-static struct configfs_attribute *pci_epf_test_attrs[] = {
+static const struct configfs_attribute *const pci_epf_test_attrs[] = {
 	&pci_epf_test_attr_bar0_size,
 	&pci_epf_test_attr_bar1_size,
 	&pci_epf_test_attr_bar2_size,
@@ -1452,7 +1451,7 @@ static struct configfs_attribute *pci_epf_test_attrs[] = {
 };
 
 static const struct config_item_type pci_epf_test_group_type = {
-	.ct_attrs	= pci_epf_test_attrs,
+	.ct_attrs_const	= pci_epf_test_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 

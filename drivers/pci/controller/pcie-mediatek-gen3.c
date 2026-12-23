@@ -1205,7 +1205,7 @@ static int mtk_pcie_setup(struct mtk_gen3_pcie *pcie)
 		max_speed = mtk_pcie_get_controller_max_link_speed(pcie);
 
 		/* Set max_link_speed only if the controller supports it */
-		if (max_speed >= 0 && max_speed <= err) {
+		if (max_speed >= 0 && err <= max_speed) {
 			pcie->max_link_speed = err;
 			dev_info(pcie->dev,
 				 "maximum controller link speed Gen%d, overriding to Gen%u",

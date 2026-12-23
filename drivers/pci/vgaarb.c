@@ -1037,11 +1037,14 @@ static ssize_t vga_arb_read(struct file *file, char __user *buf,
 	if (lbuf == NULL)
 		return -ENOMEM;
 
+	/* Snapshot the target before taking vga_lock. */
+	spin_lock_irqsave(&priv->lock, flags);
+	pdev = priv->target;
+	spin_unlock_irqrestore(&priv->lock, flags);
+
 	/* Protect vga_list */
 	spin_lock_irqsave(&vga_lock, flags);
 
-	/* If we are targeting the default, use it */
-	pdev = priv->target;
 	if (pdev == NULL || pdev == PCI_INVALID_CARD) {
 		spin_unlock_irqrestore(&vga_lock, flags);
 		len = sprintf(lbuf, "invalid");
@@ -1092,6 +1095,7 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 	struct vga_arb_private *priv = file->private_data;
 	struct vga_arb_user_card *uc = NULL;
 	struct pci_dev *pdev;
+	unsigned long flags;
 
 	unsigned int io_state;
 
@@ -1124,8 +1128,11 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 			goto done;
 		}
 
+		spin_lock_irqsave(&priv->lock, flags);
 		pdev = priv->target;
-		if (priv->target == NULL) {
+		spin_unlock_irqrestore(&priv->lock, flags);
+
+		if (!pdev) {
 			ret_val = -ENODEV;
 			goto done;
 		}
@@ -1137,6 +1144,7 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 		}
 
 		/* Update the client's locks lists */
+		spin_lock_irqsave(&priv->lock, flags);
 		for (i = 0; i < MAX_USER_CARDS; i++) {
 			if (priv->cards[i].pdev == pdev) {
 				if (io_state & VGA_RSRC_LEGACY_IO)
@@ -1146,6 +1154,7 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 				break;
 			}
 		}
+		spin_unlock_irqrestore(&priv->lock, flags);
 
 		ret_val = count;
 		goto done;
@@ -1171,8 +1180,10 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 			  */
 		}
 
+		spin_lock_irqsave(&priv->lock, flags);
 		pdev = priv->target;
-		if (priv->target == NULL) {
+		if (!pdev) {
+			spin_unlock_irqrestore(&priv->lock, flags);
 			ret_val = -ENODEV;
 			goto done;
 		}
@@ -1182,26 +1193,30 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 		}
 
 		if (!uc) {
+			spin_unlock_irqrestore(&priv->lock, flags);
 			ret_val = -EINVAL;
 			goto done;
 		}
 
 		if (io_state & VGA_RSRC_LEGACY_IO && uc->io_cnt == 0) {
+			spin_unlock_irqrestore(&priv->lock, flags);
 			ret_val = -EINVAL;
 			goto done;
 		}
 
 		if (io_state & VGA_RSRC_LEGACY_MEM && uc->mem_cnt == 0) {
+			spin_unlock_irqrestore(&priv->lock, flags);
 			ret_val = -EINVAL;
 			goto done;
 		}
-
-		vga_put(pdev, io_state);
 
 		if (io_state & VGA_RSRC_LEGACY_IO)
 			uc->io_cnt--;
 		if (io_state & VGA_RSRC_LEGACY_MEM)
 			uc->mem_cnt--;
+		spin_unlock_irqrestore(&priv->lock, flags);
+
+		vga_put(pdev, io_state);
 
 		ret_val = count;
 		goto done;
@@ -1222,14 +1237,18 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 		   }
 		 */
 
+		spin_lock_irqsave(&priv->lock, flags);
 		pdev = priv->target;
-		if (priv->target == NULL) {
+		spin_unlock_irqrestore(&priv->lock, flags);
+
+		if (!pdev) {
 			ret_val = -ENODEV;
 			goto done;
 		}
 
 		if (vga_tryget(pdev, io_state)) {
 			/* Update the client's locks lists... */
+			spin_lock_irqsave(&priv->lock, flags);
 			for (i = 0; i < MAX_USER_CARDS; i++) {
 				if (priv->cards[i].pdev == pdev) {
 					if (io_state & VGA_RSRC_LEGACY_IO)
@@ -1239,6 +1258,7 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 					break;
 				}
 			}
+			spin_unlock_irqrestore(&priv->lock, flags);
 			ret_val = count;
 			goto done;
 		} else {
@@ -1288,7 +1308,7 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 			goto done;
 		}
 
-		priv->target = pdev;
+		spin_lock_irqsave(&priv->lock, flags);
 		for (i = 0; i < MAX_USER_CARDS; i++) {
 			if (priv->cards[i].pdev == pdev)
 				break;
@@ -1300,6 +1320,7 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 			}
 		}
 		if (i == MAX_USER_CARDS) {
+			spin_unlock_irqrestore(&priv->lock, flags);
 			vgaarb_dbg(&pdev->dev, "maximum user cards (%d) number reached, ignoring this one!\n",
 				MAX_USER_CARDS);
 			pci_dev_put(pdev);
@@ -1307,6 +1328,8 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 			ret_val =  -ENOMEM;
 			goto done;
 		}
+		priv->target = pdev;
+		spin_unlock_irqrestore(&priv->lock, flags);
 
 		ret_val = count;
 		pci_dev_put(pdev);
@@ -1322,8 +1345,11 @@ static ssize_t vga_arb_write(struct file *file, const char __user *buf,
 			ret_val = -EPROTO;
 			goto done;
 		}
+		spin_lock_irqsave(&priv->lock, flags);
 		pdev = priv->target;
-		if (priv->target == NULL) {
+		spin_unlock_irqrestore(&priv->lock, flags);
+
+		if (!pdev) {
 			ret_val = -ENODEV;
 			goto done;
 		}
@@ -1384,6 +1410,8 @@ static int vga_arb_release(struct inode *inode, struct file *file)
 
 	spin_lock_irqsave(&vga_user_lock, flags);
 	list_del(&priv->list);
+	spin_unlock_irqrestore(&vga_user_lock, flags);
+
 	for (i = 0; i < MAX_USER_CARDS; i++) {
 		uc = &priv->cards[i];
 		if (uc->pdev == NULL)
@@ -1395,7 +1423,6 @@ static int vga_arb_release(struct inode *inode, struct file *file)
 		while (uc->mem_cnt--)
 			vga_put(uc->pdev, VGA_RSRC_LEGACY_MEM);
 	}
-	spin_unlock_irqrestore(&vga_user_lock, flags);
 
 	kfree(priv);
 

@@ -78,7 +78,7 @@ static int stm32_pcie_suspend_noirq(struct device *dev)
 	struct stm32_pcie *stm32_pcie = dev_get_drvdata(dev);
 	int ret;
 
-	ret = dw_pcie_suspend_noirq(&stm32_pcie->pci);
+	ret = dw_pcie_suspend_noirq(&stm32_pcie->pci, false);
 	if (ret)
 		return ret;
 
@@ -309,6 +309,9 @@ static int stm32_pcie_probe(struct platform_device *pdev)
 		dev_err_probe(dev, ret, "Failed to enable runtime PM\n");
 		goto err_disable_clk;
 	}
+
+	stm32_pcie->pci.pp.use_atu_msg = true;
+	stm32_pcie->pci.pp.skip_l23_ready = true;
 
 	ret = dw_pcie_host_init(&stm32_pcie->pci.pp);
 	if (ret)

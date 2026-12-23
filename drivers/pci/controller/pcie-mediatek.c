@@ -8,6 +8,7 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/bitops.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/errno.h>
@@ -541,7 +542,11 @@ static void mtk_pcie_enable_msi(struct mtk_pcie_port *port)
 
 static void mtk_pcie_irq_teardown_port(struct mtk_pcie_port *port)
 {
-	irq_set_chained_handler_and_data(port->irq, NULL, NULL);
+	if (port->irq > 0) {
+		irq_set_chained_handler(port->irq, NULL);
+		synchronize_rcu();
+		irq_set_handler_data(port->irq, NULL);
+	}
 
 	if (port->irq_domain)
 		irq_domain_remove(port->irq_domain);
@@ -551,7 +556,8 @@ static void mtk_pcie_irq_teardown_port(struct mtk_pcie_port *port)
 			irq_domain_remove(port->inner_domain);
 	}
 
-	irq_dispose_mapping(port->irq);
+	if (port->irq > 0)
+		irq_dispose_mapping(port->irq);
 }
 
 static void mtk_pcie_irq_teardown(struct mtk_pcie *pcie)
@@ -657,12 +663,6 @@ static int mtk_pcie_setup_irq(struct mtk_pcie_port *port,
 	struct platform_device *pdev = to_platform_device(dev);
 	int err;
 
-	err = mtk_pcie_init_irq_domain(port, node);
-	if (err) {
-		dev_err(dev, "failed to init PCIe IRQ domain\n");
-		return err;
-	}
-
 	if (of_property_present(dev->of_node, "interrupt-names"))
 		port->irq = platform_get_irq_byname(pdev, "pcie_irq");
 	else
@@ -670,6 +670,12 @@ static int mtk_pcie_setup_irq(struct mtk_pcie_port *port,
 
 	if (port->irq < 0)
 		return port->irq;
+
+	err = mtk_pcie_init_irq_domain(port, node);
+	if (err) {
+		dev_err(dev, "failed to init PCIe IRQ domain\n");
+		return err;
+	}
 
 	irq_set_chained_handler_and_data(port->irq,
 					 mtk_pcie_intr_handler, port);
@@ -686,12 +692,21 @@ static int mtk_pcie_startup_port_v2(struct mtk_pcie_port *port)
 	const struct mtk_pcie_soc *soc = port->pcie->soc;
 	u32 val;
 	int err;
+	resource_size_t size;
+	int size_order;
 
 	entry = resource_list_first_type(&host->windows, IORESOURCE_MEM);
 	if (entry)
 		mem = entry->res;
 	if (!mem)
 		return -EINVAL;
+
+	size = resource_size(mem);
+	size_order = fls64(size);
+	if (size_order > 31) {
+		dev_err(pcie->dev, "Memory resource size too large: %pa\n", &size);
+		return -EINVAL;
+	}
 
 	/* MT7622 platforms need to enable LTSSM and ASPM from PCIe subsys */
 	if (pcie->base) {
@@ -754,7 +769,7 @@ static int mtk_pcie_startup_port_v2(struct mtk_pcie_port *port)
 
 	/* Set AHB to PCIe translation windows */
 	val = lower_32_bits(mem->start) |
-	      AHB2PCIE_SIZE(fls(resource_size(mem)));
+	      AHB2PCIE_SIZE(size_order);
 	writel(val, port->base + PCIE_AHB_TRANS_BASE0_L);
 
 	val = upper_32_bits(mem->start);
@@ -775,12 +790,21 @@ static int mtk_pcie_startup_port_en7528(struct mtk_pcie_port *port)
 	struct resource_entry *entry;
 	u32 val, link_mask;
 	int err;
+	resource_size_t size;
+	int size_order;
 
 	entry = resource_list_first_type(&host->windows, IORESOURCE_MEM);
 	if (entry)
 		mem = entry->res;
 	if (!mem)
 		return -EINVAL;
+
+	size = resource_size(mem);
+	size_order = fls64(size);
+	if (size_order > 31) {
+		dev_err(pcie->dev, "Memory resource size too large: %pa\n", &size);
+		return -EINVAL;
+	}
 
 	if (!pcie->cfg) {
 		dev_err(pcie->dev, "EN7528: pciecfg syscon not available\n");
@@ -830,7 +854,7 @@ static int mtk_pcie_startup_port_en7528(struct mtk_pcie_port *port)
 
 	/* Set AHB to PCIe translation windows */
 	val = lower_32_bits(mem->start) |
-	      AHB2PCIE_SIZE(fls(resource_size(mem)));
+	      AHB2PCIE_SIZE(size_order);
 	writel(val, port->base + PCIE_AHB_TRANS_BASE0_L);
 
 	val = upper_32_bits(mem->start);
@@ -888,7 +912,7 @@ static int mtk_pcie_retrain(struct device *dev, struct pci_host_bridge *host)
 		speed = lnksta & PCI_EXP_LNKSTA_CLS;
 
 		pci_info(rp, "link retrained, speed %s\n",
-			 pci_speed_string(pcie_link_speed[speed]));
+			 pci_speed_string(pcie_get_link_speed(speed)));
 
 	}
 
@@ -1243,24 +1267,26 @@ static int mtk_pcie_setup(struct mtk_pcie *pcie)
 	if (slot < 0) {
 		for_each_available_child_of_node_scoped(node, child) {
 			err = of_pci_get_devfn(child);
-			if (err < 0)
-				return dev_err_probe(dev, err, "failed to get devfn\n");
+			if (err < 0) {
+				err = dev_err_probe(dev, err, "failed to get devfn\n");
+				goto err_irq_teardown;
+			}
 
 			slot = PCI_SLOT(err);
 
 			err = mtk_pcie_parse_port(pcie, child, slot);
 			if (err)
-				return err;
+				goto err_irq_teardown;
 		}
 	} else {
 		err = mtk_pcie_parse_port(pcie, node, slot);
 		if (err)
-			return err;
+			goto err_irq_teardown;
 	}
 
 	err = mtk_pcie_subsys_powerup(pcie);
 	if (err)
-		return err;
+		goto err_irq_teardown;
 
 	/* enable each port, and then check link status */
 	list_for_each_entry_safe(port, tmp, &pcie->ports, list) {
@@ -1276,6 +1302,10 @@ static int mtk_pcie_setup(struct mtk_pcie *pcie)
 		mtk_pcie_subsys_powerdown(pcie);
 
 	return 0;
+
+err_irq_teardown:
+	mtk_pcie_irq_teardown(pcie);
+	return err;
 }
 
 static int mtk_pcie_probe(struct platform_device *pdev)
@@ -1318,8 +1348,10 @@ static int mtk_pcie_probe(struct platform_device *pdev)
 	return 0;
 
 put_resources:
-	if (!list_empty(&pcie->ports))
+	if (!list_empty(&pcie->ports)) {
+		mtk_pcie_irq_teardown(pcie);
 		mtk_pcie_put_resources(pcie);
+	}
 
 	return err;
 }

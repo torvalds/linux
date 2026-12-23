@@ -49,6 +49,7 @@ static int sg2042_pcie_probe(struct platform_device *pdev)
 	rc = pci_host_bridge_priv(bridge);
 	rc->quirk_broken_aspm_l0s = 1;
 	rc->quirk_broken_aspm_l1 = 1;
+	rc->quirk_disable_cpl_timeout = 1;
 	pcie = &rc->pcie;
 	pcie->dev = dev;
 

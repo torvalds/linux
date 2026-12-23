@@ -9,7 +9,7 @@
 
 #include "pci.h"
 
-static struct pci_bus *find_pci_root_bus(struct pci_bus *bus)
+static const struct pci_bus *find_pci_root_bus(const struct pci_bus *bus)
 {
 	while (bus->parent)
 		bus = bus->parent;
@@ -17,9 +17,9 @@ static struct pci_bus *find_pci_root_bus(struct pci_bus *bus)
 	return bus;
 }
 
-struct pci_host_bridge *pci_find_host_bridge(struct pci_bus *bus)
+struct pci_host_bridge *pci_find_host_bridge(const struct pci_bus *bus)
 {
-	struct pci_bus *root_bus = find_pci_root_bus(bus);
+	const struct pci_bus *root_bus = find_pci_root_bus(bus);
 
 	return to_pci_host_bridge(root_bus->bridge);
 }
@@ -27,7 +27,7 @@ EXPORT_SYMBOL_GPL(pci_find_host_bridge);
 
 struct device *pci_get_host_bridge_device(struct pci_dev *dev)
 {
-	struct pci_bus *root_bus = find_pci_root_bus(dev->bus);
+	const struct pci_bus *root_bus = find_pci_root_bus(dev->bus);
 	struct device *bridge = root_bus->bridge;
 
 	kobject_get(&bridge->kobj);
