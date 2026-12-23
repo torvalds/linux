@@ -1134,7 +1134,7 @@ Kernel parameters
 			It will be ignored when crashkernel=X,high is not used
 			or memory reserved is below 4G.
 	crashkernel=size[KMG],cma
-			[KNL, X86, ARM64, RISCV, PPC] Reserve additional crash
+			[KNL, X86, ARM64, RISCV, PPC, S390] Reserve additional crash
 			kernel memory from CMA. Existing hugetlb_cma memory is
 			used first, and dedicated CMA areas are reserved for any
 			remaining amount. For example:

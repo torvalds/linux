@@ -280,8 +280,18 @@ void *kexec_file_add_components(struct kimage *image,
 
 #ifdef CONFIG_CRASH_DUMP
 	if (image->type == KEXEC_TYPE_CRASH) {
+		struct range cma[CRASHK_CMA_RANGES_MAX];
+
 		data.parm->oldmem_base = crashk_res.start;
 		data.parm->oldmem_size = crashk_res.end - crashk_res.start + 1;
+		BUILD_BUG_ON(ARRAY_SIZE(data.parm->crashk_cma) < CRASHK_CMA_RANGES_MAX);
+		/* the kdump kernel expects the ranges in ascending order */
+		memcpy(cma, crashk_cma_ranges, crashk_cma_cnt * sizeof(cma[0]));
+		sort_range(cma, crashk_cma_cnt);
+		for (int i = 0; i < crashk_cma_cnt; i++) {
+			data.parm->crashk_cma[i].start = cma[i].start;
+			data.parm->crashk_cma[i].size = range_len(&cma[i]);
+		}
 	}
 #endif
 
