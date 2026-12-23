@@ -223,6 +223,8 @@ static struct aa_ns *__aa_create_ns(struct aa_ns *parent, const char *name,
 	AA_BUG(!name);
 	AA_BUG(!mutex_is_locked(&parent->lock));
 
+	if (__aa_ns_removed(parent))
+		return ERR_PTR(-ENOENT);
 	if (parent->level > MAX_NS_DEPTH)
 		return ERR_PTR(-ENOSPC);
 	ns = alloc_ns(parent->base.hname, name);

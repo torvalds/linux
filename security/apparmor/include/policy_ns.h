@@ -83,6 +83,17 @@ extern const char *aa_hidden_ns_name;
 
 #define ns_unconfined(NS) (&(NS)->unconfined->label)
 
+/*
+ * A removed namespace has had its interface dentries cleared, so nothing
+ * may be loaded into or created under it.  destroy_ns() marks it, under
+ * ns->lock, by redirecting its unconfined label, the only way that label
+ * becomes stale.  Requires ns->lock.
+ */
+static inline bool __aa_ns_removed(struct aa_ns *ns)
+{
+	return label_is_stale(ns_unconfined(ns));
+}
+
 bool aa_ns_visible(struct aa_ns *curr, struct aa_ns *view, bool subns);
 const char *aa_ns_name(struct aa_ns *parent, struct aa_ns *child, bool subns);
 void aa_free_ns(struct aa_ns *ns);

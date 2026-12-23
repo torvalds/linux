@@ -1242,6 +1242,13 @@ ssize_t aa_replace_profiles(struct aa_ns *policy_ns, struct aa_label *label,
 		ns = aa_get_ns(policy_ns ? policy_ns : labels_ns(label));
 
 	mutex_lock_nested(&ns->lock, ns->level);
+	if (__aa_ns_removed(ns)) {
+		mutex_unlock(&ns->lock);
+		info = "namespace removed";
+		error = -ENOENT;
+		ent = NULL;
+		goto fail;
+	}
 	/* check for duplicate rawdata blobs: space and file dedup */
 	if (!list_empty(&ns->rawdata_list)) {
 		list_for_each_entry(rawdata_ent, &ns->rawdata_list, list) {

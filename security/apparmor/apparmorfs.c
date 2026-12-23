@@ -2100,7 +2100,7 @@ static struct dentry *ns_mkdir_op(const struct mnt_idmap *idmap, struct inode *d
 		return ERR_PTR(error);
 	}
 
-	AA_BUG(d_inode(ns_subns_dir(parent)) != dir);
+	AA_BUG(ns_subns_dir(parent) && d_inode(ns_subns_dir(parent)) != dir);
 
 	/* we have to unlock and then relock to get locking order right
 	 * for pin_fs
@@ -2111,6 +2111,10 @@ static struct dentry *ns_mkdir_op(const struct mnt_idmap *idmap, struct inode *d
 	inode_lock_nested(dir, I_MUTEX_PARENT);
 	if (error)
 		goto out;
+	if (__aa_ns_removed(parent)) {
+		error = -ENOENT;
+		goto out_pin;
+	}
 
 	/* the dentry may be instantiated by a concurrent mkdir */
 	if (unlikely(d_really_is_positive(dentry))) {
