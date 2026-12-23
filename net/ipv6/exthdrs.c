@@ -505,8 +505,8 @@ static int ipv6_rpl_srh_rcv(struct sk_buff *skb, struct inet6_dev *idev)
 	struct ipv6_rpl_sr_hdr *hdr, *ohdr, *chdr;
 	struct inet6_skb_parm *opt = IP6CB(skb);
 	struct net *net = dev_net(skb->dev);
+	unsigned int chdr_len, nhlen;
 	struct ipv6hdr *oldhdr;
-	unsigned int chdr_len;
 	struct in6_addr addr;
 	unsigned char *buf;
 	int accept_rpl_seg;
@@ -602,10 +602,11 @@ looped_back:
 
 	ipv6_rpl_srh_compress(chdr, ohdr, &addr, n);
 
+	nhlen = skb_network_header_len(skb);
 	skb_pull(skb, ((hdr->hdrlen + 1) << 3));
 	skb_postpull_rcsum(skb, skb_network_header(skb),
 			   -skb_network_offset(skb));
-	chdr_len = sizeof(struct ipv6hdr) + ((chdr->hdrlen + 1) << 3);
+	chdr_len = nhlen + ((chdr->hdrlen + 1) << 3);
 	if (unlikely(skb_cow(skb, chdr_len + skb->mac_len))) {
 		__IP6_INC_STATS(net, ip6_dst_idev(skb_dst(skb)),
 				IPSTATS_MIB_OUTDISCARDS);
@@ -619,15 +620,14 @@ looped_back:
 	skb_push(skb, chdr_len);
 	skb_reset_network_header(skb);
 	skb_mac_header_rebuild(skb);
-	skb_set_transport_header(skb, sizeof(struct ipv6hdr));
+	skb_set_transport_header(skb, nhlen);
 
-	memmove(ipv6_hdr(skb), oldhdr, sizeof(struct ipv6hdr));
+	memmove(ipv6_hdr(skb), oldhdr, nhlen);
 	memcpy(skb_transport_header(skb), chdr, (chdr->hdrlen + 1) << 3);
 
 	ipv6_hdr(skb)->daddr = addr;
 	ipv6_hdr(skb)->payload_len = htons(skb->len - sizeof(struct ipv6hdr));
-	skb_postpush_rcsum(skb, ipv6_hdr(skb),
-			   sizeof(struct ipv6hdr) + ((chdr->hdrlen + 1) << 3));
+	skb_postpush_rcsum(skb, ipv6_hdr(skb), chdr_len);
 
 	kfree(buf);
 
@@ -657,7 +657,7 @@ looped_back:
 			csum_replace(&skb->csum, (__force __wsum)old,
 				     (__force __wsum)*hlim_word);
 
-		skb_pull(skb, sizeof(struct ipv6hdr));
+		skb_pull(skb, nhlen);
 		goto looped_back;
 	}
 
