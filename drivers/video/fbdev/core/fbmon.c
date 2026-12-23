@@ -566,9 +566,17 @@ static int get_dst_timing(unsigned char *block, struct fb_videomode *mode,
 	return num;
 }
 
-static void get_detailed_timing(unsigned char *block,
-				struct fb_videomode *mode)
+static int get_detailed_timing(unsigned char *block,
+			       struct fb_videomode *mode)
 {
+	int htotal, vtotal;
+
+	/* a mode must have htotal and vtotal != 0 or it is invalid */
+	htotal = H_ACTIVE + H_BLANKING;
+	vtotal = V_ACTIVE + V_BLANKING;
+	if (!htotal || !vtotal)
+		return -EINVAL;
+
 	mode->xres = H_ACTIVE;
 	mode->yres = V_ACTIVE;
 	mode->pixclock = PIXEL_CLOCK;
@@ -586,8 +594,7 @@ static void get_detailed_timing(unsigned char *block,
 		mode->sync |= FB_SYNC_HOR_HIGH_ACT;
 	if (VSYNC_POSITIVE)
 		mode->sync |= FB_SYNC_VERT_HIGH_ACT;
-	mode->refresh = PIXEL_CLOCK/((H_ACTIVE + H_BLANKING) *
-				     (V_ACTIVE + V_BLANKING));
+	mode->refresh = PIXEL_CLOCK / (htotal * vtotal);
 	if (INTERLACED) {
 		mode->yres *= 2;
 		mode->upper_margin *= 2;
@@ -604,6 +611,7 @@ static void get_detailed_timing(unsigned char *block,
 	       V_ACTIVE + V_SYNC_OFFSET + V_SYNC_WIDTH, V_ACTIVE + V_BLANKING);
 	DPRINTK("%sHSync %sVSync\n\n", (HSYNC_POSITIVE) ? "+" : "-",
 	       (VSYNC_POSITIVE) ? "+" : "-");
+	return 0;
 }
 
 /**
@@ -645,7 +653,8 @@ static struct fb_videomode *fb_create_modedb(unsigned char *edid, int *dbsize,
 	block = edid + DETAILED_TIMING_DESCRIPTIONS_START;
 	for (i = 0; i < 4; i++, block+= DETAILED_TIMING_DESCRIPTION_SIZE) {
 		if (!(block[0] == 0x00 && block[1] == 0x00)) {
-			get_detailed_timing(block, &mode[num]);
+			if (get_detailed_timing(block, &mode[num]))
+				continue;
 			if (first) {
 			        mode[num].flag |= FB_MODE_IS_FIRST;
 				first = 0;
@@ -746,6 +755,10 @@ static int fb_get_monitor_limits(unsigned char *edid, struct fb_monspecs *specs)
 
 			if (mode->vmode & FB_VMODE_DOUBLE)
 				vtotal *= 2;
+
+			/* a mode with a zero total is invalid */
+			if (!htotal || !vtotal)
+				continue;
 
 			hscan = (pixclock + htotal / 2) / htotal;
 			hscan = (hscan + 500) / 1000 * 1000;

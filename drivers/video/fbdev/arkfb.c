@@ -1089,11 +1089,11 @@ static void ark_pci_remove(struct pci_dev *dev)
 	if (info) {
 		struct arkfb_info *par = info->par;
 		arch_phys_wc_del(par->wc_cookie);
-		dac_release(par->dac);
 		unregister_framebuffer(info);
 		fb_dealloc_cmap(&info->cmap);
 
 		pci_iounmap(dev, info->screen_base);
+		dac_release(par->dac);
 		pci_release_regions(dev);
 /*		pci_disable_device(dev); */
 

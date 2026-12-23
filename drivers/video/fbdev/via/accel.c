@@ -36,12 +36,38 @@ static int viafb_set_bpp(void __iomem *engine, u8 bpp)
 }
 
 
+static void viafb_write_blt_data(void __iomem *engine, const void *src_mem,
+				 u8 op, u32 width, u32 height, u8 dst_bpp)
+{
+	const u8 *src = src_mem;
+	u32 size, i;
+
+	if (op == VIA_BITBLT_MONO)
+		size = DIV_ROUND_UP(width, 8) * height;
+	else
+		size = width * height * (dst_bpp >> 3);
+
+	for (i = 0; i < size / 4; i++) {
+		u32 val;
+
+		memcpy(&val, src + i * 4, sizeof(val));
+		writel(val, engine + VIA_MMIO_BLTBASE);
+	}
+
+	if (size & 3) {
+		u32 tail = 0;
+
+		memcpy(&tail, src + (size & ~3U), size & 3);
+		writel(tail, engine + VIA_MMIO_BLTBASE);
+	}
+}
+
 static int hw_bitblt_1(void __iomem *engine, u8 op, u32 width, u32 height,
 	u8 dst_bpp, u32 dst_addr, u32 dst_pitch, u32 dst_x, u32 dst_y,
 	u32 *src_mem, u32 src_addr, u32 src_pitch, u32 src_x, u32 src_y,
 	u32 fg_color, u32 bg_color, u8 fill_rop)
 {
-	u32 ge_cmd = 0, tmp, i;
+	u32 ge_cmd = 0, tmp;
 	int ret;
 
 	if (!op || op > 3) {
@@ -160,11 +186,7 @@ static int hw_bitblt_1(void __iomem *engine, u8 op, u32 width, u32 height,
 	if (op == VIA_BITBLT_FILL || !src_mem)
 		return 0;
 
-	tmp = (width * height * (op == VIA_BITBLT_MONO ? 1 : (dst_bpp >> 3)) +
-		3) >> 2;
-
-	for (i = 0; i < tmp; i++)
-		writel(src_mem[i], engine + VIA_MMIO_BLTBASE);
+	viafb_write_blt_data(engine, src_mem, op, width, height, dst_bpp);
 
 	return 0;
 }
@@ -174,7 +196,7 @@ static int hw_bitblt_2(void __iomem *engine, u8 op, u32 width, u32 height,
 	u32 *src_mem, u32 src_addr, u32 src_pitch, u32 src_x, u32 src_y,
 	u32 fg_color, u32 bg_color, u8 fill_rop)
 {
-	u32 ge_cmd = 0, tmp, i;
+	u32 ge_cmd = 0, tmp;
 	int ret;
 
 	if (!op || op > 3) {
@@ -292,11 +314,7 @@ static int hw_bitblt_2(void __iomem *engine, u8 op, u32 width, u32 height,
 	if (op == VIA_BITBLT_FILL || !src_mem)
 		return 0;
 
-	tmp = (width * height * (op == VIA_BITBLT_MONO ? 1 : (dst_bpp >> 3)) +
-		3) >> 2;
-
-	for (i = 0; i < tmp; i++)
-		writel(src_mem[i], engine + VIA_MMIO_BLTBASE);
+	viafb_write_blt_data(engine, src_mem, op, width, height, dst_bpp);
 
 	return 0;
 }

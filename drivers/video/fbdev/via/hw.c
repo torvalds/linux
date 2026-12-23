@@ -1458,6 +1458,7 @@ struct via_display_timing var_to_timing(const struct fb_var_screeninfo *var,
 	struct via_display_timing timing;
 	u16 dx = (var->xres - cxres) / 2, dy = (var->yres - cyres) / 2;
 
+	timing.doublescan = !!(var->vmode & FB_VMODE_DOUBLE);
 	timing.hor_addr = cxres;
 	timing.hor_sync_start = timing.hor_addr + var->right_margin + dx;
 	timing.hor_sync_end = timing.hor_sync_start + var->hsync_len;
@@ -1470,6 +1471,14 @@ struct via_display_timing var_to_timing(const struct fb_var_screeninfo *var,
 	timing.ver_total = timing.ver_sync_end + var->upper_margin + dy;
 	timing.ver_blank_start = timing.ver_addr + dy;
 	timing.ver_blank_end = timing.ver_total - dy;
+	if (timing.doublescan) {
+		timing.ver_addr *= 2;
+		timing.ver_sync_start *= 2;
+		timing.ver_sync_end *= 2;
+		timing.ver_total = timing.ver_total * 2 + 1;
+		timing.ver_blank_start *= 2;
+		timing.ver_blank_end = timing.ver_blank_end * 2 + 1;
+	}
 	return timing;
 }
 
@@ -1489,7 +1498,20 @@ void viafb_fill_crtc_timing(const struct fb_var_screeninfo *var,
 		&& viaparinfo->chip_info->gfx_chip_name != UNICHROME_K400)
 		viafb_load_FIFO_reg(iga, var->xres, var->yres);
 
-	viafb_set_vclock(PICOS2KHZ(var->pixclock) * 1000, iga);
+	if (iga == IGA1) {
+		if (var->pixclock > 39750) {
+			via_write_reg_mask(VIASR, 0x01, 8, 8);
+			viafb_set_vclock(PICOS2KHZ(var->pixclock) * 2 * 1000, iga);
+		} else {
+			via_write_reg_mask(VIASR, 0x01, 0, 8);
+			viafb_set_vclock(PICOS2KHZ(var->pixclock) * 1000, iga);
+		}
+	} else {
+		if (var->pixclock > 39750)
+			pr_warn("%s: IGA2 may not support pixel clock below 25.175MHz\n",
+				__func__);
+		viafb_set_vclock(PICOS2KHZ(var->pixclock) * 1000, iga);
+	}
 }
 
 void viafb_init_chip_info(int chip_type)
@@ -2116,4 +2138,5 @@ void viafb_fill_var_timing_info(struct fb_var_screeninfo *var,
 	var->lower_margin = mode->lower_margin;
 	var->vsync_len = mode->vsync_len;
 	var->sync = mode->sync;
+	var->vmode = mode->vmode;
 }

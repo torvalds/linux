@@ -21,7 +21,7 @@ void via_set_primary_timing(const struct via_display_timing *timing)
 
 	raw.hor_total = timing->hor_total / 8 - 5;
 	raw.hor_addr = timing->hor_addr / 8 - 1;
-	raw.hor_blank_start = timing->hor_blank_start / 8 - 1;
+	raw.hor_blank_start = timing->hor_blank_start / 8;
 	raw.hor_blank_end = timing->hor_blank_end / 8 - 1;
 	raw.hor_sync_start = timing->hor_sync_start / 8;
 	raw.hor_sync_end = timing->hor_sync_end / 8;
@@ -50,8 +50,9 @@ void via_set_primary_timing(const struct via_display_timing *timing)
 		| (raw.ver_total >> (9 - 5) & 0x20)
 		| (raw.ver_addr >> (9 - 6) & 0x40)
 		| (raw.ver_sync_start >> (9 - 7) & 0x80), 0xEF);
-	via_write_reg_mask(VIACR, 0x09, raw.ver_blank_start >> (9 - 5) & 0x20,
-		0x20);
+	via_write_reg_mask(VIACR, 0x09, (timing->doublescan << 7 & 0x80)
+		| (raw.ver_blank_start >> (9 - 5) & 0x20),
+		0xA0);
 	via_write_reg(VIACR, 0x10, raw.ver_sync_start & 0xFF);
 	via_write_reg_mask(VIACR, 0x11, raw.ver_sync_end & 0x0F, 0x0F);
 	via_write_reg(VIACR, 0x12, raw.ver_addr & 0xFF);
@@ -76,6 +77,10 @@ void via_set_primary_timing(const struct via_display_timing *timing)
 void via_set_secondary_timing(const struct via_display_timing *timing)
 {
 	struct via_display_timing raw;
+
+	if (timing->doublescan)
+		pr_warn("%s: IGA2 does not support doublescan\n",
+			__func__);
 
 	raw.hor_total = timing->hor_total - 1;
 	raw.hor_addr = timing->hor_addr - 1;

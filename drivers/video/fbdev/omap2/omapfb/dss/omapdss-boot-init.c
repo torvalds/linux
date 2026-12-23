@@ -16,7 +16,9 @@
 #include <linux/kernel.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
+#include <linux/overflow.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/list.h>
 
 static struct list_head dss_conv_list __initdata;
@@ -29,83 +31,62 @@ struct dss_conv_node {
 	bool root;
 };
 
-static int __init omapdss_count_strings(const struct property *prop)
-{
-	const char *p = prop->value;
-	int l = 0, total = 0;
-	int i;
-
-	for (i = 0; total < prop->length; total += l, p += l, i++)
-		l = strlen(p) + 1;
-
-	return i;
-}
-
-static void __init omapdss_update_prop(struct device_node *node, char *compat,
-	int len)
-{
-	struct property *prop;
-
-	prop = kzalloc_obj(*prop);
-	if (!prop)
-		return;
-
-	prop->name = "compatible";
-	prop->value = compat;
-	prop->length = len;
-
-	of_update_property(node, prop);
-}
-
-static void __init omapdss_prefix_strcpy(char *dst, int dst_len,
-	const char *src, int src_len)
-{
-	size_t total = 0;
-
-	while (total < src_len) {
-		size_t l = strlen(src) + 1;
-
-		strcpy(dst, prefix);
-		dst += strlen(prefix);
-
-		strcpy(dst, src);
-		dst += l;
-
-		src += l;
-		total += l;
-	}
-}
-
 /* prepend compatible property strings with "omapdss," */
 static void __init omapdss_omapify_node(struct device_node *node)
 {
-	struct property *prop;
-	char *new_compat;
-	int num_strs;
-	int new_len;
+	const size_t prefix_len = sizeof(prefix) - 1;
+	const struct property *prop;
+	struct property *new_prop;
+	const char *src, *end, *p;
+	char *dst;
+	size_t num_strs = 0;
+	size_t new_len;
 
 	prop = of_find_property(node, "compatible", NULL);
-
-	if (!prop || !prop->value)
+	if (!prop || !prop->value || prop->length <= 0)
 		return;
 
-	if (strnlen(prop->value, prop->length) >= prop->length)
+	src = prop->value;
+	end = src + prop->length;
+	if (end[-1] != '\0')
 		return;
 
-	/* is it already prefixed? */
-	if (strncmp(prefix, prop->value, strlen(prefix)) == 0)
+	if (!strncmp(src, prefix, prefix_len))
 		return;
 
-	num_strs = omapdss_count_strings(prop);
+	for (p = src; p < end; p += strlen(p) + 1)
+		num_strs++;
 
-	new_len = prop->length + strlen(prefix) * num_strs;
-	new_compat = kmalloc(new_len, GFP_KERNEL);
-	if (!new_compat)
+	new_len = size_add(prop->length, size_mul(prefix_len, num_strs));
+	if (new_len > INT_MAX)
 		return;
 
-	omapdss_prefix_strcpy(new_compat, new_len, prop->value, prop->length);
+	new_prop = kzalloc_obj(*new_prop);
+	if (!new_prop)
+		return;
+	new_prop->value = kmalloc(new_len, GFP_KERNEL);
+	if (!new_prop->value) {
+		kfree(new_prop);
+		return;
+	}
+	new_prop->name = "compatible";
+	new_prop->length = new_len;
 
-	omapdss_update_prop(node, new_compat, new_len);
+	dst = new_prop->value;
+	for (p = src; p < end;) {
+		size_t len = strlen(p) + 1;
+
+		memcpy(dst, prefix, prefix_len);
+		dst += prefix_len;
+		memcpy(dst, p, len);
+		dst += len;
+		p += len;
+	}
+
+	if (of_update_property(node, new_prop)) {
+		kfree(new_prop->value);
+		kfree(new_prop);
+	}
 }
 
 static void __init omapdss_add_to_list(struct device_node *node, bool root)

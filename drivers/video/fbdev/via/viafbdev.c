@@ -178,21 +178,29 @@ static inline int get_var_refresh(struct fb_var_screeninfo *var)
 		+ var->hsync_len;
 	vtotal = var->upper_margin + var->yres + var->lower_margin
 		+ var->vsync_len;
+	if (var->vmode & FB_VMODE_DOUBLE)
+		vtotal *= 2;
 	return PICOS2KHZ(var->pixclock) * 1000 / (htotal * vtotal);
+}
+
+static int viafb_pixbits(struct fb_var_screeninfo *var)
+{
+	return var->red.length +
+	       var->green.length +
+	       var->blue.length;
 }
 
 static int viafb_check_var(struct fb_var_screeninfo *var,
 	struct fb_info *info)
 {
-	int depth, refresh;
+	int depth, refresh, pixfmt;
 	struct viafb_par *ppar = info->par;
 	u32 line;
 
 	DEBUG_MSG(KERN_INFO "viafb_check_var!\n");
 	/* Sanity check */
-	/* HW neither support interlacte nor double-scanned mode */
-	if (var->vmode & FB_VMODE_INTERLACED || var->vmode & FB_VMODE_DOUBLE)
-		return -EINVAL;
+	/* HW does not support interlace */
+	if (var->vmode & FB_VMODE_INTERLACED)
 
 	/* the refresh rate is not important here, as we only want to know
 	 * whether the resolution exists
@@ -204,25 +212,32 @@ static int viafb_check_var(struct fb_var_screeninfo *var,
 		return -EINVAL;
 	}
 
-	depth = fb_get_color_depth(var, &info->fix);
-	if (!depth)
-		depth = var->bits_per_pixel;
+	depth = var->bits_per_pixel;
 
-	if (depth < 0 || depth > 32)
+	if (depth < 0 || depth > 32) {
 		return -EINVAL;
-	else if (!depth)
-		depth = 24;
-	else if (depth == 15 && viafb_dual_fb && ppar->iga_path == IGA1)
-		depth = 15;
-	else if (depth == 30)
-		depth = 30;
-	else if (depth <= 8)
+	} else if (depth < 15) {
 		depth = 8;
-	else if (depth <= 16)
-		depth = 16;
-	else
-		depth = 24;
+	} else if (depth < 24) {
+		pixfmt = viafb_pixbits(var);
+		if (depth <= 15)
+			depth = 15;
+		else if (pixfmt == 15)
+			depth = 15;
+		else
+			depth = 16;
 
+		if (depth == 15 && !(viafb_dual_fb && ppar->iga_path == IGA1))
+			depth = 16;
+	} else if (depth < 30) {
+		depth = 24;
+	} else {
+		pixfmt = viafb_pixbits(var);
+		if (pixfmt >= 30)
+			depth = 30;
+		else
+			depth = 24;
+	}
 	viafb_fill_var_color_info(var, depth);
 	if (var->xres_virtual < var->xres)
 		var->xres_virtual = var->xres;
@@ -759,7 +774,8 @@ static int viafb_cursor(struct fb_info *info, struct fb_cursor *cursor)
 	void __iomem *engine = viapar->shared->vdev->engine_mmio;
 	u32 temp, xx, yy, bg_color = 0, fg_color = 0,
 		chip_name = viapar->shared->chip_info.gfx_chip_name;
-	int i, j = 0, cur_size = 64;
+	int i, cur_size = 64;
+	int stride, dbl, row, col, dst;
 
 	if (info->flags & FBINFO_HWACCEL_DISABLED || info != viafbinfo)
 		return -ENODEV;
@@ -778,6 +794,8 @@ static int viafb_cursor(struct fb_info *info, struct fb_cursor *cursor)
 
 	if (cursor->set & FB_CUR_SETPOS) {
 		yy = cursor->image.dy - info->var.yoffset;
+		if (info->var.vmode & FB_VMODE_DOUBLE)
+			yy *= 2;
 		xx = cursor->image.dx - info->var.xoffset;
 		temp = yy & 0xFFFF;
 		temp |= (xx << 16);
@@ -875,19 +893,49 @@ static int viafb_cursor(struct fb_info *info, struct fb_cursor *cursor)
 			break;
 		}
 
+		stride = (cursor->image.width + 7) >> 3;
+		dbl = (info->var.vmode & FB_VMODE_DOUBLE) &&
+			  (cursor->image.height <= 32);
+		dst = 0;
+
 		if (cur_size == 32) {
-			for (i = 0; i < size; i++) {
-				cr_data->bak[j] = (u32) cr_data->data[i];
-				cr_data->bak[j + 1] = ~cr_data->bak[j];
-				j += 2;
+			for (row = 0; row < cursor->image.height; row++) {
+				u32 row_bits = 0;
+
+				for (col = 0; col < stride; col++)
+					row_bits |= (u32)cr_data->data[row * stride + col] <<
+						    (col * 8);
+				cr_data->bak[dst] = row_bits;
+				cr_data->bak[dst + 1] = ~row_bits;
+				dst += 2;
+				if (dbl) {
+					cr_data->bak[dst] = row_bits;
+					cr_data->bak[dst + 1] = ~row_bits;
+					dst += 2;
+				}
 			}
 		} else {
-			for (i = 0; i < size; i++) {
-				cr_data->bak[j] = (u32) cr_data->data[i];
-				cr_data->bak[j + 1] = 0x0;
-				cr_data->bak[j + 2] = ~cr_data->bak[j];
-				cr_data->bak[j + 3] = ~cr_data->bak[j + 1];
-				j += 4;
+			for (row = 0; row < cursor->image.height; row++) {
+				u32 row_lo = 0, row_hi = 0;
+
+				for (col = 0; col < stride && col < 4; col++)
+					row_lo |= (u32)cr_data->data[row * stride + col] <<
+						  (col * 8);
+				for (col = 4; col < stride && col < 8; col++)
+					row_hi |= (u32)cr_data->data[row * stride + col] <<
+						  ((col - 4) * 8);
+				cr_data->bak[dst] = row_lo;
+				cr_data->bak[dst + 1] = row_hi;
+				cr_data->bak[dst + 2] = ~row_lo;
+				cr_data->bak[dst + 3] = ~row_hi;
+				dst += 4;
+				if (dbl) {
+					cr_data->bak[dst] = row_lo;
+					cr_data->bak[dst + 1] = row_hi;
+					cr_data->bak[dst + 2] = ~row_lo;
+					cr_data->bak[dst + 3] = ~row_hi;
+					dst += 4;
+				}
 			}
 		}
 
@@ -1846,10 +1894,10 @@ out_fb_release:
 void via_fb_pci_remove(struct pci_dev *pdev)
 {
 	DEBUG_MSG(KERN_INFO "via_pci_remove!\n");
-	fb_dealloc_cmap(&viafbinfo->cmap);
 	unregister_framebuffer(viafbinfo);
 	if (viafb_dual_fb)
 		unregister_framebuffer(viafbinfo1);
+	fb_dealloc_cmap(&viafbinfo->cmap);
 	viafb_remove_proc(viaparinfo->shared);
 	i2c_bus_free(viaparinfo->shared);
 	framebuffer_release(viafbinfo);

@@ -1028,10 +1028,19 @@ done:
 	return err;
 }
 
+static void nvidiafb_destroy(struct fb_info *info)
+{
+	fb_dealloc_cmap(&info->cmap);
+	fb_destroy_modedb(info->monspecs.modedb);
+	kfree(info->pixmap.addr);
+	framebuffer_release(info);
+}
+
 static struct fb_ops nvidia_fb_ops = {
 	.owner          = THIS_MODULE,
 	.fb_open        = nvidiafb_open,
 	.fb_release     = nvidiafb_release,
+	.fb_destroy     = nvidiafb_destroy,
 	__FB_DEFAULT_IOMEM_OPS_RDWR,
 	.fb_check_var   = nvidiafb_check_var,
 	.fb_set_par     = nvidiafb_set_par,
@@ -1423,6 +1432,7 @@ static int nvidiafb_probe(struct pci_dev *pd, const struct pci_device_id *ent)
 	return 0;
 
 err_out_iounmap_fb:
+	fb_dealloc_cmap(&info->cmap);
 	arch_phys_wc_del(par->wc_cookie);
 	fb_destroy_modelist(&info->modelist);
 err_out_free_base1:
@@ -1444,13 +1454,9 @@ static void nvidiafb_remove(struct pci_dev *pd)
 	NVTRACE_ENTER();
 
 	nvidia_bl_exit(par);
-	unregister_framebuffer(info);
-
 	arch_phys_wc_del(par->wc_cookie);
-	fb_destroy_modedb(info->monspecs.modedb);
 	nvidia_delete_i2c_busses(par);
-	kfree(info->pixmap.addr);
-	framebuffer_release(info);
+	unregister_framebuffer(info);
 	NVTRACE_LEAVE();
 }
 

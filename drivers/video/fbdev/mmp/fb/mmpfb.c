@@ -605,7 +605,7 @@ static int mmpfb_probe(struct platform_device *pdev)
 	if (fbi->fb_start == NULL) {
 		dev_err(&pdev->dev, "can't alloc framebuffer\n");
 		ret = -ENOMEM;
-		goto failed_destroy_mutex;
+		goto failed_destroy_modelist;
 	}
 	dev_info(fbi->dev, "fb %dk allocated\n", fbi->fb_size/1024);
 
@@ -634,6 +634,8 @@ failed_clear_info:
 failed_free_buff:
 	dma_free_coherent(&pdev->dev, PAGE_ALIGN(fbi->fb_size), fbi->fb_start,
 		fbi->fb_start_dma);
+failed_destroy_modelist:
+	fb_destroy_modelist(&info->modelist);
 failed_destroy_mutex:
 	mutex_destroy(&fbi->access_ok);
 	dev_err(fbi->dev, "mmp-fb: frame buffer device init failed\n");

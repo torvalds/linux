@@ -147,6 +147,7 @@ static void vgacon_scrolldelta(struct vc_data *c, int lines)
 	/* Turn scrollback off */
 	if (!lines) {
 		c->vc_visible_origin = c->vc_origin;
+		vga_set_mem_top(c);
 		return;
 	}
 
@@ -796,7 +797,7 @@ static bool vgacon_blank(struct vc_data *c, enum vesa_blank_mode blank,
 			vga_vesa_blank(&vgastate, blank);
 			vga_vesa_blanked = blank;
 		}
-		return false;
+		return !vga_palette_blanked;
 	}
 }
 
@@ -1206,6 +1207,41 @@ void vgacon_register_screen(struct screen_info *si)
 	conswitchp = &vga_con;
 	vga_si = si;
 }
+
+/**
+ * vgacon_remove - deactivate VGA console
+ *
+ * Unbind and unregister vgacon. Can be called by GPU drivers
+ * on initialization to make sure VGA register access done by
+ * vgacon will not disturb the device.
+ *
+ * Returns:
+ * 0 on success, or a negative errno code otherwise
+ */
+int vgacon_remove(void)
+{
+#if defined(CONFIG_DUMMY_CONSOLE)
+	int ret = 0;
+
+	scoped_guard(console_lock) {
+		if (con_is_bound(&vga_con))
+			ret = do_take_over_console(&dummy_con, 0,
+						   MAX_NR_CONSOLES - 1, 1);
+		if (!ret) {
+			ret = do_unregister_con_driver(&vga_con);
+
+			/* Ignore "already unregistered". */
+			if (ret == -ENODEV)
+				ret = 0;
+		}
+	}
+
+	return ret;
+#else
+	return -ENODEV;
+#endif
+}
+EXPORT_SYMBOL(vgacon_remove);
 
 MODULE_DESCRIPTION("VGA based console driver");
 MODULE_LICENSE("GPL");

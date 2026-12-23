@@ -216,7 +216,7 @@ static int xenfb_setcolreg(unsigned regno, unsigned red, unsigned green,
 {
 	u32 v;
 
-	if (regno > info->cmap.len)
+	if (regno >= info->cmap.len)
 		return 1;
 
 #define CNVT_TOHW(val, width) ((((val)<<(width))+0x7FFF-(val))>>16)

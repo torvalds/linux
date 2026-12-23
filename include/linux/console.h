@@ -132,8 +132,14 @@ extern const struct consw newport_con;	/* SGI Newport console  */
 struct screen_info;
 #ifdef CONFIG_VGA_CONSOLE
 void vgacon_register_screen(struct screen_info *si);
+int vgacon_remove(void);
 #else
 static inline void vgacon_register_screen(struct screen_info *si) { }
+
+static inline int vgacon_remove(void)
+{
+	return 0;
+}
 #endif
 
 int con_is_bound(const struct consw *csw);

@@ -574,7 +574,20 @@ void viafb_lcd_set_mode(const struct fb_var_screeninfo *var, u16 cxres,
 		viafb_load_FIFO_reg(set_iga, set_hres, set_vres);
 
 	fill_lcd_format();
-	viafb_set_vclock(clock, set_iga);
+	if (set_iga == IGA1) {
+		if (var->pixclock > 39750) {
+			via_write_reg_mask(VIASR, 0x01, 8, 8);
+			viafb_set_vclock(2 * clock, set_iga);
+		} else {
+			via_write_reg_mask(VIASR, 0x01, 0, 8);
+			viafb_set_vclock(clock, set_iga);
+		}
+	} else {
+		if (var->pixclock > 39750)
+			pr_warn("%s: IGA2 may not support pixel clock below 25.175MHz\n",
+				__func__);
+		viafb_set_vclock(clock, set_iga);
+	}
 	lcd_patch_skew(plvds_setting_info, plvds_chip_info);
 
 	/* If K8M800, enable LCD Prefetch Mode. */

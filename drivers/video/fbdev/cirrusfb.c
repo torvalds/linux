@@ -355,6 +355,7 @@ enum cirrusfb_dbg_reg_class {
 struct cirrusfb_info {
 	u8 __iomem *regbase;
 	u8 __iomem *laguna_mmio;
+	bool ports_reserved;
 	enum cirrus_board btype;
 	unsigned char SFR;	/* Shadow of special function register */
 
@@ -527,6 +528,10 @@ static int cirrusfb_check_pixclock(struct fb_var_screeninfo *var,
 	return 0;
 }
 
+/* keep xres_virtual * yres_virtual below 2^30 */
+#define CIRRUSFB_MAX_XRES_VIRTUAL	16384
+#define CIRRUSFB_MAX_YRES_VIRTUAL	65536
+
 static int cirrusfb_check_var(struct fb_var_screeninfo *var,
 			      struct fb_info *info)
 {
@@ -579,7 +584,8 @@ static int cirrusfb_check_var(struct fb_var_screeninfo *var,
 		var->xres_virtual = var->xres;
 	/* use highest possible virtual resolution */
 	if (var->yres_virtual == -1) {
-		var->yres_virtual = pixels / var->xres_virtual;
+		var->yres_virtual = min(pixels / var->xres_virtual,
+					CIRRUSFB_MAX_YRES_VIRTUAL);
 
 		dev_info(info->device,
 			 "virtual resolution set to maximum of %dx%d\n",
@@ -588,7 +594,9 @@ static int cirrusfb_check_var(struct fb_var_screeninfo *var,
 	if (var->yres_virtual < var->yres)
 		var->yres_virtual = var->yres;
 
-	if (var->xres_virtual * var->yres_virtual > pixels) {
+	if (var->xres_virtual > CIRRUSFB_MAX_XRES_VIRTUAL ||
+	    var->yres_virtual > CIRRUSFB_MAX_YRES_VIRTUAL ||
+	    var->xres_virtual * var->yres_virtual > pixels) {
 		dev_err(info->device, "mode %dx%dx%d rejected... "
 		      "virtual resolution too high to fit into video memory!\n",
 			var->xres_virtual, var->yres_virtual,
@@ -1855,8 +1863,6 @@ static void cirrusfb_imageblit(struct fb_info *info,
 }
 
 #ifdef CONFIG_PCI
-static int release_io_ports;
-
 /* Pulled the logic from XFree86 Cirrus driver to get the memory size,
  * based on the DRAM bandwidth bit and DRAM bank switching bit.  This
  * works with 1MB, 2MB and 4MB configurations (which the Motorola boards
@@ -1929,15 +1935,16 @@ static void cirrusfb_pci_unmap(struct fb_info *info)
 	struct pci_dev *pdev = to_pci_dev(info->device);
 	struct cirrusfb_info *cinfo = info->par;
 
-	if (cinfo->laguna_mmio == NULL)
+	if (cinfo->laguna_mmio)
 		iounmap(cinfo->laguna_mmio);
 	iounmap(info->screen_base);
 #if 0 /* if system didn't claim this region, we would... */
 	release_mem_region(0xA0000, 65535);
 #endif
-	if (release_io_ports)
+	if (cinfo->ports_reserved)
 		release_region(0x3C0, 32);
 	pci_release_regions(pdev);
+	pci_disable_device(pdev);
 }
 #endif /* CONFIG_PCI */
 
@@ -1956,11 +1963,23 @@ static void cirrusfb_zorro_unmap(struct fb_info *info)
 }
 #endif /* CONFIG_ZORRO */
 
+static void cirrusfb_destroy(struct fb_info *info)
+{
+	struct cirrusfb_info *cinfo = info->par;
+	struct device *dev = info->device;
+
+	fb_dealloc_cmap(&info->cmap);
+	cinfo->unmap(info);
+	framebuffer_release(info);
+	put_device(dev);
+}
+
 /* function table of the above functions */
 static const struct fb_ops cirrusfb_ops = {
 	.owner		= THIS_MODULE,
 	.fb_open	= cirrusfb_open,
 	.fb_release	= cirrusfb_release,
+	.fb_destroy	= cirrusfb_destroy,
 	__FB_DEFAULT_IOMEM_OPS_RDWR,
 	.fb_setcolreg	= cirrusfb_setcolreg,
 	.fb_check_var	= cirrusfb_check_var,
@@ -2030,6 +2049,8 @@ static int cirrusfb_register(struct fb_info *info)
 	/* sanity checks */
 	assert(cinfo->btype != BT_NONE);
 
+	get_device(info->device);
+
 	/* set all the vital stuff */
 	cirrusfb_set_fbinfo(info);
 
@@ -2063,6 +2084,7 @@ static int cirrusfb_register(struct fb_info *info)
 
 err_dealloc_cmap:
 	fb_dealloc_cmap(&info->cmap);
+	put_device(info->device);
 	return err;
 }
 
@@ -2072,10 +2094,6 @@ static void cirrusfb_cleanup(struct fb_info *info)
 
 	switch_monitor(cinfo, 0);
 	unregister_framebuffer(info);
-	fb_dealloc_cmap(&info->cmap);
-	dev_dbg(info->device, "Framebuffer unregistered\n");
-	cinfo->unmap(info);
-	framebuffer_release(info);
 }
 
 #ifdef CONFIG_PCI
@@ -2100,7 +2118,7 @@ static int cirrusfb_pci_register(struct pci_dev *pdev,
 	info = framebuffer_alloc(sizeof(struct cirrusfb_info), &pdev->dev);
 	if (!info) {
 		ret = -ENOMEM;
-		goto err_out;
+		goto err_disable;
 	}
 
 	cinfo = info->par;
@@ -2140,7 +2158,7 @@ static int cirrusfb_pci_register(struct pci_dev *pdev,
 	}
 #endif
 	if (request_region(0x3C0, 32, "cirrusfb"))
-		release_io_ports = 1;
+		cinfo->ports_reserved = true;
 
 	info->screen_base = ioremap(board_addr, board_size);
 	if (!info->screen_base) {
@@ -2163,7 +2181,7 @@ static int cirrusfb_pci_register(struct pci_dev *pdev,
 
 	iounmap(info->screen_base);
 err_release_legacy:
-	if (release_io_ports)
+	if (cinfo->ports_reserved)
 		release_region(0x3C0, 32);
 #if 0
 	release_mem_region(0xA0000, 65535);
@@ -2174,6 +2192,8 @@ err_release_fb:
 	if (cinfo->laguna_mmio != NULL)
 		iounmap(cinfo->laguna_mmio);
 	framebuffer_release(info);
+err_disable:
+	pci_disable_device(pdev);
 err_out:
 	return ret;
 }

@@ -348,7 +348,7 @@ static u32 tdfx_pll_to_khz(u32 pll)
 		(((pll >> 2) & 0x3f) + 2)) >> (pll & 3);
 }
 
-/* Layout of the "OEM config" table in voodoo 3 BIOS */
+/* Layout of the "OEM config" table in Banshee and Voodoo 3 BIOS */
 struct tdfx_bios_cfg {
 	__le32 pciinit0;	/* 0x00 */
 	__le32 miscinit0;	/* 0x04 */
@@ -372,8 +372,9 @@ static bool tdfxfb_get_bios_cfg(struct pci_dev *pdev,
 	u8 *image;
 	u32 khz;
 
-	/* This only works for the Voodoo 3 for now */
-	if (pdev->device != PCI_DEVICE_ID_3DFX_VOODOO3)
+	/* This only works for the Banshee and the Voodoo 3 for now */
+	if (pdev->device != PCI_DEVICE_ID_3DFX_BANSHEE &&
+	    pdev->device != PCI_DEVICE_ID_3DFX_VOODOO3)
 		return false;
 
 	rom = pci_map_rom(pdev, &romsize);
@@ -416,6 +417,19 @@ out:
 }
 
 /*
+ * Bits that are latched from the board's strapping resistors at power
+ * on. The BIOS config table doesn't hold them, so booting must not
+ * clear them: do_lfb_size() works out the memory size from the DRAM ones.
+ */
+#define DRAMINIT0_STRAPS	(DRAMINIT0_SGRAM_NUM | DRAMINIT0_SGRAM_TYPE_MASK)
+#define DRAMINIT1_STRAPS	DRAMINIT1_MEM_SDRAM
+
+static u32 tdfx_keep_straps(u32 val, u32 cur, u32 straps)
+{
+	return (val & ~straps) | (cur & straps);
+}
+
+/*
  * Try to work out if the card was booted or not, just checks if
  * one of the dram config registers matches what is in the config
  * table if there is one.
@@ -437,8 +451,11 @@ static int tdfxfb_hw_init(struct fb_info *info, struct pci_dev *pdev)
 	if (!have_cfg)
 		return 0;
 
+	draminit0 = tdfx_inl(par, DRAMINIT0);
+
 	/* Card is, probably, already configured. */
-	if (tdfx_inl(par, DRAMINIT0) == le32_to_cpu(cfg.draminit0))
+	if ((draminit0 & ~DRAMINIT0_STRAPS) ==
+	    (le32_to_cpu(cfg.draminit0) & ~DRAMINIT0_STRAPS))
 		return 0;
 
 	dev_info(&pdev->dev,
@@ -446,9 +463,14 @@ static int tdfxfb_hw_init(struct fb_info *info, struct pci_dev *pdev)
 
 	mempll = le32_to_cpu(cfg.pllctrl1);
 	gfxpll = le32_to_cpu(cfg.pllctrl2);
-	draminit0 = le32_to_cpu(cfg.draminit0);
-	draminit1 = le32_to_cpu(cfg.draminit1);
-	miscinit1 = le32_to_cpu(cfg.miscinit1);
+	draminit0 = tdfx_keep_straps(le32_to_cpu(cfg.draminit0), draminit0,
+				     DRAMINIT0_STRAPS);
+	draminit1 = tdfx_keep_straps(le32_to_cpu(cfg.draminit1),
+				     tdfx_inl(par, DRAMINIT1),
+				     DRAMINIT1_STRAPS);
+	miscinit1 = tdfx_keep_straps(le32_to_cpu(cfg.miscinit1),
+				     tdfx_inl(par, MISCINIT1),
+				     MISCINIT1_PCI_STRAPS);
 	dram_mode = le32_to_cpu(cfg.sgrammode);
 	tdfx_outl(par, PCIINIT0, le32_to_cpu(cfg.pciinit0));
 	tdfx_outl(par, AGPINIT, le32_to_cpu(cfg.agpinit0));
