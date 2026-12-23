@@ -75,10 +75,20 @@ OPTIONS
 	Run each test the given number of times, by default once. This
 	option can be useful to determine if a test is flaky.
 
+-t::
+--timeout::
+	Timeout for each forked test in seconds, by default 120 seconds. Specify
+	0 to disable the timeout. Ignored when -F/--dont-fork is used.
+
 -F::
 --dont-fork::
 	Do not fork child for each test, run all tests within single process, this
-	sets sequential mode.
+	sets sequential mode and disables the per-test timeout.
+
+-j[<file>]::
+--junit[=<file>]::
+	Generate JUnit XML test report to the specified file, or 'test.xml' if
+	no file is specified.
 
 --dso::
 	Specify a DSO for the "Symbols" test.
@@ -98,7 +108,7 @@ OPTIONS
 		nrloops: brstack, context_switch_loop
 
 	'named_threads' accepts the number of threads and the number of loops to
-	do in each thread.
+	do in each thread. Use 0 for an infinite loop.
 
 	The datasym, landlock, deterministic and callchain workloads don't accept
 	any.
@@ -117,3 +127,18 @@ OPTIONS
 	Perf test sends 'enable' and 'disable' commands through ctl-fifo to
 	control event recording. If 'ack-fifo' is provided, the workload runner
 	waits for an 'ack' response after each command.
+
+SHELL TESTS
+-----------
+Shell test scripts live under 'tools/perf/tests/shell/' and must be executable
+files with a '.sh' extension. The first non-shebang, non-SPDX comment line in a
+script provides its test description. Scripts exit with 0 for pass, 2 for skip,
+or any other non-zero status for fail.
+
+Scripts placed directly in 'tools/perf/tests/shell/' form single-case test
+suites. A subdirectory containing at least one executable '.sh' test script
+forms a test suite whose test cases are all executable '.sh' scripts inside
+that subdirectory (including deeper nested subdirectories). When a subdirectory
+contains multiple test scripts, the suite name defaults to the subdirectory
+name; when it contains a single test script, the suite name defaults to that
+script's description.

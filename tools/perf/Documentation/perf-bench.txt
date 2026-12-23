@@ -349,7 +349,17 @@ Suite for evaluating multiple epoll_ctl calls.
 SUITES FOR 'internals'
 ~~~~~~~~~~~~~~~~~~~~~~
 *synthesize*::
-Suite for evaluating perf's event synthesis performance.
+Suite for evaluating perf's event synthesis performance. The
+--no-procmap-query option reads mmaps by parsing the text of
+/proc/<pid>/maps rather than with the PROCMAP_QUERY ioctl.
+
+*symbols*::
+Suite for evaluating ELF symbol loading, sorting, and lookup performance.
+The --[no-]lazy-load-symbols option controls whether symbol names are read
+lazily from the binary only when needed.
+
+*maps*::
+Suite for evaluating maps insertion, sorting, and lookup performance.
 
 SEE ALSO
 --------

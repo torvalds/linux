@@ -23,6 +23,8 @@
 #include "rblist.h"
 
 struct perf_cpu_map;
+struct perf_env;
+struct perf_pmus;
 struct perf_stat_config;
 struct pollfd;
 struct record_opts;
@@ -684,5 +686,7 @@ void evlist__warn_user_requested_cpus(struct evlist *evlist, const char *cpu_lis
 void evlist__uniquify_evsel_names(struct evlist *evlist, const struct perf_stat_config *config);
 bool evlist__has_bpf_output(struct evlist *evlist);
 bool evlist__needs_bpf_sb_event(struct evlist *evlist);
+struct perf_env *evlist__env(struct evlist *evlist);
+struct perf_pmus *evlist__pmus(struct evlist *evlist);
 
 #endif /* __PERF_EVLIST_H */

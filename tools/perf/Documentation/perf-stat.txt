@@ -65,6 +65,18 @@ report::
 	Multiple PMU instances are typical for uncore PMUs, so the prefix
 	'uncore_' is also ignored when performing this match.
 
+	Tool events such as duration_time and user_time are read by perf
+	stat itself and have no event in the kernel; a hwmon event reads a
+	sysfs file and a drm event reads /proc/<pid>/fdinfo.  None of them
+	is opened with perf_event_open().  A strong group that mixes one
+	of them with an event perf opens with perf_event_open() is
+	refused, whatever the order, as in -e '{user_time,cycles}' and
+	-e '{cycles,duration_time}'; a weak group (:W) that mixes them is
+	split, so the events are counted separately.  A group whose
+	members resolve to different PMUs, as a hwmon or drm event with
+	cycles, is already split by the event parser, so the events are
+	counted separately.  Put the event outside the braces instead, as
+	in -e '{cycles,instructions},duration_time'.
 
 -i::
 --no-inherit::

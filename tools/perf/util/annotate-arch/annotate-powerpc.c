@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <stdlib.h>
 #include <string.h>
 #include <linux/compiler.h>
 #include <linux/kernel.h>
@@ -290,6 +291,13 @@ const struct ins_ops *check_ppc_insn(struct disasm_line *dl)
 	char name_insn[32];
 
 	/*
+	 * An empty instruction name with non-NULL raw operands comes from
+	 * an objdump Power10 prefixed instruction continuation word; do not decode it.
+	 */
+	if (!strlen(dl->ins.name) && dl->ops.raw)
+		return NULL;
+
+	/*
 	 * Instructions with opcode 32 to 63 are memory
 	 * instructions in powerpc
 	 */
@@ -299,16 +307,28 @@ const struct ins_ops *check_ppc_insn(struct disasm_line *dl)
 		 * opcode to be used in insn-stat
 		 */
 		if (!strlen(dl->ins.name)) {
+			char *name;
+
 			sprintf(name_insn, "%d", opcode);
-			dl->ins.name = strdup(name_insn);
+			name = strdup(name_insn);
+			if (name) {
+				free((void *)dl->ins.name);
+				dl->ins.name = name;
+			}
 		}
 		return &load_store_ops;
 	} else if (opcode == 31) {
 		/* Check for memory instructions with opcode 31 */
 		ret = bsearch(&mem_insns_31_opcode, ins_array, ARRAY_SIZE(ins_array), sizeof(ins_array[0]), cmp_offset);
 		if (ret) {
-			if (!strlen(dl->ins.name))
-				dl->ins.name = strdup(ret->name);
+			if (!strlen(dl->ins.name)) {
+				char *name = strdup(ret->name);
+
+				if (name) {
+					free((void *)dl->ins.name);
+					dl->ins.name = name;
+				}
+			}
 			return &load_store_ops;
 		} else {
 			mem_insns_31_opcode.value = PPC_22_30(raw_insn);
@@ -324,8 +344,17 @@ const struct ins_ops *check_ppc_insn(struct disasm_line *dl)
 		mem_insns_31_opcode.value = opcode;
 		ret = bsearch(&mem_insns_31_opcode, arithmetic_two_ops, ARRAY_SIZE(arithmetic_two_ops),
 				sizeof(arithmetic_two_ops[0]), cmp_offset);
-		if (ret != NULL)
+		if (ret != NULL) {
+			if (!strlen(dl->ins.name)) {
+				char *name = strdup(ret->name);
+
+				if (name) {
+					free((void *)dl->ins.name);
+					dl->ins.name = name;
+				}
+			}
 			return &arithmetic_ops;
+		}
 	}
 
 	return NULL;

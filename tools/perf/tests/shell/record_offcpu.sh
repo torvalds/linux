@@ -142,6 +142,19 @@ test_offcpu_below_thresh() {
     err=1
     return
   fi
+  if ! perf script --time "${dummy_timestamp}," -i ${perfdata} -F comm | grep -q 'sleep'
+  then
+    echo "${test_below_thresh} [Failed to resolve comm for at-the-end samples]"
+    err=1
+    return
+  fi
+  if ! perf script --time "${dummy_timestamp}," -i ${perfdata} -F dso,ip | \
+       grep -v '\[unknown\]' | grep -q '[[:graph:]]'
+  then
+    echo "${test_below_thresh} [Failed to resolve DSO for at-the-end samples]"
+    err=1
+    return
+  fi
   # plus there shouldn't be any direct samples
   if perf script --time "0, ${dummy_timestamp}" -i ${perfdata} -F event | grep -q 'offcpu-time'
   then

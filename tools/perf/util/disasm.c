@@ -9,6 +9,7 @@
 #include <inttypes.h>
 #include <libgen.h>
 #include <regex.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -53,6 +54,7 @@ const struct ins_ops arithmetic_ops;
 static void ins__sort(struct arch *arch);
 static int disasm_line__parse(char *line, const char **namep, char **rawp);
 static int disasm_line__parse_powerpc(struct disasm_line *dl, struct annotate_args *args);
+static bool check_multi_regs(const struct arch *arch, const char *op);
 
 static __attribute__((constructor)) void symbol__init_regexpr(void)
 {
@@ -220,6 +222,40 @@ bool arch__is_arm64(const struct arch *arch)
 	return arch->id.e_machine == EM_AARCH64;
 }
 
+void ins_operands__set_target_sym(struct ins_operands *ops,
+				  struct map *src_map,
+				  struct map *target_map,
+				  struct symbol *sym)
+{
+	if (!sym) {
+		ops->target.sym = NULL;
+		return;
+	}
+
+	if (src_map && target_map && map__dso(src_map) &&
+	    RC_CHK_EQUAL(map__dso(src_map), map__dso(target_map))) {
+		ops->target.sym = sym;
+		return;
+	}
+
+	/*
+	 * Cross-DSO targets must not store a raw struct symbol * (the target
+	 * DSO's symbol table may be shrunk or evicted once target_map is put,
+	 * and taking a strong dso__get() here would create reference cycles).
+	 * Copy the target name instead; formatting and data-type analysis fall
+	 * back to ops->target.name, and TUI navigation only targets src_map.
+	 */
+	ops->target.sym = NULL;
+	if (sym->name) {
+		char *name = strdup(sym->name);
+
+		if (name) {
+			free(ops->target.name);
+			ops->target.name = name;
+		}
+	}
+}
+
 static void ins_ops__delete(struct ins_operands *ops)
 {
 	if (ops == NULL)
@@ -290,7 +326,7 @@ find_target:
 
 	if (maps__find_ams(thread__maps(ms->thread), &target) == 0 &&
 	    map__rip_2objdump(target.ms.map, map__map_ip(target.ms.map, target.addr)) == ops->target.addr)
-		ops->target.sym = target.ms.sym;
+		ins_operands__set_target_sym(ops, map, target.ms.map, target.ms.sym);
 
 	addr_map_symbol__exit(&target);
 	return 0;
@@ -299,6 +335,12 @@ indirect_call:
 	tok = strchr(endptr, '*');
 	if (tok != NULL) {
 		endptr++;
+
+		/* Save the operand (without '*') to extract register and offset */
+		ops->target.raw = strdup(tok + 1);
+		if (ops->target.raw == NULL)
+			return -1;
+		ops->target.multi_regs = check_multi_regs(arch, ops->target.raw);
 
 		/* Indirect call can use a non-rip register and offset: callq  *0x8(%rbx).
 		 * Do not parse such instruction.  */
@@ -424,7 +466,7 @@ static int jump__parse(const struct arch *arch, struct ins_operands *ops, struct
 	 */
 	if (maps__find_ams(thread__maps(ms->thread), &target) == 0 &&
 	    map__rip_2objdump(target.ms.map, map__map_ip(target.ms.map, target.addr)) == ops->target.addr)
-		ops->target.sym = target.ms.sym;
+		ins_operands__set_target_sym(ops, map, target.ms.map, target.ms.sym);
 
 	if (!ops->target.outside) {
 		ops->target.offset = target.addr - start;
@@ -444,8 +486,12 @@ int jump__scnprintf(const struct ins *ins, char *bf, size_t size,
 	if (!ops->target.addr || ops->target.offset < 0)
 		return ins__raw_scnprintf(ins, bf, size, ops, max_ins_name);
 
-	if (ops->target.outside && ops->target.sym != NULL)
-		return scnprintf(bf, size, "%-*s %s", max_ins_name, ins->name, ops->target.sym->name);
+	if (ops->target.outside) {
+		const char *name = ops->target.sym ? ops->target.sym->name : ops->target.name;
+
+		if (name != NULL)
+			return scnprintf(bf, size, "%-*s %s", max_ins_name, ins->name, name);
+	}
 
 	c = strchr(ops->raw, ',');
 	c = validate_comma(c, ops);
@@ -469,12 +515,15 @@ int jump__scnprintf(const struct ins *ins, char *bf, size_t size,
 			 ops->target.offset);
 }
 
-void jump__delete(struct ins_operands *ops __maybe_unused)
+void jump__delete(struct ins_operands *ops)
 {
 	/*
 	 * The ops->jump.raw_comment and ops->jump.raw_func_start belong to the
 	 * raw string, don't free them.
 	 */
+	if (ops == NULL)
+		return;
+	zfree(&ops->target.name);
 }
 
 const struct ins_ops jump_ops = {
@@ -538,7 +587,13 @@ static int lock__parse(const struct arch *arch, struct ins_operands *ops, struct
 	return 0;
 
 out_free_ops:
+	if (ops->locked.ins.ops && ops->locked.ins.ops->free)
+		ops->locked.ins.ops->free(ops->locked.ops);
+	else
+		ins_ops__delete(ops->locked.ops);
+	ops->locked.ins.ops = NULL;
 	zfree(&ops->locked.ops);
+	zfree(&ops->locked.ins.name);
 	return 0;
 }
 
@@ -585,7 +640,9 @@ const struct ins_ops lock_ops = {
  */
 static bool check_multi_regs(const struct arch *arch, const char *op)
 {
-	int count = 0;
+	char close_char = arch->objdump.memory_ref_char == '(' ? ')' :
+			  arch->objdump.memory_ref_char == '[' ? ']' : '\0';
+	int count = 0, depth = 0;
 
 	if (arch->objdump.register_char == 0)
 		return false;
@@ -596,12 +653,59 @@ static bool check_multi_regs(const struct arch *arch, const char *op)
 			return false;
 	}
 
-	while ((op = strchr(op, arch->objdump.register_char)) != NULL) {
-		count++;
+	/*
+	 * Only the registers of the memory reference itself count: with
+	 * several operands a following register operand is not part of
+	 * its addressing mode, so stop at the closing char.
+	 */
+	while (*op) {
+		if (*op == arch->objdump.register_char)
+			count++;
+		else if (*op == arch->objdump.memory_ref_char)
+			depth++;
+		else if (depth && *op == close_char && --depth == 0)
+			break;
 		op++;
 	}
 
 	return count > 1;
+}
+
+/* The comma that precedes the last operand, not part of a memory reference. */
+static char *last_operand_separator(char *str)
+{
+	char *last = NULL;
+	int depth = 0;
+
+	for (char *p = str; *p != '\0'; p++) {
+		if (*p == '(')
+			depth++;
+		else if (*p == ')') {
+			if (depth > 0)
+				depth--;
+		} else if (*p == ',' && depth == 0)
+			last = p;
+	}
+
+	return last;
+}
+
+/* Replace only the RIP-relative operand of a multi-operand slot with @sym. */
+static char *operand__compose_name(const char *raw, const char *sym)
+{
+	const char *rip = strstr(raw, "(%rip)"), *start, *end;
+	char *name;
+
+	if (rip == NULL)
+		return NULL;
+
+	for (start = rip; start > raw && start[-1] != ','; start--)
+		;
+	end = rip + strlen("(%rip)");
+
+	if (asprintf(&name, "%.*s%s%s", (int)(start - raw), raw, sym, end) < 0)
+		return NULL;
+	return name;
 }
 
 static int mov__parse(const struct arch *arch, struct ins_operands *ops,
@@ -657,15 +761,74 @@ static int mov__parse(const struct arch *arch, struct ins_operands *ops,
 
 	ops->target.multi_regs = check_multi_regs(arch, ops->target.raw);
 
+	/*
+	 * AT&T lists sources before the destination, so with three or more
+	 * operands a read-only memory operand lands in the target slot and
+	 * is taken as the destination: re-split keeping every source in
+	 * the source slot. Gated on arch__is_x86(): x86's AT&T syntax
+	 * gives the source-first order (and destination) this re-split
+	 * expects; alpha/sparc share mov_ops but keep the plain split.
+	 */
+	if (arch__is_x86(arch) &&
+	    last_operand_separator(ops->target.raw) != NULL) {
+		size_t len = strlen(ops->source.raw) + strlen(ops->target.raw) + 2;
+		char *sep, *src, *tgt, *raw;
+
+		raw = malloc(len);
+		if (raw == NULL)
+			goto out_free_target;
+
+		scnprintf(raw, len, "%s,%s", ops->source.raw, ops->target.raw);
+
+		sep = last_operand_separator(raw);
+		if (sep == NULL) {
+			/* Unbalanced parens in the first operand. */
+			free(raw);
+			goto out_free_target;
+		}
+		*sep = '\0';
+
+		src = strdup(raw);
+		tgt = strdup(skip_spaces(sep + 1));
+		free(raw);
+
+		if (src == NULL || tgt == NULL) {
+			zfree(&src);
+			zfree(&tgt);
+			goto out_free_target;
+		}
+
+		zfree(&ops->source.raw);
+		zfree(&ops->target.raw);
+
+		ops->source.raw = src;
+		ops->target.raw = tgt;
+		ops->source.multi_regs = check_multi_regs(arch, ops->source.raw);
+		ops->target.multi_regs = check_multi_regs(arch, ops->target.raw);
+	}
+
 	if (comment == NULL)
 		return 0;
 
 	comment = skip_spaces(comment);
-	comment__symbol(ops->source.raw, comment + 1, &ops->source.addr, &ops->source.name);
+	if (!arch__is_x86(arch) ||
+	    last_operand_separator(ops->source.raw) == NULL) {
+		comment__symbol(ops->source.raw, comment + 1, &ops->source.addr, &ops->source.name);
+	} else {
+		char *sym = NULL;
+
+		comment__symbol(ops->source.raw, comment + 1, &ops->source.addr, &sym);
+		if (sym != NULL) {
+			ops->source.name = operand__compose_name(ops->source.raw, sym);
+			free(sym);
+		}
+	}
 	comment__symbol(ops->target.raw, comment + 1, &ops->target.addr, &ops->target.name);
 
 	return 0;
 
+out_free_target:
+	zfree(&ops->target.raw);
 out_free_source:
 	zfree(&ops->source.raw);
 	return -1;
@@ -891,7 +1054,7 @@ static int disasm_line__parse_powerpc(struct disasm_line *dl, struct annotate_ar
 	const char **namep = &dl->ins.name;
 	char **rawp = &dl->ops.raw;
 	char *tmp_raw_insn, *name_raw_insn = skip_spaces(line);
-	char *name = skip_spaces(name_raw_insn + RAW_BYTES);
+	char *name;
 	int disasm = 0;
 	int ret = 0;
 
@@ -901,14 +1064,45 @@ static int disasm_line__parse_powerpc(struct disasm_line *dl, struct annotate_ar
 	if (name_raw_insn[0] == '\0')
 		return -1;
 
-	if (disasm)
-		ret = disasm_line__parse(name, namep, rawp);
-	else
-		*namep = "";
+	if (disasm) {
+		if (strlen(name_raw_insn) < RAW_BYTES)
+			return -1;
+
+		name = skip_spaces(name_raw_insn + RAW_BYTES);
+		if (name[0] != '\0') {
+			ret = disasm_line__parse(name, namep, rawp);
+		} else {
+			/*
+			 * Power10 prefixed instructions are 8 bytes and objdump emits
+			 * the second word on its own line with raw bytes but no
+			 * mnemonic, e.g.:
+			 *   1020900c:  0b 00 10 06  pla  r31,757280
+			 *   10209010:  20 8e e0 3b
+			 *
+			 * Treat a missing mnemonic as an empty instruction name with
+			 * empty operands rather than a parse failure, so that parsing
+			 * continues past it.
+			 */
+			*namep = strdup("");
+			if (*namep == NULL)
+				return -1;
+			*rawp = name;	/* the '\0' at the end of dl->al.line */
+		}
+	} else {
+		/*
+		 * The name is freed in disasm_line__free() and may be replaced
+		 * by check_ppc_insn(), so it must be heap allocated.
+		 */
+		*namep = strdup("");
+		if (*namep == NULL)
+			return -1;
+	}
 
 	tmp_raw_insn = strndup(name_raw_insn, 11);
-	if (tmp_raw_insn == NULL)
+	if (tmp_raw_insn == NULL) {
+		zfree(namep);
 		return -1;
+	}
 
 	remove_spaces(tmp_raw_insn);
 
@@ -1079,7 +1273,8 @@ static int symbol__parse_objdump_line(struct symbol *sym,
 	}
 
 	/* kcore has no symbols, so add the call target symbol */
-	if (dl->ins.ops && ins__is_call(&dl->ins) && !dl->ops.target.sym) {
+	if (dl->ins.ops && ins__is_call(&dl->ins) &&
+	    !dl->ops.target.sym && !dl->ops.target.name) {
 		struct addr_map_symbol target = {
 			.addr = dl->ops.target.addr,
 			.ms = { .map = map__get(map), },
@@ -1087,7 +1282,7 @@ static int symbol__parse_objdump_line(struct symbol *sym,
 
 		if (!maps__find_ams(thread__maps(args->ms->thread), &target) &&
 		    target.ms.sym->start == target.al_addr)
-			dl->ops.target.sym = target.ms.sym;
+			ins_operands__set_target_sym(&dl->ops, map, target.ms.map, target.ms.sym);
 
 		addr_map_symbol__exit(&target);
 	}
@@ -1492,7 +1687,8 @@ int symbol__disassemble(struct symbol *sym, struct annotate_args *args)
 	bool delete_extract = false;
 	struct kcore_extract kce;
 	enum dso_binary_type dbt;
-	bool decomp = false;
+	struct nscookie nsc;
+	bool decomp = false, nsenter;
 	int err;
 
 	dbt = dso__find_binary_type(dso);
@@ -1500,8 +1696,13 @@ int symbol__disassemble(struct symbol *sym, struct annotate_args *args)
 	if (dbt == DSO_BINARY_TYPE__KALLSYMS)
 		return SYMBOL_ANNOTATE_ERRNO__NO_VMLINUX;
 
+	nsenter = dso_binary_type__needs_ns(dbt);
 	mutex_lock(dso__lock(dso));
+	if (nsenter)
+		nsinfo__mountns_enter(dso__nsinfo(dso), &nsc);
 	symfs_filename = dso__get_filename(dso, "", &decomp, dbt);
+	if (nsenter)
+		nsinfo__mountns_exit(&nsc);
 	mutex_unlock(dso__lock(dso));
 
 	if (symfs_filename == NULL) {

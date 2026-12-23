@@ -19,7 +19,10 @@ TEST_RESULT=0
 # include working environment
 . "$DIR_PATH/../common/init.sh"
 
+require_root
+
 . "$DIR_PATH/../lib/probe_vfs_getname.sh"
+trap 'cleanup_probe_vfs_getname; _perftest_cleanup' EXIT
 
 TEST_PROBE=${TEST_PROBE:-"inode_permission"}
 

@@ -1855,10 +1855,6 @@ static int kvm_events_live(struct perf_kvm_stat *kvm,
 		"perf kvm stat live [<options>]",
 		NULL
 	};
-	struct perf_data data = {
-		.mode = PERF_DATA_MODE_WRITE,
-	};
-
 
 	/* event handling */
 	perf_tool__init(&kvm->tool, /*ordered_events=*/true);
@@ -1923,9 +1919,10 @@ static int kvm_events_live(struct perf_kvm_stat *kvm,
 	/*
 	 * perf session
 	 */
-	kvm->session = perf_session__new(&data, &kvm->tool);
+	kvm->session = perf_session__new(/*data=*/NULL, &kvm->tool);
 	if (IS_ERR(kvm->session)) {
 		err = PTR_ERR(kvm->session);
+		kvm->session = NULL;
 		goto out;
 	}
 	kvm->session->evlist = kvm->evlist;

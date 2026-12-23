@@ -31,7 +31,8 @@ trap trap_cleanup exit term int
 test_junit_output()
 {
 	echo "Testing perf test JUnit XML output command"
-	perf test -v -j"$result" util || true
+	perf test -v -j"$result" \
+		"time utils" "String replacement" "BLAKE2s hash" || true
 	if [ -s "$result" ] ; then
 		echo "perf test JUnit XML output command [SUCCESS]"
 	else

@@ -3,6 +3,8 @@
 #define _PERF_DWARF_REGS_H_
 #include "annotate.h"
 #include <elf.h>
+#include <stdbool.h>
+#include <stdint.h>
 
 #ifndef EM_AARCH64
 #define EM_AARCH64	183  /* ARM 64 bit */
@@ -20,6 +22,14 @@
 
 #ifndef EM_LOONGARCH
 #define EM_LOONGARCH	258 /* LoongArch */
+#endif
+
+#ifndef EM_NDS32
+#define EM_NDS32	167 /* Andes Technology compact code size embedded RISC */
+#endif
+
+#ifndef EM_RISCV
+#define EM_RISCV	243 /* RISC-V */
 #endif
 
 /* EM_HOST gives the ELF machine for host, EF_HOST gives additional flags. */
@@ -62,13 +72,15 @@
   #define EM_HOST EM_MICROBLAZE
 #elif defined(__MSP430__)
   #define EM_HOST EM_MSP430
+#elif defined(__nds32__)
+  #define EM_HOST EM_NDS32
 #elif defined(__powerpc64__)
   #define EM_HOST EM_PPC64
 #elif defined(__powerpc__)
   #define EM_HOST EM_PPC
 #elif defined(__riscv)
   #define EM_HOST EM_RISCV
-#elif defined(__s390x__)
+#elif defined(__s390x__) || defined(__s390__)
   #define EM_HOST EM_S390
 #elif defined(__sh__)
   #define EM_HOST EM_SH
@@ -84,6 +96,46 @@
 #if !defined(EF_HOST)
   #define EF_HOST 0
 #endif
+
+/**
+ * e_machine__64bit() - The ELF machine of the 64-bit variant of an architecture.
+ * @e_machine: An ELF machine, such as EM_386.
+ *
+ * The 32-bit and 64-bit variants of some architectures have different ELF
+ * machines, for example EM_386 and EM_X86_64, whereas others, like RISC-V,
+ * MIPS and PA-RISC, use the same ELF machine for both. EM_ARM and EM_AARCH64
+ * are considered distinct architectures.
+ *
+ * Return: The 64-bit ELF machine, or @e_machine if there isn't one.
+ */
+static inline uint16_t e_machine__64bit(uint16_t e_machine)
+{
+	switch (e_machine) {
+	case EM_386:
+		return EM_X86_64;
+	case EM_PPC:
+		return EM_PPC64;
+	case EM_SPARC:
+	case EM_SPARC32PLUS:
+		return EM_SPARCV9;
+	default:
+		return e_machine;
+	}
+}
+
+/**
+ * e_machine__same_arch() - Are two ELF machines the same architecture,
+ *                          ignoring differences in word size?
+ * @a: An ELF machine.
+ * @b: Another ELF machine.
+ *
+ * Return: True if @a and @b are the same known architecture. EM_NONE does not
+ * match any architecture, including itself.
+ */
+static inline bool e_machine__same_arch(uint16_t a, uint16_t b)
+{
+	return a != EM_NONE && e_machine__64bit(a) == e_machine__64bit(b);
+}
 
 #define DWARF_REG_PC  0xd3af9c /* random number */
 #define DWARF_REG_FB  0xd3affb /* random number */
@@ -104,6 +156,8 @@ int __get_dwarf_regnum_i386(const char *name);
 int __get_dwarf_regnum_x86_64(const char *name);
 int __get_dwarf_regnum_for_perf_regnum_i386(int perf_regnum);
 int __get_dwarf_regnum_for_perf_regnum_x86_64(int perf_regnum, int abi);
+
+int __get_dwarf_regnum_for_perf_regnum_alpha(int perf_regnum);
 
 int __get_dwarf_regnum_arm64(const char *name);
 int __get_dwarf_regnum_for_perf_regnum_arm(int perf_regnum);

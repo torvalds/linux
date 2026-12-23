@@ -913,7 +913,7 @@
         "EventCode": "0x01",
         "EventName": "UNC_MDF_CLOCKTICKS",
         "PerPkg": "1",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of packets bypassing the ingress queue",
@@ -923,7 +923,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x1",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of packets bypassing the ingress queue",
@@ -933,7 +933,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x10",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of packets bypassing the ingress queue",
@@ -943,7 +943,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x2",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of packets bypassing the ingress queue",
@@ -953,7 +953,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x4",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of packets bypassing the ingress queue",
@@ -963,7 +963,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x20",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of packets bypassing the ingress queue",
@@ -973,7 +973,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x8",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of allocations into the Ingress  used to queue up requests from the mesh (AD_BNC)",
@@ -983,7 +983,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x1",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of allocations into the Ingress  used to queue up requests from the mesh (AD)",
@@ -993,7 +993,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x10",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of allocations into the Ingress  used to queue up requests from the mesh (AK)",
@@ -1003,7 +1003,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x2",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of allocations into the Ingress  used to queue up requests from the mesh (BL_BNC)",
@@ -1013,7 +1013,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x4",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of allocations into the Ingress  used to queue up requests from the mesh (BL_CRD)",
@@ -1023,7 +1023,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x20",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of allocations into the Ingress  used to queue up requests from the mesh (IV)",
@@ -1033,7 +1033,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x8",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Occupancy counts for the Ingress buffer",
@@ -1043,7 +1043,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x1",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Occupancy counts for the Ingress buffer",
@@ -1053,7 +1053,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x10",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Occupancy counts for the Ingress buffer",
@@ -1063,7 +1063,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x2",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Occupancy counts for the Ingress buffer",
@@ -1073,7 +1073,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x4",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Occupancy counts for the Ingress buffer",
@@ -1083,7 +1083,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x20",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Occupancy counts for the Ingress buffer",
@@ -1093,7 +1093,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x8",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress bypasses for AD_BNC",
@@ -1103,7 +1103,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x1",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress bypasses for AD_CRD",
@@ -1113,7 +1113,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x10",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress bypasses for AK",
@@ -1123,7 +1123,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x2",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress bypasses for BL_BNC",
@@ -1133,7 +1133,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x4",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress bypasses for BL_CRD",
@@ -1143,7 +1143,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x20",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress bypasses for IV",
@@ -1153,7 +1153,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x8",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of egress inserts for AD_BNC",
@@ -1163,7 +1163,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x1",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of egress inserts for AD_CRD",
@@ -1173,7 +1173,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x10",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of egress inserts for AK",
@@ -1183,7 +1183,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x2",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of egress inserts for BL_BNC",
@@ -1193,7 +1193,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x4",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of egress inserts for BL_CRD",
@@ -1203,7 +1203,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x20",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of egress inserts for IV",
@@ -1213,7 +1213,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x8",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress occupancy for AD_BNC",
@@ -1223,7 +1223,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x1",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress occupancy for AD_CRD",
@@ -1233,7 +1233,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x10",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress occupancy for AK",
@@ -1243,7 +1243,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x2",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress occupancy for BL_BNC",
@@ -1253,7 +1253,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x4",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress occupancy for BL_CRD",
@@ -1263,7 +1263,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x20",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Egress occupancy for IV",
@@ -1273,7 +1273,7 @@
         "Experimental": "1",
         "PerPkg": "1",
         "UMask": "0x8",
-        "Unit": "MDF"
+        "Unit": "MDF_SBO"
     },
     {
         "BriefDescription": "Number of UPI LL clock cycles while the event is enabled",

@@ -1858,7 +1858,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "Read requests",
+        "BriefDescription": "read requests from home agent",
         "Counter": "0,1,2,3",
         "EventCode": "0x50",
         "EventName": "UNC_CHA_REQUESTS.READS",
@@ -1868,7 +1868,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "Read requests from a unit on this socket",
+        "BriefDescription": "read requests from local home agent",
         "Counter": "0,1,2,3",
         "EventCode": "0x50",
         "EventName": "UNC_CHA_REQUESTS.READS_LOCAL",
@@ -1878,7 +1878,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "Read requests from a remote socket",
+        "BriefDescription": "read requests from remote home agent",
         "Counter": "0,1,2,3",
         "EventCode": "0x50",
         "EventName": "UNC_CHA_REQUESTS.READS_REMOTE",
@@ -1888,7 +1888,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "Write requests",
+        "BriefDescription": "write requests from home agent",
         "Counter": "0,1,2,3",
         "EventCode": "0x50",
         "EventName": "UNC_CHA_REQUESTS.WRITES",
@@ -1898,7 +1898,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "Write Requests from a unit on this socket",
+        "BriefDescription": "write requests from local home agent",
         "Counter": "0,1,2,3",
         "EventCode": "0x50",
         "EventName": "UNC_CHA_REQUESTS.WRITES_LOCAL",
@@ -1908,7 +1908,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "Read and Write Requests; Writes Remote",
+        "BriefDescription": "write requests from remote home agent",
         "Counter": "0,1,2,3",
         "EventCode": "0x50",
         "EventName": "UNC_CHA_REQUESTS.WRITES_REMOTE",
@@ -9007,7 +9007,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "read requests from home agent",
+        "BriefDescription": "This event is deprecated. Refer to new event UNC_CHA_REQUESTS.READS",
         "Counter": "0,1,2,3",
         "Deprecated": "1",
         "EventCode": "0x50",
@@ -9017,7 +9017,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "read requests from local home agent",
+        "BriefDescription": "This event is deprecated. Refer to new event UNC_CHA_REQUESTS.READS_LOCAL",
         "Counter": "0,1,2,3",
         "Deprecated": "1",
         "EventCode": "0x50",
@@ -9027,7 +9027,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "read requests from remote home agent",
+        "BriefDescription": "This event is deprecated. Refer to new event UNC_CHA_REQUESTS.READS_REMOTE",
         "Counter": "0,1,2,3",
         "Deprecated": "1",
         "EventCode": "0x50",
@@ -9038,7 +9038,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "write requests from home agent",
+        "BriefDescription": "This event is deprecated. Refer to new event UNC_CHA_REQUESTS.WRITES",
         "Counter": "0,1,2,3",
         "Deprecated": "1",
         "EventCode": "0x50",
@@ -9048,7 +9048,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "write requests from local home agent",
+        "BriefDescription": "This event is deprecated. Refer to new event UNC_CHA_REQUESTS.WRITES_LOCAL",
         "Counter": "0,1,2,3",
         "Deprecated": "1",
         "EventCode": "0x50",
@@ -9058,7 +9058,7 @@
         "Unit": "CHA"
     },
     {
-        "BriefDescription": "write requests from remote home agent",
+        "BriefDescription": "This event is deprecated. Refer to new event UNC_CHA_REQUESTS.WRITES_REMOTE",
         "Counter": "0,1,2,3",
         "Deprecated": "1",
         "EventCode": "0x50",

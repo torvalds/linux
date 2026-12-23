@@ -22,6 +22,7 @@
 #include <linux/overflow.h>
 #include <unistd.h>
 #include "cap.h"
+#include "namespaces.h"
 #include "strlist.h"
 #include "string2.h"
 
@@ -460,10 +461,10 @@ char *filename_with_chroot(int pid, const char *filename)
 	char buf[PATH_MAX];
 	char proc_root[32];
 	char *new_name = NULL;
-	int ret;
+	ssize_t ret;
 
-	scnprintf(proc_root, sizeof(proc_root), "/proc/%d/root", pid);
-	ret = readlink(proc_root, buf, sizeof(buf) - 1);
+	scnprintf(proc_root, sizeof(proc_root), "%d/root", pid);
+	ret = nsinfo__proc_readlink(proc_root, buf, sizeof(buf) - 1);
 	if (ret <= 0)
 		return NULL;
 

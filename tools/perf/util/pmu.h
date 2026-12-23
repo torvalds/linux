@@ -17,6 +17,7 @@ struct evsel_config_term;
 struct hashmap;
 struct perf_cpu_map;
 struct perf_env;
+struct perf_pmus;
 struct print_callbacks;
 
 enum {
@@ -139,33 +140,37 @@ struct perf_pmu {
 	 */
 	struct list_head format;
 	/**
-	 * @aliases: List of struct perf_pmu_alias. Each alias corresponds to an
+	 * @events: Hashmap of struct perf_pmu_event. Each entry corresponds to an
 	 * event read from <sysfs>/bus/event_source/devices/<name>/events/ or
 	 * from json events in pmu-events.c.
 	 */
-	struct hashmap *aliases;
+	struct hashmap *events;
 	/**
 	 * @events_table: The events table for json events in pmu-events.c.
 	 */
 	const struct pmu_events_table *events_table;
-	/** @sysfs_aliases: Number of sysfs aliases loaded. */
-	uint32_t sysfs_aliases;
-	/** @cpu_json_aliases: Number of json event aliases loaded specific to the CPUID. */
-	uint32_t cpu_json_aliases;
-	/** @sys_json_aliases: Number of json event aliases loaded matching the PMU's identifier. */
-	uint32_t sys_json_aliases;
+	/** @sysfs_events: Number of sysfs events loaded. */
+	uint32_t sysfs_events;
+	/** @cpu_json_events: Number of json events loaded specific to the CPUID. */
+	uint32_t cpu_json_events;
+	/** @sys_json_events: Number of json events loaded matching the PMU's identifier. */
+	uint32_t sys_json_events;
 	/**
-	 * @cpu_common_json_aliases: Number of json events that overlapped with sysfs when
+	 * @cpu_common_json_events: Number of json events that overlapped with sysfs when
 	 * loading all sysfs events.
 	 */
-	uint32_t cpu_common_json_aliases;
-	/** @sysfs_aliases_loaded: Are sysfs aliases loaded from disk? */
-	bool sysfs_aliases_loaded;
+	uint32_t cpu_common_json_events;
+	/** @sysfs_events_loaded: Are sysfs events loaded from disk? */
+	bool sysfs_events_loaded;
+	/** @from_env: Was the PMU reconstructed from a perf_env header? */
+	bool from_env;
+	/** @pmus: The PMU collection this PMU belongs to. */
+	struct perf_pmus *pmus;
 	/**
-	 * @cpu_aliases_added: Have all json events table entries for the PMU
+	 * @cpu_events_added: Have all json events table entries for the PMU
 	 * been added?
 	 */
-	bool cpu_aliases_added;
+	bool cpu_events_added;
 	/** @caps_initialized: Has the list caps been initialized? */
 	bool caps_initialized;
 	/** @nr_caps: The length of the list caps. */
@@ -263,7 +268,7 @@ typedef int (*pmu_event_callback)(void *state, struct pmu_event_info *info);
 typedef int (*pmu_format_callback)(void *state, const char *name, int config,
 				   const unsigned long *bits);
 
-void pmu_add_sys_aliases(struct perf_pmu *pmu);
+void pmu_add_sys_events(struct perf_pmu *pmu);
 int perf_pmu__config(struct perf_pmu *pmu, struct perf_event_attr *attr,
 		     struct parse_events_terms *head_terms,
 		     bool apply_hardcoded,
@@ -321,7 +326,7 @@ bool perf_pmu__file_exists(const struct perf_pmu *pmu, const char *name);
 int perf_pmu__test(void);
 
 void perf_pmu__arch_init(struct perf_pmu *pmu);
-void pmu_add_cpu_aliases_table(struct perf_pmu *pmu,
+void pmu_add_cpu_events_table(struct perf_pmu *pmu,
 			       const struct pmu_events_table *table);
 
 bool pmu_uncore_identifier_match(const char *compat, const char *id);
@@ -345,7 +350,16 @@ int perf_pmu__pathname_scnprintf(char *buf, size_t size,
 int perf_pmu__event_source_devices_fd(void);
 int perf_pmu__pathname_fd(int dirfd, const char *pmu_name, const char *filename, int flags);
 
-int perf_pmu__init(struct perf_pmu *pmu, __u32 type, const char *name);
+/**
+ * perf_pmu__init() - Initialize a pre-allocated struct perf_pmu.
+ * @pmu: The PMU structure to initialize.
+ * @type: The PMU type identifier (PERF_TYPE_* or dynamic sysfs type).
+ * @name: The PMU name string (copied via strdup).
+ * @from_env: True if reconstructed from a perf_env header rather than live sysfs.
+ *
+ * Return: 0 on success, -ENOMEM if duplicating @name fails.
+ */
+int perf_pmu__init(struct perf_pmu *pmu, __u32 type, const char *name, bool from_env);
 struct perf_pmu *perf_pmu__lookup(struct list_head *pmus, int dirfd, const char *lookup_name,
 				  bool eager_load);
 struct perf_pmu *perf_pmu__create_placeholder_core_pmu(struct list_head *core_pmus);

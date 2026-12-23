@@ -17,7 +17,7 @@ TMP_DEST=$(mktemp -d)
 tar xf ${TARBALL} -C $TMP_DEST
 rm -f ${TARBALL}
 cd - > /dev/null
-make -C $TMP_DEST/perf*/tools/perf
+make -C "$TMP_DEST"/perf*/tools/perf "${@:2}"
 RC=$?
 rm -rf ${TMP_DEST}
 exit $RC

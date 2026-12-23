@@ -174,6 +174,10 @@ static void process_branch_stack(struct branch_stack *bs, struct addr_location *
 		prev = &bi[i].to;
 	}
 
+	for (i = 0; i < (int)bs->nr; i++) {
+		addr_map_symbol__exit(&bi[i].to);
+		addr_map_symbol__exit(&bi[i].from);
+	}
 	free(bi);
 }
 
@@ -254,17 +258,6 @@ static int add_sample(struct perf_sample *sample,
 	    (al->sym == NULL ||
 	     strcmp(ann->sym_hist_filter, al->sym->name) != 0)) {
 		/* We're only interested in a symbol named sym_hist_filter */
-		/*
-		 * FIXME: why isn't this done in the symbol_filter when loading
-		 * the DSO?
-		 */
-		if (al->sym != NULL) {
-			struct dso *dso = map__dso(al->map);
-
-			rb_erase_cached(&al->sym->rb_node, dso__symbols(dso));
-			symbol__delete(al->sym);
-			dso__reset_find_symbol_cache(dso);
-		}
 		return 0;
 	}
 
@@ -410,11 +403,6 @@ static void hists__find_annotations(struct hists *hists,
 	struct rb_node *nd = rb_first_cached(&hists->entries), *next;
 	int key = K_RIGHT;
 
-	if (ann->type_stat)
-		print_annotate_data_stat(&ann_data_stat);
-	if (ann->insn_stat)
-		print_annotate_item_stat(&ann_insn_stat, "Instruction");
-
 	while (nd) {
 		struct hist_entry *he = rb_entry(nd, struct hist_entry, rb_node);
 		struct annotation *notes;
@@ -437,8 +425,11 @@ static void hists__find_annotations(struct hists *hists,
 				goto find_next;
 		}
 
+		if (!symbol__annotated(he->ms.sym))
+			goto find_next;
+
 		notes = symbol__annotation(he->ms.sym);
-		if (notes->src == NULL) {
+		if (!notes || notes->src == NULL) {
 find_next:
 			if (key == K_LEFT || key == '<')
 				nd = rb_prev(nd);
@@ -545,12 +536,25 @@ find_next:
 	}
 }
 
+static void print_annotation_stats(struct perf_annotate *ann)
+{
+	/* pr_warning reaches the terminal: the browser mode has exited. */
+	if (ann->type_stat && !ann->data_type)
+		pr_warning("Warning: --type-stat needs --data-type\n");
+
+	if (ann->data_type && ann->type_stat)
+		print_annotate_data_stat(&ann_data_stat);
+	if (ann->insn_stat)
+		print_annotate_item_stat(&ann_insn_stat, "Instruction");
+}
+
 static int __cmd_annotate(struct perf_annotate *ann)
 {
 	int ret;
 	struct perf_session *session = ann->session;
 	struct evsel *pos;
 	u64 total_nr_samples;
+	bool stats_first;
 
 	if (ann->cpu_list) {
 		ret = perf_session__cpu_bitmap(session, ann->cpu_list,
@@ -612,24 +616,43 @@ static int __cmd_annotate(struct perf_annotate *ann)
 			 * An event group needs to display other events too.
 			 * Let's delay printing until other events are processed.
 			 */
-			if (symbol_conf.event_group) {
-				if (!evsel__is_group_leader(pos)) {
-					struct hists *leader_hists;
+			if (symbol_conf.event_group &&
+			    !evsel__is_group_leader(pos)) {
+				struct hists *leader_hists;
 
-					leader_hists = evsel__hists(evsel__leader(pos));
-					hists__match(leader_hists, hists);
-					hists__link(leader_hists, hists);
-				}
-				continue;
+				leader_hists = evsel__hists(evsel__leader(pos));
+				hists__match(leader_hists, hists);
+				hists__link(leader_hists, hists);
 			}
-
-			hists__find_annotations(hists, pos, ann);
 		}
 	}
 
 	if (total_nr_samples == 0) {
 		ui__error("The %s data has no samples!\n", session->data->path);
 		goto out;
+	}
+
+	/*
+	 * The data type pass resolves the samples while the histograms are
+	 * being resorted, so with nothing left to resolve during the
+	 * annotation print the stats are complete here: show them before
+	 * the annotations, where judging quality needs no scrolling.  With
+	 * --code-with-type and in a browser the types are resolved while
+	 * printing, there the stats go after the annotations, once the
+	 * totals are final.
+	 */
+	stats_first = use_browser == 0 && !annotate_opts.code_with_type;
+	if (stats_first)
+		print_annotation_stats(ann);
+
+	/* Standalone events, group leaders are printed together below */
+	evlist__for_each_entry(session->evlist, pos) {
+		struct hists *hists = evsel__hists(pos);
+
+		if (symbol_conf.event_group || hists->stats.nr_samples == 0)
+			continue;
+
+		hists__find_annotations(hists, pos, ann);
 	}
 
 	/* Display group events together */
@@ -654,6 +677,15 @@ static int __cmd_annotate(struct perf_annotate *ann)
 		ui_progress__finish();
 
 		hists__find_annotations(hists, pos, ann);
+	}
+
+	if (!stats_first && (ann->insn_stat || ann->type_stat)) {
+		if (use_browser == 1) {
+			/* Leave the alternate screen before printing to the terminal. */
+			ui__exit(false);
+			use_browser = 0;
+		}
+		print_annotation_stats(ann);
 	}
 
 	if (use_browser == 2) {
@@ -767,6 +799,8 @@ int cmd_annotate(int argc, const char **argv)
 		    "Enable symbol demangling"),
 	OPT_BOOLEAN(0, "demangle-kernel", &symbol_conf.demangle_kernel,
 		    "Enable kernel symbol demangling"),
+	OPT_BOOLEAN(0, "lazy-load-symbols", &symbol_conf.lazy_load_symbols,
+		    "Read symbol names only when they are needed"),
 	OPT_BOOLEAN(0, "show-total-period", &symbol_conf.show_total_period,
 		    "Show a column with the sum of periods"),
 	OPT_BOOLEAN('n', "show-nr-samples", &symbol_conf.show_nr_samples,
@@ -967,6 +1001,7 @@ out_delete:
 #ifndef NDEBUG
 	perf_session__delete(annotate.session);
 #endif
+	block_ranges__exit();
 	annotation_options__exit();
 
 	return ret;

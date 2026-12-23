@@ -237,6 +237,36 @@
         "Unit": "IRP"
     },
     {
+        "BriefDescription": "P2P Requests",
+        "Counter": "0,1",
+        "EventCode": "0x14",
+        "EventName": "UNC_I_P2P_INSERTS",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "P2P Requests : P2P requests from the ITC",
+        "Unit": "IRP"
+    },
+    {
+        "BriefDescription": "P2P Occupancy",
+        "Counter": "0,1",
+        "EventCode": "0x15",
+        "EventName": "UNC_I_P2P_OCCUPANCY",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "PublicDescription": "P2P Occupancy : P2P B  S Queue Occupancy",
+        "Unit": "IRP"
+    },
+    {
+        "BriefDescription": "P2P Transactions : P2P Writes",
+        "Counter": "0,1",
+        "EventCode": "0x13",
+        "EventName": "UNC_I_P2P_TRANSACTIONS.WR",
+        "Experimental": "1",
+        "PerPkg": "1",
+        "UMask": "0x2",
+        "Unit": "IRP"
+    },
+    {
         "BriefDescription": "Responses to snoops of any type that hit M, E, S or I line in the IIO",
         "Counter": "0,1",
         "EventCode": "0x12",
@@ -1194,9 +1224,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_M2M_IMC_READS.CH0_ALL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x104",
         "Unit": "M2M"
     },
@@ -1226,9 +1254,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_M2M_IMC_READS.CH0_NORMAL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x101",
         "Unit": "M2M"
     },
@@ -1258,9 +1284,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_M2M_IMC_READS.CH0_TO_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x120",
         "Unit": "M2M"
     },
@@ -1290,9 +1314,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_M2M_IMC_READS.CH1_ALL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x204",
         "Unit": "M2M"
     },
@@ -1322,9 +1344,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_M2M_IMC_READS.CH1_NORMAL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x201",
         "Unit": "M2M"
     },
@@ -1354,9 +1374,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_M2M_IMC_READS.CH1_TO_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x220",
         "Unit": "M2M"
     },
@@ -1465,9 +1483,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2M_IMC_WRITES.CH0_ALL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x810",
         "Unit": "M2M"
     },
@@ -1487,9 +1503,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2M_IMC_WRITES.CH0_FULL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x801",
         "Unit": "M2M"
     },
@@ -1529,9 +1543,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2M_IMC_WRITES.CH0_PARTIAL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x802",
         "Unit": "M2M"
     },
@@ -1571,9 +1583,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2M_IMC_WRITES.CH0_TO_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "PMM - Ch0 : Counts all PMM dimm writes requests(full line and partial) sent from M2M to iMC",
         "UMask": "0x880",
         "Unit": "M2M"
@@ -1594,9 +1604,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2M_IMC_WRITES.CH1_ALL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x1010",
         "Unit": "M2M"
     },
@@ -1616,9 +1624,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2M_IMC_WRITES.CH1_FULL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x1001",
         "Unit": "M2M"
     },
@@ -1658,9 +1664,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2M_IMC_WRITES.CH1_PARTIAL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x1002",
         "Unit": "M2M"
     },
@@ -1700,9 +1704,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2M_IMC_WRITES.CH1_TO_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "PMM - Ch1 : Counts all PMM dimm writes requests(full line and partial) sent from M2M to iMC",
         "UMask": "0x1080",
         "Unit": "M2M"
@@ -4531,9 +4533,7 @@
         "EventCode": "0x2C",
         "EventName": "UNC_M3UPI_TxC_AD_FLQ_BYPASS",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts cases when the AD flowQ is bypassed (S0, S1 and S2 indicate which slot was bypassed with S0 having the highest priority and S2 the least)",
         "Unit": "M3UPI"
     },
@@ -6638,9 +6638,7 @@
         "EventCode": "0x38",
         "EventName": "UNC_UPI_RxL_CREDITS_CONSUMED_VNA",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts the number of times that an RxQ VNA credit was consumed (i.e. message uses a VNA credit for the Rx Buffer).  This includes packets that went through the RxQ and those that were bypasssed.",
         "Unit": "UPI"
     },

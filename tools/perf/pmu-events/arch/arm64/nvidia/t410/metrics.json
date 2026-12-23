@@ -630,7 +630,7 @@
     },
     {
         "MetricName": "load_average_latency",
-        "MetricExpr": "MEM_ACCESS_RD_PERCYC / MEM_ACCESS",
+        "MetricExpr": "MEM_ACCESS_RD_PERCYC / MEM_ACCESS_RD",
         "BriefDescription": "This metric measures the average latency of Load operations in CPU cycles.",
         "ScaleUnit": "1CPU cycles",
         "MetricGroup": "Average_Latency"

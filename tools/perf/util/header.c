@@ -11,7 +11,10 @@
 
 #include <byteswap.h>
 #include <dirent.h>
+#include <elf.h>
+#include <linux/bitfield.h>
 #include <linux/bitops.h>
+#include <linux/bits.h>
 #include <linux/compiler.h>
 #include <linux/ctype.h>
 #include <linux/kernel.h>
@@ -44,6 +47,7 @@
 #include "data.h"
 #include "debug.h"
 #include "dso.h"
+#include "dwarf-regs.h"
 #include "evlist.h"
 #include "evsel.h"
 #include "evsel_fprintf.h"
@@ -494,6 +498,27 @@ static int write_version(struct feat_fd *ff,
 	return do_write_string(ff, perf_version_string);
 }
 
+static int write_boot_id(struct feat_fd *ff, struct evlist *evlist)
+{
+	const char *boot_id = NULL;
+	char *buf = NULL;
+	size_t sz;
+	int ret;
+
+	if (evlist && evlist__session(evlist))
+		boot_id = perf_env__boot_id(perf_session__env(evlist__session(evlist)));
+
+	if (!boot_id) {
+		if (procfs__read_str("sys/kernel/random/boot_id", &buf, &sz) < 0)
+			return -1;
+		boot_id = strim(buf);
+	}
+
+	ret = do_write_string(ff, boot_id);
+	free(buf);
+	return ret;
+}
+
 static int __write_cpudesc(struct feat_fd *ff, const char *cpuinfo_proc)
 {
 	FILE *file;
@@ -666,7 +691,7 @@ static int write_event_desc(struct feat_fd *ff,
 static int write_cmdline(struct feat_fd *ff,
 			 struct evlist *evlist __maybe_unused)
 {
-	struct perf_env *env = &ff->ph->env;
+	struct perf_env *env = host_env();
 	char pbuf[MAXPATHLEN], *buf;
 	int i, ret, n;
 
@@ -852,6 +877,7 @@ err:
 static int write_pmu_mappings(struct feat_fd *ff,
 			      struct evlist *evlist __maybe_unused)
 {
+	struct perf_pmus *pmus = host_pmus();
 	struct perf_pmu *pmu = NULL;
 	u32 pmu_num = 0;
 	int ret;
@@ -860,14 +886,14 @@ static int write_pmu_mappings(struct feat_fd *ff,
 	 * Do a first pass to count number of pmu to avoid lseek so this
 	 * works in pipe mode as well.
 	 */
-	while ((pmu = perf_pmus__scan(pmu)))
+	while ((pmu = perf_pmus__scan(pmus, pmu)))
 		pmu_num++;
 
 	ret = do_write(ff, &pmu_num, sizeof(pmu_num));
 	if (ret < 0)
 		return ret;
 
-	while ((pmu = perf_pmus__scan(pmu))) {
+	while ((pmu = perf_pmus__scan(pmus, pmu))) {
 		ret = do_write(ff, &pmu->type, sizeof(pmu->type));
 		if (ret < 0)
 			return ret;
@@ -956,11 +982,87 @@ char *get_cpuid_allow_env_override(struct perf_cpu cpu)
 	return cpuid;
 }
 
-/* Return zero when the cpuid from the mapfile.csv matches the
- * cpuid string generated on this platform.
- * Otherwise return non-zero.
+#define MIDR_REVISION_MASK	GENMASK_ULL(3, 0)
+#define MIDR_VARIANT_MASK	GENMASK_ULL(23, 20)
+
+/* Is @id a full x86 vendor-family-model-stepping CPUID, with 3 hyphens? */
+static bool is_full_x86_cpuid(const char *id)
+{
+	const char *tmp = id;
+	int count = 0;
+
+	while ((tmp = strchr(tmp, '-')) != NULL) {
+		count++;
+		tmp++;
+	}
+
+	return count == 3;
+}
+
+static bool parse_arm64_midr(const char *s, u64 *val)
+{
+	char *end;
+
+	if (!s || s[0] != '0' || (s[1] != 'x' && s[1] != 'X') || !isxdigit(s[2]))
+		return false;
+
+	errno = 0;
+	*val = strtoull(s, &end, 16);
+	return errno == 0 && *end == '\0';
+}
+
+/*
+ * Compare arm64 MIDR values. Return 0 if @idstr is the same CPU type as
+ * @mapcpuid and its version, the Variant[23:20] and Revision[3:0] fields, is
+ * greater than or equal to that of @mapcpuid. Therefore, if @mapcpuid has 0 for
+ * the revision and variant then any version of @idstr will match as long as
+ * it's the same CPU type.
+ *
+ * Return 1 if the CPU type is different or the version of @idstr is lower.
  */
-int __weak strcmp_cpuid_str(const char *mapcpuid, const char *cpuid)
+static int strcmp_arm64_cpuid_str(const char *mapcpuid, const char *idstr)
+{
+	u64 map_id, id;
+	char map_id_variant, map_id_revision;
+	char id_variant, id_revision;
+	u64 id_fields = ~(MIDR_VARIANT_MASK | MIDR_REVISION_MASK);
+
+	if (!parse_arm64_midr(mapcpuid, &map_id) || !parse_arm64_midr(idstr, &id))
+		return 1;
+
+	map_id_variant = FIELD_GET(MIDR_VARIANT_MASK, map_id);
+	map_id_revision = FIELD_GET(MIDR_REVISION_MASK, map_id);
+	id_variant = FIELD_GET(MIDR_VARIANT_MASK, id);
+	id_revision = FIELD_GET(MIDR_REVISION_MASK, id);
+
+	/* Compare without version first. */
+	if ((map_id & id_fields) != (id & id_fields))
+		return 1;
+
+	/*
+	 * ID matches, now compare version.
+	 *
+	 * Arm revisions (like r0p0) are compared here like two digit semver
+	 * values eg. 1.3 < 2.0 < 2.1 < 2.2.
+	 *
+	 *  r = high value = 'Variant' field in MIDR
+	 *  p = low value  = 'Revision' field in MIDR
+	 */
+	if (id_variant > map_id_variant)
+		return 0;
+
+	if (id_variant == map_id_variant && id_revision >= map_id_revision)
+		return 0;
+
+	/*
+	 * Variant is less than mapfile variant or variants are the same but
+	 * the revision doesn't match. Return no match.
+	 */
+	return 1;
+}
+
+/* Return 0 if all of @cpuid matches the extended regular expression @mapcpuid. */
+static int strcmp_regex_cpuid_str(const char *mapcpuid, const char *cpuid)
 {
 	regex_t re;
 	regmatch_t pmatch[1];
@@ -982,6 +1084,113 @@ int __weak strcmp_cpuid_str(const char *mapcpuid, const char *cpuid)
 			return 0;
 	}
 	return 1;
+}
+
+/*
+ * Compare x86 CPUIDs of the form vendor-family-model[-stepping]. A full
+ * @mapcpuid is stepping specific and requires a full @cpuid, otherwise the
+ * stepping of a full @cpuid is ignored.
+ */
+static int strcmp_x86_cpuid_str(const char *mapcpuid, const char *cpuid)
+{
+	unsigned int family, model, step;
+	char norm_buf[128], buf[128];
+	char vendor[32], extra;
+	bool full_mapcpuid, full_cpuid;
+
+	/* x86 get_cpuid() writes "vendor,family,model,step" in decimal. */
+	if (sscanf(cpuid, "%31[^,],%u,%u,%u%c", vendor, &family, &model, &step, &extra) == 4) {
+		snprintf(norm_buf, sizeof(norm_buf), "%s-%u-%X-%X", vendor, family, model, step);
+		cpuid = norm_buf;
+	}
+
+	full_mapcpuid = is_full_x86_cpuid(mapcpuid);
+	full_cpuid = is_full_x86_cpuid(cpuid);
+
+	/*
+	 * Full CPUID format is required to identify a stepping specific
+	 * platform. Error out if the cpuid string is incomplete, logging only
+	 * when @cpuid shares @mapcpuid's vendor prefix so non-x86 CPUIDs don't
+	 * spam the output.
+	 */
+	if (full_mapcpuid && !full_cpuid) {
+		const char *dash = strchr(mapcpuid, '-');
+
+		if (dash && !strncmp(cpuid, mapcpuid, dash - mapcpuid + 1))
+			pr_info("Invalid CPUID %s. Full CPUID is required, vendor-family-model-stepping\n",
+				cpuid);
+		return 1;
+	}
+
+	/* If the full CPUID format isn't required, ignore the stepping. */
+	if (!full_mapcpuid && full_cpuid) {
+		size_t len = strrchr(cpuid, '-') - cpuid;
+
+		if (len >= sizeof(buf))
+			return 1;
+		memcpy(buf, cpuid, len);
+		buf[len] = '\0';
+		cpuid = buf;
+	}
+	return strcmp_regex_cpuid_str(mapcpuid, cpuid);
+}
+
+/* Compare PowerPC PVR CPUIDs, matching @cpuid against the regex @mapcpuid. */
+static int strcmp_powerpc_cpuid_str(const char *mapcpuid, const char *cpuid)
+{
+	const char *comma = strchr(cpuid, ',');
+	char norm_buf[32];
+
+	/* PowerPC get_cpuid() writes "pvr_ver,pvr_rev" in decimal. */
+	if (comma && isdigit(cpuid[0]) && isdigit(comma[1])) {
+		unsigned long pvr_ver, pvr_rev;
+		char *end1, *end2;
+
+		errno = 0;
+		pvr_ver = strtoul(cpuid, &end1, 10);
+		pvr_rev = strtoul(comma + 1, &end2, 10);
+		if (errno == 0 && end1 == comma && *end2 == '\0' &&
+		    pvr_ver <= 0xffff && pvr_rev <= 0xffff) {
+			unsigned long pvr = (pvr_ver << 16) | pvr_rev;
+
+			snprintf(norm_buf, sizeof(norm_buf), "0x%.8lx", pvr);
+			cpuid = norm_buf;
+		}
+	}
+	return strcmp_regex_cpuid_str(mapcpuid, cpuid);
+}
+
+/**
+ * strcmp_cpuid_str - Compare a pmu-events mapfile.csv CPUID with a CPUID.
+ * @e_machine: The ELF machine of the CPUIDs' architecture.
+ * @mapcpuid: The CPUID from the mapfile.csv, a regular expression for most
+ *            architectures.
+ * @cpuid: The CPUID from get_cpuid_str() or HEADER_CPUID.
+ *
+ * The test and common tables use EM_NONE and are compared exactly, arm64
+ * compares MIDR values and other architectures match @cpuid against the
+ * regular expression @mapcpuid. HEADER_CPUID values written by get_cpuid() on
+ * x86 and PowerPC differ from the get_cpuid_str() format of the mapfile.csv
+ * and are converted before matching.
+ *
+ * Return: 0 if the CPUIDs match, otherwise 1.
+ */
+int strcmp_cpuid_str(uint16_t e_machine, const char *mapcpuid, const char *cpuid)
+{
+	switch (e_machine) {
+	case EM_NONE:
+		return strcmp(mapcpuid, cpuid) ? 1 : 0;
+	case EM_AARCH64:
+		return strcmp_arm64_cpuid_str(mapcpuid, cpuid);
+	case EM_386:
+	case EM_X86_64:
+		return strcmp_x86_cpuid_str(mapcpuid, cpuid);
+	case EM_PPC:
+	case EM_PPC64:
+		return strcmp_powerpc_cpuid_str(mapcpuid, cpuid);
+	default:
+		return strcmp_regex_cpuid_str(mapcpuid, cpuid);
+	}
 }
 
 /*
@@ -1701,7 +1910,7 @@ static int __write_pmu_caps(struct feat_fd *ff, struct perf_pmu *pmu,
 static int write_cpu_pmu_caps(struct feat_fd *ff,
 			      struct evlist *evlist __maybe_unused)
 {
-	struct perf_pmu *cpu_pmu = perf_pmus__find_core_pmu();
+	struct perf_pmu *cpu_pmu = perf_pmus__find_core_pmu(host_pmus());
 	int ret;
 
 	if (!cpu_pmu)
@@ -1717,11 +1926,12 @@ static int write_cpu_pmu_caps(struct feat_fd *ff,
 static int write_pmu_caps(struct feat_fd *ff,
 			  struct evlist *evlist __maybe_unused)
 {
+	struct perf_pmus *pmus = host_pmus();
 	struct perf_pmu *pmu = NULL;
 	int nr_pmu = 0;
 	int ret;
 
-	while ((pmu = perf_pmus__scan(pmu))) {
+	while ((pmu = perf_pmus__scan(pmus, pmu))) {
 		if (!strcmp(pmu->name, "cpu")) {
 			/*
 			 * The "cpu" PMU is special and covered by
@@ -1747,7 +1957,7 @@ static int write_pmu_caps(struct feat_fd *ff,
 	 * of perf_pmus__scan.
 	 */
 	pmu = NULL;
-	while ((pmu = perf_pmus__scan(pmu))) {
+	while ((pmu = perf_pmus__scan(pmus, pmu))) {
 		if (!strcmp(pmu->name, "cpu")) {
 			/* Skip as above. */
 			continue;
@@ -2059,8 +2269,10 @@ static void print_arch(struct feat_fd *ff, FILE *fp)
 
 static void print_e_machine(struct feat_fd *ff, FILE *fp)
 {
-	fprintf(fp, "# e_machine : %u\n", ff->ph->env.e_machine);
-	fprintf(fp, "#   e_flags : %u\n", ff->ph->env.e_flags);
+	fprintf(fp, "# e_machine : %u\n",
+		atomic_load_explicit(&ff->ph->env.e_machine, memory_order_acquire));
+	fprintf(fp, "#   e_flags : %u\n",
+		atomic_load_explicit(&ff->ph->env.e_flags, memory_order_relaxed));
 }
 
 static void print_cpudesc(struct feat_fd *ff, FILE *fp)
@@ -2071,12 +2283,18 @@ static void print_cpudesc(struct feat_fd *ff, FILE *fp)
 static void print_nrcpus(struct feat_fd *ff, FILE *fp)
 {
 	fprintf(fp, "# nrcpus online : %u\n", ff->ph->env.nr_cpus_online);
-	fprintf(fp, "# nrcpus avail : %u\n", ff->ph->env.nr_cpus_avail);
+	fprintf(fp, "# nrcpus avail : %u\n",
+		atomic_load_explicit(&ff->ph->env.nr_cpus_avail, memory_order_acquire));
 }
 
 static void print_version(struct feat_fd *ff, FILE *fp)
 {
 	fprintf(fp, "# perf version : %s\n", ff->ph->env.version);
+}
+
+static void print_boot_id(struct feat_fd *ff, FILE *fp)
+{
+	fprintf(fp, "# boot id : %s\n", ff->ph->env.boot_id);
 }
 
 static void print_cmdline(struct feat_fd *ff, FILE *fp)
@@ -2489,6 +2707,7 @@ static int __desc_attr__fprintf(FILE *fp, const char *name, const char *val,
 
 static void print_event_desc(struct feat_fd *ff, FILE *fp)
 {
+	struct perf_pmus *pmus = perf_env__pmus(&ff->ph->env);
 	struct evsel *evsel, *events;
 	u32 j;
 	u64 *id;
@@ -2516,7 +2735,7 @@ static void print_event_desc(struct feat_fd *ff, FILE *fp)
 			fprintf(fp, " }");
 		}
 
-		perf_event_attr__fprintf(fp, &evsel->core.attr, __desc_attr__fprintf, NULL);
+		perf_event_attr__fprintf(fp, &evsel->core.attr, __desc_attr__fprintf, NULL, pmus);
 
 		fputc('\n', fp);
 	}
@@ -2549,7 +2768,8 @@ static void print_numa_topology(struct feat_fd *ff, FILE *fp)
 
 static void print_cpuid(struct feat_fd *ff, FILE *fp)
 {
-	fprintf(fp, "# cpuid : %s\n", ff->ph->env.cpuid);
+	fprintf(fp, "# cpuid : %s\n",
+		atomic_load_explicit(&ff->ph->env.cpuid, memory_order_acquire));
 }
 
 static void print_branch_stack(struct feat_fd *ff __maybe_unused, FILE *fp)
@@ -2618,7 +2838,10 @@ static void print_cpu_pmu_caps(struct feat_fd *ff, FILE *fp)
 static void print_pmu_caps(struct feat_fd *ff, FILE *fp)
 {
 	struct perf_env *env = &ff->ph->env;
-	uint16_t e_machine = perf_env__e_machine(env, /*e_flags=*/NULL);
+	uint16_t e_machine = atomic_load_explicit(&env->e_machine, memory_order_acquire);
+
+	if (e_machine == EM_NONE)
+		e_machine = perf_env__e_machine_nocache(env, /*e_flags=*/NULL);
 
 	for (int i = 0; i < env->nr_pmus_with_caps; i++) {
 		struct pmu_caps *pmu_caps = &env->pmu_caps[i];
@@ -3021,7 +3244,27 @@ FEAT_PROCESS_STR_FUN(hostname, hostname);
 FEAT_PROCESS_STR_FUN(osrelease, os_release);
 FEAT_PROCESS_STR_FUN(version, version);
 FEAT_PROCESS_STR_FUN(cpudesc, cpu_desc);
-FEAT_PROCESS_STR_FUN(cpuid, cpuid);
+FEAT_PROCESS_STR_FUN(boot_id, boot_id);
+
+static int process_cpuid(struct feat_fd *ff, void *data __maybe_unused)
+{
+	struct perf_env *env = &ff->ph->env;
+	char *str = do_read_string(ff);
+
+	if (!str)
+		return -ENOMEM;
+
+	/*
+	 * In pipe mode evlist__init_trace_event_sample_raw() may lazily
+	 * populate env->cpuid from the host before HEADER_CPUID arrives;
+	 * replace it during single-threaded header processing.
+	 */
+	mutex_lock(&env->lock);
+	free(atomic_exchange_explicit(&env->cpuid, str, memory_order_release));
+	mutex_unlock(&env->lock);
+
+	return 0;
+}
 
 static int process_arch(struct feat_fd *ff, void *data __maybe_unused)
 {
@@ -3034,13 +3277,25 @@ static int process_arch(struct feat_fd *ff, void *data __maybe_unused)
 
 static int process_e_machine(struct feat_fd *ff, void *data __maybe_unused)
 {
+	struct perf_env *env = &ff->ph->env;
+	u32 e_machine, e_flags;
 	int ret;
 
-	ret = do_read_u32(ff, &ff->ph->env.e_machine);
+	ret = do_read_u32(ff, &e_machine);
+	if (ret)
+		return ret;
+	if (e_machine > UINT16_MAX)
+		return -EINVAL;
+
+	ret = do_read_u32(ff, &e_flags);
 	if (ret)
 		return ret;
 
-	return do_read_u32(ff, &ff->ph->env.e_flags);
+	mutex_lock(&env->lock);
+	atomic_store_explicit(&env->e_flags, e_flags, memory_order_relaxed);
+	atomic_store_explicit(&env->e_machine, e_machine, memory_order_release);
+	mutex_unlock(&env->lock);
+	return 0;
 }
 
 static int process_tracing_data(struct feat_fd *ff __maybe_unused, void *data __maybe_unused)
@@ -3425,7 +3680,7 @@ static int process_pmu_mappings(struct feat_fd *ff, void *data __maybe_unused)
 {
 	struct perf_env *env = &ff->ph->env;
 	char *name;
-	u32 pmu_num;
+	u32 pmu_num, nr;
 	u32 type;
 	struct strbuf sb;
 
@@ -3449,11 +3704,11 @@ static int process_pmu_mappings(struct feat_fd *ff, void *data __maybe_unused)
 		return -1;
 	}
 
-	env->nr_pmu_mappings = pmu_num;
 	if (strbuf_init(&sb, 128) < 0)
 		return -1;
 
-	while (pmu_num) {
+	nr = pmu_num;
+	while (nr) {
 		if (do_read_u32(ff, &type))
 			goto error;
 
@@ -3461,21 +3716,25 @@ static int process_pmu_mappings(struct feat_fd *ff, void *data __maybe_unused)
 		if (!name)
 			goto error;
 
-		if (strbuf_addf(&sb, "%u:%s", type, name) < 0)
+		if (strbuf_addf(&sb, "%u:%s", type, name) < 0 ||
+		    /* include a NULL character at the end */
+		    strbuf_add(&sb, "", 1) < 0) {
+			free(name);
 			goto error;
-		/* include a NULL character at the end */
-		if (strbuf_add(&sb, "", 1) < 0)
-			goto error;
+		}
 
 		if (!strcmp(name, "msr"))
 			env->msr_pmu_type = type;
 
 		free(name);
-		pmu_num--;
+		nr--;
 	}
 	/* AMD may set it by evlist__has_amd_ibs() from perf_session__new() */
+	mutex_lock(&env->lock);
 	free(env->pmu_mappings);
 	env->pmu_mappings = strbuf_detach(&sb, NULL);
+	env->nr_pmu_mappings = pmu_num;
+	mutex_unlock(&env->lock);
 	return 0;
 
 error:
@@ -4496,6 +4755,7 @@ const struct perf_header_feature_ops feat_ops[HEADER_LAST_FEATURE] = {
 	FEAT_OPR(E_MACHINE,	e_machine,	false),
 	FEAT_OPR(CLN_SIZE,	cln_size,	false),
 	FEAT_OPR(MEMORY_RANGES,	memory_ranges,	false),
+	FEAT_OPR(BOOT_ID,	boot_id,	false),
 };
 
 struct header_print_data {
@@ -5730,9 +5990,9 @@ size_t perf_event__fprintf_event_update(union perf_event *event, FILE *fp)
 	return ret;
 }
 
-size_t perf_event__fprintf_attr(union perf_event *event, FILE *fp)
+size_t perf_event__fprintf_attr(union perf_event *event, FILE *fp, struct perf_pmus *pmus)
 {
-	return perf_event_attr__fprintf(fp, &event->attr.attr, __desc_attr__fprintf, NULL);
+	return perf_event_attr__fprintf(fp, &event->attr.attr, __desc_attr__fprintf, NULL, pmus);
 }
 
 int perf_event__process_attr(const struct perf_tool *tool __maybe_unused,
@@ -5776,7 +6036,8 @@ int perf_event__process_attr(const struct perf_tool *tool __maybe_unused,
 	}
 
 	if (dump_trace)
-		perf_event__fprintf_attr(event, stdout);
+		perf_event__fprintf_attr(event, stdout,
+					 evlist__pmus(evlist));
 
 	if (evlist == NULL) {
 		*pevlist = evlist = evlist__new();

@@ -49,12 +49,13 @@ print_overall_results()
 	TASK_COMMENT="$*"
 	test -n "$TASK_COMMENT" && TASK_COMMENT=":: $TASK_COMMENT"
 
-	if [ $RETVAL -eq 0 ]; then
+	if [ "$RETVAL" -eq 0 ]; then
 		_echo "$MALLPASS## [ PASS ] ##$MEND $TEST_NAME :: $THIS_TEST_NAME SUMMARY"
+		return 0
 	else
 		_echo "$MALLFAIL## [ FAIL ] ##$MEND $TEST_NAME :: $THIS_TEST_NAME SUMMARY :: $RETVAL failures found $TASK_COMMENT"
+		return 1
 	fi
-	return $RETVAL
 }
 
 print_testcase_skipped()
@@ -120,6 +121,14 @@ detect_amd()
 }
 
 # base probe utility
+require_root()
+{
+	if [ "$(id -u)" -ne 0 ]; then
+		print_overall_skipped
+		exit 2
+	fi
+}
+
 check_kprobes_available()
 {
 	test -e /sys/kernel/debug/tracing/kprobe_events
@@ -159,4 +168,64 @@ clear_all_probes()
 check_sdt_support()
 {
 	$CMD_PERF list sdt | grep sdt > /dev/null 2> /dev/null
+}
+
+# base report utility
+prepare_report_data()
+{
+	local sw_event="cpu-clock"
+	local perf_exit_code check_exit_code
+
+	$CMD_PERF record -asdg -F 99 -e "$sw_event" -o "$CURRENT_TEST_DIR/perf.data" \
+		-- $CMD_LONGER_SLEEP 2> "$LOGS_DIR/setup.log"
+	perf_exit_code=$?
+
+	if [ "$perf_exit_code" -ne 0 ] &&
+	   grep -qE "Access to performance monitoring|Permission denied|Operation not permitted" \
+		"$LOGS_DIR/setup.log"; then
+		print_overall_skipped
+		exit 2
+	fi
+
+	"$DIR_PATH/../common/check_all_patterns_found.pl" \
+		"$RE_LINE_RECORD1" "$RE_LINE_RECORD2" < "$LOGS_DIR/setup.log"
+	check_exit_code=$?
+
+	if ! print_results "$perf_exit_code" "$check_exit_code" \
+		"prepare the perf.data file"; then
+		print_overall_results 1
+		exit 1
+	fi
+}
+
+prepare_latency_data()
+{
+	local perf_exit_code check_exit_code
+
+	# Some minimal parallel workload.
+	$CMD_PERF record --latency -o "$CURRENT_TEST_DIR/perf.data.1" \
+		bash -c "for i in {1..100} ; do cat /proc/cpuinfo 1> /dev/null & done; sleep 1" \
+		2> "$LOGS_DIR/setup-latency.log"
+	perf_exit_code=$?
+
+	if [ "$perf_exit_code" -ne 0 ] &&
+	   grep -qE "Access to performance monitoring|Permission denied|Operation not permitted" \
+		"$LOGS_DIR/setup-latency.log"; then
+		print_overall_skipped
+		exit 2
+	fi
+
+	echo ==================
+	cat "$LOGS_DIR/setup-latency.log"
+	echo ==================
+
+	"$DIR_PATH/../common/check_all_patterns_found.pl" \
+		"$RE_LINE_RECORD1" "$RE_LINE_RECORD2" < "$LOGS_DIR/setup-latency.log"
+	check_exit_code=$?
+
+	if ! print_results "$perf_exit_code" "$check_exit_code" \
+		"prepare the perf.data.1 file"; then
+		print_overall_results 1
+		exit 1
+	fi
 }

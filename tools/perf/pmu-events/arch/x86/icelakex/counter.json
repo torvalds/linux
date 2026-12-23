@@ -51,7 +51,7 @@
     },
     {
         "Unit": "UBOX",
-        "CountersNumFixed": 1,
+        "CountersNumFixed": "1",
         "CountersNumGeneric": "2"
     }
 ]

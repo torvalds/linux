@@ -433,6 +433,154 @@ int perf_callchain_config(const char *var, const char *value)
 	return 0;
 }
 
+static int callchain_dso_id__cmp(const struct dso_id *a, const struct dso_id *b)
+{
+	if (a->mmap2_valid != b->mmap2_valid)
+		return a->mmap2_valid < b->mmap2_valid ? -1 : 1;
+	if (a->mmap2_valid) {
+		if (a->maj != b->maj)
+			return a->maj < b->maj ? -1 : 1;
+		if (a->min != b->min)
+			return a->min < b->min ? -1 : 1;
+		if (a->ino != b->ino)
+			return a->ino < b->ino ? -1 : 1;
+	}
+	if (a->mmap2_ino_generation_valid != b->mmap2_ino_generation_valid)
+		return a->mmap2_ino_generation_valid < b->mmap2_ino_generation_valid ? -1 : 1;
+	if (a->mmap2_ino_generation_valid && a->ino_generation != b->ino_generation)
+		return a->ino_generation < b->ino_generation ? -1 : 1;
+	if (a->build_id.size != b->build_id.size)
+		return a->build_id.size < b->build_id.size ? -1 : 1;
+	if (a->build_id.size)
+		return memcmp(a->build_id.data, b->build_id.data, a->build_id.size);
+	return 0;
+}
+
+static int callchain_list__cmp(const struct callchain_list *left,
+			       const struct callchain_list *right)
+{
+	struct dso *left_dso = left->ms.map ? map__dso(left->ms.map) : NULL;
+	struct dso *right_dso = right->ms.map ? map__dso(right->ms.map) : NULL;
+	bool left_has_sym, right_has_sym;
+	bool left_inlined, right_inlined;
+	u64 left_ip, right_ip;
+	int cmp;
+
+	if (callchain_param.key == CCKEY_SRCLINE && (left->srcline || right->srcline)) {
+		if (left->srcline && right->srcline)
+			cmp = strcmp(left->srcline, right->srcline);
+		else
+			cmp = left->srcline ? -1 : 1;
+		if (cmp != 0)
+			return cmp;
+	}
+
+	if (!RC_CHK_EQUAL(left_dso, right_dso)) {
+		if (!left_dso || !right_dso)
+			return !left_dso ? -1 : 1;
+
+		/*
+		 * dso__name() is the immutable embedded name[] set in
+		 * dso__new_id() and safe to read without dsos->lock even in
+		 * multithreaded perf top. Only inspect mutable long_name,
+		 * struct dso_id, and short_name (updated under dsos->lock)
+		 * when single-threaded (e.g. perf report/diff).
+		 */
+		cmp = strcmp(dso__name(left_dso), dso__name(right_dso));
+		if (cmp != 0)
+			return cmp;
+
+		if (perf_singlethreaded) {
+			cmp = strcmp(dso__long_name(left_dso), dso__long_name(right_dso));
+			if (cmp != 0)
+				return cmp;
+
+			cmp = callchain_dso_id__cmp(dso__id_const(left_dso),
+						    dso__id_const(right_dso));
+			if (cmp != 0)
+				return cmp;
+
+			cmp = strcmp(dso__short_name(left_dso), dso__short_name(right_dso));
+			if (cmp != 0)
+				return cmp;
+		}
+
+		return RC_CHK_ACCESS(left_dso) < RC_CHK_ACCESS(right_dso) ? -1 : 1;
+	}
+
+	left_has_sym = callchain_param.key != CCKEY_ADDRESS && left->ms.sym != NULL;
+	right_has_sym = callchain_param.key != CCKEY_ADDRESS && right->ms.sym != NULL;
+	if (left_has_sym != right_has_sym)
+		return left_has_sym ? -1 : 1;
+
+	left_ip = left_has_sym ? left->ms.sym->start : left->ip;
+	right_ip = right_has_sym ? right->ms.sym->start : right->ip;
+	if (left_ip != right_ip)
+		return left_ip < right_ip ? -1 : 1;
+
+	left_inlined = left_has_sym && symbol__inlined(left->ms.sym);
+	right_inlined = right_has_sym && symbol__inlined(right->ms.sym);
+	if (left_inlined != right_inlined)
+		return left_inlined ? 1 : -1;
+	if (left_inlined) {
+		cmp = strcmp(left->ms.sym->name, right->ms.sym->name);
+		if (cmp != 0)
+			return cmp;
+	}
+
+	return 0;
+}
+
+/*
+ * Compare two sibling callchain nodes under the same parent. Because
+ * append_chain() merges shared prefixes, distinct siblings normally differ on
+ * their very first callchain_list entry, making each comparison O(1) in depth.
+ */
+static int callchain_node__cmp_val(const struct callchain_node *left,
+				   const struct callchain_node *right)
+{
+	const struct list_head *l = left->val.next;
+	const struct list_head *r = right->val.next;
+
+	while (l != &left->val && r != &right->val) {
+		const struct callchain_list *lc = list_entry(l, struct callchain_list, list);
+		const struct callchain_list *rc = list_entry(r, struct callchain_list, list);
+		int cmp = callchain_list__cmp(lc, rc);
+
+		if (cmp != 0)
+			return cmp;
+		l = l->next;
+		r = r->next;
+	}
+
+	if (l != &left->val)
+		return 1;
+	if (r != &right->val)
+		return -1;
+	return 0;
+}
+
+static void
+rb_insert_callchain_sibling(struct rb_root *root, struct callchain_node *chain)
+{
+	struct rb_node **p = &root->rb_node;
+	struct rb_node *parent = NULL;
+	struct callchain_node *rnode;
+
+	while (*p) {
+		parent = *p;
+		rnode = rb_entry(parent, struct callchain_node, rb_node);
+
+		if (callchain_node__cmp_val(chain, rnode) < 0)
+			p = &(*p)->rb_left;
+		else
+			p = &(*p)->rb_right;
+	}
+
+	rb_link_node(&chain->rb_node, parent, p);
+	rb_insert_color(&chain->rb_node, root);
+}
+
 static void
 rb_insert_callchain(struct rb_root *root, struct callchain_node *chain,
 		    enum chain_mode mode)
@@ -459,7 +607,9 @@ rb_insert_callchain(struct rb_root *root, struct callchain_node *chain,
 			break;
 		case CHAIN_GRAPH_ABS: /* Falldown */
 		case CHAIN_GRAPH_REL:
-			if (rnode_cumul < chain_cumul)
+			if (rnode_cumul < chain_cumul ||
+			    (rnode_cumul == chain_cumul &&
+			     callchain_node__cmp_val(rnode, chain) > 0))
 				p = &(*p)->rb_left;
 			else
 				p = &(*p)->rb_right;
@@ -478,15 +628,46 @@ static void
 __sort_chain_flat(struct rb_root *rb_root, struct callchain_node *node,
 		  u64 min_hit)
 {
-	struct rb_node *n;
-	struct callchain_node *child;
+	struct rb_node *root_in = node->rb_root_in.rb_node;
 
-	n = rb_first(&node->rb_root_in);
-	while (n) {
-		child = rb_entry(n, struct callchain_node, rb_node_in);
-		n = rb_next(n);
+	if (root_in && node->children_hit && node->children_hit >= min_hit) {
+		struct callchain_node *first = NULL;
+		struct rb_root sorted_children = RB_ROOT;
+		struct rb_node *n;
 
-		__sort_chain_flat(rb_root, child, min_hit);
+		/*
+		 * Skip subtrees below @min_hit. Only build a temporary
+		 * sibling-ordered rbtree when at least two qualifying children
+		 * exist, so equal-hit nodes enter @rb_root in deterministic
+		 * order without O(D) walks during rb_insert_callchain().
+		 */
+		for (n = rb_first(&node->rb_root_in); n; n = rb_next(n)) {
+			struct callchain_node *child =
+				rb_entry(n, struct callchain_node, rb_node_in);
+			u64 child_hits = callchain_cumul_hits(child);
+
+			if (!child_hits || child_hits < min_hit)
+				continue;
+			if (!first) {
+				first = child;
+			} else {
+				if (RB_EMPTY_ROOT(&sorted_children))
+					rb_insert_callchain_sibling(&sorted_children, first);
+				rb_insert_callchain_sibling(&sorted_children, child);
+			}
+		}
+
+		if (!RB_EMPTY_ROOT(&sorted_children)) {
+			while ((n = rb_first(&sorted_children)) != NULL) {
+				struct callchain_node *child =
+					rb_entry(n, struct callchain_node, rb_node);
+
+				rb_erase(n, &sorted_children);
+				__sort_chain_flat(rb_root, child, min_hit);
+			}
+		} else if (first) {
+			__sort_chain_flat(rb_root, first, min_hit);
+		}
 	}
 
 	if (node->hit && node->hit >= min_hit)
@@ -772,11 +953,15 @@ static enum match_result match_chain_dso_addresses(struct map *left_map, u64 lef
 	struct dso *left_dso = left_map ? map__dso(left_map) : NULL;
 	struct dso *right_dso = right_map ? map__dso(right_map) : NULL;
 
-	if (left_dso != right_dso)
-		return left_dso < right_dso ? MATCH_LT : MATCH_GT;
+	if (!RC_CHK_EQUAL(left_dso, right_dso)) {
+		if (!left_dso || !right_dso)
+			return !left_dso ? MATCH_LT : MATCH_GT;
+
+		return RC_CHK_ACCESS(left_dso) < RC_CHK_ACCESS(right_dso) ? MATCH_LT : MATCH_GT;
+	}
 
 	if (left_ip != right_ip)
- 		return left_ip < right_ip ? MATCH_LT : MATCH_GT;
+		return left_ip < right_ip ? MATCH_LT : MATCH_GT;
 
 	return MATCH_EQ;
 }
@@ -1092,6 +1277,7 @@ merge_chain_branch(struct callchain_cursor *cursor,
 		struct map_symbol ms = {
 			.thread = thread__get(list->ms.thread),
 			.map = map__get(list->ms.map),
+			.sym = list->ms.sym,
 		};
 		callchain_cursor_append(cursor, list->ip, &ms, false, NULL, 0, 0, 0, list->srcline);
 		list_del_init(&list->list);
@@ -1169,7 +1355,8 @@ int callchain_cursor_append(struct callchain_cursor *cursor,
 }
 
 int sample__resolve_callchain(struct perf_sample *sample,
-			      struct callchain_cursor *cursor, struct symbol **parent,
+			      struct callchain_cursor *cursor,
+			      struct dso_symbol *parent,
 			      struct addr_location *al,
 			      int max_stack)
 {
@@ -1610,7 +1797,7 @@ static u64 decay_callchain_node(struct callchain_node *node)
 	node->hit = (node->hit * 7) / 8;
 	node->children_hit = child_hits;
 
-	return node->hit;
+	return callchain_cumul_hits(node);
 }
 
 void decay_callchain(struct callchain_root *root)

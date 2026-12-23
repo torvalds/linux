@@ -14,6 +14,7 @@
 #include <api/io.h>
 #include <internal/threadmap.h>
 #include <perf/threadmap.h>
+#include <elf.h>
 #include <fcntl.h>
 #include <strings.h>
 
@@ -209,6 +210,9 @@ int evsel__tool_pmu_prepare_open(struct evsel *evsel,
 {
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
 
+	if (evsel->pmu && evsel->pmu->from_env)
+		return -EINVAL;
+
 	if (ev == TOOL_PMU__EVENT_SYSTEM_TIME || ev == TOOL_PMU__EVENT_USER_TIME) {
 		if (!evsel->process_time.start_times) {
 			evsel->process_time.start_times =
@@ -264,6 +268,9 @@ int evsel__tool_pmu_open(struct evsel *evsel,
 {
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
 	int pid = -1, idx = 0, thread = 0, nthreads, err = 0, old_errno;
+
+	if (evsel->pmu && evsel->pmu->from_env)
+		return -EINVAL;
 
 	if (ev == TOOL_PMU__EVENT_NUM_CPUS)
 		return 0;
@@ -522,6 +529,9 @@ int evsel__tool_pmu_enable_cpu(struct evsel *evsel, int cpu_map_idx)
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
 	int thread, nthreads;
 
+	if (evsel->pmu && evsel->pmu->from_env)
+		return -EINVAL;
+
 	if (!evsel->disabled)
 		return 0;
 
@@ -554,6 +564,9 @@ int evsel__tool_pmu_enable(struct evsel *evsel)
 	unsigned int idx;
 	int err = 0;
 
+	if (evsel->pmu && evsel->pmu->from_env)
+		return -EINVAL;
+
 	if (!evsel->disabled)
 		return 0;
 
@@ -569,6 +582,9 @@ int evsel__tool_pmu_disable_cpu(struct evsel *evsel, int cpu_map_idx)
 {
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
 	int thread, nthreads;
+
+	if (evsel->pmu && evsel->pmu->from_env)
+		return -EINVAL;
 
 	if (evsel->disabled)
 		return 0;
@@ -608,6 +624,9 @@ int evsel__tool_pmu_disable(struct evsel *evsel)
 	unsigned int idx;
 	int err = 0;
 
+	if (evsel->pmu && evsel->pmu->from_env)
+		return -EINVAL;
+
 	if (evsel->disabled)
 		return 0;
 
@@ -626,6 +645,9 @@ int evsel__tool_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 	struct perf_counts_values *count, *old_count = NULL;
 	bool adjust = false;
 	enum tool_pmu_event ev = evsel__tool_event(evsel);
+
+	if (evsel->pmu && evsel->pmu->from_env)
+		return -EINVAL;
 
 	count = perf_counts(evsel->counts, cpu_map_idx, thread);
 	if (evsel->prev_raw_counts)
@@ -714,10 +736,10 @@ struct perf_pmu *tool_pmu__new(void)
 	if (!tool)
 		return NULL;
 
-	if (perf_pmu__init(tool, PERF_PMU_TYPE_TOOL, "tool") != 0) {
+	if (perf_pmu__init(tool, PERF_PMU_TYPE_TOOL, "tool", /*from_env=*/false) != 0) {
 		perf_pmu__delete(tool);
 		return NULL;
 	}
-	tool->events_table = find_core_events_table("common", "common");
+	tool->events_table = find_core_events_table(EM_NONE, "common");
 	return tool;
 }

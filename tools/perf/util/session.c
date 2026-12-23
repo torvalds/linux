@@ -26,6 +26,7 @@
 #include "env.h"
 #include "evlist.h"
 #include "evsel.h"
+#include "pmu.h"
 #include "memswap.h"
 #include "map.h"
 #include "symbol.h"
@@ -56,6 +57,7 @@ static int perf_session__deliver_event(struct perf_session *session,
 static int perf_session__open(struct perf_session *session)
 {
 	struct perf_data *data = session->data;
+	struct evsel *evsel;
 
 	if (perf_session__read_header(session) < 0) {
 		pr_err("incompatible file format (rerun with -v to learn more)\n");
@@ -72,6 +74,19 @@ static int perf_session__open(struct perf_session *session)
 
 	if (perf_header__has_feat(&session->header, HEADER_STAT))
 		return 0;
+
+	if (session->evlist) {
+		evlist__for_each_entry(session->evlist, evsel) {
+			if (evsel__is_offcpu_event(evsel)) {
+				/*
+				 * Off-cpu events are synthesized at the end of
+				 * the session and may reference exited threads.
+				 */
+				symbol_conf.keep_exited_threads = true;
+				break;
+			}
+		}
+	}
 
 	if (!evlist__valid_sample_type(session->evlist)) {
 		pr_err("non matching sample_type\n");
@@ -151,8 +166,7 @@ static int ordered_events__deliver_event(struct ordered_events *oe,
 
 struct perf_session *__perf_session__new(struct perf_data *data,
 					 struct perf_tool *tool,
-					 bool trace_event_repipe,
-					 struct perf_env *host_env)
+					 bool trace_event_repipe)
 {
 	int ret = -ENOMEM;
 	struct perf_session *session = zalloc(sizeof(*session));
@@ -179,6 +193,7 @@ struct perf_session *__perf_session__new(struct perf_data *data,
 		session->data = data;
 
 		if (perf_data__is_read(data)) {
+			session->header.env.offline = true;
 			ret = perf_session__open(session);
 			if (ret < 0)
 				goto out_delete;
@@ -206,8 +221,7 @@ struct perf_session *__perf_session__new(struct perf_data *data,
 				symbol_conf.kallsyms_name = perf_data__kallsyms_name(data);
 		}
 	} else  {
-		assert(host_env != NULL);
-		session->machines.host.env = host_env;
+		session->machines.host.env = host_env();
 	}
 	if (session->evlist)
 		evlist__set_session(session->evlist, session);
@@ -266,6 +280,16 @@ void perf_session__delete(struct perf_session *session)
 	debuginfo_cache__delete();
 	perf_session__destroy_kernel_maps(session);
 	perf_decomp__release_events(session->decomp_data.decomp);
+	if (session->data && perf_data__is_read(session->data) && session->evlist) {
+		struct evsel *evsel;
+
+		evlist__for_each_entry(session->evlist, evsel) {
+			if (evsel->pmu && evsel->pmu->pmus == &session->header.env.pmus)
+				evsel->pmu = NULL;
+		}
+		if (evlist__session(session->evlist) == session)
+			evlist__set_session(session->evlist, NULL);
+	}
 	perf_env__exit(&session->header.env);
 	machines__exit(&session->machines);
 	if (session->data) {
@@ -1302,7 +1326,7 @@ static void callchain__lbr_callstack_printf(struct perf_sample *sample)
 			break;
 	}
 
-	if ((i != kernel_callchain_nr) && lbr_stack->nr) {
+	if ((i != kernel_callchain_nr) && lbr_stack && lbr_stack->nr) {
 		u64 total_nr;
 		/*
 		 * LBR callstack can only get user call chain,
@@ -2299,7 +2323,8 @@ static int perf_session__deliver_event(struct perf_session *session,
 	if ((evsel->core.attr.sample_type & PERF_SAMPLE_CPU) &&
 	    (event->header.type == PERF_RECORD_SAMPLE ||
 	     evsel->core.attr.sample_id_all)) {
-		int nr_cpus_avail = perf_session__env(session)->nr_cpus_avail;
+		int nr_cpus_avail = atomic_load_explicit(&perf_session__env(session)->nr_cpus_avail,
+							 memory_order_acquire);
 
 		/*
 		 * For perf.data files the MAX_NR_CPUS fallback in
@@ -2773,7 +2798,7 @@ static const u32 perf_event__min_size[PERF_RECORD_HEADER_MAX] = {
 	[PERF_RECORD_HEADER_FEATURE]	  = sizeof(struct perf_record_header_feature),
 	[PERF_RECORD_COMPRESSED2]	  = sizeof(struct perf_record_compressed2),
 	[PERF_RECORD_BPF_METADATA]	  = sizeof(struct perf_record_bpf_metadata),
-	[PERF_RECORD_CALLCHAIN_DEFERRED]  = sizeof(struct perf_event_header) + sizeof(__u64),
+	[PERF_RECORD_CALLCHAIN_DEFERRED]  = sizeof(struct perf_record_callchain_deferred),
 	/*
 	 * SCHEDSTAT events have a version-dependent union after the
 	 * fixed header fields; the minimum is the base (pre-union)
@@ -3965,11 +3990,13 @@ size_t perf_session__fprintf(struct perf_session *session, FILE *fp)
 {
 	size_t ret = machine__fprintf(&session->machines.host, fp);
 
+	down_read(&session->machines.lock);
 	for (struct rb_node *nd = rb_first_cached(&session->machines.guests); nd; nd = rb_next(nd)) {
 		struct machine *pos = rb_entry(nd, struct machine, rb_node);
 
 		ret += machine__fprintf(pos, fp);
 	}
+	up_read(&session->machines.lock);
 	return ret;
 }
 
@@ -4002,7 +4029,9 @@ int perf_session__cpu_bitmap(struct perf_session *session,
 	unsigned int i;
 	int err = -1;
 	struct perf_cpu_map *map;
-	int nr_cpus = min(perf_session__env(session)->nr_cpus_avail, MAX_NR_CPUS);
+	int nr_cpus = min(atomic_load_explicit(&perf_session__env(session)->nr_cpus_avail,
+					       memory_order_acquire),
+			  MAX_NR_CPUS);
 	struct perf_cpu cpu;
 
 	for (i = 0; i < PERF_TYPE_MAX; ++i) {
@@ -4181,16 +4210,18 @@ int perf_session__dsos_hit_all(struct perf_session *session)
 	if (err)
 		return err;
 
+	down_read(&session->machines.lock);
 	for (nd = rb_first_cached(&session->machines.guests); nd;
 	     nd = rb_next(nd)) {
 		struct machine *pos = rb_entry(nd, struct machine, rb_node);
 
 		err = machine__hit_all_dsos(pos);
 		if (err)
-			return err;
+			break;
 	}
+	up_read(&session->machines.lock);
 
-	return 0;
+	return err;
 }
 
 struct perf_env *perf_session__env(struct perf_session *session)
@@ -4235,8 +4266,17 @@ uint16_t perf_session__e_machine(struct perf_session *session, uint32_t *e_flags
 	 * more accurate threads.
 	 */
 	env = perf_session__env(session);
-	if (env && env->e_machine != EM_NONE)
-		return perf_env__e_machine(env, e_flags);
+	if (env) {
+		u32 e_machine = atomic_load_explicit(&env->e_machine, memory_order_acquire);
+
+		if (e_machine != EM_NONE) {
+			if (e_flags) {
+				*e_flags = atomic_load_explicit(&env->e_flags,
+								memory_order_relaxed);
+			}
+			return e_machine;
+		}
+	}
 
 	/*
 	 * Compute from threads, note this is more accurate than
@@ -4249,8 +4289,21 @@ uint16_t perf_session__e_machine(struct perf_session *session, uint32_t *e_flags
 
 	if (args.e_machine != EM_NONE) {
 		if (env) {
-			env->e_machine = args.e_machine;
-			env->e_flags = args.e_flags;
+			u32 cur;
+
+			mutex_lock(&env->lock);
+			cur = atomic_load_explicit(&env->e_machine, memory_order_relaxed);
+			if (cur == EM_NONE) {
+				atomic_store_explicit(&env->e_flags, args.e_flags,
+						      memory_order_relaxed);
+				atomic_store_explicit(&env->e_machine, args.e_machine,
+						      memory_order_release);
+			} else {
+				args.e_machine = cur;
+				args.e_flags = atomic_load_explicit(&env->e_flags,
+								    memory_order_relaxed);
+			}
+			mutex_unlock(&env->lock);
 		}
 		if (e_flags)
 			*e_flags = args.e_flags;

@@ -92,9 +92,7 @@
         "EventCode": "0x1A",
         "EventName": "UNC_M2HBM_DIRECT2UPI_NOT_TAKEN_DIRSTATE.CISGRESS",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts cisgress d2K that was not honored due to directory constraints",
         "UMask": "0x4",
         "Unit": "M2HBM"
@@ -105,9 +103,7 @@
         "EventCode": "0x1A",
         "EventName": "UNC_M2HBM_DIRECT2UPI_NOT_TAKEN_DIRSTATE.EGRESS",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts the number of time D2K was not honoured by egress due to directory state constraints",
         "UMask": "0x1",
         "Unit": "M2HBM"
@@ -118,9 +114,7 @@
         "EventCode": "0x1A",
         "EventName": "UNC_M2HBM_DIRECT2UPI_NOT_TAKEN_DIRSTATE.NON_CISGRESS",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts non cisgress d2K that was not honored due to directory constraints",
         "UMask": "0x2",
         "Unit": "M2HBM"
@@ -380,9 +374,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.A_TO_I_HIT_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts 1lm or 2lm hit  data returns that would result in directory update from A to I to non persistent memory",
         "UMask": "0x120",
         "Unit": "M2HBM"
@@ -393,9 +385,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.A_TO_I_MISS_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts 2lm miss  data returns that would result in directory update from A to I to non persistent memory",
         "UMask": "0x220",
         "Unit": "M2HBM"
@@ -406,9 +396,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.A_TO_S_HIT_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts 1lm or 2lm hit  data returns that would result in directory update from A to S to non persistent memory",
         "UMask": "0x140",
         "Unit": "M2HBM"
@@ -419,9 +407,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.A_TO_S_MISS_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts 2lm miss  data returns that would result in directory update from A to S to non persistent memory",
         "UMask": "0x240",
         "Unit": "M2HBM"
@@ -432,9 +418,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.HIT_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts any 1lm or 2lm hit data return that would result in directory update to non persistent memory",
         "UMask": "0x101",
         "Unit": "M2HBM"
@@ -465,9 +449,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.I_TO_A_HIT_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts 1lm or 2lm hit  data returns that would result in directory update from I to A to non persistent memory",
         "UMask": "0x104",
         "Unit": "M2HBM"
@@ -478,9 +460,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.I_TO_A_MISS_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts 2lm miss  data returns that would result in directory update from I to A to non persistent memory",
         "UMask": "0x204",
         "Unit": "M2HBM"
@@ -491,9 +471,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.I_TO_S_HIT_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts 1lm or 2lm hit  data returns that would result in directory update from I to S to non persistent memory",
         "UMask": "0x102",
         "Unit": "M2HBM"
@@ -504,9 +482,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.I_TO_S_MISS_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts  2lm miss  data returns that would result in directory update from I to S to non persistent memory",
         "UMask": "0x202",
         "Unit": "M2HBM"
@@ -517,9 +493,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.MISS_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts any 2lm miss data return that would result in directory update to non persistent memory",
         "UMask": "0x201",
         "Unit": "M2HBM"
@@ -550,9 +524,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.S_TO_A_HIT_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts 1lm or 2lm hit  data returns that would result in directory update from S to A to non persistent memory",
         "UMask": "0x110",
         "Unit": "M2HBM"
@@ -563,9 +535,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.S_TO_A_MISS_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts 2lm miss  data returns that would result in directory update from S to A to non persistent memory",
         "UMask": "0x210",
         "Unit": "M2HBM"
@@ -576,9 +546,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.S_TO_I_HIT_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts 1lm or 2lm hit  data returns that would result in directory update from S to I to non persistent memory",
         "UMask": "0x108",
         "Unit": "M2HBM"
@@ -589,9 +557,7 @@
         "EventCode": "0x21",
         "EventName": "UNC_M2HBM_DIRECTORY_UPDATE.S_TO_I_MISS_NON_PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts 2lm miss  data returns that would result in directory update from S to I to non persistent memory",
         "UMask": "0x208",
         "Unit": "M2HBM"
@@ -694,9 +660,7 @@
         "EventCode": "0x44",
         "EventName": "UNC_M2HBM_IGR_STARVE_WINNER.MASK7",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x80",
         "Unit": "M2HBM"
     },
@@ -736,9 +700,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_M2HBM_IMC_READS.CH0_ALL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x104",
         "Unit": "M2HBM"
     },
@@ -768,9 +730,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_M2HBM_IMC_READS.CH0_NORMAL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x101",
         "Unit": "M2HBM"
     },
@@ -800,9 +760,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_M2HBM_IMC_READS.CH1_ALL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x204",
         "Unit": "M2HBM"
     },
@@ -832,9 +790,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_M2HBM_IMC_READS.CH1_NORMAL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x201",
         "Unit": "M2HBM"
     },
@@ -914,9 +870,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.CH0_ALL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x810",
         "Unit": "M2HBM"
     },
@@ -936,9 +890,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.CH0_FULL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x801",
         "Unit": "M2HBM"
     },
@@ -958,9 +910,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.CH0_NI",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0xa00",
         "Unit": "M2HBM"
     },
@@ -970,9 +920,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.CH0_NI_MISS",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0xc00",
         "Unit": "M2HBM"
     },
@@ -982,9 +930,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.CH0_PARTIAL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x802",
         "Unit": "M2HBM"
     },
@@ -1034,9 +980,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.CH1_ALL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x1010",
         "Unit": "M2HBM"
     },
@@ -1056,9 +1000,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.CH1_FULL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x1001",
         "Unit": "M2HBM"
     },
@@ -1078,9 +1020,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.CH1_NI",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x1200",
         "Unit": "M2HBM"
     },
@@ -1090,9 +1030,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.CH1_NI_MISS",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x1400",
         "Unit": "M2HBM"
     },
@@ -1102,9 +1040,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.CH1_PARTIAL",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x1002",
         "Unit": "M2HBM"
     },
@@ -1154,9 +1090,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.NI",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x1a00",
         "Unit": "M2HBM"
     },
@@ -1166,9 +1100,7 @@
         "EventCode": "0x25",
         "EventName": "UNC_M2HBM_IMC_WRITES.NI_MISS",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x1c00",
         "Unit": "M2HBM"
     },
@@ -1468,9 +1400,7 @@
         "EventCode": "0x60",
         "EventName": "UNC_M2HBM_PREFCAM_RxC_OCCUPANCY",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "Unit": "M2HBM"
     },
     {
@@ -1479,9 +1409,7 @@
         "EventCode": "0x02",
         "EventName": "UNC_M2HBM_RxC_AD.INSERTS",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x1",
         "Unit": "M2HBM"
     },
@@ -1510,9 +1438,7 @@
         "EventCode": "0x04",
         "EventName": "UNC_M2HBM_RxC_BL.INSERTS",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts anytime a BL packet is added to Ingress",
         "UMask": "0x1",
         "Unit": "M2HBM"
@@ -1601,9 +1527,7 @@
         "EventCode": "0x06",
         "EventName": "UNC_M2HBM_TxC_AD.INSERTS",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts anytime a AD packet is added to Egress",
         "UMask": "0x1",
         "Unit": "M2HBM"
@@ -1634,9 +1558,7 @@
         "EventCode": "0x0E",
         "EventName": "UNC_M2HBM_TxC_BL.INSERTS_CMS0",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts the number of BL transactions to CMS add port 0",
         "UMask": "0x101",
         "Unit": "M2HBM"
@@ -1647,9 +1569,7 @@
         "EventCode": "0x0E",
         "EventName": "UNC_M2HBM_TxC_BL.INSERTS_CMS1",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts the number of BL transactions to CMS add port 1",
         "UMask": "0x201",
         "Unit": "M2HBM"
@@ -2488,9 +2408,7 @@
         "EventCode": "0x23",
         "EventName": "UNC_MCHBM_WPQ_READ_HIT",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts the number of times a request hits in the WPQ (write-pending queue).  The iMC allows writes and reads to pass up other writes to different addresses.  Before a read or a write is issued, it will first CAM the WPQ to see if there is a write pending to that address.  When reads hit, they are able to directly pull their data from the WPQ instead of going to memory.  Writes that hit will overwrite the existing data.  Partial writes that hit will not need to do underfill reads and will simply update their relevant sections.",
         "Unit": "MCHBM"
     },
@@ -2522,9 +2440,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_MCHBM_WPQ_WRITE_HIT",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts the number of times a request hits in the WPQ (write-pending queue).  The iMC allows writes and reads to pass up other writes to different addresses.  Before a read or a write is issued, it will first CAM the WPQ to see if there is a write pending to that address.  When reads hit, they are able to directly pull their data from the WPQ instead of going to memory.  Writes that hit will overwrite the existing data.  Partial writes that hit will not need to do underfill reads and will simply update their relevant sections.",
         "Unit": "MCHBM"
     },
@@ -3788,9 +3704,7 @@
         "EventCode": "0xDB",
         "EventName": "UNC_M_SB_PREF_OCCUPANCY.PMM",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "UMask": "0x4",
         "Unit": "iMC"
     },
@@ -4163,9 +4077,7 @@
         "EventCode": "0x23",
         "EventName": "UNC_M_WPQ_READ_HIT",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts the number of times a request hits in the WPQ (write-pending queue).  The iMC allows writes and reads to pass up other writes to different addresses.  Before a read or a write is issued, it will first CAM the WPQ to see if there is a write pending to that address.  When reads hit, they are able to directly pull their data from the WPQ instead of going to memory.  Writes that hit will overwrite the existing data.  Partial writes that hit will not need to do underfill reads and will simply update their relevant sections.",
         "Unit": "iMC"
     },
@@ -4175,9 +4087,7 @@
         "EventCode": "0x24",
         "EventName": "UNC_M_WPQ_WRITE_HIT",
         "Experimental": "1",
-        "FCMask": "0x00000000",
         "PerPkg": "1",
-        "PortMask": "0x00000000",
         "PublicDescription": "Counts the number of times a request hits in the WPQ (write-pending queue).  The iMC allows writes and reads to pass up other writes to different addresses.  Before a read or a write is issued, it will first CAM the WPQ to see if there is a write pending to that address.  When reads hit, they are able to directly pull their data from the WPQ instead of going to memory.  Writes that hit will overwrite the existing data.  Partial writes that hit will not need to do underfill reads and will simply update their relevant sections.",
         "Unit": "iMC"
     }

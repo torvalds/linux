@@ -32,6 +32,7 @@
 #include "util/build-id.h"
 #include "util/config.h"
 #include "util/debug.h"
+#include "util/env.h"
 #ifdef HAVE_LIBTRACEEVENT
 #include "util/trace-event.h"
 #endif
@@ -380,12 +381,15 @@ static int run_builtin(const struct cmd_struct *p, int argc, const char **argv)
 		use_pager = 1;
 	commit_pager_choice();
 
-	status = p->fn(argc, argv);
+	status = perf_env__set_cmdline(host_env(), argc, argv);
+	if (!status)
+		status = p->fn(argc, argv);
 	perf_config__exit();
 #ifdef HAVE_LIBTRACEEVENT
 	trace_event__exit();
 #endif
 	exit_browser(status);
+	perf_env__exit(host_env());
 
 	if (status)
 		return status & 0xff;
@@ -543,7 +547,8 @@ int main(int argc, const char **argv)
 	if (strstarts(cmd, "trace")) {
 		setup_path();
 		argv[0] = "trace";
-		return cmd_trace(argc, argv);
+		handle_internal_command(argc, argv);
+		goto out;
 	}
 	/* Look for flags.. */
 	argv++;

@@ -1,0 +1,24 @@
+[
+    {
+        "BriefDescription": "Number of Allocation to Mem Data Packing buffer",
+        "Counter": "4,5,6,7",
+        "EventCode": "0x41",
+        "EventName": "UNC_CXLCM_RX_PACK_BUF_INSERTS.MEM_DATA",
+        "Filter": "port_en=0xf",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CXLCM_RX_PACK_BUF_INSERTS.MEM_DATA",
+        "UMask": "0x10",
+        "Unit": "CXLCM"
+    },
+    {
+        "BriefDescription": "Number of Allocation to Mem Data Packing buffer",
+        "Counter": "0,1,2,3",
+        "EventCode": "0x02",
+        "EventName": "UNC_CXLCM_TX_PACK_BUF_INSERTS.MEM_DATA",
+        "Filter": "port_en=0xf",
+        "PerPkg": "1",
+        "PublicDescription": "UNC_CXLCM_TX_PACK_BUF_INSERTS.MEM_DATA",
+        "UMask": "0x10",
+        "Unit": "CXLCM"
+    }
+]

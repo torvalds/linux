@@ -12,8 +12,6 @@ testtypes=("# data-type: struct Buf" "# data-type: struct buf" "# data-type: str
 testprogs=("perf test -w code_with_type" "perf test -w datasym" "perf test -w false_sharing")
 
 err=0
-perfdata=$(mktemp /tmp/__perf_test.perf.data.XXXXX)
-perfout=$(mktemp /tmp/__perf_test.perf.out.XXXXX)
 
 # Check for support of perf mem before trap handler
 perf mem record -o /dev/null -- true  2>&1 | \
@@ -27,6 +25,9 @@ then
   echo "Skip: cannot record memory events on this PMU"
   exit 2
 fi
+
+perfdata=$(mktemp /tmp/__perf_test.perf.data.XXXXX)
+perfout=$(mktemp /tmp/__perf_test.perf.out.XXXXX)
 
 cleanup() {
   rm -rf "${perfdata}" "${perfout}"

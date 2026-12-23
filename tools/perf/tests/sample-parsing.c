@@ -510,6 +510,61 @@ static int test_truncated_swapped_raw(u16 event_size, u32 raw_size)
 	return 0;
 }
 
+static int test_truncated_u64_field(u64 sample_type)
+{
+	struct perf_event_attr attr = {
+		.sample_type = sample_type,
+	};
+	struct {
+		struct perf_event_header header;
+		u64 canary;
+	} input = {
+		.header = {
+			.type = PERF_RECORD_SAMPLE,
+			.size = sizeof(input.header),
+		},
+		.canary = 0xdeadbeefcafe1234ULL,
+	};
+	struct perf_sample sample;
+	struct evsel *evsel;
+	int err;
+
+	evsel = evsel__new(&attr);
+	if (!evsel)
+		return -1;
+
+	evsel->sample_size = __evsel__sample_size(attr.sample_type);
+	err = __evsel__parse_sample(evsel, (union perf_event *)&input,
+				    &sample, /*needs_swap=*/false);
+	perf_sample__exit(&sample);
+	evsel__put(evsel);
+
+	if (err != -EFAULT) {
+		pr_debug("truncated sample (%#"PRIx64") returned %d, expected -EFAULT\n",
+			 sample_type, err);
+		return -1;
+	}
+	return 0;
+}
+
+static int test_truncated_u64_fields(void)
+{
+	const u64 types[] = {
+		PERF_SAMPLE_PHYS_ADDR,
+		PERF_SAMPLE_CGROUP,
+		PERF_SAMPLE_DATA_PAGE_SIZE,
+		PERF_SAMPLE_CODE_PAGE_SIZE,
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(types); i++) {
+		int err = test_truncated_u64_field(types[i]);
+
+		if (err)
+			return err;
+	}
+	return 0;
+}
+
 /**
  * test__sample_parsing - test sample parsing.
  *
@@ -527,6 +582,10 @@ static int test__sample_parsing(struct test_suite *test __maybe_unused, int subt
 	int err;
 
 	err = test_truncated_branch_stack();
+	if (err)
+		return err;
+
+	err = test_truncated_u64_fields();
 	if (err)
 		return err;
 

@@ -16,7 +16,7 @@
     },
     {
         "Unit": "SANTA",
-        "CountersNumFixed": 1,
+        "CountersNumFixed": "1",
         "CountersNumGeneric": "0"
     }
 ]

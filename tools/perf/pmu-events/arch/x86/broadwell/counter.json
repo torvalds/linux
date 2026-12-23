@@ -16,7 +16,7 @@
     },
     {
         "Unit": "cbox_0",
-        "CountersNumFixed": 1,
+        "CountersNumFixed": "1",
         "CountersNumGeneric": "0"
     }
 ]

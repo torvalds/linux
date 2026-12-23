@@ -36,6 +36,10 @@ enum type_state_kind {
 	TSR_KIND_CONST,
 	TSR_KIND_PERCPU_POINTER,
 	TSR_KIND_POINTER,
+	/* C++ vtable pointer of the class in 'type' */
+	TSR_KIND_VTABLE_PTR,
+	/* C++ virtual function pointer with the return type in 'type' */
+	TSR_KIND_VFUNC_PTR,
 	TSR_KIND_CANARY,
 	TSR_KIND_GLOBAL_ADDR,
 };
@@ -256,6 +260,9 @@ void global_var_type__tree_delete(struct rb_root *root);
 /* Print data type annotation (including members) on stdout */
 int hist_entry__annotate_data_tty(struct hist_entry *he, struct evsel *evsel);
 
+/* End offset of a member, including a flexible array's children */
+int annotated_member__extent(struct annotated_member *member);
+
 /* Get name of member field at the given offset in the data type */
 int annotated_data_type__get_member_name(struct annotated_data_type *adt,
 					 char *buf, size_t sz, int member_offset);
@@ -310,6 +317,11 @@ static inline int hist_entry__annotate_data_tty(struct hist_entry *he __maybe_un
 						struct evsel *evsel __maybe_unused)
 {
 	return -1;
+}
+
+static inline int annotated_member__extent(struct annotated_member *member)
+{
+	return member->offset + member->size;
 }
 
 static inline int annotated_data_type__get_member_name(struct annotated_data_type *adt __maybe_unused,

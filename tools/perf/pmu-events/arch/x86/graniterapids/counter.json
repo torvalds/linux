@@ -22,17 +22,17 @@
     {
         "Unit": "CXLCM",
         "CountersNumFixed": "0",
-        "CountersNumGeneric": 8
+        "CountersNumGeneric": "8"
     },
     {
         "Unit": "CXLDP",
         "CountersNumFixed": "0",
-        "CountersNumGeneric": 4
+        "CountersNumGeneric": "4"
     },
     {
         "Unit": "B2HOT",
         "CountersNumFixed": "0",
-        "CountersNumGeneric": 4
+        "CountersNumGeneric": "4"
     },
     {
         "Unit": "IIO",
@@ -52,12 +52,12 @@
     {
         "Unit": "B2UPI",
         "CountersNumFixed": "0",
-        "CountersNumGeneric": 4
+        "CountersNumGeneric": "4"
     },
     {
         "Unit": "B2CXL",
         "CountersNumFixed": "0",
-        "CountersNumGeneric": 4
+        "CountersNumGeneric": "4"
     },
     {
         "Unit": "UBOX",
@@ -75,7 +75,7 @@
         "CountersNumGeneric": "4"
     },
     {
-        "Unit": "MDF",
+        "Unit": "MDF_SBO",
         "CountersNumFixed": "0",
         "CountersNumGeneric": "4"
     }

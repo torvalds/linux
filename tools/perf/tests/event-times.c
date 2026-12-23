@@ -321,6 +321,7 @@ static int open_core_pmu_event_opts(const struct perf_pmu *pmu, pid_t pid,
 				    int cpu, int group_fd, bool disabled,
 				    bool pinned, bool exclusive)
 {
+	struct perf_pmus *pmus = host_pmus();
 	struct {
 		__u32 type;
 		__u64 config;
@@ -328,11 +329,11 @@ static int open_core_pmu_event_opts(const struct perf_pmu *pmu, pid_t pid,
 	unsigned long flags = perf_event_open_cloexec_flag();
 	int nr_candidates = 0;
 
-	if (perf_pmus__num_core_pmus() <= 1) {
+	if (perf_pmus__num_core_pmus(pmus) <= 1) {
 		candidates[nr_candidates].type = PERF_TYPE_HARDWARE;
 		candidates[nr_candidates].config = PERF_COUNT_HW_CPU_CYCLES;
 		nr_candidates++;
-	} else if (perf_pmus__supports_extended_type()) {
+	} else if (perf_pmus__supports_extended_type(pmus)) {
 		candidates[nr_candidates].type = PERF_TYPE_HARDWARE;
 		candidates[nr_candidates].config =
 			((__u64)pmu->type << PERF_PMU_TYPE_SHIFT) |
@@ -502,6 +503,7 @@ out:
 static int test__event_times_hybrid(struct test_suite *test __maybe_unused,
 				    int subtest __maybe_unused)
 {
+	struct perf_pmus *pmus = host_pmus();
 	struct hybrid_pmu_entry {
 		const struct perf_pmu *pmu;
 		int cpu;
@@ -510,7 +512,7 @@ static int test__event_times_hybrid(struct test_suite *test __maybe_unused,
 	struct read_times *before = NULL, *after = NULL;
 	struct perf_pmu *pmu = NULL;
 	struct affinity aff = {};
-	int max_pmus = perf_pmus__num_core_pmus();
+	int max_pmus = perf_pmus__num_core_pmus(pmus);
 	int nr_pmus = 0, checked_pairs = 0;
 	int ret = TEST_FAIL;
 
@@ -530,7 +532,7 @@ static int test__event_times_hybrid(struct test_suite *test __maybe_unused,
 	if (!entries || !before || !after)
 		goto out;
 
-	while ((pmu = perf_pmus__scan_core(pmu)) != NULL && nr_pmus < max_pmus) {
+	while ((pmu = perf_pmus__scan_core(pmus, pmu)) != NULL && nr_pmus < max_pmus) {
 		int c;
 
 		if (!pmu->cpus || perf_cpu_map__is_empty(pmu->cpus))
@@ -629,6 +631,7 @@ static int pick_pmu_and_other_cpu(const struct perf_pmu *pmu,
 				  const struct affinity *aff,
 				  int *cpu0, int *cpu1, int *ev_cpu)
 {
+	struct perf_pmus *pmus = host_pmus();
 	unsigned long c;
 
 	*cpu0 = first_allowed_pmu_cpu(aff, pmu);
@@ -636,7 +639,7 @@ static int pick_pmu_and_other_cpu(const struct perf_pmu *pmu,
 	if (*cpu0 < 0)
 		return -1;
 
-	if (perf_pmus__num_core_pmus() > 1 && pmu->cpus &&
+	if (perf_pmus__num_core_pmus(pmus) > 1 && pmu->cpus &&
 	    !perf_cpu_map__is_empty(pmu->cpus)) {
 		for_each_set_bit(c, aff->orig_cpus, aff->cpu_set_bits) {
 			struct perf_cpu pc = { .cpu = (int)c };
@@ -765,6 +768,7 @@ out:
 static int test__event_times_mux_migration(struct test_suite *test __maybe_unused,
 					   int subtest __maybe_unused)
 {
+	struct perf_pmus *pmus = host_pmus();
 	struct perf_pmu *pmu = NULL;
 	struct affinity aff = {};
 	int tested = 0;
@@ -773,7 +777,7 @@ static int test__event_times_mux_migration(struct test_suite *test __maybe_unuse
 	if (affinity__setup(&aff) < 0)
 		return TEST_SKIP;
 
-	while ((pmu = perf_pmus__scan_core(pmu)) != NULL) {
+	while ((pmu = perf_pmus__scan_core(pmus, pmu)) != NULL) {
 		int err = test_one_pmu_mux_migration(pmu, &aff);
 
 		if (err == TEST_FAIL) {
@@ -1045,6 +1049,7 @@ out:
 static int test__event_times_pinned_rollback(struct test_suite *test __maybe_unused,
 					     int subtest __maybe_unused)
 {
+	struct perf_pmus *pmus = host_pmus();
 	struct perf_pmu *pmu = NULL;
 	struct affinity aff = {};
 	int tested = 0;
@@ -1053,7 +1058,7 @@ static int test__event_times_pinned_rollback(struct test_suite *test __maybe_unu
 	if (affinity__setup(&aff) < 0)
 		return TEST_SKIP;
 
-	while ((pmu = perf_pmus__scan_core(pmu)) != NULL) {
+	while ((pmu = perf_pmus__scan_core(pmus, pmu)) != NULL) {
 		int err = test_one_pmu_pinned_blocked_and_rollback(pmu, &aff);
 
 		if (err == TEST_FAIL) {

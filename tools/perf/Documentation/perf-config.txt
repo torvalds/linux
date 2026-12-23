@@ -210,12 +210,24 @@ core.*::
 		Sets a timeout (in milliseconds) for parsing /proc/<pid>/maps files.
 		Can be overridden by the --proc-map-timeout option on supported
 		subcommands. The default timeout is 500ms.
+	procmap-query::
+		When 'true' (the default) mmap events for existing processes
+		are synthesized using the PROCMAP_QUERY ioctl on Linux 6.19+,
+		if supported by the kernel, which also provides the build ID
+		of the mapped file. When 'false' the text of /proc/<pid>/maps
+		is parsed.
 	addr2line-disable-warn::
 		When set to 'true' disable all warnings from 'addr2line' output.
 		Default setting is 'false' to show these warnings.
 	addr2line-timeout::
 		Sets a timeout (in milliseconds) for parsing 'addr2line'
 		output.  The default timeout is 5s.
+	lazy-load-symbols::
+		Read and demangle userspace ELF symbol names only when perf
+		needs them, reducing memory use when samples reference only a
+		small fraction of a binary's symbols. Defaults to 'false'. Can
+		be overridden by --[no-]lazy-load-symbols on supported
+		subcommands.
 
 	hybrid-merge::
 		Merge matching events from all hybrid core PMUs into one display
