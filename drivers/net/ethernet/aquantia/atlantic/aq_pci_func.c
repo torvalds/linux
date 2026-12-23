@@ -400,16 +400,10 @@ static int aq_suspend_common(struct device *dev)
 
 static int atl_resume_common(struct device *dev)
 {
-	struct pci_dev *pdev = to_pci_dev(dev);
-	struct aq_nic_s *nic;
+	struct aq_nic_s *nic = pci_get_drvdata(to_pci_dev(dev));
 	int ret = 0;
 
-	nic = pci_get_drvdata(pdev);
-
 	rtnl_lock();
-
-	pci_set_power_state(pdev, PCI_D0);
-	pci_restore_state(pdev);
 
 	if (netif_running(nic->ndev)) {
 		ret = aq_nic_init(nic);
