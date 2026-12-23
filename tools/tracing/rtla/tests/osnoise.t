@@ -16,15 +16,15 @@ check_top_q_hist "verify the --trace param" \
 
 # Thread tests
 check_top_q_hist "verify the --priority/-P param" \
-	"osnoise TOOL -P F:1 -c 0 -r 900000 -d 10s -S 1 --on-threshold shell,command=\"$testdir/scripts/check-priority.sh SCHED_FIFO 1\"" \
+	"osnoise TOOL -P F:1 -c 0 -r 900000 -d 10s -S 1 --on-threshold shell,command=\"$testdir/scripts/check-priority.sh \\\$PPID SCHED_FIFO 1\"" \
 	2 "Priorities are set correctly"
 check_top_q_hist "verify the -C/--cgroup param" \
-	"osnoise TOOL -C -c 0 -r 900000 -d 10s -S 1 --on-threshold shell,command=\"$testdir/scripts/check-cgroup-match.sh\"" \
+	"osnoise TOOL -C -c 0 -r 900000 -d 10s -S 1 --on-threshold shell,command=\"$testdir/scripts/check-cgroup-match.sh \\\$PPID\"" \
 	2 "cgroup matches for all workload PIDs"
 check_top_q_hist "verify the -c/--cpus param" \
-	"osnoise TOOL -P F:1 -c 0 -r 900000 -d 10s -S 1 --on-threshold shell,command=$testdir/scripts/check-cpus.sh" 2 "^Affinity of threads: 0$"
+	"osnoise TOOL -P F:1 -c 0 -r 900000 -d 10s -S 1 --on-threshold shell,command=\"$testdir/scripts/check-cpus.sh \\\$PPID\"" 2 "^Affinity of threads: 0$"
 check_top_q_hist "verify the -H/--house-keeping param" \
-	"osnoise TOOL -P F:1 -H 0 -r 900000 -d 10s -S 1 --on-threshold shell,command=$testdir/scripts/check-housekeeping-cpus.sh" 2 "^Affinity of threads: 0$"
+	"osnoise TOOL -P F:1 -H 0 -r 900000 -d 10s -S 1 --on-threshold shell,command=\"$testdir/scripts/check-housekeeping-cpus.sh \\\$PPID\"" 2 "^Affinity of threads: 0$"
 
 # Histogram tests
 check "hist with -b/--bucket-size" \
@@ -46,19 +46,23 @@ check "hist with --no-summary" \
 # Default tests: poison tracefs with wrong values, verify rtla resets to defaults
 check_with_osnoise_options "apply default period" \
 	"osnoise top -q -S 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/period_us\"" \
-	2 "^osnoise/period_us=1000000$" osnoise/period_us=600000000
+	2 "^osnoise/period_us=1000000$" "" osnoise/period_us=600000000
 check_with_osnoise_options "apply default runtime" \
 	"osnoise top -q -S 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/runtime_us\"" \
-	2 "^osnoise/runtime_us=1000000$" osnoise/runtime_us=100
+	2 "^osnoise/runtime_us=1000000$" "" osnoise/runtime_us=100
 check_with_osnoise_options "apply default tracing_thresh" \
 	"osnoise top -q -S 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh tracing_thresh\"" \
-	2 "^tracing_thresh=0$" tracing_thresh=999999
+	2 "^tracing_thresh=0$" "" tracing_thresh=999999
 check_with_osnoise_options "apply default stop_tracing_us" \
 	"osnoise top -q -S 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/stop_tracing_us\"" \
-	2 "^osnoise/stop_tracing_us=0$" osnoise/stop_tracing_us=999999
+	2 "^osnoise/stop_tracing_us=0$" "" osnoise/stop_tracing_us=999999
 check_with_osnoise_options "apply default stop_tracing_total_us" \
 	"osnoise top -q -s 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/stop_tracing_total_us\"" \
-	2 "^osnoise/stop_tracing_total_us=0$" osnoise/stop_tracing_total_us=999999
+	2 "^osnoise/stop_tracing_total_us=0$" "" osnoise/stop_tracing_total_us=999999
+check_with_osnoise_options "reset stop_tracing_us" \
+	"osnoise top -p 100 -r 100 -q -d 2s" 0 "" "osnoise hit stop tracing" osnoise/stop_tracing_us=1
+check_with_osnoise_options "reset stop_tracing_total_us" \
+	"osnoise top -p 100 -r 100 -q -d 2s" 0 "" "osnoise hit stop tracing" osnoise/stop_tracing_total_us=1
 
 # Non-default tracer option tests: verify CLI options correctly set tracefs values
 check_top_q_hist "verify -p sets period_us" \

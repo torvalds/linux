@@ -199,7 +199,7 @@ int timerlat_enable(struct osnoise_tool *tool)
 	 * on threshold
 	 */
 	if (params->mode != TRACING_MODE_BPF) {
-		retval = osn_set_stop(tool);
+		retval = osn_set_stop(tool, false);
 		if (retval)
 			return retval;
 	}

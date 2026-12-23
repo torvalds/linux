@@ -41,34 +41,38 @@ check_top_hist "disable auto-analysis" \
 
 # Thread tests
 check_top_hist "verify -P/--priority" \
-	"timerlat TOOL -P F:1 -c 0 -d 10s -T 1 --on-threshold shell,command=\"$testdir/scripts/check-priority.sh SCHED_FIFO 1\"" \
+	"timerlat TOOL -P F:1 -c 0 -d 10s -T 1 --on-threshold shell,command=\"$testdir/scripts/check-priority.sh \\\$PPID SCHED_FIFO 1\"" \
 	2 "Priorities are set correctly"
 check_top_hist "verify -C/--cgroup" \
-	"timerlat TOOL -k -C -c 0 -d 10s -T 1 --on-threshold shell,command=\"$testdir/scripts/check-cgroup-match.sh\"" \
+	"timerlat TOOL -k -C -c 0 -d 10s -T 1 --on-threshold shell,command=\"$testdir/scripts/check-cgroup-match.sh \\\$PPID\"" \
 	2 "cgroup matches for all workload PIDs"
 check_top_q_hist "verify -c/--cpus" \
-	"timerlat TOOL -c 0 -d 10s -T 1 --on-threshold shell,command=$testdir/scripts/check-cpus.sh" 2 "^Affinity of threads: 0$"
+	"timerlat TOOL -c 0 -d 10s -T 1 --on-threshold shell,command=\"$testdir/scripts/check-cpus.sh \\\$PPID\"" 2 "^Affinity of threads: 0$"
 check_top_q_hist "verify -H/--house-keeping" \
-	"timerlat TOOL -H 0 -d 10s -T 1 --on-threshold shell,command=$testdir/scripts/check-housekeeping-cpus.sh" 2 "^Affinity of threads: 0$"
+	"timerlat TOOL -H 0 -d 10s -T 1 --on-threshold shell,command=\"$testdir/scripts/check-housekeeping-cpus.sh \\\$PPID\"" 2 "^Affinity of threads: 0$"
 check_top_q_hist "verify -k/--kernel-threads" \
-	"timerlat TOOL -k -c 0 -d 10s -T 1 --on-threshold shell,command=$testdir/scripts/check-user-kernel-threads.sh" 2 "1 kernel threads, 0 user threads"
+	"timerlat TOOL -k -c 0 -d 10s -T 1 --on-threshold shell,command=\"$testdir/scripts/check-user-kernel-threads.sh \\\$PPID\"" 2 "1 kernel threads, 0 user threads"
 check_top_q_hist "verify -u/--user-threads" \
-	"timerlat TOOL -u -c 0 -d 10s -T 1 --on-threshold shell,command=$testdir/scripts/check-user-kernel-threads.sh" 2 "0 kernel threads, 1 user threads"
+	"timerlat TOOL -u -c 0 -d 10s -T 1 --on-threshold shell,command=\"$testdir/scripts/check-user-kernel-threads.sh \\\$PPID\"" 2 "0 kernel threads, 1 user threads"
 
 # Tracer option tests - verify that rtla correctly sets tracefs options
 # Default tests: poison tracefs with wrong values, verify rtla resets to defaults
 check_with_osnoise_options "apply default timerlat_period_us" \
 	"timerlat top -q -T 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/timerlat_period_us\"" \
-	2 "^osnoise/timerlat_period_us=1000$" osnoise/timerlat_period_us=999999
+	2 "^osnoise/timerlat_period_us=1000$" "" osnoise/timerlat_period_us=999999
 check_with_osnoise_options "apply default print_stack" \
 	"timerlat top -q -T 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/print_stack\"" \
-	2 "^osnoise/print_stack=0$" osnoise/print_stack=999999
+	2 "^osnoise/print_stack=0$" "" osnoise/print_stack=999999
 check_with_osnoise_options "apply default stop_tracing_us" \
 	"timerlat top -q -T 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/stop_tracing_us\"" \
-	2 "^osnoise/stop_tracing_us=0$" osnoise/stop_tracing_us=999999
+	2 "^osnoise/stop_tracing_us=0$" "" osnoise/stop_tracing_us=999999
 check_with_osnoise_options "apply default stop_tracing_total_us" \
 	"timerlat top -q -i 1 --on-threshold shell,command=\"$testdir/scripts/check-tracefs-value.sh osnoise/stop_tracing_total_us\"" \
-	2 "^osnoise/stop_tracing_total_us=0$" osnoise/stop_tracing_total_us=999999
+	2 "^osnoise/stop_tracing_total_us=0$" "" osnoise/stop_tracing_total_us=999999
+check_with_osnoise_options "reset stop_tracing_us" \
+	"timerlat top -q -d 5s" 0 "" "timerlat hit stop tracing" osnoise/stop_tracing_us=1
+check_with_osnoise_options "reset stop_tracing_total_us" \
+	"timerlat top -q -d 5s" 0 "" "timerlat hit stop tracing" osnoise/stop_tracing_total_us=1
 
 # Non-default tracer option tests: verify CLI options correctly set tracefs values
 check_top_q_hist "verify -p sets timerlat_period_us" \
@@ -85,7 +89,7 @@ check_top_q_hist "verify -T sets stop_tracing_total_us" \
 	2 "^osnoise/stop_tracing_total_us=2$"
 check_with_osnoise_options "apply default TIMERLAT_ALIGN" \
 	"timerlat top -q -T 1 --on-threshold shell,command=\"$testdir/scripts/check-osnoise-option.sh TIMERLAT_ALIGN\"" \
-	2 "^TIMERLAT_ALIGN=disabled$" osnoise/options=TIMERLAT_ALIGN
+	2 "^TIMERLAT_ALIGN=disabled$" "" osnoise/options=TIMERLAT_ALIGN
 check_top_q_hist "verify -A sets TIMERLAT_ALIGN" \
 	"timerlat TOOL -A 100 -T 1 --on-threshold shell,command=\"$testdir/scripts/check-osnoise-option.sh TIMERLAT_ALIGN\"" \
 	2 "^TIMERLAT_ALIGN=enabled$"
@@ -138,6 +142,8 @@ check_top_hist "with trace output at end" \
 	"timerlat TOOL -d 1s --on-end trace" 0 "^  Saving trace to timerlat_trace.txt$"
 check_top_q_hist "action with no threshold" \
 	"timerlat TOOL -d 1s --on-threshold shell,command='echo BAD'" 0 "" "BAD"
+check "action with --aa-only" \
+	"timerlat top --aa-only 1 --on-threshold shell,command='echo TestOutput'" 2 "^TestOutput$"
 
 # BPF action program tests
 if [ "$option" -eq 0 ]

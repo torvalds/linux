@@ -15,6 +15,7 @@
 #include <pthread.h>
 #include <sys/wait.h>
 #include <sys/prctl.h>
+#include <sys/mman.h>
 
 #include "common.h"
 #include "timerlat_u.h"
@@ -36,6 +37,13 @@ static int timerlat_u_main(int cpu, struct timerlat_u_params *params)
 	int timerlat_fd;
 	cpu_set_t set;
 	int retval;
+
+	/*
+	 * Fault in and lock all memory before switching to a real-time
+	 * priority, so that page faults don't show up as latency.
+	 */
+	if (mlockall(MCL_CURRENT | MCL_FUTURE))
+		err_msg("Could not lock timerlat u memory: %s\n", strerror(errno));
 
 	/*
 	 * This all is only setting up the tool.

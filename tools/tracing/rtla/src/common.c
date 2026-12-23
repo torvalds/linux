@@ -38,6 +38,7 @@ static void stop_trace(int sig)
 static void set_signals(struct common_params *params)
 {
 	signal(SIGINT, stop_trace);
+	signal(SIGTERM, stop_trace);
 	if (params->duration) {
 		signal(SIGALRM, stop_trace);
 		alarm(params->duration);
@@ -50,6 +51,7 @@ static void set_signals(struct common_params *params)
 static void unset_signals(struct common_params *params)
 {
 	signal(SIGINT, SIG_DFL);
+	signal(SIGTERM, SIG_DFL);
 	if (params->duration) {
 		alarm(0);
 		signal(SIGALRM, SIG_DFL);
@@ -117,6 +119,16 @@ common_apply_config(struct osnoise_tool *tool, struct common_params *params)
 		err_msg("Failed to set OSNOISE_WORKLOAD option\n");
 		goto out_err;
 	}
+
+	/*
+	 * Reset stop tracing thresholds before starting the tracers.
+	 *
+	 * This prevents a pre-set value from stopping tracing prematurely. Stop
+	 * tracing is set later after starting all instances if needed.
+	 */
+	retval = osn_set_stop(tool, true);
+	if (retval)
+		goto out_err;
 
 	return 0;
 
@@ -421,18 +433,18 @@ int hist_main_loop(struct osnoise_tool *tool)
 	return retval;
 }
 
-int osn_set_stop(struct osnoise_tool *tool)
+int osn_set_stop(struct osnoise_tool *tool, bool unset)
 {
 	struct common_params *params = tool->params;
 	int retval;
 
-	retval = osnoise_set_stop_us(tool->context, params->stop_us);
+	retval = osnoise_set_stop_us(tool->context, unset ? 0 : params->stop_us);
 	if (retval) {
 		err_msg("Failed to set stop us\n");
 		return retval;
 	}
 
-	retval = osnoise_set_stop_total_us(tool->context, params->stop_total_us);
+	retval = osnoise_set_stop_total_us(tool->context, unset ? 0 : params->stop_total_us);
 	if (retval) {
 		err_msg("Failed to set stop total us\n");
 		return retval;
