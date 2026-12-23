@@ -1,14 +1,7 @@
 .. include:: ../disclaimer-zh_TW.rst
+.. include:: ../unmaintained-zh_TW.rst
 
 :Original: Documentation/admin-guide/sysrq.rst
-
-:翻譯:
-
- 黃軍華 Junhua Huang <huang.junhua@zte.com.cn>
-
-:校譯:
-
- 司延騰 Yanteng Si <siyanteng@loongson.cn>
 
 .. _tw_admin-guide_sysrq:
 

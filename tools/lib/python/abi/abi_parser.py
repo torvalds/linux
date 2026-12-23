@@ -554,28 +554,44 @@ class AbiParser:
     def check_issues(self):
         """Warn about duplicated ABI entries."""
 
+        # Two entries on the same file that claim the same symbol are a
+        # copy-and-paste mistake.  The parser gives every entry a key of its
+        # own, so such a pair shows up as two entries here.
+        per_file = {}
+        for v in self.data.values():
+            if v.get("type") == "File":
+                continue
+
+            file_ref = v.get("file")
+            if not file_ref:
+                # Should never happen if the parser works properly
+                self.log.warning("%s doesn't have a file associated",
+                                 v.get("what"))
+                continue
+
+            fname = file_ref[0][0]
+            for what in v.get("what", []):
+                per_file.setdefault((fname, what), set()).add(v.get("line_no"))
+
+        for (fname, what), lines in sorted(per_file.items()):
+            if len(lines) < 2:
+                continue
+
+            self.log.warning("%s is defined %d times at %s: lines %s",
+                             what, len(lines), fname,
+                             ", ".join(str(x) for x in sorted(lines)))
+
+        # The same symbol on more than one file is normal: two drivers may
+        # expose an attribute with the same name for different devices, as
+        # sysfs-driver-hid-lenovo-go and sysfs-driver-hid-lenovo-go-s do.
+        # Report it, but do not call it a problem.
         for what, v in self.what_symbols.items():
             files = v.get("file")
-            if not files:
-                # Should never happen if the parser works properly
-                self.log.warning("%s doesn't have a file associated", what)
+            if not files or len(files) < 2:
                 continue
 
-            if len(files) == 1:
-                continue
-
-            f = []
-            for fname, lines in sorted(files.items()):
-                if not lines:
-                    f.append(f"{fname}")
-                elif len(lines) == 1:
-                    f.append(f"{fname}:{lines[0]}")
-                else:
-                    m = fname + "lines "
-                    m += ", ".join(str(x) for x in lines)
-                    f.append(m)
-
-            self.log.warning("%s is defined %d times: %s", what, len(f), "; ".join(f))
+            self.log.info("%s is documented on %d files: %s", what,
+                          len(files), "; ".join(sorted(files)))
 
     def search_symbols(self, expr):
         """ Searches for ABI symbols."""

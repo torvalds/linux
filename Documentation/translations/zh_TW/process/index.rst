@@ -8,9 +8,6 @@
 .. include:: ../disclaimer-zh_TW.rst
 
 :Original: :ref:`Documentation/process/index.rst <process_index>`
-:Translator: Alex Shi <alex.shi@linux.alibaba.com>
-             Hu Haowen <2023002089@link.tyut.edu.cn>
-             Chen-Yu Yeh <chenyou910331@gmail.com>
 
 .. _tw_process_index:
 
@@ -91,13 +88,13 @@ TODOList:
 .. toctree::
    :maxdepth: 1
 
+   debugging/index
+   security-bugs
    embargoed-hardware-issues
 
 TODOList:
 
-* debugging/index
 * handling-regressions
-* security-bugs
 * threat-model
 * cve
 
@@ -115,11 +112,6 @@ TODOList:
 --------
 
 這裡是一些大多數開發者會感興趣的其他社群指南：
-
-.. toctree::
-   :maxdepth: 1
-
-   magic-number
 
 TODOList:
 

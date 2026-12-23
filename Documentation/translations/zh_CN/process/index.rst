@@ -61,6 +61,7 @@ TODOLIST:
 .. toctree::
    :maxdepth: 1
 
+   changes
    stable-api-nonsense
    management-style
    stable-kernel-rules
@@ -69,7 +70,6 @@ TODOLIST:
 
 TODOLIST:
 
-* changes
 * kernel-docs
 * deprecated
 * maintainers

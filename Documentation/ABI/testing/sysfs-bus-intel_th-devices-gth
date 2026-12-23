@@ -49,4 +49,4 @@ Date:		June 2015
 KernelVersion:	4.3
 Contact:	Alexander Shishkin <alexander.shishkin@linux.intel.com>
 Description:	(RW) STP sync packet frequency for the port. Specifies the
-		number of clocks between mainenance packets.
+		number of clocks between maintenance packets.

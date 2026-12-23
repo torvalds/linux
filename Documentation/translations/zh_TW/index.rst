@@ -15,7 +15,7 @@
 
 .. note::
    內核文檔繁體中文版的翻譯工作正在進行中。如果您願意並且有時間參與這項工
-   作，歡迎提交補丁給胡皓文 <2023002089@link.tyut.edu.cn>。
+   作，歡迎將補丁提交給繁體中文文件的維護者（見MAINTAINERS檔案）。
 
 與Linux 內核社區一起工作
 ------------------------
@@ -39,12 +39,16 @@ TODOList:
 
 開發人員使用的內核內部交互接口手冊。
 
+.. toctree::
+   :maxdepth: 1
+
+   subsystem-apis
+
 TODOList:
 
 * core-api/index
 * driver-api/index
 * 內核中的鎖 <locking/index>
-* subsystem-apis
 
 開發工具和流程
 --------------
@@ -112,9 +116,10 @@ TODOList:
 有幾份未分類的文檔似乎不適合放在文檔的其他部分，或者可能需要進行一些調整和/或
 轉換爲reStructureText格式，也有可能太舊。
 
-TODOList:
+.. toctree::
+   :maxdepth: 2
 
-* staging/index
+   staging/index
 
 術語表
 ------

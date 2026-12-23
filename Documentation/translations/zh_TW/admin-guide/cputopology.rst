@@ -1,11 +1,8 @@
 .. SPDX-License-Identifier: GPL-2.0
 .. include:: ../disclaimer-zh_TW.rst
+.. include:: ../unmaintained-zh_TW.rst
 
 :Original: Documentation/admin-guide/cputopology.rst
-
-:翻譯:
-
-  唐藝舟 Tang Yizhou <tangyeechou@gmail.com>
 
 ==========================
 如何通過sysfs將CPU拓撲導出

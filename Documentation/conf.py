@@ -103,9 +103,8 @@ def config_init(app, config):
 
         # get index.rst, if it exists
         doc = os.path.basename(app.srcdir)
-        fname = "index"
-        if os.path.exists(os.path.join(app.srcdir, fname + ".rst")):
-            latex_documents.append((fname, doc + ".tex",
+        if os.path.exists(os.path.join(app.srcdir, master_doc + ".rst")):
+            latex_documents.append((master_doc, doc + ".tex",
                                     "Linux %s Documentation" % doc.capitalize(),
                                     "The kernel development community",
                                     "manual"))
@@ -114,7 +113,7 @@ def config_init(app, config):
     # When building all docs, or when a main index.rst doesn't exist, seek
     # for it on subdirectories
     for doc in os.listdir(app.srcdir):
-        fname = os.path.join(doc, "index")
+        fname = os.path.join(doc, master_doc)
         if not os.path.exists(os.path.join(app.srcdir, fname + ".rst")):
             continue
 
@@ -268,6 +267,7 @@ source_suffix = {
 # source_encoding = 'utf-8-sig'
 
 # The master toctree document.
+# FIXME: switch to root_doc when needs_sphinx gets bumped to >= 4.0.
 master_doc = "index"
 
 # General information about the project.
@@ -386,7 +386,7 @@ if html_theme in ["sphinx_rtd_theme", "sphinx_rtd_dark_mode"]:
     try:
         import sphinx_rtd_theme
 
-        html_theme_path = [sphinx_rtd_theme.get_html_theme_path()]
+        extensions.append("sphinx_rtd_theme")
 
         # Add any paths that contain custom static files (such as style sheets) here,
         # relative to this directory. They are copied after the builtin static files,

@@ -1,10 +1,9 @@
 .. SPDX-License-Identifier: GPL-2.0
 
 .. include:: ../disclaimer-zh_TW.rst
+.. include:: ../unmaintained-zh_TW.rst
 
 :Original: Documentation/admin-guide/bootconfig.rst
-
-:譯者: 吳想成 Wu XiangCheng <bobwxc@email.cn>
 
 ========
 引導配置

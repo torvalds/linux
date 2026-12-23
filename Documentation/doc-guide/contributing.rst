@@ -14,10 +14,10 @@ it needs to be to support a project of this size and importance.
 
 This guide is for contributors who would like to improve that situation.
 Kernel documentation improvements can be made by developers at a variety of
-skill levels; they are a relatively easy way to learn the kernel process in
-general and find a place in the community.  The bulk of what follows is the
-documentation maintainer's list of tasks that most urgently need to be
-done.
+skill levels; they are a relatively easy way to learn the kernel contribution
+process in general and find a place in the community.  The bulk of what
+follows is the documentation maintainer's list of tasks that most urgently
+need to be done.
 
 The documentation TODO list
 ---------------------------
@@ -55,6 +55,7 @@ fixes; they should go to the maintainer of the subsystem in question.
 For example, in a documentation build I grabbed a pair of warnings nearly
 at random::
 
+  user@PC$ ./scripts/kernel-doc --none drivers/devfreq/devfreq.c
   ./drivers/devfreq/devfreq.c:1818: warning: bad line:
   	- Resource-managed devfreq_register_notifier()
   ./drivers/devfreq/devfreq.c:1854: warning: bad line:

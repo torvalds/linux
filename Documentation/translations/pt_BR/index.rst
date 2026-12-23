@@ -35,12 +35,12 @@ para quem prefere ler em sua língua nativa. No entanto, tenha em mente que a
 *única* documentação oficial é a em língua inglesa: :ref:`linux_doc`
 
 A propagação simultânea de uma alteração em :ref:`linux_doc` para todas as
-traduções é altamente improvável. Os mantenedores das traduções — e seus
-contribuidores — acompanham a evolução da documentação oficial e tentam manter
+traduções é altamente improvável. Os mantenedores das traduções e seus
+contribuidores acompanham a evolução da documentação oficial e tentam manter
 as respectivas traduções alinhadas na medida do possível. Por este motivo, não
 há garantia de que uma tradução esteja atualizada com a última modificação.
 Se o que você ler em uma tradução não corresponder ao que ler no código,
-informe o mantenedor da tradução e — se puder — verifique também a
+informe o mantenedor da tradução e, se puder, verifique também a
 documentação em inglês.
 
 Uma tradução não é um *fork* da documentação oficial; portanto, os usuários não
@@ -60,13 +60,24 @@ encontrar algumas diferenças de forma, mas que transmitem a mensagem original.
 Trabalhando com a comunidade de desenvolvimento
 ===============================================
 
-As guias fundamentais para a interação com a comunidade de desenvolvimento do
+Os guias fundamentais para a interação com a comunidade de desenvolvimento do
 kernel e sobre como ver seu trabalho integrado.
 
 .. toctree::
    :maxdepth: 1
 
    process/index
+
+Ferramentas e processos de desenvolvimento
+==========================================
+
+Vários outros manuais com informações úteis para todos os desenvolvedores
+do kernel.
+
+.. toctree::
+   :maxdepth: 1
+
+   doc-guide/index
 
 Guias do usuário e do administrador
 ===================================

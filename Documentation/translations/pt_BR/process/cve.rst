@@ -64,7 +64,7 @@ atribuído a partir de seu lote de identificadores reservados.
 
 Nenhum CVE será atribuído para qualquer problema encontrado em uma versão do
 kernel que atualmente não esteja sendo mantida ativamente pela equipe de kernel
-Stable/LTS. Uma lista dos ramos de kernel atualmente suportados pode ser
+Stable/LTS. Uma lista dos branches de kernel atualmente suportados pode ser
 encontrada em https://kernel.org/releases.html
 
 Contestações de CVEs atribuídos

@@ -29,7 +29,7 @@ A equipe lida apenas com o desenvolvimento de correções para problemas de
 segurança de hardware sob embargo. Relatos de bugs de segurança de software puro
 no kernel Linux não são tratados por esta equipe, e o autor do relato será
 orientado a contatar a equipe regular de segurança do kernel Linux
-(:ref:`Documentation/admin-guide/ <securitybugs>`) em vez disso.
+(:ref:`Documentation/admin-guide/ <pt_BR_securitybugs>`) em vez disso.
 
 A equipe pode ser contatada por e-mail em <hardware-security@kernel.org>. Esta
 é uma lista privada de oficiais de segurança que ajudarão você a coordenar uma
@@ -191,8 +191,8 @@ problemas de segurança de hardware no passado.
 A lista de e-mail opera da mesma forma que o desenvolvimento normal do Linux.
 Os patches são publicados, discutidos, revisados e, se aprovados, aplicados a
 um repositório git não público que é acessível apenas aos desenvolvedores
-participantes por meio de uma conexão segura. O repositório contém o ramo
-(branch) principal de desenvolvimento contra o kernel mainline e ramos de
+participantes por meio de uma conexão segura. O repositório contém o branch
+principal de desenvolvimento contra o kernel mainline e branches de
 retroporte (backport) para versões estáveis do kernel conforme necessário.
 
 A equipe de resposta inicial identificará outros especialistas da comunidade
@@ -310,7 +310,7 @@ A lista atual de embaixadores:
   Red Hat       Josh Poimboeuf <jpoimboe@redhat.com>
   SUSE          Jiri Kosina <jkosina@suse.cz>
 
-  Google        Kees Cook <keescook@chromium.org>
+  Google
 
   LLVM          Nick Desaulniers <ndesaulniers@google.com>
   ============= ========================================================

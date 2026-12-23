@@ -1,22 +1,13 @@
 .. SPDX-License-Identifier: GPL-2.0
 
 .. include:: ../disclaimer-zh_TW.rst
+.. include:: ../unmaintained-zh_TW.rst
 
 :Original: Documentation/filesystems/debugfs.rst
 
 =======
 Debugfs
 =======
-
-譯者
-::
-
-	中文版維護者： 羅楚成 Chucheng Luo <luochucheng@vivo.com>
-	中文版翻譯者： 羅楚成 Chucheng Luo <luochucheng@vivo.com>
-	中文版校譯者:  羅楚成 Chucheng Luo <luochucheng@vivo.com>
-	繁體中文版校譯者: 胡皓文 Hu Haowen <2023002089@link.tyut.edu.cn>
-
-
 
 版權所有2020 羅楚成 <luochucheng@vivo.com>
 

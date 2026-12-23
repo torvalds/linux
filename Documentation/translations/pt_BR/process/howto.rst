@@ -2,7 +2,7 @@
 
 .. _pt_process_howto:
 
-COMO FAZER o desenvolvimento do kernel Linux
+Como fazer o desenvolvimento do kernel Linux
 ============================================
 
 Este é o documento definitivo sobre este tópico. Ele contém instruções
@@ -124,7 +124,7 @@ que são de leitura obrigatória:
     estão sujeitos a um escrutínio de conteúdo e estilo), mas não segui-las
     quase sempre o impedirá.
 
-Outras excelentes descrições de como criar patches adequadamente são:
+    Outras excelentes descrições de como criar patches adequadamente são:
 
 	"O Patch Perfeito"
 		https://www.ozlabs.org/~akpm/stuff/tpp.txt
@@ -132,7 +132,7 @@ Outras excelentes descrições de como criar patches adequadamente são:
 	"Formato de Submissão de Patch do Kernel Linux"
 		https://web.archive.org/web/20180829112450/http://linux.yyz.us/patch-format.html
 
-  :ref:`Documentation/process/stable-api-nonsense.rst <stable_api_nonsense>`
+  :ref:`Documentation/translations/pt_BR/process/stable-api-nonsense.rst <pt_BR_stable_api_nonsense>`
     Este arquivo descreve a justificativa por trás da decisão consciente de
     não ter uma API estável dentro do kernel, incluindo pontos como:
 
@@ -170,7 +170,7 @@ Outras excelentes descrições de como criar patches adequadamente são:
 
   :ref:`Documentation/translations/pt_BR/process/applying-patches.rst <pt_BR_applying_patches>`
     Uma boa introdução descrevendo exatamente o que é um patch e como
-    aplicá-lo aos diferentes ramos (branches) de desenvolvimento do kernel.
+    aplicá-lo aos diferentes branches de desenvolvimento do kernel.
 
 O kernel também possui um grande número de documentos que podem ser
 gerados automaticamente a partir do próprio código-fonte ou de
@@ -243,8 +243,8 @@ O processo de desenvolvimento
 -----------------------------
 
 O processo de desenvolvimento do kernel Linux consiste atualmente em algumas
-"branches" (ramos) principais diferentes e muitos ramos de subsistemas
-específicos. Esses diferentes ramos são:
+branches principais diferentes e muitos branches de subsistemas
+específicos. Esses diferentes branches são:
 
   - Árvore principal (mainline) do Linus
   - Várias árvores estáveis com múltiplos números de versão principal
@@ -298,7 +298,7 @@ lançamento principal da árvore mainline. Cada lançamento em uma série
 estável principal incrementa a terceira parte do número da versão,
 mantendo as duas primeiras partes iguais.
 
-Este é o ramo recomendado para usuários que desejam o kernel estável
+Este é o branch recomendado para usuários que desejam o kernel estável
 mais recente e não estão interessados em ajudar a testar versões de
 desenvolvimento ou experimentais.
 
@@ -316,8 +316,8 @@ a árvore -stable e como o processo de lançamento funciona.
 Árvores específicas de subsistemas
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Os mantenedores dos vários subsistemas do kernel — e também muitos
-desenvolvedores de subsistemas do kernel — expõem seu estado atual de
+Os mantenedores dos vários subsistemas do kernel, e também muitos
+desenvolvedores de subsistemas do kernel, expõem seu estado atual de
 desenvolvimento em repositórios de código-fonte. Dessa forma, outros
 podem ver o que está acontecendo nas diferentes áreas do kernel. Em
 áreas onde o desenvolvimento é rápido, um desenvolvedor pode ser
