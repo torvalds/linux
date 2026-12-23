@@ -1261,6 +1261,7 @@ static void ethoc_remove(struct platform_device *pdev)
 	struct ethoc *priv = netdev_priv(netdev);
 
 	if (netdev) {
+		unregister_netdev(netdev);
 		netif_napi_del(&priv->napi);
 		phy_disconnect(netdev->phydev);
 
@@ -1269,7 +1270,6 @@ static void ethoc_remove(struct platform_device *pdev)
 			mdiobus_free(priv->mdio);
 		}
 		clk_disable_unprepare(priv->clk);
-		unregister_netdev(netdev);
 		free_netdev(netdev);
 	}
 }
