@@ -18,6 +18,7 @@ config DA_MON_EVENTS_ID
 
 config LTL_MON_EVENTS_ID
 	select RV_MON_EVENTS
+	select RV_LTL_MONITOR
 	bool
 
 config RV_LTL_MONITOR
@@ -136,5 +137,17 @@ config RV_MONITORS_KUNIT_TEST
 
 	  Enabling this may slightly increase overhead of some monitors if any
 	  unrelated KUnit test is running.
+
+	  If unsure, say N.
+
+config RV_EDGE_STAT
+	bool "Per-edge dwell-time statistics"
+	depends on RV && 64BIT && DA_MON_EVENTS_IMPLICIT
+	help
+	  Record per-edge dwell-time statistics for per-cpu deterministic and
+	  hybrid automaton monitors and expose them through a per-monitor
+	  "stats" tracefs file. This times each monitored automaton transition
+	  with local_clock(), so leave it off if you do not need the
+	  statistics.
 
 	  If unsure, say N.

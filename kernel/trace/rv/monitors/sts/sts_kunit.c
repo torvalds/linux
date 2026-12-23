@@ -3,6 +3,7 @@
 #include <linux/rv.h>
 #include <rv/kunit.h>
 #include <trace/events/sched.h>
+#include <linux/interrupt.h>
 #include "sts_kunit.h"
 
 #if IS_REACHABLE(CONFIG_RV_MON_STS)

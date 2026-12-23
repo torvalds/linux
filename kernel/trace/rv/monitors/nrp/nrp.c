@@ -29,25 +29,27 @@ static void handle_vector_irq_entry(void *data, int vector)
 static void attach_vector_irq(void)
 {
 	rv_attach_trace_probe("nrp", local_timer_entry, handle_vector_irq_entry);
-	if (IS_ENABLED(CONFIG_IRQ_WORK))
-		rv_attach_trace_probe("nrp", irq_work_entry, handle_vector_irq_entry);
-	if (IS_ENABLED(CONFIG_SMP)) {
-		rv_attach_trace_probe("nrp", reschedule_entry, handle_vector_irq_entry);
-		rv_attach_trace_probe("nrp", call_function_entry, handle_vector_irq_entry);
-		rv_attach_trace_probe("nrp", call_function_single_entry, handle_vector_irq_entry);
-	}
+#ifdef CONFIG_IRQ_WORK
+	rv_attach_trace_probe("nrp", irq_work_entry, handle_vector_irq_entry);
+#endif
+#ifdef CONFIG_SMP
+	rv_attach_trace_probe("nrp", reschedule_entry, handle_vector_irq_entry);
+	rv_attach_trace_probe("nrp", call_function_entry, handle_vector_irq_entry);
+	rv_attach_trace_probe("nrp", call_function_single_entry, handle_vector_irq_entry);
+#endif
 }
 
 static void detach_vector_irq(void)
 {
 	rv_detach_trace_probe("nrp", local_timer_entry, handle_vector_irq_entry);
-	if (IS_ENABLED(CONFIG_IRQ_WORK))
-		rv_detach_trace_probe("nrp", irq_work_entry, handle_vector_irq_entry);
-	if (IS_ENABLED(CONFIG_SMP)) {
-		rv_detach_trace_probe("nrp", reschedule_entry, handle_vector_irq_entry);
-		rv_detach_trace_probe("nrp", call_function_entry, handle_vector_irq_entry);
-		rv_detach_trace_probe("nrp", call_function_single_entry, handle_vector_irq_entry);
-	}
+#ifdef CONFIG_IRQ_WORK
+	rv_detach_trace_probe("nrp", irq_work_entry, handle_vector_irq_entry);
+#endif
+#ifdef CONFIG_SMP
+	rv_detach_trace_probe("nrp", reschedule_entry, handle_vector_irq_entry);
+	rv_detach_trace_probe("nrp", call_function_entry, handle_vector_irq_entry);
+	rv_detach_trace_probe("nrp", call_function_single_entry, handle_vector_irq_entry);
+#endif
 }
 
 #else
