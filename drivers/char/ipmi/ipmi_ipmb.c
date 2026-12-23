@@ -97,6 +97,12 @@ static bool valid_ipmb(struct ipmi_ipmb_dev *iidev)
 	return true;
 }
 
+/* A direct message stores rcvlen - 3 bytes in rsp. */
+static bool direct_msg_fits(struct ipmi_ipmb_dev *iidev)
+{
+	return iidev->rcvlen - 3 <= IPMI_MAX_MSG_LENGTH;
+}
+
 static void ipmi_ipmb_check_msg_done(struct ipmi_ipmb_dev *iidev)
 {
 	struct ipmi_smi_msg *imsg = NULL;
@@ -115,6 +121,8 @@ static void ipmi_ipmb_check_msg_done(struct ipmi_ipmb_dev *iidev)
 		/* Ignore commands until we are up. */
 		if (!iidev->ready)
 			goto done;
+		if (!direct_msg_fits(iidev))
+			goto done;
 
 		/* It's a command, allocate a message for it. */
 		imsg = ipmi_alloc_smi_msg();
@@ -132,9 +140,13 @@ static void ipmi_ipmb_check_msg_done(struct ipmi_ipmb_dev *iidev)
 			 * Responses should carry the sequence we sent
 			 * them with.  If it's a transmitted response,
 			 * ignore it.  And if the message hasn't been
-			 * transmitted, ignore it.
+			 * transmitted, ignore it.  Ignore a direct
+			 * response that does not fit in rsp.
 			 */
-			if (!xmit_rsp && seq == iidev->curr_seq) {
+			if (!xmit_rsp && seq == iidev->curr_seq &&
+			    (iidev->working_msg->type !=
+					IPMI_SMI_MSG_TYPE_IPMB_DIRECT ||
+			     direct_msg_fits(iidev))) {
 				iidev->curr_seq = (iidev->curr_seq + 1) & 0x3f;
 
 				imsg = iidev->working_msg;

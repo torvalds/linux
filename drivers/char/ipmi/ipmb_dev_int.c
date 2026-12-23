@@ -292,6 +292,12 @@ static int ipmb_slave_cb(struct i2c_client *client,
 			ipmb_handle_request(ipmb_dev);
 		break;
 
+	case I2C_SLAVE_READ_REQUESTED:
+	case I2C_SLAVE_READ_PROCESSED:
+		/* IPMB does not use reads, but the bus driver sends *val */
+		*val = 0xff;
+		break;
+
 	default:
 		break;
 	}
