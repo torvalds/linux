@@ -294,7 +294,7 @@ int sctp_raw_to_bind_addrs(struct sctp_bind_addr *bp, __u8 *raw_addr_list,
 
 		if (sctp_bind_addr_state(bp, &addr) != -1)
 			goto next;
-		retval = sctp_add_bind_addr(bp, &addr, sizeof(addr),
+		retval = sctp_add_bind_addr(bp, &addr, af->sockaddr_len,
 					    SCTP_ADDR_SRC, gfp);
 		if (retval)
 			/* Can't finish building the list, clean up. */
