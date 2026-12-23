@@ -72,6 +72,7 @@ enum {
 struct svc_serv {
 	struct svc_program *	sv_programs;	/* RPC programs */
 	struct svc_stat *	sv_stats;	/* RPC statistics */
+	struct net		*sv_net;	/* NULL unless per-net */
 	spinlock_t		sv_lock;
 	unsigned int		sv_nprogs;	/* Number of sv_programs */
 	unsigned int		sv_nrthreads;	/* # of running server threads */
@@ -89,6 +90,8 @@ struct svc_serv {
 	bool			sv_is_pooled;	/* is this a pooled service? */
 	/* Caller registers with rpcbind itself. Set before svc_bind(). */
 	bool			sv_no_rpcbind;
+	/* Service implements RPC-with-TLS; offer STARTTLS to AUTH_TLS probes. */
+	bool			sv_tls;
 	struct svc_pool *	sv_pools;	/* array of thread pools */
 	int			(*sv_threadfn)(void *data);
 
@@ -360,6 +363,7 @@ static inline void svc_thread_init_status(struct svc_rqst *rqstp, int err)
 
 struct svc_deferred_req {
 	u32			prot;	/* protocol (UDP or TCP) */
+	bool			secure;	/* RQ_SECURE of the original request */
 	struct svc_xprt		*xprt;
 	struct sockaddr_storage	addr;	/* where reply must go */
 	size_t			addrlen;
@@ -460,11 +464,18 @@ struct svc_serv *svc_create(struct svc_program *, unsigned int,
 bool		   svc_rqst_replace_page(struct svc_rqst *rqstp,
 					 struct page *page);
 void		   svc_rqst_release_pages(struct svc_rqst *rqstp);
+int		   svc_rqst_arg_iter_init(struct svc_rqst *rqstp,
+					  struct iov_iter *iter,
+					  size_t offset, size_t len);
+void		   svc_rqst_arg_flush(struct svc_rqst *rqstp, size_t len);
+bool		   svc_rqst_set_arg_len(struct svc_rqst *rqstp,
+					unsigned int len);
 int		   svc_new_thread(struct svc_serv *serv, struct svc_pool *pool);
 void		   svc_exit_thread(struct svc_rqst *);
 struct svc_serv *  svc_create_pooled(struct svc_program *prog,
 				     unsigned int nprog,
 				     struct svc_stat *stats,
+				     struct net *net,
 				     unsigned int bufsize,
 				     int (*threadfn)(void *data));
 int		   svc_set_pool_threads(struct svc_serv *serv, struct svc_pool *pool,
@@ -489,9 +500,6 @@ const char *	   svc_proc_name(const struct svc_rqst *rqstp);
 int		   svc_encode_result_payload(struct svc_rqst *rqstp,
 					     unsigned int offset,
 					     unsigned int length);
-char		  *svc_fill_symlink_pathname(struct svc_rqst *rqstp,
-					     struct kvec *first, void *p,
-					     size_t total);
 __be32		   svc_generic_init_request(struct svc_rqst *rqstp,
 					    const struct svc_program *progp,
 					    struct svc_process_info *procinfo);
@@ -622,7 +630,8 @@ static inline void svcxdr_encode_opaque_pages(struct svc_rqst *rqstp,
  * Return:
  *   %true: Success
  *   %false: The reply head cannot hold the length prefix and XDR
- *   padding, or the transport could not accommodate the result payload
+ *   padding, or the transport could not accommodate the result
+ *   payload. The page_len of @xdr->buf is reset to zero.
  */
 static inline bool svcxdr_encode_opaque_payload(struct xdr_stream *xdr, u32 len)
 {
@@ -636,13 +645,21 @@ static inline bool svcxdr_encode_opaque_payload(struct xdr_stream *xdr, u32 len)
 	 * pad word does not fit.
 	 */
 	if ((xdr->end - xdr->p) * XDR_UNIT < XDR_UNIT + xdr_pad_size(len))
-		return false;
+		goto out_err;
 	if (xdr_stream_encode_u32(xdr, len) < 0)
-		return false;
-	svcxdr_encode_opaque_pages(rqstp, xdr, buf->pages, buf->page_base, len);
+		goto out_err;
 	if (svc_encode_result_payload(rqstp, buf->head->iov_len, len) < 0)
-		return false;
+		goto out_err;
+	svcxdr_encode_opaque_pages(rqstp, xdr, buf->pages, buf->page_base, len);
 	return true;
+
+out_err:
+	/*
+	 * A splice read sets page_len but not buf->len. Clear page_len, or
+	 * xdr_truncate_encode() takes the page branch.
+	 */
+	buf->page_len = 0;
+	return false;
 }
 
 /**
@@ -679,12 +696,14 @@ static inline bool svcxdr_decode_opaque_payload(struct xdr_stream *xdr,
 }
 
 /**
- * svcxdr_set_auth_slack -
+ * svcxdr_set_auth_slack - Set aside space for the security flavor's trailer
  * @rqstp: RPC transaction
  * @slack: buffer space to reserve for the transaction's security flavor
  *
- * Set the request's slack space requirement, and set aside that much
- * space in the rqstp's rq_res.head for use when the auth wraps the Reply.
+ * Record the slack in @rqstp and take it off rq_res.buflen and the end
+ * of the head, so the Reply leaves room for the flavor's trailer. A
+ * flavor that encodes its trailer through rq_res_stream calls
+ * svcxdr_restore_auth_slack() first to get the space back.
  */
 static inline void svcxdr_set_auth_slack(struct svc_rqst *rqstp, int slack)
 {
@@ -699,6 +718,46 @@ static inline void svcxdr_set_auth_slack(struct svc_rqst *rqstp, int slack)
 
 	WARN_ON(xdr->iov != resv);
 	WARN_ON(xdr->p > xdr->end);
+}
+
+/**
+ * svcxdr_restore_auth_slack - Return the auth slack to the Reply buffer
+ * @rqstp: RPC transaction
+ *
+ * Give back the space svcxdr_set_auth_slack() set aside, so the
+ * security flavor can encode its trailer after the Reply.
+ *
+ * Context: Process context. Call at most once per Reply, after the
+ * Reply has been encoded.
+ */
+static inline void svcxdr_restore_auth_slack(struct svc_rqst *rqstp)
+{
+	struct xdr_stream *xdr = &rqstp->rq_res_stream;
+	struct xdr_buf *buf = &rqstp->rq_res;
+	void *page_end, *end;
+	int left;
+
+	buf->buflen += rqstp->rq_auth_slack;
+
+	/*
+	 * A zero-byte xdr_reserve_space_vec() leaves iov NULL with end == p
+	 * in the head. Extending end here would put the trailer in the head
+	 * but charge it to page_len.
+	 */
+	if (!xdr->iov && !buf->page_len)
+		return;
+
+	/* The head and the tail both sit in the head page */
+	if (xdr->iov) {
+		xdr->end += XDR_QUADLEN(rqstp->rq_auth_slack);
+		return;
+	}
+
+	/* p on a page boundary still belongs to *page_ptr */
+	page_end = page_address(*xdr->page_ptr) + PAGE_SIZE;
+	left = buf->buflen - buf->len;
+	end = (void *)xdr->p + max(left, 0);
+	xdr->end = end < page_end ? end : page_end;
 }
 
 /**

@@ -19,6 +19,7 @@
 #include <linux/sunrpc/bc_xprt.h>
 #include <linux/module.h>
 #include <linux/netdevice.h>
+#include <linux/highmem.h>
 #include <trace/events/sunrpc.h>
 
 #define RPCDBG_FACILITY	RPCDBG_SVCXPRT
@@ -170,6 +171,8 @@ static void svc_xprt_free(struct kref *kref)
 	struct svc_xprt *xprt =
 		container_of(kref, struct svc_xprt, xpt_ref);
 	struct module *owner = xprt->xpt_class->xcl_owner;
+
+	trace_svc_xprt_free(xprt);
 	if (test_bit(XPT_CACHE_AUTH, &xprt->xpt_flags))
 		svcauth_unix_info_release(xprt);
 	put_cred(xprt->xpt_cred);
@@ -179,7 +182,6 @@ static void svc_xprt_free(struct kref *kref)
 		xprt_put(xprt->xpt_bc_xprt);
 	if (xprt->xpt_bc_xps)
 		xprt_switch_put(xprt->xpt_bc_xps);
-	trace_svc_xprt_free(xprt);
 	xprt->xpt_ops->xpo_free(xprt);
 	module_put(owner);
 }
@@ -631,6 +633,12 @@ void svc_wake_up(struct svc_serv *serv)
 	struct svc_pool *pool = &serv->sv_pools[0];
 
 	set_bit(SP_TASK_PENDING, &pool->sp_flags);
+	/*
+	 * Order the flag update before the idle list and task state checks.
+	 * Pairs with set_current_state() and llist_add() in
+	 * svc_thread_wait_for_work().
+	 */
+	smp_mb__after_atomic();
 	svc_pool_wake_idle_thread(pool);
 }
 EXPORT_SYMBOL_GPL(svc_wake_up);
@@ -758,6 +766,92 @@ static bool svc_alloc_arg(struct svc_rqst *rqstp)
 	return true;
 }
 
+/**
+ * svc_rqst_arg_iter_init - Map a range of rq_pages for a receive
+ * @rqstp: RPC transaction context
+ * @iter: set up as an ITER_DEST iterator backed by rq_bvec
+ * @offset: byte offset into rq_pages of the first octet to receive
+ * @len: count of octets to receive
+ *
+ * Maps only the pages that [@offset, @offset + @len) covers, so a transport
+ * that receives a message in pieces does not re-map the untouched remainder on
+ * every piece.
+ *
+ * Return: %0 on success, or %-EINVAL when the range does not fit in
+ * rq_pages, in which case @iter is not touched.
+ */
+int svc_rqst_arg_iter_init(struct svc_rqst *rqstp, struct iov_iter *iter,
+			   size_t offset, size_t len)
+{
+	unsigned int first = offset >> PAGE_SHIFT;
+	size_t seek = offset_in_page(offset);
+	unsigned int i, pages;
+	size_t end;
+
+	if (check_add_overflow(offset, len, &end) ||
+	    end > (size_t)rqstp->rq_maxpages << PAGE_SHIFT)
+		return -EINVAL;
+
+	pages = DIV_ROUND_UP(seek + len, PAGE_SIZE);
+	for (i = 0; i < pages; i++)
+		bvec_set_page(&rqstp->rq_bvec[i], rqstp->rq_pages[first + i],
+			      PAGE_SIZE, 0);
+
+	iov_iter_bvec(iter, ITER_DEST, rqstp->rq_bvec, pages, seek + len);
+	iov_iter_advance(iter, seek);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(svc_rqst_arg_iter_init);
+
+/**
+ * svc_rqst_arg_flush - Flush the dcache for a received Call
+ * @rqstp: RPC transaction context
+ * @len: count of octets received, measured from the start of rq_pages[0]
+ *
+ * A copy through the iterator that svc_rqst_arg_iter_init() sets up
+ * does not flush the dcache. Call this once after the whole message
+ * has been received.
+ */
+void svc_rqst_arg_flush(struct svc_rqst *rqstp, size_t len)
+{
+	unsigned int pg, pages = DIV_ROUND_UP(len, PAGE_SIZE);
+
+	for (pg = 0; pg < pages; pg++)
+		flush_dcache_page(rqstp->rq_pages[pg]);
+}
+
+/**
+ * svc_rqst_set_arg_len - Trim the Call buffer to a received length
+ * @rqstp: RPC transaction context
+ * @len: count of octets received into rq_arg
+ *
+ * On entry head[0].iov_len and page_len give the capacity of rq_arg. On return
+ * page_base is zero. The head and page buffers are not read or written, so the
+ * helper works whatever memory backs rq_arg.
+ *
+ * Return: %true when @len fits, %false when it exceeds the capacity
+ * and rq_arg was clamped to the capacity instead.
+ */
+bool svc_rqst_set_arg_len(struct svc_rqst *rqstp, unsigned int len)
+{
+	struct xdr_buf *arg = &rqstp->rq_arg;
+	unsigned int capacity = arg->head[0].iov_len + arg->page_len;
+	bool fits = len <= capacity;
+
+	if (!fits)
+		len = capacity;
+	arg->len = len;
+	arg->page_base = 0;
+	if (len <= arg->head[0].iov_len) {
+		arg->head[0].iov_len = len;
+		arg->page_len = 0;
+	} else {
+		arg->page_len = len - arg->head[0].iov_len;
+	}
+	return fits;
+}
+EXPORT_SYMBOL_GPL(svc_rqst_set_arg_len);
+
 static bool
 svc_thread_should_sleep(struct svc_rqst *rqstp)
 {
@@ -872,6 +966,8 @@ static void svc_handle_xprt(struct svc_rqst *rqstp, struct svc_xprt *xprt)
 		svc_xprt_received(xprt);
 	} else if (svc_xprt_reserve_slot(rqstp, xprt)) {
 		/* XPT_DATA|XPT_DEFERRED case: */
+		assign_bit(RQ_LOCAL, &rqstp->rq_flags,
+			   test_bit(XPT_LOCAL, &xprt->xpt_flags));
 		rqstp->rq_deferred = svc_deferred_dequeue(xprt);
 		if (rqstp->rq_deferred)
 			len = svc_deferred_recv(rqstp);
@@ -1072,29 +1168,21 @@ void svc_age_temp_xprts_now(struct svc_serv *serv, struct sockaddr *server_addr)
 {
 	struct svc_xprt *xprt;
 	struct list_head *le, *next;
-	LIST_HEAD(to_be_closed);
 
 	spin_lock_bh(&serv->sv_lock);
 	list_for_each_safe(le, next, &serv->sv_tempsocks) {
 		xprt = list_entry(le, struct svc_xprt, xpt_list);
-		if (rpc_cmp_addr(server_addr, (struct sockaddr *)
-				&xprt->xpt_local)) {
-			dprintk("svc_age_temp_xprts_now: found %p\n", xprt);
-			list_move(le, &to_be_closed);
-		}
-	}
-	spin_unlock_bh(&serv->sv_lock);
-
-	while (!list_empty(&to_be_closed)) {
-		le = to_be_closed.next;
+		if (!rpc_cmp_addr(server_addr, (struct sockaddr *)
+				&xprt->xpt_local))
+			continue;
 		list_del_init(le);
-		xprt = list_entry(le, struct svc_xprt, xpt_list);
 		set_bit(XPT_CLOSE, &xprt->xpt_flags);
 		set_bit(XPT_KILL_TEMP, &xprt->xpt_flags);
 		dprintk("svc_age_temp_xprts_now: queuing xprt %p for closing\n",
 				xprt);
 		svc_xprt_enqueue(xprt);
 	}
+	spin_unlock_bh(&serv->sv_lock);
 }
 EXPORT_SYMBOL_GPL(svc_age_temp_xprts_now);
 
@@ -1232,8 +1320,10 @@ static void svc_clean_up_xprts(struct svc_serv *serv, struct net *net)
 			}
 		}
 
-		if (q)
+		if (q) {
 			lwq_enqueue_batch(q, &pool->sp_xprts);
+			svc_pool_wake_idle_thread(pool);
+		}
 	}
 }
 
@@ -1291,9 +1381,9 @@ static void svc_revisit(struct cache_deferred_req *dreq, int too_many)
 		return;
 	}
 	dr->xprt = NULL;
+	trace_svc_defer_queue(dr);
 	list_add(&dr->handle.recent, &xprt->xpt_deferred);
 	spin_unlock(&xprt->xpt_lock);
-	trace_svc_defer_queue(dr);
 	svc_xprt_enqueue(xprt);
 	svc_xprt_put(xprt);
 }
@@ -1329,6 +1419,8 @@ static struct cache_deferred_req *svc_defer(struct cache_req *req)
 		memcpy(&dr->addr, &rqstp->rq_addr, rqstp->rq_addrlen);
 		dr->addrlen = rqstp->rq_addrlen;
 		dr->daddr = rqstp->rq_daddr;
+		dr->daddrlen = rqstp->rq_daddrlen;
+		dr->secure = test_bit(RQ_SECURE, &rqstp->rq_flags);
 		dr->argslen = rqstp->rq_arg.len >> 2;
 
 		memcpy(dr->args, rqstp->rq_arg.head[0].iov_base,
@@ -1362,7 +1454,14 @@ static noinline int svc_deferred_recv(struct svc_rqst *rqstp)
 	memcpy(&rqstp->rq_addr, &dr->addr, dr->addrlen);
 	rqstp->rq_addrlen     = dr->addrlen;
 	rqstp->rq_daddr       = dr->daddr;
+	rqstp->rq_daddrlen    = dr->daddrlen;
 	rqstp->rq_xprt_ctxt   = dr->xprt_ctxt;
+	/*
+	 * ->xpo_recvfrom() is bypassed for a deferred request, so the
+	 * replaying thread's RQ_SECURE is stale from whatever request
+	 * it handled last. Restore the value computed at receive time.
+	 */
+	assign_bit(RQ_SECURE, &rqstp->rq_flags, dr->secure);
 
 	dr->xprt_ctxt = NULL;
 	svc_xprt_received(rqstp->rq_xprt);

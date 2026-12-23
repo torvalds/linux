@@ -44,6 +44,7 @@
 #include <linux/xattr.h>
 #include <linux/vmalloc.h>
 #include <linux/nfsacl.h>
+#include <uapi/linux/nfsacl.h>
 
 #include <uapi/linux/xattr.h>
 
@@ -4675,7 +4676,7 @@ nfsd4_encode_entry4_fattr(struct nfsd4_readdir *cd, const char *name,
 		 * Different "."/".." handling?  Something else?
 		 * At least, add a comment here to explain....
 		 */
-		nfserr = nfsd_cross_mnt(cd->rd_rqstp, &dentry, &exp);
+		nfserr = nfsd_cross_mnt(cd->rd_rqstp, &dentry, &exp, 0);
 		if (nfserr)
 			goto out_put;
 		crossed = true;
@@ -5231,6 +5232,49 @@ nfsd4_encode_open_downgrade(struct nfsd4_compoundres *resp, __be32 nfserr,
 	return nfsd4_encode_stateid4(xdr, &od->od_stateid);
 }
 
+/* The stream is in the head with a word of room for an XDR pad */
+static bool nfsd4_pad_fits_in_head(const struct xdr_stream *xdr)
+{
+	return xdr->iov == xdr->buf->head && xdr->end - xdr->p >= 1;
+}
+
+/*
+ * Encode a page-resident READ payload and continue the stream in the tail. The
+ * caller checks nfsd4_pad_fits_in_head() first.
+ */
+static __be32 nfsd4_encode_page_payload(struct nfsd4_compoundres *resp,
+					unsigned long maxcount)
+{
+	struct xdr_stream *xdr = resp->xdr;
+	struct xdr_buf *buf = xdr->buf;
+	int space_left;
+
+	/*
+	 * Fail before the pages go in. Once they are in, xdr_truncate_encode()
+	 * in the caller warns when it drops an XDR pad from the tail.
+	 */
+	if (svc_encode_result_payload(resp->rqstp, buf->head[0].iov_len,
+				      maxcount))
+		return nfserr_io;
+	svcxdr_encode_opaque_pages(resp->rqstp, xdr, buf->pages,
+				   buf->page_base, maxcount);
+
+	/*
+	 * Bound the stream at the space left in the head page so a later
+	 * xdr_reserve_space() cannot write past it.
+	 *
+	 * xdr_truncate_encode() is not safe to use once the payload pages
+	 * are in place, so the following stream manipulations are
+	 * open-coded.
+	 */
+	space_left = min_t(int, (void *)xdr->end - (void *)xdr->p,
+			   buf->buflen - buf->len);
+	buf->buflen = buf->len + space_left;
+	xdr->end = (__be32 *)((void *)xdr->p + space_left);
+
+	return nfs_ok;
+}
+
 /*
  * The operation of this function assumes that this is the only
  * READ operation in the COMPOUND. If there are multiple READs,
@@ -5243,7 +5287,6 @@ static __be32 nfsd4_encode_splice_read(
 {
 	struct xdr_stream *xdr = resp->xdr;
 	struct xdr_buf *buf = xdr->buf;
-	int status, space_left;
 	__be32 nfserr;
 
 	/*
@@ -5260,7 +5303,7 @@ static __be32 nfsd4_encode_splice_read(
 	 * svcxdr_encode_opaque_pages() to create a tail buffer
 	 * to XDR-pad the payload.
 	 */
-	if (xdr->iov != xdr->buf->head || xdr->end - xdr->p < 1)
+	if (!nfsd4_pad_fits_in_head(xdr))
 		return nfserr_resource;
 
 	nfserr = nfsd_splice_read(read->rd_rqstp, read->rd_fhp,
@@ -5269,27 +5312,9 @@ static __be32 nfsd4_encode_splice_read(
 	read->rd_length = maxcount;
 	if (nfserr)
 		goto out_err;
-	svcxdr_encode_opaque_pages(read->rd_rqstp, xdr, buf->pages,
-				   buf->page_base, maxcount);
-	status = svc_encode_result_payload(read->rd_rqstp,
-					   buf->head[0].iov_len, maxcount);
-	if (status) {
-		nfserr = nfserrno(status);
+	nfserr = nfsd4_encode_page_payload(resp, maxcount);
+	if (nfserr)
 		goto out_err;
-	}
-
-	/*
-	 * Prepare to encode subsequent operations.
-	 *
-	 * xdr_truncate_encode() is not safe to use after a successful
-	 * splice read has been done, so the following stream
-	 * manipulations are open-coded.
-	 */
-	space_left = min_t(int, (void *)xdr->end - (void *)xdr->p,
-				buf->buflen - buf->len);
-	buf->buflen = buf->len + space_left;
-	xdr->end = (__be32 *)((void *)xdr->end + space_left);
-
 	return nfs_ok;
 
 out_err:
@@ -5302,22 +5327,93 @@ out_err:
 	return nfserr;
 }
 
+static bool nfsd4_direct_read_fits(struct nfsd4_compoundres *resp,
+				   struct nfsd4_read *read,
+				   unsigned long count)
+{
+	struct svc_rqst *rqstp = resp->rqstp;
+	struct xdr_stream *xdr = resp->xdr;
+	u32 offset_align = read->rd_nf->nf_dio_read_offset_align;
+	loff_t offset = read->rd_offset;
+	unsigned int pad;
+
+	/*
+	 * nfsd_iter_read() reads the I/O mode again. Refuse here so that a
+	 * switch to direct mode in between cannot bypass the checks below.
+	 */
+	if (nfsd_read_io_mode(read->rd_fhp->fh_export) != NFSD_IO_DIRECT)
+		return false;
+	/* nfsd_direct_read_ok() refuses and traces these */
+	if (!offset_align || count < offset_align || rqstp->rq_res.page_len)
+		return true;
+
+	pad = offset - round_down(offset, offset_align);
+	if (pad & (XDR_UNIT - 1)) {
+		/*
+		 * The XDR pad goes in the tail, and moving the stream there
+		 * takes a word of room in the head. Like a splice read, this
+		 * READ has to be the last operation: the stream cannot
+		 * continue in the pages behind such a pad.
+		 */
+		if (!nfsd4_pad_fits_in_head(xdr)) {
+			trace_nfsd_read_dio_head_full(rqstp, read->rd_fhp,
+						      offset, count,
+						      offset_align);
+			return false;
+		}
+		if (!nfsd4_last_compound_op(rqstp)) {
+			trace_nfsd_read_dio_not_last_op(rqstp, read->rd_fhp,
+							offset, count,
+							offset_align);
+			return false;
+		}
+	} else {
+		s64 space = (s64)nfsd4_reply_buflen_with_pad(rqstp, pad) -
+			    rqstp->rq_res.len;
+
+		if ((s64)xdr_align_size(count) > space) {
+			trace_nfsd_read_dio_reply_full(rqstp, read->rd_fhp,
+						       offset, count,
+						       offset_align);
+			return false;
+		}
+	}
+	return true;
+}
+
 static __be32 nfsd4_encode_readv(struct nfsd4_compoundres *resp,
 				 struct nfsd4_read *read,
 				 unsigned long maxcount)
 {
 	struct xdr_stream *xdr = resp->xdr;
-	unsigned int base = xdr->buf->page_len & ~PAGE_MASK;
 	unsigned int starting_len = xdr->buf->len;
 	__be32 zero = xdr_zero;
 	__be32 nfserr;
 
 	nfserr = nfsd_iter_read(resp->rqstp, read->rd_fhp, read->rd_nf,
-				read->rd_offset, &maxcount, base,
-				&read->rd_eof);
+				read->rd_offset, &maxcount, &read->rd_eof,
+				nfsd4_direct_read_fits(resp, read, maxcount));
 	read->rd_length = maxcount;
 	if (nfserr)
 		return nfserr;
+
+	/*
+	 * When page_base is not a multiple of XDR_UNIT, no word-aligned stream
+	 * position in the pages is an aligned address, so the stream continues
+	 * in the tail instead.
+	 */
+	if (xdr->buf->page_base & (XDR_UNIT - 1))
+		return nfsd4_encode_page_payload(resp, maxcount);
+
+	/* A direct READ's pad occupies pages that buf->len never counts */
+	if (xdr->buf->page_base) {
+		unsigned int buflen;
+
+		buflen = nfsd4_reply_buflen_with_pad(resp->rqstp,
+						     xdr->buf->page_base);
+		if (xdr_restrict_buflen(xdr, buflen))
+			return nfserr_resource;
+	}
 
 	/*
 	 * svcxdr_encode_opaque_pages() is not used here because
@@ -5371,7 +5467,8 @@ nfsd4_encode_read(struct nfsd4_compoundres *resp, __be32 nfserr,
 	maxcount = min_t(unsigned long, read->rd_length,
 			 (xdr->buf->buflen - xdr->buf->len));
 
-	if (file->f_op->splice_read && splice_ok)
+	if (file->f_op->splice_read && splice_ok &&
+	    nfsd_read_io_mode(read->rd_fhp->fh_export) == NFSD_IO_BUFFERED)
 		nfserr = nfsd4_encode_splice_read(resp, read, file, maxcount);
 	else
 		nfserr = nfsd4_encode_readv(resp, read, maxcount);
@@ -5412,10 +5509,10 @@ nfsd4_encode_readlink(struct nfsd4_compoundres *resp, __be32 nfserr,
 		nfserr = nfserr_inval;
 	if (nfserr)
 		goto out_err;
-	status = svc_encode_result_payload(readlink->rl_rqstp, length_offset,
-					   maxcount);
+	status = svc_encode_result_payload(readlink->rl_rqstp,
+					   length_offset + XDR_UNIT, maxcount);
 	if (status) {
-		nfserr = nfserrno(status);
+		nfserr = nfserr_io;
 		goto out_err;
 	}
 
@@ -6269,7 +6366,8 @@ nfsd4_encode_read_plus_data(struct nfsd4_compoundres *resp,
 	maxcount = min_t(unsigned long, read->rd_length,
 			 (xdr->buf->buflen - xdr->buf->len));
 
-	if (file->f_op->splice_read && splice_ok)
+	if (file->f_op->splice_read && splice_ok &&
+	    nfsd_read_io_mode(read->rd_fhp->fh_export) == NFSD_IO_BUFFERED)
 		nfserr = nfsd4_encode_splice_read(resp, read, file, maxcount);
 	else
 		nfserr = nfsd4_encode_readv(resp, read, maxcount);
@@ -6444,6 +6542,7 @@ nfsd4_encode_listxattrs(struct nfsd4_compoundres *resp, __be32 nfserr,
 {
 	struct nfsd4_listxattrs *listxattrs = &u->listxattrs;
 	struct xdr_stream *xdr = resp->xdr;
+	unsigned int starting_len = xdr->buf->len;
 	u32 cookie_offset, count_offset, eof;
 	u32 left, xdrleft, slen, count;
 	u32 xdrlen, offset;
@@ -6551,6 +6650,8 @@ wreof:
 out:
 	if (listxattrs->lsxa_len)
 		kvfree(listxattrs->lsxa_buf);
+	if (status)
+		xdr_truncate_encode(xdr, starting_len);
 	return status;
 }
 
@@ -6715,7 +6816,10 @@ nfsd4_encode_operation(struct nfsd4_compoundres *resp, struct nfsd4_op *op)
 	struct svc_rqst *rqstp = resp->rqstp;
 	const struct nfsd4_operation *opdesc = op->opdesc;
 	unsigned int op_status_offset;
+	struct page **next_page;
 	nfsd4_enc encoder;
+	__be32 nfserr;
+	bool overflow;
 
 	/*
 	 * nfsd4_proc_compound() stops the COMPOUND early only
@@ -6740,7 +6844,8 @@ nfsd4_encode_operation(struct nfsd4_compoundres *resp, struct nfsd4_op *op)
 	BUG_ON(op->opnum >= ARRAY_SIZE(nfsd4_enc_ops) ||
 	       !nfsd4_enc_ops[op->opnum]);
 	encoder = nfsd4_enc_ops[op->opnum];
-	op->status = encoder(resp, op->status, &op->u);
+	nfserr = op->status;
+	op->status = encoder(resp, nfserr, &op->u);
 	if (op->status)
 		trace_nfsd_compound_encode_err(rqstp, op->opnum, op->status);
 	xdr_commit_encode(xdr);
@@ -6752,6 +6857,7 @@ nfsd4_encode_operation(struct nfsd4_compoundres *resp, struct nfsd4_op *op)
 			space_needed = COMPOUND_ERR_SLACK_SPACE;
 		op->status = nfsd4_check_resp_size(resp, space_needed);
 	}
+	overflow = op->status != nfserr;
 	if (op->status == nfserr_resource && nfsd4_has_session(&resp->cstate)) {
 		struct nfsd4_slot *slot = resp->cstate.slot;
 
@@ -6760,19 +6866,27 @@ nfsd4_encode_operation(struct nfsd4_compoundres *resp, struct nfsd4_op *op)
 		else
 			op->status = nfserr_rep_too_big;
 	}
-	if (op->status == nfserr_resource ||
-	    op->status == nfserr_rep_too_big ||
-	    op->status == nfserr_rep_too_big_to_cache) {
+	if (overflow &&
+	    (op->status == nfserr_resource ||
+	     op->status == nfserr_rep_too_big ||
+	     op->status == nfserr_rep_too_big_to_cache)) {
 		/*
-		 * The operation may have already been encoded or
-		 * partially encoded.  No op returns anything additional
-		 * in the case of one of these three errors, so we can
-		 * just truncate back to after the status.  But it's a
-		 * bug if we had to do this on a non-idempotent op:
+		 * The encoder ran out of reply space, so nothing past the
+		 * status word is valid. Truncate back to after the status. An
+		 * operation that returned one of these errors itself is not
+		 * truncated: its error form can carry a body (SETATTR's
+		 * bitmap) and is already encoded in full. Truncating a
+		 * non-idempotent op is a bug:
 		 */
 		warn_on_nonidempotent_op(op);
 		xdr_truncate_encode(xdr, op_status_offset + XDR_UNIT);
-	} else if (so) {
+		/* Keep a truncated reply out of so_replay. */
+		so = NULL;
+	}
+status:
+	op->status = nfsd4_map_status(op->status,
+				      resp->cstate.minorversion);
+	if (so) {
 		int len = xdr->buf->len - (op_status_offset + XDR_UNIT);
 
 		so->so_replay.rp_status = op->status;
@@ -6783,8 +6897,8 @@ nfsd4_encode_operation(struct nfsd4_compoundres *resp, struct nfsd4_op *op)
 			if (buf) {
 				so->so_replay.rp_buf = buf;
 			} else {
-				/* rp_buflen already zeroed; skip caching */
-				goto status;
+				/* A body this long would overrun rp_ibuf. */
+				len = 0;
 			}
 		} else if (so->so_replay.rp_buf != so->so_replay.rp_ibuf) {
 			nfs4_replay_free_cache(&so->so_replay);
@@ -6794,17 +6908,25 @@ nfsd4_encode_operation(struct nfsd4_compoundres *resp, struct nfsd4_op *op)
 					op_status_offset + XDR_UNIT,
 					so->so_replay.rp_buf, len);
 	}
-status:
-	op->status = nfsd4_map_status(op->status,
-				      resp->cstate.minorversion);
 	write_bytes_to_xdr_buf(xdr->buf, op_status_offset,
 			       &op->status, XDR_UNIT);
 release:
 	/*
-	 * Account for pages consumed while encoding this operation.
-	 * The xdr_stream primitives don't manage rq_next_page.
+	 * Account for pages consumed while encoding this operation. The
+	 * xdr_stream primitives don't manage rq_next_page. XDR padding can
+	 * carry page_base + page_len past rq_page_end.
 	 */
-	rqstp->rq_next_page = xdr->page_ptr + 1;
+	next_page = xdr->buf->pages +
+		DIV_ROUND_UP(xdr->buf->page_base + xdr->buf->page_len,
+			     PAGE_SIZE);
+	next_page = min(next_page, rqstp->rq_page_end);
+	/*
+	 * A failed splice read leaves page cache pages in rq_respages
+	 * above the truncated payload. Keep them below rq_next_page so
+	 * that svc_rqst_release_pages() releases them.
+	 */
+	if (!op->status || next_page > rqstp->rq_next_page)
+		rqstp->rq_next_page = next_page;
 }
 
 /**

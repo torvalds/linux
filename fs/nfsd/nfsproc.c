@@ -15,6 +15,7 @@
 #include "cache.h"
 #include "xdr.h"
 #include "vfs.h"
+#include "fattr.h"
 #include "nfserr.h"
 #include "trace.h"
 
@@ -189,7 +190,7 @@ nfsd_mode_to_ftype(umode_t mode)
 	return NFNON;
 }
 
-static void
+void
 nfsd_stat_to_fattr(struct svc_rqst *rqstp, struct fattr *fattr,
 		   const struct kstat *stat, const struct svc_fh *fhp)
 {
@@ -600,6 +601,9 @@ static __be32 nfsd_proc_read(struct svc_rqst *rqstp)
 		if (resp->status == nfs_ok)
 			nfsd_stat_to_fattr(rqstp, &resok->attributes, &stat,
 					   fhp);
+		else
+			/* A spliced payload is already in rq_res */
+			rqstp->rq_res.page_len = 0;
 	}
 	if (resp->status == nfserr_jukebox)
 		set_bit(RQ_DROPME, &rqstp->rq_flags);
@@ -715,7 +719,7 @@ nfsd_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
 	dmnt = dget(dchild);
 	if (d_is_reg(dchild) &&
 	    unlikely(nfsd_mountpoint(dchild, exp))) {
-		status = nfsd_cross_mnt(rqstp, &dmnt, &exp);
+		status = nfsd_cross_mnt(rqstp, &dmnt, &exp, 0);
 		if (status != nfs_ok) {
 			dput(dmnt);
 			exp_put(exp);
@@ -972,28 +976,6 @@ static __be32 nfsd_proc_link(struct svc_rqst *rqstp)
 	fh_put(ffhp);
 	fh_put(tfhp);
 	return rpc_success;
-}
-
-static char *nfsd_symlink_target(const struct xdr_buf *to)
-{
-	char *result;
-
-	result = kmalloc(to->len + 1, GFP_KERNEL);
-	if (!result)
-		return ERR_PTR(-ESERVERFAULT);
-	/* The target can span the receive buffer's head, pages, and tail */
-	if (read_bytes_from_xdr_buf(to, 0, result, to->len)) {
-		kfree(result);
-		return ERR_PTR(-ESERVERFAULT);
-	}
-	result[to->len] = '\0';
-
-	/* The VFS rejects a pathname that contains a NUL byte */
-	if (strlen(result) != to->len) {
-		kfree(result);
-		return ERR_PTR(-EINVAL);
-	}
-	return result;
 }
 
 /**

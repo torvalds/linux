@@ -39,7 +39,6 @@
 #include <net/tls_prot.h>
 #include <net/handshake.h>
 #include <linux/uaccess.h>
-#include <linux/highmem.h>
 #include <asm/ioctls.h>
 #include <linux/key.h>
 
@@ -54,7 +53,6 @@
 #include <trace/events/sock.h>
 #include <trace/events/sunrpc.h>
 
-#include "socklib.h"
 #include "sunrpc.h"
 
 #define RPCDBG_FACILITY	RPCDBG_SVCXPRT
@@ -125,27 +123,13 @@ static void svc_reclassify_socket(struct socket *sock)
 #endif
 
 /**
- * svc_tcp_release_ctxt - Release transport-related resources
+ * svc_sock_release_ctxt - Release transport-related resources
  * @xprt: the transport which owned the context
  * @ctxt: the context from rqstp->rq_xprt_ctxt or dr->xprt_ctxt
  *
  */
-static void svc_tcp_release_ctxt(struct svc_xprt *xprt, void *ctxt)
+static void svc_sock_release_ctxt(struct svc_xprt *xprt, void *ctxt)
 {
-}
-
-/**
- * svc_udp_release_ctxt - Release transport-related resources
- * @xprt: the transport which owned the context
- * @ctxt: the context from rqstp->rq_xprt_ctxt or dr->xprt_ctxt
- *
- */
-static void svc_udp_release_ctxt(struct svc_xprt *xprt, void *ctxt)
-{
-	struct sk_buff *skb = ctxt;
-
-	if (skb)
-		consume_skb(skb);
 }
 
 union svc_pktinfo_u {
@@ -617,7 +601,6 @@ static int svc_udp_recvfrom(struct svc_rqst *rqstp)
 	set_bit(XPT_DATA, &svsk->sk_xprt.xpt_flags); /* there may be more data... */
 
 	len = skb->len;
-	rqstp->rq_arg.len = len;
 	trace_svcsock_udp_recv(&svsk->sk_xprt, len);
 
 	rqstp->rq_prot = IPPROTO_UDP;
@@ -626,29 +609,21 @@ static int svc_udp_recvfrom(struct svc_rqst *rqstp)
 		goto out_cmsg_err;
 	rqstp->rq_daddrlen = svc_addr_len(svc_daddr(rqstp));
 
-	if (skb_is_nonlinear(skb)) {
-		/* we have to copy */
-		local_bh_disable();
-		if (csum_partial_copy_to_xdr(&rqstp->rq_arg, skb))
-			goto out_bh_enable;
-		local_bh_enable();
-		consume_skb(skb);
-	} else {
-		/* we can use it in-place */
-		rqstp->rq_arg.head[0].iov_base = skb->data;
-		rqstp->rq_arg.head[0].iov_len = len;
-		if (skb_checksum_complete(skb))
-			goto out_free;
-		rqstp->rq_xprt_ctxt = skb;
+	if (len > rqstp->rq_arg.head[0].iov_len + rqstp->rq_arg.page_len ||
+	    svc_rqst_arg_iter_init(rqstp, &msg.msg_iter, 0, len)) {
+		trace_svcsock_udp_recv_err(&svsk->sk_xprt, -EMSGSIZE);
+		goto out_free;
 	}
+	if (skb_csum_unnecessary(skb))
+		err = skb_copy_datagram_iter(skb, 0, &msg.msg_iter, len);
+	else
+		err = skb_copy_and_csum_datagram_msg(skb, 0, &msg);
+	if (err)
+		goto out_free;
+	consume_skb(skb);
 
-	rqstp->rq_arg.page_base = 0;
-	if (len <= rqstp->rq_arg.head[0].iov_len) {
-		rqstp->rq_arg.head[0].iov_len = len;
-		rqstp->rq_arg.page_len = 0;
-	} else {
-		rqstp->rq_arg.page_len = len - rqstp->rq_arg.head[0].iov_len;
-	}
+	svc_rqst_arg_flush(rqstp, len);
+	svc_rqst_set_arg_len(rqstp, len);
 
 	if (serv->sv_stats)
 		serv->sv_stats->netudpcnt++;
@@ -667,9 +642,6 @@ out_recv_err:
 out_cmsg_err:
 	net_warn_ratelimited("svc: received unknown control message %d/%d; dropping RPC reply datagram\n",
 			     cmh->cmsg_level, cmh->cmsg_type);
-	goto out_free;
-out_bh_enable:
-	local_bh_enable();
 out_free:
 	kfree_skb(skb);
 out_clear_busy:
@@ -705,9 +677,6 @@ static int svc_udp_sendto(struct svc_rqst *rqstp)
 	};
 	int count;
 	int err;
-
-	svc_udp_release_ctxt(xprt, rqstp->rq_xprt_ctxt);
-	rqstp->rq_xprt_ctxt = NULL;
 
 	svc_set_cmsg_data(rqstp, cmh);
 
@@ -784,7 +753,7 @@ static const struct svc_xprt_ops svc_udp_ops = {
 	.xpo_recvfrom = svc_udp_recvfrom,
 	.xpo_sendto = svc_udp_sendto,
 	.xpo_result_payload = svc_sock_result_payload,
-	.xpo_release_ctxt = svc_udp_release_ctxt,
+	.xpo_release_ctxt = svc_sock_release_ctxt,
 	.xpo_detach = svc_sock_detach,
 	.xpo_free = svc_sock_free,
 	.xpo_has_wspace = svc_udp_has_wspace,
@@ -1066,41 +1035,6 @@ struct svc_tcp_recv_ctx {
 };
 
 /*
- * Nothing reads the message body before the message is complete, and
- * partial receives refill the same pages. Flush once here, after the
- * socket lock is released, rather than once per copy in the actor.
- */
-static void svc_tcp_flush_pages(struct svc_sock *svsk,
-				struct svc_rqst *rqstp)
-{
-	unsigned int pg, pages = DIV_ROUND_UP(svsk->sk_datalen, PAGE_SIZE);
-
-	for (pg = 0; pg < pages; pg++)
-		flush_dcache_page(rqstp->rq_pages[pg]);
-}
-
-/*
- * Mapping the message's unfilled remainder would re-map untouched
- * pages on every call, at a cost that grows with the message rather
- * than with the octets copied.
- */
-static void svc_tcp_recv_iter_init(struct svc_rqst *rqstp,
-				   struct iov_iter *iter, size_t body_off,
-				   size_t len)
-{
-	unsigned int first = body_off >> PAGE_SHIFT;
-	size_t seek = offset_in_page(body_off);
-	unsigned int i, pages = DIV_ROUND_UP(seek + len, PAGE_SIZE);
-
-	for (i = 0; i < pages; i++)
-		bvec_set_page(&rqstp->rq_bvec[i], rqstp->rq_pages[first + i],
-			      PAGE_SIZE, 0);
-
-	iov_iter_bvec(iter, ITER_DEST, rqstp->rq_bvec, pages, seek + len);
-	iov_iter_advance(iter, seek);
-}
-
-/*
  * ->read_sock actor, called under the socket lock. sk_datalen is both
  * the count of body octets received so far and their write offset into
  * rq_pages.
@@ -1158,7 +1092,9 @@ static int svc_tcp_recv_actor(read_descriptor_t *desc, struct sk_buff *skb,
 	if (take) {
 		struct iov_iter iter;
 
-		svc_tcp_recv_iter_init(rqstp, &iter, svsk->sk_datalen, take);
+		if (svc_rqst_arg_iter_init(rqstp, &iter, svsk->sk_datalen,
+					   take))
+			goto toobig;
 		if (skb_copy_datagram_iter(skb, offset, &iter, take))
 			goto fault;
 		svsk->sk_datalen += take;
@@ -1180,6 +1116,10 @@ static int svc_tcp_recv_actor(read_descriptor_t *desc, struct sk_buff *skb,
 
 	return consumed;
 
+toobig:
+	desc->error = -EMSGSIZE;
+	desc->count = 0;
+	return consumed;
 fault:
 	desc->error = -EFAULT;
 	desc->count = 0;
@@ -1275,20 +1215,20 @@ static int svc_tcp_recvfrom(struct svc_rqst *rqstp)
 	if (svsk->sk_datalen < 8)
 		goto err_nuts;
 
-	svc_tcp_flush_pages(svsk, rqstp);
+	/* Nothing reads the message body before the message is
+	 * complete, and partial receives refill the same pages. Flush
+	 * once here, after the socket lock is released, rather than
+	 * once per copy in the actor.
+	 */
+	svc_rqst_arg_flush(rqstp, svsk->sk_datalen);
 
-	rqstp->rq_arg.len = svsk->sk_datalen;
-	rqstp->rq_arg.page_base = 0;
-	if (rqstp->rq_arg.len <= rqstp->rq_arg.head[0].iov_len) {
-		rqstp->rq_arg.head[0].iov_len = rqstp->rq_arg.len;
-		rqstp->rq_arg.page_len = 0;
-	} else
-		rqstp->rq_arg.page_len = rqstp->rq_arg.len - rqstp->rq_arg.head[0].iov_len;
+	if (WARN_ON_ONCE(!svc_rqst_set_arg_len(rqstp, svsk->sk_datalen))) {
+		len = -EMSGSIZE;
+		goto err_nuts;
+	}
 
 	rqstp->rq_xprt_ctxt   = NULL;
 	rqstp->rq_prot	      = IPPROTO_TCP;
-	assign_bit(RQ_LOCAL, &rqstp->rq_flags,
-		   test_bit(XPT_LOCAL, &svsk->sk_xprt.xpt_flags));
 
 	/* Completing one message stops ->read_sock with whatever
 	 * follows still queued, and no path from here re-arms XPT_DATA.
@@ -1402,7 +1342,7 @@ static int svc_tcp_sendto(struct svc_rqst *rqstp)
 					 (u32)xdr->len);
 	int sent;
 
-	svc_tcp_release_ctxt(xprt, rqstp->rq_xprt_ctxt);
+	svc_sock_release_ctxt(xprt, rqstp->rq_xprt_ctxt);
 	rqstp->rq_xprt_ctxt = NULL;
 
 	mutex_lock(&xprt->xpt_mutex);
@@ -1441,7 +1381,7 @@ static const struct svc_xprt_ops svc_tcp_ops = {
 	.xpo_recvfrom = svc_tcp_recvfrom,
 	.xpo_sendto = svc_tcp_sendto,
 	.xpo_result_payload = svc_sock_result_payload,
-	.xpo_release_ctxt = svc_tcp_release_ctxt,
+	.xpo_release_ctxt = svc_sock_release_ctxt,
 	.xpo_detach = svc_tcp_sock_detach,
 	.xpo_free = svc_sock_free,
 	.xpo_has_wspace = svc_tcp_has_wspace,
