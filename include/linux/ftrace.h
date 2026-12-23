@@ -166,7 +166,7 @@ struct ftrace_regs {
  * arch_ftrace_get_regs() where it only returns pt_regs *if* it is fully
  * populated. It should return NULL otherwise.
  */
-static inline struct pt_regs *arch_ftrace_get_regs(struct ftrace_regs *fregs)
+static __always_inline struct pt_regs *arch_ftrace_get_regs(struct ftrace_regs *fregs)
 {
 	return &arch_ftrace_regs(fregs)->regs;
 }
@@ -1298,8 +1298,8 @@ function_graph_enter_regs(unsigned long ret, unsigned long func,
 			  unsigned long frame_pointer, unsigned long *retp,
 			  struct ftrace_regs *fregs);
 
-static inline int function_graph_enter(unsigned long ret, unsigned long func,
-				       unsigned long fp, unsigned long *retp)
+static __always_inline int function_graph_enter(unsigned long ret, unsigned long func,
+						unsigned long fp, unsigned long *retp)
 {
 	return function_graph_enter_regs(ret, func, fp, retp, NULL);
 }
@@ -1334,7 +1334,7 @@ extern void unregister_ftrace_graph(struct fgraph_ops *ops);
  */
 DECLARE_STATIC_KEY_FALSE(kill_ftrace_graph);
 
-static inline bool ftrace_graph_is_dead(void)
+static __always_inline bool ftrace_graph_is_dead(void)
 {
 	return static_branch_unlikely(&kill_ftrace_graph);
 }
