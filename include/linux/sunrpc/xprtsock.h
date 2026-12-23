@@ -31,9 +31,13 @@ struct sock_xprt {
 	 */
 	struct {
 		struct {
-			__be32	fraghdr,
-				xid,
-				calldir;
+			__be32	fraghdr;
+
+			/* the RPC message's XID and call direction */
+			struct_group(rpchdr,
+				__be32	xid;
+				__be32	calldir;
+			);
 		} __attribute__((packed));
 
 		u32		offset,

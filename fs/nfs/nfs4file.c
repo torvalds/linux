@@ -377,6 +377,7 @@ static struct file *__nfs42_ssc_open(struct vfsmount *ss_mnt,
 
 	nfs_file_set_open_context(filep, ctx);
 	put_nfs_open_context(ctx);
+	nfs4_put_state_owner(sp);
 
 	file_ra_state_init(&filep->f_ra, filep->f_mapping->host->i_mapping);
 	res = filep;

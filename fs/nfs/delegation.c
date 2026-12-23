@@ -498,8 +498,7 @@ int nfs_inode_set_delegation(struct inode *inode, const struct cred *cred,
 				__func__, clp->cl_hostname);
 		if (delegation->type == old_delegation->type ||
 		    !(delegation->type & FMODE_WRITE)) {
-			freeme = delegation;
-			delegation = NULL;
+			orphaned = true;
 			goto out;
 		}
 		if (test_and_set_bit(NFS_DELEGATION_RETURNING,

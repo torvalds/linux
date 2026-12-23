@@ -70,7 +70,6 @@ DECLARE_EVENT_CLASS(nfs4_clientid_event,
 			TP_ARGS(clp, error))
 DEFINE_NFS4_CLIENTID_EVENT(nfs4_setclientid);
 DEFINE_NFS4_CLIENTID_EVENT(nfs4_setclientid_confirm);
-DEFINE_NFS4_CLIENTID_EVENT(nfs4_renew);
 DEFINE_NFS4_CLIENTID_EVENT(nfs4_renew_async);
 DEFINE_NFS4_CLIENTID_EVENT(nfs4_exchange_id);
 DEFINE_NFS4_CLIENTID_EVENT(nfs4_create_session);
@@ -1199,49 +1198,6 @@ TRACE_EVENT(nfs4_lookupp,
 		)
 );
 
-TRACE_EVENT(nfs4_rename,
-		TP_PROTO(
-			const struct inode *olddir,
-			const struct qstr *oldname,
-			const struct inode *newdir,
-			const struct qstr *newname,
-			int error
-		),
-
-		TP_ARGS(olddir, oldname, newdir, newname, error),
-
-		TP_STRUCT__entry(
-			__field(dev_t, dev)
-			__field(unsigned long, error)
-			__field(u64, olddir)
-			__string(oldname, oldname->name)
-			__field(u64, newdir)
-			__string(newname, newname->name)
-		),
-
-		TP_fast_assign(
-			__entry->dev = olddir->i_sb->s_dev;
-			__entry->olddir = olddir->i_ino;
-			__entry->newdir = newdir->i_ino;
-			__entry->error = error < 0 ? -error : 0;
-			__assign_str(oldname);
-			__assign_str(newname);
-		),
-
-		TP_printk(
-			"error=%ld (%s) oldname=%02x:%02x:%llu/%s "
-			"newname=%02x:%02x:%llu/%s",
-			-__entry->error,
-			show_nfs4_status(__entry->error),
-			MAJOR(__entry->dev), MINOR(__entry->dev),
-			(unsigned long long)__entry->olddir,
-			__get_str(oldname),
-			MAJOR(__entry->dev), MINOR(__entry->dev),
-			(unsigned long long)__entry->newdir,
-			__get_str(newname)
-		)
-);
-
 DECLARE_EVENT_CLASS(nfs4_inode_event,
 		TP_PROTO(
 			const struct inode *inode,
@@ -1568,6 +1524,55 @@ TRACE_EVENT(nfs4_cb_layoutrecall_file,
 			__entry->fhandle,
 			__entry->stateid_seq, __entry->stateid_hash,
 			__get_str(dstaddr), __entry->changed
+		)
+);
+
+TRACE_DEFINE_ENUM(RETURN_FSID);
+TRACE_DEFINE_ENUM(RETURN_ALL);
+
+#define show_layoutrecall_type(type) \
+	__print_symbolic(type, \
+		{ RETURN_FSID,	"FSID" }, \
+		{ RETURN_ALL,	"ALL" })
+
+TRACE_EVENT(nfs4_cb_layoutrecall_bulk,
+		TP_PROTO(
+			const struct nfs_client *clp,
+			u32 recall_type,
+			const struct nfs_fsid *fsid,
+			int error
+		),
+
+		TP_ARGS(clp, recall_type, fsid, error),
+
+		TP_STRUCT__entry(
+			__field(unsigned long, error)
+			__field(u32, recall_type)
+			__field(u64, fsid_major)
+			__field(u64, fsid_minor)
+			__string(dstaddr, clp ? clp->cl_hostname : "unknown")
+		),
+
+		TP_fast_assign(
+			__entry->error = error < 0 ? -error : 0;
+			__entry->recall_type = recall_type;
+			if (recall_type == RETURN_FSID) {
+				__entry->fsid_major = fsid->major;
+				__entry->fsid_minor = fsid->minor;
+			} else {
+				__entry->fsid_major = 0;
+				__entry->fsid_minor = 0;
+			}
+			__assign_str(dstaddr);
+		),
+
+		TP_printk(
+			"error=%ld (%s) type=%s fsid=%llx:%llx dstaddr=%s",
+			-__entry->error,
+			show_nfs4_status(__entry->error),
+			show_layoutrecall_type(__entry->recall_type),
+			__entry->fsid_major, __entry->fsid_minor,
+			__get_str(dstaddr)
 		)
 );
 
@@ -1982,10 +1987,37 @@ TRACE_DEFINE_ENUM(PNFS_UPDATE_LAYOUT_EXIT);
 		{ PNFS_UPDATE_LAYOUT_FOUND_CACHED, "found cached" },	\
 		{ PNFS_UPDATE_LAYOUT_RETURN, "layoutreturn" },		\
 		{ PNFS_UPDATE_LAYOUT_BLOCKED, "layouts blocked" },	\
+		{ PNFS_UPDATE_LAYOUT_DRAIN, "draining" },		\
 		{ PNFS_UPDATE_LAYOUT_INVALID_OPEN, "invalid open" },	\
 		{ PNFS_UPDATE_LAYOUT_RETRY, "retrying" },	\
 		{ PNFS_UPDATE_LAYOUT_SEND_LAYOUTGET, "sent layoutget" }, \
 		{ PNFS_UPDATE_LAYOUT_EXIT, "exit" })
+
+TRACE_DEFINE_ENUM(NFS_LAYOUT_RO_FAILED);
+TRACE_DEFINE_ENUM(NFS_LAYOUT_RW_FAILED);
+TRACE_DEFINE_ENUM(NFS_LAYOUT_BULK_RECALL);
+TRACE_DEFINE_ENUM(NFS_LAYOUT_RETURN);
+TRACE_DEFINE_ENUM(NFS_LAYOUT_RETURN_LOCK);
+TRACE_DEFINE_ENUM(NFS_LAYOUT_RETURN_REQUESTED);
+TRACE_DEFINE_ENUM(NFS_LAYOUT_INVALID_STID);
+TRACE_DEFINE_ENUM(NFS_LAYOUT_FIRST_LAYOUTGET);
+TRACE_DEFINE_ENUM(NFS_LAYOUT_INODE_FREEING);
+TRACE_DEFINE_ENUM(NFS_LAYOUT_HASHED);
+TRACE_DEFINE_ENUM(NFS_LAYOUT_DRAIN);
+
+#define show_pnfs_layout_flags(flags)					\
+	__print_flags(flags, "|",					\
+		{ BIT(NFS_LAYOUT_RO_FAILED), "RO_FAILED" },		\
+		{ BIT(NFS_LAYOUT_RW_FAILED), "RW_FAILED" },		\
+		{ BIT(NFS_LAYOUT_BULK_RECALL), "BULK_RECALL" },		\
+		{ BIT(NFS_LAYOUT_RETURN), "RETURN" },			\
+		{ BIT(NFS_LAYOUT_RETURN_LOCK), "RETURN_LOCK" },		\
+		{ BIT(NFS_LAYOUT_RETURN_REQUESTED), "RETURN_REQUESTED" }, \
+		{ BIT(NFS_LAYOUT_INVALID_STID), "INVALID_STID" },	\
+		{ BIT(NFS_LAYOUT_FIRST_LAYOUTGET), "FIRST_LAYOUTGET" },	\
+		{ BIT(NFS_LAYOUT_INODE_FREEING), "INODE_FREEING" },	\
+		{ BIT(NFS_LAYOUT_HASHED), "HASHED" },			\
+		{ BIT(NFS_LAYOUT_DRAIN), "DRAIN" })
 
 TRACE_EVENT(pnfs_update_layout,
 		TP_PROTO(struct inode *inode,
@@ -2006,6 +2038,8 @@ TRACE_EVENT(pnfs_update_layout,
 			__field(enum pnfs_iomode, iomode)
 			__field(int, layoutstateid_seq)
 			__field(u32, layoutstateid_hash)
+			__field(unsigned long, layoutflags)
+			__field(int, outstanding)
 			__field(long, lseg)
 			__field(enum pnfs_update_layout_reason, reason)
 		),
@@ -2017,6 +2051,14 @@ TRACE_EVENT(pnfs_update_layout,
 			__entry->count = count;
 			__entry->iomode = iomode;
 			__entry->reason = reason;
+			if (lo != NULL) {
+				__entry->layoutflags = lo->plh_flags;
+				__entry->outstanding =
+				atomic_read(&lo->plh_outstanding);
+			} else {
+				__entry->layoutflags = 0;
+				__entry->outstanding = 0;
+			}
 			if (lo != NULL && pnfs_layout_is_valid(lo)) {
 				__entry->layoutstateid_seq =
 				be32_to_cpu(lo->plh_stateid.seqid);
@@ -2031,7 +2073,8 @@ TRACE_EVENT(pnfs_update_layout,
 		TP_printk(
 			"fileid=%02x:%02x:%llu fhandle=0x%08x "
 			"iomode=%s pos=%llu count=%llu "
-			"layoutstateid=%d:0x%08x lseg=0x%lx (%s)",
+			"layoutstateid=%d:0x%08x layoutflags=%s "
+			"outstanding=%d lseg=0x%lx (%s)",
 			MAJOR(__entry->dev), MINOR(__entry->dev),
 			(unsigned long long)__entry->fileid,
 			__entry->fhandle,
@@ -2039,6 +2082,8 @@ TRACE_EVENT(pnfs_update_layout,
 			(unsigned long long)__entry->pos,
 			(unsigned long long)__entry->count,
 			__entry->layoutstateid_seq, __entry->layoutstateid_hash,
+			show_pnfs_layout_flags(__entry->layoutflags),
+			__entry->outstanding,
 			__entry->lseg,
 			show_pnfs_update_layout_reason(__entry->reason)
 		)

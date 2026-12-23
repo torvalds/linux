@@ -456,6 +456,9 @@ static void nfs_show_mount_options(struct seq_file *m, struct nfs_server *nfss,
 		else
 			seq_puts(m, nfs_infop->nostr);
 	}
+	if ((nfss->flags & (NFS_MOUNT_SOFTERR | NFS_MOUNT_SOFTREVAL)) ==
+	    NFS_MOUNT_SOFTERR)
+		seq_puts(m, ",nosoftreval");
 	rcu_read_lock();
 	seq_printf(m, ",proto=%s",
 		   rpc_peeraddr2str(nfss->client, RPC_DISPLAY_NETID));

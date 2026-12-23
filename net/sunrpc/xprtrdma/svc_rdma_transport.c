@@ -43,6 +43,7 @@
  */
 
 #include <linux/interrupt.h>
+#include <linux/kref.h>
 #include <linux/module.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -416,14 +417,33 @@ static struct svc_xprt *svc_rdma_create(struct svc_serv *serv,
 	return &cma_xprt->sc_xprt;
 }
 
-static void svc_rdma_xprt_done(struct rpcrdma_notification *rn)
+/* Run outside rpcrdma_device_mutex: close and the final put can unregister. */
+static void svc_rdma_xprt_close(void *data)
+{
+	struct svc_xprt *xprt = data;
+	struct svcxprt_rdma *rdma = container_of(xprt, struct svcxprt_rdma,
+						 sc_xprt);
+
+	/* Idle transports must close even if a pool loses its last worker. */
+	svc_xprt_close(xprt);
+	wake_up_all(&rdma->sc_sq_ticket_wait);
+	wake_up_all(&rdma->sc_send_wait);
+	svc_xprt_put(xprt);
+}
+
+static void svc_rdma_xprt_done(struct rpcrdma_notification *rn,
+			       struct rpcrdma_notification_release *release)
 {
 	struct svcxprt_rdma *rdma = container_of(rn, struct svcxprt_rdma,
 						 sc_rn);
 	struct rdma_cm_id *id = rdma->sc_cm_id;
 
 	trace_svcrdma_device_removal(id);
-	svc_xprt_close(&rdma->sc_xprt);
+	/* A zero refcount means svc_rdma_free() is already unregistering. */
+	if (!kref_get_unless_zero(&rdma->sc_xprt.xpt_ref))
+		return;
+	release->release = svc_rdma_xprt_close;
+	release->data = &rdma->sc_xprt;
 }
 
 /*

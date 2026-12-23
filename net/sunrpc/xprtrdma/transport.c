@@ -232,8 +232,8 @@ xprt_rdma_connect_worker(struct work_struct *work)
 		current->flags |= PF_MEMALLOC;
 	rc = rpcrdma_xprt_connect(r_xprt);
 	xprt_clear_connecting(xprt);
+	xprt->connect_cookie++;
 	if (!rc) {
-		xprt->connect_cookie++;
 		xprt->stat.connect_count++;
 		xprt->stat.connect_time += (long)jiffies -
 					   xprt->stat.connect_start;
@@ -241,8 +241,11 @@ xprt_rdma_connect_worker(struct work_struct *work)
 		rc = -EAGAIN;
 	} else
 		rpcrdma_xprt_disconnect(r_xprt);
-	xprt_unlock_connect(xprt, r_xprt);
+	/* Wake waiters before unlocking, so that a task which records the
+	 * new connect_cookie cannot receive this attempt's result.
+	 */
 	xprt_wake_pending_tasks(xprt, rc);
+	xprt_unlock_connect(xprt, r_xprt);
 	current_restore_flags(pflags, PF_MEMALLOC);
 }
 

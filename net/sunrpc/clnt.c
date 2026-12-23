@@ -32,6 +32,8 @@
 #include <linux/in.h>
 #include <linux/in6.h>
 #include <linux/un.h>
+#include <linux/suspend.h>
+#include <net/net_namespace.h>
 
 #include <linux/sunrpc/clnt.h>
 #include <linux/sunrpc/addr.h>
@@ -303,6 +305,7 @@ static int rpc_client_register(struct rpc_clnt *clnt,
 	};
 	struct rpc_auth *auth;
 	struct net *net = rpc_net_ns(clnt);
+	struct sunrpc_net *sn = net_generic(net, sunrpc_net_id);
 	struct super_block *pipefs_sb;
 	int err;
 
@@ -328,12 +331,20 @@ static int rpc_client_register(struct rpc_clnt *clnt,
 	}
 	return 0;
 err_auth:
-	pipefs_sb = rpc_get_sb_net(net);
+	/*
+	 * Hold pipefs_sb_lock across both steps, whether or not pipefs is
+	 * mounted, so that no mount or umount notification can run between
+	 * taking the client off the list and removing its directory.
+	 */
+	mutex_lock(&sn->pipefs_sb_lock);
 	rpc_unregister_client(clnt);
 	__rpc_clnt_remove_pipedir(clnt);
+	mutex_unlock(&sn->pipefs_sb_lock);
+	goto out_destroy;
 out:
 	if (pipefs_sb)
 		rpc_put_sb_net(net);
+out_destroy:
 	rpc_sysfs_client_destroy(clnt);
 	rpc_clnt_debugfs_unregister(clnt);
 	return err;
@@ -419,7 +430,6 @@ static struct rpc_clnt * rpc_new_client(const struct rpc_create_args *args,
 	}
 
 	rpc_clnt_set_transport(clnt, xprt, timeout);
-	xprt->main = true;
 	xprt_iter_init(&clnt->cl_xpi, xps);
 	xprt_switch_put(xps);
 
@@ -880,6 +890,65 @@ int rpc_clnt_iterate_for_each_xprt(struct rpc_clnt *clnt,
 	return ret;
 }
 EXPORT_SYMBOL_GPL(rpc_clnt_iterate_for_each_xprt);
+
+/*
+ * TCP may have acknowledged data from the server after the hibernation
+ * snapshot was taken, which the restored kernel has never seen. Disconnect
+ * every client transport after resume, so that outstanding requests are
+ * retransmitted on a new connection.
+ *
+ * Each transport on a switch's list holds a reference that is dropped only
+ * after it is removed under xps_lock, and xprt_force_disconnect() does not
+ * sleep.
+ */
+static int rpc_pm_notify(struct notifier_block *nb, unsigned long action,
+			 void *data)
+{
+	struct net *net;
+
+	if (action != PM_POST_HIBERNATION)
+		return NOTIFY_DONE;
+
+	down_read(&net_rwsem);
+	for_each_net(net) {
+		struct sunrpc_net *sn = net_generic(net, sunrpc_net_id);
+		struct rpc_clnt *clnt;
+
+		spin_lock(&sn->rpc_client_lock);
+		rcu_read_lock();
+		list_for_each_entry(clnt, &sn->all_clients, cl_clients) {
+			struct rpc_xprt_switch *xps;
+			struct rpc_xprt *xprt;
+
+			xps = rcu_dereference(clnt->cl_xpi.xpi_xpswitch);
+			if (!xps)
+				continue;
+			spin_lock(&xps->xps_lock);
+			list_for_each_entry(xprt, &xps->xps_xprt_list,
+					    xprt_switch)
+				xprt_force_disconnect(xprt);
+			spin_unlock(&xps->xps_lock);
+		}
+		rcu_read_unlock();
+		spin_unlock(&sn->rpc_client_lock);
+	}
+	up_read(&net_rwsem);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block rpc_pm_nb = {
+	.notifier_call = rpc_pm_notify,
+};
+
+int rpc_pm_notifier_register(void)
+{
+	return register_pm_notifier(&rpc_pm_nb);
+}
+
+void rpc_pm_notifier_unregister(void)
+{
+	unregister_pm_notifier(&rpc_pm_nb);
+}
 
 /*
  * Kill all tasks for the given client.
