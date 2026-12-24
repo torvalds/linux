@@ -6,19 +6,28 @@
 #include <linux/kvm.h>
 #include <linux/kvm_types.h>
 #include <linux/kvm_host.h>
+#include <linux/rcupdate.h>
 #include <linux/cleanup.h>
 #include <linux/fpu.h>
+#include <linux/bitfield.h>
 
 #include <asm/access-regs.h>
+#include <asm/aef.h>
+#include <asm/irq.h>
+#include <asm/nmi.h>
 
 #include <arm64/kvm_emulate.h>
+#include <arm64/esr.h>
 #include <arm64/sysreg.h>
+#include <arm64/sys_regs.h>
 
 #include <gmap.h>
 #include <kvm_mmu.h>
 
 #include "arm.h"
+#include "feature.h"
 #include "handle_exit.h"
+#include "qaaf.h"
 
 #define CREATE_TRACE_POINTS
 #include "trace.h"
@@ -46,7 +55,15 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 		break;
 	case KVM_CAP_IOEVENTFD:
 	case KVM_CAP_PRE_FAULT_MEMORY:
+	case KVM_CAP_ONE_REG:
 		ret = 1;
+		break;
+	case KVM_CAP_ARM_SVE:
+		ret = system_supports_sve();
+		break;
+	case KVM_CAP_ARM_PTRAUTH_ADDRESS:
+	case KVM_CAP_ARM_PTRAUTH_GENERIC:
+		ret = kvm_has_full_ptr_auth();
 		break;
 	default:
 		ret = 0;
@@ -57,9 +74,15 @@ int kvm_vm_ioctl_check_extension(struct kvm *kvm, long ext)
 
 static u64 kvm_max_guest_address(void)
 {
+	u64 mmfr0 = read_sanitised_ftr_reg(SYS_ID_AA64MMFR0_EL1);
+	u64 id_pa_addr;
 	u64 max_addr;
 
+	id_pa_addr = kvm_parange_to_address_sanitized(
+		SYS_FIELD_GET(ID_AA64MMFR0_EL1, PARANGE, mmfr0));
+
 	max_addr = min_t(u64, TASK_SIZE_MAX, sclp.hamax);
+	max_addr = min_t(u64, max_addr, id_pa_addr);
 	max_addr = max_t(u64, max_addr, SZ_1G - 1);
 	return ALIGN_DOWN(max_addr + 1, SZ_1G) - 1;
 }
@@ -132,6 +155,8 @@ int kvm_arch_init_vm(struct kvm *kvm, unsigned long type)
 		goto out_err;
 	kvm->arch.mem_limit = kvm->arch.guest_phys_size;
 
+	kvm->arch.epd = ptff_qagto(0);
+
 	VM_EVENT(kvm, 3, "vm created with type %lu", type);
 	return 0;
 
@@ -189,6 +214,7 @@ int kvm_arch_vcpu_create(struct kvm_vcpu *vcpu)
 	sae_block->mso = 0L;
 	sae_block->msl = vcpu->kvm->arch.mem_limit - 1;
 	sae_block->save_area = virt_to_phys(save_area);
+	sae_block->gpto = vcpu->kvm->arch.epd;
 
 	VM_EVENT(vcpu->kvm, 3,
 		 "create cpu %d at 0x%p, sae block at 0x%p, satellite at 0x%p",
@@ -203,9 +229,16 @@ void kvm_arch_vcpu_postcreate(struct kvm_vcpu *vcpu)
 
 void kvm_arch_vcpu_destroy(struct kvm_vcpu *vcpu)
 {
+	kfree(vcpu->arch.ccsidr);
 	kvm_s390_free_mmu_cache(vcpu->arch.mc);
 
 	VCPU_EVENT(vcpu, 3, "%s", "free cpu");
+}
+
+static void vcpu_set_pauth_traps(struct kvm_vcpu *vcpu)
+{
+	if (vcpu_has_ptrauth(vcpu))
+		vcpu->arch.hcr_el2 |= (HCR_EL2_API | HCR_EL2_APK);
 }
 
 void kvm_arch_vcpu_load(struct kvm_vcpu *vcpu, int cpu)
@@ -214,6 +247,10 @@ void kvm_arch_vcpu_load(struct kvm_vcpu *vcpu, int cpu)
 	vcpu->cpu = cpu;
 
 	lasrm(&vcpu->arch.save_area);
+
+	vcpu->arch.sae_block.gpto = vcpu->kvm->arch.epd;
+
+	vcpu_set_pauth_traps(vcpu);
 }
 
 void kvm_arch_vcpu_put(struct kvm_vcpu *vcpu)
@@ -246,6 +283,14 @@ static unsigned long system_supported_vcpu_features(struct kvm_vcpu *vcpu)
 {
 	unsigned long features = KVM_S390_ARM64_IMPL_FEATURES;
 
+	if (!system_supports_sve())
+		clear_bit(KVM_ARM_VCPU_SVE, &features);
+
+	if (!kvm_has_full_ptr_auth()) {
+		clear_bit(KVM_ARM_VCPU_PTRAUTH_ADDRESS, &features);
+		clear_bit(KVM_ARM_VCPU_PTRAUTH_GENERIC, &features);
+	}
+
 	return features;
 }
 
@@ -257,6 +302,7 @@ bool kvm_arch_vcpu_in_kernel(struct kvm_vcpu *vcpu)
 int kvm_arch_vcpu_run_pid_change(struct kvm_vcpu *vcpu)
 {
 	struct kvm *kvm = vcpu->kvm;
+	int ret;
 
 	if (!kvm_vcpu_initialized(vcpu))
 		return -ENOEXEC;
@@ -266,6 +312,16 @@ int kvm_arch_vcpu_run_pid_change(struct kvm_vcpu *vcpu)
 
 	if (likely(READ_ONCE(vcpu->pid)))
 		return 0;
+
+	ret = kvm_vcpu_finalize_sys_regs(vcpu);
+	if (ret)
+		return ret;
+
+	/*
+	 * This needs to happen after any restriction has been applied
+	 * to the feature set.
+	 */
+	vcpu_reset_hcrx(vcpu);
 
 	scoped_guard(mutex, &kvm->arch.config_lock)
 		set_bit(KVM_ARCH_FLAG_HAS_RAN_ONCE, &kvm->arch.flags);
@@ -354,7 +410,6 @@ static int kvm_arch_vcpu_ioctl_vcpu_init(struct kvm_vcpu *vcpu,
 	int ret;
 
 	sae_block->save_area = virt_to_phys(save_area);
-	save_area->sdo = virt_to_phys(sae_block);
 
 	ret = kvm_vcpu_set_target(vcpu, init);
 	if (ret)
@@ -374,31 +429,56 @@ int kvm_vm_ioctl_irq_line(struct kvm *kvm, struct kvm_irq_level *irq_level,
 	return -EINVAL;
 }
 
-static void adjust_pc(struct kvm_vcpu *vcpu)
+static noinstr void kvm_sae_exit_handler(unsigned long v)
 {
-	if (vcpu_get_flag(vcpu, INCREMENT_PC)) {
-		kvm_skip_instr(vcpu);
-		vcpu_clear_flag(vcpu, INCREMENT_PC);
-	}
+	struct kvm_vcpu *vcpu = (struct kvm_vcpu *)v;
+
+	WRITE_ONCE(vcpu->mode, OUTSIDE_GUEST_MODE);
 }
 
-static noinstr void arm_vcpu_enter_exit(phys_addr_t sae_block)
+static noinstr void
+kvm_sae_backup_mcck_info(void *v, struct mcck_volatile_info *mcck_info)
+{
+	struct kvm_vcpu *vcpu = v;
+
+	vcpu->arch.mcck_info = *mcck_info;
+}
+
+static u64 mci_to_esr(union mci mci)
+{
+	/* for now, as a reasonable approximation, consider any host
+	 * machine check during arm64 guest execution a fatal uncontainable
+	 * event for the arm64 guest.
+	 */
+	return ESR_ELx_AET_UEU | ESR_ELx_FSC_SERROR;
+}
+
+static void reinject_mcck(struct kvm_vcpu *vcpu)
+{
+	struct mcck_volatile_info *mcck;
+	union mci mci;
+	u64 esr;
+
+	mcck = &vcpu->arch.mcck_info;
+	mci.val = mcck->mcic;
+
+	if (!mcck->mcic)
+		return;
+
+	esr = mci_to_esr(mci);
+
+	memset(mcck, 0, sizeof(*mcck));
+
+	kvm_inject_serror_esr(vcpu, esr);
+}
+
+static noinstr void arm_vcpu_enter_exit(struct kvm_sae_block *sae_block,
+					struct kvm_vcpu *vcpu)
 {
 	guest_timing_enter_irqoff();
 	guest_state_enter_irqoff();
 
-	/*
-	 * External interrupts may occur while the SAE instruction is executing
-	 * and must preempt guest execution to maintain responsiveness of the
-	 * host.
-	 *
-	 * As a temporary workaround, run SAE with interrupts enabled so that any
-	 * interrupt is taken via the normal host interrupt path rather than
-	 * being subsumed inside the SAE window.
-	 */
-	raw_local_irq_enable();
-	sae(sae_block);
-	raw_local_irq_disable();
+	sae(virt_to_phys(sae_block), sae_block, vcpu);
 
 	guest_state_exit_irqoff();
 	guest_timing_exit_irqoff();
@@ -451,6 +531,9 @@ int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu)
 		if (ret > 0)
 			ret = check_vcpu_requests(vcpu);
 
+		if (ret > 0)
+			reinject_mcck(vcpu);
+
 		vcpu->arch.sae_block.icptr = 0;
 
 		local_irq_disable();
@@ -472,11 +555,26 @@ int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu)
 
 		trace_kvm_entry(*vcpu_pc(vcpu));
 
-		adjust_pc(vcpu);
+		kvm_adjust_pc(vcpu);
+		vcpu_write_host_sys_reg(vcpu, vcpu->arch.hcr_el2, SYS_HCR_EL2);
+		vcpu_write_host_sys_reg(vcpu, vcpu->arch.hcrx_el2, SYS_HCRX_EL2);
+		vcpu_write_host_sys_reg(vcpu, vcpu->arch.mpidr, SYS_VMPIDR_EL2);
+		_vcpu_write_sys_reg(vcpu, vcpu->arch.ctxt.elr_el1, SYS_ELR_EL1);
+		_vcpu_write_sys_reg(vcpu, vcpu->arch.ctxt.spsr_el1, SYS_SPSR_EL1);
 
-		arm_vcpu_enter_exit(virt_to_phys(&vcpu->arch.sae_block));
+		arm_vcpu_enter_exit(&vcpu->arch.sae_block, vcpu);
 
-		vcpu->mode = OUTSIDE_GUEST_MODE;
+		vcpu->arch.ctxt.elr_el1 = _vcpu_read_sys_reg(vcpu, SYS_ELR_EL1);
+		vcpu->arch.ctxt.spsr_el1 = _vcpu_read_sys_reg(vcpu, SYS_SPSR_EL1);
+
+		/* Cleared by hardware once the guest takes the vSError. */
+		if (vcpu->arch.hcr_el2 & HCR_EL2_VSE) {
+			vcpu->arch.hcr_el2 &= ~HCR_EL2_VSE;
+			vcpu->arch.hcr_el2 |= vcpu_read_host_sys_reg(vcpu, SYS_HCR_EL2) & HCR_EL2_VSE;
+		}
+
+		if (vcpu->mode != OUTSIDE_GUEST_MODE)
+			kvm_sae_exit_handler((unsigned long)vcpu);
 		vcpu->stat.exits++;
 
 		local_irq_enable();
@@ -487,8 +585,9 @@ int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu)
 
 	kvm_sigset_deactivate(vcpu);
 out:
-	if (unlikely(vcpu_get_flag(vcpu, INCREMENT_PC)))
-		adjust_pc(vcpu);
+	if (unlikely(vcpu_get_flag(vcpu, PENDING_EXCEPTION) ||
+		     vcpu_get_flag(vcpu, INCREMENT_PC)))
+		kvm_adjust_pc(vcpu);
 
 	save_vx_regs(vcpu->arch.ctxt.vregs);
 	kernel_fpu_end(&fpu_save, KERNEL_FPC | KERNEL_VXR);
@@ -737,16 +836,66 @@ long kvm_arch_vcpu_unlocked_ioctl(struct file *filp, unsigned int ioctl,
 	return -ENOIOCTLCMD;
 }
 
+static bool __init machine_supports_arm64_kvm(void)
+{
+	if (!sclp.has_aef || !aef_usable()) {
+		pr_info("ARM Execution Facility not available\n");
+		return false;
+	}
+
+	if (!ptff_query(PTFF_QAGTO) || !ptff_query(PTFF_QAGPT)) {
+		pr_err("No ARM time conversion functions available (unexpected machine feature set)\n");
+		return false;
+	}
+	if (!cpu_has_edat2()) {
+		pr_err("No EDAT2 facility available (unexpected machine feature set)\n");
+		return false;
+	}
+
+	return true;
+}
+
+static void unregister_callbacks(void)
+{
+	kvm_s390_arm64_vcpu_exit = NULL;
+	kvm_sae_backup_mci = NULL;
+	/* wait for all possible users of the callback to quiesce */
+	synchronize_rcu();
+}
+
 static int __init kvm_s390_arm64_init(void)
 {
-	if (!sclp.has_aef)
+	int ret;
+
+	if (!machine_supports_arm64_kvm())
 		return -ENODEV;
 
-	return kvm_init(sizeof(struct kvm_vcpu), 0, THIS_MODULE);
+	kvm_init_qaaf();
+
+	ret = kvm_sys_reg_table_init();
+	if (ret) {
+		kvm_info("Error initializing system register tables\n");
+		return ret;
+	}
+
+	kvm_s390_arm64_vcpu_exit = kvm_sae_exit_handler;
+	kvm_sae_backup_mci = kvm_sae_backup_mcck_info;
+
+	/*
+	 *  kvm_init _must_ be the very last thing done, as this exposes
+	 * /dev/kvm_arm64 to userspace, i.e. all infrastructure must be setup!
+	 */
+	ret = kvm_init(sizeof(struct kvm_vcpu), 0, THIS_MODULE);
+	if (ret) {
+		unregister_callbacks();
+		return ret;
+	}
+	return 0;
 }
 
 static __exit void kvm_s390_arm64_exit(void)
 {
+	unregister_callbacks();
 	kvm_exit();
 }
 

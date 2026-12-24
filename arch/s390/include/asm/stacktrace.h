@@ -72,6 +72,9 @@ struct stack_frame {
 		/* SAE stack frame */
 		struct {
 			unsigned long sae_bear;
+			unsigned long sae_block;
+			unsigned long sae_vcpu;
+			unsigned long sae_irq;
 		};
 	};
 	unsigned long gprs[10];

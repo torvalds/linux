@@ -339,18 +339,6 @@ static inline void update_pc(struct kvm_vcpu_arch *arch)
 	arch->pc += 4;
 }
 
-/*
- * kvm_is_ifetch_fault() - Find whether a TLBL exception is due to ifetch fault.
- * @vcpu:	Virtual CPU.
- *
- * Returns:	Whether the TLBL exception was likely due to an instruction
- *		fetch fault rather than a data load fault.
- */
-static inline bool kvm_is_ifetch_fault(struct kvm_vcpu_arch *arch)
-{
-	return arch->pc == arch->badv;
-}
-
 /* Misc */
 static inline void kvm_arch_hardware_unsetup(void) {}
 static inline void kvm_arch_memslots_updated(struct kvm *kvm, u64 gen) {}

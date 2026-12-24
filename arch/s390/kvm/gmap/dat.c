@@ -1297,7 +1297,7 @@ static long __dat_set_cmma_pte(union pte *ptep, gfn_t gfn, gfn_t next, struct da
  *
  * This function sets the CMMA attributes for the given pages. If the input
  * buffer has zero length, no action is taken, otherwise the attributes are
- * set and the mm->context.uses_cmm flag is set.
+ * set.
  *
  * Each byte in @bits contains new values for bits 32-39 of the PGSTE.
  * Currently, only the fields NT and US are applied.

@@ -269,6 +269,11 @@ void s390_handle_mcck(void)
 	}
 }
 
+static __always_inline bool mcck_in_guest(void)
+{
+	return test_cpu_flag(CIF_MCCK_SIE) || test_cpu_flag(CIF_MCCK_SAE);
+}
+
 /**
  * nmi_registers_valid - verify if registers are valid
  * @mci: machine check interruption code
@@ -302,7 +307,7 @@ static bool notrace nmi_registers_valid(union mci mci)
 	 * appropriate actions. The host vector or FPU values have been
 	 * saved by KVM and will be restored by KVM.
 	 */
-	if (!mci.vr && !test_cpu_flag(CIF_MCCK_GUEST))
+	if (!mci.vr && !mcck_in_guest())
 		return false;
 	if (!mci.ar)
 		return false;
@@ -317,15 +322,42 @@ static bool notrace nmi_registers_valid(union mci mci)
 	 * guest. The guest will be notified by KVM code and the guests machine
 	 * check handling must take care of this. The host values are saved by
 	 * KVM and are not affected.
+	 * For SAE, the guest does not use GS, and KVM does not save / restore
+	 * the host values, so they can not be recreated.
 	 */
 	cr2.reg = get_lowcore()->cregs_save_area[2];
-	if (cr2.gse && !mci.gs && !test_cpu_flag(CIF_MCCK_GUEST))
+	if (cr2.gse && !mci.gs && !test_cpu_flag(CIF_MCCK_SIE))
 		return false;
 	if (!mci.ms || !mci.pm || !mci.ia)
 		return false;
 	return true;
 }
 NOKPROBE_SYMBOL(nmi_registers_valid);
+
+void (*kvm_sae_backup_mci)(void *vcpu, struct mcck_volatile_info *mcck_info);
+EXPORT_SYMBOL_FOR_MODULES(kvm_sae_backup_mci, "kvm_arm64");
+
+/*
+ * Backup the arm guest's machine check info to its vCPU
+ * For arm guests the vcpu pointer is stored to the sf during SAE
+ * The handling is forwarded via a callback.
+ */
+static void notrace sae_backup_mci(void *vcpu)
+{
+	struct mcck_volatile_info mcck_backup = { 0 };
+
+	if (!vcpu || !kvm_sae_backup_mci) {
+		/* Something's seriously wrong, stop system. */
+		s390_handle_damage();
+	}
+
+	mcck_backup.mcic = get_lowcore()->mcck_interruption_code & ~MCCK_CODE_NO_GUEST;
+	mcck_backup.ext_damage_code = get_lowcore()->external_damage_code;
+	mcck_backup.failing_storage_address = get_lowcore()->failing_storage_address;
+
+	kvm_sae_backup_mci(vcpu, &mcck_backup);
+}
+NOKPROBE_SYMBOL(sae_backup_mci);
 
 /*
  * Backup the guest's machine check info to its description block
@@ -386,7 +418,7 @@ void notrace s390_do_machine_check(struct pt_regs *regs)
 	 * including Delayed Access Exception into the guest
 	 * instead of damaging the host if they happen in the guest.
 	 */
-	if (mci.pd && !test_cpu_flag(CIF_MCCK_GUEST)) {
+	if (mci.pd && !mcck_in_guest()) {
 		if (mci.b) {
 			/* Processing backup -> verify if we can survive this */
 			u64 z_mcic, o_mcic, t_mcic;
@@ -437,8 +469,18 @@ void notrace s390_do_machine_check(struct pt_regs *regs)
 	 * Backup the machine check's info if it happens when the guest
 	 * is running.
 	 */
-	if (test_cpu_flag(CIF_MCCK_GUEST))
+	if (test_cpu_flag(CIF_MCCK_SIE))
 		s390_backup_mcck_info(regs);
+
+	mcck_dam_code = mci.val & MCIC_SUBCLASS_MASK;
+	/*
+	 * Backup the machine check info for the arm64 guest only if it
+	 * is not a host-only condition, see the CIF_MCCK_SIE handling
+	 * below.
+	 */
+	if (test_cpu_flag(CIF_MCCK_SAE) &&
+	    (mcck_dam_code & MCCK_CODE_NO_GUEST) != mcck_dam_code)
+		sae_backup_mci((void *)regs->sae_vcpu);
 
 	if (mci.cd) {
 		/* Timing facility damage */
@@ -456,7 +498,7 @@ void notrace s390_do_machine_check(struct pt_regs *regs)
 	 * Reinject storage related machine checks into the guest if they
 	 * happen when the guest is running.
 	 */
-	if (!test_cpu_flag(CIF_MCCK_GUEST)) {
+	if (!mcck_in_guest()) {
 		/* Storage error uncorrected */
 		if (mci.se)
 			s390_handle_damage();
@@ -478,18 +520,14 @@ void notrace s390_do_machine_check(struct pt_regs *regs)
 		mcck_pending = 1;
 	}
 
-	/*
-	 * If there are only Channel Report Pending and External Damage
-	 * machine checks, they will not be reinjected into the guest
-	 * because they refer to host conditions only.
-	 */
-	mcck_dam_code = (mci.val & MCIC_SUBCLASS_MASK);
-	if (test_cpu_flag(CIF_MCCK_GUEST) &&
+	if (test_cpu_flag(CIF_MCCK_SIE) &&
+	/* Filter guest relevant machine checks for re-injection */
 	(mcck_dam_code & MCCK_CODE_NO_GUEST) != mcck_dam_code) {
 		/* Set sie return code for host's later handling */
 		((struct stack_frame *)regs->gprs[15])->sie_return = SIE64_RETURN_MCCK;
 	}
-	clear_cpu_flag(CIF_MCCK_GUEST);
+	clear_cpu_flag(CIF_MCCK_SIE);
+	clear_cpu_flag(CIF_MCCK_SAE);
 
 	if (mcck_pending)
 		schedule_mcck_handler();

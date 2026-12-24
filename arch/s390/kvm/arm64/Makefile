@@ -11,12 +11,17 @@ ccflags-y += -I $(src) -I $(objtree)/$(obj) -I$(srctree)/arch/$(SRCARCH)/kvm/gma
 
 kvm-arm64-local := \
 	arm.o \
+	exception.o \
+	feature.o \
 	guest.o \
 	handle_exit.o \
 	inject_fault.o \
 	mmio.o \
 	mmu.o \
-	reset.o
+	qaaf.o \
+	reset.o \
+	spectre.o \
+	sys_regs.o
 
 kvm-arm64-obj := $(kvm-arm64-local)
 kvm-arm64-obj += $(patsubst %.o,%-arm64.o,$(kvm-y))

@@ -75,7 +75,7 @@ static void kvm_reset_dirty_gfn(struct kvm *kvm, u32 slot, u64 offset, u64 mask)
 int kvm_dirty_ring_alloc(struct kvm *kvm, struct kvm_dirty_ring *ring,
 			 int index, u32 size)
 {
-	ring->dirty_gfns = vzalloc(size);
+	ring->dirty_gfns = __vmalloc(size, GFP_KERNEL_ACCOUNT | __GFP_ZERO);
 	if (!ring->dirty_gfns)
 		return -ENOMEM;
 
@@ -95,7 +95,11 @@ static inline void kvm_dirty_gfn_set_invalid(struct kvm_dirty_gfn *gfn)
 
 static inline void kvm_dirty_gfn_set_dirtied(struct kvm_dirty_gfn *gfn)
 {
-	gfn->flags = KVM_DIRTY_GFN_F_DIRTY;
+	/*
+	 * Ensure the entry's data is filled in before the entry is published
+	 * to the userspace program.  There's no paired kernel-side reader.
+	 */
+	smp_store_release(&gfn->flags, KVM_DIRTY_GFN_F_DIRTY);
 }
 
 static inline bool kvm_dirty_gfn_harvested(struct kvm_dirty_gfn *gfn)
@@ -140,13 +144,23 @@ int kvm_dirty_ring_reset(struct kvm *kvm, struct kvm_dirty_ring *ring,
 		if (!kvm_dirty_gfn_harvested(entry))
 			break;
 
+		/*
+		 * Don't reset entries that KVM hasn't pushed, e.g. if userspace
+		 * set the RESET flag on an unused entry. Check the number of
+		 * used entries after checking the flag, so that dirty_index is
+		 * up-to-date for entries that were harvested (pairs with the
+		 * ordering in kvm_dirty_ring_push()).
+		 */
+		if (!kvm_dirty_ring_used(ring))
+			break;
+
 		next_slot = READ_ONCE(entry->slot);
 		next_offset = READ_ONCE(entry->offset);
 
 		/* Update the flags to reflect that this GFN is reset */
 		kvm_dirty_gfn_set_invalid(entry);
 
-		ring->reset_index++;
+		WRITE_ONCE(ring->reset_index, ring->reset_index + 1);
 		(*nr_entries_reset)++;
 
 		if (mask) {
@@ -221,6 +235,13 @@ void kvm_dirty_ring_push(struct kvm_vcpu *vcpu, u32 slot, u64 offset)
 	struct kvm_dirty_ring *ring = &vcpu->dirty_ring;
 	struct kvm_dirty_gfn *entry;
 
+	/*
+	 * Disable preemption while pushing to the ring, as KVM may write to
+	 * guest memory when scheduling out a vCPU, e.g. to mark the vCPU as
+	 * being preempted in steal time.
+	 */
+	guard(preempt)();
+
 	/* It should never get full */
 	WARN_ON_ONCE(kvm_dirty_ring_full(ring));
 
@@ -228,13 +249,16 @@ void kvm_dirty_ring_push(struct kvm_vcpu *vcpu, u32 slot, u64 offset)
 
 	entry->slot = slot;
 	entry->offset = offset;
+
 	/*
-	 * Make sure the data is filled in before we publish this to
-	 * the userspace program.  There's no paired kernel-side reader.
+	 * Bump dirty_index before publishing the entry to userspace (done by
+	 * marking the entry DIRTY), so that kvm_dirty_ring_reset() sees the
+	 * new dirty_index if it sees the entry as harvested.  Note, the ring
+	 * metadata isn't exposed to userspace, i.e. KVM doesn't need to ensure
+	 * the entry is fully prepared before bumping the index.
 	 */
-	smp_wmb();
+	WRITE_ONCE(ring->dirty_index, ring->dirty_index + 1);
 	kvm_dirty_gfn_set_dirtied(entry);
-	ring->dirty_index++;
 	trace_kvm_dirty_ring_push(ring, slot, offset);
 
 	if (kvm_dirty_ring_soft_full(ring))

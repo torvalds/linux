@@ -490,7 +490,8 @@ out_driver:
 	mdev_unregister_driver(&vfio_ccw_mdev_driver);
 out_regions:
 	vfio_ccw_destroy_regions();
-	destroy_workqueue(vfio_ccw_work_q);
+	if (vfio_ccw_work_q)
+		destroy_workqueue(vfio_ccw_work_q);
 	vfio_ccw_debug_exit();
 	return ret;
 }

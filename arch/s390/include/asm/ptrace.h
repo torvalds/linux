@@ -19,6 +19,7 @@
 #define PIF_FTRACE_FULL_REGS		3	/* all register contents valid (ftrace) */
 #define PIF_WARN_TRAP_SKIPPED		4	/* __WARN_trap() was skipped */
 #define PIF_PGM_CHECK			5	/* inside a program check */
+#define PIF_GUEST_SAE			6	/* interrupted SAE guest, regs->sae_vcpu valid */
 
 #define _PIF_SYSCALL			BIT(PIF_SYSCALL)
 #define _PIF_ADDR_PSW_ADJUSTED		BIT(PIF_PSW_ADDR_ADJUSTED)
@@ -26,6 +27,7 @@
 #define _PIF_FTRACE_FULL_REGS		BIT(PIF_FTRACE_FULL_REGS)
 #define _PIF_WARN_TRAP_SKIPPED		BIT(PIF_WARN_TRAP_SKIPPED)
 #define _PIF_PGM_CHECK			BIT(PIF_PGM_CHECK)
+#define _PIF_GUEST_SAE			BIT(PIF_GUEST_SAE)
 
 #define PSW32_MASK_PER		_AC(0x40000000, UL)
 #define PSW32_MASK_DAT		_AC(0x04000000, UL)
@@ -125,6 +127,7 @@ struct pt_regs {
 	union {
 		unsigned long orig_gpr2;
 		unsigned long monitor_code;
+		unsigned long sae_vcpu;
 	};
 	union {
 		struct {

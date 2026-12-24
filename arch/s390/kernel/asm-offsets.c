@@ -32,7 +32,7 @@ int main(void)
 	BLANK();
 	/* thread info offsets */
 	OFFSET(__TI_flags, task_struct, thread_info.flags);
-	OFFSET(__TI_sie, task_struct, thread_info.sie);
+	OFFSET(__TI_guest, task_struct, thread_info.guest);
 	BLANK();
 	/* pt_regs offsets */
 	OFFSET(__PT_PSW, pt_regs, psw);
@@ -54,6 +54,7 @@ int main(void)
 	OFFSET(__PT_R14, pt_regs, gprs[14]);
 	OFFSET(__PT_R15, pt_regs, gprs[15]);
 	OFFSET(__PT_ORIG_GPR2, pt_regs, orig_gpr2);
+	OFFSET(__PT_SAE_VCPU, pt_regs, sae_vcpu);
 	OFFSET(__PT_INT_CODE, pt_regs, int_code);
 	OFFSET(__PT_FLAGS, pt_regs, flags);
 	OFFSET(__PT_LAST_BREAK, pt_regs, last_break);
@@ -71,6 +72,9 @@ int main(void)
 	OFFSET(__SF_SIE_GUEST_ASCE, stack_frame, sie_guest_asce);
 	OFFSET(__SF_SIE_IRQ, stack_frame, sie_irq);
 	OFFSET(__SF_SAE_BEAR, stack_frame, sae_bear);
+	OFFSET(__SF_SAE_BLOCK, stack_frame, sae_block);
+	OFFSET(__SF_SAE_VCPU, stack_frame, sae_vcpu);
+	OFFSET(__SF_SAE_IRQ, stack_frame, sae_irq);
 	DEFINE(STACK_FRAME_OVERHEAD, sizeof(struct stack_frame));
 	BLANK();
 	OFFSET(__SFUSER_BACKCHAIN, stack_frame_user, back_chain);

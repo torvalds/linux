@@ -125,6 +125,8 @@ static inline void kvm_reset_fpsimd(struct kvm_vcpu *vcpu)
 	vcpu->arch.sae_block.fpcr = 0;
 }
 
+void vcpu_reset_hcrx(struct kvm_vcpu *vcpu);
+
 #include <arm64/kvm_emulate-gen.h>
 
 #endif /* __S390_ARM64_KVM_EMULATE_H__ */

@@ -22,6 +22,7 @@
 #define MCCK_CODE_SYSTEM_DAMAGE		BIT(63)
 #define MCCK_CODE_EXT_DAMAGE		BIT(63 - 5)
 #define MCCK_CODE_CP			BIT(63 - 9)
+#define MCCK_CODE_SP_DAMAGE		BIT(63 - 10)
 #define MCCK_CODE_CK			BIT(63 - 11)
 #define MCCK_CODE_STG_ERROR		BIT(63 - 16)
 #define MCCK_CODE_STG_KEY_ERROR		BIT(63 - 18)
@@ -34,7 +35,13 @@
 #define MCCK_CODE_FC_VALID		BIT(63 - 43)
 #define MCCK_CODE_CPU_TIMER_VALID	BIT(63 - 46)
 
-#define MCCK_CODE_NO_GUEST	(MCCK_CODE_CP | MCCK_CODE_EXT_DAMAGE | MCCK_CODE_CK)
+/*
+ * Channel Report Pending, External Damage, Channel Subsystem Damage or
+ * Service-Processor Damage machine checks have no meaning for the guest
+ * and refer to host conditions.
+ */
+#define MCCK_CODE_NO_GUEST	(MCCK_CODE_CP | MCCK_CODE_EXT_DAMAGE | MCCK_CODE_CK | \
+				 MCCK_CODE_SP_DAMAGE)
 
 #ifndef __ASSEMBLER__
 
@@ -77,7 +84,9 @@ union mci {
 		u64 da :  1; /* 34 delayed access exception */
 		u64    :  1; /* 35 */
 		u64 gs :  1; /* 36 guarded storage registers validity */
-		u64    :  5; /* 37-41 */
+		u64    :  1; /* 37 */
+		u64 au :  1; /* 38 Arm unique CPU register validity */
+		u64    :  3; /* 39-41 */
 		u64 pr :  1; /* 42 tod programmable register validity */
 		u64 fc :  1; /* 43 fp control register validity */
 		u64 ap :  1; /* 44 ancillary report */
@@ -100,6 +109,8 @@ struct mcesa {
 
 struct pt_regs;
 
+struct mcck_volatile_info;
+extern void (*kvm_sae_backup_mci)(void *vcpu, struct mcck_volatile_info *mcck_info);
 void nmi_alloc_mcesa_early(u64 *mcesad);
 int nmi_alloc_mcesa(u64 *mcesad);
 void nmi_free_mcesa(u64 *mcesad);

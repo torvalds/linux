@@ -70,6 +70,8 @@ enum interruption_class {
 	NR_ARCH_IRQS
 };
 
+extern void (*kvm_s390_arm64_vcpu_exit)(unsigned long vcpu);
+
 struct irq_stat {
 	unsigned int irqs[NR_ARCH_IRQS];
 };

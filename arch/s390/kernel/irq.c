@@ -142,6 +142,9 @@ static int irq_pending(struct pt_regs *regs)
 	return CC_TRANSFORM(cc);
 }
 
+void (*kvm_s390_arm64_vcpu_exit)(unsigned long vcpu);
+EXPORT_SYMBOL_FOR_MODULES(kvm_s390_arm64_vcpu_exit, "kvm_arm64");
+
 void noinstr do_io_irq(struct pt_regs *regs)
 {
 	struct pt_regs *old_regs;
@@ -162,6 +165,9 @@ void noinstr do_io_irq(struct pt_regs *regs)
 		if (cpu_has_bear())
 			current->thread.last_break = regs->last_break;
 	}
+
+	if (test_pt_regs_flag(regs, PIF_GUEST_SAE))
+		kvm_s390_arm64_vcpu_exit(regs->sae_vcpu);
 
 	if (from_idle)
 		account_idle_time_irq();
@@ -203,6 +209,9 @@ void noinstr do_ext_irq(struct pt_regs *regs)
 		if (cpu_has_bear())
 			current->thread.last_break = regs->last_break;
 	}
+
+	if (test_pt_regs_flag(regs, PIF_GUEST_SAE))
+		kvm_s390_arm64_vcpu_exit(regs->sae_vcpu);
 
 	regs->int_code = get_lowcore()->ext_int_code_addr;
 	regs->int_parm = get_lowcore()->ext_params;

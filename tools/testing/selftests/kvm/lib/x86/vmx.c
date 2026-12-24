@@ -348,6 +348,8 @@ static inline void init_vmcs_host_state(void)
  */
 static inline void init_vmcs_guest_state(void *rip, void *rsp)
 {
+	u64 val;
+
 	vmwrite(GUEST_ES_SELECTOR, vmread(HOST_ES_SELECTOR));
 	vmwrite(GUEST_CS_SELECTOR, vmread(HOST_CS_SELECTOR));
 	vmwrite(GUEST_SS_SELECTOR, vmread(HOST_SS_SELECTOR));
@@ -363,8 +365,8 @@ static inline void init_vmcs_guest_state(void *rip, void *rsp)
 	vmwrite(GUEST_IA32_DEBUGCTL, 0);
 	__vmwrite(GUEST_IA32_PAT, vmread(HOST_IA32_PAT));
 	__vmwrite(GUEST_IA32_EFER, vmread(HOST_IA32_EFER));
-	__vmwrite(GUEST_IA32_PERF_GLOBAL_CTRL,
-		  vmread(HOST_IA32_PERF_GLOBAL_CTRL));
+	if (!__vmread(HOST_IA32_PERF_GLOBAL_CTRL, &val))
+		__vmwrite(GUEST_IA32_PERF_GLOBAL_CTRL, val);
 
 	vmwrite(GUEST_ES_LIMIT, -1);
 	vmwrite(GUEST_CS_LIMIT, -1);
