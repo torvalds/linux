@@ -13,7 +13,7 @@ struct stm32_mux_cfg {
 	u8	shift;
 	u8	width;
 	u8	flags;
-	u32	*table;
+	const u32 *table;
 	u8	ready;
 };
 

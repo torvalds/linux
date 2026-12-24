@@ -540,8 +540,6 @@ static int __prci_register_clocks(struct device *dev, struct __prci_data *pd,
 		pd->hw_clks.hws[i] = &pic->hw;
 	}
 
-	pd->hw_clks.num = i;
-
 	r = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get,
 					&pd->hw_clks);
 	if (r) {
@@ -570,6 +568,8 @@ static int sifive_prci_probe(struct platform_device *pdev)
 	pd = devm_kzalloc_flex(dev, *pd, hw_clks.hws, desc->num_clks);
 	if (!pd)
 		return -ENOMEM;
+
+	pd->hw_clks.num = desc->num_clks;
 
 	pd->va = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(pd->va))

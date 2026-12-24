@@ -33,7 +33,6 @@ enum {
 	P_CAMCC_PLL0_OUT_MAIN,
 	P_CAMCC_PLL0_OUT_ODD,
 	P_CAMCC_PLL1_OUT_EVEN,
-	P_CAMCC_PLL2_OUT_AUX,
 	P_CAMCC_PLL2_OUT_EARLY,
 	P_CAMCC_PLL3_OUT_EVEN,
 	P_CAMCC_PLL4_OUT_EVEN,
@@ -510,13 +509,11 @@ static const struct clk_parent_data camcc_parent_data_0[] = {
 
 static const struct parent_map camcc_parent_map_1[] = {
 	{ P_BI_TCXO, 0 },
-	{ P_CAMCC_PLL2_OUT_AUX, 2 },
 	{ P_CAMCC_PLL2_OUT_EARLY, 5 },
 };
 
 static const struct clk_parent_data camcc_parent_data_1[] = {
 	{ .index = DT_BI_TCXO },
-	{ .hw = &camcc_pll2.clkr.hw },
 	{ .hw = &camcc_pll2.clkr.hw },
 };
 

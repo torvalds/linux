@@ -176,6 +176,7 @@ static const unsigned long cmu_cmu_clk_regs[] __initconst = {
 
 static const struct samsung_pll_rate_table artpec9_pll_audio_rates[] __initconst = {
 	PLL_A9FRACO_RATE(25 * MHZ, 589824000U, 94, 1, 3, 6238440),
+	{ /* sentinel */ }
 };
 
 static const struct samsung_pll_clock cmu_cmu_pll_clks[] __initconst = {
@@ -490,6 +491,7 @@ static const struct samsung_pll_rate_table artpec9_pll_cpucl_rates[] __initconst
 	PLL_35XX_RATE(25 * MHZ, 1400000000U, 56, 1, 0),
 	PLL_35XX_RATE(25 * MHZ, 1100000000U, 44, 1, 0),
 	PLL_35XX_RATE(25 * MHZ,  850000000U, 34, 1, 0),
+	{ /* sentinel */ }
 };
 
 static const struct samsung_pll_clock cmu_cpucl_pll_clks[] __initconst = {
@@ -815,6 +817,7 @@ static const unsigned long cmu_fsys1_clk_regs[] __initconst = {
 
 static const struct samsung_pll_rate_table artpec9_pll_fsys1_rates[] __initconst = {
 	PLL_35XX_RATE(25 * MHZ, 2000000000U, 80, 1, 0),
+	{ /* sentinel */ }
 };
 
 static const struct samsung_pll_clock cmu_fsys1_pll_clks[] __initconst = {

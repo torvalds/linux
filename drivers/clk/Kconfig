@@ -91,6 +91,7 @@ config COMMON_CLK_RP1
 	tristate "Raspberry Pi RP1-based clock support"
 	depends on MISC_RP1 || COMPILE_TEST
 	default MISC_RP1
+	select REGMAP_MMIO
 	help
 	  Enable common clock framework support for Raspberry Pi RP1.
 	  This multi-function device has 3 main PLLs and several clock

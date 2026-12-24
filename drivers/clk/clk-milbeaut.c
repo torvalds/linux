@@ -602,6 +602,7 @@ static struct platform_driver m10v_clk_driver = {
 	.driver = {
 		.name = "m10v-ccu",
 		.of_match_table = m10v_clk_dt_ids,
+		.suppress_bind_attrs = true,
 	},
 };
 builtin_platform_driver(m10v_clk_driver);

@@ -31,6 +31,8 @@ properties:
   compatible:
     items:
       - enum:
+          - airoha,an7583-scu
+          - airoha,an7589-scu
           - airoha,en7523-scu
           - airoha,en7581-scu
           - econet,en751221-scu
@@ -57,12 +59,71 @@ properties:
       available serdes port.
     const: 1
 
+  airoha,chip-scu:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: phandle to the Chip SCU providing the registers required
+      for configuring and read the base clock sources, dividers  and
+      clock gates.
+
+  '#address-cells':
+    const: 1
+
+  '#size-cells':
+    const: 0
+
+patternProperties:
+  '^mdio-bus@[0-9a-f]+$':
+    type: object
+    $ref: /schemas/net/airoha,an7583-mdio.yaml#
+    description: MDIO controller living in the SCU register space.
+
 required:
   - compatible
   - reg
   - '#clock-cells'
 
 allOf:
+  - if:
+      properties:
+        compatible:
+          enum:
+            - airoha,an7583-scu
+            - airoha,an7589-scu
+
+    then:
+      properties:
+        reg:
+          maxItems: 1
+
+      required:
+        - airoha,chip-scu
+        - '#reset-cells'
+
+    else:
+      properties:
+        airoha,chip-scu: false
+        '#address-cells': false
+        '#size-cells': false
+
+      patternProperties:
+        '^mdio-bus@[0-9a-f]+$': false
+
+  - if:
+      properties:
+        compatible:
+          const: airoha,an7583-scu
+    then:
+      required:
+        - '#phy-cells'
+
+  - if:
+      properties:
+        compatible:
+          const: airoha,an7589-scu
+    then:
+      properties:
+        '#phy-cells': false
+
   - if:
       properties:
         compatible:

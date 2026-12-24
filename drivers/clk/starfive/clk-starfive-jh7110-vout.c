@@ -25,7 +25,7 @@
 #define JH7110_VOUTCLK_HDMITX0_PIXELCLK		(JH7110_VOUTCLK_END + 5)
 #define JH7110_VOUTCLK_EXT_END			(JH7110_VOUTCLK_END + 6)
 
-static struct clk_bulk_data jh7110_vout_top_clks[] = {
+static const struct clk_bulk_data jh7110_vout_top_clks[] = {
 	{ .id = "vout_src" },
 	{ .id = "vout_top_ahb" }
 };
@@ -126,8 +126,13 @@ static int jh7110_voutcrg_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->base))
 		return PTR_ERR(priv->base);
 
-	top->top_clks = jh7110_vout_top_clks;
 	top->top_clks_num = ARRAY_SIZE(jh7110_vout_top_clks);
+	top->top_clks = devm_kmemdup_array(priv->dev, jh7110_vout_top_clks,
+					   top->top_clks_num,
+					   sizeof(*top->top_clks), GFP_KERNEL);
+	if (!top->top_clks)
+		return -ENOMEM;
+
 	ret = devm_clk_bulk_get(priv->dev, top->top_clks_num, top->top_clks);
 	if (ret)
 		return dev_err_probe(priv->dev, ret, "failed to get top clocks\n");
@@ -187,7 +192,7 @@ static int jh7110_voutcrg_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_exit;
 
-	ret = jh7110_reset_controller_register(priv, "rst-vo", 4);
+	ret = jh71x0_reset_controller_register(priv, "rst-vo");
 	if (ret)
 		goto err_exit;
 

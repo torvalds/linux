@@ -98,7 +98,7 @@ int stm32_rcc_init(struct device *dev, const struct of_device_id *match_data,
 	return 0;
 }
 
-static u8 stm32_mux_get_parent(void __iomem *base,
+static u8 stm32_mux_get_parent(struct clk_hw *hw, void __iomem *base,
 			       struct clk_stm32_clock_data *data,
 			       u16 mux_id)
 {
@@ -109,7 +109,7 @@ static u8 stm32_mux_get_parent(void __iomem *base,
 	val = readl(base + mux->offset) >> mux->shift;
 	val &= mask;
 
-	return val;
+	return clk_mux_val_to_index(hw, mux->table, 0, val);
 }
 
 static int stm32_mux_set_parent(void __iomem *base,
@@ -120,7 +120,7 @@ static int stm32_mux_set_parent(void __iomem *base,
 
 	u32 mask = BIT(mux->width) - 1;
 	u32 reg = readl(base + mux->offset);
-	u32 val = index << mux->shift;
+	u32 val = clk_mux_index_to_val(mux->table, 0, index) << mux->shift;
 
 	reg &= ~(mask << mux->shift);
 	reg |= val;
@@ -259,7 +259,7 @@ static u8 clk_stm32_mux_get_parent(struct clk_hw *hw)
 {
 	struct clk_stm32_mux *mux = to_clk_stm32_mux(hw);
 
-	return stm32_mux_get_parent(mux->base, mux->clock_data, mux->mux_id);
+	return stm32_mux_get_parent(hw, mux->base, mux->clock_data, mux->mux_id);
 }
 
 static int clk_stm32_mux_set_parent(struct clk_hw *hw, u8 index)
@@ -459,7 +459,8 @@ static u8 clk_stm32_composite_get_parent(struct clk_hw *hw)
 {
 	struct clk_stm32_composite *composite = to_clk_stm32_composite(hw);
 
-	return stm32_mux_get_parent(composite->base, composite->clock_data, composite->mux_id);
+	return stm32_mux_get_parent(hw, composite->base, composite->clock_data,
+				    composite->mux_id);
 }
 
 static int clk_stm32_composite_set_parent(struct clk_hw *hw, u8 index)

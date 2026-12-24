@@ -7434,10 +7434,30 @@ static const struct qcom_reset_map gcc_sc8280xp_resets[] = {
 	[GCC_USB4_1_BCR] = { 0xb8000 },
 	[GCC_USB4_1_DP_PHY_PRIM_BCR] = { 0xb9020 },
 	[GCC_USB4_1_DPPHY_AUX_BCR] = { 0xb9024 },
+	[GCC_USB4_1_MISC_USB4_SYS_BCR] = { .reg = 0xb80f8, .bit = 0 },
+	[GCC_USB4_1_MISC_RX_CLK_0_BCR] = { .reg = 0xb80f8, .bit = 1 },
+	[GCC_USB4_1_MISC_RX_CLK_1_BCR] = { .reg = 0xb80f8, .bit = 2 },
+	[GCC_USB4_1_MISC_USB_PIPE_BCR] = { .reg = 0xb80f8, .bit = 3 },
+	[GCC_USB4_1_MISC_PCIE_PIPE_BCR] = { .reg = 0xb80f8, .bit = 4 },
+	[GCC_USB4_1_MISC_TMU_BCR] = { .reg = 0xb80f8, .bit = 5 },
+	[GCC_USB4_1_MISC_SB_IF_BCR] = { .reg = 0xb80f8, .bit = 6 },
+	[GCC_USB4_1_MISC_HIA_MSTR_BCR] = { .reg = 0xb80f8, .bit = 7 },
+	[GCC_USB4_1_MISC_AHB_BCR] = { .reg = 0xb80f8, .bit = 8 },
+	[GCC_USB4_1_MISC_DP_MAX_PCLK_BCR] = { .reg = 0xb80f8, .bit = 9 },
 	[GCC_USB4_1_PHY_PRIM_BCR] = { 0xb9018 },
 	[GCC_USB4_BCR] = { 0x2a000 },
 	[GCC_USB4_DP_PHY_PRIM_BCR] = { 0x4a008 },
 	[GCC_USB4_DPPHY_AUX_BCR] = { 0x4a00c },
+	[GCC_USB4_MISC_USB4_SYS_BCR] = { .reg = 0x2a188, .bit = 0 },
+	[GCC_USB4_MISC_RX_CLK_0_BCR] = { .reg = 0x2a188, .bit = 1 },
+	[GCC_USB4_MISC_RX_CLK_1_BCR] = { .reg = 0x2a188, .bit = 2 },
+	[GCC_USB4_MISC_USB_PIPE_BCR] = { .reg = 0x2a188, .bit = 3 },
+	[GCC_USB4_MISC_PCIE_PIPE_BCR] = { .reg = 0x2a188, .bit = 4 },
+	[GCC_USB4_MISC_TMU_BCR] = { .reg = 0x2a188, .bit = 5 },
+	[GCC_USB4_MISC_SB_IF_BCR] = { .reg = 0x2a188, .bit = 6 },
+	[GCC_USB4_MISC_HIA_MSTR_BCR] = { .reg = 0x2a188, .bit = 7 },
+	[GCC_USB4_MISC_AHB_BCR] = { .reg = 0x2a188, .bit = 8 },
+	[GCC_USB4_MISC_DP_MAX_PCLK_BCR] = { .reg = 0x2a188, .bit = 9 },
 	[GCC_USB4_PHY_PRIM_BCR] = { 0x4a000 },
 	[GCC_USB4PHY_1_PHY_PRIM_BCR] = { 0xb901c },
 	[GCC_USB4PHY_PHY_PRIM_BCR] = { 0x4a004 },
@@ -7521,11 +7541,18 @@ static const u32 gcc_sc8280xp_critical_cbcrs[] = {
 	0xbb028, /* GCC_DISP1_XO_CLK */
 };
 
+static void clk_sc8280xp_regs_configure(struct device *dev, struct regmap *regmap)
+{
+	qcom_branch_set_force_mem_core(regmap, gcc_usb4_sys_clk, true);
+	qcom_branch_set_force_mem_core(regmap, gcc_usb4_1_sys_clk, true);
+}
+
 static const struct qcom_cc_driver_data gcc_sc8280xp_driver_data = {
 	.clk_cbcrs = gcc_sc8280xp_critical_cbcrs,
 	.num_clk_cbcrs = ARRAY_SIZE(gcc_sc8280xp_critical_cbcrs),
 	.dfs_rcgs = gcc_dfs_clocks,
 	.num_dfs_rcgs = ARRAY_SIZE(gcc_dfs_clocks),
+	.clk_regs_configure = clk_sc8280xp_regs_configure,
 };
 
 static const struct qcom_cc_desc gcc_sc8280xp_desc = {
