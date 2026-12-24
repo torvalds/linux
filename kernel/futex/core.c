@@ -1549,6 +1549,25 @@ static void futex_cleanup_end(struct task_struct *tsk)
 	mutex_unlock(&tsk->futex.exit_mutex);
 }
 
+/* This is safe lockless because all accessed state is thread local */
+static bool futex_exit_required(struct task_struct *tsk)
+{
+	switch (tsk->futex.state) {
+	case FUTEX_STATE_NOMM:
+		WARN_ON_ONCE(!list_empty(&tsk->futex.pi_state_list));
+		return false;
+	case FUTEX_STATE_OK:
+		return !WARN_ON_ONCE(!tsk->mm);
+	case FUTEX_STATE_EXITING:
+	case FUTEX_STATE_DEAD:
+		WARN_ON_ONCE(1);
+		return false;
+	default:
+		WARN_ON_ONCE(1);
+		return false;
+	}
+}
+
 /*
  * Invoked from mm_exit_exec_release() to cleanup the robust lists and pi state
  * of the outgoing task.
@@ -1564,9 +1583,17 @@ static void futex_cleanup_end(struct task_struct *tsk)
  *
  * After the task has switched to the new mm it sets it to
  * FUTEX_STATE_OK again in futex_exec_done().
+ *
+ * This also covers the case of a user mode helper, which starts with no MM and
+ * acquires a MM in exec(). The task's TID is visible to user space before that
+ * point, so user space could attach a PI futex to the task. That's prevented in
+ * attach_to_pi_owner() due to their initial tsk::futex::state == FUTEX_STATE_NOMM.
  */
 void futex_exit_exec_release(struct task_struct *tsk)
 {
+	if (!futex_exit_required(tsk))
+		return;
+
 	futex_cleanup_begin(tsk);
 	futex_cleanup(tsk);
 	futex_cleanup_end(tsk);
@@ -1581,11 +1608,13 @@ void futex_exec_done(struct task_struct *tsk)
 	 * This store does not have to take tsk::futex::exit_mutex because the
 	 * phase where waiters block on it during state FUTEX_STATE_EXITING has
 	 * been finished when futex_cleanup_end() set the state to
-	 * FUTEX_STATE_DEAD.
+	 * FUTEX_STATE_DEAD. The same applies to (user mode helper) tasks which
+	 * started with FUTEX_STATE_NOMM.
 	 *
-	 * This transitions back from FUTEX_STATE_DEAD to FUTEX_STATE_OK. The
-	 * ordering guarantee required here is that the previous store to
-	 * tsk::mm in the calling code cannot be reordered against this store.
+	 * This transitions from FUTEX_STATE_DEAD or FUTEX_STATE_NOMM to
+	 * FUTEX_STATE_OK. The ordering guarantee required here is that the
+	 * previous store to tsk::mm in the calling code cannot be reordered
+	 * against this store.
 	 */
 	guard(raw_spinlock_irq)(&tsk->pi_lock);
 	tsk->futex.state = FUTEX_STATE_OK;

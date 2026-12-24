@@ -508,7 +508,16 @@ static int attach_to_pi_owner(u32 __user *uaddr, u32 uval, union futex_key *key,
 			return -EBUSY;
 		}
 
-		int ret = handle_exit_race(uaddr, uval);
+		int ret;
+		/*
+		 * futex::state is FUTEX_STATE_NOMM when a task starts without a
+		 * MM. Only user mode helpers should reach this point because
+		 * they do not have PF_KTHREAD set.
+		 */
+		if (p->futex.state == FUTEX_STATE_NOMM)
+			ret = -EPERM;
+		else
+			ret = handle_exit_race(uaddr, uval);
 
 		raw_spin_unlock_irq(&p->pi_lock);
 		put_task_struct(p);
