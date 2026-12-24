@@ -21,9 +21,11 @@
 #include <linux/alarmtimer.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
+#include <linux/pm-trace.h>
 #include <linux/posix-timers.h>
 #include <linux/workqueue.h>
 #include <linux/freezer.h>
+#include <linux/suspend.h>
 #include <linux/compat.h>
 #include <linux/module.h>
 #include <linux/time_namespace.h>
@@ -41,6 +43,8 @@
  * @get_ktime:		Function to read the time correlating to the base
  * @get_timespec:	Function to read the namespace time correlating to the base
  * @base_clockid:	clockid for the base
+ * @freezer_expires:	Earliest expiry per alarm type of the clock_nanosleep()
+ *			calls which the freezer interrupted, KTIME_MAX if none
  */
 static struct alarm_base {
 	spinlock_t		lock;
@@ -48,45 +52,41 @@ static struct alarm_base {
 	ktime_t			(*get_ktime)(void);
 	void			(*get_timespec)(struct timespec64 *tp);
 	clockid_t		base_clockid;
+	ktime_t			freezer_expires;
 } alarm_bases[ALARM_NUMTYPE];
 
-#if defined(CONFIG_POSIX_TIMERS) || defined(CONFIG_RTC_CLASS)
-/* freezer information to handle clock_nanosleep triggered wakeups */
-static enum alarmtimer_type freezer_alarmtype;
-static ktime_t freezer_expires;
-static ktime_t freezer_delta;
-static DEFINE_SPINLOCK(freezer_delta_lock);
-#endif
-
 #ifdef CONFIG_RTC_CLASS
-/* rtc timer and device for setting alarm wakeups at suspend */
-static struct rtc_timer		rtctimer;
-static struct rtc_device	*rtcdev;
-static DEFINE_SPINLOCK(rtcdev_lock);
+/**
+ * struct rtc_wakeup - State for waking the system from suspend on alarms
+ * @rtc:	RTC programmed on suspend, NULL if none
+ * @timer:	RTC timer started on suspend
+ * @alarm_dev:	Pointer to the alarmtimer (platform) device
+ */
+struct rtc_wakeup {
+	struct rtc_device	*rtc;
+	struct rtc_timer	timer;
+	struct device		*alarm_dev;
+};
+
+static struct rtc_wakeup wakeup_ctl;
 
 /**
- * alarmtimer_get_rtcdev - Return selected rtcdevice
+ * alarmtimer_has_rtcdev - Check whether an RTC can wake the system for alarms
  *
- * This function returns the rtc device to use for wakealarms.
+ * Return: True when alarmtimer has an RTC to program on suspend
  */
-struct rtc_device *alarmtimer_get_rtcdev(void)
+bool alarmtimer_has_rtcdev(void)
 {
-	struct rtc_device *ret;
-
-	guard(spinlock_irqsave)(&rtcdev_lock);
-	ret = rtcdev;
-
-	return ret;
+	return !!READ_ONCE(wakeup_ctl.rtc);
 }
-EXPORT_SYMBOL_GPL(alarmtimer_get_rtcdev);
+EXPORT_SYMBOL_GPL(alarmtimer_has_rtcdev);
 
 static int alarmtimer_rtc_add_device(struct device *dev)
 {
 	struct rtc_device *rtc = to_rtc_device(dev);
 	struct platform_device *pdev;
-	int ret = 0;
 
-	if (rtcdev)
+	if (wakeup_ctl.rtc)
 		return -EBUSY;
 
 	if (!test_bit(RTC_FEATURE_ALARM, rtc->features))
@@ -96,28 +96,28 @@ static int alarmtimer_rtc_add_device(struct device *dev)
 
 	pdev = platform_device_register_data(dev, "alarmtimer",
 					     PLATFORM_DEVID_AUTO, NULL, 0);
-	if (!IS_ERR(pdev))
-		device_init_wakeup(&pdev->dev, true);
+	if (IS_ERR(pdev))
+		return PTR_ERR(pdev);
 
-	scoped_guard(spinlock_irqsave, &rtcdev_lock) {
-		if (!IS_ERR(pdev) && !rtcdev && try_module_get(rtc->owner)) {
-			rtcdev = rtc;
-			vdso_time_enable_alarmclock();
-			/* hold a reference so it doesn't go away */
-			get_device(dev);
-			pdev = NULL;
-		} else {
-			ret = -1;
-		}
+	if (!try_module_get(rtc->owner)) {
+		platform_device_unregister(pdev);
+		return -1;
 	}
 
-	platform_device_unregister(pdev);
-	return ret;
+	device_init_wakeup(&pdev->dev, true);
+	WRITE_ONCE(wakeup_ctl.rtc, rtc);
+	vdso_time_enable_alarmclock();
+	/* Hold a reference so it doesn't go away */
+	get_device(dev);
+	/* Store it for the PM notifier check */
+	WRITE_ONCE(wakeup_ctl.alarm_dev, &pdev->dev);
+
+	return 0;
 }
 
 static inline void alarmtimer_rtc_timer_init(void)
 {
-	rtc_timer_init(&rtctimer, NULL, NULL);
+	rtc_timer_init(&wakeup_ctl.timer, NULL, NULL);
 }
 
 static struct class_interface alarmtimer_rtc_interface = {
@@ -175,7 +175,6 @@ static void alarmtimer_dequeue(struct alarm_base *base, struct alarm *alarm)
 	alarm->state &= ~ALARMTIMER_STATE_ENQUEUED;
 }
 
-
 /**
  * alarmtimer_fired - Handles alarm hrtimer being fired.
  * @timer: pointer to hrtimer being run
@@ -203,11 +202,71 @@ static enum hrtimer_restart alarmtimer_fired(struct hrtimer *timer)
 ktime_t alarm_expires_remaining(const struct alarm *alarm)
 {
 	struct alarm_base *base = &alarm_bases[alarm->type];
+
 	return ktime_sub(alarm->node.expires, base->get_ktime());
 }
 EXPORT_SYMBOL_GPL(alarm_expires_remaining);
 
 #ifdef CONFIG_RTC_CLASS
+
+#define ALARMTIMER_MIN_SUSPEND_DELTA_NS		(2 * NSEC_PER_SEC)
+#define ALARMTIMER_WAKEUP_MARGIN_MS		100U
+
+static bool alarmtimer_keep_awake(struct device *dev, ktime_t delta)
+{
+	unsigned int timeout_ms = ALARMTIMER_WAKEUP_MARGIN_MS;
+
+	if (ktime_to_ns(delta) >= ALARMTIMER_MIN_SUSPEND_DELTA_NS)
+		return false;
+
+	if (delta > 0)
+		timeout_ms += ktime_to_ms(delta);
+
+	pm_wakeup_event(dev, timeout_ms);
+	return true;
+}
+
+/*
+ * Return the delta to the soonest queued alarm, or KTIME_MAX if none is queued.
+ * expires and type are written only when returning a value < KTIME_MAX.
+ */
+static ktime_t alarmtimer_get_next_delta(ktime_t *expires, int *type)
+{
+	ktime_t min_delta = KTIME_MAX;
+
+	for (int i = 0; i < ALARM_NUMTYPE; i++) {
+		struct alarm_base *base = &alarm_bases[i];
+		ktime_t next_expires = KTIME_MAX;
+		struct timerqueue_node *next;
+		int next_type = i;
+		ktime_t delta;
+
+		scoped_guard(spinlock_irqsave, &base->lock) {
+			next = timerqueue_getnext(&base->timerqueue);
+			if (next)
+				next_expires = next->expires;
+
+			if (base->freezer_expires < next_expires) {
+				next_expires = base->freezer_expires;
+				next_type += ALARM_REALTIME_FREEZER;
+			}
+		}
+
+		if (next_expires == KTIME_MAX)
+			continue;
+
+		delta = ktime_sub(next_expires, base->get_ktime());
+		if (delta < min_delta) {
+			min_delta = delta;
+			if (expires)
+				*expires = next_expires;
+			if (type)
+				*type = next_type;
+		}
+	}
+	return min_delta;
+}
+
 /**
  * alarmtimer_suspend - Suspend time callback
  * @dev: unused
@@ -219,57 +278,38 @@ EXPORT_SYMBOL_GPL(alarm_expires_remaining);
  */
 static int alarmtimer_suspend(struct device *dev)
 {
-	ktime_t min, now, expires;
+	ktime_t delta, expires, now;
 	struct rtc_device *rtc;
 	struct rtc_time tm;
-	int i, ret, type;
+	int ret, type;
 
-	scoped_guard(spinlock_irqsave, &freezer_delta_lock) {
-		min = freezer_delta;
-		expires = freezer_expires;
-		type = freezer_alarmtype;
-		freezer_delta = 0;
-	}
-
-	rtc = alarmtimer_get_rtcdev();
+	rtc = READ_ONCE(wakeup_ctl.rtc);
 	/* If we have no rtcdev, just return */
 	if (!rtc)
 		return 0;
 
-	/* Find the soonest timer to expire */
-	for (i = 0; i < ALARM_NUMTYPE; i++) {
-		struct alarm_base *base = &alarm_bases[i];
-		struct timerqueue_node *next;
-		ktime_t next_expires;
-		ktime_t delta;
-
-		scoped_guard(spinlock_irqsave, &base->lock) {
-			next = timerqueue_getnext(&base->timerqueue);
-			if (next)
-				next_expires = next->expires;
-		}
-		if (!next)
-			continue;
-		delta = ktime_sub(next_expires, base->get_ktime());
-		if (!min || (delta < min)) {
-			expires = next_expires;
-			min = delta;
-			type = i;
-		}
-	}
-	if (min == 0)
+	delta = alarmtimer_get_next_delta(&expires, &type);
+	if (delta == KTIME_MAX)
 		return 0;
 
-	if (ktime_to_ns(min) < 2 * NSEC_PER_SEC) {
-		pm_wakeup_event(dev, 2 * MSEC_PER_SEC);
+	if (alarmtimer_keep_awake(dev, delta))
 		return -EBUSY;
-	}
 
 	trace_alarmtimer_suspend(expires, type);
 
 	/* Setup an rtc timer to fire that far in the future */
-	rtc_timer_cancel(rtc, &rtctimer);
-	rtc_read_time(rtc, &tm);
+	rtc_timer_cancel(rtc, &wakeup_ctl.timer);
+	ret = rtc_read_time(rtc, &tm);
+	/*
+	 * With pm_trace enabled, the CMOS RTC holds trace data instead of
+	 * the time and rtc-cmos refuses to read it. No alarm can be set
+	 * against it, so suspend without the wakeup alarm rather than
+	 * failing every suspend.
+	 */
+	if (ret == -EIO && !pm_trace_rtc_valid()) {
+		pr_warn_once("alarmtimer: RTC holds pm_trace data, alarms will not wake the system\n");
+		return 0;
+	}
 	now = rtc_tm_to_ktime(tm);
 
 	/*
@@ -280,12 +320,12 @@ static int alarmtimer_suspend(struct device *dev)
 	 * the alarmtimer exceeds the time that the rtc device can be programmed
 	 * for.
 	 */
-	min = rtc_bound_alarmtime(rtc, min);
+	delta = rtc_bound_alarmtime(rtc, delta);
 
-	now = ktime_add(now, min);
+	expires = ktime_add(now, delta);
 
 	/* Set alarm, if in the past reject suspend briefly to handle */
-	ret = rtc_timer_start(rtc, &rtctimer, now, 0);
+	ret = rtc_timer_start(rtc, &wakeup_ctl.timer, expires, 0);
 	if (ret < 0)
 		pm_wakeup_event(dev, MSEC_PER_SEC);
 	return ret;
@@ -295,29 +335,52 @@ static int alarmtimer_resume(struct device *dev)
 {
 	struct rtc_device *rtc;
 
-	rtc = alarmtimer_get_rtcdev();
-	if (rtc)
-		rtc_timer_cancel(rtc, &rtctimer);
+	rtc = READ_ONCE(wakeup_ctl.rtc);
+	if (rtc) {
+		rtc_timer_cancel(rtc, &wakeup_ctl.timer);
+		alarmtimer_keep_awake(dev, alarmtimer_get_next_delta(NULL, NULL));
+	}
 	return 0;
+}
+
+static int alarmtimer_pm_notify(struct notifier_block *nb,
+				unsigned long mode, void *unused)
+{
+	struct device *dev;
+
+	if (mode != PM_SUSPEND_PREPARE)
+		return NOTIFY_DONE;
+
+	/* Clear stale freezer expiries. The freezer has not yet run. */
+	for (int i = 0; i < ALARM_NUMTYPE; i++)
+		alarm_bases[i].freezer_expires = KTIME_MAX;
+
+	dev = READ_ONCE(wakeup_ctl.alarm_dev);
+	if (!dev)
+		return NOTIFY_DONE;
+
+	if (alarmtimer_keep_awake(dev, alarmtimer_get_next_delta(NULL, NULL)))
+		return notifier_from_errno(-EBUSY);
+
+	return NOTIFY_DONE;
+}
+
+static void __init alarmtimer_pm_notifier_setup(void)
+{
+	pm_notifier(alarmtimer_pm_notify, 0);
 }
 
 #else
-static int alarmtimer_suspend(struct device *dev)
-{
-	return 0;
-}
-
-static int alarmtimer_resume(struct device *dev)
-{
-	return 0;
-}
+static int alarmtimer_suspend(struct device *dev) { return 0; }
+static int alarmtimer_resume(struct device *dev) { return 0; }
+static inline void alarmtimer_pm_notifier_setup(void) { }
 #endif
 
-static void
-__alarm_init(struct alarm *alarm, enum alarmtimer_type type,
-	     void (*function)(struct alarm *, ktime_t))
+static void __alarm_init(struct alarm *alarm, enum alarmtimer_type type,
+			 void (*function)(struct alarm *, ktime_t))
 {
 	timerqueue_init(&alarm->node);
+	alarm->node.expires = 0;
 	alarm->function = function;
 	alarm->type = type;
 	alarm->state = ALARMTIMER_STATE_INACTIVE;
@@ -353,10 +416,9 @@ bool alarm_start_timer(struct alarm *alarm, ktime_t expires, bool relative)
 	if (relative)
 		expires = ktime_add_safe(expires, base->get_ktime());
 
-	trace_alarmtimer_start(alarm, base->get_ktime());
-
 	guard(spinlock_irqsave)(&base->lock);
 	alarm->node.expires = expires;
+	trace_alarmtimer_start(alarm, base->get_ktime());
 	alarmtimer_enqueue(base, alarm);
 	if (!hrtimer_start_range_ns_user(&alarm->timer, expires, 0, HRTIMER_MODE_ABS)) {
 		alarmtimer_dequeue(base, alarm);
@@ -400,6 +462,7 @@ int alarm_cancel(struct alarm *alarm)
 {
 	for (;;) {
 		int ret = alarm_try_to_cancel(alarm);
+
 		if (ret >= 0)
 			return ret;
 		hrtimer_cancel_wait_running(&alarm->timer);
@@ -452,31 +515,14 @@ EXPORT_SYMBOL_GPL(alarm_forward_now);
 
 static void alarmtimer_freezerset(ktime_t absexp, enum alarmtimer_type type)
 {
-	struct alarm_base *base;
-	ktime_t delta;
-
-	switch(type) {
-	case ALARM_REALTIME:
-		base = &alarm_bases[ALARM_REALTIME];
-		type = ALARM_REALTIME_FREEZER;
-		break;
-	case ALARM_BOOTTIME:
-		base = &alarm_bases[ALARM_BOOTTIME];
-		type = ALARM_BOOTTIME_FREEZER;
-		break;
-	default:
-		WARN_ONCE(1, "Invalid alarm type: %d\n", type);
+	if (WARN_ON_ONCE(type >= ALARM_NUMTYPE))
 		return;
-	}
 
-	delta = ktime_sub(absexp, base->get_ktime());
+	struct alarm_base *base = &alarm_bases[type];
 
-	guard(spinlock_irqsave)(&freezer_delta_lock);
-	if (!freezer_delta || (delta < freezer_delta)) {
-		freezer_delta = delta;
-		freezer_expires = absexp;
-		freezer_alarmtype = type;
-	}
+	guard(spinlock_irq)(&base->lock);
+	if (absexp < base->freezer_expires)
+		base->freezer_expires = absexp;
 }
 
 /**
@@ -601,7 +647,7 @@ static bool alarm_timer_arm(struct k_itimer *timr, ktime_t expires,
  */
 static int alarm_clock_getres(const clockid_t which_clock, struct timespec64 *tp)
 {
-	if (!alarmtimer_get_rtcdev())
+	if (!alarmtimer_has_rtcdev())
 		return -EINVAL;
 
 	tp->tv_sec = 0;
@@ -620,7 +666,7 @@ static int alarm_clock_get_timespec(clockid_t which_clock, struct timespec64 *tp
 {
 	struct alarm_base *base = &alarm_bases[clock2alarm(which_clock)];
 
-	if (!alarmtimer_get_rtcdev())
+	if (!alarmtimer_has_rtcdev())
 		return -EINVAL;
 
 	base->get_timespec(tp);
@@ -638,7 +684,7 @@ static ktime_t alarm_clock_get_ktime(clockid_t which_clock)
 {
 	struct alarm_base *base = &alarm_bases[clock2alarm(which_clock)];
 
-	if (!alarmtimer_get_rtcdev())
+	if (!alarmtimer_has_rtcdev())
 		return -EINVAL;
 
 	return base->get_ktime();
@@ -654,7 +700,7 @@ static int alarm_timer_create(struct k_itimer *new_timer)
 {
 	enum  alarmtimer_type type;
 
-	if (!alarmtimer_get_rtcdev())
+	if (!alarmtimer_has_rtcdev())
 		return -EOPNOTSUPP;
 
 	if (!capable(CAP_WAKE_ALARM))
@@ -714,6 +760,7 @@ static int alarmtimer_do_nsleep(struct alarm *alarm, ktime_t absexp,
 
 	if (freezing(current))
 		alarmtimer_freezerset(absexp, type);
+
 	restart = &current->restart_block;
 	if (restart->nanosleep.type != TT_NONE) {
 		struct timespec64 rmt;
@@ -773,7 +820,7 @@ static int alarm_timer_nsleep(const clockid_t which_clock, int flags,
 	ktime_t exp;
 	int ret;
 
-	if (!alarmtimer_get_rtcdev())
+	if (!alarmtimer_has_rtcdev())
 		return -EOPNOTSUPP;
 
 	if (flags & ~TIMER_ABSTIME)
@@ -829,14 +876,14 @@ const struct k_clock alarm_clock = {
 
 /* Suspend hook structures */
 static const struct dev_pm_ops alarmtimer_pm_ops = {
-	.suspend = alarmtimer_suspend,
-	.resume = alarmtimer_resume,
+	.suspend	= alarmtimer_suspend,
+	.resume		= alarmtimer_resume,
 };
 
 static struct platform_driver alarmtimer_driver = {
 	.driver = {
-		.name = "alarmtimer",
-		.pm = &alarmtimer_pm_ops,
+		.name	= "alarmtimer",
+		.pm	= &alarmtimer_pm_ops,
 	}
 };
 
@@ -854,9 +901,6 @@ static void get_boottime_timespec(struct timespec64 *tp)
  */
 static int __init alarmtimer_init(void)
 {
-	int error;
-	int i;
-
 	alarmtimer_rtc_timer_init();
 
 	/* Initialize alarm bases */
@@ -866,22 +910,23 @@ static int __init alarmtimer_init(void)
 	alarm_bases[ALARM_BOOTTIME].base_clockid = CLOCK_BOOTTIME;
 	alarm_bases[ALARM_BOOTTIME].get_ktime = &ktime_get_boottime;
 	alarm_bases[ALARM_BOOTTIME].get_timespec = get_boottime_timespec;
-	for (i = 0; i < ALARM_NUMTYPE; i++) {
+	for (int i = 0; i < ALARM_NUMTYPE; i++) {
 		timerqueue_init_head(&alarm_bases[i].timerqueue);
 		spin_lock_init(&alarm_bases[i].lock);
+		alarm_bases[i].freezer_expires = KTIME_MAX;
 	}
 
-	error = alarmtimer_rtc_interface_setup();
+	int error = alarmtimer_rtc_interface_setup();
 	if (error)
 		return error;
 
 	error = platform_driver_register(&alarmtimer_driver);
-	if (error)
-		goto out_if;
+	if (error) {
+		alarmtimer_rtc_interface_remove();
+		return error;
+	}
 
+	alarmtimer_pm_notifier_setup();
 	return 0;
-out_if:
-	alarmtimer_rtc_interface_remove();
-	return error;
 }
 device_initcall(alarmtimer_init);
