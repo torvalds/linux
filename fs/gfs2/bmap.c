@@ -88,6 +88,20 @@ static int gfs2_unstuffer_folio(struct gfs2_inode *ip, struct buffer_head *dibh,
 	return 0;
 }
 
+/* Callers hold i_rw_mutex for write; gfs2_iomap_valid() reads locklessly. */
+static u64 gfs2_update_mapping_seq(struct gfs2_inode *ip)
+{
+	u64 seq = ip->i_mapping_seq + 1;
+
+	WRITE_ONCE(ip->i_mapping_seq, seq);
+	return seq;
+}
+
+static bool gfs2_iomap_valid(struct inode *inode, const struct iomap *iomap)
+{
+	return iomap->validity_cookie == READ_ONCE(GFS2_I(inode)->i_mapping_seq);
+}
+
 static int __gfs2_unstuff_inode(struct gfs2_inode *ip, struct folio *folio)
 {
 	struct inode *inode = &ip->i_inode;
@@ -167,6 +181,8 @@ int gfs2_unstuff_dinode(struct gfs2_inode *ip)
 	if (IS_ERR(folio))
 		goto out;
 	error = __gfs2_unstuff_inode(ip, folio);
+	if (!error)
+		gfs2_update_mapping_seq(ip);
 	folio_unlock(folio);
 	folio_put(folio);
 out:
@@ -780,6 +796,7 @@ static int __gfs2_iomap_alloc(struct inode *inode, struct iomap *iomap,
 	ip->i_height = mp->mp_fheight;
 	gfs2_add_inode_blocks(&ip->i_inode, alloced);
 	gfs2_dinode_out(ip, dibh->b_data);
+	iomap->validity_cookie = gfs2_update_mapping_seq(ip);
 out:
 	up_write(&ip->i_rw_mutex);
 	return ret;
@@ -862,6 +879,7 @@ static int __gfs2_iomap_get(struct inode *inode, loff_t pos, loff_t length,
 		return -EINVAL;
 
 	down_read(&ip->i_rw_mutex);
+	iomap->validity_cookie = READ_ONCE(ip->i_mapping_seq);
 
 	ret = gfs2_meta_inode_buffer(ip, &dibh);
 	if (ret)
@@ -1011,9 +1029,18 @@ static void gfs2_iomap_put_folio(struct inode *inode, loff_t pos,
 	}
 }
 
+/*
+ * gfs2 holds the inode glock of the affected inode across iomap operations.
+ * This prevents mappings from being invalidated, so .iomap_valid doesn't need
+ * to be wired up here.
+ *
+ * The one exception is writeback; see gfs2_writeback_range() for that.
+ */
+
 const struct iomap_write_ops gfs2_iomap_write_ops = {
 	.get_folio = gfs2_iomap_get_folio,
 	.put_folio = gfs2_iomap_put_folio,
+	/* .iomap_valid = gfs2_iomap_valid, */
 };
 
 static int gfs2_iomap_begin_write(struct inode *inode, loff_t pos,
@@ -1627,6 +1654,7 @@ out_unlock:
 			gfs2_trans_add_meta(gl, dibh);
 			gfs2_dinode_out(ip, dibh->b_data);
 			brelse(dibh);
+			gfs2_update_mapping_seq(ip);
 			up_write(&ip->i_rw_mutex);
 			gfs2_trans_end(sdp);
 			buf_in_tr = false;
@@ -1981,12 +2009,20 @@ static int punch_hole(struct gfs2_inode *ip, u64 offset, u64 length)
 		}
 	}
 
+out:
 	if (btotal) {
-		if (current->journal_info == NULL) {
-			ret = gfs2_trans_begin(sdp, RES_DINODE + RES_STATFS +
-					       RES_QUOTA, 0);
-			if (ret)
-				goto out;
+		if (current->journal_info) {
+			gfs2_update_mapping_seq(ip);
+		} else {
+			int ret2;
+
+			ret2 = gfs2_trans_begin(sdp, RES_DINODE + RES_STATFS +
+						RES_QUOTA, 0);
+			if (ret2) {
+				if (!ret)
+					ret = ret2;
+				goto out2;
+			}
 			down_write(&ip->i_rw_mutex);
 		}
 		gfs2_statfs_change(sdp, 0, +btotal, 0);
@@ -1994,11 +2030,9 @@ static int punch_hole(struct gfs2_inode *ip, u64 offset, u64 length)
 		inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 		gfs2_trans_add_meta(gl, dibh);
 		gfs2_dinode_out(ip, dibh->b_data);
-		up_write(&ip->i_rw_mutex);
-		gfs2_trans_end(sdp);
 	}
 
-out:
+out2:
 	if (gfs2_holder_initialized(&rd_gh))
 		gfs2_glock_dq_uninit(&rd_gh);
 	if (current->journal_info) {
@@ -2520,7 +2554,8 @@ static ssize_t gfs2_writeback_range(struct iomap_writepage_ctx *wpc,
 		return -EIO;
 
 	if (offset < wpc->iomap.offset ||
-	    offset >= wpc->iomap.offset + wpc->iomap.length) {
+	    offset >= wpc->iomap.offset + wpc->iomap.length ||
+	    !gfs2_iomap_valid(wpc->inode, &wpc->iomap)) {
 		int ret;
 
 		memset(&wpc->iomap, 0, sizeof(wpc->iomap));
