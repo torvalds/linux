@@ -411,6 +411,13 @@ int rds_ib_flush_mr_pool(struct rds_ib_mr_pool *pool,
 
 			prepare_to_wait(&pool->flush_wait, &wait,
 					TASK_UNINTERRUPTIBLE);
+			/*
+			 * Re-check flush_lock after enqueuing so we cannot
+			 * miss an unlock on an exit path that does not add
+			 * to clean_list. Pairs with wq_has_sleeper() below.
+			 */
+			if (mutex_trylock(&pool->flush_lock))
+				break;
 			if (llist_empty(&pool->clean_list))
 				schedule();
 
@@ -476,7 +483,8 @@ int rds_ib_flush_mr_pool(struct rds_ib_mr_pool *pool,
 
 out:
 	mutex_unlock(&pool->flush_lock);
-	if (waitqueue_active(&pool->flush_wait))
+	/* Pairs with prepare_to_wait() in rds_ib_flush_mr_pool(). */
+	if (wq_has_sleeper(&pool->flush_wait))
 		wake_up(&pool->flush_wait);
 out_nolock:
 	return 0;
