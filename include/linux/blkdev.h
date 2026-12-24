@@ -945,11 +945,9 @@ bool blk_zone_plug_bio(struct bio *bio, unsigned int nr_segs);
 static inline unsigned int disk_zone_capacity(struct gendisk *disk,
 					      sector_t sector)
 {
-	sector_t zone_sectors = disk->queue->limits.chunk_sectors;
-
-	if (sector + zone_sectors >= get_capacity(disk))
-		return disk->last_zone_capacity;
-	return disk->zone_capacity;
+	if (disk_zone_no(disk, sector) < disk->nr_zones - 1)
+		return disk->zone_capacity;
+	return disk->last_zone_capacity;
 }
 
 bool disk_zone_is_offline(struct gendisk *disk, sector_t sector);
