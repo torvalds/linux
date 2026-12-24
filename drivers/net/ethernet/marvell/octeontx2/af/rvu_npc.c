@@ -444,7 +444,7 @@ static u64 npc_get_default_entry_action(struct rvu *rvu, struct npc_mcam *mcam,
 	u64 reg;
 
 	/* get ucast entry rule entry index */
-	if (nix_get_nixlf(rvu, pf_func, &nixlf, NULL)) {
+	if (__nix_get_nixlf(rvu, pf_func, &nixlf, NULL)) {
 		dev_err(rvu->dev, "%s: nixlf not attached to pcifunc:0x%x\n",
 			__func__, pf_func);
 		/* Action 0 is drop */
@@ -475,7 +475,7 @@ static u64 npc_get_default_entry_action(struct rvu *rvu, struct npc_mcam *mcam,
 
 static void npc_fixup_vf_rule(struct rvu *rvu, struct npc_mcam *mcam,
 			      int blkaddr, int index, struct mcam_entry *entry,
-			      bool *enable)
+			      bool *enable, bool flow_rule)
 {
 	struct rvu_npc_mcam_rule *rule;
 	u16 owner, target_func;
@@ -500,6 +500,8 @@ static void npc_fixup_vf_rule(struct rvu *rvu, struct npc_mcam *mcam,
 		*enable = false;
 
 	/* fix up not needed for the rules added by user(ntuple filters) */
+	if (flow_rule)
+		return;
 	list_for_each_entry(rule, &mcam->mcam_rules, list) {
 		if (rule->entry == index)
 			return;
@@ -518,7 +520,8 @@ static void npc_fixup_vf_rule(struct rvu *rvu, struct npc_mcam *mcam,
 
 static void npc_config_mcam_entry(struct rvu *rvu, struct npc_mcam *mcam,
 				  int blkaddr, int index, u8 intf,
-				  struct mcam_entry *entry, bool enable)
+				  struct mcam_entry *entry, bool enable,
+				  bool flow_rule)
 {
 	int bank = npc_get_bank(mcam, index);
 	int kw = 0, actbank, actindex;
@@ -576,7 +579,8 @@ static void npc_config_mcam_entry(struct rvu *rvu, struct npc_mcam *mcam,
 
 	/* PF installing VF rule */
 	if (is_npc_intf_rx(intf) && actindex < mcam->bmap_entries)
-		npc_fixup_vf_rule(rvu, mcam, blkaddr, actindex, entry, &enable);
+		npc_fixup_vf_rule(rvu, mcam, blkaddr, actindex, entry, &enable,
+				  flow_rule);
 
 	/* Set 'action' */
 	rvu_write64(rvu, blkaddr,
@@ -3559,9 +3563,9 @@ int rvu_mbox_handler_npc_mcam_read_entry(struct rvu *rvu,
 	return rc;
 }
 
-int rvu_mbox_handler_npc_mcam_write_entry(struct rvu *rvu,
-					  struct npc_mcam_write_entry_req *req,
-					  struct msg_rsp *rsp)
+/* The caller holds rsrc_lock or sets flow_rule to skip the LF lookup */
+int npc_mcam_write_entry(struct rvu *rvu, struct npc_mcam_write_entry_req *req,
+			 bool flow_rule)
 {
 	struct rvu_pfvf *pfvf = rvu_get_pfvf(rvu, req->hdr.pcifunc);
 	struct npc_mcam *mcam = &rvu->hw->mcam;
@@ -3602,7 +3606,7 @@ int rvu_mbox_handler_npc_mcam_write_entry(struct rvu *rvu,
 		nix_intf = req->intf;
 
 	npc_config_mcam_entry(rvu, mcam, blkaddr, req->entry, nix_intf,
-			      &req->entry_data, req->enable_entry);
+			      &req->entry_data, req->enable_entry, flow_rule);
 
 	if (req->set_cntr)
 		npc_map_mcam_entry_and_cntr(rvu, mcam, blkaddr,
@@ -3611,6 +3615,18 @@ int rvu_mbox_handler_npc_mcam_write_entry(struct rvu *rvu,
 	rc = 0;
 exit:
 	mutex_unlock(&mcam->lock);
+	return rc;
+}
+
+int rvu_mbox_handler_npc_mcam_write_entry(struct rvu *rvu,
+					  struct npc_mcam_write_entry_req *req,
+					  struct msg_rsp *rsp)
+{
+	int rc;
+
+	mutex_lock(&rvu->rsrc_lock);
+	rc = npc_mcam_write_entry(rvu, req, false);
+	mutex_unlock(&rvu->rsrc_lock);
 	return rc;
 }
 
@@ -4048,6 +4064,9 @@ int rvu_mbox_handler_npc_mcam_alloc_and_write_entry(struct rvu *rvu,
 	if (!is_npc_interface_valid(rvu, req->intf))
 		return NPC_MCAM_INVALID_REQ;
 
+	/* No detach of the requester between the allocation and the write */
+	mutex_lock(&rvu->rsrc_lock);
+
 	/* Try to allocate a MCAM entry */
 	entry_req.hdr.pcifunc = req->hdr.pcifunc;
 	entry_req.contig = true;
@@ -4058,10 +4077,12 @@ int rvu_mbox_handler_npc_mcam_alloc_and_write_entry(struct rvu *rvu,
 	rc = rvu_mbox_handler_npc_mcam_alloc_entry(rvu,
 						   &entry_req, &entry_rsp);
 	if (rc)
-		return rc;
+		goto unlock;
 
-	if (!entry_rsp.count)
-		return NPC_MCAM_ALLOC_FAILED;
+	if (!entry_rsp.count) {
+		rc = NPC_MCAM_ALLOC_FAILED;
+		goto unlock;
+	}
 
 	entry = entry_rsp.entry;
 
@@ -4080,7 +4101,7 @@ int rvu_mbox_handler_npc_mcam_alloc_and_write_entry(struct rvu *rvu,
 		mcam->entry2pfvf_map[entry] = NPC_MCAM_INVALID_MAP;
 		npc_mcam_clear_bit(mcam, entry);
 		mutex_unlock(&mcam->lock);
-		return rc;
+		goto unlock;
 	}
 
 	cntr = cntr_rsp.cntr;
@@ -4094,7 +4115,7 @@ write_entry:
 		nix_intf = pfvf->nix_rx_intf;
 
 	npc_config_mcam_entry(rvu, mcam, blkaddr, entry, nix_intf,
-			      &req->entry_data, req->enable_entry);
+			      &req->entry_data, req->enable_entry, false);
 
 	if (req->alloc_cntr)
 		npc_map_mcam_entry_and_cntr(rvu, mcam, blkaddr, entry, cntr);
@@ -4102,8 +4123,10 @@ write_entry:
 
 	rsp->entry = entry;
 	rsp->cntr = cntr;
-
-	return 0;
+	rc = 0;
+unlock:
+	mutex_unlock(&rvu->rsrc_lock);
+	return rc;
 }
 
 #define GET_KEX_CFG(intf) \
@@ -4353,31 +4376,31 @@ int rvu_mbox_handler_npc_read_base_steer_rule(struct rvu *rvu,
 	}
 
 	/* Find the pkt steering rule installed by PF to this VF */
+	mutex_lock(&rvu->rsrc_lock);
 	mutex_lock(&mcam->lock);
 	for (index = 0; index < mcam->bmap_entries; index++) {
 		if (mcam->entry2target_pffunc[index] == pcifunc)
 			goto read_entry;
 	}
 
-	rc = nix_get_nixlf(rvu, pcifunc, &nixlf, NULL);
-	if (rc < 0) {
-		mutex_unlock(&mcam->lock);
-		goto out;
-	}
+	rc = __nix_get_nixlf(rvu, pcifunc, &nixlf, NULL);
+	if (rc < 0)
+		goto unlock;
 	/* Read the default ucast entry if there is no pkt steering rule */
 	index = npc_get_nixlf_mcam_index(mcam, pcifunc, nixlf,
 					 NIXLF_UCAST_ENTRY);
 	if (index < 0) {
-		mutex_unlock(&mcam->lock);
 		rc = NIX_AF_ERR_AF_LF_INVALID;
-		goto out;
+		goto unlock;
 	}
 
 read_entry:
 	/* Read the mcam entry */
 	npc_read_mcam_entry(rvu, mcam, blkaddr, index, &rsp->entry, &intf,
 			    &enable);
+unlock:
 	mutex_unlock(&mcam->lock);
+	mutex_unlock(&rvu->rsrc_lock);
 out:
 	return rc;
 }

@@ -1528,7 +1528,7 @@ find_rule:
 			rvu_mcam_remove_counter_from_rule(rvu, owner, rule);
 
 		/* AF owns the default rules so change the owner just to relax
-		 * the checks in rvu_mbox_handler_npc_mcam_write_entry
+		 * the checks in npc_mcam_write_entry
 		 */
 		if (req->default_rule)
 			write_req.hdr.pcifunc = 0;
@@ -1615,8 +1615,7 @@ update_rule:
 								  &cn20k_wreq,
 								  &write_rsp);
 	else
-		err = rvu_mbox_handler_npc_mcam_write_entry(rvu, &write_req,
-							    &write_rsp);
+		err = npc_mcam_write_entry(rvu, &write_req, true);
 
 	if (err) {
 		rvu_mcam_remove_counter_from_rule(rvu, owner, rule);
@@ -2028,8 +2027,7 @@ static int npc_update_dmac_value(struct rvu *rvu, int npcblkaddr,
 		write_req.hdr.pcifunc = rule->owner;
 		write_req.entry = rule->entry;
 		write_req.intf = pfvf->nix_rx_intf;
-		err = rvu_mbox_handler_npc_mcam_write_entry(rvu, &write_req,
-							    &rsp);
+		err = npc_mcam_write_entry(rvu, &write_req, true);
 	}
 	mutex_lock(&mcam->lock);
 
@@ -2221,7 +2219,7 @@ int npc_install_mcam_drop_rule(struct rvu *rvu, int mcam_idx, u16 *counter_idx,
 	req.cntr = cntr_rsp.cntr;
 	req.entry = mcam_idx;
 
-	err = rvu_mbox_handler_npc_mcam_write_entry(rvu, &req, &rsp);
+	err = npc_mcam_write_entry(rvu, &req, true);
 	if (err) {
 		dev_err(rvu->dev,
 			"%s: Installation of single drop on non hit rule at %d failed\n",
