@@ -6,6 +6,7 @@
 
 #include <linux/bitmap.h>
 #include <linux/bpf.h>
+#include <linux/cpu.h>
 #include <linux/cpumask.h>
 #include <linux/etherdevice.h>
 #include <linux/filter.h>
@@ -502,12 +503,25 @@ static void gve_free_notify_blocks(struct gve_priv *priv)
 	priv->msix_vectors = NULL;
 }
 
-static const struct cpumask *gve_get_node_mask(struct gve_priv *priv)
+/* Caller must hold cpus_read_lock(). */
+static unsigned int gve_get_numa_cpu(struct gve_priv *priv, unsigned int idx)
 {
-	if (priv->numa_node == NUMA_NO_NODE)
-		return cpu_all_mask;
+	const struct cpumask *node_mask;
+	unsigned int num_node_cpus = 0;
+	unsigned int cpu;
+
+	if (priv->numa_node != NUMA_NO_NODE) {
+		node_mask = cpumask_of_node(priv->numa_node);
+		num_node_cpus = cpumask_weight_and(node_mask, cpu_online_mask);
+	}
+
+	if (num_node_cpus)
+		cpu = cpumask_nth_and(idx % num_node_cpus, node_mask,
+				      cpu_online_mask);
 	else
-		return cpumask_of_node(priv->numa_node);
+		cpu = cpumask_nth(idx % num_online_cpus(), cpu_online_mask);
+
+	return cpu;
 }
 
 static int gve_alloc_notify_blocks(struct gve_priv *priv)
@@ -592,10 +606,8 @@ static void gve_teardown_notify_blocks(struct gve_priv *priv)
 static int gve_setup_notify_blocks(struct gve_priv *priv)
 {
 	const struct gve_ctrl_ops *ops = priv->ctrl_ops;
-	const struct cpumask *node_mask;
-	unsigned int cur_cpu;
-	int i;
 	int err;
+	int i;
 
 	/* Setup Management Vector */
 	err = ops->setup_mgmt_irq(priv);
@@ -605,8 +617,6 @@ static int gve_setup_notify_blocks(struct gve_priv *priv)
 		return err;
 	}
 
-	node_mask = gve_get_node_mask(priv);
-	cur_cpu = cpumask_first(node_mask);
 	for (i = 0; i < priv->num_ntfy_blks; i++) {
 		struct gve_notify_block *block = &priv->ntfy_blocks[i];
 		int msix_idx = gve_ntfy_to_msix_idx(priv, i);
@@ -624,17 +634,20 @@ static int gve_setup_notify_blocks(struct gve_priv *priv)
 		}
 		block->irq = priv->msix_vectors[msix_idx].vector;
 		block->irq_requested = true;
-		irq_set_affinity_and_hint(block->irq,
-					  cpumask_of(cur_cpu));
-
-		cur_cpu = cpumask_next(cur_cpu, node_mask);
-		/* Wrap once CPUs in the node have been exhausted, or when
-		 * starting RX queue affinities. TX and RX queues of the same
-		 * index share affinity.
-		 */
-		if (cur_cpu >= nr_cpu_ids || (i + 1) == priv->tx_cfg.max_queues)
-			cur_cpu = cpumask_first(node_mask);
 	}
+
+	cpus_read_lock();
+	for (i = 0; i < priv->num_ntfy_blks; i++) {
+		unsigned int idx;
+		unsigned int cpu;
+
+		/* TX and RX queues of the same index share affinity. */
+		idx = i % (priv->num_ntfy_blks / 2);
+		cpu = gve_get_numa_cpu(priv, idx);
+		irq_set_affinity_and_hint(priv->ntfy_blocks[i].irq,
+					  cpumask_of(cpu));
+	}
+	cpus_read_unlock();
 	return 0;
 
 abort:
