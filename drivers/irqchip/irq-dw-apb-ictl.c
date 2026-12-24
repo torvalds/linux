@@ -54,7 +54,7 @@ static void dw_apb_ictl_handle_irq_cascaded(struct irq_desc *desc)
 	struct irq_chip *chip = irq_desc_get_chip(desc);
 	int n;
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	for (n = 0; n < d->revmap_size; n += 32) {
 		struct irq_chip_generic *gc = irq_get_domain_generic_chip(d, n);
@@ -67,8 +67,6 @@ static void dw_apb_ictl_handle_irq_cascaded(struct irq_desc *desc)
 			stat &= ~BIT(hwirq);
 		}
 	}
-
-	chained_irq_exit(chip, desc);
 }
 
 static int dw_apb_ictl_irq_domain_alloc(struct irq_domain *domain, unsigned int virq,

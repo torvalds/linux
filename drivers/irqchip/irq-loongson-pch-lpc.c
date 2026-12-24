@@ -110,7 +110,7 @@ static void lpc_irq_dispatch(struct irq_desc *desc)
 	struct irq_chip *chip = irq_desc_get_chip(desc);
 	struct pch_lpc *priv = irq_desc_get_handler_data(desc);
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	pending = readl(priv->base + LPC_INT_ENA);
 	pending &= readl(priv->base + LPC_INT_STS);
@@ -123,7 +123,6 @@ static void lpc_irq_dispatch(struct irq_desc *desc)
 		generic_handle_domain_irq(priv->lpc_domain, bit);
 		pending &= ~BIT(bit);
 	}
-	chained_irq_exit(chip, desc);
 }
 
 static int pch_lpc_map(struct irq_domain *d, unsigned int irq,

@@ -76,7 +76,7 @@ static void liointc_chained_handle_irq(struct irq_desc *desc)
 	int core = liointc_core_id % LIOINTC_NUM_CORES;
 	u32 pending;
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	pending = readl(handler->priv->core_isr[core]);
 
@@ -96,8 +96,6 @@ static void liointc_chained_handle_irq(struct irq_desc *desc)
 		generic_handle_domain_irq(gc->domain, bit);
 		pending &= ~BIT(bit);
 	}
-
-	chained_irq_exit(chip, desc);
 }
 
 static void liointc_set_bit(struct irq_chip_generic *gc,

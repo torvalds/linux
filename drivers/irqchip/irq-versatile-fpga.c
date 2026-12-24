@@ -85,12 +85,12 @@ static void fpga_irq_handle(struct irq_desc *desc)
 	struct fpga_irq_data *f = irq_desc_get_handler_data(desc);
 	u32 status;
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	status = readl(f->base + IRQ_STATUS);
 	if (status == 0) {
 		handle_bad_irq(desc);
-		goto out;
+		return;
 	}
 
 	do {
@@ -99,9 +99,6 @@ static void fpga_irq_handle(struct irq_desc *desc)
 		status &= ~(1 << irq);
 		generic_handle_domain_irq(f->domain, irq);
 	} while (status);
-
-out:
-	chained_irq_exit(chip, desc);
 }
 
 /*

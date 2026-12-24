@@ -115,7 +115,7 @@ static void xilinx_smmu_csr_irq_handler(struct irq_desc *desc)
 	struct irq_chip *chip = irq_desc_get_chip(desc);
 	u32 status, mask, active, pending, spurious;
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	/*
 	 * SMMU_CSR_ISR latches raw, pre-mask status, so gate it with the mask
@@ -152,8 +152,6 @@ static void xilinx_smmu_csr_irq_handler(struct irq_desc *desc)
 
 		pending &= ~BIT(hwirq);
 	}
-
-	chained_irq_exit(chip, desc);
 }
 
 static int xilinx_smmu_csr_domain_map(struct irq_domain *d, unsigned int virq,

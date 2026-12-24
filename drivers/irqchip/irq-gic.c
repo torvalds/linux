@@ -379,20 +379,18 @@ static void gic_handle_cascade_irq(struct irq_desc *desc)
 	unsigned long status;
 	int ret;
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	status = readl_relaxed(gic_data_cpu_base(chip_data) + GIC_CPU_INTACK);
 
 	gic_irq = (status & GICC_IAR_INT_ID_MASK);
 	if (gic_irq == GICC_INT_SPURIOUS)
-		goto out;
+		return;
 
 	isb();
 	ret = generic_handle_domain_irq(chip_data->domain, gic_irq);
 	if (unlikely(ret))
 		handle_bad_irq(desc);
- out:
-	chained_irq_exit(chip, desc);
 }
 
 static void gic_irq_print_chip(struct irq_data *d, struct seq_file *p)

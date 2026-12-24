@@ -224,14 +224,12 @@ static void vic_handle_irq_cascaded(struct irq_desc *desc)
 	struct irq_chip *host_chip = irq_desc_get_chip(desc);
 	struct vic_device *vic = irq_desc_get_handler_data(desc);
 
-	chained_irq_enter(host_chip, desc);
+	guard_chained_irq(host_chip, desc);
 
 	while ((stat = readl_relaxed(vic->base + VIC_IRQ_STATUS))) {
 		hwirq = ffs(stat) - 1;
 		generic_handle_domain_irq(vic->domain, hwirq);
 	}
-
-	chained_irq_exit(host_chip, desc);
 }
 
 /*

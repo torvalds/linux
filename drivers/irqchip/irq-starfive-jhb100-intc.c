@@ -176,7 +176,7 @@ static void starfive_intc_irq_handler(struct irq_desc *desc)
 	unsigned long value;
 	int hwirq;
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	for (int i = 0; i < STARFIVE_INTC_NUM; i++) {
 		value = ioread32(irqc->base + STARFIVE_INTC_SRC_INT(i));
@@ -192,8 +192,6 @@ static void starfive_intc_irq_handler(struct irq_desc *desc)
 			__clear_bit(hwirq, &value);
 		}
 	}
-
-	chained_irq_exit(chip, desc);
 }
 
 static int starfive_intc_probe(struct platform_device *pdev, struct device_node *parent)

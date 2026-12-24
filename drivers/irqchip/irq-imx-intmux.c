@@ -187,15 +187,13 @@ static void imx_intmux_irq_handler(struct irq_desc *desc)
 	unsigned long irqstat;
 	int pos;
 
-	chained_irq_enter(irq_desc_get_chip(desc), desc);
+	guard_chained_irq(irq_desc_get_chip(desc), desc);
 
 	/* read the interrupt source pending status of this channel */
 	irqstat = readl_relaxed(data->regs + CHANIPR(idx));
 
 	for_each_set_bit(pos, &irqstat, 32)
 		generic_handle_domain_irq(irqchip_data->domain, pos);
-
-	chained_irq_exit(irq_desc_get_chip(desc), desc);
 }
 
 static int imx_intmux_probe(struct platform_device *pdev)

@@ -70,7 +70,7 @@ static void aspeed_scu_ic_irq_handler_combined(struct irq_desc *desc)
 	unsigned long bit, enabled, max, status;
 	unsigned int sts, mask;
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	mask = scu_ic->irq_enable << ASPEED_SCU_IC_STATUS_SHIFT;
 	/*
@@ -95,8 +95,6 @@ static void aspeed_scu_ic_irq_handler_combined(struct irq_desc *desc)
 		writel((readl(scu_ic->base) & ~mask) | BIT(bit + ASPEED_SCU_IC_STATUS_SHIFT),
 		       scu_ic->base);
 	}
-
-	chained_irq_exit(chip, desc);
 }
 
 static void aspeed_scu_ic_irq_handler_split(struct irq_desc *desc)
@@ -106,7 +104,7 @@ static void aspeed_scu_ic_irq_handler_split(struct irq_desc *desc)
 	unsigned long bit, enabled, max, status;
 	unsigned int sts;
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	sts = readl(scu_ic->base + scu_ic->isr);
 	enabled = sts & scu_ic->irq_enable;
@@ -121,8 +119,6 @@ static void aspeed_scu_ic_irq_handler_split(struct irq_desc *desc)
 		/* Clear interrupt */
 		writel(BIT(bit), scu_ic->base + scu_ic->isr);
 	}
-
-	chained_irq_exit(chip, desc);
 }
 
 static void aspeed_scu_ic_irq_mask_combined(struct irq_data *data)

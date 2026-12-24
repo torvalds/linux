@@ -49,6 +49,7 @@
 #define ITS_FLAGS_WORKAROUND_CAVIUM_23144	(1ULL << 2)
 #define ITS_FLAGS_FORCE_NON_SHAREABLE		(1ULL << 3)
 #define ITS_FLAGS_WORKAROUND_HISILICON_162100801	(1ULL << 4)
+#define ITS_FLAGS_VMAPP_NEEDS_VSYNC		(1ULL << 5)
 
 #define RD_LOCAL_LPI_ENABLED                    BIT(0)
 #define RD_LOCAL_PENDTABLE_PREALLOCATED         BIT(1)
@@ -233,6 +234,9 @@ static struct page *its_alloc_pages_node(int node, gfp_t gfp,
 	if (ret)
 		return NULL;
 
+	/* Order the zeroing before any store that exposes the page to the GIC */
+	dsb(ishst);
+
 	return page;
 }
 
@@ -267,14 +271,19 @@ static void *itt_alloc_pool(int node, int size)
 
 	do {
 		addr = gen_pool_alloc(itt_pool, size);
-		if (addr)
+		if (addr) {
+			memset((void *)addr, 0, size);
 			break;
+		}
 
-		page = its_alloc_pages_node(node, GFP_KERNEL | __GFP_ZERO, 0);
+		page = its_alloc_pages_node(node, GFP_KERNEL, 0);
 		if (!page)
 			break;
 
-		gen_pool_add(itt_pool, (unsigned long)page_address(page), PAGE_SIZE, node);
+		if (gen_pool_add(itt_pool, (unsigned long)page_address(page), PAGE_SIZE, node)) {
+			its_free_pages(page_address(page), 0);
+			break;
+		}
 	} while (!addr);
 
 	return (void *)addr;
@@ -895,9 +904,11 @@ static struct its_vpe *its_build_vmapp_cmd(struct its_node *its,
 			its_encode_alloc(cmd, alloc);
 			/*
 			 * Unmapping a VPE is self-synchronizing on GICv4.1,
-			 * no need to issue a VSYNC.
+			 * no need to issue a VSYNC, except on parts that can
+			 * still write to the VPT after the unmap.
 			 */
-			vpe = NULL;
+			if (!(its->flags & ITS_FLAGS_VMAPP_NEEDS_VSYNC))
+				vpe = NULL;
 		}
 
 		goto out;
@@ -3005,6 +3016,9 @@ static int allocate_vpe_l1_table(void)
 	pa = virt_to_phys(page_address(page));
 	WARN_ON(!IS_ALIGNED(pa, psz));
 
+	/* Make sure the GIC will observe the zeroed table */
+	gic_flush_dcache_to_poc(page_address(page), np * PAGE_SIZE);
+
 	val |= FIELD_PREP(GICR_VPROPBASER_4_1_ADDR, pa >> 12);
 	if (rdists_support_shareable()) {
 		val |= GICR_VPROPBASER_RaWb;
@@ -4892,6 +4906,14 @@ static bool its_set_non_coherent(void *data)
 	return true;
 }
 
+static bool its_enable_vmapp_vsync(void *data)
+{
+	struct its_node *its = data;
+
+	its->flags |= ITS_FLAGS_VMAPP_NEEDS_VSYNC;
+	return true;
+}
+
 static bool __maybe_unused its_enable_quirk_hip09_162100801(void *data)
 {
 	struct its_node *its = data;
@@ -4988,6 +5010,24 @@ static const struct gic_quirk its_quirks[] = {
 		.init   = its_enable_rk3588001,
 	},
 #endif
+	{
+		.desc	= "ITS: GIC-700 erratum 4850137",
+		.iidr	= 0x0400043b,
+		.mask	= 0xff000fff,
+		.init	= its_enable_vmapp_vsync,
+	},
+	{
+		.desc	= "ITS: GIC-700T erratum 4860755",
+		.iidr	= 0x0800043b,
+		.mask	= 0xff000fff,
+		.init	= its_enable_vmapp_vsync,
+	},
+	{
+		.desc	= "ITS: GIC-720AE erratum 4860751",
+		.iidr	= 0x0700043b,
+		.mask	= 0xff000fff,
+		.init	= its_enable_vmapp_vsync,
+	},
 	{
 		.desc   = "ITS: non-coherent attribute",
 		.property = "dma-noncoherent",
@@ -5572,7 +5612,6 @@ static void its_node_destroy(struct its_node *its)
 
 static int __init its_of_probe(struct device_node *node)
 {
-	struct device_node *np;
 	struct resource res;
 	int err;
 
@@ -5582,8 +5621,8 @@ static int __init its_of_probe(struct device_node *node)
 	 * reset, don't even try to go any further, as this could
 	 * result in something even worse.
 	 */
-	for (np = of_find_matching_node(node, its_device_id); np;
-	     np = of_find_matching_node(np, its_device_id)) {
+	for (struct device_node *np __free(device_node) = of_find_matching_node(node, its_device_id);
+	     np; np = of_find_matching_node(np, its_device_id)) {
 		if (!of_device_is_available(np) ||
 		    !of_property_read_bool(np, "msi-controller") ||
 		    of_address_to_resource(np, 0, &res))
@@ -5594,8 +5633,8 @@ static int __init its_of_probe(struct device_node *node)
 			return err;
 	}
 
-	for (np = of_find_matching_node(node, its_device_id); np;
-	     np = of_find_matching_node(np, its_device_id)) {
+	for (struct device_node *np __free(device_node) = of_find_matching_node(node, its_device_id);
+	     np; np = of_find_matching_node(np, its_device_id)) {
 		struct its_node *its;
 
 		if (!of_device_is_available(np))
@@ -5849,7 +5888,7 @@ int __init its_init(struct fwnode_handle *handle, struct rdists *rdists,
 	bool has_v4_1 = false;
 	int err;
 
-	itt_pool = gen_pool_create(get_order(ITS_ITT_ALIGN), -1);
+	itt_pool = gen_pool_create(ilog2(ITS_ITT_ALIGN), -1);
 	if (!itt_pool)
 		return -ENOMEM;
 

@@ -85,11 +85,11 @@ static void ts4800_ic_chained_handle_irq(struct irq_desc *desc)
 	struct irq_chip *chip = irq_desc_get_chip(desc);
 	u16 status = readw(data->base + IRQ_STATUS);
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	if (unlikely(status == 0)) {
 		handle_bad_irq(desc);
-		goto out;
+		return;
 	}
 
 	do {
@@ -98,9 +98,6 @@ static void ts4800_ic_chained_handle_irq(struct irq_desc *desc)
 		generic_handle_domain_irq(data->domain, bit);
 		status &= ~(1 << bit);
 	} while (status);
-
-out:
-	chained_irq_exit(chip, desc);
 }
 
 static int ts4800_ic_probe(struct platform_device *pdev)

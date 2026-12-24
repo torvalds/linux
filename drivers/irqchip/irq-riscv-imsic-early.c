@@ -102,7 +102,7 @@ static void imsic_handle_irq(struct irq_desc *desc)
 	 */
 	imsic_local_sync_all(false);
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	while ((local_id = csr_swap(CSR_TOPEI, 0))) {
 		local_id >>= TOPEI_ID_SHIFT;
@@ -120,8 +120,6 @@ static void imsic_handle_irq(struct irq_desc *desc)
 
 		generic_handle_irq(lpriv->vectors[local_id].irq);
 	}
-
-	chained_irq_exit(chip, desc);
 }
 
 static void imsic_hw_states_init(void)
@@ -248,18 +246,11 @@ IRQCHIP_DECLARE(riscv_imsic, "riscv,imsics", imsic_early_dt_init);
 
 #ifdef CONFIG_ACPI
 
-static struct fwnode_handle *imsic_acpi_fwnode;
-
-struct fwnode_handle *imsic_acpi_get_fwnode(struct device *dev)
-{
-	return imsic_acpi_fwnode;
-}
-EXPORT_SYMBOL_GPL(imsic_acpi_get_fwnode);
-
 static int __init imsic_early_acpi_init(union acpi_subtable_headers *header,
 					const unsigned long end)
 {
-	struct acpi_madt_imsic *imsic = (struct acpi_madt_imsic *)header;
+	struct fwnode_handle *imsic_acpi_fwnode;
+	struct acpi_madt_imsic *acpi_imsic = (struct acpi_madt_imsic *)header;
 	int rc;
 
 	imsic_acpi_fwnode = irq_domain_alloc_named_fwnode("imsic");
@@ -269,7 +260,7 @@ static int __init imsic_early_acpi_init(union acpi_subtable_headers *header,
 	}
 
 	/* Setup IMSIC state */
-	rc = imsic_setup_state(imsic_acpi_fwnode, imsic);
+	rc = imsic_setup_state(imsic_acpi_fwnode, acpi_imsic);
 	if (rc) {
 		pr_err("%pfwP: failed to setup state (error %d)\n", imsic_acpi_fwnode, rc);
 		goto cleanup;
@@ -299,8 +290,9 @@ static int __init imsic_early_acpi_init(union acpi_subtable_headers *header,
 	return 0;
 
 cleanup:
+	if (imsic && imsic->global.fwnode == imsic_acpi_fwnode)
+		imsic->global.fwnode = NULL;
 	irq_domain_free_fwnode(imsic_acpi_fwnode);
-	imsic_acpi_fwnode = NULL;
 	return rc;
 }
 IRQCHIP_ACPI_DECLARE(riscv_imsic, ACPI_MADT_TYPE_IMSIC, NULL,

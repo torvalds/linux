@@ -107,7 +107,7 @@ static void ocelot_irq_handler(struct irq_desc *desc)
 	struct irq_chip_generic *gc = irq_get_domain_generic_chip(d, 0);
 	u32 reg = irq_reg_readl(gc, ICPU_CFG_INTR_DST_INTR_IDENT(p, 0));
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	while (reg) {
 		u32 hwirq = __fls(reg);
@@ -115,8 +115,6 @@ static void ocelot_irq_handler(struct irq_desc *desc)
 		generic_handle_domain_irq(d, hwirq);
 		reg &= ~(BIT(hwirq));
 	}
-
-	chained_irq_exit(chip, desc);
 }
 
 static int __init vcoreiii_irq_init(struct device_node *node,

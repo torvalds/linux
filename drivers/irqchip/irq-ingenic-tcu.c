@@ -34,15 +34,13 @@ static void ingenic_tcu_intc_cascade(struct irq_desc *desc)
 	regmap_read(map, TCU_REG_TFR, &irq_reg);
 	regmap_read(map, TCU_REG_TMR, &irq_mask);
 
-	chained_irq_enter(irq_chip, desc);
+	guard_chained_irq(irq_chip, desc);
 
 	irq_reg &= ~irq_mask;
 	bits = irq_reg;
 
 	for_each_set_bit(i, &bits, 32)
 		generic_handle_domain_irq(domain, i);
-
-	chained_irq_exit(irq_chip, desc);
 }
 
 static void ingenic_tcu_gc_unmask_enable_reg(struct irq_data *d)

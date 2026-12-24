@@ -33,14 +33,12 @@ static void aclint_sswi_ipi_handle(struct irq_desc *desc)
 {
 	struct irq_chip *chip = irq_desc_get_chip(desc);
 
-	chained_irq_enter(chip, desc);
+	guard_chained_irq(chip, desc);
 
 	csr_clear(CSR_IP, IE_SIE);
 	aclint_sswi_ipi_clear();
 
 	ipi_mux_process();
-
-	chained_irq_exit(chip, desc);
 }
 
 static int aclint_sswi_starting_cpu(unsigned int cpu)
