@@ -1124,7 +1124,7 @@ static struct mm_struct *mm_init(struct mm_struct *mm, struct task_struct *p)
 	if (init_new_context(p, mm))
 		goto fail_nocontext;
 
-	if (mm_alloc_cid(mm, p))
+	if (mm_alloc_cid(mm))
 		goto fail_cid;
 
 	if (mm_alloc_sched(mm))

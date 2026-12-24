@@ -191,6 +191,12 @@ leaving the critical section to relinquish the CPU. The kernel enforces
 this by arming a timer to prevent misbehaving userspace from abusing this
 mechanism.
 
+The return value from ``rseq_slice_yield(2)`` is only valid when the
+syscall follows userspace observing the granted bit set at the end of the
+corresponding critical section. A call outside this sequence is invalid;
+its return value is undefined and must not be used to determine the result
+of an earlier or unrelated time slice extension request.
+
 If both the request bit and the granted bit are false when leaving the
 critical section, then this indicates that a grant was revoked and no
 further action is required by userspace.
