@@ -1609,6 +1609,7 @@ static bool blk_zone_wplug_handle_write(struct bio *bio, unsigned int nr_segs)
 {
 	struct gendisk *disk = bio->bi_bdev->bd_disk;
 	sector_t sector = bio->bi_iter.bi_sector;
+	sector_t offset = bio_offset_from_zone_start(bio);
 	struct blk_zone_wplug *zwplug;
 	gfp_t gfp_mask = GFP_NOIO;
 	unsigned long flags;
@@ -1634,6 +1635,16 @@ static bool blk_zone_wplug_handle_write(struct bio *bio, unsigned int nr_segs)
 			return true;
 		}
 		return false;
+	}
+
+	/*
+	 * A new zone write plug takes its write pointer offset from the first
+	 * BIO. So fail a BIO that starts past the zone capacity before getting
+	 * a plug.
+	 */
+	if (offset >= disk_zone_capacity(disk, sector)) {
+		bio_io_error(bio);
+		return true;
 	}
 
 	if (bio->bi_opf & REQ_NOWAIT)
