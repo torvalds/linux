@@ -473,6 +473,7 @@ struct io_ring_ctx {
 	struct list_head	cq_overflow_list;
 
 	struct hlist_head	waitid_list;
+	struct list_head	waitid_pids;
 
 #ifdef CONFIG_FUTEX
 	struct hlist_head	futex_list;
@@ -546,6 +547,7 @@ struct io_ring_ctx {
 	ktime_t			napi_busy_poll_dt;
 	bool			napi_prefer_busy_poll;
 	u8			napi_track_mode;
+	u16			napi_busy_poll_budget;
 
 	DECLARE_HASHTABLE(napi_ht, 4);
 #endif
@@ -788,6 +790,7 @@ struct io_kiocb {
 	 * For the latter, it points to the selected buffer ID.
 	 */
 	u16				buf_index;
+	bool				cancel_seq_set;
 
 	/* REQ_F_* flags */
 	io_req_flags_t			flags;
@@ -814,7 +817,7 @@ struct io_kiocb {
 	struct io_rsrc_node		*file_node;
 
 	atomic_t			refs;
-	bool				cancel_seq_set;
+	atomic_t			poll_refs;
 
 	union {
 		struct io_task_work	io_task_work;
@@ -838,7 +841,6 @@ struct io_kiocb {
 	/* opcode allocated if it needs to store data for async defer */
 	void				*async_data;
 	/* linked requests, IFF REQ_F_HARDLINK or REQ_F_LINK are set */
-	atomic_t			poll_refs;
 	struct io_kiocb			*link;
 	/* custom credentials, valid IFF REQ_F_CREDS is set */
 	const struct cred		*creds;

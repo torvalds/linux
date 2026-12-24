@@ -200,44 +200,36 @@ static inline int io_cqring_wait_schedule(struct io_ring_ctx *ctx,
 		return 1;
 	if (unlikely(task_work_pending(current)))
 		return 1;
-	if (unlikely(task_sigpending(current)))
-		return -EINTR;
 	if (unlikely(io_should_wake(iowq)))
 		return 0;
+
+	/*
+	 * Only resume NAPI when we're really going to sleep. That can run
+	 * softirqs and queue task_work without a wakeup, so go around again.
+	 */
+	if (io_napi_resume_irqs_wait(ctx, iowq))
+		return 1;
+	if (unlikely(task_sigpending(current)))
+		return -EINTR;
 
 	return __io_cqring_wait_schedule(ctx, iowq, ext_arg, start_time);
 }
 
-/*
- * Wait until events become available, if we don't already have some. The
- * application must reap them itself, as they reside on the shared cq ring.
- */
-int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
-		   struct ext_arg *ext_arg)
+static noinline int __io_cqring_wait(struct io_ring_ctx *ctx, int min_events,
+				     u32 flags, const void __user *argp,
+				     size_t argsz)
 {
+	struct ext_arg ext_arg = { .argsz = argsz };
+	struct io_rings *rings = ctx->rings;
 	struct io_wait_queue iowq;
-	struct io_rings *rings;
 	ktime_t start_time;
 	int ret, nr_wait;
 
-	min_events = min_t(int, min_events, ctx->cq_entries);
-
-	if (!io_allowed_run_tw(ctx))
-		return -EEXIST;
-	if (io_local_work_pending(ctx))
-		io_run_local_work(ctx, min_events,
-				  max(IO_LOCAL_TW_DEFAULT_MAX, min_events));
-	io_run_task_work();
-
-	if (unlikely(test_bit(IO_CHECK_CQ_OVERFLOW_BIT, &ctx->check_cq)))
-		io_cqring_do_overflow_flush(ctx);
-
-	rcu_read_lock();
-	rings = io_get_rings(ctx);
-	if (__io_cqring_events_user(ctx) >= min_events) {
-		rcu_read_unlock();
+	ret = io_get_ext_arg(ctx, flags, argp, &ext_arg);
+	if (unlikely(ret))
+		return ret;
+	if (READ_ONCE(rings->cq.tail) - READ_ONCE(rings->cq.head) >= min_events)
 		return 0;
-	}
 
 	init_waitqueue_func_entry(&iowq.wq, io_wake_function);
 	iowq.wq.private = current;
@@ -246,16 +238,14 @@ int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
 	iowq.cq_tail = READ_ONCE(rings->cq.head) + min_events;
 	iowq.cq_min_tail = READ_ONCE(rings->cq.tail);
 	nr_wait = (int) iowq.cq_tail - READ_ONCE(rings->cq.tail);
-	rcu_read_unlock();
-	rings = NULL;
 	iowq.nr_timeouts = atomic_read(&ctx->cq_timeouts);
 	iowq.hit_timeout = 0;
-	iowq.min_timeout = ext_arg->min_time;
+	iowq.min_timeout = ext_arg.min_time;
 	iowq.timeout = KTIME_MAX;
 	start_time = io_get_time(ctx);
 
-	if (ext_arg->ts_set) {
-		iowq.timeout = timespec64_to_ktime(ext_arg->ts);
+	if (ext_arg.ts_set) {
+		iowq.timeout = timespec64_to_ktime(ext_arg.ts);
 		if (flags & IORING_ENTER_ABS_TIMER)
 			iowq.timeout = timens_ktime_to_host(ctx->clockid,
 							    iowq.timeout);
@@ -263,14 +253,14 @@ int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
 			iowq.timeout = ktime_add(iowq.timeout, start_time);
 	}
 
-	if (ext_arg->sig) {
+	if (ext_arg.sig) {
 #ifdef CONFIG_COMPAT
 		if (in_compat_syscall())
-			ret = set_compat_user_sigmask((const compat_sigset_t __user *)ext_arg->sig,
-						      ext_arg->argsz);
+			ret = set_compat_user_sigmask((const compat_sigset_t __user *)ext_arg.sig,
+						      ext_arg.argsz);
 		else
 #endif
-			ret = set_user_sigmask(ext_arg->sig, ext_arg->argsz);
+			ret = set_user_sigmask(ext_arg.sig, ext_arg.argsz);
 
 		if (ret)
 			return ret;
@@ -289,7 +279,7 @@ int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
 							TASK_INTERRUPTIBLE);
 		}
 
-		ret = io_cqring_wait_schedule(ctx, &iowq, ext_arg, start_time);
+		ret = io_cqring_wait_schedule(ctx, &iowq, &ext_arg, start_time);
 		__set_current_state(TASK_RUNNING);
 		atomic_set(&ctx->cq_wait_nr, IO_CQ_WAKE_INIT);
 
@@ -342,9 +332,7 @@ int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
 
 		/* if min timeout has been hit, don't reset wait count */
 		if (!iowq.hit_timeout)
-			scoped_guard(rcu)
-				nr_wait = (int) iowq.cq_tail -
-						READ_ONCE(io_get_rings(ctx)->cq.tail);
+			nr_wait = (int) iowq.cq_tail - READ_ONCE(rings->cq.tail);
 		else
 			nr_wait = 1;
 	} while (1);
@@ -353,6 +341,45 @@ int io_cqring_wait(struct io_ring_ctx *ctx, int min_events, u32 flags,
 		finish_wait(&ctx->cq_wait, &iowq.wq);
 	restore_saved_sigmask_unless(ret == -EINTR);
 
-	guard(rcu)();
-	return READ_ONCE(io_get_rings(ctx)->cq.head) == READ_ONCE(io_get_rings(ctx)->cq.tail) ? ret : 0;
+	if (READ_ONCE(rings->cq.head) == READ_ONCE(rings->cq.tail))
+		return ret;
+	io_napi_suspend_irqs(ctx);
+	return 0;
+}
+
+/*
+ * Wait until events become available, if we don't already have some. The
+ * application must reap them itself, as they reside on the shared cq ring.
+ *
+ * ->rings is read without RCU here and in __io_cqring_wait(): it only ever
+ * changes through a resize, which requires DEFER_TASKRUN and is done by the
+ * submitter task, which io_allowed_run_tw() ensures is the waiting task.
+ */
+int io_cqring_wait(struct io_ring_ctx *ctx, unsigned int min_events, u32 flags,
+		   const void __user *argp, size_t argsz, bool tw_ran)
+{
+	struct io_rings *rings;
+
+	min_events = min(min_events, ctx->cq_entries);
+
+	if (!io_allowed_run_tw(ctx))
+		return -EEXIST;
+	if (!tw_ran && io_local_work_pending(ctx))
+		io_run_local_work(ctx, min_events,
+				  max(IO_LOCAL_TW_DEFAULT_MAX, min_events));
+	io_run_task_work();
+
+	if (unlikely(test_bit(IO_CHECK_CQ_OVERFLOW_BIT, &ctx->check_cq)))
+		io_cqring_do_overflow_flush(ctx);
+
+	/* An extended argument is validated whether we wait or not */
+	if (unlikely(flags & IORING_ENTER_EXT_ARG))
+		return __io_cqring_wait(ctx, min_events, flags, argp, argsz);
+
+	/* Common for submit-and-wait: don't set up wait state if we're done */
+	rings = ctx->rings;
+	if (READ_ONCE(rings->cq.tail) - READ_ONCE(rings->cq.head) >= min_events)
+		return 0;
+
+	return __io_cqring_wait(ctx, min_events, flags, argp, argsz);
 }

@@ -229,7 +229,7 @@ static __cold struct io_ring_ctx *io_ring_ctx_alloc(struct io_uring_params *p)
 	int hash_bits;
 	bool ret;
 
-	ctx = kzalloc_obj(*ctx);
+	ctx = kzalloc_obj(*ctx, GFP_KERNEL_ACCOUNT);
 	if (!ctx)
 		return NULL;
 
@@ -286,6 +286,7 @@ static __cold struct io_ring_ctx *io_ring_ctx_alloc(struct io_uring_params *p)
 	mutex_init(&ctx->tctx_lock);
 	ctx->submit_state.free_list.next = NULL;
 	INIT_HLIST_HEAD(&ctx->waitid_list);
+	INIT_LIST_HEAD(&ctx->waitid_pids);
 	xa_init_flags(&ctx->zcrx_ctxs, XA_FLAGS_ALLOC);
 #ifdef CONFIG_FUTEX
 	INIT_HLIST_HEAD(&ctx->futex_list);
@@ -328,7 +329,7 @@ static void io_clean_op(struct io_kiocb *req)
 		kfree(req->async_data);
 		req->async_data = NULL;
 	}
-	req->flags &= ~IO_REQ_CLEAN_FLAGS;
+	io_req_clear_flags(req, IO_REQ_CLEAN_FLAGS);
 }
 
 /*
@@ -339,7 +340,7 @@ static void io_clean_op(struct io_kiocb *req)
 inline void io_req_track_inflight(struct io_kiocb *req)
 {
 	if (!(req->flags & REQ_F_INFLIGHT)) {
-		req->flags |= REQ_F_INFLIGHT;
+		io_req_set_flags(req, REQ_F_INFLIGHT);
 		atomic_inc(&req->tctx->inflight_tracked);
 	}
 }
@@ -349,8 +350,7 @@ static struct io_kiocb *__io_prep_linked_timeout(struct io_kiocb *req)
 	if (WARN_ON_ONCE(!req->link))
 		return NULL;
 
-	req->flags &= ~REQ_F_ARM_LTIMEOUT;
-	req->flags |= REQ_F_LINK_TIMEOUT;
+	io_req_switch_flags(req, REQ_F_ARM_LTIMEOUT, REQ_F_LINK_TIMEOUT);
 
 	/* linked timeouts should have two refs once prep'ed */
 	io_req_set_refcount(req);
@@ -363,7 +363,7 @@ static void io_prep_async_work(struct io_kiocb *req)
 	const struct io_issue_def *def = &io_issue_defs[req->opcode];
 
 	if (!(req->flags & REQ_F_CREDS)) {
-		req->flags |= REQ_F_CREDS;
+		io_req_set_flags(req, REQ_F_CREDS);
 		req->creds = get_current_cred();
 	}
 
@@ -373,7 +373,7 @@ static void io_prep_async_work(struct io_kiocb *req)
 		atomic_or(IO_WQ_WORK_CONCURRENT, &req->work.flags);
 
 	if (req->file && !(req->flags & REQ_F_FIXED_FILE))
-		req->flags |= io_file_get_flags(req->file);
+		io_req_set_flags(req, io_file_get_flags(req->file));
 
 	if (req->file && (req->flags & REQ_F_ISREG)) {
 		bool should_hash = def->hash_reg_file;
@@ -530,11 +530,11 @@ static __cold noinline bool io_queue_deferred(struct io_ring_ctx *ctx)
 
 void __io_commit_cqring_flush(struct io_ring_ctx *ctx)
 {
-	if (ctx->int_flags & IO_RING_F_POLL_ACTIVATED)
+	if (data_race(ctx->int_flags) & IO_RING_F_POLL_ACTIVATED)
 		io_poll_wq_wake(ctx);
-	if (ctx->int_flags & IO_RING_F_OFF_TIMEOUT_USED)
+	if (data_race(ctx->int_flags) & IO_RING_F_OFF_TIMEOUT_USED)
 		io_flush_timeouts(ctx);
-	if (ctx->int_flags & IO_RING_F_HAS_EVFD)
+	if (data_race(ctx->int_flags) & IO_RING_F_HAS_EVFD)
 		io_eventfd_signal(ctx, true, false);
 }
 
@@ -965,6 +965,9 @@ bool io_req_post_cqe32(struct io_kiocb *req, struct io_uring_cqe cqe[2])
 	struct io_ring_ctx *ctx = req->ctx;
 	bool posted;
 
+	if (!wq_list_empty(&ctx->submit_state.compl_reqs))
+		__io_submit_flush_completions(ctx);
+
 	lockdep_assert(!io_wq_current_is_worker());
 	lockdep_assert_held(&ctx->uring_lock);
 
@@ -1016,7 +1019,7 @@ static void io_req_complete_post(struct io_kiocb *req, unsigned issue_flags)
 	 * the submitter task context, IOPOLL protects with uring_lock. A drain
 	 * request ends the drain under uring_lock as its CQE is posted.
 	 */
-	if ((ctx->int_flags & IO_RING_F_LOCKLESS_CQ) ||
+	if ((data_race(ctx->int_flags) & IO_RING_F_LOCKLESS_CQ) ||
 	    (req->flags & (REQ_F_REISSUE | REQ_F_IO_DRAIN))) {
 defer_complete:
 		req->io_task_work.func = io_req_task_complete;
@@ -1037,7 +1040,7 @@ defer_complete:
 	 * which holds a reference. Hence it can't be the last put. The CQE
 	 * has been posted, last put frees it.
 	 */
-	req->flags |= REQ_F_CQE_SKIP;
+	io_req_set_flags(req, REQ_F_CQE_SKIP);
 	req_ref_put(req);
 }
 
@@ -1090,7 +1093,7 @@ __cold bool __io_alloc_req_refill(struct io_ring_ctx *ctx)
 __cold void io_free_req(struct io_kiocb *req)
 {
 	/* refs were already put, restore them for io_req_task_complete() */
-	req->flags &= ~REQ_F_REFCOUNT;
+	io_req_clear_flags(req, REQ_F_REFCOUNT);
 	req->io_task_work.func = io_req_task_complete;
 	io_req_task_work_add(req);
 }
@@ -1176,6 +1179,41 @@ static inline void io_req_put_rsrc_nodes(struct io_kiocb *req)
 		io_put_rsrc_node(ctx, req->buf_node);
 }
 
+static __always_inline void io_free_batch_req(struct io_ring_ctx *ctx,
+					      struct io_kiocb *req)
+	__must_hold(&ctx->uring_lock)
+{
+	if (unlikely(req->flags & IO_REQ_CLEAN_SLOW_FLAGS)) {
+		if (req->flags & REQ_F_REISSUE) {
+			io_req_clear_flags(req, REQ_F_REISSUE | REQ_F_FORCE_ASYNC);
+			io_queue_iowq(req);
+			return;
+		}
+		if (req->flags & REQ_F_REFCOUNT) {
+			/* CQE posted, the last put only frees */
+			io_req_set_flags(req, REQ_F_CQE_SKIP);
+			if (!req_ref_put_and_test(req))
+				return;
+		}
+		if ((req->flags & REQ_F_POLLED) && req->apoll) {
+			struct async_poll *apoll = req->apoll;
+
+			if (apoll->double_poll)
+				kfree(apoll->double_poll);
+			io_cache_free(&ctx->apoll_cache, apoll);
+			io_req_clear_flags(req, REQ_F_POLLED);
+		}
+		if (req->flags & IO_REQ_LINK_FLAGS)
+			io_queue_next(req);
+		if (unlikely(req->flags & IO_REQ_CLEAN_FLAGS))
+			io_clean_op(req);
+	}
+	io_put_file(req);
+	io_req_put_rsrc_nodes(req);
+	io_put_task(req);
+	io_req_add_to_cache(req, ctx);
+}
+
 static void io_free_batch_list(struct io_ring_ctx *ctx,
 			       struct io_wq_work_node *node)
 	__must_hold(&ctx->uring_lock)
@@ -1184,39 +1222,8 @@ static void io_free_batch_list(struct io_ring_ctx *ctx,
 		struct io_kiocb *req = container_of(node, struct io_kiocb,
 						    comp_list);
 
-		if (unlikely(req->flags & IO_REQ_CLEAN_SLOW_FLAGS)) {
-			if (req->flags & REQ_F_REISSUE) {
-				node = req->comp_list.next;
-				req->flags &= ~REQ_F_REISSUE;
-				io_queue_iowq(req);
-				continue;
-			}
-			if (req->flags & REQ_F_REFCOUNT) {
-				node = req->comp_list.next;
-				/* CQE posted, the last put only frees */
-				req->flags |= REQ_F_CQE_SKIP;
-				if (!req_ref_put_and_test(req))
-					continue;
-			}
-			if ((req->flags & REQ_F_POLLED) && req->apoll) {
-				struct async_poll *apoll = req->apoll;
-
-				if (apoll->double_poll)
-					kfree(apoll->double_poll);
-				io_cache_free(&ctx->apoll_cache, apoll);
-				req->flags &= ~REQ_F_POLLED;
-			}
-			if (req->flags & IO_REQ_LINK_FLAGS)
-				io_queue_next(req);
-			if (unlikely(req->flags & IO_REQ_CLEAN_FLAGS))
-				io_clean_op(req);
-		}
-		io_put_file(req);
-		io_req_put_rsrc_nodes(req);
-		io_put_task(req);
-
 		node = req->comp_list.next;
-		io_req_add_to_cache(req, ctx);
+		io_free_batch_req(ctx, req);
 	} while (node);
 }
 
@@ -1247,6 +1254,33 @@ void __io_submit_flush_completions(struct io_ring_ctx *ctx)
 	struct io_submit_state *state = &ctx->submit_state;
 	struct io_wq_work_node *node;
 	bool drain_done = false;
+
+	/*
+	 * For a lockless CQ, nothing is visible before io_commit_cqring().
+	 * Hence the file put, CQE fill and free can be done per request in a
+	 * single pass. Drain needs the list intact after posting, leave that to
+	 * the generic path below.
+	 */
+	if ((ctx->int_flags & (IO_RING_F_LOCKLESS_CQ | IO_RING_F_DRAIN_ACTIVE)) ==
+	    IO_RING_F_LOCKLESS_CQ) {
+		node = state->compl_reqs.first;
+		INIT_WQ_LIST(&state->compl_reqs);
+		while (node) {
+			struct io_kiocb *req = container_of(node, struct io_kiocb,
+						    comp_list);
+
+			node = req->comp_list.next;
+			if (!io_req_shared(req))
+				io_req_put_file(req, true);
+			if (!(req->flags & (REQ_F_CQE_SKIP | REQ_F_REISSUE)) &&
+			    unlikely(!io_fill_cqe_req(ctx, req)))
+				io_cqe_overflow(ctx, &req->cqe, &req->big_cqe);
+			io_free_batch_req(ctx, req);
+		}
+		__io_cq_unlock_post(ctx);
+		state->cq_flush = false;
+		return;
+	}
 
 	/*
 	 * Drop the files before the CQEs are posted, so they're released by
@@ -1526,6 +1560,19 @@ static inline int __io_issue_sqe(struct io_kiocb *req,
 	return ret;
 }
 
+static noinline void __io_req_fail_on_error(struct io_kiocb *req)
+{
+	req->cqe.res = io_fixup_restart_res(req->cqe.res);
+	req_set_fail(req);
+}
+
+/* Fail requests completing with an error, and fix up restart codes */
+static inline void io_req_fail_on_error(struct io_kiocb *req)
+{
+	if (unlikely(req->cqe.res < 0))
+		__io_req_fail_on_error(req);
+}
+
 static int io_issue_sqe(struct io_kiocb *req, unsigned int issue_flags)
 {
 	const struct io_issue_def *def = &io_issue_defs[req->opcode];
@@ -1537,11 +1584,7 @@ static int io_issue_sqe(struct io_kiocb *req, unsigned int issue_flags)
 	ret = __io_issue_sqe(req, issue_flags, def);
 
 	if (ret == IOU_COMPLETE) {
-		if (unlikely(req->cqe.res < 0)) {
-			if (req->cqe.res <= -ERESTARTSYS)
-				req->cqe.res = io_fixup_restart_res(req->cqe.res);
-			req_set_fail(req);
-		}
+		io_req_fail_on_error(req);
 		if (issue_flags & IO_URING_F_COMPLETE_DEFER)
 			io_req_complete_defer(req);
 		else
@@ -1575,6 +1618,8 @@ int io_poll_issue(struct io_kiocb *req, io_tw_token_t tw)
 		return -EFAULT;
 
 	ret = __io_issue_sqe(req, issue_flags, &io_issue_defs[req->opcode]);
+	if (ret == IOU_COMPLETE)
+		io_req_fail_on_error(req);
 
 	WARN_ON_ONCE(ret == IOU_ISSUE_SKIP_COMPLETE);
 	return ret;
@@ -1621,6 +1666,7 @@ void io_wq_submit_work(struct io_wq_work *work)
 	struct io_kiocb *req = container_of(work, struct io_kiocb, work);
 	const struct io_issue_def *def = &io_issue_defs[req->opcode];
 	unsigned int issue_flags = IO_URING_F_UNLOCKED | IO_URING_F_IOWQ;
+	io_req_flags_t multishot_flags = REQ_F_MULTISHOT|REQ_F_APOLL_MULTISHOT;
 	bool needs_poll = false;
 	int ret = 0, err = -ECANCELED;
 
@@ -1651,7 +1697,7 @@ fail:
 	 * Don't allow any multishot execution from io-wq. It's more restrictive
 	 * than necessary and also cleaner.
 	 */
-	if (req->flags & (REQ_F_MULTISHOT|REQ_F_APOLL_MULTISHOT)) {
+	if (req->flags & multishot_flags) {
 		err = -EBADFD;
 		if (!io_file_can_poll(req))
 			goto fail;
@@ -1662,7 +1708,7 @@ fail:
 				goto fail;
 			return;
 		} else {
-			req->flags &= ~(REQ_F_APOLL_MULTISHOT|REQ_F_MULTISHOT);
+			io_req_clear_flags(req, multishot_flags);
 		}
 	}
 
@@ -1727,7 +1773,7 @@ inline struct file *io_file_get_fixed(struct io_kiocb *req, int fd,
 	if (node) {
 		node->refs++;
 		req->file_node = node;
-		req->flags |= io_slot_flags(node);
+		io_req_set_flags(req, io_slot_flags(node));
 		file = io_slot_file(node);
 	}
 	io_ring_submit_unlock(ctx, issue_flags);
@@ -1752,7 +1798,7 @@ static int io_req_sqe_copy(struct io_kiocb *req, unsigned int issue_flags)
 
 	if (req->flags & REQ_F_SQE_COPIED)
 		return 0;
-	req->flags |= REQ_F_SQE_COPIED;
+	io_req_set_flags(req, REQ_F_SQE_COPIED);
 	if (!def->sqe_copy)
 		return 0;
 	if (WARN_ON_ONCE(!(issue_flags & IO_URING_F_INLINE)))
@@ -1811,8 +1857,7 @@ static void io_queue_sqe_fallback(struct io_kiocb *req)
 		 * We don't submit, fail them all, for that replace hardlinks
 		 * with normal links. Extra REQ_F_LINK is tolerated.
 		 */
-		req->flags &= ~REQ_F_HARDLINK;
-		req->flags |= REQ_F_LINK;
+		io_req_switch_flags(req, REQ_F_HARDLINK, REQ_F_LINK);
 		io_req_defer_failed(req, req->cqe.res);
 	} else {
 		/* can't fail with IO_URING_F_INLINE */
@@ -1837,7 +1882,7 @@ static void io_init_drain(struct io_ring_ctx *ctx)
 		 * REQ_F_IO_DRAIN will be maintained for every request of our
 		 * link.
 		 */
-		head->flags |= REQ_F_IO_DRAIN | REQ_F_FORCE_ASYNC;
+		io_req_set_flags(head, REQ_F_IO_DRAIN | REQ_F_FORCE_ASYNC);
 		ctx->int_flags |= IO_RING_F_DRAIN_NEXT;
 	}
 }
@@ -1926,12 +1971,12 @@ static int io_init_req(struct io_ring_ctx *ctx, struct io_kiocb *req,
 			return io_init_fail_req(req, -EACCES);
 		/* knock it to the slow queue path, will be drained there */
 		if (ctx->int_flags & IO_RING_F_DRAIN_ACTIVE)
-			req->flags |= REQ_F_FORCE_ASYNC;
+			io_req_set_flags(req, REQ_F_FORCE_ASYNC);
 		/* if there is no link, we're at "next" request and need to drain */
 		if (unlikely(ctx->int_flags & IO_RING_F_DRAIN_NEXT) && !ctx->submit_state.link.head) {
 			ctx->int_flags &= ~IO_RING_F_DRAIN_NEXT;
 			ctx->int_flags |= IO_RING_F_DRAIN_ACTIVE;
-			req->flags |= REQ_F_IO_DRAIN | REQ_F_FORCE_ASYNC;
+			io_req_set_flags(req, REQ_F_IO_DRAIN|REQ_F_FORCE_ASYNC);
 		}
 	}
 
@@ -1969,7 +2014,7 @@ static int io_init_req(struct io_ring_ctx *ctx, struct io_kiocb *req,
 			put_cred(req->creds);
 			return io_init_fail_req(req, ret);
 		}
-		req->flags |= REQ_F_CREDS;
+		io_req_set_flags(req, REQ_F_CREDS);
 	}
 
 	return def->prep(req, sqe);
@@ -2738,8 +2783,8 @@ static int io_validate_ext_arg(struct io_ring_ctx *ctx, unsigned flags,
 	return 0;
 }
 
-static int io_get_ext_arg(struct io_ring_ctx *ctx, unsigned flags,
-			  const void __user *argp, struct ext_arg *ext_arg)
+int io_get_ext_arg(struct io_ring_ctx *ctx, unsigned flags,
+		   const void __user *argp, struct ext_arg *ext_arg)
 {
 	const struct io_uring_getevents_arg __user *uarg = argp;
 	struct io_uring_getevents_arg arg;
@@ -2766,7 +2811,7 @@ static int io_get_ext_arg(struct io_ring_ctx *ctx, unsigned flags,
 
 		if (w->flags & ~IORING_REG_WAIT_TS)
 			return -EINVAL;
-		ext_arg->min_time = READ_ONCE(w->min_wait_usec) * NSEC_PER_USEC;
+		ext_arg->min_time = us_to_ktime(READ_ONCE(w->min_wait_usec));
 		ext_arg->sig = u64_to_user_ptr(READ_ONCE(w->sigmask));
 		ext_arg->argsz = READ_ONCE(w->sigmask_sz);
 		if (w->flags & IORING_REG_WAIT_TS) {
@@ -2795,7 +2840,7 @@ static int io_get_ext_arg(struct io_ring_ctx *ctx, unsigned flags,
 	if (copy_from_user(&arg, uarg, sizeof(arg)))
 		return -EFAULT;
 #endif
-	ext_arg->min_time = arg.min_wait_usec * NSEC_PER_USEC;
+	ext_arg->min_time = us_to_ktime(arg.min_wait_usec);
 	ext_arg->sig = u64_to_user_ptr(arg.sigmask);
 	ext_arg->argsz = arg.sigmask_sz;
 	if (arg.ts) {
@@ -2851,6 +2896,7 @@ SYSCALL_DEFINE6(io_uring_enter, unsigned int, fd, u32, to_submit,
 		size_t, argsz)
 {
 	struct io_ring_ctx *ctx;
+	bool tw_ran = false;
 	struct file *file;
 	long ret;
 
@@ -2905,12 +2951,10 @@ SYSCALL_DEFINE6(io_uring_enter, unsigned int, fd, u32, to_submit,
 		if (flags & IORING_ENTER_GETEVENTS) {
 			if (ctx->int_flags & IO_RING_F_SYSCALL_IOPOLL)
 				goto iopoll_locked;
-			/*
-			 * Ignore errors, we'll soon call io_cqring_wait() and
-			 * it should handle ownership problems if any.
-			 */
-			if (ctx->flags & IORING_SETUP_DEFER_TASKRUN)
+			if (ctx->flags & IORING_SETUP_DEFER_TASKRUN) {
 				(void)io_run_local_work_locked(ctx, min_complete);
+				tw_ran = true;
+			}
 		}
 		mutex_unlock(&ctx->uring_lock);
 	}
@@ -2918,7 +2962,7 @@ SYSCALL_DEFINE6(io_uring_enter, unsigned int, fd, u32, to_submit,
 	if (flags & IORING_ENTER_GETEVENTS) {
 		int ret2;
 
-		if (ctx->int_flags & IO_RING_F_SYSCALL_IOPOLL) {
+		if (data_race(ctx->int_flags) & IO_RING_F_SYSCALL_IOPOLL) {
 			/*
 			 * We disallow the app entering submit/complete with
 			 * polling, but we still need to lock the ring to
@@ -2932,12 +2976,8 @@ iopoll_locked:
 				ret2 = io_iopoll_check(ctx, min_complete);
 			mutex_unlock(&ctx->uring_lock);
 		} else {
-			struct ext_arg ext_arg = { .argsz = argsz };
-
-			ret2 = io_get_ext_arg(ctx, flags, argp, &ext_arg);
-			if (likely(!ret2))
-				ret2 = io_cqring_wait(ctx, min_complete, flags,
-						      &ext_arg);
+			ret2 = io_cqring_wait(ctx, min_complete, flags, argp,
+					      argsz, tw_ran);
 		}
 
 		if (!ret) {

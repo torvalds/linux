@@ -319,6 +319,7 @@ enum io_uring_op {
 	IORING_OP_PIPE,
 	IORING_OP_NOP128,
 	IORING_OP_URING_CMD128,
+	IORING_OP_COPY_FILE_RANGE,
 
 	/* this goes last, obviously */
 	IORING_OP_LAST,
@@ -341,6 +342,41 @@ enum io_uring_op {
  * sqe->fsync_flags
  */
 #define IORING_FSYNC_DATASYNC	(1U << 0)
+
+/*
+ * sqe->waitid_flags
+ *
+ * IORING_WAITID_MULTISHOT	Stay armed and post a CQE for every child that
+ *				changes state, with IORING_CQE_F_MORE set while
+ *				armed. cqe->res is the size of the child state
+ *				passed back, which goes either in the CQE with
+ *				IORING_WAITID_CQE32, or as a siginfo_t in a
+ *				provided buffer with IOSQE_BUFFER_SELECT.
+ *				sqe->addr2 must not be set. Terminates on
+ *				error, including -ECHILD when there are no
+ *				children left and -ENOBUFS when out of buffers.
+ *				WNOWAIT is not supported.
+ * IORING_WAITID_CQE32		Pass back the child state in cqe->big_cqe as a
+ *				struct io_uring_waitid_info. Needs a ring with
+ *				IORING_SETUP_CQE32 or IORING_SETUP_CQE_MIXED,
+ *				and sqe->addr2 must not be set. For single
+ *				shot, ->pid is 0 if WNOHANG found no child.
+ * IORING_WAITID_RUSAGE		Pass back the rusage of the child as well. For
+ *				single shot, sqe->addr points to a struct
+ *				rusage. For multishot, it follows the siginfo_t
+ *				in the provided buffer. Can't be used with
+ *				IORING_WAITID_CQE32.
+ */
+#define IORING_WAITID_MULTISHOT		(1U << 0)
+#define IORING_WAITID_CQE32		(1U << 1)
+#define IORING_WAITID_RUSAGE		(1U << 2)
+
+struct io_uring_waitid_info {
+	__u32	pid;
+	__u32	uid;
+	__s32	status;
+	__s32	code;
+};
 
 /*
  * sqe->timeout_flags
@@ -970,7 +1006,8 @@ struct io_uring_napi {
 
 	/* a io_uring_napi_op value */
 	__u8	opcode;
-	__u8	pad[2];
+	/* Zero selects the default busy-poll budget. */
+	__u16	busy_poll_budget;
 
 	/*
 	 * for IO_URING_NAPI_REGISTER_OP, it is a

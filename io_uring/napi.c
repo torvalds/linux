@@ -2,6 +2,7 @@
 
 #include "io_uring.h"
 #include "napi.h"
+#include <linux/capability.h>
 
 #ifdef CONFIG_NET_RX_BUSY_POLL
 
@@ -18,6 +19,39 @@ struct io_napi_entry {
 	struct rcu_head		rcu;
 };
 
+void __io_napi_suspend_irqs(struct io_ring_ctx *ctx)
+{
+	u8 mode = READ_ONCE(ctx->napi_track_mode);
+	struct io_napi_entry *entry;
+
+	if (ctx->flags & IORING_SETUP_SQPOLL)
+		return;
+	if (mode == IO_URING_NAPI_TRACKING_INACTIVE ||
+	    !READ_ONCE(ctx->napi_prefer_busy_poll))
+		return;
+
+	scoped_guard(rcu) {
+		list_for_each_entry_rcu(entry, &ctx->napi_list, list)
+			napi_suspend_irqs(entry->napi_id);
+	}
+}
+
+bool __io_napi_resume_irqs(struct io_ring_ctx *ctx)
+{
+	struct io_napi_entry *entry;
+
+	if (ctx->flags & IORING_SETUP_SQPOLL)
+		return false;
+	if (!READ_ONCE(ctx->napi_prefer_busy_poll))
+		return false;
+
+	scoped_guard(rcu) {
+		list_for_each_entry_rcu(entry, &ctx->napi_list, list)
+			napi_resume_irqs(entry->napi_id);
+	}
+	return true;
+}
+
 static struct io_napi_entry *io_napi_hash_find(struct hlist_head *hash_list,
 					       unsigned int napi_id)
 {
@@ -30,12 +64,6 @@ static struct io_napi_entry *io_napi_hash_find(struct hlist_head *hash_list,
 	}
 
 	return NULL;
-}
-
-static inline ktime_t net_to_ktime(unsigned long t)
-{
-	/* napi approximating usecs, reverse busy_loop_current_time */
-	return ns_to_ktime(t << 10);
 }
 
 int __io_napi_add_id(struct io_ring_ctx *ctx, unsigned int napi_id,
@@ -112,11 +140,18 @@ static void __io_napi_remove_stale(struct io_ring_ctx *ctx)
 {
 	struct io_napi_entry *e, *next;
 
-	guard(spinlock)(&ctx->napi_lock);
+	/*
+	 * Keep BHs disabled so napi_resume_irqs() cannot run softirqs
+	 * until napi_lock is released.
+	 */
+	guard(spinlock_bh)(&ctx->napi_lock);
 	list_for_each_entry_safe(e, next, &ctx->napi_list, list) {
 		if (time_after(jiffies, READ_ONCE(e->timeout))) {
 			list_del_rcu(&e->list);
 			hash_del_rcu(&e->node);
+			if (!(ctx->flags & IORING_SETUP_SQPOLL) &&
+			    READ_ONCE(ctx->napi_prefer_busy_poll))
+				napi_resume_irqs(e->napi_id);
 			kfree_rcu(e, rcu);
 		}
 	}
@@ -132,8 +167,7 @@ static inline bool io_napi_busy_loop_timeout(struct io_wait_queue *iowq)
 {
 	if (!iowq->napi_busy_poll_dt)
 		return true;
-	return ktime_after(net_to_ktime(busy_loop_current_time()),
-			   iowq->napi_busy_poll_end);
+	return ktime_after(ktime_get(), iowq->napi_busy_poll_end);
 }
 
 /* Uses an absolute deadline, so the napi loop can be re-entered */
@@ -159,11 +193,12 @@ static bool static_tracking_do_busy_loop(struct io_ring_ctx *ctx,
 					 bool (*loop_end)(void *, unsigned long),
 					 void *loop_end_arg)
 {
+	u16 budget = READ_ONCE(ctx->napi_busy_poll_budget) ?: BUSY_POLL_BUDGET;
 	struct io_napi_entry *e;
 
 	list_for_each_entry_rcu(e, &ctx->napi_list, list)
 		napi_busy_loop_rcu(e->napi_id, loop_end, loop_end_arg,
-				   ctx->napi_prefer_busy_poll, BUSY_POLL_BUDGET);
+				   ctx->napi_prefer_busy_poll, budget);
 	return false;
 }
 
@@ -172,12 +207,13 @@ dynamic_tracking_do_busy_loop(struct io_ring_ctx *ctx,
 			      bool (*loop_end)(void *, unsigned long),
 			      void *loop_end_arg)
 {
+	u16 budget = READ_ONCE(ctx->napi_busy_poll_budget) ?: BUSY_POLL_BUDGET;
 	struct io_napi_entry *e;
 	bool is_stale = false;
 
 	list_for_each_entry_rcu(e, &ctx->napi_list, list) {
 		napi_busy_loop_rcu(e->napi_id, loop_end, loop_end_arg,
-				   ctx->napi_prefer_busy_poll, BUSY_POLL_BUDGET);
+				   ctx->napi_prefer_busy_poll, budget);
 
 		if (time_after(jiffies, READ_ONCE(e->timeout)))
 			is_stale = true;
@@ -204,7 +240,7 @@ __io_napi_do_busy_loop(struct io_ring_ctx *ctx,
 static void io_napi_blocking_busy_loop(struct io_ring_ctx *ctx,
 				       struct io_wait_queue *iowq)
 {
-	ktime_t now = net_to_ktime(busy_loop_current_time());
+	ktime_t now = ktime_get();
 	bool (*loop_end)(void *, unsigned long) = NULL;
 	void *loop_end_arg = NULL;
 	bool is_stale = false;
@@ -243,6 +279,7 @@ void io_napi_init(struct io_ring_ctx *ctx)
 	INIT_LIST_HEAD(&ctx->napi_list);
 	spin_lock_init(&ctx->napi_lock);
 	ctx->napi_prefer_busy_poll = false;
+	ctx->napi_busy_poll_budget = 0;
 	ctx->napi_busy_poll_dt = ns_to_ktime(sys_dt);
 	ctx->napi_track_mode = IO_URING_NAPI_TRACKING_INACTIVE;
 }
@@ -256,6 +293,8 @@ void io_napi_init(struct io_ring_ctx *ctx)
 void io_napi_free(struct io_ring_ctx *ctx)
 {
 	struct io_napi_entry *e, *next;
+
+	io_napi_resume_irqs(ctx);
 
 	guard(spinlock)(&ctx->napi_lock);
 	list_for_each_entry_safe(e, next, &ctx->napi_list, list) {
@@ -281,6 +320,7 @@ static int io_napi_register_napi(struct io_ring_ctx *ctx,
 	napi->busy_poll_to = min(10000, napi->busy_poll_to);
 	WRITE_ONCE(ctx->napi_busy_poll_dt, napi->busy_poll_to * NSEC_PER_USEC);
 	WRITE_ONCE(ctx->napi_prefer_busy_poll, !!napi->prefer_busy_poll);
+	WRITE_ONCE(ctx->napi_busy_poll_budget, napi->busy_poll_budget);
 	WRITE_ONCE(ctx->napi_track_mode, napi->op_param);
 	return 0;
 }
@@ -297,16 +337,25 @@ int io_register_napi(struct io_ring_ctx *ctx, void __user *arg)
 	const struct io_uring_napi curr = {
 		.busy_poll_to 	  = ktime_to_us(ctx->napi_busy_poll_dt),
 		.prefer_busy_poll = ctx->napi_prefer_busy_poll,
-		.op_param	  = ctx->napi_track_mode
+		.op_param	  = ctx->napi_track_mode,
+		.busy_poll_budget = ctx->napi_busy_poll_budget,
 	};
 	struct io_uring_napi napi;
+	int ret;
 
 	if (ctx->flags & IORING_SETUP_IOPOLL)
 		return -EINVAL;
 	if (copy_from_user(&napi, arg, sizeof(napi)))
 		return -EFAULT;
-	if (napi.pad[0] || napi.pad[1] || napi.resv)
+	if (napi.resv)
 		return -EINVAL;
+	if (napi.busy_poll_budget) {
+		if (napi.opcode != IO_URING_NAPI_REGISTER_OP)
+			return -EINVAL;
+		if (napi.busy_poll_budget > NAPI_POLL_WEIGHT &&
+		    !capable(CAP_NET_ADMIN))
+			return -EPERM;
+	}
 
 	if (copy_to_user(arg, &curr, sizeof(curr)))
 		return -EFAULT;
@@ -322,7 +371,11 @@ int io_register_napi(struct io_ring_ctx *ctx, void __user *arg)
 	case IO_URING_NAPI_STATIC_DEL_ID:
 		if (curr.op_param != IO_URING_NAPI_TRACKING_STATIC)
 			return -EINVAL;
-		return __io_napi_del_id(ctx, napi.op_param);
+		ret = __io_napi_del_id(ctx, napi.op_param);
+		if (!ret && !(ctx->flags & IORING_SETUP_SQPOLL) &&
+		    READ_ONCE(ctx->napi_prefer_busy_poll))
+			napi_resume_irqs(napi.op_param);
+		return ret;
 	default:
 		return -EINVAL;
 	}
@@ -340,16 +393,18 @@ int io_unregister_napi(struct io_ring_ctx *ctx, void __user *arg)
 {
 	const struct io_uring_napi curr = {
 		.busy_poll_to 	  = ktime_to_us(ctx->napi_busy_poll_dt),
-		.prefer_busy_poll = ctx->napi_prefer_busy_poll
+		.prefer_busy_poll = ctx->napi_prefer_busy_poll,
+		.busy_poll_budget = ctx->napi_busy_poll_budget,
 	};
 
 	if (arg && copy_to_user(arg, &curr, sizeof(curr)))
 		return -EFAULT;
 
 	WRITE_ONCE(ctx->napi_track_mode, IO_URING_NAPI_TRACKING_INACTIVE);
+	io_napi_free(ctx);
 	WRITE_ONCE(ctx->napi_busy_poll_dt, 0);
 	WRITE_ONCE(ctx->napi_prefer_busy_poll, false);
-	io_napi_free(ctx);
+	WRITE_ONCE(ctx->napi_busy_poll_budget, 0);
 	return 0;
 }
 

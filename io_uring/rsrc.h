@@ -59,7 +59,8 @@ struct io_imu_folio_data {
 
 bool io_rsrc_cache_init(struct io_ring_ctx *ctx);
 void io_rsrc_cache_free(struct io_ring_ctx *ctx);
-struct io_rsrc_node *io_rsrc_node_alloc(struct io_ring_ctx *ctx, int type);
+bool io_rsrc_node_alloc(struct io_ring_ctx *ctx, int type,
+			struct io_rsrc_node **node);
 void io_free_rsrc_node(struct io_ring_ctx *ctx, struct io_rsrc_node *node);
 void io_rsrc_data_free(struct io_ring_ctx *ctx, struct io_rsrc_data *data);
 int io_rsrc_data_alloc(struct io_rsrc_data *data, unsigned nr);
@@ -166,6 +167,18 @@ static inline void io_vec_reset_iovec(struct iou_vec *iv,
 	io_vec_free(iv);
 	iv->iovec = iovec;
 	iv->nr = nr;
+}
+
+/*
+ * Make room for @nr_segs iovecs in @iv, so that __import_iovec() uses it
+ * instead of allocating an array that isn't charged to memcg and that we
+ * would then keep cached.
+ */
+static inline int io_vec_reserve(struct iou_vec *iv, unsigned int nr_segs)
+{
+	if (nr_segs <= 1 || nr_segs <= iv->nr || nr_segs > UIO_MAXIOV)
+		return 0;
+	return io_vec_realloc(iv, nr_segs);
 }
 
 static inline void io_alloc_cache_vec_kasan(struct iou_vec *iv)

@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+#include <linux/hrtimer.h>
+
 #include "io_uring.h"
 #include "wait.h"
 #include "loop.h"
@@ -19,6 +21,10 @@ static inline void io_loop_wait_finish(struct io_ring_ctx *ctx)
 static void io_loop_wait(struct io_ring_ctx *ctx, struct iou_loop_params *lp,
 			 unsigned nr_wait)
 {
+	clockid_t clockid = ctx->clockid;
+	ktime_t expires;
+	int ret = -EINTR;
+
 	io_cq_wait_arm(ctx, nr_wait);
 
 	if (unlikely(io_local_work_pending(ctx) ||
@@ -28,10 +34,26 @@ static void io_loop_wait(struct io_ring_ctx *ctx, struct iou_loop_params *lp,
 		return;
 	}
 
+	if (lp->timeout_ns) {
+		expires = ns_to_ktime(min_t(u64, lp->timeout_ns, KTIME_MAX));
+		if (ktime_compare(io_get_time(ctx), expires) >= 0) {
+			io_loop_wait_finish(ctx);
+			lp->wait_res = -ETIME;
+			return;
+		}
+	}
+
 	mutex_unlock(&ctx->uring_lock);
-	schedule();
+	if (lp->timeout_ns)
+		ret = schedule_hrtimeout_range_clock(&expires, 0,
+						     HRTIMER_MODE_ABS, clockid);
+	else
+		schedule();
 	io_loop_wait_finish(ctx);
 	mutex_lock(&ctx->uring_lock);
+
+	if (!ret)
+		lp->wait_res = -ETIME;
 }
 
 static int __io_run_loop(struct io_ring_ctx *ctx)
@@ -50,6 +72,10 @@ static int __io_run_loop(struct io_ring_ctx *ctx)
 		if (step_res != IOU_LOOP_CONTINUE)
 			return -EINVAL;
 
+		if (unlikely(lp.flags & ~IOU_LOOP_F_MASK))
+			return -EINVAL;
+
+		lp.wait_res = 0;
 		nr_wait = io_loop_nr_cqes(ctx, &lp);
 		if (nr_wait > 0)
 			io_loop_wait(ctx, &lp, nr_wait);

@@ -14,7 +14,6 @@
 
 struct io_epoll {
 	struct file			*file;
-	int				epfd;
 	int				op;
 	int				fd;
 	struct epoll_event		event;
@@ -33,7 +32,6 @@ int io_epoll_ctl_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 	if (sqe->buf_index || sqe->splice_fd_in)
 		return -EINVAL;
 
-	epoll->epfd = READ_ONCE(sqe->fd);
 	epoll->op = READ_ONCE(sqe->len);
 	epoll->fd = READ_ONCE(sqe->off);
 
@@ -55,22 +53,16 @@ int io_epoll_ctl(struct io_kiocb *req, unsigned int issue_flags)
 	struct epoll_key key;
 	int ret;
 
-	CLASS(fd, f)(ie->epfd);
-	if (fd_empty(f))
-		return -EBADF;
-
 	CLASS(fd, tf)(ie->fd);
 	if (fd_empty(tf))
 		return -EBADF;
 
 	key.file = fd_file(tf);
 	key.fd = ie->fd;
-	ret = do_epoll_ctl_file(fd_file(f), ie->op, &key, &ie->event, force_nonblock);
+	ret = do_epoll_ctl_file(req->file, ie->op, &key, &ie->event, force_nonblock);
 	if (force_nonblock && ret == -EAGAIN)
 		return -EAGAIN;
 
-	if (ret < 0)
-		req_set_fail(req);
 	io_req_set_res(req, ret, 0);
 	return IOU_COMPLETE;
 }
@@ -95,8 +87,6 @@ int io_epoll_wait(struct io_kiocb *req, unsigned int issue_flags)
 	ret = epoll_sendevents(req->file, iew->events, iew->maxevents);
 	if (ret == 0)
 		return -EAGAIN;
-	if (ret < 0)
-		req_set_fail(req);
 
 	io_req_set_res(req, ret, 0);
 	return IOU_COMPLETE;

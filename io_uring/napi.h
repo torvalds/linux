@@ -18,6 +18,9 @@ int io_unregister_napi(struct io_ring_ctx *ctx, void __user *arg);
 int __io_napi_add_id(struct io_ring_ctx *ctx, unsigned int napi_id,
 		     unsigned int mode);
 
+void __io_napi_suspend_irqs(struct io_ring_ctx *ctx);
+bool __io_napi_resume_irqs(struct io_ring_ctx *ctx);
+
 void __io_napi_busy_loop(struct io_ring_ctx *ctx, struct io_wait_queue *iowq);
 int io_napi_sqpoll_busy_poll(struct io_ring_ctx *ctx);
 
@@ -29,9 +32,33 @@ static inline bool io_napi(struct io_ring_ctx *ctx)
 static inline void io_napi_busy_loop(struct io_ring_ctx *ctx,
 				     struct io_wait_queue *iowq)
 {
+	iowq->napi_resumed = false;
 	if (!io_napi(ctx))
 		return;
 	__io_napi_busy_loop(ctx, iowq);
+}
+
+static inline void io_napi_suspend_irqs(struct io_ring_ctx *ctx)
+{
+	if (!io_napi(ctx))
+		return;
+	__io_napi_suspend_irqs(ctx);
+}
+
+static inline bool io_napi_resume_irqs(struct io_ring_ctx *ctx)
+{
+	if (!io_napi(ctx))
+		return false;
+	return __io_napi_resume_irqs(ctx);
+}
+
+static inline bool io_napi_resume_irqs_wait(struct io_ring_ctx *ctx,
+					     struct io_wait_queue *iowq)
+{
+	if (!io_napi(ctx) || iowq->napi_resumed)
+		return false;
+	iowq->napi_resumed = __io_napi_resume_irqs(ctx);
+	return iowq->napi_resumed;
 }
 
 /*
@@ -62,6 +89,22 @@ static inline void io_napi_init(struct io_ring_ctx *ctx)
 static inline void io_napi_free(struct io_ring_ctx *ctx)
 {
 }
+
+static inline void io_napi_suspend_irqs(struct io_ring_ctx *ctx)
+{
+}
+
+static inline bool io_napi_resume_irqs(struct io_ring_ctx *ctx)
+{
+	return false;
+}
+
+static inline bool io_napi_resume_irqs_wait(struct io_ring_ctx *ctx,
+					     struct io_wait_queue *iowq)
+{
+	return false;
+}
+
 static inline int io_register_napi(struct io_ring_ctx *ctx, void __user *arg)
 {
 	return -EOPNOTSUPP;

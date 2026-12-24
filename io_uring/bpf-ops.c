@@ -107,7 +107,7 @@ static int bpf_io_btf_struct_access(struct bpf_verifier_log *log,
 	const struct btf_type *t = btf_type_by_id(reg->btf, reg->btf_id);
 
 	if (t == loop_params_type) {
-		if (off + size <= offsetofend(struct iou_loop_params, cq_wait_idx))
+		if (off + size <= offsetofend(struct iou_loop_params, timeout_ns))
 			return SCALAR_VALUE;
 	}
 
