@@ -2140,9 +2140,9 @@ static enum prep_dispatch blk_mq_prep_dispatch_rq(struct request *rq,
 	return PREP_DISPATCH_OK;
 }
 
-/* release all allocated budgets before calling to blk_mq_dispatch_rq_list */
-static void blk_mq_release_budgets(struct request_queue *q,
-		struct list_head *list)
+/* release the budgets and driver tags of requests that were not dispatched */
+static void blk_mq_release_budgets_and_tags(struct request_queue *q,
+					    struct list_head *list)
 {
 	struct request *rq;
 
@@ -2151,6 +2151,7 @@ static void blk_mq_release_budgets(struct request_queue *q,
 
 		if (budget_token >= 0)
 			blk_mq_put_dispatch_budget(q, budget_token);
+		blk_mq_put_driver_tag(rq);
 	}
 }
 
@@ -2240,11 +2241,12 @@ out:
 			blk_mq_is_shared_tags(hctx->flags));
 
 		/*
-		 * If the caller allocated budgets, free the budgets of the
-		 * requests that have not yet been passed to the block driver.
+		 * If the caller allocated budgets and driver tags, free those
+		 * of the requests that have not yet been passed to the block
+		 * driver. The refused request may need one of these tags.
 		 */
 		if (!get_budget)
-			blk_mq_release_budgets(q, list);
+			blk_mq_release_budgets_and_tags(q, list);
 
 		spin_lock(&hctx->lock);
 		list_splice_tail_init(list, &hctx->dispatch);
