@@ -922,7 +922,7 @@ static unsigned long an8811hb_clk_recalc_rate(struct clk_hw *hw,
 	return (pbus_value & AN8811HB_HWTRAP2_CKO) ? 50000000 : 25000000;
 }
 
-static int an8811hb_clk_enable(struct clk_hw *hw)
+static int an8811hb_clk_prepare(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct phy_device *phydev = priv->phydev;
@@ -932,7 +932,7 @@ static int an8811hb_clk_enable(struct clk_hw *hw)
 					   AN8811HB_CLK_DRV_CKO_MASK);
 }
 
-static void an8811hb_clk_disable(struct clk_hw *hw)
+static void an8811hb_clk_unprepare(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct phy_device *phydev = priv->phydev;
@@ -941,7 +941,7 @@ static void an8811hb_clk_disable(struct clk_hw *hw)
 				    AN8811HB_CLK_DRV_CKO_MASK, 0);
 }
 
-static int an8811hb_clk_is_enabled(struct clk_hw *hw)
+static int an8811hb_clk_is_prepared(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct phy_device *phydev = priv->phydev;
@@ -959,7 +959,7 @@ static int an8811hb_clk_save_context(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 
-	priv->cko_is_enabled = an8811hb_clk_is_enabled(hw);
+	priv->cko_is_enabled = an8811hb_clk_is_prepared(hw);
 
 	return 0;
 }
@@ -969,14 +969,14 @@ static void an8811hb_clk_restore_context(struct clk_hw *hw)
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 
 	if (!priv->cko_is_enabled)
-		an8811hb_clk_disable(hw);
+		an8811hb_clk_unprepare(hw);
 }
 
 static const struct clk_ops an8811hb_clk_ops = {
 	.recalc_rate		= an8811hb_clk_recalc_rate,
-	.enable			= an8811hb_clk_enable,
-	.disable		= an8811hb_clk_disable,
-	.is_enabled		= an8811hb_clk_is_enabled,
+	.prepare		= an8811hb_clk_prepare,
+	.unprepare		= an8811hb_clk_unprepare,
+	.is_prepared		= an8811hb_clk_is_prepared,
 	.save_context		= an8811hb_clk_save_context,
 	.restore_context	= an8811hb_clk_restore_context,
 };
@@ -1021,7 +1021,7 @@ static unsigned long en8811h_clk_recalc_rate(struct clk_hw *hw,
 	return (pbus_value & EN8811H_HWTRAP1_CKO) ? 50000000 : 25000000;
 }
 
-static int en8811h_clk_enable(struct clk_hw *hw)
+static int en8811h_clk_prepare(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct phy_device *phydev = priv->phydev;
@@ -1031,7 +1031,7 @@ static int en8811h_clk_enable(struct clk_hw *hw)
 					   EN8811H_CLK_CGM_CKO);
 }
 
-static void en8811h_clk_disable(struct clk_hw *hw)
+static void en8811h_clk_unprepare(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct phy_device *phydev = priv->phydev;
@@ -1040,7 +1040,7 @@ static void en8811h_clk_disable(struct clk_hw *hw)
 				    EN8811H_CLK_CGM_CKO, 0);
 }
 
-static int en8811h_clk_is_enabled(struct clk_hw *hw)
+static int en8811h_clk_is_prepared(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct phy_device *phydev = priv->phydev;
@@ -1058,7 +1058,7 @@ static int en8811h_clk_save_context(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 
-	priv->cko_is_enabled = en8811h_clk_is_enabled(hw);
+	priv->cko_is_enabled = en8811h_clk_is_prepared(hw);
 
 	return 0;
 }
@@ -1068,14 +1068,14 @@ static void en8811h_clk_restore_context(struct clk_hw *hw)
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 
 	if (!priv->cko_is_enabled)
-		en8811h_clk_disable(hw);
+		en8811h_clk_unprepare(hw);
 }
 
 static const struct clk_ops en8811h_clk_ops = {
 	.recalc_rate		= en8811h_clk_recalc_rate,
-	.enable			= en8811h_clk_enable,
-	.disable		= en8811h_clk_disable,
-	.is_enabled		= en8811h_clk_is_enabled,
+	.prepare		= en8811h_clk_prepare,
+	.unprepare		= en8811h_clk_unprepare,
+	.is_prepared		= en8811h_clk_is_prepared,
 	.save_context		= en8811h_clk_save_context,
 	.restore_context	= en8811h_clk_restore_context,
 };
