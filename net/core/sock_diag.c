@@ -309,9 +309,9 @@ static int sock_diag_bind(struct net *net, int group)
 	return 0;
 }
 
-int sock_diag_destroy(struct sock *sk, int err)
+int sock_diag_destroy(const struct sk_buff *in_skb, struct sock *sk, int err)
 {
-	if (!ns_capable(sock_net(sk)->user_ns, CAP_NET_ADMIN))
+	if (!netlink_net_capable(in_skb, CAP_NET_ADMIN))
 		return -EPERM;
 
 	if (!sk->sk_prot->diag_destroy)

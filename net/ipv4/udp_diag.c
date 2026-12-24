@@ -198,7 +198,7 @@ static int udp_diag_destroy(struct sk_buff *in_skb,
 		return -ENOENT;
 	}
 
-	err = sock_diag_destroy(sk, ECONNABORTED);
+	err = sock_diag_destroy(in_skb, sk, ECONNABORTED);
 
 	sock_put(sk);
 
