@@ -943,6 +943,18 @@ static void disk_zone_wplug_update_cond(struct gendisk *disk,
 }
 
 /*
+ * After a failed write, abort all plugged BIOs of a zone write plug and mark
+ * the plug as needing a write pointer update.
+ */
+static void disk_mark_zone_wplug_need_wp_update(struct blk_zone_wplug *zwplug)
+{
+	lockdep_assert_held(&zwplug->lock);
+
+	disk_zone_wplug_abort(zwplug);
+	zwplug->flags |= BLK_ZONE_WPLUG_NEED_WP_UPDATE;
+}
+
+/*
  * Set a zone write plug write pointer offset to the specified value.
  * This aborts all plugged BIOs, which is fine as this function is called for
  * a zone reset operation, a zone finish operation or if the zone needs a wp
@@ -1698,7 +1710,9 @@ static bool blk_zone_wplug_handle_write(struct bio *bio, unsigned int nr_segs)
 		goto queue_bio;
 
 	if (!blk_zone_wplug_prepare_bio(zwplug, bio)) {
+		bio_clear_flag(bio, BIO_ZONE_WRITE_PLUGGING);
 		spin_unlock_irqrestore(&zwplug->lock, flags);
+		disk_put_zone_wplug(zwplug);
 		bio_io_error(bio);
 		return true;
 	}
@@ -1869,6 +1883,26 @@ void blk_zone_append_update_request_bio(struct request *rq, struct bio *bio)
 	trace_blk_zone_append_update_request_bio(rq);
 }
 
+/*
+ * Handle a failed write before its request unplugs the next BIO. The failed BIO
+ * may end much later, so blk_zone_write_plug_bio_endio() is too late for this.
+ */
+void blk_zone_write_plug_bio_failed(struct bio *bio)
+{
+	struct gendisk *disk = bio->bi_bdev->bd_disk;
+	struct blk_zone_wplug *zwplug =
+		disk_get_zone_wplug(disk, bio->bi_iter.bi_sector);
+	unsigned long flags;
+
+	if (WARN_ON_ONCE(!zwplug))
+		return;
+
+	spin_lock_irqsave(&zwplug->lock, flags);
+	disk_mark_zone_wplug_need_wp_update(zwplug);
+	spin_unlock_irqrestore(&zwplug->lock, flags);
+	disk_put_zone_wplug(zwplug);
+}
+
 void blk_zone_write_plug_bio_endio(struct bio *bio)
 {
 	struct gendisk *disk = bio->bi_bdev->bd_disk;
@@ -1893,13 +1927,14 @@ void blk_zone_write_plug_bio_endio(struct bio *bio)
 	}
 
 	/*
-	 * If the BIO failed, abort all plugged BIOs and mark the plug as
-	 * needing a write pointer update.
+	 * BIO-based devices have no request, so handle a failed write here. For
+	 * blk-mq devices, blk_update_request() already handled it with
+	 * blk_zone_write_plug_bio_failed().
 	 */
-	if (bio->bi_status != BLK_STS_OK) {
+	if (bio->bi_status != BLK_STS_OK &&
+	    bdev_test_flag(bio->bi_bdev, BD_HAS_SUBMIT_BIO)) {
 		spin_lock_irqsave(&zwplug->lock, flags);
-		disk_zone_wplug_abort(zwplug);
-		zwplug->flags |= BLK_ZONE_WPLUG_NEED_WP_UPDATE;
+		disk_mark_zone_wplug_need_wp_update(zwplug);
 		spin_unlock_irqrestore(&zwplug->lock, flags);
 	}
 

@@ -536,6 +536,7 @@ static inline bool blk_req_bio_is_zone_append(struct request *rq,
 	       bio_flagged(bio, BIO_EMULATES_ZONE_APPEND);
 }
 void blk_zone_write_plug_bio_merged(struct bio *bio);
+void blk_zone_write_plug_bio_failed(struct bio *bio);
 void blk_zone_write_plug_init_request(struct request *rq);
 void blk_zone_append_update_request_bio(struct request *rq, struct bio *bio);
 void blk_zone_mgmt_bio_endio(struct bio *bio);
@@ -598,6 +599,9 @@ static inline bool blk_req_bio_is_zone_append(struct request *req,
 	return false;
 }
 static inline void blk_zone_write_plug_bio_merged(struct bio *bio)
+{
+}
+static inline void blk_zone_write_plug_bio_failed(struct bio *bio)
 {
 }
 static inline void blk_zone_write_plug_init_request(struct request *rq)
