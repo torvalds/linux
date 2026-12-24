@@ -6,7 +6,7 @@
 #define SYSCALL_ALIAS(alias, name)					\
 	asm ( #alias " = " #name "\n\t.globl " #alias)
 
-#ifdef __ASSEMBLY__
+#ifdef __ASSEMBLER__
 /* Alpha uses .set for assembler options, not symbol assignments. */
 #define SYM_END(name, sym_type)				\
 	.type name sym_type ASM_NL			\
