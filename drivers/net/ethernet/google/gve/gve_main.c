@@ -1474,6 +1474,41 @@ static void gve_turnup_and_check_status(struct gve_priv *priv)
 	gve_handle_link_status(priv);
 }
 
+static void gve_set_xps_mappings(struct gve_priv *priv)
+{
+	u16 num_tx = priv->tx_cfg.num_queues;
+	int i;
+
+	/* Removed queues are cleared by netif_set_real_num_tx_queues(). */
+	if (priv->num_xps_queues < num_tx) {
+		cpus_read_lock();
+		for (i = priv->num_xps_queues; i < num_tx; i++) {
+			unsigned int ntfy_idx = gve_tx_idx_to_ntfy(priv, i);
+			unsigned int cpu = gve_get_numa_cpu(priv, ntfy_idx);
+
+			__netif_set_xps_queue(priv->dev,
+					      cpumask_bits(cpumask_of(cpu)),
+					      i, XPS_CPUS);
+		}
+		cpus_read_unlock();
+	}
+
+	priv->num_xps_queues = num_tx;
+}
+
+static void gve_clear_xps_mappings(struct gve_priv *priv)
+{
+	int i;
+
+	cpus_read_lock();
+	for (i = 0; i < priv->num_xps_queues; i++)
+		__netif_set_xps_queue(priv->dev, cpumask_bits(cpu_none_mask),
+				      i, XPS_CPUS);
+	cpus_read_unlock();
+
+	priv->num_xps_queues = 0;
+}
+
 /* The passed-in queue memory is stored into priv and the queues are made live.
  * No memory is allocated. Passed-in memory is freed on errors.
  */
@@ -1508,6 +1543,9 @@ static int gve_queues_start(struct gve_priv *priv,
 	err = netif_set_real_num_tx_queues(dev, priv->tx_cfg.num_queues);
 	if (err)
 		goto stop_rings;
+
+	gve_set_xps_mappings(priv);
+
 	err = netif_set_real_num_rx_queues(dev, priv->rx_cfg.num_queues);
 	if (err)
 		goto stop_rings;
@@ -3108,15 +3146,27 @@ static int gve_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (!gve_is_gqi(priv) && !gve_is_qpl(priv))
 		dev->netmem_tx = NETMEM_TX_DMA;
 
-	err = register_netdev(dev);
+	err = netif_set_real_num_tx_queues(dev, priv->tx_cfg.num_queues);
 	if (err)
 		goto abort_teardown_device;
+	err = netif_set_real_num_rx_queues(dev, priv->rx_cfg.num_queues);
+	if (err)
+		goto abort_teardown_device;
+
+	gve_set_xps_mappings(priv);
+
+	err = register_netdev(dev);
+	if (err)
+		goto abort_clear_xps;
 
 	dev_info(&pdev->dev, "GVE version %s\n", gve_version_str);
 	dev_info(&pdev->dev, "GVE queue format %d\n", (int)priv->queue_format);
 	gve_clear_probe_in_progress(priv);
 	queue_work(priv->gve_wq, &priv->service_task);
 	return 0;
+
+abort_clear_xps:
+	gve_clear_xps_mappings(priv);
 
 abort_teardown_device:
 	disable_work_sync(&priv->service_task);
