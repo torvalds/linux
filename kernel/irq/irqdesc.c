@@ -946,6 +946,21 @@ unsigned int irq_get_next_irq(unsigned int offset)
 	return desc ? irq_desc_get_irq(desc) : total_nr_irqs;
 }
 
+/**
+ * irq_get_next_desc - get the next allocated interrupt descriptor
+ * @offset:	where to start the search
+ *
+ * The caller has to keep the returned descriptor alive, usually by holding
+ * sparse_irq_lock. RCU only covers the search itself.
+ *
+ * Return: the descriptor at or after @offset, or NULL if there is none.
+ */
+struct irq_desc *irq_get_next_desc(unsigned int offset)
+{
+	guard(rcu)();
+	return irq_find_desc_at_or_after(offset);
+}
+
 struct irq_desc *__irq_get_desc_lock(unsigned int irq, unsigned long *flags, bool bus,
 				     unsigned int check)
 {
@@ -1020,9 +1035,7 @@ static unsigned int kstat_irqs_desc(struct irq_desc *desc, const struct cpumask 
 	unsigned int sum = 0;
 	int cpu;
 
-	if (!irq_settings_is_per_cpu_devid(desc) &&
-	    !irq_settings_is_per_cpu(desc) &&
-	    !irq_is_nmi(desc))
+	if (irq_desc_has_tot_count(desc))
 		return data_race(desc->tot_count);
 
 	for_each_cpu(cpu, cpumask)
