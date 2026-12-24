@@ -11,7 +11,10 @@
 #include <linux/types.h>
 
 /* Register Addresses (B=byte; W=word; S=string) */
+#define REGB_CHARGE_LIMIT		0x00
 #define REGB_STATUS			0x02
+#define REGB_FW_MAJOR			0x04
+#define REGB_CHARGE_LIMIT_OLD		0x0d
 #define REGW_VOLTAGE_NOW		0x20
 #define REGW_CURRENT_NOW		0x24
 #define REGW_CAPACITY			0x28
@@ -37,6 +40,7 @@ struct srt_ec_device {
 
 	unsigned int technology;
 	unsigned int capacity;
+	u8 charge_limit_reg;
 
 	const char *serial;
 	char manufacturer[13];
@@ -45,6 +49,7 @@ struct srt_ec_device {
 
 static const enum power_supply_property srt_bat_power_supply_props[] = {
 	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
 	POWER_SUPPLY_PROP_CHARGE_NOW,
 	POWER_SUPPLY_PROP_CHARGE_FULL,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
@@ -126,6 +131,64 @@ static int srt_bat_get_value(struct i2c_client *client, int reg, int *val)
 	return 0;
 }
 
+/*
+ * The charge limit is the value of the "Battery Thermal Limit" _DSM of the
+ * Windows firmware (0 to 100 percent of the maximum charge rate). The EC
+ * charges at the full rate with 100 and does not charge at all with any
+ * lower value. It keeps the value across suspend, reboot and power-off.
+ */
+#define SRT_CHARGE_LIMIT_NONE		100
+#define SRT_CHARGE_LIMIT_INHIBIT	0
+
+static int srt_ac_online(struct i2c_client *client)
+{
+	int ret = i2c_smbus_read_byte_data(client, REGB_ONLINE);
+
+	if (ret < 0)
+		return ret;
+
+	return ret & BIT(0);
+}
+
+static int srt_bat_power_supply_set_property(struct power_supply *psy,
+					     enum power_supply_property psp,
+					     const union power_supply_propval *val)
+{
+	struct srt_ec_device *srt = power_supply_get_drvdata(psy);
+	u8 limit;
+	int ret;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		switch (val->intval) {
+		case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
+			limit = SRT_CHARGE_LIMIT_NONE;
+			break;
+		case POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE:
+			limit = SRT_CHARGE_LIMIT_INHIBIT;
+			break;
+		default:
+			return -EINVAL;
+		}
+
+		ret = i2c_smbus_write_byte_data(srt->client,
+						srt->charge_limit_reg, limit);
+		if (ret < 0)
+			return ret;
+
+		power_supply_changed(psy);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int srt_bat_property_is_writeable(struct power_supply *psy,
+					 enum power_supply_property psp)
+{
+	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
+}
+
 static int srt_bat_power_supply_get_property(struct power_supply *psy,
 					     enum power_supply_property psp,
 					     union power_supply_propval *val)
@@ -170,10 +233,24 @@ static int srt_bat_power_supply_get_property(struct power_supply *psy,
 		ret = srt_bat_get_value(client, REGB_ONLINE, &val->intval);
 		break;
 	case POWER_SUPPLY_PROP_STATUS:
-		if (srt->capacity < 100)
+		if (srt->capacity < 100) {
 			ret = srt_bat_get_value(client, REGB_STATUS, &val->intval);
-		else
+			if (!ret && val->intval == POWER_SUPPLY_STATUS_DISCHARGING &&
+			    srt_ac_online(client) > 0)
+				val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		} else {
 			val->intval = POWER_SUPPLY_STATUS_FULL;
+		}
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		ret = i2c_smbus_read_byte_data(client, srt->charge_limit_reg);
+		if (ret < 0)
+			break;
+
+		val->intval = ret == SRT_CHARGE_LIMIT_NONE ?
+			      POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO :
+			      POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+		ret = 0;
 		break;
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
 		val->intval = srt->technology;
@@ -246,7 +323,11 @@ static const struct power_supply_desc srt_bat_power_supply_desc = {
 	.type = POWER_SUPPLY_TYPE_BATTERY,
 	.properties = srt_bat_power_supply_props,
 	.num_properties = ARRAY_SIZE(srt_bat_power_supply_props),
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 	.get_property = srt_bat_power_supply_get_property,
+	.set_property = srt_bat_power_supply_set_property,
+	.property_is_writeable = srt_bat_property_is_writeable,
 	.external_power_changed = power_supply_changed,
 };
 
@@ -313,6 +394,17 @@ static int srt_ec_probe(struct i2c_client *client)
 		srt->technology = POWER_SUPPLY_TECHNOLOGY_LION;
 	else
 		srt->technology = POWER_SUPPLY_TECHNOLOGY_UNKNOWN;
+
+	/*
+	 * Like the Windows firmware, use the charge limit register of EC
+	 * firmware 10 and later, and the older one before.
+	 */
+	ret = i2c_smbus_read_byte_data(client, REGB_FW_MAJOR);
+	if (ret < 0)
+		return ret;
+
+	srt->charge_limit_reg = ret >= 0x0a ? REGB_CHARGE_LIMIT :
+					      REGB_CHARGE_LIMIT_OLD;
 
 	bat_cfg.drv_data = srt;
 	bat_cfg.fwnode = dev_fwnode(dev);

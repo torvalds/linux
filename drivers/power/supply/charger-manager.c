@@ -7,8 +7,7 @@
  * during suspend-to-mem.
  * Charger manager depends on other devices. Register this later than
  * the depending devices.
- *
-**/
+ */
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 

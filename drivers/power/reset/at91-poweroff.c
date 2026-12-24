@@ -153,21 +153,14 @@ static int at91_poweroff_probe(struct platform_device *pdev)
 {
 	struct device_node *np;
 	u32 ddr_type;
-	int ret;
 
 	at91_shdwc.shdwc_base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(at91_shdwc.shdwc_base))
 		return PTR_ERR(at91_shdwc.shdwc_base);
 
-	at91_shdwc.sclk = devm_clk_get(&pdev->dev, NULL);
+	at91_shdwc.sclk = devm_clk_get_enabled(&pdev->dev, NULL);
 	if (IS_ERR(at91_shdwc.sclk))
 		return PTR_ERR(at91_shdwc.sclk);
-
-	ret = clk_prepare_enable(at91_shdwc.sclk);
-	if (ret) {
-		dev_err(&pdev->dev, "Could not enable slow clock\n");
-		return ret;
-	}
 
 	at91_wakeup_status(pdev);
 
@@ -179,10 +172,8 @@ static int at91_poweroff_probe(struct platform_device *pdev)
 		at91_shdwc.mpddrc_base = of_iomap(np, 0);
 		of_node_put(np);
 
-		if (!at91_shdwc.mpddrc_base) {
-			ret = -ENOMEM;
-			goto clk_disable;
-		}
+		if (!at91_shdwc.mpddrc_base)
+			return -ENOMEM;
 
 		ddr_type = readl(at91_shdwc.mpddrc_base + AT91_DDRSDRC_MDR) &
 				 AT91_DDRSDRC_MD;
@@ -196,10 +187,6 @@ static int at91_poweroff_probe(struct platform_device *pdev)
 	pm_power_off = at91_poweroff;
 
 	return 0;
-
-clk_disable:
-	clk_disable_unprepare(at91_shdwc.sclk);
-	return ret;
 }
 
 static void at91_poweroff_remove(struct platform_device *pdev)
@@ -209,8 +196,6 @@ static void at91_poweroff_remove(struct platform_device *pdev)
 
 	if (at91_shdwc.mpddrc_base)
 		iounmap(at91_shdwc.mpddrc_base);
-
-	clk_disable_unprepare(at91_shdwc.sclk);
 }
 
 static const struct of_device_id at91_poweroff_of_match[] = {

@@ -16,6 +16,7 @@ properties:
   compatible:
     enum:
       - samsung,s2mu005-fuel-gauge
+      - samsung,s2mu106-fuel-gauge
 
   reg:
     maxItems: 1

@@ -114,6 +114,7 @@ config BATTERY_CHAGALL
 	tristate "Pegatron Chagall battery driver"
 	depends on I2C
 	depends on LEDS_CLASS
+	select REGMAP_I2C
 	help
 	  Say Y to include support for Cypress CG7153AM IC based battery
 	  fuel gauge with custom firmware found in Pegatron Chagall based
@@ -121,6 +122,18 @@ config BATTERY_CHAGALL
 
 	  This driver can also be built as a module. If so, the module will be
 	  called chagall-battery.
+
+config BATTERY_ASUS_TRANSFORMER_EC
+	tristate "Asus Transformer's battery driver"
+	depends on I2C
+	depends on MFD_ASUS_TRANSFORMER_EC || COMPILE_TEST
+	help
+	  Say Y to enable support for battery status access on Tegra based
+	  ASUS Transformer devices.
+
+	  This sub-driver supports battery cells found in Asus Transformer
+	  tablets and mobile docks and controlled by a special embedded
+	  controller.
 
 config BATTERY_CPCAP
 	tristate "Motorola CPCAP PMIC battery driver"
@@ -140,6 +153,17 @@ config BATTERY_CW2015
 
 	  This driver can also be built as a module. If so, the module will be
 	  called cw2015_battery.
+
+config BATTERY_CW2217
+	tristate "CW2217 Battery driver"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say Y here to enable support for the cellwise cw2217
+	  battery fuel gauge (includes support for the cw2215 and cw2218).
+
+	  This driver can also be built as a module. If so, the module will be
+	  called cw2217_battery.
 
 config BATTERY_DS2760
 	tristate "DS2760 battery driver (HP iPAQ & others)"
@@ -235,10 +259,20 @@ config BATTERY_S2MU005
 	select REGMAP_I2C
 	help
 	  Say Y to enable support for the Samsung S2MU005 PMIC integrated
-	  fuel gauge, which works indepenently of the PMIC battery charger
+	  fuel gauge, which works independently of the PMIC battery charger
 	  counterpart, and reports battery metrics.
 
 	  This driver, if built as a module, will be called s2mu005-fuel-gauge.
+
+config BATTERY_SM5714
+	tristate "Silicon Mitus SM5714 fuel gauge driver"
+	depends on I2C
+	help
+	  Say Y to enable support for the fuel gauge of the Silicon Mitus
+	  SM5714, which reports the battery state of charge, voltage and
+	  current.
+
+	  This driver, if built as a module, will be called sm5714-battery.
 
 config BATTERY_COLLIE
 	tristate "Sharp SL-5500 (collie) battery"
@@ -452,7 +486,7 @@ config BATTERY_MAX17042
 	  MAX17042 is fuel-gauge systems for lithium-ion (Li+) batteries
 	  in handheld and portable equipment. The MAX17042 is configured
 	  to operate with a single lithium cell. MAX8997 and MAX8966 are
-	  multi-function devices that include fuel gauages that are compatible
+	  multi-function devices that include fuel gauges that are compatible
 	  with MAX17042.
 	  Supported devices: max8966, max8997, max17042, max17047, max17050,
 	  max17055, max77693, max77849.
@@ -496,6 +530,17 @@ config CHARGER_88PM860X
 	depends on MFD_88PM860X && BATTERY_88PM860X
 	help
 	  Say Y here to enable charger for Marvell 88PM860x chip.
+
+config CHARGER_ASUS_TRANSFORMER_EC
+	tristate "Asus Transformer's charger driver"
+	depends on MFD_ASUS_TRANSFORMER_EC
+	help
+	  Say Y here to enable support AC plug detection on Asus Transformer
+	  Dock.
+
+	  This sub-driver supports charger detection mechanism found in Asus
+	  Transformer tablets and mobile docks and controlled by special
+	  embedded controller.
 
 config CHARGER_PF1550
 	tristate "NXP PF1550 battery charger driver"
@@ -597,6 +642,15 @@ config CHARGER_LT3651
 	help
 	  Say Y to include support for the Analog Devices (Linear Technology)
 	  LT3651 battery charger which reports its status via GPIO lines.
+
+config CHARGER_LT8491
+	tristate "Analog Devices LT8491 charger"
+	depends on I2C
+	help
+	  Say Y to include support for the Analog Devices (Linear Technology)
+	  LT8491 battery charge controller connected to I2C. The LT8491 is a
+	  high voltage buck-boost switching regulator battery charger
+	  controller.
 
 config CHARGER_LTC4162L
 	tristate "LTC4162-L charger"
@@ -1084,6 +1138,7 @@ config CHARGER_BD99954
 	tristate "ROHM bd99954 charger driver"
 	depends on I2C
 	select LINEAR_RANGES
+	select REGMAP_I2C
 	help
 	  Say Y here to enable support for getting battery and charger
 	  information and altering charger configurations from the ROHM
@@ -1202,5 +1257,19 @@ config MACSMC_POWER
 	  power supply framework.
 
 	  Say Y or M here if you have an Apple Silicon based Mac.
+
+config BATTERY_GL_E750_MCU
+	tristate "GL.iNet GL-E750 status MCU battery driver"
+	depends on SERIAL_DEV_BUS
+	depends on OF || COMPILE_TEST
+	depends on ATH79 || COMPILE_TEST
+	help
+	  Say Y or M here to enable the battery driver for the status
+	  microcontroller of the GL.iNet GL-E750 (Mudi) travel router.
+	  It reports the battery state and shuts the system down when
+	  the power switch is turned off.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called gl-e750-mcu.
 
 endif # POWER_SUPPLY

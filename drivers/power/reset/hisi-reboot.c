@@ -8,23 +8,27 @@
  * Author: Haojian Zhuang <haojian.zhuang@linaro.org>
  */
 
-#include <linux/delay.h>
+#include <linux/err.h>
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/notifier.h>
-#include <linux/of_address.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
+#include <linux/slab.h>
 
 #include <asm/proc-fns.h>
 
-static void __iomem *base;
-static u32 reboot_offset;
+struct hisi_reboot {
+	void __iomem *base;
+	u32 offset;
+};
 
-static int hisi_restart_handler(struct notifier_block *this,
-				unsigned long mode, void *cmd)
+static int hisi_restart_handler(struct sys_off_data *data)
 {
-	writel_relaxed(0xdeadbeef, base + reboot_offset);
+	struct hisi_reboot *reboot = data->cb_data;
+
+	writel_relaxed(0xdeadbeef, reboot->base + reboot->offset);
 
 	while (1)
 		cpu_do_idle();
@@ -32,36 +36,31 @@ static int hisi_restart_handler(struct notifier_block *this,
 	return NOTIFY_DONE;
 }
 
-static struct notifier_block hisi_restart_nb = {
-	.notifier_call = hisi_restart_handler,
-	.priority = 128,
-};
-
 static int hisi_reboot_probe(struct platform_device *pdev)
 {
-	struct device_node *np = pdev->dev.of_node;
-	int err;
+	struct device *dev = &pdev->dev;
+	struct hisi_reboot *reboot;
+	int ret;
 
-	base = of_iomap(np, 0);
-	if (!base) {
-		WARN(1, "failed to map base address");
-		return -ENODEV;
-	}
+	reboot = devm_kzalloc(dev, sizeof(*reboot), GFP_KERNEL);
+	if (!reboot)
+		return -ENOMEM;
 
-	if (of_property_read_u32(np, "reboot-offset", &reboot_offset) < 0) {
-		pr_err("failed to find reboot-offset property\n");
-		iounmap(base);
-		return -EINVAL;
-	}
+	ret = of_property_read_u32(dev->of_node, "reboot-offset",
+				   &reboot->offset);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to read reboot-offset\n");
 
-	err = register_restart_handler(&hisi_restart_nb);
-	if (err) {
-		dev_err(&pdev->dev, "cannot register restart handler (err=%d)\n",
-			err);
-		iounmap(base);
-	}
+	reboot->base = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(reboot->base))
+		return PTR_ERR(reboot->base);
 
-	return err;
+	ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_RESTART, 128,
+					    hisi_restart_handler, reboot);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register restart handler\n");
+
+	return 0;
 }
 
 static const struct of_device_id hisi_reboot_of_match[] = {

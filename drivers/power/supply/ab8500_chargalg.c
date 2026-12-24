@@ -1687,6 +1687,10 @@ static int __maybe_unused ab8500_chargalg_resume(struct device *dev)
 {
 	struct ab8500_chargalg *di = dev_get_drvdata(dev);
 
+	/* Nothing to run while the component is not bound */
+	if (!di->chargalg_wq)
+		return 0;
+
 	/* Kick charger watchdog if charging (any charger online) */
 	if (di->chg_info.online_chg)
 		queue_delayed_work(di->chargalg_wq, &di->chargalg_wd_work, 0);
@@ -1759,6 +1763,7 @@ static void ab8500_chargalg_unbind(struct device *dev, struct device *master,
 
 	/* Delete the work queue */
 	destroy_workqueue(di->chargalg_wq);
+	di->chargalg_wq = NULL;
 }
 
 static const struct component_ops ab8500_chargalg_component_ops = {

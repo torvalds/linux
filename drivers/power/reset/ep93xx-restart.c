@@ -22,14 +22,11 @@
 
 struct ep93xx_restart {
 	struct ep93xx_regmap_adev *aux_dev;
-	struct notifier_block restart_handler;
 };
 
-static int ep93xx_restart_handle(struct notifier_block *this,
-				 unsigned long mode, void *cmd)
+static int ep93xx_restart_handle(struct sys_off_data *data)
 {
-	struct ep93xx_restart *priv =
-		container_of(this, struct ep93xx_restart, restart_handler);
+	struct ep93xx_restart *priv = data->cb_data;
 	struct ep93xx_regmap_adev *aux = priv->aux_dev;
 
 	/* Issue the reboot */
@@ -58,12 +55,10 @@ static int ep93xx_reboot_probe(struct auxiliary_device *adev,
 
 	priv->aux_dev = rdev;
 
-	priv->restart_handler.notifier_call = ep93xx_restart_handle;
-	priv->restart_handler.priority = 128;
-
-	err = register_restart_handler(&priv->restart_handler);
+	err = devm_register_sys_off_handler(dev, SYS_OFF_MODE_RESTART, 128,
+					    ep93xx_restart_handle, priv);
 	if (err)
-		return dev_err_probe(dev, err, "can't register restart notifier\n");
+		return dev_err_probe(dev, err, "can't register restart handler\n");
 
 	return 0;
 }

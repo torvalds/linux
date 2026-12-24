@@ -246,15 +246,14 @@ config POWER_RESET_TH1520_AON
 
 config POWER_RESET_TORADEX_EC
 	tristate "Toradex Embedded Controller power-off and reset driver"
-	depends on ARCH_MXC || COMPILE_TEST
+	depends on ARCH_MXC || ARCH_QCOM || COMPILE_TEST
 	depends on I2C
 	select REGMAP_I2C
 	help
-	  This driver supports power-off and reset for SMARC Toradex SoMs,
-	  for example the SMARC iMX8MP and SMARC iMX95, using Toradex
-	  Embedded Controller (EC).
+	  This driver supports power-off and reset for Toradex SoMs using
+	  the Toradex Embedded Controller (EC).
 
-	  Say Y here if you have a Toradex SMARC SoM.
+	  Say Y here if you have a Toradex SoM with an Embedded Controller.
 
 	  If unsure, say N.
 

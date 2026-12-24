@@ -426,6 +426,8 @@ static void cpcap_battery_update_battery_data(struct cpcap_battery_ddata *ddata)
 	if (info->constant_charge_voltage_max_uv > 0)
 		ddata->config.bat.constant_charge_voltage_max_uv =
 			info->constant_charge_voltage_max_uv;
+
+	power_supply_put_battery_info(ddata->psy, info);
 }
 
 static void cpcap_battery_detect_battery_type(struct cpcap_battery_ddata *ddata)

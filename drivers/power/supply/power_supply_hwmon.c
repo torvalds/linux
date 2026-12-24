@@ -279,6 +279,9 @@ power_supply_hwmon_write(struct device *dev, enum hwmon_sensor_types type,
 	if (prop < 0)
 		return prop;
 
+	if (val < INT_MIN || val > INT_MAX)
+		return -EOVERFLOW;
+
 	pspval.intval = val;
 
 	switch (type) {

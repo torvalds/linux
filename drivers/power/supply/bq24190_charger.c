@@ -8,7 +8,6 @@
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/delay.h>
-#include <linux/devm-helpers.h>
 #include <linux/pm_runtime.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/power_supply.h>
@@ -230,6 +229,7 @@ struct bq24190_dev_info {
 	struct delayed_work		input_current_limit_work;
 	char				model_name[I2C_NAME_SIZE];
 	bool				initialized;
+	bool				hw_initialized;
 	bool				irq_event;
 	bool				otg_vbus_enabled;
 	int				charge_type;
@@ -991,6 +991,30 @@ static int bq24190_charger_get_ntc_status(u8 value)
 	case 0x2: /* TS1  Hot */
 	case 0x4: /* TS2  Hot */
 	case 0x6: /* Both Hot */
+		health = POWER_SUPPLY_HEALTH_OVERHEAT;
+		break;
+	default:
+		health = POWER_SUPPLY_HEALTH_UNKNOWN;
+	}
+
+	return health;
+}
+
+static int bq24193_charger_get_ntc_status(u8 value)
+{
+	int health;
+
+	switch (value >> BQ24190_REG_F_NTC_FAULT_SHIFT & 0x7) {
+	case 0x2: /* Warm */
+		health = POWER_SUPPLY_HEALTH_WARM;
+		break;
+	case 0x3: /* Cool */
+		health = POWER_SUPPLY_HEALTH_COOL;
+		break;
+	case 0x5: /* Cold */
+		health = POWER_SUPPLY_HEALTH_COLD;
+		break;
+	case 0x6: /* Hot */
 		health = POWER_SUPPLY_HEALTH_OVERHEAT;
 		break;
 	default:
@@ -2076,7 +2100,7 @@ static const struct bq24190_chip_info bq24190_chip_info_tbl[] = {
 		.check_chip = bq24190_check_chip,
 		.set_chg_config = bq24190_battery_set_chg_config,
 		.ntc_fault_mask = BQ24190_REG_F_NTC_FAULT_MASK,
-		.get_ntc_status = bq24190_charger_get_ntc_status,
+		.get_ntc_status = bq24193_charger_get_ntc_status,
 		.set_otg_vbus = bq24190_set_otg_vbus,
 	},
 	[BQ24196] = {
@@ -2114,6 +2138,32 @@ static const struct bq24190_chip_info bq24190_chip_info_tbl[] = {
 	},
 };
 
+static void bq24190_pm_runtime_cleanup(void *data)
+{
+	struct bq24190_dev_info *bdi = data;
+
+	if (bdi->hw_initialized) {
+		int error = pm_runtime_resume_and_get(bdi->dev);
+
+		if (error < 0)
+			dev_warn(bdi->dev, "pm_runtime_get failed: %i\n", error);
+		bq24190_register_reset(bdi);
+		if (error >= 0)
+			pm_runtime_put_sync(bdi->dev);
+	}
+	pm_runtime_dont_use_autosuspend(bdi->dev);
+	pm_runtime_disable(bdi->dev);
+}
+
+static void bq24190_disable_work(void *data)
+{
+	struct bq24190_dev_info *bdi = data;
+
+	WRITE_ONCE(bdi->initialized, false);
+	pm_runtime_barrier(bdi->dev);
+	disable_delayed_work_sync(&bdi->input_current_limit_work);
+}
+
 static int bq24190_probe(struct i2c_client *client)
 {
 	const struct i2c_device_id *id = i2c_client_get_device_id(client);
@@ -2143,10 +2193,8 @@ static int bq24190_probe(struct i2c_client *client)
 	bdi->f_reg = 0;
 	bdi->ss_reg = BQ24190_REG_SS_VBUS_STAT_MASK; /* impossible state */
 
-	ret = devm_delayed_work_autocancel(dev, &bdi->input_current_limit_work,
-					   bq24190_input_current_limit_work);
-	if (ret)
-		return ret;
+	INIT_DELAYED_WORK(&bdi->input_current_limit_work,
+			  bq24190_input_current_limit_work);
 
 	i2c_set_clientdata(client, bdi);
 
@@ -2166,10 +2214,27 @@ static int bq24190_probe(struct i2c_client *client)
 	pm_runtime_enable(dev);
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_set_autosuspend_delay(dev, 600);
-	ret = pm_runtime_get_sync(dev);
+	ret = devm_add_action_or_reset(dev, bq24190_pm_runtime_cleanup, bdi);
+	if (ret)
+		return ret;
+
+	ret = pm_runtime_resume_and_get(dev);
 	if (ret < 0) {
 		dev_err(dev, "pm_runtime_get failed: %i\n", ret);
-		goto out_pmrt;
+		return ret;
+	}
+
+	/* the battery class is deprecated and will be removed. */
+	/* in the interim, this property hides it.              */
+	if (!device_property_read_bool(dev, "omit-battery-class")) {
+		battery_cfg.drv_data = bdi;
+		bdi->battery = devm_power_supply_register(dev, &bq24190_battery_desc,
+							  &battery_cfg);
+		if (IS_ERR(bdi->battery)) {
+			dev_err(dev, "Can't register battery\n");
+			ret = PTR_ERR(bdi->battery);
+			goto out_pmrt;
+		}
 	}
 
 #ifdef CONFIG_SYSFS
@@ -2181,97 +2246,63 @@ static int bq24190_probe(struct i2c_client *client)
 	charger_cfg.fwnode = dev_fwnode(dev);
 	charger_cfg.supplied_to = bq24190_charger_supplied_to;
 	charger_cfg.num_supplicants = ARRAY_SIZE(bq24190_charger_supplied_to);
-	bdi->charger = power_supply_register(dev, &bq24190_charger_desc,
-						&charger_cfg);
+	bdi->charger = devm_power_supply_register(dev, &bq24190_charger_desc,
+						  &charger_cfg);
 	if (IS_ERR(bdi->charger)) {
 		dev_err(dev, "Can't register charger\n");
 		ret = PTR_ERR(bdi->charger);
 		goto out_pmrt;
 	}
 
-	/* the battery class is deprecated and will be removed. */
-	/* in the interim, this property hides it.              */
-	if (!device_property_read_bool(dev, "omit-battery-class")) {
-		battery_cfg.drv_data = bdi;
-		bdi->battery = power_supply_register(dev, &bq24190_battery_desc,
-						     &battery_cfg);
-		if (IS_ERR(bdi->battery)) {
-			dev_err(dev, "Can't register battery\n");
-			ret = PTR_ERR(bdi->battery);
-			goto out_charger;
-		}
-	}
+	ret = devm_add_action_or_reset(dev, bq24190_disable_work, bdi);
+	if (ret)
+		goto out_pmrt;
 
 	ret = bq24190_get_config(bdi);
 	if (ret < 0) {
 		dev_err(dev, "Can't get devicetree config\n");
-		goto out_charger;
+		goto out_pmrt;
 	}
 
 	ret = bq24190_hw_init(bdi);
 	if (ret < 0) {
 		dev_err(dev, "Hardware init failed\n");
-		goto out_charger;
+		goto out_pmrt;
 	}
+	bdi->hw_initialized = true;
 
 	ret = bq24190_configure_usb_otg(bdi, bdi->ss_reg);
 	if (ret < 0)
-		goto out_charger;
+		goto out_pmrt;
 
-	bdi->initialized = true;
+	WRITE_ONCE(bdi->initialized, true);
 
 	ret = devm_request_threaded_irq(dev, client->irq, NULL,
 			bq24190_irq_handler_thread,
 			IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
 			"bq24190-charger", bdi);
 	if (ret < 0)
-		goto out_charger;
+		goto out_pmrt;
 
 	ret = bq24190_register_vbus_regulator(bdi);
 	if (ret < 0)
-		goto out_charger;
+		goto out_pmrt;
 
 	ret = devm_device_init_wakeup(dev);
 	if (ret < 0)
-		goto out_charger;
+		goto out_pmrt;
 
 	ret = devm_pm_set_wake_irq(dev, client->irq);
 	if (ret < 0)
-		goto out_charger;
+		goto out_pmrt;
 
 	pm_runtime_put_autosuspend(dev);
 
 	return 0;
 
-out_charger:
-	if (!IS_ERR_OR_NULL(bdi->battery))
-		power_supply_unregister(bdi->battery);
-	power_supply_unregister(bdi->charger);
-
 out_pmrt:
 	pm_runtime_put_sync(dev);
-	pm_runtime_dont_use_autosuspend(dev);
-	pm_runtime_disable(dev);
 	return ret;
-}
-
-static void bq24190_remove(struct i2c_client *client)
-{
-	struct bq24190_dev_info *bdi = i2c_get_clientdata(client);
-	int error;
-
-	error = pm_runtime_resume_and_get(bdi->dev);
-	if (error < 0)
-		dev_warn(bdi->dev, "pm_runtime_get failed: %i\n", error);
-
-	bq24190_register_reset(bdi);
-	if (bdi->battery)
-		power_supply_unregister(bdi->battery);
-	power_supply_unregister(bdi->charger);
-	if (error >= 0)
-		pm_runtime_put_sync(bdi->dev);
-	pm_runtime_dont_use_autosuspend(bdi->dev);
-	pm_runtime_disable(bdi->dev);
 }
 
 static void bq24190_shutdown(struct i2c_client *client)
@@ -2287,7 +2318,7 @@ static __maybe_unused int bq24190_runtime_suspend(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct bq24190_dev_info *bdi = i2c_get_clientdata(client);
 
-	if (!bdi->initialized)
+	if (!READ_ONCE(bdi->initialized))
 		return 0;
 
 	dev_dbg(bdi->dev, "%s\n", __func__);
@@ -2300,7 +2331,7 @@ static __maybe_unused int bq24190_runtime_resume(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct bq24190_dev_info *bdi = i2c_get_clientdata(client);
 
-	if (!bdi->initialized)
+	if (!READ_ONCE(bdi->initialized))
 		return 0;
 
 	if (!bdi->irq_event) {
@@ -2379,7 +2410,6 @@ MODULE_DEVICE_TABLE(of, bq24190_of_match);
 
 static struct i2c_driver bq24190_driver = {
 	.probe		= bq24190_probe,
-	.remove		= bq24190_remove,
 	.shutdown	= bq24190_shutdown,
 	.id_table	= bq24190_i2c_ids,
 	.driver = {

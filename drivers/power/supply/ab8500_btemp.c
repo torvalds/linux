@@ -76,7 +76,6 @@ struct ab8500_btemp_ranges {
 /**
  * struct ab8500_btemp - ab8500 BTEMP device information
  * @dev:		Pointer to the structure device
- * @node:		List of AB8500 BTEMPs, hence prepared for reentrance
  * @curr_source:	What current source we use, in uA
  * @bat_temp:		Dispatched battery temperature in degree Celsius
  * @prev_bat_temp	Last measured battery temperature in degree Celsius
@@ -94,7 +93,6 @@ struct ab8500_btemp_ranges {
  */
 struct ab8500_btemp {
 	struct device *dev;
-	struct list_head node;
 	int curr_source;
 	int bat_temp;
 	int prev_bat_temp;
@@ -117,8 +115,6 @@ static enum power_supply_property ab8500_btemp_props[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_TEMP,
 };
-
-static LIST_HEAD(ab8500_btemp_list);
 
 /**
  * ab8500_btemp_batctrl_volt_to_res() - convert batctrl voltage to resistance
@@ -456,7 +452,7 @@ static void ab8500_btemp_periodic(struct ab8500_btemp *di,
 	 */
 	cancel_delayed_work_sync(&di->btemp_periodic_work);
 
-	if (enable)
+	if (enable && di->btemp_wq)
 		queue_delayed_work(di->btemp_wq, &di->btemp_periodic_work, 0);
 }
 
@@ -675,8 +671,10 @@ static void ab8500_btemp_unbind(struct device *dev, struct device *master,
 {
 	struct ab8500_btemp *di = dev_get_drvdata(dev);
 
-	/* Delete the work queue */
+	/* Stop the periodic measurement and delete the work queue */
+	cancel_delayed_work_sync(&di->btemp_periodic_work);
 	destroy_workqueue(di->btemp_wq);
+	di->btemp_wq = NULL;
 }
 
 static const struct component_ops ab8500_btemp_component_ops = {
@@ -784,8 +782,6 @@ static int ab8500_btemp_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, di);
-
-	list_add_tail(&di->node, &ab8500_btemp_list);
 
 	return component_add(dev, &ab8500_btemp_component_ops);
 }

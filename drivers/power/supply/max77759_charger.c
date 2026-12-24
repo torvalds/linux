@@ -8,7 +8,6 @@
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
 #include <linux/device.h>
-#include <linux/devm-helpers.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/linear_range.h>
@@ -21,14 +20,10 @@
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
 #include <linux/string_choices.h>
-#include <linux/workqueue.h>
 
 /* Default values for Fast Charge Current & Float Voltage */
 #define CHG_CC_DEFAULT_UA			2266770
-#define CHG_FV_DEFAULT_MV			4300
-
-#define MAX_NUM_RETRIES				3
-#define PSY_WORK_RETRY_DELAY_MS			10
+#define CHG_FV_DEFAULT_UV			4300000
 
 #define FOREACH_IRQ(S)			\
 	S(AICL),			\
@@ -60,10 +55,10 @@ static const struct linear_range chgcc_limit_ranges[] = {
 	LINEAR_RANGE(200000, 0x3, 0x3C, 66670),
 };
 
-/* Charge Termination Voltage Limits (in mV) */
+/* Charge Termination Voltage Limits (in uV) */
 static const struct linear_range chg_cv_prm_ranges[] = {
-	LINEAR_RANGE(3800, 0x38, 0x39, 100),
-	LINEAR_RANGE(4000, 0x0, 0x32, 10),
+	LINEAR_RANGE(3800000, 0x38, 0x39, 100000),
+	LINEAR_RANGE(4000000, 0x0, 0x32, 10000),
 };
 
 /* USB input current limits (in uA) */
@@ -76,12 +71,8 @@ struct max77759_charger {
 	struct regmap *regmap;
 	struct power_supply *psy;
 	struct regulator_dev *chgin_otg_rdev;
-	struct notifier_block nb;
-	struct power_supply *tcpm_psy;
-	struct delayed_work psy_work;
-	struct mutex retry_lock; /* Protects psy_work_retry_cnt */
-	u32 psy_work_retry_cnt;
 	int irqs[NUM_IRQS];
+	struct mutex sync_lock; /* serializes supplier sync */
 	struct mutex lock; /* protects the state below */
 	enum max77759_chgr_mode mode;
 };
@@ -309,14 +300,14 @@ static int get_float_voltage(struct max77759_charger *chg)
 	return ret ? ret : val;
 }
 
-static int set_float_voltage_limit(struct max77759_charger *chg, u32 fv_mv)
+static int set_float_voltage_limit(struct max77759_charger *chg, u32 fv_uv)
 {
 	u32 regval;
 	bool found;
 
 	linear_range_get_selector_high_array(chg_cv_prm_ranges,
 					     ARRAY_SIZE(chg_cv_prm_ranges),
-					     fv_mv, &regval, &found);
+					     fv_uv, &regval, &found);
 	if (!found)
 		return -EINVAL;
 
@@ -344,18 +335,30 @@ static int get_input_current_limit(struct max77759_charger *chg)
 	return ret ? ret : val;
 }
 
-static int set_input_current_limit(struct max77759_charger *chg, int ilim_ua)
+static int set_input_current_limit(struct max77759_charger *chg, int ilim_ua,
+				   bool *changed)
 {
+	bool ilim_changed;
 	u32 regval;
+	int ret;
 
 	if (ilim_ua < 0)
 		return -EINVAL;
 
 	linear_range_get_selector_within(chgin_ilim_ranges, ilim_ua, &regval);
 
-	return regmap_update_bits(chg->regmap, MAX77759_CHGR_REG_CHG_CNFG_09,
-				  MAX77759_CHGR_REG_CHG_CNFG_09_CHGIN_ILIM,
-				  regval);
+	ret = regmap_update_bits_check(chg->regmap,
+				       MAX77759_CHGR_REG_CHG_CNFG_09,
+				       MAX77759_CHGR_REG_CHG_CNFG_09_NO_AUTOIBUS |
+				       MAX77759_CHGR_REG_CHG_CNFG_09_CHGIN_ILIM,
+				       MAX77759_CHGR_REG_CHG_CNFG_09_NO_AUTOIBUS |
+				       FIELD_PREP(MAX77759_CHGR_REG_CHG_CNFG_09_CHGIN_ILIM,
+						  regval),
+				       &ilim_changed);
+	if (!ret && changed && ilim_changed)
+		*changed = true;
+
+	return ret;
 }
 
 static const enum power_supply_property max77759_charger_props[] = {
@@ -409,16 +412,8 @@ static int max77759_charger_get_property(struct power_supply *psy,
 	return ret < 0 ? ret : 0;
 }
 
-static const struct power_supply_desc max77759_charger_desc = {
-	.name = "max77759-charger",
-	.type = POWER_SUPPLY_TYPE_USB,
-	.properties = max77759_charger_props,
-	.num_properties = ARRAY_SIZE(max77759_charger_props),
-	.get_property = max77759_charger_get_property,
-};
-
 static int charger_set_mode(struct max77759_charger *chg,
-			    enum max77759_chgr_mode mode)
+			    enum max77759_chgr_mode mode, bool *changed)
 {
 	int ret;
 
@@ -441,21 +436,71 @@ static int charger_set_mode(struct max77759_charger *chg,
 		return ret;
 
 	chg->mode = mode;
+	if (changed)
+		*changed = true;
+
 	return 0;
+}
+
+static void max77759_charger_external_power_changed(struct power_supply *psy)
+{
+	struct max77759_charger *chg = power_supply_get_drvdata(psy);
+	enum max77759_chgr_mode target = MAX77759_CHGR_MODE_OFF;
+	union power_supply_propval current_limit, online;
+	bool changed = false;
+	int ret, ret2;
+
+	scoped_guard(mutex, &chg->sync_lock) {
+		ret = power_supply_get_property_from_supplier(psy,
+							      POWER_SUPPLY_PROP_ONLINE,
+							      &online);
+		if (!ret && online.intval)
+			ret = power_supply_get_property_from_supplier(psy,
+								      POWER_SUPPLY_PROP_CURRENT_MAX,
+								      &current_limit);
+
+		if (ret) {
+			/*
+			 * power_supply_get_property_from_supplier() collapses
+			 * absent suppliers and supplier read errors to -ENODEV.
+			 */
+			if (ret == -ENODEV) {
+				dev_dbg(chg->dev,
+					"Supplier unavailable, disabling charging\n");
+				ret = 0;
+			}
+		} else if (online.intval && current_limit.intval) {
+			ret = set_input_current_limit(chg, current_limit.intval,
+						      &changed);
+			if (!ret)
+				target = MAX77759_CHGR_MODE_CHG_BUCK_ON;
+		}
+
+		ret2 = charger_set_mode(chg, target, &changed);
+		if (!ret)
+			ret = ret2;
+	}
+
+	if (changed)
+		power_supply_changed(psy);
+
+	if (ret)
+		dev_err(chg->dev, "Failed to sync with supplier: %pe\n",
+			ERR_PTR(ret));
 }
 
 static int enable_chgin_otg(struct regulator_dev *rdev)
 {
 	struct max77759_charger *chg = rdev_get_drvdata(rdev);
 
-	return charger_set_mode(chg, MAX77759_CHGR_MODE_OTG_BOOST_ON);
+	return charger_set_mode(chg, MAX77759_CHGR_MODE_OTG_BOOST_ON, NULL);
 }
 
 static int disable_chgin_otg(struct regulator_dev *rdev)
 {
 	struct max77759_charger *chg = rdev_get_drvdata(rdev);
 
-	return charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
+	return charger_set_mode(chg, MAX77759_CHGR_MODE_OFF, NULL);
 }
 
 static int chgin_otg_status(struct regulator_dev *rdev)
@@ -538,8 +583,9 @@ static int max77759_init_irqhandler(struct max77759_charger *chg)
 	return 0;
 }
 
-static int max77759_charger_init(struct max77759_charger *chg)
+static int max77759_charger_init(struct power_supply *psy)
 {
+	struct max77759_charger *chg = power_supply_get_drvdata(psy);
 	struct power_supply_battery_info *info;
 	u32 regval, fast_chg_curr, fv;
 	int ret;
@@ -549,15 +595,15 @@ static int max77759_charger_init(struct max77759_charger *chg)
 		return ret;
 
 	chg->mode = FIELD_GET(MAX77759_CHGR_REG_CHG_CNFG_00_MODE, regval);
-	ret = charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
+	ret = charger_set_mode(chg, MAX77759_CHGR_MODE_OFF, NULL);
 	if (ret)
 		return ret;
 
-	if (power_supply_get_battery_info(chg->psy, &info)) {
-		fv = CHG_FV_DEFAULT_MV;
+	if (power_supply_get_battery_info(psy, &info)) {
+		fv = CHG_FV_DEFAULT_UV;
 		fast_chg_curr = CHG_CC_DEFAULT_UA;
 	} else {
-		fv = info->constant_charge_voltage_max_uv / 1000;
+		fv = info->constant_charge_voltage_max_uv;
 		fast_chg_curr = info->constant_charge_current_max_ua;
 	}
 
@@ -591,95 +637,15 @@ relock:
 	return ret;
 }
 
-static void psy_work_item(struct work_struct *work)
-{
-	struct max77759_charger *chg =
-		container_of(work, struct max77759_charger, psy_work.work);
-	union power_supply_propval current_limit, online;
-	int ret;
-
-	ret = power_supply_get_property(chg->tcpm_psy,
-					POWER_SUPPLY_PROP_CURRENT_MAX,
-					&current_limit);
-	if (ret) {
-		dev_err(chg->dev,
-			"Failed to get CURRENT_MAX psy property, ret=%d\n",
-			ret);
-		goto err;
-	}
-
-	ret = power_supply_get_property(chg->tcpm_psy, POWER_SUPPLY_PROP_ONLINE,
-					&online);
-	if (ret) {
-		dev_err(chg->dev,
-			"Failed to get ONLINE psy property, ret=%d\n",
-			ret);
-		goto err;
-	}
-
-	if (online.intval && current_limit.intval) {
-		ret = set_input_current_limit(chg, current_limit.intval);
-		if (ret) {
-			dev_err(chg->dev,
-				"Unable to set current limit, ret=%d\n", ret);
-			goto err;
-		}
-
-		charger_set_mode(chg, MAX77759_CHGR_MODE_CHG_BUCK_ON);
-	} else {
-		charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
-	}
-
-	scoped_guard(mutex, &chg->retry_lock) {
-		if (chg->psy_work_retry_cnt)
-			dev_dbg(chg->dev,
-				"chg psy_work succeeded after %u tries\n",
-				chg->psy_work_retry_cnt);
-		chg->psy_work_retry_cnt = 0;
-	}
-
-	return;
-
-err:
-	charger_set_mode(chg, MAX77759_CHGR_MODE_OFF);
-	scoped_guard(mutex, &chg->retry_lock) {
-		if (chg->psy_work_retry_cnt >= MAX_NUM_RETRIES) {
-			dev_err(chg->dev, "chg psy work failed, giving up\n");
-			return;
-		}
-
-		++chg->psy_work_retry_cnt;
-		dev_dbg(chg->dev, "Retrying %u/%u chg psy_work\n",
-			chg->psy_work_retry_cnt, MAX_NUM_RETRIES);
-		schedule_delayed_work(&chg->psy_work,
-				      msecs_to_jiffies(PSY_WORK_RETRY_DELAY_MS));
-	}
-}
-
-static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
-{
-	struct max77759_charger *chg = container_of(nb, struct max77759_charger,
-						    nb);
-	static const char *psy_name = "tcpm-source";
-	struct power_supply *psy = data;
-
-	if (!strnstr(psy->desc->name, psy_name, strlen(psy_name)) ||
-	    evt != PSY_EVENT_PROP_CHANGED)
-		return NOTIFY_OK;
-
-	chg->tcpm_psy = psy;
-	scoped_guard(mutex, &chg->retry_lock)
-		chg->psy_work_retry_cnt = 0;
-
-	schedule_delayed_work(&chg->psy_work, 0);
-
-	return NOTIFY_OK;
-}
-
-static void max_tcpci_unregister_psy_notifier(void *nb)
-{
-	power_supply_unreg_notifier(nb);
-}
+static const struct power_supply_desc max77759_charger_desc = {
+	.name = "max77759-charger",
+	.type = POWER_SUPPLY_TYPE_USB,
+	.properties = max77759_charger_props,
+	.num_properties = ARRAY_SIZE(max77759_charger_props),
+	.get_property = max77759_charger_get_property,
+	.external_power_changed = max77759_charger_external_power_changed,
+	.init = max77759_charger_init,
+};
 
 static int max77759_charger_probe(struct platform_device *pdev)
 {
@@ -704,10 +670,10 @@ static int max77759_charger_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to initialize lock\n");
 
-	ret = devm_mutex_init(dev, &chg->retry_lock);
+	ret = devm_mutex_init(dev, &chg->sync_lock);
 	if (ret)
 		return dev_err_probe(dev, ret,
-				     "Failed to initialize retry_lock\n");
+				     "Failed to initialize sync lock\n");
 
 	psy_cfg.fwnode = dev_fwnode(dev);
 	psy_cfg.drv_data = chg;
@@ -717,10 +683,8 @@ static int max77759_charger_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(chg->psy),
 				     "Failed to register psy\n");
 
-	ret = max77759_charger_init(chg);
-	if (ret)
-		return dev_err_probe(dev, ret,
-				     "Failed to initialize max77759 charger\n");
+	if (!chg->psy->num_supplies)
+		dev_warn(dev, "No supplier configured, charging disabled\n");
 
 	chgin_otg_reg_cfg.dev = dev;
 	chgin_otg_reg_cfg.driver_data = chg;
@@ -731,23 +695,13 @@ static int max77759_charger_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(chg->chgin_otg_rdev),
 				     "Failed to register chgin otg regulator\n");
 
-	ret = devm_delayed_work_autocancel(dev, &chg->psy_work, psy_work_item);
+	ret = max77759_init_irqhandler(chg);
 	if (ret)
-		return dev_err_probe(dev, ret, "Failed to initialize psy work\n");
+		return ret;
 
-	chg->nb.notifier_call = psy_changed;
-	ret = power_supply_reg_notifier(&chg->nb);
-	if (ret)
-		return dev_err_probe(dev, ret,
-				     "Unable to register psy notifier\n");
+	max77759_charger_external_power_changed(chg->psy);
 
-	ret = devm_add_action_or_reset(dev, max_tcpci_unregister_psy_notifier,
-				       &chg->nb);
-	if (ret)
-		return dev_err_probe(dev, ret,
-				     "Failed to add devm action to unregister psy notifier\n");
-
-	return max77759_init_irqhandler(chg);
+	return 0;
 }
 
 static const struct platform_device_id max77759_charger_id[] = {

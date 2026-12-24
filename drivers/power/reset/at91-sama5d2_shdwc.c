@@ -357,33 +357,23 @@ static int at91_shdwc_probe(struct platform_device *pdev)
 	match = of_match_node(at91_shdwc_of_match, pdev->dev.of_node);
 	at91_shdwc->rcfg = match->data;
 
-	at91_shdwc->sclk = devm_clk_get(&pdev->dev, NULL);
+	at91_shdwc->sclk = devm_clk_get_enabled(&pdev->dev, NULL);
 	if (IS_ERR(at91_shdwc->sclk))
 		return PTR_ERR(at91_shdwc->sclk);
-
-	ret = clk_prepare_enable(at91_shdwc->sclk);
-	if (ret) {
-		dev_err(&pdev->dev, "Could not enable slow clock\n");
-		return ret;
-	}
 
 	at91_wakeup_status(pdev);
 
 	at91_shdwc_dt_configure(pdev);
 
 	np = of_find_matching_node(NULL, at91_pmc_ids);
-	if (!np) {
-		ret = -ENODEV;
-		goto clk_disable;
-	}
+	if (!np)
+		return -ENODEV;
 
 	at91_shdwc->pmc_base = of_iomap(np, 0);
 	of_node_put(np);
 
-	if (!at91_shdwc->pmc_base) {
-		ret = -ENOMEM;
-		goto clk_disable;
-	}
+	if (!at91_shdwc->pmc_base)
+		return -ENOMEM;
 
 	if (at91_shdwc->rcfg->ddrc.type_mask) {
 		np = of_find_compatible_node(NULL, NULL,
@@ -417,9 +407,6 @@ static int at91_shdwc_probe(struct platform_device *pdev)
 
 unmap:
 	iounmap(at91_shdwc->pmc_base);
-clk_disable:
-	clk_disable_unprepare(at91_shdwc->sclk);
-
 	return ret;
 }
 
@@ -437,8 +424,6 @@ static void at91_shdwc_remove(struct platform_device *pdev)
 	if (shdw->mpddrc_base)
 		iounmap(shdw->mpddrc_base);
 	iounmap(shdw->pmc_base);
-
-	clk_disable_unprepare(shdw->sclk);
 }
 
 static struct platform_driver at91_shdwc_driver = {

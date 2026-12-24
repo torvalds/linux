@@ -54,7 +54,10 @@ properties:
     description: Maximum input current from AC/DC input (in uA)
 
   summit,usb-current-limit-microamp:
-    description: Maximum input current from USB input (in uA)
+    description:
+      Maximum input current from USB input (in uA). This is the limit with a
+      dedicated charger. A port detected as standard or charging downstream
+      port may be limited further.
 
   summit,charge-current-compensation-microamp:
     description: Charge current compensation (in uA)

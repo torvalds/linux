@@ -11,13 +11,11 @@ maintainers:
   - Francesco Dolcini <francesco.dolcini@toradex.com>
 
 description: |
-  The Toradex Embedded Controller (EC) is used on Toradex SMARC modules,
-  primarily to manage power and reset functionalities.
+  The Toradex Embedded Controller (EC) is used on Toradex modules to manage
+  power sequencing and reset.
 
-  The EC provides the following functions:
-    - Reads the SMARC POWER_BTN# and RESET_IN# signals and controls the PMIC accordingly.
-    - Controls the SoC boot mode signals based on the SMARC BOOT_SEL# and FORCE_RECOV# inputs.
-    - Manages the CARRIER_STDBY# signal in response to relevant SoC signals.
+  It handles the power, reset and boot mode signals of the module connector
+  and controls the PMIC and the SoC accordingly.
 
   The EC runs a small firmware, factory programmed into its internal flash, and communicates over I2C.
   It allows software to control power-off and reset functionalities of the module.
@@ -26,6 +24,7 @@ properties:
   compatible:
     items:
       - enum:
+          - toradex,aquila-iq8-ec
           - toradex,smarc-imx95-ec
           - toradex,smarc-imx8mp-ec
       - const: toradex,smarc-ec

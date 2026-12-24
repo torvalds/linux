@@ -7,8 +7,7 @@
  * This framework enables to control and multiple chargers and to
  * monitor charging even in the context of suspend-to-RAM with
  * an interface combining the chargers.
- *
-**/
+ */
 
 #ifndef _CHARGER_MANAGER_H
 #define _CHARGER_MANAGER_H
