@@ -5,6 +5,8 @@
 #include <linux/time.h>
 #include <linux/types.h>
 
+#include "../../../../lib/vdso/gettimeofday.c"
+
 #ifdef __powerpc64__
 int __c_kernel_clock_gettime(clockid_t clock, struct __kernel_timespec *ts,
 			     const struct vdso_time_data *vd)

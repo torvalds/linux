@@ -68,6 +68,20 @@ static void timens_setup_vdso_clock_data(struct vdso_clock *vc,
 	offset[CLOCK_BOOTTIME_ALARM]	= boottime;
 }
 
+/*
+ * Best effort attempt to provide VDSO support for CLOCK_ALARM_* for
+ * namespaces. This can only be initialized when the namespace is set up. If
+ * that happens before a RTC is registered with alarm timers, then this
+ * namespace will fall back to the syscall even when a RTC becomes available
+ * later.
+ */
+static void timens_setup_vdso_alarmmask(struct vdso_time_data *ns_vdata)
+{
+	struct vdso_time_data *vdata = vdso_k_time_data;
+
+	ns_vdata->alarmclock_mask = READ_ONCE(vdata->alarmclock_mask);
+}
+
 struct page *find_timens_vvar_page(struct vm_area_struct *vma)
 {
 	if (likely(vma->vm_mm == current->mm))
@@ -87,7 +101,6 @@ static void timens_set_vvar_page(struct task_struct *task,
 				struct time_namespace *ns)
 {
 	struct vdso_time_data *vdata;
-	struct vdso_clock *vc;
 	unsigned int i;
 
 	if (ns == &init_time_ns)
@@ -104,10 +117,10 @@ static void timens_set_vvar_page(struct task_struct *task,
 
 	ns->frozen_offsets = true;
 	vdata = page_address(ns->vvar_page);
-	vc = vdata->clock_data;
 
-	for (i = 0; i < CS_BASES; i++)
-		timens_setup_vdso_clock_data(&vc[i], ns);
+	timens_setup_vdso_alarmmask(vdata);
+	timens_setup_vdso_clock_data(&vdata->hres_coarse, ns);
+	timens_setup_vdso_clock_data(&vdata->raw, ns);
 
 	if (IS_ENABLED(CONFIG_POSIX_AUX_CLOCKS)) {
 		for (i = 0; i < ARRAY_SIZE(vdata->aux_clock_data); i++)

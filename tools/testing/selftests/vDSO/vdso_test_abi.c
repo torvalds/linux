@@ -126,7 +126,24 @@ static void vdso_test_clock_gettime(clockid_t clk_id)
 			       (long long)ts.tv_sec, (long long)ts.tv_nsec);
 		ksft_test_result_pass("%s %s\n", name[1],
 				      vdso_clock_name[clk_id]);
-	} else {
+		return;
+	}
+
+	switch (clk_id) {
+	case CLOCK_REALTIME_ALARM:
+	case CLOCK_BOOTTIME_ALARM:
+		/*
+		 * If no RTC device available or disabled in Kconfig
+		 * the syscall fallback returns -EINVAL.
+		 */
+		if (ret == -EINVAL) {
+			ksft_test_result_skip("%s %s\n", name[1],
+					      vdso_clock_name[clk_id]);
+			return;
+		}
+
+		/* fallthrough; */
+	default:
 		ksft_test_result_fail("%s %s\n", name[1],
 				      vdso_clock_name[clk_id]);
 	}
@@ -261,7 +278,7 @@ static inline void vdso_test_clock(clockid_t clock_id)
 	vdso_test_clock_getres_time64(clock_id);
 }
 
-#define VDSO_TEST_PLAN	38
+#define VDSO_TEST_PLAN	46
 
 int main(int argc, char **argv)
 {
@@ -284,7 +301,9 @@ int main(int argc, char **argv)
 	vdso_test_gettimeofday();
 
 	vdso_test_clock(CLOCK_REALTIME);
+	vdso_test_clock(CLOCK_REALTIME_ALARM);
 	vdso_test_clock(CLOCK_BOOTTIME);
+	vdso_test_clock(CLOCK_BOOTTIME_ALARM);
 	vdso_test_clock(CLOCK_TAI);
 	vdso_test_clock(CLOCK_REALTIME_COARSE);
 	vdso_test_clock(CLOCK_MONOTONIC);
