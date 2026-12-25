@@ -27,10 +27,14 @@ static int dwxgmac2_get_rx_status(struct stmmac_extra_stats *x,
 				  struct dma_desc *p)
 {
 	u32 rdes3 = le32_to_cpu(p->des3);
-	u32 rdes2 = le32_to_cpu(p->des2);
+	u32 rdes2;
 
 	if (unlikely(rdes3 & XGMAC_RDES3_OWN))
 		return dma_own;
+
+	/* Make sure the other descriptor fields are read after the OWN bit. */
+	dma_rmb();
+
 	if (unlikely(rdes3 & XGMAC_RDES3_CTXT))
 		return discard_frame;
 	if (likely(!(rdes3 & XGMAC_RDES3_LD)))
@@ -38,6 +42,7 @@ static int dwxgmac2_get_rx_status(struct stmmac_extra_stats *x,
 	if (unlikely((rdes3 & XGMAC_RDES3_ES) && (rdes3 & XGMAC_RDES3_LD)))
 		return discard_frame;
 
+	rdes2 = le32_to_cpu(p->des2);
 	if (rdes2 & XGMAC_RDES2_L3FM)
 		x->l3_filter_match++;
 	if (rdes2 & XGMAC_RDES2_L4FM)
