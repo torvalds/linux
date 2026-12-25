@@ -8,6 +8,7 @@
 #include <linux/interrupt.h>
 #include <linux/pci.h>
 #include <linux/netdevice.h>
+#include <net/netdev_lock.h>
 #include <linux/rtnetlink.h>
 #include <linux/bitops.h>
 #include <linux/irq.h>
@@ -134,6 +135,12 @@ void bnge_rdma_aux_device_uninit(struct bnge_dev *bd)
 
 	aux_priv = bd->aux_priv;
 	adev = &aux_priv->aux_dev;
+	/* The release callback may run later, e.g. with
+	 * CONFIG_DEBUG_KOBJECT_RELEASE. Forget the device now so that probe
+	 * does not add it or put it a second time.
+	 */
+	bd->aux_priv = NULL;
+	bd->auxr_dev = NULL;
 	auxiliary_device_uninit(adev);
 }
 
@@ -142,16 +149,13 @@ static void bnge_aux_dev_release(struct device *dev)
 	struct bnge_auxr_priv *aux_priv =
 			container_of(dev, struct bnge_auxr_priv, aux_dev.dev);
 	struct bnge_auxr_dev *auxr_dev = aux_priv->auxr_dev;
-	struct bnge_dev *bd = pci_get_drvdata(to_pci_dev(dev->parent));
 
 	ida_free(&bnge_aux_dev_ids, aux_priv->id);
 	if (auxr_dev) {
 		kfree(auxr_dev->auxr_info);
 		kfree(auxr_dev);
 	}
-	bd->auxr_dev = NULL;
 	kfree(aux_priv);
-	bd->aux_priv = NULL;
 }
 
 void bnge_rdma_aux_device_del(struct bnge_dev *bd)
@@ -199,8 +203,13 @@ void bnge_rdma_aux_device_add(struct bnge_dev *bd)
 	rc = auxiliary_device_add(aux_dev);
 	if (rc) {
 		dev_warn(bd->dev, "Failed to add auxiliary device for ROCE\n");
-		auxiliary_device_uninit(aux_dev);
+		/* The netdev is already registered: open reads the auxiliary
+		 * device under its ops lock, so forget it under the same lock.
+		 */
+		netdev_lock_ops(bd->netdev);
+		bnge_rdma_aux_device_uninit(bd);
 		bd->flags &= ~BNGE_EN_ROCE;
+		netdev_unlock_ops(bd->netdev);
 		return;
 	}
 
@@ -259,7 +268,7 @@ void bnge_rdma_aux_device_init(struct bnge_dev *bd)
 	return;
 
 aux_dev_uninit:
-	auxiliary_device_uninit(aux_dev);
+	bnge_rdma_aux_device_uninit(bd);
 exit:
 	bd->flags &= ~BNGE_EN_ROCE;
 }
