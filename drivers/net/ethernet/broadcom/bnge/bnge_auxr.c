@@ -192,6 +192,9 @@ void bnge_rdma_aux_device_add(struct bnge_dev *bd)
 	if (!bd->auxr_dev)
 		return;
 
+	/* The RDMA driver can probe as soon as the device is added */
+	bd->auxr_dev->net = bd->netdev;
+
 	aux_dev = &bd->aux_priv->aux_dev;
 	rc = auxiliary_device_add(aux_dev);
 	if (rc) {
@@ -201,7 +204,6 @@ void bnge_rdma_aux_device_add(struct bnge_dev *bd)
 		return;
 	}
 
-	bd->auxr_dev->net = bd->netdev;
 }
 
 void bnge_rdma_aux_device_init(struct bnge_dev *bd)
