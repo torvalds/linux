@@ -1933,7 +1933,7 @@ mt7530_hw_vlan_del(struct mt7530_priv *priv,
 
 	if (new_members) {
 		val = IVL_MAC | VTAG_EN | PORT_MEM(new_members) |
-		      VLAN_VALID;
+		      FID(FID_BRIDGED) | VLAN_VALID;
 		regmap_write(priv->regmap, MT7530_VAWD1, val);
 	} else {
 		regmap_write(priv->regmap, MT7530_VAWD1, 0);
