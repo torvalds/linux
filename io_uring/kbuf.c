@@ -33,11 +33,15 @@ struct io_provide_buf {
 	__u16				bid;
 };
 
-static bool io_kbuf_inc_commit(struct io_buffer_list *bl, int len)
+static bool io_kbuf_inc_commit(struct io_kiocb *req, struct io_buffer_list *bl,
+			       int len)
 {
 	/* No data consumed, return false early to avoid consuming the buffer */
 	if (!len)
 		return false;
+
+	if (bl->inc_align_mask)
+		io_req_set_flags(req, REQ_F_BUF_PADDED);
 
 	while (len) {
 		struct io_uring_buf *buf;
@@ -46,6 +50,12 @@ static bool io_kbuf_inc_commit(struct io_buffer_list *bl, int len)
 		buf = io_ring_head_to_buf(bl->buf_ring, bl->head, bl->mask);
 		buf_len = READ_ONCE(buf->len);
 		this_len = min_t(u32, len, buf_len);
+		len -= this_len;
+		/*
+		 * Charge the padding to the buffer, but not to the transfer.
+		 * The mask is 0 if no alignment was asked for.
+		 */
+		this_len = min_t(u32, ALIGN(this_len, bl->inc_align_mask + 1), buf_len);
 		buf_len -= this_len;
 		/* Stop looping for invalid buffer length of 0 */
 		if (buf_len > bl->min_left_sub_one || !this_len) {
@@ -55,7 +65,6 @@ static bool io_kbuf_inc_commit(struct io_buffer_list *bl, int len)
 		}
 		WRITE_ONCE(buf->len, 0);
 		bl->head++;
-		len -= this_len;
 	}
 	return true;
 }
@@ -71,7 +80,7 @@ bool io_kbuf_commit(struct io_kiocb *req,
 	if (unlikely(len < 0))
 		return true;
 	if (bl->flags & IOBL_INC)
-		return io_kbuf_inc_commit(bl, len);
+		return io_kbuf_inc_commit(req, bl, len);
 	bl->head += nr;
 	return true;
 }
@@ -650,7 +659,7 @@ int io_register_pbuf_ring(struct io_ring_ctx *ctx, void __user *arg)
 
 	if (copy_from_user(&reg, arg, sizeof(reg)))
 		return -EFAULT;
-	if (!mem_is_zero(reg.resv, sizeof(reg.resv)))
+	if (reg.resv2 || !mem_is_zero(reg.resv, sizeof(reg.resv)))
 		return -EINVAL;
 	if (reg.flags & ~(IOU_PBUF_RING_MMAP | IOU_PBUF_RING_INC))
 		return -EINVAL;
@@ -663,6 +672,13 @@ int io_register_pbuf_ring(struct io_ring_ctx *ctx, void __user *arg)
 	/* minimum left byte count is a property of incremental buffers */
 	if (!(reg.flags & IOU_PBUF_RING_INC) && reg.min_left)
 		return -EINVAL;
+	/* consumption alignment, must be a power of 2 */
+	if (reg.inc_align) {
+		if (!(reg.flags & IOU_PBUF_RING_INC))
+			return -EINVAL;
+		if (!is_power_of_2(reg.inc_align))
+			return -EINVAL;
+	}
 
 	bl = io_buffer_get_list(ctx, reg.bgid);
 	if (bl) {
@@ -712,6 +728,8 @@ int io_register_pbuf_ring(struct io_ring_ctx *ctx, void __user *arg)
 	bl->buf_ring = br;
 	if (reg.min_left)
 		bl->min_left_sub_one = reg.min_left - 1;
+	if (reg.inc_align)
+		bl->inc_align_mask = reg.inc_align - 1;
 	if (reg.flags & IOU_PBUF_RING_INC)
 		bl->flags |= IOBL_INC;
 	ret = io_buffer_add_list(ctx, bl, reg.bgid);
@@ -732,7 +750,7 @@ int io_unregister_pbuf_ring(struct io_ring_ctx *ctx, void __user *arg)
 
 	if (copy_from_user(&reg, arg, sizeof(reg)))
 		return -EFAULT;
-	if (!mem_is_zero(reg.resv, sizeof(reg.resv)) || reg.flags)
+	if (reg.resv2 || !mem_is_zero(reg.resv, sizeof(reg.resv)) || reg.flags)
 		return -EINVAL;
 
 	bl = io_buffer_get_list(ctx, reg.bgid);

@@ -216,7 +216,7 @@ static inline void io_mshot_prep_retry(struct io_kiocb *req,
 {
 	struct io_sr_msg *sr = io_kiocb_to_cmd(req, struct io_sr_msg);
 
-	io_req_clear_flags(req, REQ_F_BL_EMPTY);
+	io_req_clear_flags(req, REQ_F_BL_EMPTY | REQ_F_BUF_PADDED);
 	sr->done_io = 0;
 	sr->flags &= ~IORING_RECV_RETRY_CLEAR;
 	sr->len = sr->mshot_len;
@@ -971,6 +971,7 @@ static inline bool io_recv_finish(struct io_kiocb *req,
 		 * append to this one
 		 */
 		if (!(sr->flags & IORING_RECV_NO_RETRY) &&
+		    !(req->flags & REQ_F_BUF_PADDED) &&
 		    kmsg->msg.msg_inq > 1 && this_ret > 0 &&
 		    !iov_iter_count(&kmsg->msg.msg_iter)) {
 			req->cqe.flags = cflags & ~CQE_F_MASK;

@@ -973,7 +973,16 @@ struct io_uring_buf_reg {
 	__u16	bgid;
 	__u16	flags;
 	__u32	min_left;
-	__u32	resv[5];
+	/*
+	 * For IOU_PBUF_RING_INC only: if non-zero, must be a power of 2. Each
+	 * use of a buffer then consumes its length rounded up to a multiple
+	 * of this, so that the next use starts aligned. cqe->res is still the
+	 * actual length, the application must round it up the same way to
+	 * find where the next use of the buffer starts.
+	 */
+	__u16	inc_align;
+	__u16	resv2;
+	__u32	resv[4];
 };
 
 /* argument for IORING_REGISTER_PBUF_STATUS */
