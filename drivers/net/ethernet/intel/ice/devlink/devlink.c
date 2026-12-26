@@ -688,25 +688,41 @@ static int ice_devlink_tx_sched_layers_validate(struct devlink *devlink, u32 id,
  * @pf: pf struct
  *
  * This function tears down tree exported during VF's creation.
+ *
+ * Return: 0 on success or when no tree is exported, -EAGAIN if a lock could
+ * not be taken.
  */
-void ice_tear_down_devlink_rate_tree(struct ice_pf *pf)
+int ice_tear_down_devlink_rate_tree(struct ice_pf *pf)
 {
 	struct devlink *devlink;
 	struct ice_vf *vf;
 	unsigned int bkt;
 
+	if (!pf->eswitch.rate_tree_exported)
+		return 0;
+
+	ASSERT_RTNL();
+
 	devlink = priv_to_devlink(pf);
 
-	devl_lock(devlink);
-	mutex_lock(&pf->vfs.table_lock);
+	/* Both locks are taken before RTNL elsewhere, so only try them here */
+	if (!mutex_trylock(&pf->vfs.table_lock))
+		return -EAGAIN;
+	if (!devl_trylock(devlink)) {
+		mutex_unlock(&pf->vfs.table_lock);
+		return -EAGAIN;
+	}
 	ice_for_each_vf(pf, bkt, vf) {
 		if (vf->devlink_port.devlink_rate)
 			devl_rate_leaf_destroy(&vf->devlink_port);
 	}
+	ice_devlink_rate_clear_tx_topology(ice_get_main_vsi(pf));
+	devl_rate_nodes_destroy(devlink);
+	pf->eswitch.rate_tree_exported = false;
+	devl_unlock(devlink);
 	mutex_unlock(&pf->vfs.table_lock);
 
-	devl_rate_nodes_destroy(devlink);
-	devl_unlock(devlink);
+	return 0;
 }
 
 /**
@@ -843,7 +859,9 @@ void ice_devlink_rate_clear_tx_topology(struct ice_vsi *vsi)
 	struct ice_port_info *pi = vsi->port_info;
 
 	mutex_lock(&pi->sched_lock);
-	ice_clear_rate_nodes(pi->root->children[0]);
+	/* the Tx scheduler tree is gone during a reset */
+	if (pi->port_state == ICE_SCHED_PORT_STATE_READY)
+		ice_clear_rate_nodes(pi->root->children[0]);
 	mutex_unlock(&pi->sched_lock);
 }
 
@@ -999,11 +1017,14 @@ static int ice_devlink_rate_node_del(struct devlink_rate *rate_node, void *priv,
 	struct ice_sched_node *node, *tc_node;
 	struct ice_port_info *pi;
 
+	if (!extack)
+		return 0;
+
 	pi = ice_get_pi_from_dev_rate(rate_node);
 	tc_node = pi->root->children[0];
 	node = priv;
 
-	if (!rate_node->parent || !node || tc_node == node || !extack)
+	if (!rate_node->parent || !node || tc_node == node)
 		return 0;
 
 	if (!ice_enable_custom_tx(devlink_priv(rate_node->devlink)))
@@ -1152,11 +1173,11 @@ static int ice_devlink_set_parent(struct devlink_rate *devlink_rate,
 	u32 node_teid;
 	int status;
 
-	tc_node = pi->root->children[0];
-	node = priv;
-
 	if (!extack)
 		return 0;
+
+	tc_node = pi->root->children[0];
+	node = priv;
 
 	if (!ice_enable_custom_tx(devlink_priv(devlink_rate->devlink)))
 		return -EBUSY;
