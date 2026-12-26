@@ -319,7 +319,7 @@ static int __seg6_genl_dumphmac_element(struct seg6_hmac_info *hinfo,
 
 	hdr = genlmsg_put(skb, portid, seq, &seg6_genl_family, flags, cmd);
 	if (!hdr)
-		return -ENOMEM;
+		return -EMSGSIZE;
 
 	if (__seg6_hmac_fill_info(hinfo, skb) < 0)
 		goto nla_put_failure;
@@ -374,7 +374,7 @@ static int seg6_genl_dumphmac(struct sk_buff *skb, struct netlink_callback *cb)
 	rhashtable_walk_start(iter);
 
 	for (;;) {
-		hinfo = rhashtable_walk_next(iter);
+		hinfo = rhashtable_walk_peek(iter);
 
 		if (IS_ERR(hinfo)) {
 			if (PTR_ERR(hinfo) == -EAGAIN)
@@ -392,6 +392,9 @@ static int seg6_genl_dumphmac(struct sk_buff *skb, struct netlink_callback *cb)
 						   skb, SEG6_CMD_DUMPHMAC);
 		if (ret)
 			goto done;
+
+		/* Only move on once the entry is in the skb */
+		rhashtable_walk_next(iter);
 	}
 
 	ret = skb->len;

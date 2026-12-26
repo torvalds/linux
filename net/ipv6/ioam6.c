@@ -208,7 +208,7 @@ static int __ioam6_genl_dumpns_element(struct ioam6_namespace *ns,
 
 	hdr = genlmsg_put(skb, portid, seq, &ioam6_genl_family, flags, cmd);
 	if (!hdr)
-		return -ENOMEM;
+		return -EMSGSIZE;
 
 	data32 = be32_to_cpu(ns->data);
 	data64 = be64_to_cpu(ns->data_wide);
@@ -277,7 +277,7 @@ static int ioam6_genl_dumpns(struct sk_buff *skb, struct netlink_callback *cb)
 	rhashtable_walk_start(iter);
 
 	for (;;) {
-		ns = rhashtable_walk_next(iter);
+		ns = rhashtable_walk_peek(iter);
 
 		if (IS_ERR(ns)) {
 			if (PTR_ERR(ns) == -EAGAIN)
@@ -296,6 +296,9 @@ static int ioam6_genl_dumpns(struct sk_buff *skb, struct netlink_callback *cb)
 						  IOAM6_CMD_DUMP_NAMESPACES);
 		if (err)
 			goto done;
+
+		/* Only move on once the entry is in the skb */
+		rhashtable_walk_next(iter);
 	}
 
 	err = skb->len;
@@ -401,7 +404,7 @@ static int __ioam6_genl_dumpsc_element(struct ioam6_schema *sc,
 
 	hdr = genlmsg_put(skb, portid, seq, &ioam6_genl_family, flags, cmd);
 	if (!hdr)
-		return -ENOMEM;
+		return -EMSGSIZE;
 
 	if (nla_put_u32(skb, IOAM6_ATTR_SC_ID, sc->id) ||
 	    nla_put(skb, IOAM6_ATTR_SC_DATA, sc->len, sc->data))
@@ -463,7 +466,7 @@ static int ioam6_genl_dumpsc(struct sk_buff *skb, struct netlink_callback *cb)
 	rhashtable_walk_start(iter);
 
 	for (;;) {
-		sc = rhashtable_walk_next(iter);
+		sc = rhashtable_walk_peek(iter);
 
 		if (IS_ERR(sc)) {
 			if (PTR_ERR(sc) == -EAGAIN)
@@ -482,6 +485,9 @@ static int ioam6_genl_dumpsc(struct sk_buff *skb, struct netlink_callback *cb)
 						  IOAM6_CMD_DUMP_SCHEMAS);
 		if (err)
 			goto done;
+
+		/* Only move on once the entry is in the skb */
+		rhashtable_walk_next(iter);
 	}
 
 	err = skb->len;
