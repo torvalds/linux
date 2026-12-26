@@ -810,8 +810,8 @@ struct sock *tcp_check_req(struct sock *sk, struct sk_buff *skb,
 		B: sends SYN|ACK, seq=7, ack_seq=8
 
 	   So we are now A eating this SYN|ACK, ACK test passes.  So
-	   does sequence test, SYN is truncated, and thus we consider
-	   it a bare ACK.
+	   we go on to the sequence test, which fails, so we drop it and send
+	   an ACK.  B does the same, and each end then gets a bare ACK.
 
 	   If icsk->icsk_accept_queue.rskq_defer_accept, we silently drop this
 	   bare ACK.  Otherwise, we create an established connection.  Both
@@ -874,18 +874,19 @@ struct sock *tcp_check_req(struct sock *sk, struct sk_buff *skb,
 
 	/* In sequence, PAWS is OK. */
 
-	if (TCP_SKB_CB(skb)->seq == tcp_rsk(req)->rcv_isn) {
-		/* Truncate SYN, it is out of window starting
-		   at tcp_rsk(req)->rcv_isn + 1. */
-		flg &= ~TCP_FLAG_SYN;
-	}
-
 	/* RFC 5961 section 3.2, as clarified by RFC 9293 section
 	 * 3.10.7.4, requires a challenge ACK for a non-exact
 	 * in-window RST in SYN-RECEIVED.
 	 */
 	if ((flg & TCP_FLAG_RST) &&
 	    TCP_SKB_CB(skb)->seq != tcp_rsk(req)->rcv_nxt) {
+		tcp_reqsk_send_challenge_ack(sk, skb, req);
+		return NULL;
+	}
+
+	if ((flg & TCP_FLAG_SYN) &&
+	    TCP_SKB_CB(skb)->seq == tcp_rsk(req)->rcv_isn) {
+		NET_INC_STATS(sock_net(sk), LINUX_MIB_TCPSYNCHALLENGE);
 		tcp_reqsk_send_challenge_ack(sk, skb, req);
 		return NULL;
 	}
