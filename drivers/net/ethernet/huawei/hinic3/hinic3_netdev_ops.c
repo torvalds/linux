@@ -119,6 +119,8 @@ static void hinic3_destroy_num_qps(struct net_device *netdev)
 				nic_dev->qps_msix_entries[i].vector);
 
 	kfree(nic_dev->qps_msix_entries);
+	nic_dev->qps_msix_entries = NULL;
+	nic_dev->num_qp_irq = 0;
 }
 
 static int
@@ -501,6 +503,8 @@ static int hinic3_close(struct net_device *netdev)
 	hinic3_close_channel(netdev);
 	hinic3_uninit_qps(nic_dev, &qp_params);
 	hinic3_free_channel_resources(netdev, &qp_params, &nic_dev->q_params);
+	hinic3_destroy_num_qps(netdev);
+	hinic3_free_nicio_res(nic_dev);
 
 	return 0;
 }
