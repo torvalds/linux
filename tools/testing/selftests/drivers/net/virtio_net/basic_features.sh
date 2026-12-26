@@ -53,7 +53,7 @@ f_mac_test()
 		log_test_skip "$test_name" "Device $h1 is missing feature $VIRTIO_NET_F_MAC."
 		return 0
 	fi
-	virtio_feature_present $h1 $VIRTIO_NET_F_MAC
+	virtio_feature_present $h2 $VIRTIO_NET_F_MAC
 	if [ $? -ne 0 ]; then
 		log_test_skip "$test_name" "Device $h2 is missing feature $VIRTIO_NET_F_MAC."
 		return 0
