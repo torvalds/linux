@@ -463,9 +463,12 @@ struct io_ring_ctx {
 	/* timeouts */
 	struct {
 		raw_spinlock_t		timeout_lock;
+		unsigned int		cq_last_tm_flush;
+		/* sequence timeouts, sorted by target_seq */
 		struct list_head	timeout_list;
+		/* non-sequence and multishot timeouts */
+		struct list_head	timeout_noseq_list;
 		struct list_head	ltimeout_list;
-		unsigned		cq_last_tm_flush;
 	} ____cacheline_aligned_in_smp;
 
 	spinlock_t		completion_lock;
