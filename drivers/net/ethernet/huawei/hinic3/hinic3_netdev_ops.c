@@ -342,16 +342,14 @@ static void hinic3_close_channel(struct net_device *netdev)
 	hinic3_free_qp_ctxts(nic_dev);
 }
 
-static int hinic3_maybe_set_port_state(struct net_device *netdev, bool enable)
+/* Callers must hold port_state_mutex. */
+static int hinic3_set_port_state(struct net_device *netdev, bool enable)
 {
 	struct hinic3_nic_dev *nic_dev = netdev_priv(netdev);
-	int err;
 
-	mutex_lock(&nic_dev->port_state_mutex);
-	err = hinic3_set_port_enable(nic_dev->hwdev, enable);
-	mutex_unlock(&nic_dev->port_state_mutex);
+	lockdep_assert_held(&nic_dev->port_state_mutex);
 
-	return err;
+	return hinic3_set_port_enable(nic_dev->hwdev, enable);
 }
 
 static void hinic3_print_link_message(struct net_device *netdev,
@@ -381,7 +379,7 @@ static int hinic3_vport_up(struct net_device *netdev)
 		goto err_flush_qps_res;
 	}
 
-	err = hinic3_maybe_set_port_state(netdev, true);
+	err = hinic3_set_port_state(netdev, true);
 	if (err) {
 		netdev_err(netdev, "Failed to enable port\n");
 		goto err_disable_vport;
@@ -422,7 +420,7 @@ static void hinic3_vport_down(struct net_device *netdev)
 	netif_tx_disable(netdev);
 
 	if (nic_dev->hwdev->chip_present_flag) {
-		hinic3_maybe_set_port_state(netdev, false);
+		hinic3_set_port_state(netdev, false);
 
 		glb_func_id = hinic3_global_func_id(nic_dev->hwdev);
 		hinic3_set_vport_enable(nic_dev->hwdev, glb_func_id, false);
@@ -468,7 +466,9 @@ static int hinic3_open(struct net_device *netdev)
 	if (err)
 		goto err_uninit_qps;
 
+	mutex_lock(&nic_dev->port_state_mutex);
 	err = hinic3_vport_up(netdev);
+	mutex_unlock(&nic_dev->port_state_mutex);
 	if (err)
 		goto err_close_channel;
 
@@ -499,7 +499,9 @@ static int hinic3_close(struct net_device *netdev)
 		return 0;
 	}
 
+	mutex_lock(&nic_dev->port_state_mutex);
 	hinic3_vport_down(netdev);
+	mutex_unlock(&nic_dev->port_state_mutex);
 	hinic3_close_channel(netdev);
 	hinic3_uninit_qps(nic_dev, &qp_params);
 	hinic3_free_channel_resources(netdev, &qp_params, &nic_dev->q_params);
