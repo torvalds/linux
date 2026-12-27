@@ -563,8 +563,11 @@ void ip_dst_metrics_put(struct dst_entry *dst)
 {
 	struct dst_metrics *p = (struct dst_metrics *)DST_METRICS_PTR(dst);
 
-	if (p != &dst_default_metrics && refcount_dec_and_test(&p->refcnt))
+	if (p != &dst_default_metrics && refcount_dec_and_test(&p->refcnt)) {
+		if (p->old)
+			ip_fib_metrics_put(p->old);
 		kfree(p);
+	}
 }
 
 void __ip_select_ident(struct net *net, struct iphdr *iph, int segs);

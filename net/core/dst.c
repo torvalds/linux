@@ -204,6 +204,7 @@ u32 *dst_cow_metrics_generic(struct dst_entry *dst, unsigned long old)
 		unsigned long prev, new;
 
 		refcount_set(&p->refcnt, 1);
+		p->old = old & DST_METRICS_REFCOUNTED ? old_p : NULL;
 		memcpy(p->metrics, old_p->metrics, sizeof(p->metrics));
 
 		new = (unsigned long) p;
@@ -214,9 +215,6 @@ u32 *dst_cow_metrics_generic(struct dst_entry *dst, unsigned long old)
 			p = (struct dst_metrics *)__DST_METRICS_PTR(prev);
 			if (prev & DST_METRICS_READ_ONLY)
 				p = NULL;
-		} else if (prev & DST_METRICS_REFCOUNTED) {
-			if (refcount_dec_and_test(&old_p->refcnt))
-				kfree(old_p);
 		}
 	}
 	BUILD_BUG_ON(offsetof(struct dst_metrics, metrics) != 0);
