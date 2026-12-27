@@ -801,7 +801,8 @@ static int dpaa_get_channel(void)
 
 static void dpaa_release_channel(void)
 {
-	qman_release_pool(rx_pool_channel);
+	if (rx_pool_channel)
+		qman_release_pool(rx_pool_channel);
 }
 
 static void dpaa_eth_add_channel(u16 channel, struct device *dev)
