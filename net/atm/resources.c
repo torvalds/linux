@@ -37,7 +37,11 @@ static struct atm_dev *__alloc_atm_dev(const char *type)
 	dev = kzalloc_obj(*dev);
 	if (!dev)
 		return NULL;
-	dev->type = type;
+	dev->type = kstrdup(type, GFP_KERNEL);
+	if (!dev->type) {
+		kfree(dev);
+		return NULL;
+	}
 	dev->signal = ATM_PHY_SIG_UNKNOWN;
 	dev->link_rate = ATM_OC3_PCR;
 
@@ -85,6 +89,7 @@ struct atm_dev *atm_dev_register(const char *type, struct device *parent,
 		if (inuse) {
 			atm_dev_put(inuse);
 			mutex_unlock(&atm_dev_mutex);
+			kfree(dev->type);
 			kfree(dev);
 			return NULL;
 		}
@@ -108,6 +113,7 @@ struct atm_dev *atm_dev_register(const char *type, struct device *parent,
 	if (atm_proc_dev_register(dev) < 0) {
 		pr_err("atm_proc_dev_register failed for dev %s\n", type);
 		mutex_unlock(&atm_dev_mutex);
+		kfree(dev->type);
 		kfree(dev);
 		return NULL;
 	}
