@@ -1612,8 +1612,6 @@ static int null_poll(struct blk_mq_hw_ctx *hctx, struct io_comp_batch *iob)
 		req = list_first_entry(&list, struct request, queuelist);
 		list_del_init(&req->queuelist);
 		cmd = blk_mq_rq_to_pdu(req);
-		cmd->error = null_process_cmd(cmd, req_op(req), blk_rq_pos(req),
-						blk_rq_sectors(req));
 		if (!blk_mq_add_to_batch(req, iob, cmd->error != BLK_STS_OK,
 					 blk_mq_end_request_batch))
 			blk_mq_end_request(req, cmd->error);
@@ -1696,14 +1694,24 @@ static blk_status_t null_queue_rq(struct blk_mq_hw_ctx *hctx,
 			return sts;
 	}
 
-	blk_mq_start_request(rq);
-
 	if (is_poll) {
+		/*
+		 * iocb_bio_iopoll() calls null_poll() with the RCU read lock
+		 * held, so the request is processed here and null_poll() only
+		 * completes it. Process it before starting it, because
+		 * null_timeout_rq() expects a started request to be on the
+		 * poll list.
+		 */
+		cmd->error = null_process_cmd(cmd, req_op(rq), sector,
+					      nr_sectors);
+		blk_mq_start_request(rq);
 		spin_lock(&nq->poll_lock);
 		list_add_tail(&rq->queuelist, &nq->poll_list);
 		spin_unlock(&nq->poll_lock);
 		return BLK_STS_OK;
 	}
+
+	blk_mq_start_request(rq);
 	if (cmd->fake_timeout)
 		return BLK_STS_OK;
 
