@@ -782,6 +782,13 @@ static void __del_gendisk(struct gendisk *disk)
 	rq_qos_exit(q);
 
 	/*
+	 * Release before the queue can be unfrozen: once it is, a new freezer
+	 * may overwrite the state blk_unfreeze_release_lock() depends on.
+	 */
+	if (start_drain)
+		blk_unfreeze_release_lock(q);
+
+	/*
 	 * If the disk does not own the queue, allow using passthrough requests
 	 * again.  Else leave the queue frozen to fail all I/O.
 	 */
@@ -789,9 +796,6 @@ static void __del_gendisk(struct gendisk *disk)
 		__blk_mq_unfreeze_queue(q, true);
 	else if (queue_is_mq(q))
 		blk_mq_exit_queue(q);
-
-	if (start_drain)
-		blk_unfreeze_release_lock(q);
 }
 
 static void disable_elv_switch(struct request_queue *q)
