@@ -2662,6 +2662,10 @@ cfg80211_parse_mbssid_data(struct wiphy *wiphy,
 				continue;
 
 			data.capability = get_unaligned_le16(profile + 2);
+
+			if (WLAN_CAPABILITY_IS_STA_BSS(data.capability))
+				continue;
+
 			bss = cfg80211_inform_single_bss_data(wiphy, &data, gfp);
 			if (!bss)
 				break;
