@@ -324,7 +324,7 @@ TLS implementation exposes the following per-namespace statistics
 - ``TlsDecryptError`` -
   record decryption failed (e.g. due to incorrect authentication tag)
 
-- ``TlsDeviceRxResync`` -
+- ``TlsRxDeviceResync`` -
   number of RX resyncs sent to NICs handling cryptography
 
 - ``TlsDecryptRetry`` -
