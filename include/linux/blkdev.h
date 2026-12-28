@@ -490,7 +490,7 @@ struct blk_independent_access_ranges {
 	struct kobject				kobj;
 	bool					sysfs_registered;
 	unsigned int				nr_ia_ranges;
-	struct blk_independent_access_range	ia_range[];
+	struct blk_independent_access_range	ia_range[] __counted_by(nr_ia_ranges);
 };
 
 struct request_queue {
