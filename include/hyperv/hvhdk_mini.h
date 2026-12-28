@@ -197,6 +197,7 @@ struct hv_input_get_system_property {
 
 struct hv_output_get_system_property {
 	union {
+		u64 as_uint64;
 		u32 scheduler_type; /* enum hv_scheduler_type */
 #if IS_ENABLED(CONFIG_X86)
 		u64 hv_processor_feature_value;

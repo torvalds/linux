@@ -1648,6 +1648,53 @@ withdraw_mem:
 	return ret;
 }
 
+static int mshv_partition_ioctl_scrub(struct mshv_partition *partition)
+{
+	unsigned int i, vps_locked = 0;
+	int ret;
+
+	lockdep_assert_held(&partition->pt_mutex);
+
+	/*
+	 * Run ioctls may wait indefinitely. Userspace must stop its run
+	 * threads; never wait for a VP while holding the others. The
+	 * partition mutex stabilizes even a sparse VP array.
+	 */
+	for (; vps_locked < MSHV_MAX_VPS; vps_locked++) {
+		struct mshv_vp *vp = partition->pt_vp_array[vps_locked];
+
+		if (vp && !mutex_trylock_nest_lock(&vp->vp_mutex,
+						  &partition->pt_mutex)) {
+			ret = -EBUSY;
+			goto unlock;
+		}
+	}
+
+	ret = hv_call_scrub_partition(partition->pt_id);
+	if (ret)
+		goto unlock;
+
+	/*
+	 * Scrub clears intercept suspend and sets explicit suspend.
+	 * Retain deferred waits and lifetime notification accounting.
+	 */
+	for (i = 0; i < MSHV_MAX_VPS; i++) {
+		struct mshv_vp *vp = partition->pt_vp_array[i];
+
+		if (vp)
+			vp->run.flags.intercept_suspend = 0;
+	}
+
+unlock:
+	while (vps_locked) {
+		struct mshv_vp *vp = partition->pt_vp_array[--vps_locked];
+
+		if (vp)
+			mutex_unlock(&vp->vp_mutex);
+	}
+	return ret;
+}
+
 static long
 mshv_partition_ioctl(struct file *filp, unsigned int ioctl, unsigned long arg)
 {
@@ -1661,6 +1708,9 @@ mshv_partition_ioctl(struct file *filp, unsigned int ioctl, unsigned long arg)
 	switch (ioctl) {
 	case MSHV_INITIALIZE_PARTITION:
 		ret = mshv_partition_ioctl_initialize(partition);
+		break;
+	case MSHV_SCRUB_PARTITION:
+		ret = mshv_partition_ioctl_scrub(partition);
 		break;
 	case MSHV_SET_GUEST_MEMORY:
 		ret = mshv_partition_ioctl_set_memory(partition, uarg);
@@ -2088,9 +2138,8 @@ mshv_ioctl_create_partition(void __user *user_arg, struct device *module_dev)
 	if (ret)
 		goto free_partition;
 
-	ret = hv_call_create_partition(creation_flags,
-				       creation_properties,
-				       isolation_properties,
+	ret = hv_call_create_partition(creation_flags, &creation_properties,
+				       &isolation_properties,
 				       &pt_id);
 	if (ret)
 		goto cleanup_irq_srcu;
@@ -2126,6 +2175,54 @@ out:
 	return ret;
 }
 
+/*
+ * Only allow the VMM to get system properties that are safe to expose to it.
+ * Some system properties reveal hypervisor internals, e.g. physical addresses,
+ * so carefully audit a property before adding it here. Also, the value of the
+ * property must fit in a u64.
+ */
+static bool mshv_system_property_allowed(u32 property_id, u64 arg)
+{
+	switch (property_id) {
+	case HV_DYNAMIC_PROCESSOR_FEATURE_PROPERTY:
+		/* Dynamic processor features are only defined on x86 */
+		if (!IS_ENABLED(CONFIG_X86_64))
+			break;
+
+		switch (arg) {
+		case HV_X64_DYNAMIC_PROCESSOR_FEATURE_MAX_ENCRYPTED_PARTITIONS:
+		case HV_X64_DYNAMIC_PROCESSOR_FEATURE_SNP_STATUS:
+			return true;
+		}
+		break;
+	}
+
+	return false;
+}
+
+static long mshv_ioctl_get_system_property(void __user *user_args)
+{
+	struct mshv_system_property args;
+	int ret;
+
+	if (copy_from_user(&args, user_args, sizeof(args)))
+		return -EFAULT;
+
+	if (args.rsvd ||
+	    !mshv_system_property_allowed(args.property_id, args.arg))
+		return -EINVAL;
+
+	ret = hv_call_get_system_property(args.property_id, args.arg,
+					  &args.value);
+	if (ret)
+		return ret;
+
+	if (copy_to_user(user_args, &args, sizeof(args)))
+		return -EFAULT;
+
+	return 0;
+}
+
 static long mshv_dev_ioctl(struct file *filp, unsigned int ioctl,
 			   unsigned long arg)
 {
@@ -2135,6 +2232,8 @@ static long mshv_dev_ioctl(struct file *filp, unsigned int ioctl,
 	case MSHV_CREATE_PARTITION:
 		return mshv_ioctl_create_partition((void __user *)arg,
 						misc->this_device);
+	case MSHV_GET_SYSTEM_PROPERTY:
+		return mshv_ioctl_get_system_property((void __user *)arg);
 	case MSHV_ROOT_HVCALL:
 		return mshv_ioctl_passthru_hvcall(NULL, false,
 					(void __user *)arg);

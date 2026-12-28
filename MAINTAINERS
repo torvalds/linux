@@ -12539,9 +12539,13 @@ T:	git git://git.kernel.org/pub/scm/linux/kernel/git/iommu/linux.git
 F:	drivers/iommu/hyperv/
 
 Hyper-V/Azure CORE AND DRIVERS
-M:	Haiyang Zhang <haiyangz@microsoft.com>
-M:	Wei Liu <wei.liu@kernel.org>
+M:	Allen Pais <apais@linux.microsoft.com>
 M:	Dexuan Cui <decui@microsoft.com>
+M:	Haiyang Zhang <haiyangz@microsoft.com>
+M:	Hamza Mahfooz <hamza@kernel.org>
+M:	Naman Jain <namjain@linux.microsoft.com>
+M:	Saurabh Sengar <ssengar@linux.microsoft.com>
+M:	Wei Liu <wei.liu@kernel.org>
 L:	linux-hyperv@vger.kernel.org
 S:	Supported
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/hyperv/linux.git

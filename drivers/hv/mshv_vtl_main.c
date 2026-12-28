@@ -19,6 +19,8 @@
 #include <linux/poll.h>
 #include <linux/rcupdate.h>
 #include <linux/file.h>
+#include <linux/seqlock.h>
+#include <linux/timekeeping.h>
 #include <linux/vmalloc.h>
 #include <asm/debugreg.h>
 #include <asm/mshyperv.h>
@@ -102,7 +104,16 @@ static union hv_register_vsm_page_offsets mshv_vsm_page_offsets;
 static union hv_register_vsm_capabilities mshv_vsm_capabilities;
 
 static DEFINE_PER_CPU(struct mshv_vtl_poll_file, mshv_vtl_poll_file);
-static DEFINE_PER_CPU(unsigned long long, num_vtl0_transitions);
+
+struct mshv_vtl_cpu_stats {
+	seqcount_t seq;
+	struct mshv_vtl_stats stats;
+};
+
+static DEFINE_PER_CPU_SHARED_ALIGNED(struct mshv_vtl_cpu_stats, mshv_vtl_cpu_stats) = {
+	.seq = SEQCNT_ZERO(mshv_vtl_cpu_stats.seq),
+};
+
 static DEFINE_PER_CPU(struct mshv_vtl_per_cpu, mshv_vtl_per_cpu);
 
 static const union hv_input_vtl input_vtl_zero;
@@ -158,6 +169,8 @@ mshv_ioctl_check_extension(void __user *user_arg)
 		return mshv_vsm_capabilities.return_action_available;
 	case MSHV_CAP_DR6_SHARED:
 		return mshv_vsm_capabilities.dr6_shared;
+	case MSHV_CAP_VTL_STATS:
+		return 1;
 	}
 
 	return -EOPNOTSUPP;
@@ -649,6 +662,37 @@ hypercall:
 	return 1;
 }
 
+static void mshv_vtl_record_transition(bool to_lower_vtl)
+{
+	struct mshv_vtl_cpu_stats *cpu_stats = this_cpu_ptr(&mshv_vtl_cpu_stats);
+	struct mshv_vtl_stats *stats = &cpu_stats->stats;
+	u64 now, elapsed;
+
+	/* Only the local CPU writes, with preemption and interrupts disabled. */
+	now = ktime_get_ns();
+	write_seqcount_begin(&cpu_stats->seq);
+
+	if (to_lower_vtl) {
+		if (stats->state == MSHV_VTL_STATS_STATE_VTL2) {
+			elapsed = now - stats->last_to_vtl2_ns;
+			stats->vtl2_total_ns += elapsed;
+			stats->vtl2_max_ns = max(stats->vtl2_max_ns, elapsed);
+		}
+		stats->to_lower_vtl_count++;
+		stats->last_to_lower_vtl_ns = now;
+		stats->state = MSHV_VTL_STATS_STATE_LOWER_VTL;
+	} else {
+		elapsed = now - stats->last_to_lower_vtl_ns;
+		stats->lower_vtl_total_ns += elapsed;
+		stats->lower_vtl_max_ns = max(stats->lower_vtl_max_ns, elapsed);
+		stats->to_vtl2_count++;
+		stats->last_to_vtl2_ns = now;
+		stats->state = MSHV_VTL_STATS_STATE_VTL2;
+	}
+
+	write_seqcount_end(&cpu_stats->seq);
+}
+
 static void mshv_vtl_return(struct mshv_vtl_cpu_context *vtl0)
 {
 	struct hv_vp_assist_page *hvp;
@@ -672,7 +716,9 @@ static void mshv_vtl_return(struct mshv_vtl_cpu_context *vtl0)
 		       min_t(u32, offset, sizeof(hvp->vtl_ret_actions)));
 	}
 
+	mshv_vtl_record_transition(true);
 	mshv_vtl_return_call(vtl0);
+	mshv_vtl_record_transition(false);
 }
 
 static bool mshv_vtl_process_intercept(void)
@@ -729,7 +775,6 @@ static int mshv_vtl_ioctl_return_to_lower_vtl(void)
 		local_irq_restore(irq_flags);
 
 		hvp = hv_vp_assist_page[smp_processor_id()];
-		this_cpu_inc(num_vtl0_transitions);
 		switch (hvp->vtl_entry_reason) {
 		case MSHV_ENTRY_REASON_INTERRUPT:
 			if (!mshv_vsm_capabilities.intercept_page_available &&
@@ -811,6 +856,31 @@ mshv_vtl_ioctl_set_regs(void __user *user_args)
 	return ret;
 }
 
+static long mshv_vtl_ioctl_get_stats(struct mshv_vtl_stats __user *user_stats)
+{
+	struct mshv_vtl_cpu_stats *cpu_stats;
+	struct mshv_vtl_stats stats;
+	unsigned int seq;
+	u32 cpu, flags;
+
+	if (get_user(cpu, &user_stats->cpu) ||
+	    get_user(flags, &user_stats->flags))
+		return -EFAULT;
+	if (flags || cpu >= nr_cpu_ids || !cpu_possible(cpu))
+		return -EINVAL;
+
+	cpu_stats = per_cpu_ptr(&mshv_vtl_cpu_stats, cpu);
+	do {
+		seq = read_seqcount_begin(&cpu_stats->seq);
+		stats = cpu_stats->stats;
+		stats.snapshot_ns = ktime_get_ns();
+	} while (read_seqcount_retry(&cpu_stats->seq, seq));
+	stats.cpu = cpu;
+	stats.flags = flags;
+
+	return copy_to_user(user_stats, &stats, sizeof(stats)) ? -EFAULT : 0;
+}
+
 static long
 mshv_vtl_ioctl(struct file *filp, unsigned int ioctl, unsigned long arg)
 {
@@ -829,6 +899,9 @@ mshv_vtl_ioctl(struct file *filp, unsigned int ioctl, unsigned long arg)
 		break;
 	case MSHV_RETURN_TO_LOWER_VTL:
 		ret = mshv_vtl_ioctl_return_to_lower_vtl();
+		break;
+	case MSHV_GET_VTL_STATS:
+		ret = mshv_vtl_ioctl_get_stats((void __user *)arg);
 		break;
 	case MSHV_ADD_VTL0_MEMORY:
 		ret = mshv_vtl_ioctl_add_vtl0_mem(vtl, (void __user *)arg);
@@ -1261,7 +1334,7 @@ static struct miscdevice mshv_vtl_hvcall_dev = {
 static int mshv_vtl_low_open(struct inode *inodep, struct file *filp)
 {
 	pid_t pid = task_pid_vnr(current);
-	uid_t uid = current_uid().val;
+	uid_t uid = from_kuid(&init_user_ns, current_uid());
 	int ret = 0;
 
 	pr_debug("%s: Opening VTL low, task group %d, uid %d\n", __func__, pid, uid);

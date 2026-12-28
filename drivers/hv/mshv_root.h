@@ -275,10 +275,11 @@ void mshv_vp_stats_unmap(u64 partition_id, u32 vp_index,
 
 int hv_call_withdraw_memory(u64 count, int node, u64 partition_id);
 int hv_call_create_partition(u64 flags,
-			     struct hv_partition_creation_properties creation_properties,
-			     union hv_partition_isolation_properties isolation_properties,
+			     struct hv_partition_creation_properties *cr_prop,
+			     union hv_partition_isolation_properties *isol_prop,
 			     u64 *partition_id);
 int hv_call_initialize_partition(u64 partition_id);
+int hv_call_scrub_partition(u64 partition_id);
 int hv_call_finalize_partition(u64 partition_id);
 int hv_call_delete_partition(u64 partition_id);
 int hv_call_map_mmio_pages(u64 partition_id, u64 gfn, u64 mmio_spa, u64 numpgs);
@@ -333,6 +334,7 @@ int hv_call_modify_spa_host_access(u64 partition_id, struct page **pages,
 				   u32 flags, u8 acquire);
 int hv_call_get_partition_property_ex(u64 partition_id, u64 property_code, u64 arg,
 				      void *property_value, size_t property_value_sz);
+int hv_call_get_system_property(u32 property_id, u64 arg, u64 *value);
 
 #if IS_ENABLED(CONFIG_DEBUG_FS)
 int __init mshv_debugfs_init(void);
