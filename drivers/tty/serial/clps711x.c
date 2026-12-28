@@ -517,7 +517,7 @@ static void uart_clps711x_remove(struct platform_device *pdev)
 	uart_remove_one_port(&clps711x_uart, &s->port);
 }
 
-static const struct of_device_id __maybe_unused clps711x_uart_dt_ids[] = {
+static const struct of_device_id clps711x_uart_dt_ids[] = {
 	{ .compatible = "cirrus,ep7209-uart", },
 	{ }
 };

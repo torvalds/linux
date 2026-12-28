@@ -135,7 +135,7 @@ enum tty_driver_subtype {
  * @remove: ``void ()(struct tty_driver *self, struct tty_struct *tty)``
  *
  *	Remove a closed @tty from the @self's internal tables. Used in
- *	conjunction with @lookup and @remove methods.
+ *	conjunction with @lookup and @install methods.
  *
  *	Optional method. Default behaviour is to use the @self->ttys array.
  *

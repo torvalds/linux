@@ -770,6 +770,7 @@ static int ptmx_open(struct inode *inode, struct file *filp)
 	int index;
 
 	nonseekable_open(inode, filp);
+	filp->f_mode |= FMODE_NOWAIT;
 
 	/* We refuse fsnotify events on ptmx, since it's a shared resource */
 	file_set_fsnotify_mode(filp, FMODE_NONOTIFY);
@@ -823,10 +824,10 @@ static int ptmx_open(struct inode *inode, struct file *filp)
 
 	tty_debug_hangup(tty, "opening (count=%d)\n", tty->count);
 
-	tty_unlock(tty);
+	tty_unlock_ref(tty);
 	return 0;
 err_release:
-	tty_unlock(tty);
+	tty_unlock_ref(tty);
 	// This will also put-ref the fsi
 	tty_release(inode, filp);
 	return retval;

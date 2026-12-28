@@ -30,7 +30,6 @@
 #include <linux/tty_flip.h>
 #include <linux/serial_core.h>
 #include <linux/io.h>
-#include <linux/of_irq.h>
 #include <linux/of_address.h>
 
 /*************************************
@@ -489,7 +488,7 @@ static int arc_serial_console_setup(struct console *co, char *options)
 	 * init yet. If so, defer the console setup to after the port.
 	 */
 	port = &arc_uart_ports[co->index].port;
-	if (!port->membase)
+	if (port->type == PORT_UNKNOWN || !port->membase)
 		return -ENODEV;
 
 	if (options)
@@ -570,12 +569,17 @@ static int arc_serial_probe(struct platform_device *pdev)
 	struct device_node *np = pdev->dev.of_node;
 	struct arc_uart_port *uart;
 	struct uart_port *port;
-	int dev_id;
+	void __iomem *membase;
+	int dev_id, irq, ret;
 	u32 val;
 
 	/* no device tree device */
 	if (!np)
 		return -ENODEV;
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return irq;
 
 	dev_id = of_alias_get_id(np, "serial");
 	if (dev_id < 0)
@@ -601,13 +605,14 @@ static int arc_serial_probe(struct platform_device *pdev)
 	}
 	uart->baud = val;
 
-	port->membase = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(port->membase)) {
+	membase = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(membase)) {
 		/* No point of dev_err since UART itself is hosed here */
-		return PTR_ERR(port->membase);
+		return PTR_ERR(membase);
 	}
+	port->membase = membase;
 
-	port->irq = irq_of_parse_and_map(np, 0);
+	port->irq = irq;
 
 	port->dev = &pdev->dev;
 	port->iotype = UPIO_MEM;
@@ -624,7 +629,21 @@ static int arc_serial_probe(struct platform_device *pdev)
 	 */
 	port->ignore_status_mask = 0;
 
-	return uart_add_one_port(&arc_uart_driver, &arc_uart_ports[dev_id].port);
+	platform_set_drvdata(pdev, port);
+
+	ret = uart_add_one_port(&arc_uart_driver, port);
+	if (ret)
+		port->membase = NULL;
+
+	return ret;
+}
+
+static void arc_serial_remove(struct platform_device *pdev)
+{
+	struct uart_port *port = platform_get_drvdata(pdev);
+
+	uart_remove_one_port(&arc_uart_driver, port);
+	port->membase = NULL;
 }
 
 static const struct of_device_id arc_uart_dt_ids[] = {
@@ -635,6 +654,7 @@ MODULE_DEVICE_TABLE(of, arc_uart_dt_ids);
 
 static struct platform_driver arc_platform_driver = {
 	.probe = arc_serial_probe,
+	.remove = arc_serial_remove,
 	.driver = {
 		.name = DRIVER_NAME,
 		.of_match_table  = arc_uart_dt_ids,

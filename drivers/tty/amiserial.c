@@ -894,7 +894,8 @@ static int get_serial_info(struct tty_struct *tty, struct serial_struct *ss)
 	struct serial_state *state = tty->driver_data;
 	unsigned int close_delay, closing_wait;
 
-	tty_lock(tty);
+	guard(mutex)(&state->tport.mutex);
+
 	close_delay = jiffies_to_msecs(state->tport.close_delay) / 10;
 	closing_wait = state->tport.closing_wait;
 	if (closing_wait != ASYNC_CLOSING_WAIT_NONE)
@@ -908,7 +909,7 @@ static int get_serial_info(struct tty_struct *tty, struct serial_struct *ss)
 	ss->close_delay = close_delay;
 	ss->closing_wait = closing_wait;
 	ss->custom_divisor = state->custom_divisor;
-	tty_unlock(tty);
+
 	return 0;
 }
 
@@ -917,17 +918,18 @@ static int set_serial_info(struct tty_struct *tty, struct serial_struct *ss)
 	struct serial_state *state = tty->driver_data;
 	struct tty_port *port = &state->tport;
 	bool change_spd;
-	int 			retval = 0;
 	unsigned int close_delay, closing_wait;
 
-	tty_lock(tty);
+	guard(mutex)(&port->mutex);
+
+	/* hung up meanwhile? */
+	if (!port->tty)
+		return -EIO;
+
 	change_spd = ((ss->flags ^ port->flags) & ASYNC_SPD_MASK) ||
 		ss->custom_divisor != state->custom_divisor;
-	if (ss->irq || ss->port != state->port ||
-			ss->xmit_fifo_size != XMIT_FIFO_SIZE) {
-		tty_unlock(tty);
+	if (ss->irq || ss->port != state->port || ss->xmit_fifo_size != XMIT_FIFO_SIZE)
 		return -EINVAL;
-	}
 
 	close_delay = msecs_to_jiffies(ss->close_delay * 10);
 	closing_wait = ss->closing_wait;
@@ -938,21 +940,17 @@ static int set_serial_info(struct tty_struct *tty, struct serial_struct *ss)
 		if ((ss->baud_base != state->baud_base) ||
 		    (close_delay != port->close_delay) ||
 		    (closing_wait != port->closing_wait) ||
-		    ((ss->flags & ~ASYNC_USR_MASK) !=
-		     (port->flags & ~ASYNC_USR_MASK))) {
-			tty_unlock(tty);
+		    ((ss->flags & ~ASYNC_USR_MASK) != (port->flags & ~ASYNC_USR_MASK)))
 			return -EPERM;
-		}
+
 		port->flags = ((port->flags & ~ASYNC_USR_MASK) |
 			       (ss->flags & ASYNC_USR_MASK));
 		state->custom_divisor = ss->custom_divisor;
 		goto check_and_exit;
 	}
 
-	if (ss->baud_base < 9600) {
-		tty_unlock(tty);
+	if (ss->baud_base < 9600)
 		return -EINVAL;
-	}
 
 	/*
 	 * OK, past this point, all the error checking has been done.
@@ -974,10 +972,10 @@ check_and_exit:
 				dev_warn_ratelimited(tty->dev, "use of SPD flags is deprecated\n");
 			change_speed(tty, state, NULL);
 		}
-	} else
-		retval = rs_startup(tty, state);
-	tty_unlock(tty);
-	return retval;
+		return 0;
+	}
+
+	return rs_startup(tty, state);
 }
 
 /*
@@ -1228,33 +1226,35 @@ static void rs_close(struct tty_struct *tty, struct file * filp)
 	if (tty_port_close_start(port, tty, filp) == 0)
 		return;
 
-	/*
-	 * At this point we stop accepting input.  To do this, we
-	 * disable the receive line status interrupts, and tell the
-	 * interrupt driver to stop checking the data ready bit in the
-	 * line status register.
-	 */
-	state->read_status_mask &= ~UART_LSR_DR;
-	if (tty_port_initialized(port)) {
-	        /* disable receive interrupts */
-	        amiga_custom.intena = IF_RBF;
-		mb();
-		/* clear any pending receive interrupt */
-		amiga_custom.intreq = IF_RBF;
-		mb();
-
+	scoped_guard(mutex, &port->mutex) {
 		/*
-		 * Before we drop DTR, make sure the UART transmitter
-		 * has completely drained; this is especially
-		 * important if there is a transmit FIFO!
+		 * At this point we stop accepting input.  To do this, we
+		 * disable the receive line status interrupts, and tell the
+		 * interrupt driver to stop checking the data ready bit in the
+		 * line status register.
 		 */
-		rs_wait_until_sent(tty, state->timeout);
-	}
-	rs_shutdown(tty, state);
-	rs_flush_buffer(tty);
+		state->read_status_mask &= ~UART_LSR_DR;
+		if (tty_port_initialized(port)) {
+			/* disable receive interrupts */
+			amiga_custom.intena = IF_RBF;
+			mb();
+			/* clear any pending receive interrupt */
+			amiga_custom.intreq = IF_RBF;
+			mb();
 
+			/*
+			 * Before we drop DTR, make sure the UART transmitter
+			 * has completely drained; this is especially
+			 * important if there is a transmit FIFO!
+			 */
+			rs_wait_until_sent(tty, state->timeout);
+		}
+		rs_shutdown(tty, state);
+		port->tty = NULL;
+	}
+
+	rs_flush_buffer(tty);
 	tty_ldisc_flush(tty);
-	port->tty = NULL;
 
 	tty_port_close_end(port, tty);
 }
@@ -1324,10 +1324,12 @@ static void rs_hangup(struct tty_struct *tty)
 	struct serial_state *info = tty->driver_data;
 
 	rs_flush_buffer(tty);
-	rs_shutdown(tty, info);
-	info->tport.count = 0;
-	tty_port_set_active(&info->tport, false);
-	info->tport.tty = NULL;
+	scoped_guard(mutex, &info->tport.mutex) {
+		rs_shutdown(tty, info);
+		info->tport.count = 0;
+		tty_port_set_active(&info->tport, false);
+		info->tport.tty = NULL;
+	}
 	wake_up_interruptible(&info->tport.open_wait);
 }
 
@@ -1345,13 +1347,14 @@ static int rs_open(struct tty_struct *tty, struct file * filp)
 	int retval;
 
 	port->count++;
-	port->tty = tty;
 	tty->driver_data = info;
 
-	retval = rs_startup(tty, info);
-	if (retval) {
-		return retval;
+	scoped_guard(mutex, &port->mutex) {
+		port->tty = tty;
+		retval = rs_startup(tty, info);
 	}
+	if (retval)
+		return retval;
 
 	return tty_port_block_til_ready(port, tty, filp);
 }

@@ -20,6 +20,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/panic_notifier.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/pm_opp.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -84,7 +85,11 @@
 #define UART_OVERSAMPLING		32
 #define STALE_TIMEOUT			16
 #define DEFAULT_BITS_PER_CHAR		10
+#ifdef CONFIG_SERIAL_QCOM_GENI_CONSOLE
+#define GENI_UART_CONS_PORTS		CONFIG_SERIAL_QCOM_GENI_UART_PORTS
+#else
 #define GENI_UART_CONS_PORTS		1
+#endif
 #define DEF_FIFO_DEPTH_WORDS		16
 #define DEF_TX_WM			2
 #define DEF_FIFO_WIDTH_BITS		32
@@ -176,12 +181,13 @@ static inline struct qcom_geni_serial_port *to_dev_port(struct uart_port *uport)
 	return container_of(uport, struct qcom_geni_serial_port, uport);
 }
 
-static struct qcom_geni_serial_port qcom_geni_console_port = {
-	.uport = {
-		.iotype = UPIO_MEM,
-		.ops = &qcom_geni_console_pops,
-		.flags = UPF_BOOT_AUTOCONF,
-		.line = 0,
+static struct qcom_geni_serial_port qcom_geni_console_ports[GENI_UART_CONS_PORTS] = {
+	[0 ... GENI_UART_CONS_PORTS - 1] = {
+		.uport = {
+			.iotype = UPIO_MEM,
+			.ops = &qcom_geni_console_pops,
+			.flags = UPF_BOOT_AUTOCONF,
+		},
 	},
 };
 
@@ -283,7 +289,7 @@ static struct qcom_geni_serial_port *get_port_from_line(int line, bool console, 
 		if (line < 0 || line >= nr_ports)
 			return ERR_PTR(-ENXIO);
 
-		port = &qcom_geni_console_port;
+		port = &qcom_geni_console_ports[line];
 	} else {
 		int max_alias_num = of_alias_get_highest_id("serial");
 
@@ -1581,6 +1587,14 @@ static void qcom_geni_serial_set_termios(struct uart_port *uport,
 	writel(bits_per_char, uport->membase + SE_UART_RX_WORD_LEN);
 	writel(stop_bit_len, uport->membase + SE_UART_TX_STOP_BIT_LEN);
 
+	/* CTS gates TX in hardware; no CTS interrupt updates hw_stopped. */
+	scoped_guard(uart_port_lock_irqsave, uport) {
+		if (termios->c_cflag & CRTSCTS)
+			uport->status |= UPSTAT_AUTOCTS;
+		else
+			uport->status &= ~UPSTAT_AUTOCTS;
+	}
+
 	trace_geni_serial_set_termios(uport->dev, baud, bits_per_char,
 				      tx_trans_cfg, tx_parity_cfg, rx_trans_cfg,
 				      rx_parity_cfg, stop_bit_len);
@@ -1608,7 +1622,7 @@ static int qcom_geni_console_setup(struct console *co, char *options)
 
 	uport = &port->uport;
 
-	if (unlikely(!uport->membase))
+	if (unlikely(uport->type == PORT_UNKNOWN))
 		return -ENXIO;
 
 	ret = pm_runtime_resume_and_get(uport->dev);
@@ -1898,6 +1912,10 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
 	if (uport->private_data)
 		return -ENODEV;
 
+	/* Console ports are indexed by their alias, unique in the DT */
+	if (data->console)
+		uport->line = line;
+
 	uport->dev = &pdev->dev;
 	port->dev_data = data;
 	port->se.dev = &pdev->dev;
@@ -1987,6 +2005,11 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
 		goto error;
 
 	if (port->wakeup_irq > 0) {
+		/* The wakeup IRQ requires RX to be muxed to GPIO */
+		ret = pinctrl_pm_select_sleep_state(&pdev->dev);
+		if (ret)
+			goto error;
+
 		device_init_wakeup(&pdev->dev, true);
 		ret = dev_pm_set_dedicated_wake_irq(&pdev->dev,
 						port->wakeup_irq);
@@ -2131,6 +2154,22 @@ static int qcom_geni_serial_resume(struct device *dev)
 	return ret;
 }
 
+/*
+ * A hibernation image is restored after a power cycle, which reset the serial
+ * engine. The kernel that loaded the image only set up the engines it used
+ * itself, so set this one up again when the port starts. A console is left as
+ * it is, since setting it up at startup would race with console output.
+ */
+static int qcom_geni_serial_restore(struct device *dev)
+{
+	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+
+	if (!uart_console(&port->uport))
+		port->setup = false;
+
+	return qcom_geni_serial_resume(dev);
+}
+
 #if IS_ENABLED(CONFIG_SERIAL_QCOM_GENI_CONSOLE)
 static const struct qcom_geni_device_data qcom_geni_console_data = {
 	.console = true,
@@ -2168,7 +2207,12 @@ static const struct qcom_geni_device_data sa8255p_qcom_geni_uart_data = {
 static const struct dev_pm_ops qcom_geni_serial_pm_ops = {
 	SET_RUNTIME_PM_OPS(qcom_geni_serial_runtime_suspend,
 			   qcom_geni_serial_runtime_resume, NULL)
-	SYSTEM_SLEEP_PM_OPS(qcom_geni_serial_suspend, qcom_geni_serial_resume)
+	.suspend = pm_sleep_ptr(qcom_geni_serial_suspend),
+	.resume = pm_sleep_ptr(qcom_geni_serial_resume),
+	.freeze = pm_sleep_ptr(qcom_geni_serial_suspend),
+	.thaw = pm_sleep_ptr(qcom_geni_serial_resume),
+	.poweroff = pm_sleep_ptr(qcom_geni_serial_suspend),
+	.restore = pm_sleep_ptr(qcom_geni_serial_restore),
 };
 
 static void qcom_geni_serial_sys_shutdown(struct platform_device *pdev)

@@ -42,7 +42,7 @@ static const char hvc_driver_name[] = "hvc_console";
 
 static const struct vio_device_id hvc_driver_table[] = {
 	{"serial", "hvterm1"},
-#ifndef HVC_OLD_HVSI
+#ifndef CONFIG_HVC_OLD_HVSI
 	{"serial", "hvterm-protocol"},
 #endif
 	{ "", "" }
@@ -417,7 +417,7 @@ void __init hvc_vio_init_early(void)
 	udbg_putc = udbg_hvc_putc;
 	udbg_getc = udbg_hvc_getc;
 	udbg_getc_poll = udbg_hvc_getc_poll;
-#ifdef HVC_OLD_HVSI
+#ifdef CONFIG_HVC_OLD_HVSI
 	/* When using the old HVSI driver don't register the HVC
 	 * backend for HVSI, only do udbg
 	 */

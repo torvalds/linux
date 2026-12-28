@@ -111,6 +111,7 @@ properties:
           - aspeed,ast2400-vuart
           - aspeed,ast2500-vuart
           - intel,xscale-uart
+          - microchip,core16550-rtl-v3
           - mrvl,pxa-uart
           - nuvoton,npcm750-uart
           - nuvoton,wpcm450-uart
@@ -137,6 +138,7 @@ properties:
               - ti,da830-uart
               - loongson,ls2k0500-uart
               - loongson,ls2k1500-uart
+              - loongson,ls2k3000-uart
           - const: ns16550a
       - items:
           - enum:
@@ -322,7 +324,6 @@ properties:
 
 required:
   - reg
-  - interrupts
 
 unevaluatedProperties: false
 

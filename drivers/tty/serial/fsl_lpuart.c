@@ -18,6 +18,7 @@
 #include <linux/iopoll.h>
 #include <linux/irq.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_dma.h>
 #include <linux/pinctrl/consumer.h>
@@ -203,7 +204,7 @@
 #define UARTDATA_MASK		0x3ff
 
 #define UARTMODIR_IREN		0x00020000
-#define UARTMODIR_RTSWATER	GENMASK(10, 8)
+#define UARTMODIR_RTSWATER	GENMASK(13, 8)
 #define UARTMODIR_TXCTSSRC	0x00000020
 #define UARTMODIR_TXCTSC	0x00000010
 #define UARTMODIR_RXRTSE	0x00000008
@@ -508,8 +509,7 @@ static void lpuart_dma_tx(struct lpuart_port *sport)
 		return;
 	}
 
-	sport->dma_tx_desc->callback = lpuart_dma_tx_complete;
-	sport->dma_tx_desc->callback_param = sport;
+	dmaengine_desc_set_callback(sport->dma_tx_desc, lpuart_dma_tx_complete, NULL, sport);
 	sport->dma_tx_in_progress = true;
 	sport->dma_tx_cookie = dmaengine_submit(sport->dma_tx_desc);
 	dma_async_issue_pending(chan);
@@ -1407,8 +1407,7 @@ static inline int lpuart_start_rx_dma(struct lpuart_port *sport)
 		goto err_unmap_sg;
 	}
 
-	sport->dma_rx_desc->callback = lpuart_dma_rx_complete;
-	sport->dma_rx_desc->callback_param = sport;
+	dmaengine_desc_set_callback(sport->dma_rx_desc, lpuart_dma_rx_complete, NULL, sport);
 	sport->dma_rx_cookie = dmaengine_submit(sport->dma_rx_desc);
 	dma_async_issue_pending(chan);
 
@@ -1695,6 +1694,7 @@ static void lpuart32_setup_watermark(struct lpuart_port *sport)
 	/* set RTS watermark */
 	if (!uart_console(&sport->port)) {
 		val = lpuart32_read(&sport->port, UARTMODIR);
+		val &= ~UARTMODIR_RTSWATER;
 		val |= FIELD_PREP(UARTMODIR_RTSWATER, sport->rxfifo_size >> 1);
 		lpuart32_write(&sport->port, val, UARTMODIR);
 	}
@@ -1889,7 +1889,19 @@ static void lpuart32_hw_setup(struct lpuart_port *sport)
 static int lpuart32_startup(struct uart_port *port)
 {
 	struct lpuart_port *sport = container_of(port, struct lpuart_port, port);
-	u32 fifo;
+	u32 fifo, modem;
+
+	/*
+	 * The hardware flow control is configured by set_termios(), which the
+	 * serial core calls after startup() to apply the termios settings. Keep
+	 * it disabled until then, otherwise the RXRTSE left over from the
+	 * previous session asserts RTS as soon as the receiver is enabled
+	 * below, and the remote side may start sending while set_termios()
+	 * still reconfigures the receiver.
+	 */
+	modem = lpuart32_read(port, UARTMODIR);
+	modem &= ~(UARTMODIR_RXRTSE | UARTMODIR_TXCTSE);
+	lpuart32_write(port, modem, UARTMODIR);
 
 	/* determine FIFO size */
 	fifo = lpuart32_read(port, UARTFIFO);
@@ -1934,10 +1946,15 @@ static void lpuart_dma_shutdown(struct lpuart_port *sport)
 		sport->lpuart_dma_tx_use = false;
 	}
 
-	if (sport->dma_tx_chan)
+	if (sport->dma_tx_chan) {
 		dma_release_channel(sport->dma_tx_chan);
-	if (sport->dma_rx_chan)
+		sport->dma_tx_chan = NULL;
+	}
+
+	if (sport->dma_rx_chan) {
 		dma_release_channel(sport->dma_rx_chan);
+		sport->dma_rx_chan = NULL;
+	}
 }
 
 static void lpuart_shutdown(struct uart_port *port)
@@ -2241,6 +2258,20 @@ lpuart32_set_termios(struct uart_port *port, struct ktermios *termios,
 	unsigned int  baud;
 	unsigned int old_csize = old ? old->c_cflag & CSIZE : CS8;
 
+	/* ask the core to calculate the divisor */
+	baud = uart_get_baud_rate(port, termios, old, 50, port->uartclk / 4);
+
+	/*
+	 * Need to update the Ring buffer length according to the selected
+	 * baud rate and restart Rx DMA path.
+	 *
+	 * Since timer function acquires port->lock, need to stop before
+	 * acquiring same lock because otherwise timer_delete_sync() can deadlock.
+	 */
+	if (old && sport->lpuart_dma_rx_use)
+		lpuart_dma_rx_free(port);
+
+	uart_port_lock_irqsave(port, &flags);
 	ctrl = old_ctrl = lpuart32_read(port, UARTCTRL);
 	bd = lpuart32_read(port, UARTBAUD);
 	modem = lpuart32_read(port, UARTMODIR);
@@ -2320,21 +2351,6 @@ lpuart32_set_termios(struct uart_port *port, struct ktermios *termios,
 		ctrl &= ~UARTCTRL_PE;
 	}
 
-	/* ask the core to calculate the divisor */
-	baud = uart_get_baud_rate(port, termios, old, 50, port->uartclk / 4);
-
-	/*
-	 * Need to update the Ring buffer length according to the selected
-	 * baud rate and restart Rx DMA path.
-	 *
-	 * Since timer function acqures port->lock, need to stop before
-	 * acquring same lock because otherwise timer_delete_sync() can deadlock.
-	 */
-	if (old && sport->lpuart_dma_rx_use)
-		lpuart_dma_rx_free(port);
-
-	uart_port_lock_irqsave(port, &flags);
-
 	port->read_status_mask = 0;
 	if (termios->c_iflag & INPCK)
 		port->read_status_mask |= UARTSTAT_FE | UARTSTAT_PE;
@@ -2360,9 +2376,12 @@ lpuart32_set_termios(struct uart_port *port, struct ktermios *termios,
 
 	/*
 	 * disable CTS to ensure the transmit engine is not blocked by the flow
-	 * control when there is dirty data in TX FIFO
+	 * control when there is dirty data in TX FIFO, and deassert RTS to ask
+	 * the remote to stop sending before the receiver is disabled and the
+	 * baud rate is changed below
 	 */
-	lpuart32_write(port, modem & ~UARTMODIR_TXCTSE, UARTMODIR);
+	lpuart32_write(port, modem & ~(UARTMODIR_TXCTSE | UARTMODIR_RXRTSE),
+		       UARTMODIR);
 
 	/*
 	 * LPUART Transmission Complete Flag may never be set while queuing a break
@@ -2380,7 +2399,7 @@ lpuart32_set_termios(struct uart_port *port, struct ktermios *termios,
 	lpuart32_serial_setbrg(sport, baud);
 	/* restore control register */
 	lpuart32_write(port, ctrl, UARTCTRL);
-	/* re-enable the CTS if needed */
+	/* re-enable the CTS/RTS if needed */
 	lpuart32_write(port, modem, UARTMODIR);
 
 	if ((ctrl & (UARTCTRL_PE | UARTCTRL_M)) == UARTCTRL_PE)
@@ -2431,8 +2450,6 @@ static int lpuart_verify_port(struct uart_port *port, struct serial_struct *ser)
 	if (port->uartclk / 16 != ser->baud_base)
 		ret = -EINVAL;
 	if (port->iobase != ser->port)
-		ret = -EINVAL;
-	if (ser->hub6 != 0)
 		ret = -EINVAL;
 	return ret;
 }
@@ -2488,6 +2505,9 @@ static const struct uart_ops lpuart32_pops = {
 };
 
 static struct lpuart_port *lpuart_ports[UART_NR];
+
+/* Held across uart_add/remove_one_port(); console callbacks must not take it. */
+static DEFINE_MUTEX(lpuart_ports_lock);
 
 #ifdef CONFIG_SERIAL_FSL_LPUART_CONSOLE
 static void lpuart_console_putchar(struct uart_port *port, unsigned char ch)
@@ -2943,17 +2963,12 @@ static int lpuart_probe(struct platform_device *pdev)
 		return ret;
 	sport->port.uartclk = lpuart_get_baud_clk_rate(sport);
 
-	lpuart_ports[sport->port.line] = sport;
-
 	platform_set_drvdata(pdev, &sport->port);
 
-	if (lpuart_is_32(sport)) {
-		lpuart_reg.cons = LPUART32_CONSOLE;
+	if (lpuart_is_32(sport))
 		handler = lpuart32_int;
-	} else {
-		lpuart_reg.cons = LPUART_CONSOLE;
+	else
 		handler = lpuart_int;
-	}
 
 	pm_runtime_use_autosuspend(&pdev->dev);
 	pm_runtime_set_autosuspend_delay(&pdev->dev, UART_AUTOSUSPEND_TIMEOUT);
@@ -2969,7 +2984,20 @@ static int lpuart_probe(struct platform_device *pdev)
 	if (ret)
 		goto failed_get_rs485;
 
-	ret = uart_add_one_port(&lpuart_reg, &sport->port);
+	scoped_guard(mutex, &lpuart_ports_lock) {
+		if (lpuart_ports[sport->port.line]) {
+			ret = -EBUSY;
+		} else {
+			if (lpuart_is_32(sport))
+				lpuart_reg.cons = LPUART32_CONSOLE;
+			else
+				lpuart_reg.cons = LPUART_CONSOLE;
+			lpuart_ports[sport->port.line] = sport;
+			ret = uart_add_one_port(&lpuart_reg, &sport->port);
+			if (ret)
+				lpuart_ports[sport->port.line] = NULL;
+		}
+	}
 	if (ret)
 		goto failed_attach_port;
 
@@ -2981,13 +3009,15 @@ static int lpuart_probe(struct platform_device *pdev)
 	return 0;
 
 failed_irq_request:
-	uart_remove_one_port(&lpuart_reg, &sport->port);
+	scoped_guard(mutex, &lpuart_ports_lock) {
+		uart_remove_one_port(&lpuart_reg, &sport->port);
+		lpuart_ports[sport->port.line] = NULL;
+	}
 failed_attach_port:
 failed_get_rs485:
 failed_reset:
 	pm_runtime_disable(&pdev->dev);
 	pm_runtime_set_suspended(&pdev->dev);
-	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	lpuart_disable_clks(sport);
 	return ret;
 }
@@ -2996,7 +3026,10 @@ static void lpuart_remove(struct platform_device *pdev)
 {
 	struct lpuart_port *sport = platform_get_drvdata(pdev);
 
-	uart_remove_one_port(&lpuart_reg, &sport->port);
+	scoped_guard(mutex, &lpuart_ports_lock) {
+		uart_remove_one_port(&lpuart_reg, &sport->port);
+		lpuart_ports[sport->port.line] = NULL;
+	}
 
 	lpuart_disable_clks(sport);
 
@@ -3008,7 +3041,6 @@ static void lpuart_remove(struct platform_device *pdev)
 
 	pm_runtime_disable(&pdev->dev);
 	pm_runtime_set_suspended(&pdev->dev);
-	pm_runtime_dont_use_autosuspend(&pdev->dev);
 }
 
 static int lpuart_runtime_suspend(struct device *dev)

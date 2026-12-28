@@ -35,6 +35,9 @@ properties:
       - items:
           - const: ingenic,jz4755-uart
           - const: ingenic,jz4750-uart
+      - items:
+          - const: ingenic,x1600-uart
+          - const: ingenic,x1000-uart
 
   reg:
     maxItems: 1

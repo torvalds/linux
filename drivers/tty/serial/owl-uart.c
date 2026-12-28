@@ -713,8 +713,10 @@ static int owl_uart_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, owl_port);
 
 	ret = uart_add_one_port(&owl_uart_driver, &owl_port->port);
-	if (ret)
+	if (ret) {
 		owl_uart_ports[pdev->id] = NULL;
+		clk_disable_unprepare(owl_port->clk);
+	}
 
 	return ret;
 }

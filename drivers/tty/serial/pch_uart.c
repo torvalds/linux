@@ -655,8 +655,8 @@ static bool filter(struct dma_chan *chan, void *slave)
 {
 	struct pch_dma_slave *param = slave;
 
-	if ((chan->chan_id == param->chan_id) && (param->dma_dev ==
-						  chan->device->dev)) {
+	if ((chan->chan_id == param->chan_id) &&
+	    (param->dma_dev == dmaengine_get_provider_device(chan))) {
 		chan->private = param;
 		return true;
 	} else {
@@ -809,8 +809,7 @@ static int dma_handle_rx(struct eg20t_port *priv)
 		return 0;
 
 	priv->desc_rx = desc;
-	desc->callback = pch_dma_rx_complete;
-	desc->callback_param = priv;
+	dmaengine_desc_set_callback(desc, pch_dma_rx_complete, NULL, priv);
 	dmaengine_submit(desc);
 	dma_async_issue_pending(priv->chan_rx);
 
@@ -968,8 +967,7 @@ static unsigned int dma_handle_tx(struct eg20t_port *priv)
 	}
 	dma_sync_sg_for_device(port->dev, priv->sg_tx_p, num, DMA_TO_DEVICE);
 	priv->desc_tx = desc;
-	desc->callback = pch_dma_tx_complete;
-	desc->callback_param = priv;
+	dmaengine_desc_set_callback(desc, pch_dma_tx_complete, NULL, priv);
 
 	dmaengine_submit(desc);
 
@@ -1418,7 +1416,7 @@ static int pch_uart_verify_port(struct uart_port *port,
 		priv->use_dma = 0;
 		serinfo->flags &= ~UPF_LOW_LATENCY;
 	} else {
-#ifndef CONFIG_PCH_DMA
+#if !IS_ENABLED(CONFIG_PCH_DMA)
 		dev_err(priv->port.dev, "%s : PCH DMA is not Loaded.\n",
 			__func__);
 		return -EOPNOTSUPP;

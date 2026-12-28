@@ -200,9 +200,8 @@ void tty_add_file(struct tty_struct *tty, struct file *file)
 	priv->tty = tty;
 	priv->file = file;
 
-	spin_lock(&tty->files_lock);
+	guard(spinlock)(&tty->files_lock);
 	list_add(&priv->list, &tty->tty_files);
-	spin_unlock(&tty->files_lock);
 }
 
 /**
@@ -226,9 +225,8 @@ static void tty_del_file(struct file *file)
 	struct tty_file_private *priv = file->private_data;
 	struct tty_struct *tty = priv->tty;
 
-	spin_lock(&tty->files_lock);
-	list_del(&priv->list);
-	spin_unlock(&tty->files_lock);
+	scoped_guard(spinlock, &tty->files_lock)
+		list_del(&priv->list);
 	tty_free_file(file);
 }
 
@@ -383,7 +381,7 @@ struct tty_driver *tty_find_polling_driver(char *name, int *line)
 	char *str, *stp;
 
 	for (str = name; *str; str++)
-		if ((*str >= '0' && *str <= '9') || *str == ',')
+		if (isdigit(*str) || *str == ',')
 			break;
 	if (!*str)
 		return NULL;
@@ -578,10 +576,10 @@ static void __tty_hangup(struct tty_struct *tty, int exit_session)
 
 	f = tty_release_redirect(tty);
 
-	tty_lock(tty);
+	tty_lock_ref(tty);
 
 	if (test_bit(TTY_HUPPED, &tty->flags)) {
-		tty_unlock(tty);
+		tty_unlock_ref(tty);
 		return;
 	}
 
@@ -622,15 +620,15 @@ static void __tty_hangup(struct tty_struct *tty, int exit_session)
 
 	wake_up_interruptible(&tty->break_wait);
 
-	spin_lock_irq(&tty->ctrl.lock);
-	clear_bit(TTY_THROTTLED, &tty->flags);
-	clear_bit(TTY_DO_WRITE_WAKEUP, &tty->flags);
-	put_pid(tty->ctrl.session);
-	put_pid(tty->ctrl.pgrp);
-	tty->ctrl.session = NULL;
-	tty->ctrl.pgrp = NULL;
-	tty->ctrl.pktstatus = 0;
-	spin_unlock_irq(&tty->ctrl.lock);
+	scoped_guard(spinlock_irq, &tty->ctrl.lock) {
+		clear_bit(TTY_THROTTLED, &tty->flags);
+		clear_bit(TTY_DO_WRITE_WAKEUP, &tty->flags);
+		put_pid(tty->ctrl.session);
+		put_pid(tty->ctrl.pgrp);
+		tty->ctrl.session = NULL;
+		tty->ctrl.pgrp = NULL;
+		tty->ctrl.pktstatus = 0;
+	}
 
 	/*
 	 * If one of the devices matches a console pointer, we
@@ -651,7 +649,7 @@ static void __tty_hangup(struct tty_struct *tty, int exit_session)
 	 */
 	set_bit(TTY_HUPPED, &tty->flags);
 	clear_bit(TTY_HUPPING, &tty->flags);
-	tty_unlock(tty);
+	tty_unlock_ref(tty);
 
 	if (f)
 		fput(f);
@@ -702,13 +700,8 @@ EXPORT_SYMBOL(tty_vhangup);
  */
 void tty_vhangup_self(void)
 {
-	struct tty_struct *tty;
-
-	tty = get_current_tty();
-	if (tty) {
-		tty_vhangup(tty);
-		tty_kref_put(tty);
-	}
+	scoped_guard(tty_current)
+		tty_vhangup(scoped_current_tty());
 }
 
 /**
@@ -824,69 +817,31 @@ static void tty_update_time(struct tty_struct *tty, bool mtime)
 }
 
 /*
- * Iterate on the ldisc ->read() function until we've gotten all
- * the data the ldisc has for us.
+ * Get the ldisc for a read or write. Waits for an ldisc change to finish,
+ * unless the I/O is O_NONBLOCK or IOCB_NOWAIT, then it fails with -EAGAIN.
+ * Returns NULL with @ret untouched if the tty is hung up.
  *
- * The "cookie" is something that the ldisc read function can fill
- * in to let us know that there is more data to be had.
- *
- * We promise to continue to call the ldisc until it stops returning
- * data or clears the cookie. The cookie may be something that the
- * ldisc maintains state for and needs to free.
+ * Not tty_io_nonblock(), a pending ldisc change is no reason to fail blocking
+ * I/O that doesn't hold the ldisc yet, and so isn't holding up the change.
  */
-static ssize_t iterate_tty_read(struct tty_ldisc *ld, struct tty_struct *tty,
-				struct file *file, struct iov_iter *to)
+static struct tty_ldisc *tty_ldisc_ref_io(struct tty_struct *tty,
+					  struct kiocb *iocb, ssize_t *ret)
 {
-	void *cookie = NULL;
-	unsigned long offset = 0;
-	ssize_t retval = 0;
-	size_t copied, count = iov_iter_count(to);
-	u8 kernel_buf[64];
+	struct tty_ldisc *ld;
 
-	do {
-		ssize_t size = min(count, sizeof(kernel_buf));
+	if (!(iocb->ki_filp->f_flags & O_NONBLOCK) &&
+	    !(iocb->ki_flags & IOCB_NOWAIT))
+		return tty_ldisc_ref_wait(tty);
 
-		size = ld->ops->read(tty, file, kernel_buf, size, &cookie, offset);
-		if (!size)
-			break;
-
-		if (size < 0) {
-			/* Did we have an earlier error (ie -EFAULT)? */
-			if (retval)
-				break;
-			retval = size;
-
-			/*
-			 * -EOVERFLOW means we didn't have enough space
-			 * for a whole packet, and we shouldn't return
-			 * a partial result.
-			 */
-			if (retval == -EOVERFLOW)
-				offset = 0;
-			break;
-		}
-
-		copied = copy_to_iter(kernel_buf, size, to);
-		offset += copied;
-		count -= copied;
-
-		/*
-		 * If the user copy failed, we still need to do another ->read()
-		 * call if we had a cookie to let the ldisc clear up.
-		 *
-		 * But make sure size is zeroed.
-		 */
-		if (unlikely(copied != size)) {
-			count = 0;
-			retval = -EFAULT;
-		}
-	} while (cookie);
-
-	/* We always clear tty buffer in case they contained passwords */
-	memzero_explicit(kernel_buf, sizeof(kernel_buf));
-	return offset ? offset : retval;
+	if (!ldsem_down_read_trylock(&tty->ldisc_sem)) {
+		*ret = -EAGAIN;
+		return NULL;
+	}
+	ld = tty->ldisc;
+	if (!ld)
+		ldsem_up_read(&tty->ldisc_sem);
+	return ld;
 }
-
 
 /**
  * tty_read - read method for tty device files
@@ -906,22 +861,19 @@ static ssize_t tty_read(struct kiocb *iocb, struct iov_iter *to)
 	struct inode *inode = file_inode(file);
 	struct tty_struct *tty = file_tty(file);
 	struct tty_ldisc *ld;
-	ssize_t ret;
+	ssize_t ret = 0;
 
 	if (tty_paranoia_check(tty, inode, "tty_read"))
 		return -EIO;
 	if (!tty || tty_io_error(tty))
 		return -EIO;
 
-	/* We want to wait for the line discipline to sort out in this
-	 * situation.
-	 */
-	ld = tty_ldisc_ref_wait(tty);
+	ld = tty_ldisc_ref_io(tty, iocb, &ret);
 	if (!ld)
-		return hung_up_tty_read(iocb, to);
+		return ret ? ret : hung_up_tty_read(iocb, to);
 	ret = -EIO;
 	if (ld->ops->read)
-		ret = iterate_tty_read(ld, tty, file, to);
+		ret = ld->ops->read(tty, iocb, to);
 	tty_ldisc_deref(ld);
 
 	if (ret > 0)
@@ -952,12 +904,12 @@ int tty_write_lock(struct tty_struct *tty, bool ndelay)
  * denial-of-service type attacks
  */
 static ssize_t iterate_tty_write(struct tty_ldisc *ld, struct tty_struct *tty,
-				 struct file *file, struct iov_iter *from)
+				 struct kiocb *iocb, struct iov_iter *from)
 {
 	size_t chunk, count = iov_iter_count(from);
 	ssize_t ret, written = 0;
 
-	ret = tty_write_lock(tty, file->f_flags & O_NDELAY);
+	ret = tty_write_lock(tty, tty_io_nonblock(tty, iocb));
 	if (ret < 0)
 		return ret;
 
@@ -1005,7 +957,7 @@ static ssize_t iterate_tty_write(struct tty_ldisc *ld, struct tty_struct *tty,
 		if (copy_from_iter(tty->write_buf, size, from) != size)
 			break;
 
-		ret = ld->ops->write(tty, file, tty->write_buf, size);
+		ret = ld->ops->write(tty, iocb, tty->write_buf, size);
 		if (ret <= 0)
 			break;
 
@@ -1034,8 +986,9 @@ out:
 	return ret;
 }
 
-static ssize_t file_tty_write(struct file *file, struct kiocb *iocb, struct iov_iter *from)
+static ssize_t file_tty_write(struct kiocb *iocb, struct iov_iter *from)
 {
+	struct file *file = iocb->ki_filp;
 	struct tty_struct *tty = file_tty(file);
 	struct tty_ldisc *ld;
 	ssize_t ret;
@@ -1047,13 +1000,14 @@ static ssize_t file_tty_write(struct file *file, struct kiocb *iocb, struct iov_
 	/* Short term debug to catch buggy drivers */
 	if (tty->ops->write_room == NULL)
 		tty_err(tty, "missing write_room method\n");
-	ld = tty_ldisc_ref_wait(tty);
+	ret = 0;
+	ld = tty_ldisc_ref_io(tty, iocb, &ret);
 	if (!ld)
-		return hung_up_tty_write(iocb, from);
+		return ret ? ret : hung_up_tty_write(iocb, from);
 	if (!ld->ops->write)
 		ret = -EIO;
 	else
-		ret = iterate_tty_write(ld, tty, file, from);
+		ret = iterate_tty_write(ld, tty, iocb, from);
 	tty_ldisc_deref(ld);
 	return ret;
 }
@@ -1074,26 +1028,27 @@ static ssize_t file_tty_write(struct file *file, struct kiocb *iocb, struct iov_
  */
 static ssize_t tty_write(struct kiocb *iocb, struct iov_iter *from)
 {
-	return file_tty_write(iocb->ki_filp, iocb, from);
+	return file_tty_write(iocb, from);
 }
 
 ssize_t redirected_tty_write(struct kiocb *iocb, struct iov_iter *iter)
 {
 	struct file *p = NULL;
 
-	spin_lock(&redirect_lock);
-	if (redirect)
-		p = get_file(redirect);
-	spin_unlock(&redirect_lock);
+	scoped_guard(spinlock, &redirect_lock)
+		if (redirect)
+			p = get_file(redirect);
 
 	/*
 	 * We know the redirected tty is just another tty, we can
-	 * call file_tty_write() directly with that file pointer.
+	 * call file_tty_write() directly with a kiocb for that file.
 	 */
 	if (p) {
+		struct kiocb riocb;
 		ssize_t res;
 
-		res = file_tty_write(p, iocb, iter);
+		kiocb_clone(&riocb, iocb, p);
+		res = file_tty_write(&riocb, iter);
 		fput(p);
 		return res;
 	}
@@ -1378,7 +1333,7 @@ struct tty_struct *tty_init_dev(struct tty_driver *driver, int idx)
 		goto err_module_put;
 	}
 
-	tty_lock(tty);
+	tty_lock_ref(tty);
 	retval = tty_driver_install_tty(driver, tty);
 	if (retval < 0)
 		goto err_free_tty;
@@ -1411,7 +1366,7 @@ struct tty_struct *tty_init_dev(struct tty_driver *driver, int idx)
 	return tty;
 
 err_free_tty:
-	tty_unlock(tty);
+	tty_unlock_ref(tty);
 	free_tty_struct(tty);
 err_module_put:
 	module_put(driver->owner);
@@ -1423,7 +1378,7 @@ err_release_tty:
 	tty_info_ratelimited(tty, "ldisc open failed (%d), clearing slot %d\n",
 			     retval, idx);
 err_release_lock:
-	tty_unlock(tty);
+	tty_unlock_ref(tty);
 	release_tty(tty, idx);
 	return ERR_PTR(retval);
 }
@@ -1499,9 +1454,8 @@ static void release_one_tty(struct work_struct *work)
 	tty_driver_kref_put(driver);
 	module_put(owner);
 
-	spin_lock(&tty->files_lock);
-	list_del_init(&tty->tty_files);
-	spin_unlock(&tty->files_lock);
+	scoped_guard(spinlock, &tty->files_lock)
+		list_del_init(&tty->tty_files);
 
 	put_pid(tty->ctrl.pgrp);
 	put_pid(tty->ctrl.session);
@@ -1633,12 +1587,65 @@ void tty_kclose(struct tty_struct *tty)
 	 * The release_tty function takes care of the details of clearing
 	 * the slots and preserving the termios structure.
 	 */
-	mutex_lock(&tty_mutex);
+	guard(mutex)(&tty_mutex);
 	tty_port_set_kopened(tty->port, 0);
 	release_tty(tty, tty->index);
-	mutex_unlock(&tty_mutex);
 }
 EXPORT_SYMBOL_GPL(tty_kclose);
+
+/**
+ * tty_kopen_finish - open a tty's underlying device and unlock the tty
+ * @tty: tty device as returned (locked) from tty_kopen_exclusive() or
+ *	 tty_init_dev()
+ *
+ * Calls tty->ops->open() and unlocks @tty, so that callers don't have to deal
+ * with the tty lock themselves. If the open fails, tty->ops->close() is called
+ * too, as drivers expect it even after a failed open (cf. tty_open() and
+ * tty_release()).
+ *
+ * @tty is unlocked on return in both cases. On failure, the caller is supposed
+ * to release @tty by tty_kclose() or tty_release_struct(), respectively.
+ *
+ * Return: 0 on success, negative error code otherwise.
+ */
+int tty_kopen_finish(struct tty_struct *tty)
+{
+	int ret = -ENODEV;
+
+	if (tty->ops->open)
+		ret = tty->ops->open(tty, NULL);
+
+	if (ret) {
+		if (tty->ops->close)
+			tty->ops->close(tty, NULL);
+	} else {
+		clear_bit(TTY_HUPPED, &tty->flags);
+	}
+
+	tty_unlock_ref(tty);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(tty_kopen_finish);
+
+/**
+ * tty_close - closes a tty's underlying device
+ * @tty: tty device
+ *
+ * Calls tty->ops->close() while holding the tty lock, so that callers don't
+ * have to take tty_lock()/tty_unlock() themselves.
+ *
+ * This is the first step of tearing down a tty obtained by tty_init_dev() or
+ * tty_kopen_exclusive() and opened by tty_kopen_finish(); it is to be followed
+ * by tty_release_struct() or tty_kclose(), respectively.
+ */
+void tty_close(struct tty_struct *tty)
+{
+	guard(tty_lock)(tty);
+	if (tty->ops->close)
+		tty->ops->close(tty, NULL);
+}
+EXPORT_SYMBOL_GPL(tty_close);
 
 /**
  * tty_release_struct - release a tty struct
@@ -1663,9 +1670,8 @@ void tty_release_struct(struct tty_struct *tty, int idx)
 	 * The release_tty function takes care of the details of clearing
 	 * the slots and preserving the termios structure.
 	 */
-	mutex_lock(&tty_mutex);
+	guard(mutex)(&tty_mutex);
 	release_tty(tty, idx);
-	mutex_unlock(&tty_mutex);
 }
 EXPORT_SYMBOL_GPL(tty_release_struct);
 
@@ -1699,7 +1705,7 @@ int tty_release(struct inode *inode, struct file *filp)
 	if (tty_paranoia_check(tty, inode, __func__))
 		return 0;
 
-	tty_lock(tty);
+	tty_lock_ref(tty);
 	check_tty_count(tty, __func__);
 
 	__tty_fasync(-1, filp, 0);
@@ -1710,7 +1716,7 @@ int tty_release(struct inode *inode, struct file *filp)
 		o_tty = tty->link;
 
 	if (tty_release_checks(tty, idx)) {
-		tty_unlock(tty);
+		tty_unlock_ref(tty);
 		return 0;
 	}
 
@@ -1813,7 +1819,7 @@ int tty_release(struct inode *inode, struct file *filp)
 	final = !tty->count && !(o_tty && o_tty->count);
 
 	tty_unlock_slave(o_tty);
-	tty_unlock(tty);
+	tty_unlock_ref(tty);
 
 	/* At this point, the tty->count == 0 should ensure a dead tty
 	 * cannot be re-opened by a racing opener.
@@ -1854,11 +1860,10 @@ static struct tty_struct *tty_open_current_tty(dev_t device, struct file *filp)
 	filp->f_flags |= O_NONBLOCK; /* Don't let /dev/tty block */
 	/* noctty = 1; */
 	tty_lock(tty);
-	tty_kref_put(tty);	/* safe to drop the kref now */
 
 	retval = tty_reopen(tty);
 	if (retval < 0) {
-		tty_unlock(tty);
+		tty_unlock_ref(tty);
 		tty = ERR_PTR(retval);
 	}
 	return tty;
@@ -1920,33 +1925,33 @@ static struct tty_struct *tty_kopen(dev_t device, int shared)
 {
 	struct tty_struct *tty;
 	struct tty_driver *driver;
-	int index = -1;
 
-	mutex_lock(&tty_mutex);
-	driver = tty_lookup_driver(device, NULL, &index);
-	if (IS_ERR(driver)) {
-		mutex_unlock(&tty_mutex);
-		return ERR_CAST(driver);
+	scoped_guard(mutex, &tty_mutex) {
+		int index = -1;
+
+		driver = tty_lookup_driver(device, NULL, &index);
+		if (IS_ERR(driver))
+			return ERR_CAST(driver);
+
+		/* check whether we're reopening an existing tty */
+		tty = tty_driver_lookup_tty(driver, NULL, index);
+		if (IS_ERR(tty) || shared)
+			break;
+
+		if (tty) {
+			/* drop kref from tty_driver_lookup_tty() */
+			tty_kref_put(tty);
+			tty = ERR_PTR(-EBUSY);
+		} else { /* tty_init_dev returns tty with the tty_lock held */
+			tty = tty_init_dev(driver, index);
+			if (IS_ERR(tty))
+				break;
+			tty_port_set_kopened(tty->port, 1);
+		}
 	}
 
-	/* check whether we're reopening an existing tty */
-	tty = tty_driver_lookup_tty(driver, NULL, index);
-	if (IS_ERR(tty) || shared)
-		goto out;
-
-	if (tty) {
-		/* drop kref from tty_driver_lookup_tty() */
-		tty_kref_put(tty);
-		tty = ERR_PTR(-EBUSY);
-	} else { /* tty_init_dev returns tty with the tty_lock held */
-		tty = tty_init_dev(driver, index);
-		if (IS_ERR(tty))
-			goto out;
-		tty_port_set_kopened(tty->port, 1);
-	}
-out:
-	mutex_unlock(&tty_mutex);
 	tty_driver_kref_put(driver);
+
 	return tty;
 }
 
@@ -2032,8 +2037,8 @@ static struct tty_struct *tty_open_by_driver(dev_t device,
 		}
 		mutex_unlock(&tty_mutex);
 		retval = tty_lock_interruptible(tty);
-		tty_kref_put(tty);  /* drop kref from tty_driver_lookup_tty() */
 		if (retval) {
+			tty_kref_put(tty);
 			if (retval == -EINTR)
 				retval = -ERESTARTSYS;
 			tty = ERR_PTR(retval);
@@ -2042,6 +2047,7 @@ static struct tty_struct *tty_open_by_driver(dev_t device,
 		retval = tty_reopen(tty);
 		if (retval < 0) {
 			tty_unlock(tty);
+			tty_kref_put(tty);
 			tty = ERR_PTR(retval);
 		}
 	} else { /* Returns with the tty_lock held for now */
@@ -2074,7 +2080,8 @@ out:
  *  * @tty->count should protect the rest.
  *  * ->siglock protects ->signal/->sighand
  *
- * Note: the tty_unlock/lock cases without a ref are only safe due to %tty_mutex
+ * Note: tty_open_current_tty() and tty_open_by_driver() return the tty locked
+ * and with a reference. Both are dropped by tty_unlock_ref().
  */
 static int tty_open(struct inode *inode, struct file *filp)
 {
@@ -2084,6 +2091,7 @@ static int tty_open(struct inode *inode, struct file *filp)
 	unsigned saved_flags = filp->f_flags;
 
 	nonseekable_open(inode, filp);
+	filp->f_mode |= FMODE_NOWAIT;
 
 retry_open:
 	retval = tty_alloc_file(filp);
@@ -2117,7 +2125,7 @@ retry_open:
 	if (retval) {
 		tty_debug_hangup(tty, "open error %d, releasing\n", retval);
 
-		tty_unlock(tty); /* need to call tty_release without BTM */
+		tty_unlock_ref(tty); /* need to call tty_release without BTM */
 		tty_release(inode, filp);
 		if (retval != -ERESTARTSYS)
 			return retval;
@@ -2142,7 +2150,7 @@ retry_open:
 		  tty->driver->subtype == PTY_TYPE_MASTER);
 	if (!noctty)
 		tty_open_proc_set_tty(filp, tty);
-	tty_unlock(tty);
+	tty_unlock_ref(tty);
 	return 0;
 }
 
@@ -2179,27 +2187,25 @@ static __poll_t tty_poll(struct file *filp, poll_table *wait)
 static int __tty_fasync(int fd, struct file *filp, int on)
 {
 	struct tty_struct *tty = file_tty(filp);
-	unsigned long flags;
-	int retval = 0;
+	int retval;
 
 	if (tty_paranoia_check(tty, file_inode(filp), "tty_fasync"))
-		goto out;
+		return 0;
 
 	if (on) {
 		retval = file_f_owner_allocate(filp);
 		if (retval)
-			goto out;
+			return retval;
 	}
 
 	retval = fasync_helper(fd, filp, on, &tty->fasync);
-	if (retval <= 0)
-		goto out;
+	if (!on || retval <= 0)
+		return retval;
 
-	if (on) {
-		enum pid_type type;
-		struct pid *pid;
+	enum pid_type type;
+	struct pid *pid;
 
-		spin_lock_irqsave(&tty->ctrl.lock, flags);
+	scoped_guard(spinlock_irqsave, &tty->ctrl.lock) {
 		if (tty->ctrl.pgrp) {
 			pid = tty->ctrl.pgrp;
 			type = PIDTYPE_PGID;
@@ -2208,26 +2214,21 @@ static int __tty_fasync(int fd, struct file *filp, int on)
 			type = PIDTYPE_TGID;
 		}
 		get_pid(pid);
-		spin_unlock_irqrestore(&tty->ctrl.lock, flags);
-		__f_setown(filp, pid, type, 0);
-		put_pid(pid);
-		retval = 0;
 	}
-out:
-	return retval;
+	__f_setown(filp, pid, type, 0);
+	put_pid(pid);
+
+	return 0;
 }
 
 static int tty_fasync(int fd, struct file *filp, int on)
 {
-	struct tty_struct *tty = file_tty(filp);
-	int retval = -ENOTTY;
+	guard(tty_lock)(file_tty(filp));
 
-	tty_lock(tty);
-	if (!tty_hung_up_p(filp))
-		retval = __tty_fasync(fd, filp, on);
-	tty_unlock(tty);
+	if (tty_hung_up_p(filp))
+		return -ENOTTY;
 
-	return retval;
+	return __tty_fasync(fd, filp, on);
 }
 
 static bool tty_legacy_tiocsti __read_mostly = IS_ENABLED(CONFIG_LEGACY_TIOCSTI);
@@ -2359,10 +2360,10 @@ static int tioccons(struct file *file)
 	if (file->f_op->write_iter == redirected_tty_write) {
 		struct file *f;
 
-		spin_lock(&redirect_lock);
-		f = redirect;
-		redirect = NULL;
-		spin_unlock(&redirect_lock);
+		scoped_guard(spinlock, &redirect_lock) {
+			f = redirect;
+			redirect = NULL;
+		}
 		if (f)
 			fput(f);
 		return 0;

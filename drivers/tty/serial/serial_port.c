@@ -128,7 +128,6 @@ static int serial_port_probe(struct device *dev)
 
 static int serial_port_remove(struct device *dev)
 {
-	pm_runtime_dont_use_autosuspend(dev);
 	pm_runtime_disable(dev);
 
 	return 0;

@@ -430,7 +430,6 @@ typedef unsigned int __bitwise upstat_t;
 enum uart_iotype {
 	UPIO_UNKNOWN	= -1,
 	UPIO_PORT	= SERIAL_IO_PORT,	/* 8b I/O port access */
-	UPIO_HUB6	= SERIAL_IO_HUB6,	/* Hub6 ISA card */
 	UPIO_MEM	= SERIAL_IO_MEM,	/* driver-specific */
 	UPIO_MEM32	= SERIAL_IO_MEM32,	/* 32b little endian */
 	UPIO_AU		= SERIAL_IO_AU,		/* Au1x00 and RT288x type IO */
@@ -461,7 +460,7 @@ struct uart_port {
 					       unsigned int quot,
 					       unsigned int quot_frac);
 	int			(*get_rxtrig)(struct uart_port *port);
-	int			(*set_rxtrig)(struct uart_port *port, unsigned char bytes);
+	int			(*set_rxtrig)(struct uart_port *port, u16 bytes);
 	int			(*startup)(struct uart_port *port);
 	void			(*shutdown)(struct uart_port *port);
 	void			(*throttle)(struct uart_port *port);
@@ -590,7 +589,6 @@ struct uart_port {
 	unsigned char		has_sysrq;
 	unsigned char		sysrq_seq;		/* index in sysrq_toggle_seq */
 
-	unsigned char		hub6;			/* this should be in the 8250 driver */
 	unsigned char		suspended;
 	unsigned char		console_reinit;
 	const char		*name;			/* port name */
@@ -1137,6 +1135,7 @@ void uart_parse_options(const char *options, int *baud, int *parity, int *bits,
 int uart_set_options(struct uart_port *port, struct console *co, int baud,
 		     int parity, int bits, int flow);
 struct tty_driver *uart_console_device(struct console *co, int *index);
+struct uart_port *uart_console_port(struct console *co);
 void uart_console_write(struct uart_port *port, const char *s,
 			unsigned int count,
 			void (*putchar)(struct uart_port *, unsigned char));
@@ -1144,6 +1143,10 @@ void uart_console_write(struct uart_port *port, const char *s,
 /*
  * Port/driver registration/removal
  */
+
+/* Set uart_port.line to this to have uart_add_one_port() pick a free line */
+#define UART_LINE_AUTO		UINT_MAX
+
 int uart_register_driver(struct uart_driver *uart);
 void uart_unregister_driver(struct uart_driver *uart);
 int uart_add_one_port(struct uart_driver *reg, struct uart_port *port);

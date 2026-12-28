@@ -317,11 +317,13 @@ struct max310x_one {
 	bool			sw_rts_during_tx;
 	bool			cancel_tx_delay_tmr;
 	bool			tx_teardown;	/* envelope being torn down */
+	bool			tx_flushed;	/* fifo reset under a transfer */
 	bool			rs485_pending;	/* rs_work not yet applied */
 	bool			tx_break;	/* break_ctl() owns the transceiver */
 	enum max310x_tx_state	tx_state;
 
 	u8 rx_buf[MAX310X_FIFO_SIZE];
+	u8 tx_buf[MAX310X_FIFO_SIZE];
 };
 #define to_max310x_port(_port) \
 	container_of(_port, struct max310x_one, port)
@@ -869,10 +871,11 @@ static void max310x_delayed_stop_tx(struct uart_port *port)
 	/*
 	 * Data still queued for transmission defers the hold: a refill is
 	 * coming and the envelope is not over. Stopped output does not
-	 * count - it drains nowhere, and the envelope must end.
+	 * count - it drains nowhere, and the envelope must end. A pending
+	 * XON/XOFF character is sent even then.
 	 */
-	if (!kfifo_is_empty(&port->state->port.xmit_fifo) &&
-	    !uart_tx_stopped(port))
+	if (port->x_char || (!kfifo_is_empty(&port->state->port.xmit_fifo) &&
+			     !uart_tx_stopped(port)))
 		return;
 
 	/*
@@ -895,6 +898,15 @@ static void max310x_delayed_stop_tx(struct uart_port *port)
 	    READ_ONCE(one->tx_state) != MAX310X_TX_SEND)
 		return;
 
+	/*
+	 * Data or an XON/XOFF character queued while TXFIFOLVL was read:
+	 * start_tx() saw SEND and only rescheduled tx_work, so arming the
+	 * hold now would drop RTS under it.
+	 */
+	if (port->x_char || (!kfifo_is_empty(&port->state->port.xmit_fifo) &&
+			     !uart_tx_stopped(port)))
+		return;
+
 	if (!hrtimer_active(&one->tx_delay_tmr)) {
 		/*
 		 * Add one character for the byte still in the shift register -
@@ -911,7 +923,9 @@ static void max310x_delayed_stop_tx(struct uart_port *port)
 
 static void max310x_handle_tx(struct uart_port *port)
 {
+	struct max310x_one *one = to_max310x_port(port);
 	struct tty_port *tport = &port->state->port;
+	bool pushed = false;
 
 	if (unlikely(port->x_char)) {
 		max310x_port_write(port, MAX310X_THR_REG, port->x_char);
@@ -931,24 +945,51 @@ static void max310x_handle_tx(struct uart_port *port)
 		return;
 	}
 
-	/*
-	 * It's a circ buffer -- wrap around.
-	 * We could do that in one SPI transaction, but meh.
-	 */
 	while (!kfifo_is_empty(&tport->xmit_fifo)) {
 		unsigned int txlen, to_send;
-		unsigned char *tail;
+		unsigned long flags;
 
 		/* Limit to space available in TX FIFO */
 		txlen = max310x_port_read(port, MAX310X_TXFIFOLVL_REG);
 		txlen = port->fifosize - txlen;
+		txlen = min(txlen, sizeof(one->tx_buf));
 		if (!txlen)
 			break;
 
-		to_send = kfifo_out_linear_ptr(&tport->xmit_fifo, &tail, txlen);
-		max310x_batch_write(port, tail, to_send);
-		uart_xmit_advance(port, to_send);
+		/*
+		 * Copy the bytes under the port lock, but leave them in the
+		 * fifo until the chip has them: an empty fifo with an empty
+		 * chip FIFO reads as an idle transmitter.
+		 */
+		uart_port_lock_irqsave(port, &flags);
+		to_send = kfifo_out_peek(&tport->xmit_fifo, one->tx_buf, txlen);
+		one->tx_flushed = false;
+		uart_port_unlock_irqrestore(port, flags);
+		if (!to_send)
+			break;
+
+		max310x_batch_write(port, one->tx_buf, to_send);
+		pushed = true;
+
+		/*
+		 * uart_flush_buffer() reset the fifo during the transfer:
+		 * advancing now would move the read index past that reset.
+		 */
+		uart_port_lock_irqsave(port, &flags);
+		if (one->tx_flushed)
+			port->icount.tx += to_send;
+		else
+			uart_xmit_advance(port, to_send);
+		uart_port_unlock_irqrestore(port, flags);
 	}
+
+	/*
+	 * Nothing went to the chip. If a flush has emptied the fifo since
+	 * it was checked before the loop, no TX-empty interrupt follows to
+	 * end the envelope.
+	 */
+	if (!pushed)
+		max310x_delayed_stop_tx(port);
 
 	if (kfifo_len(&tport->xmit_fifo) < WAKEUP_CHARS)
 		uart_write_wakeup(port);
@@ -1092,6 +1133,14 @@ static irqreturn_t max310x_ist(int irq, void *dev_id)
 	}
 
 	return IRQ_RETVAL(handled);
+}
+
+/* called with port.lock taken and irqs off */
+static void max310x_flush_buffer(struct uart_port *port)
+{
+	struct max310x_one *one = to_max310x_port(port);
+
+	one->tx_flushed = true;
 }
 
 static void max310x_tx_proc(struct work_struct *ws)
@@ -1732,6 +1781,7 @@ static const struct uart_ops max310x_ops = {
 	.break_ctl	= max310x_break_ctl,
 	.startup	= max310x_startup,
 	.shutdown	= max310x_shutdown,
+	.flush_buffer	= max310x_flush_buffer,
 	.set_termios	= max310x_set_termios,
 	.type		= max310x_type,
 	.request_port	= max310x_request_port,
@@ -1880,23 +1930,17 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 
 	xtal = device_property_match_string(dev, "clock-names", "osc") < 0;
 	if (xtal)
-		s->clk = devm_clk_get_optional(dev, "xtal");
+		s->clk = devm_clk_get_optional_enabled(dev, "xtal");
 	else
-		s->clk = devm_clk_get_optional(dev, "osc");
+		s->clk = devm_clk_get_optional_enabled(dev, "osc");
 	if (IS_ERR(s->clk))
 		return PTR_ERR(s->clk);
-
-	ret = clk_prepare_enable(s->clk);
-	if (ret)
-		return ret;
 
 	freq = clk_get_rate(s->clk);
 	if (freq == 0)
 		freq = uartclk;
-	if (freq == 0) {
-		ret = dev_err_probe(dev, -EINVAL, "Cannot get clock rate\n");
-		goto out_clk;
-	}
+	if (freq == 0)
+		return dev_err_probe(dev, -EINVAL, "Cannot get clock rate\n");
 
 	if (xtal) {
 		fmin = 1000000;
@@ -1907,10 +1951,8 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 	}
 
 	/* Check frequency limits */
-	if (freq < fmin || freq > fmax) {
-		ret = -ERANGE;
-		goto out_clk;
-	}
+	if (freq < fmin || freq > fmax)
+		return -ERANGE;
 
 	s->regmap = regmaps[0];
 	s->devtype = devtype;
@@ -1920,7 +1962,7 @@ static int max310x_probe(struct device *dev, const struct max310x_devtype *devty
 	/* Check device to ensure we are talking to what we expect */
 	ret = max310x_detect(dev);
 	if (ret)
-		goto out_clk;
+		return ret;
 
 	for (i = 0; i < devtype->nr; i++) {
 		unsigned int val;
@@ -2082,9 +2124,6 @@ out_uart:
 			uart_remove_one_port(&max310x_uart, &s->p[i].port);
 	}
 
-out_clk:
-	clk_disable_unprepare(s->clk);
-
 	return ret;
 }
 
@@ -2105,11 +2144,9 @@ static void max310x_remove(struct device *dev)
 
 		max310x_power(&s->p[i].port, 0);
 	}
-
-	clk_disable_unprepare(s->clk);
 }
 
-static const struct of_device_id __maybe_unused max310x_dt_ids[] = {
+static const struct of_device_id max310x_dt_ids[] = {
 	{ .compatible = "maxim,max3107",	.data = &max3107_devtype, },
 	{ .compatible = "maxim,max3108",	.data = &max3108_devtype, },
 	{ .compatible = "maxim,max3109",	.data = &max3109_devtype, },

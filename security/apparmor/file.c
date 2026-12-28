@@ -679,15 +679,16 @@ done:
 
 static void revalidate_tty(const struct cred *subj_cred, struct aa_label *label)
 {
-	struct tty_struct *tty;
-	int drop_tty = 0;
+	bool drop_tty = false;
 
-	tty = get_current_tty();
-	if (!tty)
-		return;
+	scoped_guard(tty_current) {
+		struct tty_struct *tty = scoped_current_tty();
 
-	spin_lock(&tty->files_lock);
-	if (!list_empty(&tty->tty_files)) {
+		guard(spinlock)(&tty->files_lock);
+
+		if (list_empty(&tty->tty_files))
+			break;
+
 		struct tty_file_private *file_priv;
 		struct file *file;
 		/* TODO: Revalidate access to controlling tty. */
@@ -697,10 +698,8 @@ static void revalidate_tty(const struct cred *subj_cred, struct aa_label *label)
 
 		if (aa_file_perm(OP_INHERIT, subj_cred, label, file,
 				 MAY_READ | MAY_WRITE, IN_ATOMIC))
-			drop_tty = 1;
+			drop_tty = true;
 	}
-	spin_unlock(&tty->files_lock);
-	tty_kref_put(tty);
 
 	if (drop_tty)
 		no_tty();

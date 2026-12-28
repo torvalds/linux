@@ -1397,7 +1397,7 @@ static void icom_set_termios(struct uart_port *port, struct ktermios *termios,
 				  icom_acfg_baud[0],
 				  icom_acfg_baud[BAUD_TABLE_LIMIT]);
 
-	for (index = 0; index < BAUD_TABLE_LIMIT; index++) {
+	for (index = 0; index <= BAUD_TABLE_LIMIT; index++) {
 		if (icom_acfg_baud[index] == baud) {
 			new_config3 = index;
 			break;
