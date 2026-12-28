@@ -60,7 +60,7 @@ static const struct abp_config abp_config[] = {
 	[ABP250KD] = { .min = -250000, .max =   250000 },
 	[ABP400KD] = { .min = -400000, .max =   400000 },
 	/* psi variants (1 psi ~ 6895 Pa) */
-	[ABP001PG] = { .min =       0, .max =     6985 },
+	[ABP001PG] = { .min =       0, .max =     6895 },
 	[ABP005PG] = { .min =       0, .max =    34474 },
 	[ABP015PG] = { .min =       0, .max =   103421 },
 	[ABP030PG] = { .min =       0, .max =   206843 },
@@ -108,12 +108,16 @@ static int abp060mg_get_measurement(struct abp_state *state, int *val)
 	ret = i2c_master_send(client, (u8 *)&buf, state->mreq_len);
 	if (ret < 0)
 		return ret;
+	if (ret != state->mreq_len)
+		return -EIO;
 
 	msleep_interruptible(ABP060MG_RESP_TIME_MS);
 
 	ret = i2c_master_recv(client, (u8 *)&buf, sizeof(buf));
 	if (ret < 0)
 		return ret;
+	if (ret != sizeof(buf))
+		return -EIO;
 
 	pressure = be16_to_cpu(buf[0]);
 	if (pressure & ABP060MG_ERROR_MASK)

@@ -123,7 +123,6 @@ static const struct inv_icm42600_conf inv_icm42600_default_conf = {
 		.odr = INV_ICM42600_ODR_50HZ,
 		.filter = INV_ICM42600_FILTER_BW_ODR_DIV_2,
 	},
-	.temp_en = false,
 };
 
 static const struct inv_icm42600_conf inv_icm42686_default_conf = {
@@ -139,7 +138,6 @@ static const struct inv_icm42600_conf inv_icm42686_default_conf = {
 		.odr = INV_ICM42600_ODR_50HZ,
 		.filter = INV_ICM42600_FILTER_BW_ODR_DIV_2,
 	},
-	.temp_en = false,
 };
 
 static const struct inv_icm42600_hw inv_icm42600_hw[INV_CHIP_NB] = {
@@ -228,38 +226,29 @@ u32 inv_icm42600_odr_to_period(enum inv_icm42600_odr odr)
 static int inv_icm42600_set_pwr_mgmt0(struct inv_icm42600_state *st,
 				      enum inv_icm42600_sensor_mode gyro,
 				      enum inv_icm42600_sensor_mode accel,
-				      bool temp, unsigned int *sleep_ms)
+				      unsigned int *sleep_ms)
 {
 	enum inv_icm42600_sensor_mode oldgyro = st->conf.gyro.mode;
 	enum inv_icm42600_sensor_mode oldaccel = st->conf.accel.mode;
-	bool oldtemp = st->conf.temp_en;
 	unsigned int sleepval;
 	unsigned int val;
 	int ret;
 
 	/* if nothing changed, exit */
-	if (gyro == oldgyro && accel == oldaccel && temp == oldtemp)
+	if (gyro == oldgyro && accel == oldaccel)
 		return 0;
 
 	val = INV_ICM42600_PWR_MGMT0_GYRO(gyro) |
 	      INV_ICM42600_PWR_MGMT0_ACCEL(accel);
-	if (!temp)
-		val |= INV_ICM42600_PWR_MGMT0_TEMP_DIS;
 	ret = regmap_write(st->map, INV_ICM42600_REG_PWR_MGMT0, val);
 	if (ret)
 		return ret;
 
 	st->conf.gyro.mode = gyro;
 	st->conf.accel.mode = accel;
-	st->conf.temp_en = temp;
 
 	/* compute required wait time for sensors to stabilize */
 	sleepval = 0;
-	/* temperature stabilization time */
-	if (temp && !oldtemp) {
-		if (sleepval < INV_ICM42600_TEMP_STARTUP_TIME_MS)
-			sleepval = INV_ICM42600_TEMP_STARTUP_TIME_MS;
-	}
 	/* accel startup time */
 	if (accel != oldaccel && oldaccel == INV_ICM42600_SENSOR_MODE_OFF) {
 		/* block any register write for at least 200 µs */
@@ -357,7 +346,7 @@ int inv_icm42600_set_accel_conf(struct inv_icm42600_state *st,
 
 	/* set PWR_MGMT0 register (accel sensor mode) */
 	return inv_icm42600_set_pwr_mgmt0(st, st->conf.gyro.mode, conf->mode,
-					  st->conf.temp_en, sleep_ms);
+					  sleep_ms);
 }
 
 int inv_icm42600_set_gyro_conf(struct inv_icm42600_state *st,
@@ -401,17 +390,9 @@ int inv_icm42600_set_gyro_conf(struct inv_icm42600_state *st,
 
 	/* set PWR_MGMT0 register (gyro sensor mode) */
 	return inv_icm42600_set_pwr_mgmt0(st, conf->mode, st->conf.accel.mode,
-					  st->conf.temp_en, sleep_ms);
+					  sleep_ms);
 
 	return 0;
-}
-
-int inv_icm42600_set_temp_conf(struct inv_icm42600_state *st, bool enable,
-			       unsigned int *sleep_ms)
-{
-	return inv_icm42600_set_pwr_mgmt0(st, st->conf.gyro.mode,
-					  st->conf.accel.mode, enable,
-					  sleep_ms);
 }
 
 int inv_icm42600_enable_wom(struct inv_icm42600_state *st)
@@ -467,8 +448,6 @@ static int inv_icm42600_set_conf(struct inv_icm42600_state *st,
 	/* set PWR_MGMT0 register (gyro & accel sensor mode, temp enabled) */
 	val = INV_ICM42600_PWR_MGMT0_GYRO(conf->gyro.mode) |
 	      INV_ICM42600_PWR_MGMT0_ACCEL(conf->accel.mode);
-	if (!conf->temp_en)
-		val |= INV_ICM42600_PWR_MGMT0_TEMP_DIS;
 	ret = regmap_write(st->map, INV_ICM42600_REG_PWR_MGMT0, val);
 	if (ret)
 		return ret;
@@ -505,7 +484,7 @@ static int inv_icm42600_set_conf(struct inv_icm42600_state *st,
  *  @st:	driver internal state
  *  @bus_setup:	callback for setting up bus specific registers
  *
- *  Returns 0 on success, a negative error code otherwise.
+ *  Return: 0 on success, a negative error code otherwise.
  */
 static int inv_icm42600_setup(struct inv_icm42600_state *st,
 			      inv_icm42600_bus_setup bus_setup)
@@ -639,7 +618,7 @@ out_unlock:
  * @irq_type:	irq trigger type
  * @open_drain:	true if irq is open drain, false for push-pull
  *
- * Returns 0 on success, a negative error code otherwise.
+ * Return: 0 on success, a negative error code otherwise.
  */
 static int inv_icm42600_irq_init(struct inv_icm42600_state *st, int irq,
 				 int irq_type, bool open_drain)
@@ -841,7 +820,6 @@ static int inv_icm42600_suspend(struct device *dev)
 
 	st->suspended.gyro = st->conf.gyro.mode;
 	st->suspended.accel = st->conf.accel.mode;
-	st->suspended.temp = st->conf.temp_en;
 	if (pm_runtime_suspended(dev))
 		return 0;
 
@@ -872,7 +850,7 @@ static int inv_icm42600_suspend(struct device *dev)
 	}
 
 	ret = inv_icm42600_set_pwr_mgmt0(st, INV_ICM42600_SENSOR_MODE_OFF,
-					 accel_conf, false, NULL);
+					 accel_conf, NULL);
 	if (ret)
 		return ret;
 
@@ -917,7 +895,7 @@ static int inv_icm42600_resume(struct device *dev)
 	/* restore sensors state */
 	ret = inv_icm42600_set_pwr_mgmt0(st, st->suspended.gyro,
 					 st->suspended.accel,
-					 st->suspended.temp, NULL);
+					 NULL);
 	if (ret)
 		return ret;
 
@@ -949,8 +927,7 @@ static int inv_icm42600_runtime_suspend(struct device *dev)
 
 	/* disable all sensors */
 	ret = inv_icm42600_set_pwr_mgmt0(st, INV_ICM42600_SENSOR_MODE_OFF,
-					 INV_ICM42600_SENSOR_MODE_OFF, false,
-					 NULL);
+					 INV_ICM42600_SENSOR_MODE_OFF, NULL);
 	if (ret)
 		return ret;
 

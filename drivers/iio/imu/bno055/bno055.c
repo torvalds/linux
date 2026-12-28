@@ -171,7 +171,7 @@ static const int bno055_gyr_scale_vals[] = {
 	1000, 1877467, 2000, 1877467,
 };
 
-static const int bno055_gyr_scale_hw_xlate[] = {0, 1, 2, 3, 4};
+static const int bno055_gyr_scale_hw_xlate[] = {4, 3, 2, 1, 0};
 static const struct bno055_sysfs_attr bno055_gyr_scale = {
 	.vals = bno055_gyr_scale_vals,
 	.len = ARRAY_SIZE(bno055_gyr_scale_vals),
@@ -587,12 +587,15 @@ static int bno055_get_regmask(struct bno055_priv *priv, int *val, int *val2,
 		return ret;
 
 	idx = (hwval & mask) >> shift;
-	if (attr->hw_xlate)
+	if (attr->hw_xlate) {
 		for (i = 0; i < attr->hw_xlate_len; i++)
 			if (attr->hw_xlate[i] == idx) {
 				idx = i;
 				break;
 			}
+		if (i == attr->hw_xlate_len)
+			return -ERANGE;
+	}
 	if (attr->type == IIO_VAL_INT) {
 		*val = attr->vals[idx];
 	} else { /* IIO_VAL_INT_PLUS_MICRO or IIO_VAL_FRACTIONAL */
@@ -1543,8 +1546,8 @@ static irqreturn_t bno055_trigger_handler(int irq, void *p)
 			       mask, priv->buf.chans, &buf_idx);
 
 	if (!ret)
-		iio_push_to_buffers_with_timestamp(iio_dev,
-						   &priv->buf, pf->timestamp);
+		iio_push_to_buffers_with_ts(iio_dev, &priv->buf,
+					    sizeof(priv->buf), pf->timestamp);
 done:
 	mutex_unlock(&priv->lock);
 	iio_trigger_notify_done(iio_dev->trig);

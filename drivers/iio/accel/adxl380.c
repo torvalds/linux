@@ -615,6 +615,8 @@ static int adxl380_get_hpf(struct adxl380_state *st, int *hpf_int, int *hpf_frac
 		return ret;
 
 	hpf_idx = FIELD_GET(ADXL380_FILTER_HPF_CORNER_MSK, trig_cfg);
+	if (hpf_idx >= ARRAY_SIZE(st->hpf_tbl))
+		return -ERANGE;
 
 	*hpf_int = st->hpf_tbl[hpf_idx][0];
 	*hpf_frac = st->hpf_tbl[hpf_idx][1];

@@ -675,6 +675,20 @@ void mhi_unprepare_after_power_down(struct mhi_controller *mhi_cntrl);
 int mhi_pm_suspend(struct mhi_controller *mhi_cntrl);
 
 /**
+ * mhi_pm_suspend_force - Force MHI into a suspended state
+ * @mhi_cntrl: MHI controller
+ *
+ * Like mhi_pm_suspend(), but instead of returning busy as soon as the device
+ * has pending work, it waits a bounded time for the uplink transfers to drain
+ * and ignores the device WAKE vote. A wakeup capable device can still wake the
+ * system up later. This API is intended for system suspend, where one driver
+ * refusing to suspend aborts the whole transition.
+ *
+ * Return: 0 if the suspend succeeds, a negative error code otherwise
+ */
+int mhi_pm_suspend_force(struct mhi_controller *mhi_cntrl);
+
+/**
  * mhi_pm_resume - Resume MHI from suspended state
  * @mhi_cntrl: MHI controller
  */

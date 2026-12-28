@@ -292,6 +292,9 @@ struct mhi_chan {
 /* Default MHI timeout */
 #define MHI_TIMEOUT_MS (1000)
 
+#define MHI_PKT_DRAIN_POLL_US (1 * USEC_PER_MSEC)
+#define MHI_PKT_DRAIN_TIMEOUT_US (100 * USEC_PER_MSEC)
+
 /* debugfs related functions */
 #ifdef CONFIG_MHI_BUS_DEBUG
 void mhi_create_debugfs(struct mhi_controller *mhi_cntrl);

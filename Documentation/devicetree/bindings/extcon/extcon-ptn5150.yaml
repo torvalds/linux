@@ -45,6 +45,11 @@ properties:
   connector:
     $ref: /schemas/connector/usb-connector.yaml#
 
+  nxp,con-det-enable:
+    type: boolean
+    description:
+      Enable CON_DET output on pin 5.
+
 required:
   - compatible
   - interrupts

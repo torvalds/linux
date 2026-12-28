@@ -41,6 +41,8 @@ static int bmi323_regmap_i2c_read(void *context, const void *reg_buf,
 
 	ret = i2c_transfer(priv->i2c->adapter, msgs, ARRAY_SIZE(msgs));
 	if (ret < 0)
+		return ret;
+	if (ret != ARRAY_SIZE(msgs))
 		return -EIO;
 
 	memcpy(val_buf, priv->i2c_rx_buffer + BMI323_I2C_DUMMY, val_size);
@@ -107,7 +109,7 @@ static const struct acpi_device_id bmi323_acpi_match[] = {
 	 * driver initialization. This device reset does occur in both the
 	 * bmi323 and bmc150 init sequences.
 	 */
-	{ "BOSC0200" },
+	{ .id = "BOSC0200" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, bmi323_acpi_match);

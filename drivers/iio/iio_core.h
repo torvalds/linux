@@ -11,10 +11,27 @@
 #define _IIO_CORE_H_
 #include <linux/kernel.h>
 #include <linux/device.h>
+#include <linux/limits.h>
+#include <linux/list.h>
+#include <linux/iio/sysfs.h>
 
 struct iio_buffer;
 struct iio_chan_spec;
 struct iio_dev;
+
+#if defined(CONFIG_DEBUG_FS)
+void iio_debugfs_create(void);
+void iio_debugfs_remove(void);
+
+void iio_device_unregister_debugfs(struct iio_dev *indio_dev);
+void iio_device_register_debugfs(struct iio_dev *indio_dev);
+#else
+static inline void iio_debugfs_create(void) {}
+static inline void iio_debugfs_remove(void) {}
+
+static inline void iio_device_register_debugfs(struct iio_dev *indio_dev) {}
+static inline void iio_device_unregister_debugfs(struct iio_dev *indio_dev) {}
+#endif /* CONFIG_DEBUG_FS */
 
 extern const struct device_type iio_device_type;
 
@@ -38,20 +55,47 @@ ssize_t do_iio_read_channel_label(struct iio_dev *indio_dev,
 				  const struct iio_chan_spec *c,
 				  char *buf);
 
-int __iio_add_chan_devattr(const char *postfix,
-			   struct iio_chan_spec const *chan,
-			   ssize_t (*func)(struct device *dev,
-					   struct device_attribute *attr,
-					   char *buf),
-			   ssize_t (*writefunc)(struct device *dev,
-						struct device_attribute *attr,
-						const char *buf,
-						size_t len),
-			   u64 mask,
-			   enum iio_shared_by shared_by,
-			   struct device *dev,
-			   struct iio_buffer *buffer,
-			   struct list_head *attr_list);
+typedef typeof_member(struct device_attribute, show) iio_attr_show_t;
+typedef typeof_member(struct device_attribute, store) iio_attr_store_t;
+
+/**
+ * struct iio_chan_attr - IIO core managed channel attribute
+ * @iio_attr:	underlying IIO device attribute
+ * @c:		specification for the underlying channel (if any)
+ * @l:		list head for maintaining list of dynamically created attrs
+ *
+ * Other IIO core attribute types extend this one and must embed it as their
+ * first member, since attribute lists are freed through this type.
+ */
+struct iio_chan_attr {
+	struct iio_dev_attr iio_attr;
+	const struct iio_chan_spec *c;
+	struct list_head l;
+};
+
+#define to_iio_chan_attr(_dev_attr)					\
+	container_of(to_iio_dev_attr(_dev_attr), struct iio_chan_attr, iio_attr)
+
+/**
+ * struct iio_chan_attr_ctx - context for creating an IIO channel attribute
+ * @chan:	specification for the underlying channel
+ * @attr_list:	list the attribute is added to
+ * @name:	full attribute name
+ */
+struct iio_chan_attr_ctx {
+	const struct iio_chan_spec *chan;
+	struct list_head *attr_list;
+	char name[NAME_MAX + 1];
+};
+
+int iio_chan_attr_prepare(struct iio_chan_attr_ctx *ctx, struct device *dev,
+			  const struct iio_chan_spec *chan,
+			  enum iio_shared_by shared_by, const char *postfix,
+			  struct list_head *attr_list);
+int iio_chan_attr_add(const struct iio_chan_attr_ctx *ctx,
+		      struct iio_chan_attr *attr,
+		      iio_attr_show_t readfunc, iio_attr_store_t writefunc,
+		      u64 mask);
 void iio_free_chan_devattr_list(struct list_head *attr_list);
 
 int iio_device_register_sysfs_group(struct iio_dev *indio_dev,
@@ -114,6 +158,9 @@ ssize_t __iio_chan_prefix_emit(struct device *dev,
 			       const struct iio_chan_spec *chan,
 			       enum iio_shared_by shared_by,
 			       char *buf, size_t len);
+ssize_t iio_write_channel_info(struct device *dev,
+			       struct device_attribute *attr,
+			       const char *buf, size_t len);
 #endif
 
 #endif

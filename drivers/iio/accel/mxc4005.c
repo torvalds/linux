@@ -502,7 +502,7 @@ static int mxc4005_probe(struct i2c_client *client)
 			return ret;
 		}
 
-		indio_dev->trig = iio_trigger_get(data->dready_trig);
+		indio_dev->default_trigger = data->dready_trig;
 	}
 
 	return devm_iio_device_register(&client->dev, indio_dev);
@@ -561,9 +561,9 @@ static int mxc4005_resume(struct device *dev)
 static DEFINE_SIMPLE_DEV_PM_OPS(mxc4005_pm_ops, mxc4005_suspend, mxc4005_resume);
 
 static const struct acpi_device_id mxc4005_acpi_match[] = {
-	{"MXC4005",	0},
-	{"MXC6655",	0},
-	{"MDA6655",	0},
+	{ .id = "MXC4005" },
+	{ .id = "MXC6655" },
+	{ .id = "MDA6655" },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, mxc4005_acpi_match);

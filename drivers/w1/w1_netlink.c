@@ -451,8 +451,12 @@ static void w1_process_cb(struct w1_master *dev, struct w1_async_cmd *async_cmd)
 
 	mutex_lock(&dev->bus_mutex);
 	dev->priv = node->block;
-	if (sl && w1_reset_select_slave(sl))
+	if (test_bit(W1_ABORT_SEARCH, &dev->flags)) {
 		err = -ENODEV;
+		cmd = NULL;
+	} else if (sl && w1_reset_select_slave(sl)) {
+		err = -ENODEV;
+	}
 	node->block->cur_msg = node->msg;
 
 	while (mlen && !err) {
@@ -688,7 +692,8 @@ static void w1_cn_callback(struct cn_msg *cn, struct netlink_skb_parms *nsp)
 
 		mutex_lock(&dev->list_mutex);
 		list_add_tail(&node->async.async_entry, &dev->async_list);
-		wake_up_process(dev->thread);
+		if (dev->thread)
+			wake_up_process(dev->thread);
 		mutex_unlock(&dev->list_mutex);
 		++node;
 

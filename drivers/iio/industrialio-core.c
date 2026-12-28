@@ -14,7 +14,6 @@
 #include <linux/anon_inodes.h>
 #include <linux/cdev.h>
 #include <linux/cleanup.h>
-#include <linux/debugfs.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/export.h>
@@ -25,6 +24,7 @@
 #include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/overflow.h>
 #include <linux/poll.h>
 #include <linux/property.h>
 #include <linux/sched.h>
@@ -52,8 +52,6 @@ const struct bus_type iio_bus_type = {
 	.name = "iio",
 };
 EXPORT_SYMBOL(iio_bus_type);
-
-static struct dentry *iio_debugfs_dentry;
 
 static const char * const iio_direction[] = {
 	[0] = "in",
@@ -205,28 +203,24 @@ static const char * const iio_chan_info_postfix[] = {
 	[IIO_CHAN_INFO_POWERFACTOR] = "powerfactor",
 };
 
-VISIBLE_IF_KUNIT
-ssize_t __iio_chan_prefix_emit(struct device *dev,
-			       const struct iio_chan_spec *chan,
-			       enum iio_shared_by shared_by,
-			       char *buf, size_t len)
+static ssize_t iio_chan_prefix_seq_buf(struct device *dev,
+				       const struct iio_chan_spec *chan,
+				       enum iio_shared_by shared_by,
+				       struct seq_buf *s)
 {
 	const char *type = iio_chan_type_name_spec[chan->type];
 	const char *dir = iio_direction[chan->output];
-	struct seq_buf s;
-
-	seq_buf_init(&s, buf, len);
 
 	switch (shared_by) {
 	case IIO_SHARED_BY_ALL:
 		break;
 	case IIO_SHARED_BY_DIR:
-		seq_buf_printf(&s, "%s", dir);
+		seq_buf_printf(s, "%s", dir);
 		break;
 	case IIO_SHARED_BY_TYPE:
-		seq_buf_printf(&s, "%s_%s", dir, type);
+		seq_buf_printf(s, "%s_%s", dir, type);
 		if (chan->differential)
-			seq_buf_printf(&s, "-%s", type);
+			seq_buf_printf(s, "-%s", type);
 		break;
 	case IIO_SEPARATE:
 		/* Validate differential channel settings */
@@ -241,23 +235,39 @@ ssize_t __iio_chan_prefix_emit(struct device *dev,
 			}
 		}
 
-		seq_buf_printf(&s, "%s_%s", dir, type);
+		seq_buf_printf(s, "%s_%s", dir, type);
 
 		if (chan->indexed)
-			seq_buf_printf(&s, "%d", chan->channel);
+			seq_buf_printf(s, "%d", chan->channel);
 
 		if (chan->differential)
-			seq_buf_printf(&s, "-%s%d", type, chan->channel2);
+			seq_buf_printf(s, "-%s%d", type, chan->channel2);
 
 		if (chan->modified)
-			seq_buf_printf(&s, "_%s", iio_modifier_names[chan->channel2]);
+			seq_buf_printf(s, "_%s", iio_modifier_names[chan->channel2]);
 
 		if (chan->extend_name)
-			seq_buf_printf(&s, "_%s", chan->extend_name);
+			seq_buf_printf(s, "_%s", chan->extend_name);
 		break;
 	}
 
-	return seq_buf_has_overflowed(&s) ? -EOVERFLOW : s.len;
+	if (seq_buf_has_overflowed(s))
+		return -EOVERFLOW;
+
+	return seq_buf_used(s);
+}
+
+VISIBLE_IF_KUNIT
+ssize_t __iio_chan_prefix_emit(struct device *dev,
+			       const struct iio_chan_spec *chan,
+			       enum iio_shared_by shared_by,
+			       char *buf, size_t len)
+{
+	struct seq_buf s;
+
+	seq_buf_init(&s, buf, len);
+
+	return iio_chan_prefix_seq_buf(dev, chan, shared_by, &s);
 }
 EXPORT_SYMBOL_IF_KUNIT(__iio_chan_prefix_emit);
 
@@ -292,20 +302,6 @@ bool iio_buffer_enabled(struct iio_dev *indio_dev)
 }
 EXPORT_SYMBOL_GPL(iio_buffer_enabled);
 
-#if defined(CONFIG_DEBUG_FS)
-/*
- * There's also a CONFIG_DEBUG_FS guard in include/linux/iio/iio.h for
- * iio_get_debugfs_dentry() to make it inline if CONFIG_DEBUG_FS is undefined
- */
-struct dentry *iio_get_debugfs_dentry(struct iio_dev *indio_dev)
-{
-	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
-
-	return iio_dev_opaque->debugfs_dentry;
-}
-EXPORT_SYMBOL_GPL(iio_get_debugfs_dentry);
-#endif
-
 /**
  * iio_find_channel_from_si() - get channel from its scan index
  * @indio_dev:		device
@@ -324,6 +320,7 @@ const struct iio_chan_spec
 			return &indio_dev->channels[i];
 	return NULL;
 }
+EXPORT_SYMBOL_GPL(iio_find_channel_from_si);
 
 /* This turns up an awful lot */
 ssize_t iio_read_const_attr(struct device *dev,
@@ -426,7 +423,7 @@ static int __init iio_init(void)
 		goto error_unregister_bus_type;
 	}
 
-	iio_debugfs_dentry = debugfs_create_dir("iio", NULL);
+	iio_debugfs_create();
 
 	return 0;
 
@@ -441,149 +438,18 @@ static void __exit iio_exit(void)
 	if (iio_devt)
 		unregister_chrdev_region(iio_devt, IIO_DEV_MAX);
 	bus_unregister(&iio_bus_type);
-	debugfs_remove(iio_debugfs_dentry);
+	iio_debugfs_remove();
 }
-
-#if defined(CONFIG_DEBUG_FS)
-static ssize_t iio_debugfs_read_reg(struct file *file, char __user *userbuf,
-			      size_t count, loff_t *ppos)
-{
-	struct iio_dev *indio_dev = file->private_data;
-	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
-	unsigned int val = 0;
-	u64 val64 = 0;
-	int ret;
-
-	if (*ppos > 0)
-		return simple_read_from_buffer(userbuf, count, ppos,
-					       iio_dev_opaque->read_buf,
-					       iio_dev_opaque->read_buf_len);
-
-	if (indio_dev->info->debugfs_reg64_access) {
-		ret = indio_dev->info->debugfs_reg64_access(indio_dev,
-							    iio_dev_opaque->cached_reg_addr,
-							    0, &val64);
-	} else {
-		ret = indio_dev->info->debugfs_reg_access(indio_dev,
-							  iio_dev_opaque->cached_reg_addr,
-							  0, &val);
-		val64 = val;
-	}
-
-	if (ret) {
-		dev_err(indio_dev->dev.parent, "%s: read failed\n", __func__);
-		return ret;
-	}
-
-	iio_dev_opaque->read_buf_len = snprintf(iio_dev_opaque->read_buf,
-						sizeof(iio_dev_opaque->read_buf),
-						"0x%llX\n", val64);
-
-	return simple_read_from_buffer(userbuf, count, ppos,
-				       iio_dev_opaque->read_buf,
-				       iio_dev_opaque->read_buf_len);
-}
-
-static ssize_t iio_debugfs_write_reg(struct file *file,
-		     const char __user *userbuf, size_t count, loff_t *ppos)
-{
-	struct iio_dev *indio_dev = file->private_data;
-	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
-	unsigned int reg;
-	char buf[80];
-	u64 val64;
-	int ret;
-
-	if (*ppos != 0 || count >= sizeof(buf))
-		return -EINVAL;
-
-	ret = simple_write_to_buffer(buf, sizeof(buf) - 1, ppos, userbuf,
-				     count);
-	if (ret < 0)
-		return ret;
-
-	buf[ret] = '\0';
-
-	ret = sscanf(buf, "%i %lli", &reg, &val64);
-
-	switch (ret) {
-	case 1:
-		iio_dev_opaque->cached_reg_addr = reg;
-		break;
-	case 2:
-		iio_dev_opaque->cached_reg_addr = reg;
-		if (indio_dev->info->debugfs_reg64_access)
-			ret = indio_dev->info->debugfs_reg64_access(indio_dev, reg,
-								    val64, NULL);
-		else
-			ret = indio_dev->info->debugfs_reg_access(indio_dev, reg,
-								  val64, NULL);
-		if (ret) {
-			dev_err(indio_dev->dev.parent, "%s: write failed\n",
-				__func__);
-			return ret;
-		}
-		break;
-	default:
-		return -EINVAL;
-	}
-
-	return count;
-}
-
-static const struct file_operations iio_debugfs_reg_fops = {
-	.open = simple_open,
-	.read = iio_debugfs_read_reg,
-	.write = iio_debugfs_write_reg,
-};
-
-static void iio_device_unregister_debugfs(struct iio_dev *indio_dev)
-{
-	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
-
-	debugfs_remove_recursive(iio_dev_opaque->debugfs_dentry);
-}
-
-static void iio_device_register_debugfs(struct iio_dev *indio_dev)
-{
-	struct iio_dev_opaque *iio_dev_opaque;
-
-	if (!indio_dev->info->debugfs_reg_access &&
-	    !indio_dev->info->debugfs_reg64_access)
-		return;
-
-	if (!iio_debugfs_dentry)
-		return;
-
-	iio_dev_opaque = to_iio_dev_opaque(indio_dev);
-
-	iio_dev_opaque->debugfs_dentry =
-		debugfs_create_dir(dev_name(&indio_dev->dev),
-				   iio_debugfs_dentry);
-
-	debugfs_create_file("direct_reg_access", 0644,
-			    iio_dev_opaque->debugfs_dentry, indio_dev,
-			    &iio_debugfs_reg_fops);
-}
-#else
-static void iio_device_register_debugfs(struct iio_dev *indio_dev)
-{
-}
-
-static void iio_device_unregister_debugfs(struct iio_dev *indio_dev)
-{
-}
-#endif /* CONFIG_DEBUG_FS */
 
 static ssize_t iio_read_channel_ext_info(struct device *dev,
 				     struct device_attribute *attr,
 				     char *buf)
 {
 	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
-	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
+	struct iio_chan_attr *this_attr = to_iio_chan_attr(attr);
 	const struct iio_chan_spec_ext_info *ext_info;
 
-	ext_info = &this_attr->c->ext_info[this_attr->address];
+	ext_info = &this_attr->c->ext_info[this_attr->iio_attr.address];
 
 	return ext_info->read(indio_dev, ext_info->private, this_attr->c, buf);
 }
@@ -593,10 +459,10 @@ static ssize_t iio_write_channel_ext_info(struct device *dev,
 				     const char *buf, size_t len)
 {
 	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
-	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
+	struct iio_chan_attr *this_attr = to_iio_chan_attr(attr);
 	const struct iio_chan_spec_ext_info *ext_info;
 
-	ext_info = &this_attr->c->ext_info[this_attr->address];
+	ext_info = &this_attr->c->ext_info[this_attr->iio_attr.address];
 
 	return ext_info->write(indio_dev, ext_info->private,
 			       this_attr->c, buf, len);
@@ -714,6 +580,10 @@ int iio_read_mount_matrix(struct device *dev, struct iio_mount_matrix *matrix)
 	size_t len = ARRAY_SIZE(iio_mount_idmatrix.rotation);
 	int err;
 
+	if (!device_property_present(dev, "mount-matrix"))
+		/* Matrix was not declared at all: fallback to identity. */
+		return iio_setup_mount_idmatrix(dev, matrix);
+
 	err = device_property_read_string_array(dev, "mount-matrix", matrix->rotation, len);
 	if (err == len)
 		return 0;
@@ -722,14 +592,20 @@ int iio_read_mount_matrix(struct device *dev, struct iio_mount_matrix *matrix)
 		/* Invalid number of matrix entries. */
 		return -EINVAL;
 
-	if (err != -EINVAL)
-		/* Invalid matrix declaration format. */
-		return err;
-
-	/* Matrix was not declared at all: fallback to identity. */
-	return iio_setup_mount_idmatrix(dev, matrix);
+	/* Invalid matrix declaration format. */
+	return err;
 }
 EXPORT_SYMBOL(iio_read_mount_matrix);
+
+/*
+ * Regular abs(LLONG_MIN) causes signed overflow, which is undefined
+ * behavior. This variant avoids that by performing the computation in an
+ * unsigned type, for which negation is always well-defined.
+ */
+static inline u64 abs_s64_no_overflow(s64 x)
+{
+	return x < 0 ? -(u64)x : (u64)x;
+}
 
 static ssize_t __iio_format_value(char *buf, size_t offset, unsigned int type,
 				  int size, const int *vals)
@@ -794,17 +670,26 @@ static ssize_t __iio_format_value(char *buf, size_t offset, unsigned int type,
 	case IIO_VAL_DECIMAL64_NANO:
 	case IIO_VAL_DECIMAL64_PICO:
 	case IIO_VAL_DECIMAL64_FEMTO:
+	case IIO_VAL_DECIMAL64_ATTO:
+	case IIO_VAL_DECIMAL64_ZEPTO:
+	case IIO_VAL_DECIMAL64_YOCTO:
 	{
 		int scale = type - IIO_VAL_DECIMAL64_BASE;
 		s64 frac;
 
-		tmp2 = div64_s64_rem(iio_val_s64_compose(vals[0], vals[1]),
-				     int_pow(10, scale), &frac);
+		if (scale <= IIO_INTLOG10_S64_MAX) {
+			tmp2 = div64_s64_rem(iio_val_s64_compose(vals[0], vals[1]),
+					     int_pow(10, scale), &frac);
+		} else {
+			tmp2 = 0;
+			frac = iio_val_s64_compose(vals[0], vals[1]);
+		}
+
 		if (tmp2 == 0 && frac < 0)
 			l += sysfs_emit_at(buf, offset, "-");
 
-		l += sysfs_emit_at(buf, offset + l, "%lld.%0*lld", tmp2, scale,
-				   abs(frac));
+		l += sysfs_emit_at(buf, offset + l, "%lld.%0*llu", tmp2, scale,
+				   abs_s64_no_overflow(frac));
 		return l;
 	}
 	default:
@@ -856,14 +741,14 @@ static ssize_t iio_read_channel_label(struct device *dev,
 				      char *buf)
 {
 	return do_iio_read_channel_label(dev_to_iio_dev(dev),
-					 to_iio_dev_attr(attr)->c, buf);
+					 to_iio_chan_attr(attr)->c, buf);
 }
 
 static ssize_t iio_read_channel_parent(struct device *dev,
 				       struct device_attribute *attr,
 				       char *buf)
 {
-	const struct iio_chan_spec *chan = to_iio_dev_attr(attr)->c->parent;
+	const struct iio_chan_spec *chan = to_iio_chan_attr(attr)->c->parent;
 	ssize_t len;
 
 	len = __iio_chan_prefix_emit(dev, chan, IIO_SEPARATE, buf, PAGE_SIZE - 1);
@@ -878,7 +763,7 @@ static ssize_t iio_read_channel_info(struct device *dev,
 				     char *buf)
 {
 	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
-	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
+	struct iio_chan_attr *this_attr = to_iio_chan_attr(attr);
 	int vals[INDIO_MAX_RAW_ELEMENTS];
 	int ret;
 	int val_len = 2;
@@ -887,10 +772,10 @@ static ssize_t iio_read_channel_info(struct device *dev,
 		ret = indio_dev->info->read_raw_multi(indio_dev, this_attr->c,
 							INDIO_MAX_RAW_ELEMENTS,
 							vals, &val_len,
-							this_attr->address);
+							this_attr->iio_attr.address);
 	else if (indio_dev->info->read_raw)
 		ret = indio_dev->info->read_raw(indio_dev, this_attr->c,
-				    &vals[0], &vals[1], this_attr->address);
+				    &vals[0], &vals[1], this_attr->iio_attr.address);
 	else
 		return -EINVAL;
 
@@ -969,7 +854,7 @@ static ssize_t iio_read_channel_info_avail(struct device *dev,
 					   char *buf)
 {
 	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
-	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
+	struct iio_chan_attr *this_attr = to_iio_chan_attr(attr);
 	const int *vals;
 	int ret;
 	int length;
@@ -980,7 +865,7 @@ static ssize_t iio_read_channel_info_avail(struct device *dev,
 
 	ret = indio_dev->info->read_avail(indio_dev, this_attr->c,
 					  &vals, &type, &length,
-					  this_attr->address);
+					  this_attr->iio_attr.address);
 
 	if (ret < 0)
 		return ret;
@@ -994,75 +879,21 @@ static ssize_t iio_read_channel_info_avail(struct device *dev,
 	}
 }
 
-/**
- * __iio_str_to_fixpoint() - Parse a fixed-point number from a string
- * @str: The string to parse
- * @fract_mult: Multiplier for the first decimal place, should be a power of 10
- * @integer: The integer part of the number
- * @fract: The fractional part of the number
- * @scale_db: True if this should parse as dB
- *
- * Returns:
- * 0 on success, or a negative error code if the string could not be parsed.
- */
-static int __iio_str_to_fixpoint(const char *str, int fract_mult,
-				 int *integer, int *fract, bool scale_db)
+static int iio_str_to_s64(const char *str, s64 *val)
 {
-	int i = 0, f = 0;
-	bool integer_part = true, negative = false;
+	int ret;
 
-	if (fract_mult == 0) {
-		*fract = 0;
+	/*
+	 * Keep hex/octal support for integers. E notation and decimal values
+	 * result in -EINVAL from kstrtoll(), due to unexpected termination on
+	 * '.' or 'e'. It falls back to kstrtodec64() for decimal fixed-point
+	 * numbers with zero scale.
+	 */
+	ret = kstrtoll(str, 0, val);
+	if (ret == -EINVAL)
+		return kstrtodec64(str, 0, val);
 
-		return kstrtoint(str, 0, integer);
-	}
-
-	if (str[0] == '-') {
-		negative = true;
-		str++;
-	} else if (str[0] == '+') {
-		str++;
-	}
-
-	while (*str) {
-		if ('0' <= *str && *str <= '9') {
-			if (integer_part) {
-				i = i * 10 + *str - '0';
-			} else {
-				f += fract_mult * (*str - '0');
-				fract_mult /= 10;
-			}
-		} else if (*str == '\n') {
-			if (*(str + 1) == '\0')
-				break;
-			return -EINVAL;
-		} else if (!strncmp(str, " dB", sizeof(" dB") - 1) && scale_db) {
-			/* Ignore the dB suffix */
-			str += sizeof(" dB") - 1;
-			continue;
-		} else if (!strncmp(str, "dB", sizeof("dB") - 1) && scale_db) {
-			/* Ignore the dB suffix */
-			str += sizeof("dB") - 1;
-			continue;
-		} else if (*str == '.' && integer_part) {
-			integer_part = false;
-		} else {
-			return -EINVAL;
-		}
-		str++;
-	}
-
-	if (negative) {
-		if (i)
-			i = -i;
-		else
-			f = -f;
-	}
-
-	*integer = i;
-	*fract = f;
-
-	return 0;
+	return ret;
 }
 
 /**
@@ -1072,23 +903,105 @@ static int __iio_str_to_fixpoint(const char *str, int fract_mult,
  * @integer: The integer part of the number
  * @fract: The fractional part of the number
  *
+ * Parses a decimal number with an optional sign and an optional E notation
+ * exponent. The string may end with a single newline. Digits beyond the
+ * precision set by @fract_mult are rounded to nearest, ties to even, so with
+ * @fract_mult = 100000 the input "0.0000025" results in 2 micro. The sign is
+ * carried by @integer, or by @fract when @integer is zero.
+ *
+ * When @fract_mult is 0, the number is an integer and @fract is set to 0.
+ * Hexadecimal ("0x10") and octal ("010") inputs are accepted with their usual
+ * meaning. Any other input is parsed as a decimal number and rounded to
+ * nearest. For example, "1e3" results in 1000 and "1.5" in 2. Leading zeros
+ * that do not form a valid octal number fall back to decimal, so "08" results
+ * in 8.
+ *
  * Returns:
  * 0 on success, or a negative error code if the string could not be parsed.
  */
 int iio_str_to_fixpoint(const char *str, int fract_mult,
 			int *integer, int *fract)
 {
-	return __iio_str_to_fixpoint(str, fract_mult, integer, fract, false);
+	s64 dec64;
+	int ret;
+
+	if (fract_mult) {
+		/* scale = ffs(fract_mult) = ffs(10^n) = ffs(2^n * 5^n) = n + 1 */
+		ret = kstrtodec64(str, ffs(fract_mult), &dec64);
+		if (ret)
+			return ret;
+
+		dec64 = div_s64_rem(dec64, fract_mult * 10, fract);
+		/* only carry the sign in fract if the integer is zero */
+		if (dec64)
+			*fract = abs(*fract);
+	} else {
+		ret = iio_str_to_s64(str, &dec64);
+		if (ret)
+			return ret;
+
+		*fract = 0;
+	}
+
+	if (dec64 > INT_MAX || dec64 < INT_MIN)
+		return -ERANGE;
+
+	*integer = dec64;
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(iio_str_to_fixpoint);
 
-static ssize_t iio_write_channel_info(struct device *dev,
-				      struct device_attribute *attr,
-				      const char *buf,
-				      size_t len)
+/**
+ * iio_str_to_fixpoint_units() - Parse a fixed-point number with units from a string
+ * @str: The string to parse
+ * @fract_mult: Multiplier for the first decimal place, should be a power of 10
+ * @integer: The integer part of the number
+ * @fract: The fractional part of the number
+ * @units: The units to expect at the end of the string
+ *
+ * Parses a fixed-point/decimal number from a string, optionally with units at
+ * the end. The string should be in the format "<number>[ <units>]". For example,
+ * the input "7.2 dB" would be parsed as integer = 7 and fract = 200000 with
+ * units = "dB" and fract_mult = 100000.
+ *
+ * Returns:
+ * 0 on success, or a negative error code if the string could not be parsed.
+ */
+static int iio_str_to_fixpoint_units(const char *str, int fract_mult,
+				     int *integer, int *fract,
+				     const char *units)
+{
+	size_t units_len = strlen(units);
+	size_t s_len = strlen(str);
+	const char *dec_str = str;
+	char buf[64];
+
+	if (s_len && str[s_len - 1] == '\n')
+		s_len--;
+
+	if (s_len > units_len &&
+	    !strncmp(str + s_len - units_len, units, units_len)) {
+		s_len -= units_len;
+		if (str[s_len - 1] == ' ')
+			s_len--;
+		if (s_len >= sizeof(buf))
+			return -EINVAL;
+		memcpy(buf, str, s_len);
+		buf[s_len] = '\0';
+		dec_str = buf;
+	}
+
+	return iio_str_to_fixpoint(dec_str, fract_mult, integer, fract);
+}
+
+VISIBLE_IF_KUNIT
+ssize_t iio_write_channel_info(struct device *dev,
+			       struct device_attribute *attr,
+			       const char *buf, size_t len)
 {
 	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
-	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
+	struct iio_chan_attr *this_attr = to_iio_chan_attr(attr);
 	int ret, fract_mult = 100000;
 	int type, dec_scale = 0;
 	int integer, fract = 0;
@@ -1104,7 +1017,7 @@ static ssize_t iio_write_channel_info(struct device *dev,
 	if (indio_dev->info->write_raw_get_fmt) {
 		type = indio_dev->info->write_raw_get_fmt(indio_dev,
 							  this_attr->c,
-							  this_attr->address);
+							  this_attr->iio_attr.address);
 		switch (type) {
 		case IIO_VAL_INT:
 			fract_mult = 0;
@@ -1126,6 +1039,9 @@ static ssize_t iio_write_channel_info(struct device *dev,
 		case IIO_VAL_DECIMAL64_NANO:
 		case IIO_VAL_DECIMAL64_PICO:
 		case IIO_VAL_DECIMAL64_FEMTO:
+		case IIO_VAL_DECIMAL64_ATTO:
+		case IIO_VAL_DECIMAL64_ZEPTO:
+		case IIO_VAL_DECIMAL64_YOCTO:
 			dec_scale = type - IIO_VAL_DECIMAL64_BASE;
 			fallthrough;
 		case IIO_VAL_INT_64:
@@ -1146,53 +1062,115 @@ static ssize_t iio_write_channel_info(struct device *dev,
 		if (dec_scale)
 			ret = kstrtodec64(buf, dec_scale, &integer64);
 		else
-			ret = kstrtoll(buf, 0, &integer64);
+			ret = iio_str_to_s64(buf, &integer64);
 		if (ret)
 			return ret;
 
 		iio_val_s64_decompose(integer64, &integer, &fract);
 	} else {
-		ret = __iio_str_to_fixpoint(buf, fract_mult, &integer, &fract,
-					    scale_db);
+		if (scale_db)
+			ret = iio_str_to_fixpoint_units(buf, fract_mult,
+							&integer, &fract, "dB");
+		else
+			ret = iio_str_to_fixpoint(buf, fract_mult, &integer,
+						  &fract);
 		if (ret)
 			return ret;
 	}
 
 	ret = indio_dev->info->write_raw(indio_dev, this_attr->c,
-					 integer, fract, this_attr->address);
+					 integer, fract, this_attr->iio_attr.address);
 	if (ret)
 		return ret;
 
 	return len;
 }
+EXPORT_SYMBOL_IF_KUNIT(iio_write_channel_info);
 
-static
-int __iio_device_attr_init(struct device *dev,
-			   struct device_attribute *dev_attr,
-			   const char *postfix,
-			   struct iio_chan_spec const *chan,
-			   ssize_t (*readfunc)(struct device *dev,
-					       struct device_attribute *attr,
-					       char *buf),
-			   ssize_t (*writefunc)(struct device *dev,
-						struct device_attribute *attr,
-						const char *buf,
-						size_t len),
-			   enum iio_shared_by shared_by)
+static int iio_chan_attr_name_emit(struct device *dev,
+				   const struct iio_chan_spec *chan,
+				   enum iio_shared_by shared_by,
+				   const char *postfix,
+				   char *buf, size_t len)
 {
-	char prefix[NAME_MAX + 1];
+	struct seq_buf s;
 	ssize_t ret;
 
-	sysfs_attr_init(&dev_attr->attr);
-
-	ret = __iio_chan_prefix_emit(dev, chan, shared_by, prefix, sizeof(prefix));
+	seq_buf_init(&s, buf, len);
+	ret = iio_chan_prefix_seq_buf(dev, chan, shared_by, &s);
 	if (ret < 0)
 		return ret;
 
+	seq_buf_printf(&s, ret ? "_%s" : "%s", postfix);
+
+	return seq_buf_has_overflowed(&s) ? -EOVERFLOW : 0;
+}
+
+/**
+ * iio_chan_attr_prepare() - Prepare the creation of an IIO channel attribute
+ * @ctx: Context to be filled in
+ * @dev: Device used for error reporting
+ * @chan: Specification for the underlying channel
+ * @shared_by: Sharing scope of the attribute
+ * @postfix: Attribute name postfix, appended to the channel prefix
+ * @attr_list: List the attribute is going to be added to
+ *
+ * Builds the full attribute name and makes sure it is not on @attr_list yet,
+ * so that the caller only allocates the attribute if it is going to be used.
+ *
+ * Returns: 0 on success, -EBUSY if the attribute already exists, or another
+ * negative error code on failure.
+ */
+int iio_chan_attr_prepare(struct iio_chan_attr_ctx *ctx, struct device *dev,
+			  const struct iio_chan_spec *chan,
+			  enum iio_shared_by shared_by, const char *postfix,
+			  struct list_head *attr_list)
+{
+	struct iio_chan_attr *t;
+	int ret;
+
+	ret = iio_chan_attr_name_emit(dev, chan, shared_by, postfix,
+				      ctx->name, sizeof(ctx->name));
 	if (ret)
-		dev_attr->attr.name = kasprintf(GFP_KERNEL, "%s_%s", prefix, postfix);
-	else
-		dev_attr->attr.name = kstrdup(postfix, GFP_KERNEL);
+		return ret;
+
+	list_for_each_entry(t, attr_list, l)
+		if (strcmp(t->iio_attr.dev_attr.attr.name, ctx->name) == 0) {
+			if (shared_by == IIO_SEPARATE)
+				dev_err(dev, "tried to double register : %s\n",
+					ctx->name);
+			return -EBUSY;
+		}
+
+	ctx->chan = chan;
+	ctx->attr_list = attr_list;
+
+	return 0;
+}
+
+/**
+ * iio_chan_attr_add() - Initialize an IIO channel attribute and add it
+ * @ctx: Context filled in by iio_chan_attr_prepare()
+ * @attr: Zeroed attribute allocated by the caller
+ * @readfunc: Show callback, if any
+ * @writefunc: Store callback, if any
+ * @mask: Value for the attribute address
+ *
+ * On success, the attribute is owned by the list it was added to and gets
+ * freed by iio_free_chan_devattr_list(). On failure, the caller still owns it.
+ *
+ * Returns: 0 on success, negative error code on failure.
+ */
+int iio_chan_attr_add(const struct iio_chan_attr_ctx *ctx,
+		      struct iio_chan_attr *attr,
+		      iio_attr_show_t readfunc, iio_attr_store_t writefunc,
+		      u64 mask)
+{
+	struct device_attribute *dev_attr = &attr->iio_attr.dev_attr;
+
+	sysfs_attr_init(&dev_attr->attr);
+
+	dev_attr->attr.name = kstrdup(ctx->name, GFP_KERNEL);
 	if (!dev_attr->attr.name)
 		return -ENOMEM;
 
@@ -1206,81 +1184,53 @@ int __iio_device_attr_init(struct device *dev,
 		dev_attr->store = writefunc;
 	}
 
+	attr->c = ctx->chan;
+	attr->iio_attr.address = mask;
+	list_add(&attr->l, ctx->attr_list);
+
 	return 0;
 }
 
-static void __iio_device_attr_deinit(struct device_attribute *dev_attr)
+static int iio_device_add_chan_devattr(struct iio_dev *indio_dev,
+				       const char *postfix,
+				       struct iio_chan_spec const *chan,
+				       iio_attr_show_t readfunc,
+				       iio_attr_store_t writefunc,
+				       u64 mask,
+				       enum iio_shared_by shared_by)
 {
-	kfree(dev_attr->attr.name);
-}
-
-int __iio_add_chan_devattr(const char *postfix,
-			   struct iio_chan_spec const *chan,
-			   ssize_t (*readfunc)(struct device *dev,
-					       struct device_attribute *attr,
-					       char *buf),
-			   ssize_t (*writefunc)(struct device *dev,
-						struct device_attribute *attr,
-						const char *buf,
-						size_t len),
-			   u64 mask,
-			   enum iio_shared_by shared_by,
-			   struct device *dev,
-			   struct iio_buffer *buffer,
-			   struct list_head *attr_list)
-{
+	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
+	struct iio_chan_attr *iio_attr;
+	struct iio_chan_attr_ctx ctx;
 	int ret;
-	struct iio_dev_attr *iio_attr, *t;
+
+	ret = iio_chan_attr_prepare(&ctx, &indio_dev->dev, chan, shared_by,
+				    postfix, &iio_dev_opaque->channel_attr_list);
+	if (ret)
+		return ret;
 
 	iio_attr = kzalloc_obj(*iio_attr);
-	if (iio_attr == NULL)
+	if (!iio_attr)
 		return -ENOMEM;
-	ret = __iio_device_attr_init(dev, &iio_attr->dev_attr,
-				     postfix, chan,
-				     readfunc, writefunc, shared_by);
+
+	ret = iio_chan_attr_add(&ctx, iio_attr, readfunc, writefunc, mask);
 	if (ret)
-		goto error_iio_dev_attr_free;
-	iio_attr->c = chan;
-	iio_attr->address = mask;
-	iio_attr->buffer = buffer;
-	list_for_each_entry(t, attr_list, l)
-		if (strcmp(t->dev_attr.attr.name,
-			   iio_attr->dev_attr.attr.name) == 0) {
-			if (shared_by == IIO_SEPARATE)
-				dev_err(dev, "tried to double register : %s\n",
-					t->dev_attr.attr.name);
-			ret = -EBUSY;
-			goto error_device_attr_deinit;
-		}
-	list_add(&iio_attr->l, attr_list);
+		kfree(iio_attr);
 
-	return 0;
-
-error_device_attr_deinit:
-	__iio_device_attr_deinit(&iio_attr->dev_attr);
-error_iio_dev_attr_free:
-	kfree(iio_attr);
 	return ret;
 }
 
 static int iio_device_add_channel_label(struct iio_dev *indio_dev,
 					 struct iio_chan_spec const *chan)
 {
-	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
 	int ret;
 
 	if (!indio_dev->info->read_label && !chan->extend_name)
 		return 0;
 
-	ret = __iio_add_chan_devattr("label",
-				     chan,
-				     &iio_read_channel_label,
-				     NULL,
-				     0,
-				     IIO_SEPARATE,
-				     &indio_dev->dev,
-				     NULL,
-				     &iio_dev_opaque->channel_attr_list);
+	ret = iio_device_add_chan_devattr(indio_dev, "label", chan,
+					  &iio_read_channel_label, NULL,
+					  0, IIO_SEPARATE);
 	if (ret < 0)
 		return ret;
 
@@ -1290,16 +1240,14 @@ static int iio_device_add_channel_label(struct iio_dev *indio_dev,
 static int iio_device_add_channel_parent_attr(struct iio_dev *indio_dev,
 					      struct iio_chan_spec const *chan)
 {
-	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
 	int ret;
 
 	if (!chan->parent)
 		return 0;
 
-	ret = __iio_add_chan_devattr("parent", chan,
-				     &iio_read_channel_parent, NULL,
-				     0, IIO_SEPARATE, &indio_dev->dev, NULL,
-				     &iio_dev_opaque->channel_attr_list);
+	ret = iio_device_add_chan_devattr(indio_dev, "parent", chan,
+					  &iio_read_channel_parent, NULL,
+					  0, IIO_SEPARATE);
 	if (ret < 0)
 		return ret;
 
@@ -1311,21 +1259,17 @@ static int iio_device_add_info_mask_type(struct iio_dev *indio_dev,
 					 enum iio_shared_by shared_by,
 					 const unsigned long *infomask)
 {
-	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
 	int i, ret, attrcount = 0;
 
 	for_each_set_bit(i, infomask, sizeof(*infomask)*8) {
 		if (i >= ARRAY_SIZE(iio_chan_info_postfix))
 			return -EINVAL;
-		ret = __iio_add_chan_devattr(iio_chan_info_postfix[i],
-					     chan,
-					     &iio_read_channel_info,
-					     &iio_write_channel_info,
-					     i,
-					     shared_by,
-					     &indio_dev->dev,
-					     NULL,
-					     &iio_dev_opaque->channel_attr_list);
+		ret = iio_device_add_chan_devattr(indio_dev,
+						  iio_chan_info_postfix[i],
+						  chan,
+						  &iio_read_channel_info,
+						  &iio_write_channel_info,
+						  i, shared_by);
 		if ((ret == -EBUSY) && (shared_by != IIO_SEPARATE))
 			continue;
 		if (ret < 0)
@@ -1341,7 +1285,6 @@ static int iio_device_add_info_mask_type_avail(struct iio_dev *indio_dev,
 					       enum iio_shared_by shared_by,
 					       const unsigned long *infomask)
 {
-	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
 	int i, ret, attrcount = 0;
 	char *avail_postfix;
 
@@ -1354,15 +1297,10 @@ static int iio_device_add_info_mask_type_avail(struct iio_dev *indio_dev,
 		if (!avail_postfix)
 			return -ENOMEM;
 
-		ret = __iio_add_chan_devattr(avail_postfix,
-					     chan,
-					     &iio_read_channel_info_avail,
-					     NULL,
-					     i,
-					     shared_by,
-					     &indio_dev->dev,
-					     NULL,
-					     &iio_dev_opaque->channel_attr_list);
+		ret = iio_device_add_chan_devattr(indio_dev, avail_postfix,
+						  chan,
+						  &iio_read_channel_info_avail,
+						  NULL, i, shared_by);
 		kfree(avail_postfix);
 		if ((ret == -EBUSY) && (shared_by != IIO_SEPARATE))
 			continue;
@@ -1377,7 +1315,6 @@ static int iio_device_add_info_mask_type_avail(struct iio_dev *indio_dev,
 static int iio_device_add_channel_sysfs(struct iio_dev *indio_dev,
 					struct iio_chan_spec const *chan)
 {
-	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
 	int ret, attrcount = 0;
 	const struct iio_chan_spec_ext_info *ext_info;
 
@@ -1453,17 +1390,13 @@ static int iio_device_add_channel_sysfs(struct iio_dev *indio_dev,
 		unsigned int i = 0;
 
 		for (ext_info = chan->ext_info; ext_info->name; ext_info++) {
-			ret = __iio_add_chan_devattr(ext_info->name,
-					chan,
-					ext_info->read ?
-					    &iio_read_channel_ext_info : NULL,
-					ext_info->write ?
-					    &iio_write_channel_ext_info : NULL,
-					i,
-					ext_info->shared,
-					&indio_dev->dev,
-					NULL,
-					&iio_dev_opaque->channel_attr_list);
+			ret = iio_device_add_chan_devattr(indio_dev,
+							  ext_info->name, chan,
+							  ext_info->read ?
+							  &iio_read_channel_ext_info : NULL,
+							  ext_info->write ?
+							  &iio_write_channel_ext_info : NULL,
+							  i, ext_info->shared);
 			i++;
 			if (ret == -EBUSY && ext_info->shared)
 				continue;
@@ -1487,10 +1420,10 @@ static int iio_device_add_channel_sysfs(struct iio_dev *indio_dev,
  */
 void iio_free_chan_devattr_list(struct list_head *attr_list)
 {
-	struct iio_dev_attr *p, *n;
+	struct iio_chan_attr *p, *n;
 
 	list_for_each_entry_safe(p, n, attr_list, l) {
-		kfree_const(p->dev_attr.attr.name);
+		kfree_const(p->iio_attr.dev_attr.attr.name);
 		list_del(&p->l);
 		kfree(p);
 	}
@@ -1612,7 +1545,7 @@ static int iio_device_register_sysfs(struct iio_dev *indio_dev)
 {
 	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
 	int i, ret = 0, attrcount, attrn, attrcount_orig = 0;
-	struct iio_dev_attr *p;
+	struct iio_chan_attr *p;
 	struct attribute **attr, *clk = NULL;
 
 	/* First count elements in any existing group */
@@ -1671,7 +1604,7 @@ static int iio_device_register_sysfs(struct iio_dev *indio_dev)
 	attrn = attrcount_orig;
 	/* Add all elements from the list. */
 	list_for_each_entry(p, &iio_dev_opaque->channel_attr_list, l)
-		iio_dev_opaque->chan_attr_group.attrs[attrn++] = &p->dev_attr.attr;
+		iio_dev_opaque->chan_attr_group.attrs[attrn++] = &p->iio_attr.dev_attr.attr;
 	if (indio_dev->name)
 		iio_dev_opaque->chan_attr_group.attrs[attrn++] = &dev_attr_name.attr;
 	if (indio_dev->label)
@@ -1725,6 +1658,7 @@ static void iio_dev_release(struct device *device)
 	lockdep_unregister_key(&iio_dev_opaque->mlock_key);
 
 	ida_free(&iio_ida, iio_dev_opaque->id);
+	kfree(iio_dev_opaque->bounce_buffer);
 	kfree(iio_dev_opaque);
 }
 
@@ -2156,8 +2090,14 @@ int __iio_device_register(struct iio_dev *indio_dev, struct module *this_mod)
 			"Failed to register event set\n");
 		goto error_free_sysfs;
 	}
-	if (indio_dev->modes & INDIO_ALL_TRIGGERED_MODES)
-		iio_device_register_trigger_consumer(indio_dev);
+	if (indio_dev->modes & INDIO_ALL_TRIGGERED_MODES) {
+		ret = iio_device_register_trigger_consumer(indio_dev);
+		if (ret) {
+			dev_err(indio_dev->dev.parent,
+				"Failed to register trigger consumer\n");
+			goto error_unreg_eventset;
+		}
+	}
 
 	if ((indio_dev->modes & INDIO_ALL_BUFFER_MODES) &&
 		indio_dev->setup_ops == NULL)
@@ -2178,10 +2118,13 @@ int __iio_device_register(struct iio_dev *indio_dev, struct module *this_mod)
 
 	ret = cdev_device_add(&iio_dev_opaque->chrdev, &indio_dev->dev);
 	if (ret < 0)
-		goto error_unreg_eventset;
+		goto error_unreg_trigger_consumer;
 
 	return 0;
 
+error_unreg_trigger_consumer:
+	if (indio_dev->modes & INDIO_ALL_TRIGGERED_MODES)
+		iio_device_unregister_trigger_consumer(indio_dev);
 error_unreg_eventset:
 	iio_device_unregister_eventset(indio_dev);
 error_free_sysfs:
@@ -2252,6 +2195,7 @@ EXPORT_SYMBOL_GPL(__devm_iio_device_register);
  * iio_device_try_claim_buffer_mode() pairs or related helpers instead.
  */
 void __iio_dev_mode_lock(struct iio_dev *indio_dev)
+	__context_unsafe(/* returns with mlock held */)
 {
 	mutex_lock(&to_iio_dev_opaque(indio_dev)->mlock);
 }
@@ -2262,6 +2206,7 @@ EXPORT_SYMBOL_GPL(__iio_dev_mode_lock);
  * @indio_dev: the iio_dev associated with the device
  */
 void __iio_dev_mode_unlock(struct iio_dev *indio_dev)
+	__context_unsafe(/* releases mlock */)
 {
 	mutex_unlock(&to_iio_dev_opaque(indio_dev)->mlock);
 }

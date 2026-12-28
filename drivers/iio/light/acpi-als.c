@@ -214,7 +214,7 @@ static int acpi_als_probe(struct platform_device *pdev)
 	 * Set hardware trigger by default to let events flow when
 	 * BIOS support notification.
 	 */
-	indio_dev->trig = iio_trigger_get(als->trig);
+	indio_dev->default_trigger = als->trig;
 
 	ret = devm_iio_triggered_buffer_setup(dev, indio_dev,
 					      iio_pollfunc_store_time,
@@ -238,7 +238,7 @@ static void acpi_als_remove(struct platform_device *pdev)
 }
 
 static const struct acpi_device_id acpi_als_device_ids[] = {
-	{"ACPI0008", 0},
+	{ .id = "ACPI0008" },
 	{ }
 };
 

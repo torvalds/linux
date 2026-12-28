@@ -94,6 +94,7 @@
 
 #define BMI160_ACCEL_PMU_MIN_USLEEP	3800
 #define BMI160_GYRO_PMU_MIN_USLEEP	80000
+#define BMI160_POWER_ON_USLEEP		10000
 #define BMI160_SOFTRESET_USLEEP		1000
 
 #define BMI160_CHANNEL(_type, _axis, _index) {			\
@@ -432,6 +433,7 @@ static irqreturn_t bmi160_trigger_handler(int irq, void *p)
 	struct iio_poll_func *pf = p;
 	struct iio_dev *indio_dev = pf->indio_dev;
 	struct bmi160_data *data = iio_priv(indio_dev);
+	IIO_DECLARE_BUFFER_WITH_TS(__le16, scan, 6) = { };
 	int i, ret, j = 0, base = BMI160_REG_DATA_MAGN_XOUT_L;
 	__le16 sample;
 
@@ -440,10 +442,10 @@ static irqreturn_t bmi160_trigger_handler(int irq, void *p)
 				       &sample, sizeof(sample));
 		if (ret)
 			goto done;
-		data->buf[j++] = sample;
+		scan[j++] = sample;
 	}
 
-	iio_push_to_buffers_with_timestamp(indio_dev, data->buf, pf->timestamp);
+	iio_push_to_buffers_with_ts(indio_dev, scan, sizeof(scan), pf->timestamp);
 done:
 	iio_trigger_notify_done(indio_dev->trig);
 	return IRQ_HANDLED;
@@ -717,20 +719,32 @@ static int bmi160_chip_init(struct bmi160_data *data, bool use_spi)
 		return ret;
 	}
 
+	/* Wait for power-on reset to complete */
+	fsleep(BMI160_POWER_ON_USLEEP);
+
+	/*
+	 * CS rising edge is needed before starting SPI, so do a dummy read
+	 * See Section 3.2.1 of the datasheet
+	 */
+	if (use_spi) {
+		ret = regmap_read(data->regmap, BMI160_REG_DUMMY, &val);
+		if (ret)
+			goto disable_regulator;
+		fsleep(BMI160_SUSPENDED_WRITE_USLEEP);
+	}
+
 	ret = regmap_write(data->regmap, BMI160_REG_CMD, BMI160_CMD_SOFTRESET);
 	if (ret)
 		goto disable_regulator;
 
 	usleep_range(BMI160_SOFTRESET_USLEEP, BMI160_SOFTRESET_USLEEP + 1);
 
-	/*
-	 * CS rising edge is needed before starting SPI, so do a dummy read
-	 * See Section 3.2.1, page 86 of the datasheet
-	 */
+	/* Soft reset switches interface back to I2C, perform dummy read again */
 	if (use_spi) {
 		ret = regmap_read(data->regmap, BMI160_REG_DUMMY, &val);
 		if (ret)
 			goto disable_regulator;
+		fsleep(BMI160_SUSPENDED_WRITE_USLEEP);
 	}
 
 	ret = regmap_read(data->regmap, BMI160_REG_CHIP_ID, &val);
@@ -777,31 +791,31 @@ static const struct iio_trigger_ops bmi160_trigger_ops = {
 int bmi160_probe_trigger(struct iio_dev *indio_dev, int irq, u32 irq_type)
 {
 	struct bmi160_data *data = iio_priv(indio_dev);
+	struct iio_trigger *trig;
 	int ret;
 
-	data->trig = devm_iio_trigger_alloc(&indio_dev->dev, "%s-dev%d",
-					    indio_dev->name,
-					    iio_device_id(indio_dev));
-
-	if (data->trig == NULL)
+	trig = devm_iio_trigger_alloc(&indio_dev->dev, "%s-dev%d",
+				      indio_dev->name,
+				      iio_device_id(indio_dev));
+	if (!trig)
 		return -ENOMEM;
 
 	ret = devm_request_irq(&indio_dev->dev, irq,
 			       &iio_trigger_generic_data_rdy_poll,
 			       irq_type | IRQF_NO_THREAD,
-			       "bmi160", data->trig);
+			       "bmi160", trig);
 	if (ret)
 		return ret;
 
-	data->trig->dev.parent = regmap_get_device(data->regmap);
-	data->trig->ops = &bmi160_trigger_ops;
-	iio_trigger_set_drvdata(data->trig, indio_dev);
+	trig->dev.parent = regmap_get_device(data->regmap);
+	trig->ops = &bmi160_trigger_ops;
+	iio_trigger_set_drvdata(trig, indio_dev);
 
-	ret = devm_iio_trigger_register(&indio_dev->dev, data->trig);
+	ret = devm_iio_trigger_register(&indio_dev->dev, trig);
 	if (ret)
 		return ret;
 
-	indio_dev->trig = iio_trigger_get(data->trig);
+	indio_dev->default_trigger = trig;
 
 	return 0;
 }

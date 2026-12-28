@@ -353,7 +353,6 @@ static const struct iio_info hp206c_info = {
 
 static int hp206c_probe(struct i2c_client *client)
 {
-	const struct i2c_device_id *id = i2c_client_get_device_id(client);
 	struct iio_dev *indio_dev;
 	struct hp206c_data *data;
 	int ret;
@@ -376,7 +375,7 @@ static int hp206c_probe(struct i2c_client *client)
 	mutex_init(&data->mutex);
 
 	indio_dev->info = &hp206c_info;
-	indio_dev->name = id->name;
+	indio_dev->name = "hp206c";
 	indio_dev->modes = INDIO_DIRECT_MODE;
 	indio_dev->channels = hp206c_channels;
 	indio_dev->num_channels = ARRAY_SIZE(hp206c_channels);
@@ -399,18 +398,11 @@ static const struct i2c_device_id hp206c_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, hp206c_id);
 
-static const struct acpi_device_id hp206c_acpi_match[] = {
-	{"HOP206C", 0},
-	{ }
-};
-MODULE_DEVICE_TABLE(acpi, hp206c_acpi_match);
-
 static struct i2c_driver hp206c_driver = {
 	.probe = hp206c_probe,
 	.id_table = hp206c_id,
 	.driver = {
 		.name = "hp206c",
-		.acpi_match_table = hp206c_acpi_match,
 	},
 };
 

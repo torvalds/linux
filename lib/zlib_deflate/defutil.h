@@ -3,11 +3,18 @@
 
 #include <linux/zutil.h>
 
-#define Assert(err, str) 
-#define Trace(dummy) 
-#define Tracev(dummy) 
-#define Tracecv(err, dummy) 
-#define Tracevv(dummy) 
+/* define NO_GZIP when compiling if you want to disable gzip header and
+   trailer creation by deflate().  NO_GZIP would be used to avoid linking in
+   the crc code when it is not needed.  For shared libraries, gzip encoding
+   should be left enabled.
+   The kernel copy does not provide crc32() to this code, so GZIP is never
+   defined here: the kernel always builds the NO_GZIP variant. */
+
+#define Assert(err, str)
+#define Trace(dummy)
+#define Tracev(dummy)
+#define Tracecv(err, dummy)
+#define Tracevv(dummy)
 
 
 
@@ -76,9 +83,8 @@ typedef struct deflate_state {
     Byte *pending_buf;   /* output still pending */
     ulg   pending_buf_size; /* size of pending_buf */
     Byte *pending_out;   /* next pending byte to output to the stream */
-    int   pending;       /* nb of bytes in the pending buffer */
-    int   noheader;      /* suppress zlib header and adler32 */
-    Byte  data_type;     /* UNKNOWN, BINARY or ASCII */
+    uInt   pending;      /* nb of bytes in the pending buffer */
+    int   wrap;          /* bit 0 true for zlib, bit 1 true for gzip */
     Byte  method;        /* STORED (for zip only) or DEFLATED */
     int   last_flush;    /* value of flush param for previous deflate call */
 
@@ -242,17 +248,17 @@ typedef struct deflate_state {
 
 #ifdef CONFIG_ZLIB_DFLTCC
 #define zlib_deflate_window_memsize(windowBits) \
-	(2 * (1 << (windowBits)) * sizeof(Byte) + PAGE_SIZE)
+        (2 * (1 << (windowBits)) * sizeof(Byte) + PAGE_SIZE)
 #else
 #define zlib_deflate_window_memsize(windowBits) \
-	(2 * (1 << (windowBits)) * sizeof(Byte))
+        (2 * (1 << (windowBits)) * sizeof(Byte))
 #endif
 #define zlib_deflate_prev_memsize(windowBits) \
-	((1 << (windowBits)) * sizeof(Pos))
+        ((1 << (windowBits)) * sizeof(Pos))
 #define zlib_deflate_head_memsize(memLevel) \
-	((1 << ((memLevel)+7)) * sizeof(Pos))
+        ((1 << ((memLevel)+7)) * sizeof(Pos))
 #define zlib_deflate_overlay_memsize(memLevel) \
-	((1 << ((memLevel)+6)) * (sizeof(ush)+2))
+        ((1 << ((memLevel)+6)) * (sizeof(ush)+2))
 
 /* Output a byte on the stream.
  * IN assertion: there is enough room in pending_buf.
@@ -273,11 +279,11 @@ typedef struct deflate_state {
         /* in trees.c */
 void zlib_tr_init         (deflate_state *s);
 int  zlib_tr_tally        (deflate_state *s, unsigned dist, unsigned lc);
-ulg  zlib_tr_flush_block  (deflate_state *s, char *buf, ulg stored_len,
-			   int eof);
+void zlib_tr_flush_block  (deflate_state *s, char *buf, ulg stored_len,
+                           int eof);
 void zlib_tr_align        (deflate_state *s);
 void zlib_tr_stored_block (deflate_state *s, char *buf, ulg stored_len,
-			   int eof);
+                           int eof);
 void zlib_tr_stored_type_only (deflate_state *);
 
 
@@ -417,7 +423,7 @@ static inline void zlib_tr_send_bits(
  * (See also read_buf()).
  */
 static inline void flush_pending(
-	z_streamp strm
+        z_streamp strm
 )
 {
     unsigned len;
@@ -429,8 +435,8 @@ static inline void flush_pending(
     if (len == 0) return;
 
     if (strm->next_out != NULL) {
-	memcpy(strm->next_out, s->pending_out, len);
-	strm->next_out += len;
+        memcpy(strm->next_out, s->pending_out, len);
+        strm->next_out += len;
     }
     s->pending_out += len;
     strm->total_out += len;

@@ -102,36 +102,28 @@ static int inv_icm42600_gyro_update_scan_mode(struct iio_dev *indio_dev,
 	struct inv_icm42600_state *st = iio_device_get_drvdata(indio_dev);
 	struct inv_icm42600_sensor_conf conf = INV_ICM42600_SENSOR_CONF_INIT;
 	unsigned int fifo_en = 0;
-	unsigned int sleep_gyro = 0;
-	unsigned int sleep_temp = 0;
-	unsigned int sleep;
+	unsigned int sleep = 0;
 	int ret;
 
 	mutex_lock(&st->lock);
 
-	if (*scan_mask & INV_ICM42600_SCAN_MASK_TEMP) {
-		/* enable temp sensor */
-		ret = inv_icm42600_set_temp_conf(st, true, &sleep_temp);
-		if (ret)
-			goto out_unlock;
+	if (*scan_mask & INV_ICM42600_SCAN_MASK_TEMP)
 		fifo_en |= INV_ICM42600_SENSOR_TEMP;
-	}
 
 	if (*scan_mask & INV_ICM42600_SCAN_MASK_GYRO_3AXIS) {
 		/* enable gyro sensor */
 		conf.mode = INV_ICM42600_SENSOR_MODE_LOW_NOISE;
-		ret = inv_icm42600_set_gyro_conf(st, &conf, &sleep_gyro);
+		ret = inv_icm42600_set_gyro_conf(st, &conf, &sleep);
 		if (ret)
 			goto out_unlock;
 		fifo_en |= INV_ICM42600_SENSOR_GYRO;
 	}
 
 	/*
-	 * Sleep maximum stabilization time before enabling data in FIFO.
+	 * Sleep stabilization time before enabling data in FIFO.
 	 * We need to release the driver lock to not block accel data processing.
 	 * There is no possible race here since we are under IIO mutex locked.
 	 */
-	sleep = max(sleep_gyro, sleep_temp);
 	if (sleep) {
 		mutex_unlock(&st->lock);
 		msleep(sleep);
@@ -829,7 +821,8 @@ int inv_icm42600_gyro_parse_fifo(struct iio_dev *indio_dev)
 		/* convert 8 bits FIFO temperature in high resolution format */
 		buffer.temp = temp ? (*temp * 64) : 0;
 		ts_val = inv_sensors_timestamp_pop(ts);
-		iio_push_to_buffers_with_timestamp(indio_dev, &buffer, ts_val);
+		iio_push_to_buffers_with_ts(indio_dev, &buffer, sizeof(buffer),
+					    ts_val);
 	}
 
 	return 0;

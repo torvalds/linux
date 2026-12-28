@@ -341,7 +341,7 @@ static const struct mcp320x_chip_info mcp320x_chip_infos[] = {
 	[mcp3301] = {
 		.channels = mcp3201_channels,
 		.num_channels = ARRAY_SIZE(mcp3201_channels),
-		.resolution = 13
+		.resolution = 12,
 	},
 	[mcp3550_50] = {
 		.channels = mcp3201_channels,

@@ -1345,7 +1345,7 @@ static int __bmp280_trigger_probe(struct iio_dev *indio_dev,
 	if (ret)
 		return dev_err_probe(dev, ret, "iio trigger register failed.\n");
 
-	indio_dev->trig = iio_trigger_get(data->trig);
+	indio_dev->default_trigger = data->trig;
 
 	return 0;
 }
@@ -2625,8 +2625,8 @@ static irqreturn_t bmp580_trigger_handler(int irq, void *p)
 	struct iio_dev *indio_dev = pf->indio_dev;
 	struct bmp280_data *data = iio_priv(indio_dev);
 	struct {
-		__le32 comp_temp;
 		__le32 comp_press;
+		__le32 comp_temp;
 		aligned_s64 timestamp;
 	} buffer = { };
 	int ret;

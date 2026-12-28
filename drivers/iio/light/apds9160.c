@@ -1518,7 +1518,6 @@ static int apds9160_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(chip->regmap),
 				     "regmap initialization failed.\n");
 
-	chip->client = client;
 	mutex_init(&chip->lock);
 
 	ret = apds9160_detect(chip);

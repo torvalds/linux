@@ -211,10 +211,8 @@ static int w1_f1C_write(struct w1_slave *sl, int addr, int len, const u8 *data)
 	if (!w1_strong_pullup)
 		msleep(tm);
 
-	if (w1_enable_crccheck) {
-		/* invalidate cached data */
-		f1C->validcrc &= ~(1 << (addr >> W1_PAGE_BITS));
-	}
+	/* invalidate cached data */
+	f1C->validcrc &= ~(1 << (addr >> W1_PAGE_BITS));
 
 	/* Reset the bus to wake up the EEPROM (this may not be needed) */
 	w1_reset_bus(sl->master);
@@ -381,14 +379,12 @@ static const struct attribute_group *w1_f1C_groups[] = {
 
 static int w1_f1C_add_slave(struct w1_slave *sl)
 {
-	struct w1_f1C_data *data = NULL;
+	struct w1_f1C_data *data;
 
-	if (w1_enable_crccheck) {
-		data = kzalloc_obj(struct w1_f1C_data);
-		if (!data)
-			return -ENOMEM;
-		sl->family_data = data;
-	}
+	data = kzalloc_obj(struct w1_f1C_data);
+	if (!data)
+		return -ENOMEM;
+	sl->family_data = data;
 
 	return 0;
 }

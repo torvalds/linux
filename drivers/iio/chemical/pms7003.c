@@ -231,7 +231,8 @@ static size_t pms7003_receive_buf(struct serdev_device *serdev, const u8 *buf,
 			return 2;
 
 		num = get_unaligned_be16(buf + 2);
-		if (num <= PMS7003_MAX_DATA_LENGTH) {
+		if (num >= PMS7003_CHECKSUM_LENGTH &&
+		    num <= PMS7003_MAX_DATA_LENGTH) {
 			frame->expected_length = num;
 			frame->length = 0;
 		}

@@ -258,19 +258,35 @@ static const char * const iio_ev_info_text[] = {
 	[IIO_EV_INFO_SCALE] = "scale",
 };
 
-static enum iio_event_direction iio_ev_attr_dir(struct iio_dev_attr *attr)
+/**
+ * struct iio_event_attr - IIO event attribute
+ * @chan_attr:	underlying IIO channel attribute, its address holds the
+ *		event info
+ * @spec:	event specification the attribute belongs to
+ */
+struct iio_event_attr {
+	struct iio_chan_attr chan_attr;
+	const struct iio_event_spec *spec;
+};
+
+static_assert(offsetof(struct iio_event_attr, chan_attr) == 0);
+
+#define to_iio_event_attr(_dev_attr)					\
+	container_of(to_iio_chan_attr(_dev_attr), struct iio_event_attr, chan_attr)
+
+static enum iio_event_direction iio_ev_attr_dir(struct iio_event_attr *attr)
 {
-	return attr->c->event_spec[attr->address & 0xffff].dir;
+	return attr->spec->dir;
 }
 
-static enum iio_event_type iio_ev_attr_type(struct iio_dev_attr *attr)
+static enum iio_event_type iio_ev_attr_type(struct iio_event_attr *attr)
 {
-	return attr->c->event_spec[attr->address & 0xffff].type;
+	return attr->spec->type;
 }
 
-static enum iio_event_info iio_ev_attr_info(struct iio_dev_attr *attr)
+static enum iio_event_info iio_ev_attr_info(struct iio_event_attr *attr)
 {
-	return (attr->address >> 16) & 0xffff;
+	return attr->chan_attr.iio_attr.address;
 }
 
 static ssize_t iio_ev_state_store(struct device *dev,
@@ -279,7 +295,7 @@ static ssize_t iio_ev_state_store(struct device *dev,
 				  size_t len)
 {
 	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
-	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
+	struct iio_event_attr *this_attr = to_iio_event_attr(attr);
 	int ret;
 	bool val;
 
@@ -291,7 +307,7 @@ static ssize_t iio_ev_state_store(struct device *dev,
 		return -EINVAL;
 
 	ret = indio_dev->info->write_event_config(indio_dev,
-		this_attr->c, iio_ev_attr_type(this_attr),
+		this_attr->chan_attr.c, iio_ev_attr_type(this_attr),
 		iio_ev_attr_dir(this_attr), val);
 
 	return (ret < 0) ? ret : len;
@@ -302,14 +318,14 @@ static ssize_t iio_ev_state_show(struct device *dev,
 				 char *buf)
 {
 	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
-	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
+	struct iio_event_attr *this_attr = to_iio_event_attr(attr);
 	int val;
 
 	if (!indio_dev->info->read_event_config)
 		return -EINVAL;
 
 	val = indio_dev->info->read_event_config(indio_dev,
-		this_attr->c, iio_ev_attr_type(this_attr),
+		this_attr->chan_attr.c, iio_ev_attr_type(this_attr),
 		iio_ev_attr_dir(this_attr));
 	if (val < 0)
 		return val;
@@ -322,7 +338,7 @@ static ssize_t iio_ev_value_show(struct device *dev,
 				 char *buf)
 {
 	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
-	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
+	struct iio_event_attr *this_attr = to_iio_event_attr(attr);
 	int val, val2, val_arr[2];
 	int ret;
 
@@ -330,7 +346,7 @@ static ssize_t iio_ev_value_show(struct device *dev,
 		return -EINVAL;
 
 	ret = indio_dev->info->read_event_value(indio_dev,
-		this_attr->c, iio_ev_attr_type(this_attr),
+		this_attr->chan_attr.c, iio_ev_attr_type(this_attr),
 		iio_ev_attr_dir(this_attr), iio_ev_attr_info(this_attr),
 		&val, &val2);
 	if (ret < 0)
@@ -346,7 +362,7 @@ static ssize_t iio_ev_value_store(struct device *dev,
 				  size_t len)
 {
 	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
-	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
+	struct iio_event_attr *this_attr = to_iio_event_attr(attr);
 	int val, val2;
 	int ret;
 
@@ -357,7 +373,7 @@ static ssize_t iio_ev_value_store(struct device *dev,
 	if (ret)
 		return ret;
 	ret = indio_dev->info->write_event_value(indio_dev,
-		this_attr->c, iio_ev_attr_type(this_attr),
+		this_attr->chan_attr.c, iio_ev_attr_type(this_attr),
 		iio_ev_attr_dir(this_attr), iio_ev_attr_info(this_attr),
 		val, val2);
 	if (ret < 0)
@@ -371,14 +387,46 @@ static ssize_t iio_ev_label_show(struct device *dev,
 				 char *buf)
 {
 	struct iio_dev *indio_dev = dev_to_iio_dev(dev);
-	struct iio_dev_attr *this_attr = to_iio_dev_attr(attr);
+	struct iio_event_attr *this_attr = to_iio_event_attr(attr);
 
 	if (indio_dev->info->read_event_label)
 		return indio_dev->info->read_event_label(indio_dev,
-				 this_attr->c, iio_ev_attr_type(this_attr),
+				 this_attr->chan_attr.c, iio_ev_attr_type(this_attr),
 				 iio_ev_attr_dir(this_attr), buf);
 
 	return -EINVAL;
+}
+
+static int iio_device_add_event_attr(struct iio_dev *indio_dev,
+				     const char *postfix,
+				     const struct iio_chan_spec *chan,
+				     unsigned int spec_index,
+				     iio_attr_show_t show,
+				     iio_attr_store_t store,
+				     enum iio_event_info info,
+				     enum iio_shared_by shared_by)
+{
+	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
+	struct iio_event_attr *ev_attr;
+	struct iio_chan_attr_ctx ctx;
+	int ret;
+
+	ret = iio_chan_attr_prepare(&ctx, &indio_dev->dev, chan, shared_by,
+				    postfix,
+				    &iio_dev_opaque->event_interface->dev_attr_list);
+	if (ret)
+		return ret;
+
+	ev_attr = kzalloc_obj(*ev_attr);
+	if (!ev_attr)
+		return -ENOMEM;
+
+	ev_attr->spec = &chan->event_spec[spec_index];
+	ret = iio_chan_attr_add(&ctx, &ev_attr->chan_attr, show, store, info);
+	if (ret)
+		kfree(ev_attr);
+
+	return ret;
 }
 
 static int iio_device_add_event(struct iio_dev *indio_dev,
@@ -386,7 +434,6 @@ static int iio_device_add_event(struct iio_dev *indio_dev,
 	enum iio_event_type type, enum iio_event_direction dir,
 	enum iio_shared_by shared_by, const unsigned long *mask)
 {
-	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
 	ssize_t (*show)(struct device *dev, struct device_attribute *attr,
 		char *buf);
 	ssize_t (*store)(struct device *dev, struct device_attribute *attr,
@@ -419,10 +466,9 @@ static int iio_device_add_event(struct iio_dev *indio_dev,
 			store = iio_ev_value_store;
 		}
 
-		ret = __iio_add_chan_devattr(postfix, chan, show, store,
-			 (i << 16) | spec_index, shared_by, &indio_dev->dev,
-			 NULL,
-			&iio_dev_opaque->event_interface->dev_attr_list);
+		ret = iio_device_add_event_attr(indio_dev, postfix, chan,
+						spec_index, show, store, i,
+						shared_by);
 		kfree(postfix);
 
 		if ((ret == -EBUSY) && (shared_by != IIO_SEPARATE))
@@ -443,7 +489,6 @@ static int iio_device_add_event_label(struct iio_dev *indio_dev,
 				      enum iio_event_type type,
 				      enum iio_event_direction dir)
 {
-	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
 	char *postfix;
 	int ret;
 
@@ -460,9 +505,9 @@ static int iio_device_add_event_label(struct iio_dev *indio_dev,
 	if (postfix == NULL)
 		return -ENOMEM;
 
-	ret = __iio_add_chan_devattr(postfix, chan, &iio_ev_label_show, NULL,
-				spec_index, IIO_SEPARATE, &indio_dev->dev, NULL,
-				&iio_dev_opaque->event_interface->dev_attr_list);
+	ret = iio_device_add_event_attr(indio_dev, postfix, chan, spec_index,
+					&iio_ev_label_show, NULL, 0,
+					IIO_SEPARATE);
 
 	kfree(postfix);
 
@@ -575,7 +620,7 @@ int iio_device_register_eventset(struct iio_dev *indio_dev)
 {
 	struct iio_dev_opaque *iio_dev_opaque = to_iio_dev_opaque(indio_dev);
 	struct iio_event_interface *ev_int;
-	struct iio_dev_attr *p;
+	struct iio_chan_attr *p;
 	int ret = 0, attrcount_orig = 0, attrcount, attrn;
 	struct attribute **attr;
 
@@ -619,7 +664,7 @@ int iio_device_register_eventset(struct iio_dev *indio_dev)
 	attrn = attrcount_orig;
 	/* Add all elements from the list. */
 	list_for_each_entry(p, &ev_int->dev_attr_list, l)
-		ev_int->group.attrs[attrn++] = &p->dev_attr.attr;
+		ev_int->group.attrs[attrn++] = &p->iio_attr.dev_attr.attr;
 
 	ret = iio_device_register_sysfs_group(indio_dev, &ev_int->group);
 	if (ret)

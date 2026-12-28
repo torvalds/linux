@@ -9,6 +9,7 @@
 #include <uapi/linux/iio/buffer.h>
 #include <linux/iio/buffer.h>
 
+struct device_attribute;
 struct dma_buf_attachment;
 struct dma_fence;
 struct iio_dev;
@@ -196,6 +197,8 @@ struct iio_buffer *iio_buffer_get(struct iio_buffer *buffer);
 void iio_buffer_put(struct iio_buffer *buffer);
 
 void iio_buffer_signal_dmabuf_done(struct dma_fence *fence, int ret);
+
+struct iio_buffer *iio_attr_to_buffer(struct device_attribute *attr);
 
 #else /* CONFIG_IIO_BUFFER */
 

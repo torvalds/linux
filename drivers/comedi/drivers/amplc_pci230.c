@@ -15,7 +15,7 @@
  * Author: Allan Willcox <allanwillcox@ozemail.com.au>,
  *   Steve D Sharples <steve.sharples@nottingham.ac.uk>,
  *   Ian Abbott <abbotti@mev.co.uk>
- * Updated: Mon, 01 Sep 2014 10:09:16 +0000
+ * Updated: Tue, 10 Nov 2026 11:46:50 +0000
  * Devices: [Amplicon] PCI230 (amplc_pci230), PCI230+, PCI260, PCI260+
  * Status: works
  *
@@ -87,7 +87,7 @@
  *   Note 2: For PCI230 and PCI230+, scan_begin_src == TRIG_EXT uses
  *           DIO channel 16 (pin 49) which will need to be configured as
  *           a digital input.  For PCI260+, the EXTTRIG/EXTCONVCLK input
- *           (pin 17) is used instead.  For PCI230, scan_begin_src ==
+ *           (pin 17) is used instead.  For PCI260, scan_begin_src ==
  *           TRIG_EXT is not supported.  The trigger is a rising edge
  *           on the input.
  *

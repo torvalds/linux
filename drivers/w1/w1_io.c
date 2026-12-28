@@ -293,10 +293,13 @@ EXPORT_SYMBOL_GPL(w1_touch_block);
  * @len:	the number of bytes to read
  * Return:	the number of bytes read
  */
-u8 w1_read_block(struct w1_master *dev, u8 *buf, int len)
+int w1_read_block(struct w1_master *dev, u8 *buf, int len)
 {
 	int i;
-	u8 ret;
+	int ret;
+
+	if (len <= 0)
+		return 0;
 
 	if (dev->bus_master->read_block)
 		ret = dev->bus_master->read_block(dev->bus_master->data, buf, len);

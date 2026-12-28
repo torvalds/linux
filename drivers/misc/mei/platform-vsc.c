@@ -347,7 +347,7 @@ static int mei_vsc_probe(struct platform_device *pdev)
 	if (!mei_dev)
 		return -ENOMEM;
 
-	mei_device_init(mei_dev, dev, false, &mei_vsc_hw_ops);
+	mei_device_init(mei_dev, dev, NULL, &mei_vsc_hw_ops);
 
 	mei_dev->fw_f_fw_ver_supported = 0;
 	mei_dev->kind = MEI_DEV_KIND_IVSC;
@@ -447,7 +447,6 @@ static struct platform_driver mei_vsc_drv = {
 	.driver = {
 		.name = MEI_VSC_DRV_NAME,
 		.pm = &mei_vsc_pm_ops,
-		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
 module_platform_driver(mei_vsc_drv);

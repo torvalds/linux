@@ -165,6 +165,11 @@ static void __issei_fw_cl_remove(struct issei_device *idev, struct issei_fw_clie
 	dev_dbg(&idev->dev, "FW client %pUb will be removed\n", &fw_cl->uuid);
 
 	list_del(&fw_cl->list);
+	/*
+	 * Remove the sysfs entry now: the next client enumeration may create
+	 * an entry with the same id before the last reference is dropped.
+	 */
+	kobject_del(&fw_cl->kobj);
 	kobject_put(&fw_cl->kobj);
 }
 

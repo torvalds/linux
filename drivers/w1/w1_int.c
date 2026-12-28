@@ -130,6 +130,9 @@ int w1_add_master_device(struct w1_bus_master *master)
 
 	memcpy(dev->bus_master, master, sizeof(struct w1_bus_master));
 
+	if (master->search_count)
+		dev->search_count = master->search_count;
+
 	dev->initialized = 1;
 
 	dev->thread = kthread_run(&w1_process, dev, "%s", dev->name);
@@ -166,14 +169,12 @@ err_out_free_dev:
 }
 EXPORT_SYMBOL(w1_add_master_device);
 
+/* Caller must have removed @dev from w1_masters under w1_mlock. */
 void __w1_remove_master_device(struct w1_master *dev)
 {
+	struct task_struct *thread;
 	struct w1_netlink_msg msg;
 	struct w1_slave *sl, *sln;
-
-	mutex_lock(&w1_mlock);
-	list_del(&dev->w1_master_entry);
-	mutex_unlock(&w1_mlock);
 
 	set_bit(W1_ABORT_SEARCH, &dev->flags);
 
@@ -183,7 +184,12 @@ void __w1_remove_master_device(struct w1_master *dev)
 	 */
 	w1_destroy_master_attributes(dev);
 
-	kthread_stop(dev->thread);
+	mutex_lock(&dev->list_mutex);
+	thread = dev->thread;
+	dev->thread = NULL;
+	mutex_unlock(&dev->list_mutex);
+
+	kthread_stop(thread);
 
 	mutex_lock(&dev->mutex);
 	mutex_lock(&dev->list_mutex);
@@ -226,15 +232,18 @@ void w1_remove_master_device(struct w1_bus_master *bm)
 {
 	struct w1_master *dev, *found = NULL;
 
+	mutex_lock(&w1_mlock);
 	list_for_each_entry(dev, &w1_masters, w1_master_entry) {
 		if (!dev->initialized)
 			continue;
 
 		if (dev->bus_master->data == bm->data) {
 			found = dev;
+			list_del(&dev->w1_master_entry);
 			break;
 		}
 	}
+	mutex_unlock(&w1_mlock);
 
 	if (!found) {
 		pr_err("Device doesn't exist.\n");

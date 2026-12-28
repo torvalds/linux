@@ -471,6 +471,7 @@ static struct platform_driver sram_driver = {
 	.driver = {
 		.name = "sram",
 		.of_match_table = sram_dt_ids,
+		.suppress_bind_attrs = true,
 	},
 	.probe = sram_probe,
 	.remove = sram_remove,

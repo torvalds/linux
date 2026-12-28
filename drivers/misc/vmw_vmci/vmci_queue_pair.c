@@ -2387,30 +2387,45 @@ int vmci_qp_broker_unmap(struct vmci_handle handle,
 }
 
 /*
- * Destroys all guest queue pair endpoints. If active guest queue
- * pairs still exist, hypercalls to attempt detach from these
- * queue pairs will be made. Any failure to detach is silently
- * ignored.
+ * Destroys all guest queue pair endpoints. If active guest queue pairs
+ * still exist, hypercalls to attempt detach from these queue pairs will
+ * be made.
+ *
+ * If a detach hypercall fails, the hypervisor may still have the queue
+ * pair's pages mapped. Freeing them can cause a use-after-free bug if
+ * the peer continues to access the pages. The endpoint is therefore
+ * intentionally leaked instead.
  */
 void vmci_qp_guest_endpoints_exit(void)
 {
 	struct qp_entry *entry;
 	struct qp_guest_endpoint *ep;
+	int result;
 
 	mutex_lock(&qp_guest_endpoints.mutex);
 
 	while ((entry = qp_list_get_head(&qp_guest_endpoints))) {
 		ep = (struct qp_guest_endpoint *)entry;
+		result = VMCI_SUCCESS;
 
 		/* Don't make a hypercall for local queue_pairs. */
 		if (!(entry->flags & VMCI_QPFLAG_LOCAL))
-			qp_detatch_hypercall(entry->handle);
+			result = qp_detatch_hypercall(entry->handle);
 
 		/* We cannot fail the exit, so let's reset ref_count. */
 		entry->ref_count = 0;
 		qp_list_remove_entry(&qp_guest_endpoints, entry);
 
-		qp_guest_endpoint_destroy(ep);
+		/*
+		 * If the detach failed, the peer may still access the
+		 * queues, so leak the endpoint.
+		 */
+		if (result >= VMCI_SUCCESS)
+			qp_guest_endpoint_destroy(ep);
+		else
+			pr_warn("Failed to detach queue pair (handle=0x%x:0x%x), error: %d, leaking it\n",
+				entry->handle.context, entry->handle.resource,
+				result);
 	}
 
 	mutex_unlock(&qp_guest_endpoints.mutex);

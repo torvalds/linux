@@ -26,7 +26,12 @@ properties:
       - items:
           - enum:
               - sensortek,stk3013
+              - sensortek,stk3337
               - sensortek,stk36c61
+          - const: sensortek,stk3310
+      - items:
+          - const: sensortek,stk3331
+          - const: sensortek,stk3337
           - const: sensortek,stk3310
 
   reg:
@@ -36,6 +41,8 @@ properties:
     maxItems: 1
 
   proximity-near-level: true
+
+  vdd-supply: true
 
 required:
   - compatible

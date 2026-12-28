@@ -704,8 +704,9 @@ static irqreturn_t ad4130_trigger_handler(int irq, void *p)
 	if (ret < 0)
 		goto err_out;
 
-	iio_push_to_buffers_with_timestamp(indio_dev, &st->scan_channels,
-					   iio_get_time_ns(indio_dev));
+	iio_push_to_buffers_with_ts(indio_dev, &st->scan_channels,
+				    sizeof(st->scan_channels),
+				    iio_get_time_ns(indio_dev));
 
 err_out:
 	iio_trigger_notify_done(indio_dev->trig);
@@ -1665,7 +1666,7 @@ static int ad4130_triggered_buffer_setup(struct iio_dev *indio_dev)
 	if (ret)
 		return ret;
 
-	indio_dev->trig = iio_trigger_get(st->trig);
+	indio_dev->default_trigger = st->trig;
 
 	return devm_iio_triggered_buffer_setup(indio_dev->dev.parent, indio_dev,
 					       &iio_pollfunc_store_time,

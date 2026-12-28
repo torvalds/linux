@@ -9,6 +9,7 @@
 #include <linux/dma-direction.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/list.h>
 #include <linux/mhi.h>
 #include <linux/module.h>
@@ -856,7 +857,7 @@ void mhi_pm_st_worker(struct work_struct *work)
 	}
 }
 
-int mhi_pm_suspend(struct mhi_controller *mhi_cntrl)
+static int __mhi_pm_suspend(struct mhi_controller *mhi_cntrl, bool force)
 {
 	struct mhi_chan *itr, *tmp;
 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
@@ -869,10 +870,24 @@ int mhi_pm_suspend(struct mhi_controller *mhi_cntrl)
 	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
 		return -EIO;
 
-	/* Return busy if there are any pending resources */
-	if (atomic_read(&mhi_cntrl->dev_wake) ||
-	    atomic_read(&mhi_cntrl->pending_pkts))
-		return -EBUSY;
+	if (force) {
+		int pkts;
+
+		ret = readx_poll_timeout(atomic_read, &mhi_cntrl->pending_pkts, pkts,
+					 !pkts || MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state),
+					 MHI_PKT_DRAIN_POLL_US, MHI_PKT_DRAIN_TIMEOUT_US);
+
+		if (ret || MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
+			dev_err(dev, "Could not drain pending packets, PM state: %s\n",
+				to_mhi_pm_state_str(mhi_cntrl->pm_state));
+			return -EIO;
+		}
+	} else {
+		/* Return busy if there are any pending resources */
+		if (atomic_read(&mhi_cntrl->dev_wake) ||
+		    atomic_read(&mhi_cntrl->pending_pkts))
+			return -EBUSY;
+	}
 
 	/* Take MHI out of M2 state */
 	read_lock_bh(&mhi_cntrl->pm_lock);
@@ -897,7 +912,7 @@ int mhi_pm_suspend(struct mhi_controller *mhi_cntrl)
 
 	write_lock_irq(&mhi_cntrl->pm_lock);
 
-	if (atomic_read(&mhi_cntrl->dev_wake) ||
+	if ((!force && atomic_read(&mhi_cntrl->dev_wake)) ||
 	    atomic_read(&mhi_cntrl->pending_pkts)) {
 		write_unlock_irq(&mhi_cntrl->pm_lock);
 		return -EBUSY;
@@ -959,7 +974,18 @@ int mhi_pm_suspend(struct mhi_controller *mhi_cntrl)
 
 	return 0;
 }
+
+int mhi_pm_suspend(struct mhi_controller *mhi_cntrl)
+{
+	return __mhi_pm_suspend(mhi_cntrl, false);
+}
 EXPORT_SYMBOL_GPL(mhi_pm_suspend);
+
+int mhi_pm_suspend_force(struct mhi_controller *mhi_cntrl)
+{
+	return __mhi_pm_suspend(mhi_cntrl, true);
+}
+EXPORT_SYMBOL_GPL(mhi_pm_suspend_force);
 
 static int __mhi_pm_resume(struct mhi_controller *mhi_cntrl, bool force)
 {

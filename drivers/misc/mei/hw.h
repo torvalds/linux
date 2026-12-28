@@ -13,6 +13,7 @@
  * Timeouts in Seconds
  */
 #define MEI_HW_READY_TIMEOUT        2  /* Timeout on ready message */
+#define MEI_HW_READY_TIMEOUT_EXTENDED_SEC 14  /* Timeout on ready message (slow start fw) */
 #define MEI_CONNECT_TIMEOUT         3  /* HPS: at least 2 seconds */
 
 #define MEI_CL_CONNECT_TIMEOUT     15  /* HPS: Client Connect Timeout */

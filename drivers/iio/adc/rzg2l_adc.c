@@ -286,9 +286,23 @@ static int rzg2l_adc_read_label(struct iio_dev *iio_dev,
 	return sysfs_emit(label, "%s\n", rzg2l_adc_channels[chan->channel].name);
 }
 
+static int rzg2l_adc_fwnode_xlate(struct iio_dev *indio_dev,
+				  const struct fwnode_reference_args *iiospec)
+{
+	if (iiospec->nargs != 1)
+		return -EINVAL;
+
+	for (unsigned int i = 0; i < indio_dev->num_channels; i++)
+		if (indio_dev->channels[i].channel == iiospec->args[0])
+			return i;
+
+	return -EINVAL;
+}
+
 static const struct iio_info rzg2l_adc_iio_info = {
 	.read_raw = rzg2l_adc_read_raw,
 	.read_label = rzg2l_adc_read_label,
+	.fwnode_xlate = rzg2l_adc_fwnode_xlate,
 };
 
 static irqreturn_t rzg2l_adc_isr(int irq, void *dev_id)

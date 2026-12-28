@@ -48,6 +48,7 @@ static int mei_gsc_probe(struct auxiliary_device *aux_dev,
 			 const struct auxiliary_device_id *aux_dev_id)
 {
 	struct mei_aux_device *adev = auxiliary_dev_to_mei_aux_dev(aux_dev);
+	struct mei_dev_timeouts timeouts;
 	struct mei_device *dev;
 	struct mei_me_hw *hw;
 	struct device *device;
@@ -60,7 +61,14 @@ static int mei_gsc_probe(struct auxiliary_device *aux_dev,
 
 	device = &aux_dev->dev;
 
-	dev = mei_me_dev_init(device, cfg, adev->slow_firmware);
+	mei_fill_default_timeouts(&timeouts);
+	if (adev->slow_firmware) {
+		timeouts.cl_connect = mei_secs_to_jiffies(MEI_CL_CONNECT_TIMEOUT_SLOW);
+		timeouts.hbm = mei_secs_to_jiffies(MEI_HBM_TIMEOUT_SLOW);
+		timeouts.mkhi_recv = msecs_to_jiffies(MKHI_RCV_TIMEOUT_SLOW);
+	}
+
+	dev = mei_me_dev_init(device, cfg, &timeouts);
 	if (!dev) {
 		ret = -ENOMEM;
 		goto err;

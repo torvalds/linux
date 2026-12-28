@@ -784,6 +784,9 @@ static int ad74115_get_adc_rate(struct ad74115_state *st,
 	else
 		i = FIELD_GET(AD74115_ADC_CONFIG_CONV2_RATE_MASK, i);
 
+	if (i >= ARRAY_SIZE(ad74115_adc_conv_rate_tbl))
+		return -ERANGE;
+
 	*val = ad74115_adc_conv_rate_tbl[i];
 
 	return IIO_VAL_INT;
@@ -1812,7 +1815,7 @@ static int ad74115_setup_trigger(struct iio_dev *indio_dev)
 	if (ret)
 		return ret;
 
-	indio_dev->trig = iio_trigger_get(st->trig);
+	indio_dev->default_trigger = st->trig;
 
 	return 0;
 }

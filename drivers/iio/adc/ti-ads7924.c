@@ -14,7 +14,6 @@
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
 #include <linux/delay.h>
-#include <linux/gpio/consumer.h>
 #include <linux/init.h>
 #include <linux/irq.h>
 #include <linux/i2c.h>
@@ -22,6 +21,7 @@
 #include <linux/mutex.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/reset.h>
 
 #include <linux/iio/iio.h>
 #include <linux/iio/types.h>
@@ -135,8 +135,8 @@ struct ads7924_data {
 	struct regmap *regmap;
 	struct regulator *vref_reg;
 
-	/* GPIO descriptor for device hard-reset pin. */
-	struct gpio_desc *reset_gpio;
+	/* Reset control for device hard-reset pin. */
+	struct reset_control *reset;
 
 	/*
 	 * Protects ADC ops, e.g: concurrent sysfs/buffered
@@ -321,12 +321,22 @@ static int ads7924_set_conv_mode(struct ads7924_data *data, int mode)
 static int ads7924_reset(struct iio_dev *indio_dev)
 {
 	struct ads7924_data *data = iio_priv(indio_dev);
+	int ret;
 
-	if (data->reset_gpio) {
-		gpiod_set_value(data->reset_gpio, 1); /* Assert. */
+	if (data->reset) {
+		ret = reset_control_assert(data->reset);
+		if (ret)
+			return ret;
 		/* Educated guess: assert time not specified in datasheet... */
-		mdelay(100);
-		gpiod_set_value(data->reset_gpio, 0); /* Deassert. */
+		msleep(100);
+		ret = reset_control_deassert(data->reset);
+		if (ret)
+			return ret;
+		/*
+		 * Startup time after reset is not specified in the datasheet.
+		 * Need to wait before the first register access on some systems.
+		 */
+		fsleep(10 * USEC_PER_MSEC);
 		return 0;
 	}
 
@@ -362,11 +372,10 @@ static int ads7924_probe(struct i2c_client *client)
 
 	data->dev = dev;
 
-	/* Initialize the reset GPIO as output with an initial value of 0. */
-	data->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
-	if (IS_ERR(data->reset_gpio))
-		return dev_err_probe(dev, PTR_ERR(data->reset_gpio),
-				     "failed to get request reset GPIO\n");
+	data->reset = devm_reset_control_get_optional_exclusive(dev, NULL);
+	if (IS_ERR(data->reset))
+		return dev_err_probe(dev, PTR_ERR(data->reset),
+				     "failed to get reset control\n");
 
 	mutex_init(&data->lock);
 

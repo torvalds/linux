@@ -621,9 +621,9 @@ static int pci1710_ai_cmdtest(struct comedi_device *dev,
 	if (err)
 		return 4;
 
-	/* Step 5: check channel list */
-
-	err |= pci1710_ai_check_chanlist(dev, s, cmd);
+	/* Step 5: check channel list if it exists */
+	if (cmd->chanlist && cmd->chanlist_len > 0)
+		err |= pci1710_ai_check_chanlist(dev, s, cmd);
 
 	if (err)
 		return 5;

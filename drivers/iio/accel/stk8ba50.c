@@ -102,10 +102,26 @@ struct stk8ba50_data {
 		s16 chans[3];
 		aligned_s64 timetamp;
 	} scan;
+	struct iio_mount_matrix orientation;
+};
+
+static const struct iio_mount_matrix *
+stk8ba50_get_mount_matrix(const struct iio_dev *indio_dev,
+			  const struct iio_chan_spec *chan)
+{
+	struct stk8ba50_data *data = iio_priv(indio_dev);
+
+	return &data->orientation;
+}
+
+static const struct iio_chan_spec_ext_info stk8ba50_ext_info[] = {
+	IIO_MOUNT_MATRIX(IIO_SHARED_BY_TYPE, stk8ba50_get_mount_matrix),
+	{ }
 };
 
 #define STK8BA50_ACCEL_CHANNEL(index, reg, axis) {			\
 	.type = IIO_ACCEL,						\
+	.ext_info = stk8ba50_ext_info,					\
 	.address = reg,							\
 	.modified = 1,							\
 	.channel2 = IIO_MOD_##axis,					\
@@ -386,15 +402,23 @@ static const struct iio_buffer_setup_ops stk8ba50_buffer_setup_ops = {
 
 static int stk8ba50_probe(struct i2c_client *client)
 {
+	struct device *dev = &client->dev;
 	int ret;
 	struct iio_dev *indio_dev;
 	struct stk8ba50_data *data;
 
-	indio_dev = devm_iio_device_alloc(&client->dev, sizeof(*data));
+	indio_dev = devm_iio_device_alloc(dev, sizeof(*data));
 	if (!indio_dev)
 		return -ENOMEM;
 
 	data = iio_priv(indio_dev);
+
+	if (!iio_read_acpi_mount_matrix(dev, &data->orientation, "ROTM")) {
+		ret = iio_read_mount_matrix(dev, &data->orientation);
+		if (ret)
+			return ret;
+	}
+
 	data->client = client;
 	i2c_set_clientdata(client, indio_dev);
 	mutex_init(&data->lock);
@@ -409,7 +433,7 @@ static int stk8ba50_probe(struct i2c_client *client)
 	ret = i2c_smbus_write_byte_data(client,
 			STK8BA50_REG_SWRST, STK8BA50_RESET_CMD);
 	if (ret < 0) {
-		dev_err(&client->dev, "failed to reset sensor\n");
+		dev_err(dev, "failed to reset sensor\n");
 		goto err_power_off;
 	}
 
@@ -423,25 +447,25 @@ static int stk8ba50_probe(struct i2c_client *client)
 	ret = i2c_smbus_write_byte_data(client,
 			STK8BA50_REG_INTEN2, STK8BA50_DREADY_INT_MASK);
 	if (ret < 0) {
-		dev_err(&client->dev, "failed to set up interrupts\n");
+		dev_err(dev, "failed to set up interrupts\n");
 		goto err_power_off;
 	}
 	ret = i2c_smbus_write_byte_data(client,
 			STK8BA50_REG_INTMAP2, STK8BA50_DREADY_INT_MAP);
 	if (ret < 0) {
-		dev_err(&client->dev, "failed to set up interrupts\n");
+		dev_err(dev, "failed to set up interrupts\n");
 		goto err_power_off;
 	}
 
 	if (client->irq > 0) {
-		ret = devm_request_irq(&client->dev, client->irq,
+		ret = devm_request_irq(dev, client->irq,
 				       stk8ba50_data_rdy_trig_poll,
 				       IRQF_TRIGGER_RISING | IRQF_NO_THREAD,
 				       "stk8ba50_event", indio_dev);
 		if (ret)
 			goto err_power_off;
 
-		data->dready_trig = devm_iio_trigger_alloc(&client->dev,
+		data->dready_trig = devm_iio_trigger_alloc(dev,
 							   "%s-dev%d",
 							   indio_dev->name,
 							   iio_device_id(indio_dev));
@@ -454,7 +478,7 @@ static int stk8ba50_probe(struct i2c_client *client)
 		iio_trigger_set_drvdata(data->dready_trig, indio_dev);
 		ret = iio_trigger_register(data->dready_trig);
 		if (ret) {
-			dev_err(&client->dev, "iio trigger register failed\n");
+			dev_err(dev, "iio trigger register failed\n");
 			goto err_power_off;
 		}
 	}
@@ -464,13 +488,13 @@ static int stk8ba50_probe(struct i2c_client *client)
 					 stk8ba50_trigger_handler,
 					 &stk8ba50_buffer_setup_ops);
 	if (ret < 0) {
-		dev_err(&client->dev, "iio triggered buffer setup failed\n");
+		dev_err(dev, "iio triggered buffer setup failed\n");
 		goto err_trigger_unregister;
 	}
 
 	ret = iio_device_register(indio_dev);
 	if (ret < 0) {
-		dev_err(&client->dev, "device_register failed\n");
+		dev_err(dev, "device_register failed\n");
 		goto err_buffer_cleanup;
 	}
 
@@ -528,7 +552,7 @@ static const struct i2c_device_id stk8ba50_i2c_id[] = {
 MODULE_DEVICE_TABLE(i2c, stk8ba50_i2c_id);
 
 static const struct acpi_device_id stk8ba50_acpi_id[] = {
-	{"STK8BA50", 0},
+	{ .id = "STK8BA50" },
 	{ }
 };
 

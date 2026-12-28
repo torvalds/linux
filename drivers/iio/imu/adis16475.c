@@ -887,6 +887,12 @@ static const struct adis_timeout adis16475_timeouts = {
 	.self_test_ms = 20,
 };
 
+static const struct adis_timeout adis1657x_timeouts = {
+	.reset_ms = 300,
+	.sw_reset_ms = 260,
+	.self_test_ms = 20,
+};
+
 static const struct adis_timeout adis1650x_timeouts = {
 	.reset_ms = 260,
 	.sw_reset_ms = 260,
@@ -1331,7 +1337,7 @@ static const struct adis16475_chip_info adis16475_chip_info[] = {
 			 ADIS16475_HAS_BURST_DELTA_DATA |
 			 ADIS16475_NEEDS_BURST_REQUEST |
 			 ADIS16475_HAS_TIMESTAMP32,
-		.adis_data = ADIS16475_DATA(16575, &adis16475_timeouts,
+		.adis_data = ADIS16475_DATA(16575, &adis1657x_timeouts,
 					    ADIS16575_BURST32_DATA_TS32,
 					    ADIS16575_BURST_MAX_SPEED, true),
 	},
@@ -1354,7 +1360,7 @@ static const struct adis16475_chip_info adis16475_chip_info[] = {
 			 ADIS16475_HAS_BURST_DELTA_DATA |
 			 ADIS16475_NEEDS_BURST_REQUEST |
 			 ADIS16475_HAS_TIMESTAMP32,
-		.adis_data = ADIS16475_DATA(16575, &adis16475_timeouts,
+		.adis_data = ADIS16475_DATA(16575, &adis1657x_timeouts,
 					    ADIS16575_BURST32_DATA_TS32,
 					    ADIS16575_BURST_MAX_SPEED, true),
 	},
@@ -1377,7 +1383,7 @@ static const struct adis16475_chip_info adis16475_chip_info[] = {
 			 ADIS16475_HAS_BURST_DELTA_DATA |
 			 ADIS16475_NEEDS_BURST_REQUEST |
 			 ADIS16475_HAS_TIMESTAMP32,
-		.adis_data = ADIS16475_DATA(16576, &adis16475_timeouts,
+		.adis_data = ADIS16475_DATA(16576, &adis1657x_timeouts,
 					    ADIS16575_BURST32_DATA_TS32,
 					    ADIS16575_BURST_MAX_SPEED, true),
 	},
@@ -1400,7 +1406,7 @@ static const struct adis16475_chip_info adis16475_chip_info[] = {
 			 ADIS16475_HAS_BURST_DELTA_DATA |
 			 ADIS16475_NEEDS_BURST_REQUEST |
 			 ADIS16475_HAS_TIMESTAMP32,
-		.adis_data = ADIS16475_DATA(16576, &adis16475_timeouts,
+		.adis_data = ADIS16475_DATA(16576, &adis1657x_timeouts,
 					    ADIS16575_BURST32_DATA_TS32,
 					    ADIS16575_BURST_MAX_SPEED, true),
 	},
@@ -1423,7 +1429,7 @@ static const struct adis16475_chip_info adis16475_chip_info[] = {
 			 ADIS16475_HAS_BURST_DELTA_DATA |
 			 ADIS16475_NEEDS_BURST_REQUEST |
 			 ADIS16475_HAS_TIMESTAMP32,
-		.adis_data = ADIS16475_DATA(16577, &adis16475_timeouts,
+		.adis_data = ADIS16475_DATA(16577, &adis1657x_timeouts,
 					    ADIS16575_BURST32_DATA_TS32,
 					    ADIS16575_BURST_MAX_SPEED, true),
 	},
@@ -1446,7 +1452,7 @@ static const struct adis16475_chip_info adis16475_chip_info[] = {
 			 ADIS16475_HAS_BURST_DELTA_DATA |
 			 ADIS16475_NEEDS_BURST_REQUEST |
 			 ADIS16475_HAS_TIMESTAMP32,
-		.adis_data = ADIS16475_DATA(16577, &adis16475_timeouts,
+		.adis_data = ADIS16475_DATA(16577, &adis1657x_timeouts,
 					    ADIS16575_BURST32_DATA_TS32,
 					    ADIS16575_BURST_MAX_SPEED, true),
 	},

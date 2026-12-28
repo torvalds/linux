@@ -145,11 +145,6 @@ struct opt4060_chip {
 	bool thresh_event_hi_active;
 };
 
-struct opt4060_channel_factor {
-	u32 mul;
-	u32 div;
-};
-
 static const int opt4060_int_time_available[][2] = {
 	{ 0,    600 },
 	{ 0,   1000 },
@@ -310,7 +305,7 @@ static int opt4060_set_driver_state(struct iio_dev *indio_dev,
 	 * IRQ and sampling must go to or remain continuous.
 	 */
 	if (iio_buffer_enabled(indio_dev) &&
-	    iio_trigger_validate_own_device(indio_dev->trig, indio_dev))
+	    !iio_trigger_validate_own_device(indio_dev->trig, indio_dev))
 		return opt4060_set_state_common(chip, true, true);
 
 	/*

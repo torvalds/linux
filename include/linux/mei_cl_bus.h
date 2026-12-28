@@ -37,6 +37,7 @@ typedef void (*mei_cldev_cb_t)(struct mei_cl_device *cldev);
  *
  * @do_match: whether the device can be matched with a driver
  * @is_added: device is already scanned
+ * @keep_on_reset: keep device alive while resetting
  * @priv_data: client private data
  */
 struct mei_cl_device {
@@ -55,6 +56,7 @@ struct mei_cl_device {
 
 	unsigned int do_match:1;
 	unsigned int is_added:1;
+	unsigned int keep_on_reset:1;
 
 	void *priv_data;
 };

@@ -129,7 +129,7 @@ static int als31300_get_measure(struct als31300_data *data,
 
 	/* Bail out on regmap_bulk_read() error */
 	if (err) {
-		dev_err(data->dev, "read data failed, error %d\n", ret);
+		dev_err(data->dev, "read data failed, error %d\n", err);
 		ret = err;
 		goto out;
 	}

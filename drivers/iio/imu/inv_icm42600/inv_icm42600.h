@@ -128,13 +128,11 @@ struct inv_icm42600_sensor_conf {
 struct inv_icm42600_conf {
 	struct inv_icm42600_sensor_conf gyro;
 	struct inv_icm42600_sensor_conf accel;
-	bool temp_en;
 };
 
 struct inv_icm42600_suspended {
 	enum inv_icm42600_sensor_mode gyro;
 	enum inv_icm42600_sensor_mode accel;
-	bool temp;
 };
 
 struct inv_icm42600_apex {
@@ -151,7 +149,6 @@ struct inv_icm42600_apex {
  *  @chip:		chip identifier.
  *  @name:		chip name.
  *  @map:		regmap pointer.
- *  @vdd_supply:	VDD voltage regulator for the chip.
  *  @vddio_supply:	I/O voltage regulator for the chip.
  *  @irq:		chip irq, required to enable/disable and set wakeup
  *  @orientation:	sensor chip orientation relative to main hardware.
@@ -440,9 +437,8 @@ struct inv_icm42600_sensor_state {
 #define INV_ICM42600_POWER_UP_TIME_MS		100
 #define INV_ICM42600_RESET_TIME_MS		1
 #define INV_ICM42600_ACCEL_STARTUP_TIME_MS	20
-#define INV_ICM42600_GYRO_STARTUP_TIME_MS	60
-#define INV_ICM42600_GYRO_STOP_TIME_MS		150
-#define INV_ICM42600_TEMP_STARTUP_TIME_MS	14
+#define INV_ICM42600_GYRO_STARTUP_TIME_MS	45
+#define INV_ICM42600_GYRO_STOP_TIME_MS		50
 #define INV_ICM42600_SUSPEND_DELAY_MS		2000
 
 typedef int (*inv_icm42600_bus_setup)(struct inv_icm42600_state *);
@@ -463,9 +459,6 @@ int inv_icm42600_set_accel_conf(struct inv_icm42600_state *st,
 
 int inv_icm42600_set_gyro_conf(struct inv_icm42600_state *st,
 			       struct inv_icm42600_sensor_conf *conf,
-			       unsigned int *sleep_ms);
-
-int inv_icm42600_set_temp_conf(struct inv_icm42600_state *st, bool enable,
 			       unsigned int *sleep_ms);
 
 int inv_icm42600_enable_wom(struct inv_icm42600_state *st);

@@ -12,9 +12,10 @@
 #include <linux/module.h>
 #include <linux/i2c.h>
 #include <linux/err.h>
+#include <linux/units.h>
+
 #include <linux/iio/iio.h>
 #include <linux/iio/sysfs.h>
-
 #include <linux/iio/trigger_consumer.h>
 #include <linux/iio/buffer.h>
 #include <linux/iio/triggered_buffer.h>
@@ -863,12 +864,16 @@ static int isl29501_set_calibbias(struct isl29501_private *isl29501,
 static int isl29501_set_freq(struct isl29501_private *isl29501,
 			     int val, int val2)
 {
-	int freq;
 	unsigned long long sample_time;
+	unsigned int freq;
+
+	if (val < 0 || val > 2222 || val2 < 0 || val2 >= MICROHZ_PER_HZ ||
+	    (val == 0 && val2 == 0) || (val == 2222 && val2 > 0))
+		return -ERANGE;
 
 	/* sample_freq = 1 / (0.000450 * (sample_time + 1) * 10^-6) */
-	freq = val * 1000000 + val2 % 1000000;
-	sample_time = 2222ULL * 1000000ULL;
+	freq = val * MICROHZ_PER_HZ + val2;
+	sample_time = 2222ULL * MICROHZ_PER_HZ;
 	do_div(sample_time, freq);
 
 	sample_time -= 1;
@@ -948,7 +953,7 @@ static irqreturn_t isl29501_trigger_handler(int irq, void *p)
 		scan.data = value;
 	}
 
-	iio_push_to_buffers_with_timestamp(indio_dev, &scan, pf->timestamp);
+	iio_push_to_buffers_with_ts(indio_dev, &scan, sizeof(scan), pf->timestamp);
 	iio_trigger_notify_done(indio_dev->trig);
 
 	return IRQ_HANDLED;

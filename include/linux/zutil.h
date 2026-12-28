@@ -1,5 +1,5 @@
 /* zutil.h -- internal interface and configuration of the compression library
- * Copyright (C) 1995-1998 Jean-loup Gailly.
+ * Copyright (C) 1995-2005 Jean-loup Gailly.
  * For conditions of distribution and use, see copyright notice in zlib.h
  */
 
@@ -10,8 +10,8 @@
 
 /* @(#) $Id: zutil.h,v 1.1 2000/01/01 03:32:23 davem Exp $ */
 
-#ifndef _Z_UTIL_H
-#define _Z_UTIL_H
+#ifndef ZUTIL_H
+#define ZUTIL_H
 
 #include <linux/zlib.h>
 #include <linux/string.h>
@@ -36,17 +36,11 @@ typedef unsigned long  ulg;
 
         /* target dependencies */
 
-        /* Common defaults */
+        /* common defaults */
 
 #ifndef OS_CODE
 #  define OS_CODE  0x03  /* assume Unix */
 #endif
-
-         /* functions */
-
-typedef uLong (*check_func) (uLong check, const Byte *buf,
-				       uInt len);
-
 
                         /* checksum functions */
 
@@ -103,4 +97,4 @@ static inline uLong zlib_adler32(uLong adler,
     return (s2 << 16) | s1;
 }
 
-#endif /* _Z_UTIL_H */
+#endif /* ZUTIL_H */

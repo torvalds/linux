@@ -66,7 +66,7 @@ struct comedi_file {
 	struct comedi_subdevice *read_subdev;
 	struct comedi_subdevice *write_subdev;
 	unsigned int last_detach_count;
-	unsigned int last_attached:1;
+	unsigned char last_attached;
 };
 
 #define COMEDI_NUM_MINORS 0x100
@@ -108,6 +108,12 @@ static void comedi_device_init(struct comedi_device *dev)
 	kref_init(&dev->refcount);
 	spin_lock_init(&dev->spinlock);
 	mutex_init(&dev->mutex);
+	/*
+	 * Give each device's mutex its own lockdep class, as one device's
+	 * mutex may be held while acquiring another's via kcomedilib.
+	 */
+	lockdep_register_key(&dev->mutex_key);
+	lockdep_set_class(&dev->mutex, &dev->mutex_key);
 	init_rwsem(&dev->attach_lock);
 	dev->minor = -1;
 }
@@ -118,6 +124,7 @@ static void comedi_dev_kref_release(struct kref *kref)
 		container_of(kref, struct comedi_device, refcount);
 
 	mutex_destroy(&dev->mutex);
+	lockdep_unregister_key(&dev->mutex_key);
 	put_device(dev->class_dev);
 	kfree(dev);
 }
@@ -293,10 +300,17 @@ static void comedi_file_reset(struct file *file)
 		if (!s || s->subdev_flags & SDF_CMD_WRITE)
 			write_s = s;
 	}
-	cfp->last_attached = dev->attached;
-	cfp->last_detach_count = dev->detach_count;
 	WRITE_ONCE(cfp->read_subdev, read_s);
 	WRITE_ONCE(cfp->write_subdev, write_s);
+	/*
+	 * All tasks that call this function simultaneously will store the same
+	 * values in the cfp members.  The last_attached and last_detach_count
+	 * members will be checked for not being stale before assuming the
+	 * read_subdev and write_subdev members are valid.
+	 */
+	smp_wmb();	/* matched with smp_rmb() in comedi_file_check() */
+	WRITE_ONCE(cfp->last_attached, dev->attached);
+	WRITE_ONCE(cfp->last_detach_count, dev->detach_count);
 }
 
 static void comedi_file_check(struct file *file)
@@ -304,9 +318,11 @@ static void comedi_file_check(struct file *file)
 	struct comedi_file *cfp = file->private_data;
 	struct comedi_device *dev = cfp->dev;
 
-	if (cfp->last_attached != dev->attached ||
-	    cfp->last_detach_count != dev->detach_count)
+	if (READ_ONCE(cfp->last_attached) != dev->attached ||
+	    READ_ONCE(cfp->last_detach_count) != dev->detach_count)
 		comedi_file_reset(file);
+	/* caller is about to load cfp->read_subdev or cfp->write_subdev */
+	smp_rmb();
 }
 
 static struct comedi_subdevice *comedi_file_read_subdevice(struct file *file)
@@ -858,13 +874,6 @@ static int is_device_busy(struct comedi_device *dev)
 		if (!s->async)
 			continue;
 		if (comedi_buf_is_mmapped(s))
-			return 1;
-		/*
-		 * There may be tasks still waiting on the subdevice's wait
-		 * queue, although they should already be about to be removed
-		 * from it since the subdevice has no active async command.
-		 */
-		if (wq_has_sleeper(&s->async->wait_head))
 			return 1;
 	}
 
@@ -2226,6 +2235,8 @@ static int do_setrsubd_ioctl(struct comedi_device *dev, unsigned long arg,
 		return -EBUSY;
 
 	WRITE_ONCE(cfp->read_subdev, s_new);
+	/* comedi_file_read_subdevice() => comedi_file_check() => smp_rmb() */
+	smp_wmb();
 	return 0;
 }
 
@@ -2269,6 +2280,8 @@ static int do_setwsubd_ioctl(struct comedi_device *dev, unsigned long arg,
 		return -EBUSY;
 
 	WRITE_ONCE(cfp->write_subdev, s_new);
+	/* comedi_file_write_subdevice() => comedi_file_check() => smp_rmb() */
+	smp_wmb();
 	return 0;
 }
 
@@ -2527,6 +2540,16 @@ static int comedi_mmap(struct file *file, struct vm_area_struct *vma)
 		goto done;
 	}
 
+	/*
+	 * remap_pfn_range() can only set up a CoW mapping in a single call
+	 * covering the whole VMA, but we map the buffer page by page.
+	 */
+	if (vma_is_cow_mapping(vma)) {
+		dev_dbg(dev->class_dev, "mmap() must use MAP_SHARED.\n");
+		retval = -EINVAL;
+		goto done;
+	}
+
 	size = vma->vm_end - vma->vm_start;
 	if (size > async->prealloc_bufsz) {
 		retval = -EFAULT;
@@ -2574,7 +2597,7 @@ static int comedi_mmap(struct file *file, struct vm_area_struct *vma)
 			buf = &bm->page_list[i];
 			pfn = page_to_pfn(virt_to_page(buf->virt_addr));
 			retval = remap_pfn_range(vma, start, pfn, PAGE_SIZE,
-						 PAGE_SHARED);
+						 vma->vm_page_prot);
 			if (retval)
 				break;
 
@@ -2608,7 +2631,7 @@ done:
 
 static __poll_t comedi_poll(struct file *file, poll_table *wait)
 {
-	__poll_t mask = 0;
+	__poll_t mask = DEFAULT_POLLMASK;
 	struct comedi_file *cfp = file->private_data;
 	struct comedi_device *dev = cfp->dev;
 	struct comedi_subdevice *s, *s_read;
@@ -2617,6 +2640,7 @@ static __poll_t comedi_poll(struct file *file, poll_table *wait)
 
 	if (!dev->attached) {
 		dev_dbg(dev->class_dev, "no driver attached\n");
+		mask |= EPOLLERR | EPOLLPRI;
 		goto done;
 	}
 
@@ -2624,10 +2648,10 @@ static __poll_t comedi_poll(struct file *file, poll_table *wait)
 	s_read = s;
 	if (s && s->async) {
 		poll_wait(file, &s->async->wait_head, wait);
-		if (s->busy != file || !comedi_is_subdevice_running(s) ||
-		    (s->async->cmd.flags & CMDF_WRITE) ||
-		    _comedi_buf_read_n_available(s) > 0)
-			mask |= EPOLLIN | EPOLLRDNORM;
+		if (s->busy == file && comedi_is_subdevice_running(s) &&
+		    !(s->async->cmd.flags & CMDF_WRITE) &&
+		    !_comedi_buf_read_n_available(s))
+			mask &= ~(EPOLLIN | EPOLLRDNORM);
 	}
 
 	s = comedi_file_write_subdevice(file);
@@ -2636,10 +2660,10 @@ static __poll_t comedi_poll(struct file *file, poll_table *wait)
 
 		if (s != s_read)
 			poll_wait(file, &s->async->wait_head, wait);
-		if (s->busy != file || !comedi_is_subdevice_running(s) ||
-		    !(s->async->cmd.flags & CMDF_WRITE) ||
-		    comedi_buf_write_n_available(s) >= bps)
-			mask |= EPOLLOUT | EPOLLWRNORM;
+		if (s->busy == file && comedi_is_subdevice_running(s) &&
+		    (s->async->cmd.flags & CMDF_WRITE) &&
+		    comedi_buf_write_n_available(s) < bps)
+			mask &= ~(EPOLLOUT | EPOLLWRNORM);
 	}
 
 done:

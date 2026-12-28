@@ -489,6 +489,10 @@ struct comedi_driver {
  *	its regions requested.
  * @spinlock: Generic spin-lock for use by the low-level driver.
  * @mutex: Generic mutex for use by the COMEDI core module.
+ * @mutex_key: Lockdep class key for @mutex.  Each COMEDI device has its own
+ *	class because a device's @mutex may be held while the @mutex of another
+ *	COMEDI device is acquired via "kcomedilib" (e.g. by the "comedi_bond"
+ *	driver).  "kcomedilib" refuses to form loops of such devices.
  * @attach_lock: &struct rw_semaphore used to guard against the COMEDI device
  *	being detached while an operation is in progress.  The down_write()
  *	operation is only allowed while @mutex is held and is used when
@@ -553,6 +557,7 @@ struct comedi_device {
 	unsigned int ioenabled:1;
 	spinlock_t spinlock;	/* generic spin-lock for low-level driver */
 	struct mutex mutex;	/* generic mutex for COMEDI core */
+	struct lock_class_key mutex_key;
 	struct rw_semaphore attach_lock;
 	struct kref refcount;
 

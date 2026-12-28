@@ -816,6 +816,13 @@ int mei_cldev_enable(struct mei_cl_device *cldev)
 	cl = cldev->cl;
 
 	mutex_lock(&bus->device_lock);
+	if (bus->dev_state != MEI_DEV_ENABLED) {
+		dev_dbg(&cldev->dev, "dev_state != MEI_ENABLED dev_state = %s\n",
+			mei_dev_state_str(bus->dev_state));
+		ret = -ENODEV;
+		goto notlinked;
+	}
+
 	if (cl->state == MEI_FILE_UNINITIALIZED) {
 		ret = mei_cl_link(cl);
 		if (ret)
@@ -1507,6 +1514,22 @@ void mei_cl_bus_remove_devices(struct mei_device *bus)
 	mutex_unlock(&bus->cl_bus_lock);
 }
 
+/**
+ * mei_cl_bus_remove_devices_reset - remove all devices from the bus in reset flow
+ *
+ * @bus: mei device
+ */
+void mei_cl_bus_remove_devices_reset(struct mei_device *bus)
+{
+	struct mei_cl_device *cldev, *next;
+
+	guard(mutex)(&bus->cl_bus_lock);
+
+	list_for_each_entry_safe(cldev, next, &bus->device_list, bus_list) {
+		if (!cldev->keep_on_reset)
+			mei_cl_bus_remove_device(cldev);
+	}
+}
 
 /**
  * mei_cl_bus_dev_init - allocate and initializes an mei client devices
@@ -1552,7 +1575,7 @@ static void mei_cl_bus_rescan(struct mei_device *bus)
 	mutex_lock(&bus->cl_bus_lock);
 
 	down_read(&bus->me_clients_rwsem);
-	list_for_each_entry(me_cl, &bus->me_clients, list)
+	list_for_each_entry_reverse(me_cl, &bus->me_clients, list)
 		mei_cl_bus_dev_init(bus, me_cl);
 	up_read(&bus->me_clients_rwsem);
 

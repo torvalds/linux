@@ -21,9 +21,34 @@
 #include <linux/iio/trigger_consumer.h>
 #include <linux/iio/triggered_buffer.h>
 
-#include <linux/platform_data/ad7266.h>
-
 #define AD7266_INTERNAL_REF_MV	2500
+
+/**
+ * enum ad7266_range - AD7266 reference voltage range
+ * @AD7266_RANGE_VREF: Device is configured for input range 0V - VREF
+ *			(RANGE pin set to low)
+ * @AD7266_RANGE_2VREF: Device is configured for input range 0V - 2VREF
+ *			(RANGE pin set to high)
+ */
+enum ad7266_range {
+	AD7266_RANGE_VREF,
+	AD7266_RANGE_2VREF,
+};
+
+/**
+ * enum ad7266_mode - AD7266 sample mode
+ * @AD7266_MODE_DIFF: Device is configured for full differential mode
+ *				(SGL/DIFF pin set to low, AD0 pin set to low)
+ * @AD7266_MODE_PSEUDO_DIFF: Device is configured for pseudo differential mode
+ *				(SGL/DIFF pin set to low, AD0 pin set to high)
+ * @AD7266_MODE_SINGLE_ENDED: Device is configured for single-ended mode
+ *				(SGL/DIFF pin set to high)
+ */
+enum ad7266_mode {
+	AD7266_MODE_DIFF,
+	AD7266_MODE_PSEUDO_DIFF,
+	AD7266_MODE_SINGLE_ENDED,
+};
 
 struct ad7266_state {
 	struct spi_device	*spi;
@@ -381,7 +406,6 @@ static const char * const ad7266_gpio_labels[] = {
 
 static int ad7266_probe(struct spi_device *spi)
 {
-	const struct ad7266_platform_data *pdata = dev_get_platdata(&spi->dev);
 	struct iio_dev *indio_dev;
 	struct ad7266_state *st;
 	unsigned int i;
@@ -399,24 +423,23 @@ static int ad7266_probe(struct spi_device *spi)
 
 	st->vref_mv = ret == -ENODEV ? AD7266_INTERNAL_REF_MV : ret / 1000;
 
-	if (pdata) {
-		st->fixed_addr = pdata->fixed_addr;
-		st->mode = pdata->mode;
-		st->range = pdata->range;
+	/*
+	 * The address GPIOs, the other sample modes and the 0V - 2VREF range
+	 * are not configurable yet. Keep the support around in case someone
+	 * needs it and adds firmware properties for it.
+	 */
+	st->fixed_addr = true;
+	st->range = AD7266_RANGE_VREF;
+	st->mode = AD7266_MODE_DIFF;
 
-		if (!st->fixed_addr) {
-			for (i = 0; i < ARRAY_SIZE(st->gpios); ++i) {
-				st->gpios[i] = devm_gpiod_get(&spi->dev,
+	if (!st->fixed_addr) {
+		for (i = 0; i < ARRAY_SIZE(st->gpios); ++i) {
+			st->gpios[i] = devm_gpiod_get(&spi->dev,
 						      ad7266_gpio_labels[i],
 						      GPIOD_OUT_LOW);
-				if (IS_ERR(st->gpios[i]))
-					return PTR_ERR(st->gpios[i]);
-			}
+			if (IS_ERR(st->gpios[i]))
+				return PTR_ERR(st->gpios[i]);
 		}
-	} else {
-		st->fixed_addr = true;
-		st->range = AD7266_RANGE_VREF;
-		st->mode = AD7266_MODE_DIFF;
 	}
 
 	st->spi = spi;

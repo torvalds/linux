@@ -1201,7 +1201,7 @@ struct mei_device *mei_txe_dev_init(struct pci_dev *pdev)
 	if (!dev)
 		return NULL;
 
-	mei_device_init(dev, &pdev->dev, false, &mei_txe_hw_ops);
+	mei_device_init(dev, &pdev->dev, NULL, &mei_txe_hw_ops);
 
 	hw = to_txe_hw(dev);
 

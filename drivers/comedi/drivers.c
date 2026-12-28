@@ -153,6 +153,21 @@ int comedi_alloc_subdev_readback(struct comedi_subdevice *s)
 }
 EXPORT_SYMBOL_GPL(comedi_alloc_subdev_readback);
 
+/* Check if any task is sleeping on any subdevice wait queue. */
+static bool comedi_device_has_sleeper(struct comedi_device *dev)
+{
+	int i;
+	struct comedi_subdevice *s;
+
+	lockdep_assert_held(&dev->mutex);
+	for (i = 0; i < dev->n_subdevices; i++) {
+		s = &dev->subdevices[i];
+		if (s->async && wq_has_sleeper(&s->async->wait_head))
+			return true;
+	}
+	return false;
+}
+
 static void comedi_device_detach_cleanup(struct comedi_device *dev)
 {
 	int i;
@@ -163,9 +178,32 @@ static void comedi_device_detach_cleanup(struct comedi_device *dev)
 	if (dev->subdevices) {
 		for (i = 0; i < dev->n_subdevices; i++) {
 			s = &dev->subdevices[i];
+			comedi_free_subdevice_minor(s);
+		}
+		while (comedi_device_has_sleeper(dev)) {
+			/*
+			 * Temporarily unlock the attach_lock to allow sleeping
+			 * tasks to remove themselves from the subdevice wait
+			 * queues.
+			 *
+			 * This relies on the poll file operation handler
+			 * returning an unfiltered event.
+			 */
+			up_write(&dev->attach_lock);
+			dev_dbg(dev->class_dev,
+				"detach: waiting for wait queues to empty...\n");
+			do {
+				schedule();
+			} while (comedi_device_has_sleeper(dev));
+			dev_dbg(dev->class_dev,
+				"detach: wait queues should now be empty\n");
+			/* Lock the attach_lock again. */
+			down_write(&dev->attach_lock);
+		}
+		for (i = 0; i < dev->n_subdevices; i++) {
+			s = &dev->subdevices[i];
 			if (comedi_can_auto_free_spriv(s))
 				kfree(s->private);
-			comedi_free_subdevice_minor(s);
 			if (s->async) {
 				comedi_buf_alloc(dev, s, 0);
 				kfree(s->async);

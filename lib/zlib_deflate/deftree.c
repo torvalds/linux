@@ -1,7 +1,7 @@
 /* +++ trees.c */
 /* trees.c -- output deflated data using Huffman coding
- * Copyright (C) 1995-1996 Jean-loup Gailly
- * For conditions of distribution and use, see copyright notice in zlib.h 
+ * Copyright (C) 1995-2005 Jean-loup Gailly
+ * For conditions of distribution and use, see copyright notice in zlib.h
  */
 
 /*
@@ -239,12 +239,10 @@ static void tr_static_init(void)
  * Initialize the tree data structures for a new zlib stream.
  */
 void zlib_tr_init(
-	deflate_state *s
+        deflate_state *s
 )
 {
     tr_static_init();
-
-    s->compressed_len = 0L;
 
     s->l_desc.dyn_tree = s->dyn_ltree;
     s->l_desc.stat_desc = &static_l_desc;
@@ -259,6 +257,7 @@ void zlib_tr_init(
     s->bi_valid = 0;
     s->last_eob_len = 8; /* enough lookahead for inflate */
 #ifdef DEBUG_ZLIB
+    s->compressed_len = 0L;
     s->bits_sent = 0L;
 #endif
 
@@ -270,7 +269,7 @@ void zlib_tr_init(
  * Initialize a new block.
  */
 static void init_block(
-	deflate_state *s
+        deflate_state *s
 )
 {
     int n; /* iterates over tree elements */
@@ -315,9 +314,9 @@ static void init_block(
  * two sons).
  */
 static void pqdownheap(
-	deflate_state *s,
-	ct_data *tree,  /* the tree to restore */
-	int k		/* node to move down */
+        deflate_state *s,
+        ct_data *tree,  /* the tree to restore */
+        int k           /* node to move down */
 )
 {
     int v = s->heap[k];
@@ -351,8 +350,8 @@ static void pqdownheap(
  *     not null.
  */
 static void gen_bitlen(
-	deflate_state *s,
-	tree_desc *desc    /* the tree descriptor */
+        deflate_state *s,
+        tree_desc *desc    /* the tree descriptor */
 )
 {
     ct_data *tree        = desc->dyn_tree;
@@ -419,7 +418,7 @@ static void gen_bitlen(
         while (n != 0) {
             m = s->heap[--h];
             if (m > max_code) continue;
-            if (tree[m].Len != (unsigned) bits) {
+            if ((unsigned) tree[m].Len != (unsigned) bits) {
                 Trace((stderr,"code %d bits %d->%d\n", m, tree[m].Len, bits));
                 s->opt_len += ((long)bits - (long)tree[m].Len)
                               *(long)tree[m].Freq;
@@ -439,9 +438,9 @@ static void gen_bitlen(
  *     zero code length.
  */
 static void gen_codes(
-	ct_data *tree,             /* the tree to decorate */
-	int max_code,              /* largest code with non zero frequency */
-	ush *bl_count             /* number of codes at each bit length */
+        ct_data *tree,             /* the tree to decorate */
+        int max_code,              /* largest code with non zero frequency */
+        ush *bl_count             /* number of codes at each bit length */
 )
 {
     ush next_code[MAX_BITS+1]; /* next code value for each bit length */
@@ -482,8 +481,8 @@ static void gen_codes(
  *     also updated if stree is not null. The field max_code is set.
  */
 static void build_tree(
-	deflate_state *s,
-	tree_desc *desc	 /* the tree descriptor */
+        deflate_state *s,
+        tree_desc *desc  /* the tree descriptor */
 )
 {
     ct_data *tree         = desc->dyn_tree;
@@ -540,7 +539,8 @@ static void build_tree(
 
         /* Create a new node father of n and m */
         tree[node].Freq = tree[n].Freq + tree[m].Freq;
-        s->depth[node] = (uch) (max(s->depth[n], s->depth[m]) + 1);
+        s->depth[node] = (uch)((s->depth[n] >= s->depth[m] ?
+                                s->depth[n] : s->depth[m]) + 1);
         tree[n].Dad = tree[m].Dad = (ush)node;
 #ifdef DUMP_BL_TREE
         if (tree == s->bl_tree) {
@@ -570,9 +570,9 @@ static void build_tree(
  * in the bit length tree.
  */
 static void scan_tree(
-	deflate_state *s,
-	ct_data *tree,   /* the tree to be scanned */
-	int max_code     /* and its largest code of non zero frequency */
+        deflate_state *s,
+        ct_data *tree,   /* the tree to be scanned */
+        int max_code     /* and its largest code of non zero frequency */
 )
 {
     int n;                     /* iterates over all tree elements */
@@ -616,9 +616,9 @@ static void scan_tree(
  * bl_tree.
  */
 static void send_tree(
-	deflate_state *s,
-	ct_data *tree, /* the tree to be scanned */
-	int max_code   /* and its largest code of non zero frequency */
+        deflate_state *s,
+        ct_data *tree, /* the tree to be scanned */
+        int max_code   /* and its largest code of non zero frequency */
 )
 {
     int n;                     /* iterates over all tree elements */
@@ -668,7 +668,7 @@ static void send_tree(
  * bl_order of the last bit length code to send.
  */
 static int build_bl_tree(
-	deflate_state *s
+        deflate_state *s
 )
 {
     int max_blindex;  /* index of last bit length code of non zero freq */
@@ -704,10 +704,10 @@ static int build_bl_tree(
  * IN assertion: lcodes >= 257, dcodes >= 1, blcodes >= 4.
  */
 static void send_all_trees(
-	deflate_state *s,
-	int lcodes,  /* number of codes for each tree */
-	int dcodes,  /* number of codes for each tree */
-	int blcodes  /* number of codes for each tree */
+        deflate_state *s,
+        int lcodes,  /* number of codes for each tree */
+        int dcodes,  /* number of codes for each tree */
+        int blcodes  /* number of codes for each tree */
 )
 {
     int rank;                    /* index in bl_order */
@@ -736,28 +736,31 @@ static void send_all_trees(
  * Send a stored block
  */
 void zlib_tr_stored_block(
-	deflate_state *s,
-	char *buf,        /* input block */
-	ulg stored_len,   /* length of input block */
-	int eof           /* true if this is the last block for a file */
+        deflate_state *s,
+        char *buf,        /* input block */
+        ulg stored_len,   /* length of input block */
+        int eof           /* true if this is the last block for a file */
 )
 {
     send_bits(s, (STORED_BLOCK<<1)+eof, 3);  /* send block type */
+#ifdef DEBUG_ZLIB
     s->compressed_len = (s->compressed_len + 3 + 7) & (ulg)~7L;
     s->compressed_len += (stored_len + 4) << 3;
-
+#endif
     copy_block(s, buf, (unsigned)stored_len, 1); /* with header */
 }
 
 /* Send just the `stored block' type code without any length bytes or data.
  */
 void zlib_tr_stored_type_only(
-	deflate_state *s
+        deflate_state *s
 )
 {
     send_bits(s, (STORED_BLOCK << 1), 3);
     bi_windup(s);
+#ifdef DEBUG_ZLIB
     s->compressed_len = (s->compressed_len + 3) & ~7L;
+#endif
 }
 
 
@@ -773,12 +776,14 @@ void zlib_tr_stored_type_only(
  * on one bit only.
  */
 void zlib_tr_align(
-	deflate_state *s
+        deflate_state *s
 )
 {
     send_bits(s, STATIC_TREES<<1, 3);
     send_code(s, END_BLOCK, static_ltree);
+#ifdef DEBUG_ZLIB
     s->compressed_len += 10L; /* 3 for block type, 7 for EOB */
+#endif
     bi_flush(s);
     /* Of the 10 bits for the empty block, we have already sent
      * (10 - bi_valid) bits. The lookahead for the last real code (before
@@ -788,7 +793,9 @@ void zlib_tr_align(
     if (1 + s->last_eob_len + 10 - s->bi_valid < 9) {
         send_bits(s, STATIC_TREES<<1, 3);
         send_code(s, END_BLOCK, static_ltree);
+#ifdef DEBUG_ZLIB
         s->compressed_len += 10L;
+#endif
         bi_flush(s);
     }
     s->last_eob_len = 7;
@@ -799,11 +806,11 @@ void zlib_tr_align(
  * trees or store, and output the encoded block to the zip file. This function
  * returns the total compressed length for the file so far.
  */
-ulg zlib_tr_flush_block(
-	deflate_state *s,
-	char *buf,        /* input block, or NULL if too old */
-	ulg stored_len,   /* length of input block */
-	int eof           /* true if this is the last block for a file */
+void zlib_tr_flush_block(
+        deflate_state *s,
+        char *buf,        /* input block, or NULL if too old */
+        ulg stored_len,   /* length of input block */
+        int eof           /* true if this is the last block for a file */
 )
 {
     ulg opt_lenb, static_lenb; /* opt_len and static_len in bytes */
@@ -812,59 +819,41 @@ ulg zlib_tr_flush_block(
     /* Build the Huffman trees unless a stored block is forced */
     if (s->level > 0) {
 
-	 /* Check if the file is ascii or binary */
-	if (s->data_type == Z_UNKNOWN) set_data_type(s);
+        /* Check if the file is binary or text */
+        if (stored_len > 0 && s->strm->data_type == Z_UNKNOWN)
+            set_data_type(s);
 
-	/* Construct the literal and distance trees */
-	build_tree(s, (tree_desc *)(&(s->l_desc)));
-	Tracev((stderr, "\nlit data: dyn %ld, stat %ld", s->opt_len,
-		s->static_len));
+        /* Construct the literal and distance trees */
+        build_tree(s, (tree_desc *)(&(s->l_desc)));
+        Tracev((stderr, "\nlit data: dyn %ld, stat %ld", s->opt_len,
+                s->static_len));
 
-	build_tree(s, (tree_desc *)(&(s->d_desc)));
-	Tracev((stderr, "\ndist data: dyn %ld, stat %ld", s->opt_len,
-		s->static_len));
-	/* At this point, opt_len and static_len are the total bit lengths of
-	 * the compressed block data, excluding the tree representations.
-	 */
+        build_tree(s, (tree_desc *)(&(s->d_desc)));
+        Tracev((stderr, "\ndist data: dyn %ld, stat %ld", s->opt_len,
+                s->static_len));
+        /* At this point, opt_len and static_len are the total bit lengths of
+         * the compressed block data, excluding the tree representations.
+         */
 
-	/* Build the bit length tree for the above two trees, and get the index
-	 * in bl_order of the last bit length code to send.
-	 */
-	max_blindex = build_bl_tree(s);
+        /* Build the bit length tree for the above two trees, and get the index
+         * in bl_order of the last bit length code to send.
+         */
+        max_blindex = build_bl_tree(s);
 
-	/* Determine the best encoding. Compute first the block length in bytes*/
-	opt_lenb = (s->opt_len+3+7)>>3;
-	static_lenb = (s->static_len+3+7)>>3;
+        /* Determine the best encoding. Compute the block lengths in bytes. */
+        opt_lenb = (s->opt_len+3+7)>>3;
+        static_lenb = (s->static_len+3+7)>>3;
 
-	Tracev((stderr, "\nopt %lu(%lu) stat %lu(%lu) stored %lu lit %u ",
-		opt_lenb, s->opt_len, static_lenb, s->static_len, stored_len,
-		s->last_lit));
+        Tracev((stderr, "\nopt %lu(%lu) stat %lu(%lu) stored %lu lit %u ",
+                opt_lenb, s->opt_len, static_lenb, s->static_len, stored_len,
+                s->last_lit));
 
-	if (static_lenb <= opt_lenb) opt_lenb = static_lenb;
+        if (static_lenb <= opt_lenb) opt_lenb = static_lenb;
 
     } else {
         Assert(buf != (char*)0, "lost buf");
-	opt_lenb = static_lenb = stored_len + 5; /* force a stored block */
+        opt_lenb = static_lenb = stored_len + 5; /* force a stored block */
     }
-
-    /* If compression failed and this is the first and last block,
-     * and if the .zip file can be seeked (to rewrite the local header),
-     * the whole file is transformed into a stored file:
-     */
-#ifdef STORED_FILE_OK
-#  ifdef FORCE_STORED_FILE
-    if (eof && s->compressed_len == 0L) { /* force stored file */
-#  else
-    if (stored_len <= opt_lenb && eof && s->compressed_len==0L && seekable()) {
-#  endif
-        /* Since LIT_BUFSIZE <= 2*WSIZE, the input data must be there: */
-        if (buf == (char*)0) error ("block vanished");
-
-        copy_block(s, buf, (unsigned)stored_len, 0); /* without header */
-        s->compressed_len = stored_len << 3;
-        s->method = STORED;
-    } else
-#endif /* STORED_FILE_OK */
 
 #ifdef FORCE_STORED
     if (buf != (char*)0) { /* force stored block */
@@ -883,29 +872,33 @@ ulg zlib_tr_flush_block(
 #ifdef FORCE_STATIC
     } else if (static_lenb >= 0) { /* force static trees */
 #else
-    } else if (static_lenb == opt_lenb) {
+    } else if (s->strategy == Z_FIXED || static_lenb == opt_lenb) {
 #endif
         send_bits(s, (STATIC_TREES<<1)+eof, 3);
         compress_block(s, (ct_data *)static_ltree, (ct_data *)static_dtree);
+#ifdef DEBUG_ZLIB
         s->compressed_len += 3 + s->static_len;
+#endif
     } else {
         send_bits(s, (DYN_TREES<<1)+eof, 3);
         send_all_trees(s, s->l_desc.max_code+1, s->d_desc.max_code+1,
                        max_blindex+1);
         compress_block(s, (ct_data *)s->dyn_ltree, (ct_data *)s->dyn_dtree);
+#ifdef DEBUG_ZLIB
         s->compressed_len += 3 + s->opt_len;
+#endif
     }
     Assert (s->compressed_len == s->bits_sent, "bad compressed size");
     init_block(s);
 
     if (eof) {
         bi_windup(s);
+#ifdef DEBUG_ZLIB
         s->compressed_len += 7;  /* align on byte boundary */
+#endif
     }
     Tracev((stderr,"\ncomprlen %lu(%lu) ", s->compressed_len>>3,
            s->compressed_len-7*eof));
-
-    return s->compressed_len >> 3;
 }
 
 /* ===========================================================================
@@ -913,9 +906,9 @@ ulg zlib_tr_flush_block(
  * the current block must be flushed.
  */
 int zlib_tr_tally(
-	deflate_state *s,
-	unsigned dist,  /* distance of matched string */
-	unsigned lc     /* match length-MIN_MATCH or unmatched char (if dist==0) */
+        deflate_state *s,
+        unsigned dist,  /* distance of matched string */
+        unsigned lc     /* match length-MIN_MATCH or unmatched char (if dist==0) */
 )
 {
     s->d_buf[s->last_lit] = (ush)dist;
@@ -962,9 +955,9 @@ int zlib_tr_tally(
  * Send the block data compressed using the given Huffman trees
  */
 static void compress_block(
-	deflate_state *s,
-	ct_data *ltree, /* literal tree */
-	ct_data *dtree  /* distance tree */
+        deflate_state *s,
+        ct_data *ltree, /* literal tree */
+        ct_data *dtree  /* distance tree */
 )
 {
     unsigned dist;      /* distance of matched string */
@@ -1001,7 +994,8 @@ static void compress_block(
         } /* literal or match pair ? */
 
         /* Check that the overlay between pending_buf and d_buf+l_buf is ok: */
-        Assert(s->pending < s->lit_bufsize + 2*lx, "pendingBuf overflow");
+        Assert((uInt)(s->pending) < s->lit_bufsize + 2*lx,
+               "pendingBuf overflow");
 
     } while (lx < s->last_lit);
 
@@ -1010,22 +1004,25 @@ static void compress_block(
 }
 
 /* ===========================================================================
- * Set the data type to ASCII or BINARY, using a crude approximation:
- * binary if more than 20% of the bytes are <= 6 or >= 128, ascii otherwise.
- * IN assertion: the fields freq of dyn_ltree are set and the total of all
- * frequencies does not exceed 64K (to fit in an int on 16 bit machines).
+ * Set the data type to BINARY or TEXT, using a crude approximation:
+ * set it to Z_TEXT if all symbols are either printable characters (33 to 255)
+ * or white spaces (9 to 13, or 32); or set it to Z_BINARY otherwise.
+ * IN assertion: the fields Freq of dyn_ltree are set.
  */
 static void set_data_type(
-	deflate_state *s
+        deflate_state *s
 )
 {
-    int n = 0;
-    unsigned ascii_freq = 0;
-    unsigned bin_freq = 0;
-    while (n < 7)        bin_freq += s->dyn_ltree[n++].Freq;
-    while (n < 128)    ascii_freq += s->dyn_ltree[n++].Freq;
-    while (n < LITERALS) bin_freq += s->dyn_ltree[n++].Freq;
-    s->data_type = (Byte)(bin_freq > (ascii_freq >> 2) ? Z_BINARY : Z_ASCII);
+    int n;
+
+    for (n = 0; n < 9; n++)
+        if (s->dyn_ltree[n].Freq != 0)
+            break;
+    if (n == 9)
+        for (n = 14; n < 32; n++)
+            if (s->dyn_ltree[n].Freq != 0)
+                break;
+    s->strm->data_type = (n == 32) ? Z_TEXT : Z_BINARY;
 }
 
 /* ===========================================================================
@@ -1033,17 +1030,17 @@ static void set_data_type(
  * one's complement if requested.
  */
 static void copy_block(
-	deflate_state *s,
-	char    *buf,     /* the input data */
-	unsigned len,     /* its length */
-	int      header   /* true if block header must be written */
+        deflate_state *s,
+        char    *buf,     /* the input data */
+        unsigned len,     /* its length */
+        int      header   /* true if block header must be written */
 )
 {
     bi_windup(s);        /* align on byte boundary */
     s->last_eob_len = 8; /* enough lookahead for inflate */
 
     if (header) {
-        put_short(s, (ush)len);   
+        put_short(s, (ush)len);
         put_short(s, (ush)~len);
 #ifdef DEBUG_ZLIB
         s->bits_sent += 2*16;

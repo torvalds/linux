@@ -491,10 +491,9 @@ static int pmif_spmi_write_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
 	return 0;
 }
 
-static void mtk_spmi_handle_chained_irq(struct irq_desc *desc)
+static irqreturn_t mtk_spmi_irq_thread(int irq, void *data)
 {
-	struct pmif_bus *pbus = irq_desc_get_handler_data(desc);
-	struct irq_chip *chip = irq_desc_get_chip(desc);
+	struct pmif_bus *pbus = data;
 	struct pmif *arb = to_mtk_pmif(pbus->ctrl);
 	u8 regidx_min, regidx_max;
 	bool irq_handled = false;
@@ -506,31 +505,35 @@ static void mtk_spmi_handle_chained_irq(struct irq_desc *desc)
 	regidx_max = pbus->irq_max_sid / 4;
 	regidx_max += SPMI_SLV_3_0_EINT;
 
-	chained_irq_enter(chip, desc);
-
 	for (i = regidx_min; i <= regidx_max; i++) {
 		u32 val = mtk_spmi_readl(arb, pbus, i);
 
 		while (val) {
+			unsigned int virq;
 			u8 bit = __ffs(val);
-			u8 bank = bit / 7;
+			u8 bank = bit / 8;
 			u8 sid = ((i - SPMI_SLV_3_0_EINT) * 4) + bank;
+			u32 bank_mask = PMIF_RCS_IRQ_MASK << (8 * bank);
 
-			val &= ~(PMIF_RCS_IRQ_MASK << (8 * bank));
+			val &= ~bank_mask;
 
-			/* Check if IRQs for this SID are enabled */
-			if (!(pbus->irq_en & BIT(sid)))
+			virq = irq_find_mapping(pbus->dom, sid);
+
+			/*
+			 * Check if IRQs for this SID are enabled and mapped; if not,
+			 * mask the unhandled SIDs to avoid interrupt storms.
+			 */
+			if (!virq || !(pbus->irq_en & BIT(sid))) {
+				mtk_spmi_writel(arb, pbus, bank_mask, i);
 				continue;
+			}
 
-			generic_handle_domain_irq_safe(pbus->dom, sid);
+			handle_nested_irq(virq);
 			irq_handled = true;
 		}
 	}
 
-	if (!irq_handled)
-		handle_bad_irq(desc);
-
-	chained_irq_exit(chip, desc);
+	return irq_handled ? IRQ_HANDLED : IRQ_NONE;
 }
 
 static void mtk_spmi_rcs_irq_eoi(struct irq_data *d)
@@ -632,7 +635,9 @@ static int mtk_spmi_rcs_irq_alloc(struct irq_domain *d, unsigned int virq,
 		irq_set_lockdep_class(virq, &mtk_spmi_rcs_irqlock_class,
 				      &mtk_spmi_rcs_irqreq_class);
 		irq_domain_set_info(d, virq, hwirq, &mtk_spmi_rcs_irq_chip,
-				    pbus, handle_level_irq, NULL, NULL);
+				    pbus, handle_simple_irq, NULL, NULL);
+		irq_set_parent(virq, pbus->irq);
+		irq_set_nested_thread(virq, true);
 	}
 
 	return 0;
@@ -698,8 +703,8 @@ static void mtk_spmi_irq_remove(struct pmif_bus *pbus)
 	if (!pbus->dom)
 		return;
 
-	irq_set_chained_handler_and_data(pbus->irq, NULL, NULL);
 	irq_domain_remove(pbus->dom);
+	irq_dispose_mapping(pbus->irq);
 }
 
 static int mtk_spmi_bus_probe(struct platform_device *pdev,
@@ -708,6 +713,7 @@ static int mtk_spmi_bus_probe(struct platform_device *pdev,
 			      struct pmif_bus *pbus)
 {
 	struct spmi_controller *ctrl;
+	struct pmif_bus *bus_slot = pbus;
 	int err, idx, bus_id, i;
 
 	if (pdata->num_spmi_buses > 1)
@@ -773,13 +779,19 @@ static int mtk_spmi_bus_probe(struct platform_device *pdev,
 
 	raw_spin_lock_init(&pbus->lock);
 
+	if (pbus->dom) {
+		err = devm_request_threaded_irq(&pdev->dev, pbus->irq,
+						NULL, mtk_spmi_irq_thread,
+						IRQF_ONESHOT, dev_name(&ctrl->dev), pbus);
+		if (err)
+			goto err_remove_irq;
+	}
+
 	err = spmi_controller_add(ctrl);
 	if (err)
 		goto err_remove_irq;
 
-	if (pbus->dom)
-		irq_set_chained_handler_and_data(pbus->irq, mtk_spmi_handle_chained_irq, pbus);
-
+	bus_slot->ctrl = ctrl;
 	return 0;
 
 err_remove_irq:
@@ -811,6 +823,14 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, arb);
 
+	/* The slave devices may already be accessed while adding the buses */
+	chan_offset = PMIF_CHAN_OFFSET * arb->data->soc_chan;
+	arb->chan.ch_sta = PMIF_SWINF_0_STA + chan_offset;
+	arb->chan.wdata = PMIF_SWINF_0_WDATA_31_0 + chan_offset;
+	arb->chan.rdata = PMIF_SWINF_0_RDATA_31_0 + chan_offset;
+	arb->chan.ch_send = PMIF_SWINF_0_ACC + chan_offset;
+	arb->chan.ch_rdy = PMIF_SWINF_0_VLD_CLR + chan_offset;
+
 	if (!arb->data->num_spmi_buses) {
 		ret = mtk_spmi_bus_probe(pdev, node, arb->data, &arb->bus[cur_bus]);
 		if (ret)
@@ -828,13 +848,6 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 		}
 	}
 
-	chan_offset = PMIF_CHAN_OFFSET * arb->data->soc_chan;
-	arb->chan.ch_sta = PMIF_SWINF_0_STA + chan_offset;
-	arb->chan.wdata = PMIF_SWINF_0_WDATA_31_0 + chan_offset;
-	arb->chan.rdata = PMIF_SWINF_0_RDATA_31_0 + chan_offset;
-	arb->chan.ch_send = PMIF_SWINF_0_ACC + chan_offset;
-	arb->chan.ch_rdy = PMIF_SWINF_0_VLD_CLR + chan_offset;
-
 	return 0;
 }
 
@@ -849,6 +862,7 @@ static void mtk_spmi_remove(struct platform_device *pdev)
 		if (!pbus->ctrl)
 			continue;
 
+		pbus = spmi_controller_get_drvdata(pbus->ctrl);
 		mtk_spmi_irq_remove(pbus);
 		spmi_controller_remove(pbus->ctrl);
 		clk_bulk_disable_unprepare(pbus->nclks, pbus->clks);

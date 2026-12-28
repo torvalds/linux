@@ -628,7 +628,8 @@ static irqreturn_t smi330_trigger_handler(int irq, void *p)
 	if (ret)
 		goto out;
 
-	iio_push_to_buffers_with_timestamp(indio_dev, data->buf, pf->timestamp);
+	iio_push_to_buffers_with_ts(indio_dev, data->buf, sizeof(data->buf),
+				    pf->timestamp);
 
 out:
 	iio_trigger_notify_done(indio_dev->trig);
@@ -887,8 +888,7 @@ int smi330_core_probe(struct device *dev, struct regmap *regmap)
 			return dev_err_probe(dev, ret,
 					     "IIO register trigger failed\n");
 
-		/* Set default operation mode to data ready. */
-		indio_dev->trig = iio_trigger_get(data->trig);
+		indio_dev->default_trigger = data->trig;
 	}
 
 	ret = devm_iio_triggered_buffer_setup(dev, indio_dev,

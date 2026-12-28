@@ -26,8 +26,6 @@
 #include <linux/iio/triggered_buffer.h>
 #include <linux/iio/adc/ad_sigma_delta.h>
 
-#include <linux/platform_data/ad7791.h>
-
 #define AD7791_REG_COMM			0x0 /* For writes */
 #define AD7791_REG_STATUS		0x0 /* For reads */
 #define AD7791_REG_MODE			0x1
@@ -376,28 +374,11 @@ static const struct iio_info ad7791_no_filter_info = {
 	.validate_trigger = ad_sd_validate_trigger,
 };
 
-static int ad7791_setup(struct ad7791_state *st,
-			const struct ad7791_platform_data *pdata)
+static void ad7791_setup(struct ad7791_state *st)
 {
 	/* Set to poweron-reset default values */
 	st->mode = AD7791_MODE_BUFFER;
 	st->filter = AD7791_FILTER_RATE_16_6;
-
-	if (!pdata)
-		return 0;
-
-	if ((st->info->flags & AD7791_FLAG_HAS_BUFFER) && !pdata->buffered)
-		st->mode &= ~AD7791_MODE_BUFFER;
-
-	if ((st->info->flags & AD7791_FLAG_HAS_BURNOUT) &&
-		pdata->burnout_current)
-		st->mode |= AD7791_MODE_BURNOUT;
-
-	if ((st->info->flags & AD7791_FLAG_HAS_UNIPOLAR) && pdata->unipolar)
-		st->mode |= AD7791_MODE_UNIPOLAR;
-
-	return ad_sd_write_reg(&st->sd, AD7791_REG_MODE, sizeof(st->mode),
-		st->mode);
 }
 
 static void ad7791_reg_disable(void *reg)
@@ -408,7 +389,6 @@ static void ad7791_reg_disable(void *reg)
 static int ad7791_probe(struct spi_device *spi)
 {
 	struct device *dev = &spi->dev;
-	const struct ad7791_platform_data *pdata = dev_get_platdata(dev);
 	struct iio_dev *indio_dev;
 	struct ad7791_state *st;
 	int ret;
@@ -452,9 +432,7 @@ static int ad7791_probe(struct spi_device *spi)
 	if (ret)
 		return ret;
 
-	ret = ad7791_setup(st, pdata);
-	if (ret)
-		return ret;
+	ad7791_setup(st);
 
 	return devm_iio_device_register(dev, indio_dev);
 }

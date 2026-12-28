@@ -6,14 +6,17 @@
  * Copyright (C) 2020 Analog Devices, Inc.
  */
 
+#include <linux/array_size.h>
 #include <linux/bitfield.h>
 #include <linux/bitops.h>
 #include <linux/cleanup.h>
 #include <linux/delay.h>
 #include <linux/device.h>
-#include <linux/kernel.h>
+#include <linux/errno.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/spi/spi.h>
+#include <linux/types.h>
 
 #include <linux/iio/buffer.h>
 #include <linux/iio/iio.h>
@@ -72,7 +75,6 @@ struct adxrs290_state {
 	enum adxrs290_mode	mode;
 	unsigned int		lpf_3db_freq_idx;
 	unsigned int		hpf_3db_freq_idx;
-	struct iio_trigger      *dready_trig;
 	/* Ensure correct alignment of timestamp when present */
 	struct {
 		s16 channels[3];
@@ -566,6 +568,7 @@ static const struct iio_info adxrs290_info = {
 static int adxrs290_probe_trigger(struct iio_dev *indio_dev)
 {
 	struct adxrs290_state *st = iio_priv(indio_dev);
+	struct iio_trigger *trig;
 	int ret;
 
 	if (!st->spi->irq) {
@@ -573,28 +576,27 @@ static int adxrs290_probe_trigger(struct iio_dev *indio_dev)
 		return 0;
 	}
 
-	st->dready_trig = devm_iio_trigger_alloc(&st->spi->dev, "%s-dev%d",
-						 indio_dev->name,
-						 iio_device_id(indio_dev));
-	if (!st->dready_trig)
+	trig = devm_iio_trigger_alloc(&st->spi->dev, "%s-dev%d", indio_dev->name,
+				      iio_device_id(indio_dev));
+	if (!trig)
 		return -ENOMEM;
 
-	st->dready_trig->ops = &adxrs290_trigger_ops;
-	iio_trigger_set_drvdata(st->dready_trig, indio_dev);
+	trig->ops = &adxrs290_trigger_ops;
+	iio_trigger_set_drvdata(trig, indio_dev);
 
 	ret = devm_request_irq(&st->spi->dev, st->spi->irq,
 			       &iio_trigger_generic_data_rdy_poll,
-			       IRQF_NO_THREAD, "adxrs290_irq", st->dready_trig);
+			       IRQF_NO_THREAD, "adxrs290_irq", trig);
 	if (ret)
 		return ret;
 
-	ret = devm_iio_trigger_register(&st->spi->dev, st->dready_trig);
+	ret = devm_iio_trigger_register(&st->spi->dev, trig);
 	if (ret) {
 		dev_err(&st->spi->dev, "iio trigger register failed\n");
 		return ret;
 	}
 
-	indio_dev->trig = iio_trigger_get(st->dready_trig);
+	indio_dev->default_trigger = trig;
 
 	return 0;
 }
@@ -622,21 +624,27 @@ static int adxrs290_probe(struct spi_device *spi)
 
 	mutex_init(&st->lock);
 
-	val = spi_w8r8(spi, ADXRS290_READ_REG(ADXRS290_REG_ADI_ID));
-	if (val != ADXRS290_ADI_ID) {
-		dev_err(&spi->dev, "Wrong ADI ID 0x%02x\n", val);
+	ret = spi_w8r8(spi, ADXRS290_READ_REG(ADXRS290_REG_ADI_ID));
+	if (ret < 0)
+		return dev_err_probe(&spi->dev, ret, "failed to read ADI ID\n");
+	if (ret != ADXRS290_ADI_ID) {
+		dev_info(&spi->dev, "Wrong ADI ID 0x%02x\n", ret);
 		return -ENODEV;
 	}
 
-	val = spi_w8r8(spi, ADXRS290_READ_REG(ADXRS290_REG_MEMS_ID));
-	if (val != ADXRS290_MEMS_ID) {
-		dev_err(&spi->dev, "Wrong MEMS ID 0x%02x\n", val);
+	ret = spi_w8r8(spi, ADXRS290_READ_REG(ADXRS290_REG_MEMS_ID));
+	if (ret < 0)
+		return dev_err_probe(&spi->dev, ret, "failed to read MEMS ID\n");
+	if (ret != ADXRS290_MEMS_ID) {
+		dev_info(&spi->dev, "Wrong MEMS ID 0x%02x\n", ret);
 		return -ENODEV;
 	}
 
-	val = spi_w8r8(spi, ADXRS290_READ_REG(ADXRS290_REG_DEV_ID));
-	if (val != ADXRS290_DEV_ID) {
-		dev_err(&spi->dev, "Wrong DEV ID 0x%02x\n", val);
+	ret = spi_w8r8(spi, ADXRS290_READ_REG(ADXRS290_REG_DEV_ID));
+	if (ret < 0)
+		return dev_err_probe(&spi->dev, ret, "failed to read DEV ID\n");
+	if (ret != ADXRS290_DEV_ID) {
+		dev_info(&spi->dev, "Wrong DEV ID 0x%02x\n", ret);
 		return -ENODEV;
 	}
 

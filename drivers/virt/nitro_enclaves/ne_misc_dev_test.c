@@ -141,8 +141,30 @@ static void ne_misc_dev_test_merge_phys_contig_memory_regions(struct kunit *test
 	kunit_kfree(test, phys_contig_mem_regions.regions);
 }
 
+static void ne_misc_dev_test_contig_charge(struct kunit *test)
+{
+	unsigned long limit = rlimit(RLIMIT_MEMLOCK) >> PAGE_SHIFT;
+	struct user_struct user = {};
+
+	if (!limit)
+		kunit_skip(test, "RLIMIT_MEMLOCK is below one page");
+
+	KUNIT_EXPECT_EQ(test, ne_contig_charge(&user, limit), 0);
+	KUNIT_EXPECT_EQ(test, atomic_long_read(&user.locked_vm), (long)limit);
+
+	KUNIT_EXPECT_EQ(test, ne_contig_charge(&user, 1), -ENOMEM);
+	KUNIT_EXPECT_EQ(test, atomic_long_read(&user.locked_vm), (long)limit);
+
+	atomic_long_set(&user.locked_vm, 0);
+
+	KUNIT_EXPECT_EQ(test, ne_contig_charge(&user, limit + 1), -ENOMEM);
+	KUNIT_EXPECT_EQ(test, ne_contig_charge(&user, ULONG_MAX), -ENOMEM);
+	KUNIT_EXPECT_EQ(test, atomic_long_read(&user.locked_vm), 0L);
+}
+
 static struct kunit_case ne_misc_dev_test_cases[] = {
 	KUNIT_CASE(ne_misc_dev_test_merge_phys_contig_memory_regions),
+	KUNIT_CASE(ne_misc_dev_test_contig_charge),
 	{}
 };
 

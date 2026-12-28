@@ -43,6 +43,9 @@ static const uuid_le mei_nfc_info_guid = MEI_UUID_NFC_INFO;
 #define MEI_UUID_PAVP UUID_LE(0xfbf6fcf1, 0x96cf, 0x4e2e, 0xA6, \
 			      0xa6, 0x1b, 0xab, 0x8c, 0xbe, 0x36, 0xb1)
 
+#define MEI_UUID_WLAN UUID_LE(0x13280904, 0x7792, 0x4fcb, \
+			      0xa1, 0xaa, 0x5e, 0x70, 0xcb, 0xb1, 0xe8, 0x65)
+
 #define MEI_UUID_ANY NULL_UUID_LE
 
 /**
@@ -281,6 +284,9 @@ static void mei_gsc_mkhi_fix_ver(struct mei_cl_device *cldev)
 		/* we go to reset after that */
 		goto out;
 	}
+
+	if (cldev->bus->fw_ver_received)
+		goto out;
 
 	ret = mei_fwver(cldev);
 	if (ret < 0)
@@ -549,6 +555,16 @@ static void pxp_is_ready(struct mei_cl_device *cldev)
 	}
 }
 
+/**
+ * keep_on_reset - set keep on reset
+ *
+ * @cldev: me clients device
+ */
+static void keep_on_reset(struct mei_cl_device *cldev)
+{
+	cldev->keep_on_reset = 1;
+}
+
 #define MEI_FIXUP(_uuid, _hook) { _uuid, _hook }
 
 static struct mei_fixup {
@@ -566,6 +582,7 @@ static struct mei_fixup {
 	MEI_FIXUP(MEI_UUID_HDCP, whitelist),
 	MEI_FIXUP(MEI_UUID_ANY, vt_support),
 	MEI_FIXUP(MEI_UUID_PAVP, pxp_is_ready),
+	MEI_FIXUP(MEI_UUID_WLAN, keep_on_reset),
 };
 
 /**

@@ -1339,9 +1339,6 @@ static int extcon_rtk_type_c_probe(struct platform_device *pdev)
 		goto err;
 	}
 
-	ret = devm_request_irq(dev, type_c->irq, type_c_detect_irq,
-			       IRQF_SHARED, "type_c_detect", type_c);
-
 	spin_lock_init(&type_c->lock);
 
 	type_c->rd_ctrl_gpio_desc = NULL;
@@ -1381,6 +1378,13 @@ static int extcon_rtk_type_c_probe(struct platform_device *pdev)
 	}
 
 	INIT_DELAYED_WORK(&type_c->delayed_work, host_device_switch);
+
+	ret = devm_request_irq(dev, type_c->irq, type_c_detect_irq,
+			       IRQF_SHARED, "type_c_detect", type_c);
+	if (ret) {
+		dev_err(dev, "Failed to request IRQ %d: %d\n", type_c->irq, ret);
+		goto err;
+	}
 
 	ret = extcon_rtk_type_c_init(type_c);
 	if (ret) {
@@ -1436,7 +1440,7 @@ static void extcon_rtk_type_c_remove(struct platform_device *pdev)
 		gpiod_put(type_c->rd_ctrl_gpio_desc);
 	type_c->rd_ctrl_gpio_desc = NULL;
 
-	free_irq(type_c->irq, type_c);
+	devm_free_irq(dev, type_c->irq, type_c);
 }
 
 static const struct type_c_cfg rtd1295_type_c_cfg = {

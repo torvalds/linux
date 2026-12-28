@@ -1868,12 +1868,13 @@ EXPORT_SYMBOL_GPL(mei_me_get_cfg);
  *
  * @parent: device associated with physical device (pci/platform)
  * @cfg: per device generation config
- * @slow_fw: configure longer timeouts as FW is slow
+ * @timeouts: device timeouts, or NULL for the defaults
  *
  * Return: The mei_device pointer on success, NULL on failure.
  */
 struct mei_device *mei_me_dev_init(struct device *parent,
-				   const struct mei_cfg *cfg, bool slow_fw)
+				   const struct mei_cfg *cfg,
+				   const struct mei_dev_timeouts *timeouts)
 {
 	struct mei_device *dev;
 	struct mei_me_hw *hw;
@@ -1888,7 +1889,7 @@ struct mei_device *mei_me_dev_init(struct device *parent,
 	for (i = 0; i < DMA_DSCR_NUM; i++)
 		dev->dr_dscr[i].size = cfg->dma_size[i];
 
-	mei_device_init(dev, parent, slow_fw, &mei_me_hw_ops);
+	mei_device_init(dev, parent, timeouts, &mei_me_hw_ops);
 	hw->cfg = cfg;
 
 	dev->fw_f_fw_ver_supported = cfg->fw_ver_supported;

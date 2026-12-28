@@ -160,8 +160,20 @@ static int tsl4531_check_id(struct i2c_client *client)
 	}
 }
 
+static int tsl4531_powerdown(struct i2c_client *client)
+{
+	return i2c_smbus_write_byte_data(client, TSL4531_CONTROL,
+		TSL4531_MODE_POWERDOWN);
+}
+
+static void tsl4531_powerdown_action(void *client)
+{
+	tsl4531_powerdown(client);
+}
+
 static int tsl4531_probe(struct i2c_client *client)
 {
+	struct device *dev = &client->dev;
 	struct tsl4531_data *data;
 	struct iio_dev *indio_dev;
 	int ret;
@@ -171,7 +183,6 @@ static int tsl4531_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	data = iio_priv(indio_dev);
-	i2c_set_clientdata(client, indio_dev);
 	data->client = client;
 	mutex_init(&data->lock);
 
@@ -186,6 +197,10 @@ static int tsl4531_probe(struct i2c_client *client)
 	if (ret < 0)
 		return ret;
 
+	ret = devm_add_action_or_reset(dev, tsl4531_powerdown_action, client);
+	if (ret)
+		return ret;
+
 	ret = i2c_smbus_write_byte_data(data->client, TSL4531_CONFIG,
 		TSL4531_TCNTRL_400MS);
 	if (ret < 0)
@@ -197,19 +212,7 @@ static int tsl4531_probe(struct i2c_client *client)
 	indio_dev->name = TSL4531_DRV_NAME;
 	indio_dev->modes = INDIO_DIRECT_MODE;
 
-	return iio_device_register(indio_dev);
-}
-
-static int tsl4531_powerdown(struct i2c_client *client)
-{
-	return i2c_smbus_write_byte_data(client, TSL4531_CONTROL,
-		TSL4531_MODE_POWERDOWN);
-}
-
-static void tsl4531_remove(struct i2c_client *client)
-{
-	iio_device_unregister(i2c_get_clientdata(client));
-	tsl4531_powerdown(client);
+	return devm_iio_device_register(dev, indio_dev);
 }
 
 static int tsl4531_suspend(struct device *dev)
@@ -238,7 +241,6 @@ static struct i2c_driver tsl4531_driver = {
 		.pm	= pm_sleep_ptr(&tsl4531_pm_ops),
 	},
 	.probe = tsl4531_probe,
-	.remove = tsl4531_remove,
 	.id_table = tsl4531_id,
 };
 

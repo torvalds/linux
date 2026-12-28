@@ -241,10 +241,7 @@ static const struct iio_chan_spec sx9324_channels[] = {
  * Each entry contains the integer part (val) and the fractional part, in micro
  * seconds. It conforms to the IIO output IIO_VAL_INT_PLUS_MICRO.
  */
-static const struct {
-	int val;
-	int val2;
-} sx9324_samp_freq_table[] = {
+static const int sx9324_samp_freq_table[][2] = {
 	{ 1000, 0 },  /* 00000: Min (no idle time) */
 	{ 500, 0 },  /* 00001: 2 ms */
 	{ 250, 0 },  /* 00010: 4 ms */
@@ -404,13 +401,11 @@ static int sx9324_read_gain(struct sx_common_data *data,
 		return ret;
 
 	regval = FIELD_GET(SX9324_REG_PROX_CTRL0_GAIN_MASK, regval);
-	if (regval)
-		regval--;
-	else if (regval == SX9324_REG_PROX_CTRL0_GAIN_RSVD ||
-		 regval > SX9324_REG_PROX_CTRL0_GAIN_8)
+	if (regval == SX9324_REG_PROX_CTRL0_GAIN_RSVD ||
+	    regval > SX9324_REG_PROX_CTRL0_GAIN_8)
 		return -EINVAL;
 
-	*val = 1 << regval;
+	*val = 1 << (regval - 1);
 
 	return IIO_VAL_INT;
 }
@@ -426,8 +421,8 @@ static int sx9324_read_samp_freq(struct sx_common_data *data,
 		return ret;
 
 	regval = FIELD_GET(SX9324_REG_GNRL_CTRL0_SCANPERIOD_MASK, regval);
-	*val = sx9324_samp_freq_table[regval].val;
-	*val2 = sx9324_samp_freq_table[regval].val2;
+	*val = sx9324_samp_freq_table[regval][0];
+	*val2 = sx9324_samp_freq_table[regval][1];
 
 	return IIO_VAL_INT_PLUS_MICRO;
 }
@@ -480,7 +475,7 @@ static int sx9324_read_avail(struct iio_dev *indio_dev,
 	case IIO_CHAN_INFO_SAMP_FREQ:
 		*type = IIO_VAL_INT_PLUS_MICRO;
 		*length = ARRAY_SIZE(sx9324_samp_freq_table) * 2;
-		*vals = (int *)sx9324_samp_freq_table;
+		*vals = (const int *)sx9324_samp_freq_table;
 		return IIO_AVAIL_LIST;
 	default:
 		return -EINVAL;
@@ -493,8 +488,8 @@ static int sx9324_set_samp_freq(struct sx_common_data *data,
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(sx9324_samp_freq_table); i++)
-		if (val == sx9324_samp_freq_table[i].val &&
-		    val2 == sx9324_samp_freq_table[i].val2)
+		if (val == sx9324_samp_freq_table[i][0] &&
+		    val2 == sx9324_samp_freq_table[i][1])
 			break;
 
 	if (i == ARRAY_SIZE(sx9324_samp_freq_table))
@@ -624,15 +619,21 @@ static int sx9324_read_event_val(struct iio_dev *indio_dev,
 static int sx9324_write_thresh(struct sx_common_data *data,
 			       const struct iio_chan_spec *chan, int _val)
 {
-	unsigned int reg, val = _val;
+	unsigned int reg, val;
 
-	reg = SX9324_REG_PROX_CTRL6 + chan->channel / 2;
+	if (_val < 0)
+		return -EINVAL;
 
-	if (val >= 1)
-		val = int_sqrt(2 * val);
+	val = _val;
+
+	/* Inverse of read_thresh(), so that writing back a read value is a no-op */
+	if (val > 1)
+		val = int_sqrt(2 * val + 1);
 
 	if (val > 0xff)
 		return -EINVAL;
+
+	reg = SX9324_REG_PROX_CTRL6 + chan->channel / 2;
 
 	guard(mutex)(&data->mutex);
 
@@ -642,8 +643,13 @@ static int sx9324_write_thresh(struct sx_common_data *data,
 static int sx9324_write_hysteresis(struct sx_common_data *data,
 				   const struct iio_chan_spec *chan, int _val)
 {
-	unsigned int hyst, val = _val;
+	unsigned int hyst, val;
 	int ret, pthresh;
+
+	if (_val < 0)
+		return -EINVAL;
+
+	val = _val;
 
 	ret = sx9324_read_thresh(data, chan, &pthresh);
 	if (ret < 0)
@@ -713,6 +719,10 @@ static int sx9324_write_event_val(struct iio_dev *indio_dev,
 
 	if (chan->type != IIO_PROXIMITY)
 		return -EINVAL;
+
+	/* All event values are integers */
+	if (val2 != 0)
+		return -ERANGE;
 
 	switch (info) {
 	case IIO_EV_INFO_VALUE:
@@ -1091,15 +1101,13 @@ static int sx9324_probe(struct i2c_client *client)
 	return sx_common_probe(client, &sx9324_chip_info, &sx9324_regmap_config);
 }
 
-static int sx9324_suspend(struct device *dev)
+static int sx9324_sleep(struct sx_common_data *data)
 {
-	struct sx_common_data *data = iio_priv(dev_get_drvdata(dev));
 	unsigned int regval;
 	int ret;
 
-	disable_irq_nosync(data->client->irq);
-
 	guard(mutex)(&data->mutex);
+
 	ret = regmap_read(data->regmap, SX9324_REG_GNRL_CTRL1, &regval);
 	if (ret < 0)
 		return ret;
@@ -1107,25 +1115,42 @@ static int sx9324_suspend(struct device *dev)
 	data->suspend_ctrl =
 		FIELD_GET(SX9324_REG_GNRL_CTRL1_PHEN_MASK, regval);
 
-
 	/* Disable all phases, send the device to sleep. */
 	return regmap_write(data->regmap, SX9324_REG_GNRL_CTRL1, 0);
+}
+
+static int sx9324_suspend(struct device *dev)
+{
+	struct sx_common_data *data = iio_priv(dev_get_drvdata(dev));
+	int ret;
+
+	/*
+	 * Before taking the mutex, as disable_irq() waits for the threaded
+	 * handlers and they take it too.
+	 */
+	if (data->client->irq)
+		disable_irq(data->client->irq);
+
+	ret = sx9324_sleep(data);
+	/* Resume isn't called if suspend fails. */
+	if (ret && data->client->irq)
+		enable_irq(data->client->irq);
+
+	return ret;
 }
 
 static int sx9324_resume(struct device *dev)
 {
 	struct sx_common_data *data = iio_priv(dev_get_drvdata(dev));
 
-	scoped_guard(mutex, &data->mutex) {
-		int ret = regmap_write(data->regmap, SX9324_REG_GNRL_CTRL1,
-				       data->suspend_ctrl |
-				       SX9324_REG_GNRL_CTRL1_PAUSECTRL);
-		if (ret)
-			return ret;
-	}
+	if (data->client->irq)
+		enable_irq(data->client->irq);
 
-	enable_irq(data->client->irq);
-	return 0;
+	guard(mutex)(&data->mutex);
+
+	return regmap_write(data->regmap, SX9324_REG_GNRL_CTRL1,
+			    data->suspend_ctrl |
+			    SX9324_REG_GNRL_CTRL1_PAUSECTRL);
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(sx9324_pm_ops, sx9324_suspend, sx9324_resume);

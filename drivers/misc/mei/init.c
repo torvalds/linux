@@ -4,6 +4,7 @@
  * Intel Management Engine Interface (Intel MEI) Linux driver
  */
 
+#include <linux/cleanup.h>
 #include <linux/export.h>
 #include <linux/sched.h>
 #include <linux/wait.h>
@@ -89,16 +90,8 @@ void mei_cancel_work(struct mei_device *dev)
 }
 EXPORT_SYMBOL_GPL(mei_cancel_work);
 
-/**
- * mei_reset - resets host and fw.
- *
- * @dev: the device structure
- *
- * Return: 0 on success or < 0 if the reset hasn't succeeded
- */
-int mei_reset(struct mei_device *dev)
+static int __mei_reset(struct mei_device *dev, enum mei_dev_state state)
 {
-	enum mei_dev_state state = dev->dev_state;
 	bool interrupts_enabled;
 	int ret;
 
@@ -129,7 +122,6 @@ int mei_reset(struct mei_device *dev)
 
 	/* enter reset flow */
 	interrupts_enabled = state != MEI_DEV_POWER_DOWN;
-	mei_set_devstate(dev, MEI_DEV_RESETTING);
 
 	dev->reset_count++;
 	if (dev->reset_count > MEI_MAX_CONSEC_RESET) {
@@ -188,6 +180,21 @@ int mei_reset(struct mei_device *dev)
 	}
 
 	return 0;
+}
+
+/**
+ * mei_reset - resets host and fw.
+ *
+ * @dev: the device structure
+ *
+ * Return: 0 on success or < 0 if the reset hasn't succeeded
+ */
+int mei_reset(struct mei_device *dev)
+{
+	enum mei_dev_state state = dev->dev_state;
+
+	mei_set_devstate(dev, MEI_DEV_RESETTING);
+	return __mei_reset(dev, state);
 }
 EXPORT_SYMBOL_GPL(mei_reset);
 
@@ -257,18 +264,16 @@ int mei_restart(struct mei_device *dev)
 {
 	int err;
 
-	mutex_lock(&dev->device_lock);
+	scoped_guard(mutex, &dev->device_lock) {
+		mei_set_devstate(dev, MEI_DEV_POWER_UP);
+		dev->reset_count = 0;
 
-	mei_set_devstate(dev, MEI_DEV_POWER_UP);
-	dev->reset_count = 0;
+		err = mei_reset(dev);
 
-	err = mei_reset(dev);
-
-	mutex_unlock(&dev->device_lock);
-
-	if (err == -ENODEV || dev->dev_state == MEI_DEV_DISABLED) {
-		dev_err(&dev->dev, "device disabled = %d\n", err);
-		return -ENODEV;
+		if (err == -ENODEV || dev->dev_state == MEI_DEV_DISABLED) {
+			dev_err(&dev->dev, "device disabled = %d\n", err);
+			return -ENODEV;
+		}
 	}
 
 	/* try to start again */
@@ -284,20 +289,26 @@ static void mei_reset_work(struct work_struct *work)
 {
 	struct mei_device *dev =
 		container_of(work, struct mei_device,  reset_work);
+	enum mei_dev_state state;
 	int ret;
 
 	mei_clear_interrupts(dev);
 	mei_synchronize_irq(dev);
 
-	mutex_lock(&dev->device_lock);
+	scoped_guard(mutex, &dev->device_lock) {
+		state = dev->dev_state;
+		mei_set_devstate(dev, MEI_DEV_RESETTING);
+		mei_cl_all_disconnect(dev);
+	}
 
-	ret = mei_reset(dev);
+	mei_cl_bus_remove_devices_reset(dev);
 
-	mutex_unlock(&dev->device_lock);
-
-	if (dev->dev_state == MEI_DEV_DISABLED) {
-		dev_err(&dev->dev, "device disabled = %d\n", ret);
-		return;
+	scoped_guard(mutex, &dev->device_lock) {
+		ret = __mei_reset(dev, state);
+		if (dev->dev_state == MEI_DEV_DISABLED) {
+			dev_err(&dev->dev, "device disabled = %d\n", ret);
+			return;
+		}
 	}
 
 	/* retry reset in case of failure */
@@ -310,6 +321,10 @@ static void __mei_stop(struct mei_device *dev)
 	mutex_lock(&dev->device_lock);
 	mei_set_devstate(dev, MEI_DEV_POWERING_DOWN);
 	mutex_unlock(&dev->device_lock);
+
+	/* Cancel background work items (including bus rescan) before bus cleanup. */
+	mei_cancel_work(dev);
+
 	mei_cl_bus_remove_devices(dev);
 	mutex_lock(&dev->device_lock);
 	mei_set_devstate(dev, MEI_DEV_POWER_DOWN);
@@ -389,16 +404,35 @@ bool mei_write_is_idle(struct mei_device *dev)
 EXPORT_SYMBOL_GPL(mei_write_is_idle);
 
 /**
+ * mei_fill_default_timeouts - helper to fill the default timeouts into structure
+ *
+ * @timeouts: timeouts structure
+ */
+void mei_fill_default_timeouts(struct mei_dev_timeouts *timeouts)
+{
+	timeouts->hw_ready = mei_secs_to_jiffies(MEI_HW_READY_TIMEOUT);
+	timeouts->connect = MEI_CONNECT_TIMEOUT;
+	timeouts->client_init = MEI_CLIENTS_INIT_TIMEOUT;
+	timeouts->pgi = mei_secs_to_jiffies(MEI_PGI_TIMEOUT);
+	timeouts->d0i3 = mei_secs_to_jiffies(MEI_D0I3_TIMEOUT);
+	timeouts->cl_connect = mei_secs_to_jiffies(MEI_CL_CONNECT_TIMEOUT);
+	timeouts->hbm = mei_secs_to_jiffies(MEI_HBM_TIMEOUT);
+	timeouts->mkhi_recv = msecs_to_jiffies(MKHI_RCV_TIMEOUT);
+	timeouts->link_reset_wait = msecs_to_jiffies(MEI_LINK_RESET_WAIT_TIMEOUT_MSEC);
+}
+EXPORT_SYMBOL_GPL(mei_fill_default_timeouts);
+
+/**
  * mei_device_init - initialize mei_device structure
  *
  * @dev: the mei device
  * @parent: the parent device
- * @slow_fw: configure longer timeouts as FW is slow
+ * @timeouts: device timeouts, or NULL for the defaults
  * @hw_ops: hw operations
  */
 void mei_device_init(struct mei_device *dev,
 		     struct device *parent,
-		     bool slow_fw,
+		     const struct mei_dev_timeouts *timeouts,
 		     const struct mei_hw_ops *hw_ops)
 {
 	/* setup our list array */
@@ -441,20 +475,9 @@ void mei_device_init(struct mei_device *dev,
 	dev->ops      = hw_ops;
 	dev->parent   = parent;
 
-	dev->timeouts.hw_ready = mei_secs_to_jiffies(MEI_HW_READY_TIMEOUT);
-	dev->timeouts.connect = MEI_CONNECT_TIMEOUT;
-	dev->timeouts.client_init = MEI_CLIENTS_INIT_TIMEOUT;
-	dev->timeouts.pgi = mei_secs_to_jiffies(MEI_PGI_TIMEOUT);
-	dev->timeouts.d0i3 = mei_secs_to_jiffies(MEI_D0I3_TIMEOUT);
-	if (slow_fw) {
-		dev->timeouts.cl_connect = mei_secs_to_jiffies(MEI_CL_CONNECT_TIMEOUT_SLOW);
-		dev->timeouts.hbm = mei_secs_to_jiffies(MEI_HBM_TIMEOUT_SLOW);
-		dev->timeouts.mkhi_recv = msecs_to_jiffies(MKHI_RCV_TIMEOUT_SLOW);
-	} else {
-		dev->timeouts.cl_connect = mei_secs_to_jiffies(MEI_CL_CONNECT_TIMEOUT);
-		dev->timeouts.hbm = mei_secs_to_jiffies(MEI_HBM_TIMEOUT);
-		dev->timeouts.mkhi_recv = msecs_to_jiffies(MKHI_RCV_TIMEOUT);
-	}
-	dev->timeouts.link_reset_wait = msecs_to_jiffies(MEI_LINK_RESET_WAIT_TIMEOUT_MSEC);
+	if (timeouts)
+		dev->timeouts = *timeouts;
+	else
+		mei_fill_default_timeouts(&dev->timeouts);
 }
 EXPORT_SYMBOL_GPL(mei_device_init);
