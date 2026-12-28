@@ -642,7 +642,7 @@ static enum ci_role ci_get_role(struct ci_hdrc *ci)
 		} else {
 			/*
 			 * If the controller is not OTG capable, but support
-			 * role switch, the defalt role is gadget, and the
+			 * role switch, the default role is gadget, and the
 			 * user can switch it through debugfs.
 			 */
 			role = CI_ROLE_GADGET;
@@ -680,8 +680,8 @@ static int ci_get_platdata(struct device *dev,
 			/* no vbus regulator is needed */
 			platdata->reg_vbus = NULL;
 		} else if (IS_ERR(platdata->reg_vbus)) {
-			dev_err(dev, "Getting regulator error: %ld\n",
-				PTR_ERR(platdata->reg_vbus));
+			dev_err(dev, "Getting regulator error: %pe\n",
+				platdata->reg_vbus);
 			return PTR_ERR(platdata->reg_vbus);
 		}
 		/* Get TPL support */
@@ -942,10 +942,11 @@ EXPORT_SYMBOL_GPL(ci_hdrc_query_available_role);
 
 static inline void ci_role_destroy(struct ci_hdrc *ci)
 {
-	ci_hdrc_gadget_destroy(ci);
-	ci_hdrc_host_destroy(ci);
+	disable_work_sync(&ci->power_lost_work);
 	if (ci->is_otg && ci->roles[CI_ROLE_GADGET])
 		ci_hdrc_otg_destroy(ci);
+	ci_hdrc_gadget_destroy(ci);
+	ci_hdrc_host_destroy(ci);
 }
 
 static void ci_get_otg_capable(struct ci_hdrc *ci)
@@ -1171,19 +1172,7 @@ static int ci_hdrc_probe(struct platform_device *pdev)
 		}
 	}
 
-	if (device_property_read_bool(dev, "usb-role-switch")) {
-		ci_role_switch.set = ci_usb_role_switch_set;
-		ci_role_switch.get = ci_usb_role_switch_get;
-		ci_role_switch.allow_userspace_control = true;
-		ci_role_switch.fwnode = dev_fwnode(dev);
-		ci_role_switch.driver_data = ci;
-		ci->role_switch = usb_role_switch_register(dev,
-					&ci_role_switch);
-		if (IS_ERR(ci->role_switch)) {
-			ret = PTR_ERR(ci->role_switch);
-			goto deinit_otg;
-		}
-	}
+	ci->use_role_switch = device_property_read_bool(dev, "usb-role-switch");
 
 	ci->role = ci_get_role(ci);
 	if (!ci_otg_is_fsm_mode(ci)) {
@@ -1203,6 +1192,21 @@ static int ci_hdrc_probe(struct platform_device *pdev)
 			ci->platdata->name, ci);
 	if (ret)
 		goto stop;
+
+	if (ci->use_role_switch) {
+		ci_role_switch.set = ci_usb_role_switch_set;
+		ci_role_switch.get = ci_usb_role_switch_get;
+		ci_role_switch.allow_userspace_control = true;
+		ci_role_switch.fwnode = dev_fwnode(dev);
+		ci_role_switch.driver_data = ci;
+		ci->role_switch = usb_role_switch_register(dev,
+							   &ci_role_switch);
+		if (IS_ERR(ci->role_switch)) {
+			ret = PTR_ERR(ci->role_switch);
+			ci->role_switch = NULL;
+			goto stop;
+		}
+	}
 
 	ret = ci_extcon_register(ci);
 	if (ret)
@@ -1227,7 +1231,6 @@ static int ci_hdrc_probe(struct platform_device *pdev)
 stop:
 	if (ci->role_switch)
 		usb_role_switch_unregister(ci->role_switch);
-deinit_otg:
 	if (ci->is_otg && ci->roles[CI_ROLE_GADGET])
 		ci_hdrc_otg_destroy(ci);
 deinit_gadget:
@@ -1317,12 +1320,12 @@ static void ci_extcon_wakeup_int(struct ci_hdrc *ci)
 	cable_id = &ci->platdata->id_extcon;
 	cable_vbus = &ci->platdata->vbus_extcon;
 
-	if ((!IS_ERR(cable_id->edev) || ci->role_switch)
+	if ((!IS_ERR(cable_id->edev) || ci->use_role_switch)
 		&& ci->is_otg &&
 		(otgsc & OTGSC_IDIE) && (otgsc & OTGSC_IDIS))
 		ci_irq(ci);
 
-	if ((!IS_ERR(cable_vbus->edev) || ci->role_switch)
+	if ((!IS_ERR(cable_vbus->edev) || ci->use_role_switch)
 		&& ci->is_otg &&
 		(otgsc & OTGSC_BSVIE) && (otgsc & OTGSC_BSVIS))
 		ci_irq(ci);

@@ -1165,6 +1165,27 @@ int usb4_port_hotplug_enable(struct tb_port *port)
 }
 
 /**
+ * usb4_port_hotplug_disable() - Disables hotplug for a port
+ * @port: USB4 port to operate on
+ *
+ * The opposite of usb4_port_hotplug_enable().
+ *
+ * Return: %0 on success, negative errno otherwise.
+ */
+int usb4_port_hotplug_disable(struct tb_port *port)
+{
+	int ret;
+	u32 val;
+
+	ret = tb_port_read(port, &val, TB_CFG_PORT, ADP_CS_5, 1);
+	if (ret)
+		return ret;
+
+	val |= ADP_CS_5_DHP;
+	return tb_port_write(port, &val, TB_CFG_PORT, ADP_CS_5, 1);
+}
+
+/**
  * usb4_port_reset() - Issue downstream port reset
  * @port: USB4 port to reset
  *
@@ -1287,8 +1308,12 @@ static int usb4_set_xdomain_configured(struct tb_port *port, bool configured)
  */
 int usb4_port_configure_xdomain(struct tb_port *port, struct tb_xdomain *xd)
 {
+	int ret;
+
 	xd->link_usb4 = link_is_usb4(port);
-	return usb4_set_xdomain_configured(port, true);
+	ret = usb4_set_xdomain_configured(port, true);
+	tb_port_update_credits(port);
+	return ret;
 }
 
 /**
@@ -1300,6 +1325,7 @@ int usb4_port_configure_xdomain(struct tb_port *port, struct tb_xdomain *xd)
 void usb4_port_unconfigure_xdomain(struct tb_port *port)
 {
 	usb4_set_xdomain_configured(port, false);
+	tb_port_update_credits(port);
 }
 
 static int usb4_port_wait_for_bit(struct tb_port *port, u32 offset, u32 bit,

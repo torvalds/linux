@@ -27,14 +27,21 @@ description: |
 
   The Amlogic GXL, GXM & AXG SoCs doesn't embed an USB3 PHY.
 
+  The Amlogic S4 uses the G12A glue in front of an xHCI host controller
+  instead of a DWC3 core, with two USB2 PHYs and no USB3 PHY.
+
 properties:
   compatible:
-    enum:
-      - amlogic,meson-gxl-usb-ctrl
-      - amlogic,meson-gxm-usb-ctrl
-      - amlogic,meson-axg-usb-ctrl
-      - amlogic,meson-g12a-usb-ctrl
-      - amlogic,meson-a1-usb-ctrl
+    oneOf:
+      - enum:
+          - amlogic,meson-gxl-usb-ctrl
+          - amlogic,meson-gxm-usb-ctrl
+          - amlogic,meson-axg-usb-ctrl
+          - amlogic,meson-g12a-usb-ctrl
+          - amlogic,meson-a1-usb-ctrl
+      - items:
+          - const: amlogic,meson-s4-usb-ctrl
+          - const: amlogic,meson-g12a-usb-ctrl
 
   ranges: true
 
@@ -53,7 +60,7 @@ properties:
     maxItems: 3
 
   resets:
-    minItems: 1
+    maxItems: 1
 
   reg:
     maxItems: 1
@@ -82,6 +89,7 @@ patternProperties:
     oneOf:
       - $ref: dwc2.yaml#
       - $ref: snps,dwc3.yaml#
+      - $ref: generic-xhci.yaml#
 
 additionalProperties: false
 
@@ -102,8 +110,8 @@ allOf:
   - if:
       properties:
         compatible:
-          enum:
-            - amlogic,meson-g12a-usb-ctrl
+          contains:
+            const: amlogic,meson-g12a-usb-ctrl
 
     then:
       properties:

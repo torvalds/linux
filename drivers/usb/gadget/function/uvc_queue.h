@@ -41,6 +41,8 @@ struct uvc_buffer {
 	unsigned int bytesused;
 	/* req_payload_size: only used with isoc */
 	unsigned int req_payload_size;
+	u32 frame_serial;
+	bool transfer_error;
 };
 
 #define UVC_QUEUE_DISCONNECTED		(1 << 0)
@@ -51,6 +53,7 @@ struct uvc_video_queue {
 
 	unsigned int flags;
 	__u32 sequence;
+	u32 frame_serial;
 
 	unsigned int buf_used;
 

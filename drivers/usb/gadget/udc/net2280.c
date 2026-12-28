@@ -1938,7 +1938,7 @@ static void defect7374_disable_data_eps(struct net2280 *dev)
 	/*
 	 * For Defect 7374, disable data EPs (and more):
 	 *  - This phase undoes the earlier phase of the Defect 7374 workaround,
-	 *    returing ep regs back to normal.
+	 *    returning ep regs back to normal.
 	 */
 	struct net2280_ep *ep;
 	int i;
@@ -3580,6 +3580,7 @@ static void net2280_remove(struct pci_dev *pdev)
 
 	if (dev->added)
 		usb_del_gadget(&dev->gadget);
+	device_remove_file(&pdev->dev, &dev_attr_registers);
 
 	BUG_ON(dev->driver);
 
@@ -3607,7 +3608,6 @@ static void net2280_remove(struct pci_dev *pdev)
 				pci_resource_len(pdev, 0));
 	if (dev->enabled)
 		pci_disable_device(pdev);
-	device_remove_file(&pdev->dev, &dev_attr_registers);
 
 	ep_info(dev, "unbind\n");
 	usb_put_gadget(&dev->gadget);

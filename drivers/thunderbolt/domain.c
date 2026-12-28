@@ -78,6 +78,9 @@ static int tb_service_probe(struct device *dev)
 	struct tb_service *svc = tb_to_service(dev);
 	struct tb_service_driver *driver;
 
+	if (READ_ONCE(tb_service_parent(svc)->tb->removing))
+		return -ENODEV;
+
 	driver = container_of(dev->driver, struct tb_service_driver, driver);
 
 	return driver->probe(svc);
@@ -491,6 +494,29 @@ err_ctl_stop:
 	return ret;
 }
 
+static int unbind_service(struct device *dev, void *data)
+{
+	if (tb_is_service(dev))
+		device_release_driver(dev);
+	return 0;
+}
+
+static int unbind_services(struct device *dev, void *data)
+{
+	struct tb_xdomain *xd;
+	const struct tb *tb = data;
+
+	xd = tb_to_xdomain(dev);
+	if (xd && xd->tb == tb) {
+		scoped_guard(mutex, &xd->lock)
+			xd->removing = true;
+		cancel_work_sync(&xd->services_work);
+		device_for_each_child_reverse(&xd->dev, NULL, unbind_service);
+	}
+
+	return 0;
+}
+
 /**
  * tb_domain_remove() - Removes and releases a domain
  * @tb: Domain to remove
@@ -500,6 +526,13 @@ err_ctl_stop:
  */
 void tb_domain_remove(struct tb *tb)
 {
+	WRITE_ONCE(tb->removing, true);
+	/*
+	 * Unbind service drivers now so they can do their cleanup with
+	 * the working control channel.
+	 */
+	bus_for_each_dev(&tb_bus_type, NULL, tb, unbind_services);
+
 	mutex_lock(&tb->lock);
 	if (tb->cm_ops->stop)
 		tb->cm_ops->stop(tb);
@@ -508,6 +541,7 @@ void tb_domain_remove(struct tb *tb)
 	mutex_unlock(&tb->lock);
 
 	flush_workqueue(tb->wq);
+	tb_domain_unregister_unplugged_xdomains(tb);
 
 	if (tb->cm_ops->deinit)
 		tb->cm_ops->deinit(tb);
@@ -545,20 +579,21 @@ int tb_domain_suspend_noirq(struct tb *tb)
 /**
  * tb_domain_resume_noirq() - Resume a domain
  * @tb: Domain to resume
+ * @hibernate: Are we resuming from hibernation
  *
  * Re-starts the control channel, and resumes all devices connected to
  * the domain.
  *
  * Return: %0 on success, negative errno otherwise.
  */
-int tb_domain_resume_noirq(struct tb *tb)
+int tb_domain_resume_noirq(struct tb *tb, bool hibernate)
 {
 	int ret = 0;
 
 	mutex_lock(&tb->lock);
 	tb_ctl_start(tb->ctl);
 	if (tb->cm_ops->resume_noirq)
-		ret = tb->cm_ops->resume_noirq(tb);
+		ret = tb->cm_ops->resume_noirq(tb, hibernate);
 	mutex_unlock(&tb->lock);
 
 	return ret;
@@ -762,59 +797,69 @@ int tb_domain_disconnect_pcie_paths(struct tb *tb)
 /**
  * tb_domain_approve_xdomain_paths() - Enable DMA paths for XDomain
  * @tb: Domain enabling the DMA paths
- * @xd: XDomain DMA paths are created to
- * @transmit_path: HopID we are using to send out packets
- * @transmit_ring: DMA ring used to send out packets
- * @receive_path: HopID the other end is using to send packets to us
- * @receive_ring: DMA ring used to receive packets from @receive_path
+ * @xd_a: XDomain DMA paths are created to
+ * @a_in_hopid: HopID @xd_a is using to send packets to us
+ * @a_out_hopid: HopID we are using to send packets to @xd_a
+ * @xd_b: The other end of the DMA paths or %NULL if it is the host
+ *	  interface. In the latter case @b_in_hopid and @b_out_hopid are
+ *	  the DMA ring numbers used to send and receive the packets.
+ * @b_in_hopid: HopID @xd_b is using to send packets to us
+ * @b_out_hopid: HopID we are using to send packets to @xd_b
  *
- * Calls connection manager specific method to enable DMA paths to the
- * XDomain in question.
+ * Calls connection manager specific method to enable DMA paths between the
+ * two ends. Passing %-1 as HopID of a direction leaves that direction out.
  *
  * Return:
  * * %0 - On success.
- * * %-ENOTSUPP - If the connection manager implementation does not support
- *   XDomains.
+ * * %-EOPNOTSUPP - If the connection manager implementation does not support
+ *		    XDomains.
  * * Negative errno - An error occurred.
  */
-int tb_domain_approve_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
-				    int transmit_path, int transmit_ring,
-				    int receive_path, int receive_ring)
+int tb_domain_approve_xdomain_paths(struct tb *tb, struct tb_xdomain *xd_a,
+				    int a_in_hopid, int a_out_hopid,
+				    struct tb_xdomain *xd_b, int b_in_hopid,
+				    int b_out_hopid)
 {
 	if (!tb->cm_ops->approve_xdomain_paths)
-		return -ENOTSUPP;
+		return -EOPNOTSUPP;
 
-	return tb->cm_ops->approve_xdomain_paths(tb, xd, transmit_path,
-			transmit_ring, receive_path, receive_ring);
+	return tb->cm_ops->approve_xdomain_paths(tb, xd_a, a_in_hopid,
+						 a_out_hopid, xd_b, b_in_hopid,
+						 b_out_hopid);
 }
 
 /**
  * tb_domain_disconnect_xdomain_paths() - Disable DMA paths for XDomain
  * @tb: Domain disabling the DMA paths
- * @xd: XDomain whose DMA paths are disconnected
- * @transmit_path: HopID we are using to send out packets
- * @transmit_ring: DMA ring used to send out packets
- * @receive_path: HopID the other end is using to send packets to us
- * @receive_ring: DMA ring used to receive packets from @receive_path
+ * @xd_a: XDomain whose DMA paths are disconnected
+ * @a_in_hopid: HopID @xd_a is using to send packets to us
+ * @a_out_hopid: HopID we are using to send packets to @xd_a
+ * @xd_b: The other end of the DMA paths or %NULL if it is the host
+ *	  interface. In the latter case @b_in_hopid and @b_out_hopid are
+ *	  the DMA ring numbers.
+ * @b_in_hopid: HopID @xd_b is using to send packets to us
+ * @b_out_hopid: HopID we are using to send packets to @xd_b
  *
- * Calls connection manager specific method to disconnect DMA paths to
- * the XDomain in question.
+ * Calls connection manager specific method to disconnect the DMA paths
+ * previously established by tb_domain_approve_xdomain_paths(). Passing %-1
+ * as any of the HopIDs means don't care.
  *
  * Return:
  * * %0 - On success.
- * * %-ENOTSUPP - If the connection manager implementation does not support
- *   XDomains.
+ * * %-EOPNOTSUPP - If the connection manager implementation does not support
+ *		    XDomains.
  * * Negative errno - An error occurred.
  */
-int tb_domain_disconnect_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
-				       int transmit_path, int transmit_ring,
-				       int receive_path, int receive_ring)
+int tb_domain_disconnect_xdomain_paths(struct tb *tb, struct tb_xdomain *xd_a,
+				       int a_in_hopid, int a_out_hopid,
+				       struct tb_xdomain *xd_b, int b_in_hopid,
+				       int b_out_hopid)
 {
 	if (!tb->cm_ops->disconnect_xdomain_paths)
-		return -ENOTSUPP;
+		return -EOPNOTSUPP;
 
-	return tb->cm_ops->disconnect_xdomain_paths(tb, xd, transmit_path,
-			transmit_ring, receive_path, receive_ring);
+	return tb->cm_ops->disconnect_xdomain_paths(tb, xd_a, a_in_hopid,
+				a_out_hopid, xd_b, b_in_hopid, b_out_hopid);
 }
 
 static int disconnect_xdomain(struct device *dev, void *data)

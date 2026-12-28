@@ -160,11 +160,11 @@ struct cdns_otg_irq_regs {
  * Value of the strap pins for:
  * CDNS3:
  * 000 - no default configuration
- * 010 - Controller initiall configured as Host
+ * 010 - Controller initially configured as Host
  * 100 - Controller initially configured as Device
  * CDNSP:
  * 000 - No default configuration.
- * 010 - Controller initiall configured as Host.
+ * 010 - Controller initially configured as Host.
  * 100 - Controller initially configured as Device.
  */
 #define OTGSTS_STRAP(p)			(((p) & GENMASK(14, 12)) >> 12)
@@ -223,4 +223,6 @@ void cdns_drd_gadget_off(struct cdns *cdns);
 int cdns_drd_host_on(struct cdns *cdns);
 void cdns_drd_host_off(struct cdns *cdns);
 bool cdns_power_is_lost(struct cdns *cdns);
+void cdns_set_fast_sims(struct cdns *cdns);
+void cdns_clear_fast_sims(struct cdns *cdns);
 #endif /* __LINUX_CDNS3_DRD */

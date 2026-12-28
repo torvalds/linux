@@ -337,6 +337,7 @@ struct renesas_usb3 {
 	void __iomem *reg;
 	void __iomem *drd_reg;
 	struct reset_control *usbp_rstc;
+	int irq;
 
 	struct usb_gadget gadget;
 	struct usb_gadget_driver *driver;
@@ -1532,10 +1533,8 @@ static int renesas_usb3_dma_alloc_prd(struct renesas_usb3 *usb3,
 	usb3_for_each_dma(usb3, dma, i) {
 		dma->prd = dma_alloc_coherent(dev, USB3_DMA_PRD_SIZE,
 					      &dma->prd_dma, GFP_KERNEL);
-		if (!dma->prd) {
-			renesas_usb3_dma_free_prd(usb3, dev);
+		if (!dma->prd)
 			return -ENOMEM;
-		}
 		dma->num = i + 1;
 	}
 
@@ -2669,6 +2668,7 @@ static void renesas_usb3_remove(struct platform_device *pdev)
 	usb_role_switch_unregister(usb3->role_sw);
 
 	usb_del_gadget_udc(&usb3->gadget);
+	devm_free_irq(&pdev->dev, usb3->irq, usb3);
 	reset_control_assert(usb3->usbp_rstc);
 	renesas_usb3_dma_free_prd(usb3, &pdev->dev);
 
@@ -2851,6 +2851,7 @@ static int renesas_usb3_probe(struct platform_device *pdev)
 	if (!usb3)
 		return -ENOMEM;
 
+	usb3->irq = irq;
 	usb3->is_rzv2m = priv->is_rzv2m;
 
 	usb3->reg = devm_platform_ioremap_resource(pdev, 0);
@@ -2903,7 +2904,7 @@ static int renesas_usb3_probe(struct platform_device *pdev)
 
 	ret = renesas_usb3_dma_alloc_prd(usb3, &pdev->dev);
 	if (ret < 0)
-		goto err_alloc_prd;
+		goto err_add_udc;
 
 	/*
 	 * This is optional. So, if this driver cannot get a phy,
@@ -2966,12 +2967,13 @@ err_dev_create:
 	usb_del_gadget_udc(&usb3->gadget);
 
 err_reset:
+	pm_runtime_disable(&pdev->dev);
 	reset_control_assert(usb3->usbp_rstc);
 
 err_add_udc:
+	devm_free_irq(&pdev->dev, usb3->irq, usb3);
 	renesas_usb3_dma_free_prd(usb3, &pdev->dev);
 
-err_alloc_prd:
 	__renesas_usb3_ep_free_request(usb3->ep0_req);
 
 	return ret;

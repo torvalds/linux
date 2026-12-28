@@ -108,20 +108,19 @@ static int kdwc3_probe(struct platform_device *pdev)
 	error = phy_reset(kdwc->usb3_phy);
 	if (error < 0) {
 		dev_err(dev, "usb3 phy reset failed: %d\n", error);
-		return error;
+		goto err_put_sync;
 	}
 
 	error = phy_init(kdwc->usb3_phy);
 	if (error < 0) {
 		dev_err(dev, "usb3 phy init failed: %d\n", error);
-		return error;
+		goto err_put_sync;
 	}
 
 	error = phy_power_on(kdwc->usb3_phy);
 	if (error < 0) {
 		dev_err(dev, "usb3 phy power on failed: %d\n", error);
-		phy_exit(kdwc->usb3_phy);
-		return error;
+		goto err_phy_exit;
 	}
 
 	pm_runtime_enable(kdwc->dev);
@@ -164,19 +163,12 @@ err_irq:
 	pm_runtime_put_sync(kdwc->dev);
 	pm_runtime_disable(kdwc->dev);
 	phy_power_off(kdwc->usb3_phy);
+err_phy_exit:
 	phy_exit(kdwc->usb3_phy);
+err_put_sync:
 	phy_pm_runtime_put_sync(kdwc->usb3_phy);
 
 	return error;
-}
-
-static int kdwc3_remove_core(struct device *dev, void *c)
-{
-	struct platform_device *pdev = to_platform_device(dev);
-
-	platform_device_unregister(pdev);
-
-	return 0;
 }
 
 static void kdwc3_remove(struct platform_device *pdev)
@@ -187,7 +179,7 @@ static void kdwc3_remove(struct platform_device *pdev)
 	if (!of_device_is_compatible(node, "ti,am654-dwc3"))
 		kdwc3_disable_irqs(kdwc);
 
-	device_for_each_child(&pdev->dev, NULL, kdwc3_remove_core);
+	of_platform_depopulate(&pdev->dev);
 	pm_runtime_put_sync(kdwc->dev);
 	pm_runtime_disable(kdwc->dev);
 

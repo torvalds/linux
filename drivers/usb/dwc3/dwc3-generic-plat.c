@@ -7,7 +7,9 @@
  * Inspired by dwc3-qcom.c and dwc3-of-simple.c
  */
 
+#include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/reset.h>
 #include <linux/regmap.h>
@@ -22,6 +24,12 @@
 #define EIC7700_HSP_AXI_LP_XM_CSYSREQ	BIT(0)
 #define EIC7700_HSP_AXI_LP_XS_CSYSREQ	BIT(16)
 
+#define STM32MP2_USB3DRCR_HOST_PORT_POWER_CONTROL_PRESENT	BIT(0)
+#define STM32MP2_USB3DRCR_OVRCUR_POLARITY			BIT(1)
+#define STM32MP2_USB3DRCR_VBUSEN_POLARITY			BIT(2)
+#define STM32MP2_USB3DRCR_USB2ONLYH				BIT(3)
+#define STM32MP2_USB3DRCR_USB2ONLYD				BIT(4)
+
 struct dwc3_generic {
 	struct device		*dev;
 	struct dwc3		dwc;
@@ -32,7 +40,8 @@ struct dwc3_generic {
 
 struct dwc3_generic_config {
 	int (*init)(struct dwc3_generic *dwc3g);
-	struct dwc3_properties properties;
+	void (*fixup_properties)(struct dwc3 *dwc,
+				 struct dwc3_properties *props);
 };
 
 #define to_dwc3_generic(d) container_of((d), struct dwc3_generic, dwc)
@@ -83,6 +92,39 @@ static int dwc3_spacemit_k1_init(struct dwc3_generic *dwc3g)
 	}
 
 	return 0;
+}
+
+static int dwc3_stm32mp25_init(struct dwc3_generic *dwc3g)
+{
+	struct device *dev = dwc3g->dev;
+	bool ovrcur_polarity_low = device_property_read_bool(dev, "over-current-active-low");
+	bool prt_pwr_ctrl = device_property_read_bool(dev, "st,enable-port-power-control");
+	bool vbusen_polarity_low = device_property_read_bool(dev, "st,vbusen-active-low");
+	bool usb2only_conf = false;
+	struct regmap *regmap;
+	u32 drcr;
+
+	if (device_property_match_string(dev, "phy-names", "usb3-phy") < 0)
+		usb2only_conf = true;
+
+	regmap = syscon_regmap_lookup_by_phandle_args(dev->of_node, "st,syscfg", 1, &drcr);
+	if (IS_ERR(regmap))
+		return dev_err_probe(dev, PTR_ERR(regmap), "No st,syscfg phandle specified\n");
+
+	return regmap_update_bits(regmap, drcr,
+				  STM32MP2_USB3DRCR_HOST_PORT_POWER_CONTROL_PRESENT |
+				  STM32MP2_USB3DRCR_OVRCUR_POLARITY |
+				  STM32MP2_USB3DRCR_VBUSEN_POLARITY |
+				  STM32MP2_USB3DRCR_USB2ONLYD |
+				  STM32MP2_USB3DRCR_USB2ONLYH,
+				  FIELD_PREP(STM32MP2_USB3DRCR_HOST_PORT_POWER_CONTROL_PRESENT,
+					     prt_pwr_ctrl) |
+				  FIELD_PREP(STM32MP2_USB3DRCR_OVRCUR_POLARITY,
+					     ovrcur_polarity_low) |
+				  FIELD_PREP(STM32MP2_USB3DRCR_VBUSEN_POLARITY,
+					     vbusen_polarity_low) |
+				  FIELD_PREP(STM32MP2_USB3DRCR_USB2ONLYD, usb2only_conf) |
+				  FIELD_PREP(STM32MP2_USB3DRCR_USB2ONLYH, usb2only_conf));
 }
 
 static int dwc3_generic_probe(struct platform_device *pdev)
@@ -136,12 +178,10 @@ static int dwc3_generic_probe(struct platform_device *pdev)
 	probe_data.ignore_clocks_and_resets = true;
 
 	plat_config = of_device_get_match_data(dev);
-	if (!plat_config) {
-		probe_data.properties = DWC3_DEFAULT_PROPERTIES;
+	if (!plat_config)
 		goto core_probe;
-	}
 
-	probe_data.properties = plat_config->properties;
+	probe_data.fixup_properties = plat_config->fixup_properties;
 	if (plat_config->init) {
 		ret = plat_config->init(dwc3g);
 		if (ret)
@@ -219,24 +259,35 @@ static const struct dev_pm_ops dwc3_generic_dev_pm_ops = {
 
 static const struct dwc3_generic_config spacemit_k1_dwc3 = {
 	.init = dwc3_spacemit_k1_init,
-	.properties = DWC3_DEFAULT_PROPERTIES,
 };
 
+static void dwc3_ls1028a_fixup_properties(struct dwc3 *dwc,
+					  struct dwc3_properties *props)
+{
+	props->gsbuscfg0_reqinfo = 0x2222;
+}
+
 static const struct dwc3_generic_config fsl_ls1028_dwc3 = {
-	.properties.gsbuscfg0_reqinfo = 0x2222,
+	.fixup_properties = dwc3_ls1028a_fixup_properties,
 };
 
 static const struct dwc3_generic_config eic7700_dwc3 =  {
 	.init = dwc3_eic7700_init,
-	.properties = DWC3_DEFAULT_PROPERTIES,
+};
+
+static const struct dwc3_generic_config stm32mp25_dwc3 =  {
+	.init = dwc3_stm32mp25_init,
 };
 
 static const struct of_device_id dwc3_generic_of_match[] = {
+	{ .compatible = "altr,agilex5-dwc3", },
 	{ .compatible = "spacemit,k1-dwc3", &spacemit_k1_dwc3},
 	{ .compatible = "spacemit,k3-dwc3", },
 	{ .compatible = "fsl,ls1028a-dwc3", &fsl_ls1028_dwc3},
 	{ .compatible = "eswin,eic7700-dwc3", &eic7700_dwc3},
+	{ .compatible = "samsung,exynos8855-dwc3", },
 	{ .compatible = "starfive,jhb100-dwc3", },
+	{ .compatible = "st,stm32mp25-dwc3", &stm32mp25_dwc3 },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, dwc3_generic_of_match);

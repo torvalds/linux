@@ -950,6 +950,7 @@ static bool process_midi1_byte(struct f_midi2 *midi2, u8 cable, u8 b,
 		}
 
 		if (midi2->info.req_buf_size - req->length <= 4) {
+			port->state = next_state;
 			queue_request_ep_raw(req);
 			*req_p = NULL;
 			return true;
@@ -977,9 +978,9 @@ static bool process_midi1_pending_buf(struct f_midi2 *midi2,
 		for (c = 0; c < port->pending; c++) {
 			if (process_midi1_byte(midi2, cable, port->buf[c],
 					       req_p)) {
-				port->pending -= c;
+				port->pending -= c + 1;
 				if (port->pending)
-					memmove(port->buf, port->buf + c,
+					memmove(port->buf, port->buf + c + 1,
 						port->pending);
 				return true;
 			}
@@ -1457,8 +1458,23 @@ static int f_midi2_setup(struct usb_function *fn,
 static void f_midi2_disable(struct usb_function *fn)
 {
 	struct f_midi2 *midi2 = func_to_midi2(fn);
+	struct f_midi2_ep *ep;
+	int i;
 
 	midi2->operation_mode = MIDI_OP_MODE_UNSET;
+
+	if (midi2->midi1_ep_in.usb_ep)
+		usb_ep_disable(midi2->midi1_ep_in.usb_ep);
+	if (midi2->midi1_ep_out.usb_ep)
+		usb_ep_disable(midi2->midi1_ep_out.usb_ep);
+
+	for (i = 0; i < midi2->num_eps; i++) {
+		ep = &midi2->midi2_eps[i];
+		if (ep->ep_in.usb_ep)
+			usb_ep_disable(ep->ep_in.usb_ep);
+		if (ep->ep_out.usb_ep)
+			usb_ep_disable(ep->ep_out.usb_ep);
+	}
 }
 
 /*
@@ -2316,7 +2332,7 @@ static ssize_t f_midi2_block_opts_name_store(struct config_item *item,
 
 CONFIGFS_ATTR(f_midi2_block_opts_, name);
 
-static struct configfs_attribute *f_midi2_block_attrs[] = {
+static const struct configfs_attribute *const f_midi2_block_attrs[] = {
 	&f_midi2_block_opts_attr_direction,
 	&f_midi2_block_opts_attr_first_group,
 	&f_midi2_block_opts_attr_num_groups,
@@ -2345,7 +2361,7 @@ static const struct configfs_item_operations f_midi2_block_item_ops = {
 
 static const struct config_item_type f_midi2_block_type = {
 	.ct_item_ops	= &f_midi2_block_item_ops,
-	.ct_attrs	= f_midi2_block_attrs,
+	.ct_attrs_const	= f_midi2_block_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 
@@ -2481,7 +2497,7 @@ F_MIDI2_EP_OPT(sw_revision, "0x%x", 0, 0xffffffff);
 F_MIDI2_EP_STR_OPT(ep_name, 128);
 F_MIDI2_EP_STR_OPT(product_id, 128);
 
-static struct configfs_attribute *f_midi2_ep_attrs[] = {
+static const struct configfs_attribute *const f_midi2_ep_attrs[] = {
 	&f_midi2_ep_opts_attr_protocol,
 	&f_midi2_ep_opts_attr_protocol_caps,
 	&f_midi2_ep_opts_attr_ep_name,
@@ -2515,7 +2531,7 @@ static const struct configfs_group_operations f_midi2_ep_group_ops = {
 static const struct config_item_type f_midi2_ep_type = {
 	.ct_item_ops	= &f_midi2_ep_item_ops,
 	.ct_group_ops	= &f_midi2_ep_group_ops,
-	.ct_attrs	= f_midi2_ep_attrs,
+	.ct_attrs_const	= f_midi2_ep_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 
@@ -2628,7 +2644,7 @@ static ssize_t f_midi2_opts_iface_name_store(struct config_item *item,
 
 CONFIGFS_ATTR(f_midi2_opts_, iface_name);
 
-static struct configfs_attribute *f_midi2_attrs[] = {
+static const struct configfs_attribute *const f_midi2_attrs[] = {
 	&f_midi2_opts_attr_process_ump,
 	&f_midi2_opts_attr_static_block,
 	&f_midi2_opts_attr_iface_name,
@@ -2654,7 +2670,7 @@ static const struct configfs_group_operations f_midi2_group_ops = {
 static const struct config_item_type f_midi2_func_type = {
 	.ct_item_ops	= &f_midi2_item_ops,
 	.ct_group_ops	= &f_midi2_group_ops,
-	.ct_attrs	= f_midi2_attrs,
+	.ct_attrs_const	= f_midi2_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 

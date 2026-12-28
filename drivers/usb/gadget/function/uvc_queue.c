@@ -61,7 +61,6 @@ static int uvc_queue_setup(struct vb2_queue *vq,
 static int uvc_buffer_prepare(struct vb2_buffer *vb)
 {
 	struct uvc_video_queue *queue = vb2_get_drv_priv(vb->vb2_queue);
-	struct uvc_video *video = container_of(queue, struct uvc_video, queue);
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 	struct uvc_buffer *buf = container_of(vbuf, struct uvc_buffer, buf);
 
@@ -75,6 +74,7 @@ static int uvc_buffer_prepare(struct vb2_buffer *vb)
 		return -ENODEV;
 
 	buf->state = UVC_BUF_STATE_QUEUED;
+	buf->transfer_error = false;
 	if (queue->use_sg) {
 		buf->sgt = vb2_dma_sg_plane_desc(vb, 0);
 		buf->sg = buf->sgt->sgl;
@@ -86,17 +86,6 @@ static int uvc_buffer_prepare(struct vb2_buffer *vb)
 		buf->bytesused = 0;
 	} else {
 		buf->bytesused = vb2_get_plane_payload(vb, 0);
-
-		if (video->reqs_per_frame != 0)	{
-			buf->req_payload_size =
-				DIV_ROUND_UP(buf->bytesused +
-					(video->reqs_per_frame * UVCG_REQUEST_HEADER_LEN),
-					video->reqs_per_frame);
-			if (buf->req_payload_size > video->req_size)
-				buf->req_payload_size = video->req_size;
-		} else {
-			buf->req_payload_size = video->max_req_size;
-		}
 	}
 
 	return 0;
@@ -110,6 +99,9 @@ static void uvc_buffer_queue(struct vb2_buffer *vb)
 	unsigned long flags;
 
 	spin_lock_irqsave(&queue->irqlock, flags);
+	if (!++queue->frame_serial)
+		queue->frame_serial++;
+	buf->frame_serial = queue->frame_serial;
 
 	if (likely(!(queue->flags & UVC_QUEUE_DISCONNECTED))) {
 		list_add_tail(&buf->queue, &queue->irqqueue);
@@ -339,7 +331,8 @@ int uvcg_queue_enable(struct uvc_video_queue *queue, int enable)
 void uvcg_complete_buffer(struct uvc_video_queue *queue,
 					  struct uvc_buffer *buf)
 {
-	if (queue->flags & UVC_QUEUE_DROP_INCOMPLETE) {
+	if (buf->transfer_error ||
+	    (queue->flags & UVC_QUEUE_DROP_INCOMPLETE)) {
 		queue->flags &= ~UVC_QUEUE_DROP_INCOMPLETE;
 		buf->state = UVC_BUF_STATE_ERROR;
 		vb2_set_plane_payload(&buf->buf.vb2_buf, 0, 0);

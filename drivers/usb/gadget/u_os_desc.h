@@ -83,8 +83,11 @@ static inline int usb_ext_prop_put_name(u8 *buf, const char *name, int pnl)
 	int result;
 
 	put_unaligned_le16(pnl, usb_ext_prop_name_len_ptr(buf));
-	result = utf8s_to_utf16s(name, strlen(name), UTF16_LITTLE_ENDIAN,
-		(wchar_t *) usb_ext_prop_name_ptr(buf), pnl - 2);
+	/* pnl is the size of the UTF-16 name in bytes, NUL included */
+	result = utf8s_to_utf16s(name, strnlen(name, pnl / 2),
+				 UTF16_LITTLE_ENDIAN,
+				 (wchar_t *)usb_ext_prop_name_ptr(buf),
+				 pnl / 2 - 1);
 	if (result < 0)
 		return result;
 

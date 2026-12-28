@@ -40,6 +40,7 @@
 #define XHCI_EXT_CAPS_ROUTE	5
 /* IDs 6-9 reserved */
 #define XHCI_EXT_CAPS_DEBUG	10
+#define XHCI_EXT_CAPS_USB3_TUNNELING	18
 /* Vendor caps */
 #define XHCI_EXT_CAPS_VENDOR_INTEL	192
 #define XHCI_EXT_CAPS_INTEL_SPR_SHADOW	206
@@ -64,6 +65,9 @@
 /* USB 2.0 xHCI 1.0 hardware LMP capability - section 7.2.2.1.3.2 */
 #define XHCI_HLC               (1 << 19)
 #define XHCI_BLC               (1 << 20)
+
+/* USB3 tunneling support capability - section 7.11 */
+#define XHCI_USB3_TUNNELING_SUPPORTED	BIT(16)
 
 /* Intel SPR shadow capability */
 #define XHCI_INTEL_SPR_ESS_PORT_OFFSET  0x8ac4	/* SuperSpeed port control */
@@ -125,6 +129,9 @@ struct xhci_protocol_caps {
  * Returns the offset of the next matching extended capability structure.
  * Some capabilities can occur several times, e.g., the XHCI_EXT_CAPS_PROTOCOL,
  * and this provides a way to find them all.
+ *
+ * With id 0 the returned offset is not read, allowing caller to verify it is
+ * within the mapped MMIO range before accessing it.
  */
 
 static inline int xhci_find_next_ext_cap(void __iomem *base, u32 start, int id)
@@ -139,18 +146,25 @@ static inline int xhci_find_next_ext_cap(void __iomem *base, u32 start, int id)
 		if (val == ~0)
 			return 0;
 		offset = XHCI_HCC_EXT_CAPS(val) << 2;
-		if (!offset)
+
+		/* Extended capabilities can't overlap the capability registers */
+		if (offset <= XHCI_HCC_PARAMS_OFFSET)
 			return 0;
+
+		if (!id)
+			return offset;
 	}
 	do {
 		val = readl(base + offset);
 		if (val == ~0)
 			return 0;
-		if (offset != start && (id == 0 || XHCI_EXT_CAPS_ID(val) == id))
+		if (offset != start && XHCI_EXT_CAPS_ID(val) == id)
 			return offset;
 
 		next = XHCI_EXT_CAPS_NEXT(val);
 		offset += next << 2;
+		if (next && !id)
+			return offset;
 	} while (next);
 
 	return 0;

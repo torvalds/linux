@@ -1001,12 +1001,15 @@ struct dwc3_scratchpad_array {
 /**
  * struct dwc3_glue_ops - The ops indicate the notifications that
  *				need to be passed on to glue layer
- * @pre_set_role: Notify glue of role switch notifications
+ * @pre_set_role: Notify glue of role switch notifications, called from
+ *		  drd_work so that it does not run during system sleep
  * @pre_run_stop: Notify run stop enable/disable information to glue
+ * @post_phy_registration: Called directly after PHY got registered
  */
 struct dwc3_glue_ops {
 	void	(*pre_set_role)(struct dwc3 *dwc, enum usb_role role);
 	void	(*pre_run_stop)(struct dwc3 *dwc, bool is_on);
+	int	(*post_phy_registration)(struct dwc3 *dwc);
 };
 
 /**
@@ -1015,7 +1018,7 @@ struct dwc3_glue_ops {
  * @err_recovery_work: workqueue used for controller error recovery
  * @ep0_trb: trb which is used for the ctrl_req
  * @bounce: address of bounce buffer
- * @setup_buf: used while precessing STD USB requests
+ * @setup_buf: used while processing STD USB requests
  * @ep0_trb_addr: dma address of @ep0_trb
  * @bounce_addr: dma address of @bounce
  * @ep0_usb_req: dummy req used while handling STD USB requests
@@ -1040,25 +1043,22 @@ struct dwc3_glue_ops {
  * @reset: reset control
  * @regs: base address for our registers
  * @regs_size: address space size
- * @fladj: frame length adjustment
- * @ref_clk_per: reference clock period configuration
  * @irq_gadget: peripheral controller's IRQ number
  * @otg_irq: IRQ number for OTG IRQs
  * @current_otg_role: current role of operation while using the OTG block
  * @desired_otg_role: desired role of operation while using the OTG block
  * @otg_restart_host: flag that OTG controller needs to restart host
  * @u1u2: only used on revisions <1.83a for workaround
- * @maximum_speed: maximum speed requested (mainly for testing purposes)
- * @max_ssp_rate: SuperSpeed Plus maximum signaling rate and lane count
  * @gadget_max_speed: maximum gadget speed requested
  * @gadget_ssp_rate: Gadget driver's maximum supported SuperSpeed Plus signaling
  *			rate and lane count.
  * @ip: controller's ID
  * @revision: controller's version of an IP
  * @version_type: VERSIONTYPE register contents, a sub release of a revision
- * @dr_mode: requested mode of operation
  * @current_dr_role: current role of operation when in dual-role mode
  * @desired_dr_role: desired role of operation when in dual-role mode
+ * @requested_role: role requested
+ * @requested_role_pending: @requested_role is yet to be passed to the glue
  * @edev: extcon handle
  * @edev_nb: extcon notifier
  * @hsphy_mode: UTMI phy mode, one of following:
@@ -1098,6 +1098,25 @@ struct dwc3_glue_ops {
  * @dbg_lsp_select: current debug lsp mux register selection
  * @test_mode: true when we're entering a USB test mode
  * @test_mode_nr: test feature selector
+ * @clear_stall_protocol: endpoint number that requires a delayed status phase
+ * @connected: true when we're connected to a host, false otherwise
+ * @softconnect: true when gadget connect is called, false when disconnect runs
+ * @delayed_status: true when gadget driver asks for delayed status
+ * @ep0_bounced: true when we used bounce buffer
+ * @ep0_expect_in: true when we expect a DATA IN transfer
+ * @is_fpga: true when we are using the FPGA board
+ * @pending_events: true when we have pending IRQs to be handled
+ * @pullups_connected: true when Run/Stop bit is set
+ * @setup_packet_pending: true when there's a Setup Packet in FIFO. Workaround
+ * @three_stage_setup: set if we perform a three phase setup
+ * @dr_mode: requested mode of operation
+ * @fladj: frame length adjustment
+ * @ref_clk_per: reference clock period configuration
+ * @maximum_speed: maximum speed requested (mainly for testing purposes)
+ * @max_ssp_rate: SuperSpeed Plus maximum signaling rate and lane count
+ * @gsbuscfg0_reqinfo: store GSBUSCFG0.DATRDREQINFO, DESRDREQINFO,
+ *		       DATWRREQINFO, and DESWRREQINFO value passed from
+ *		       glue driver.
  * @lpm_nyet_threshold: LPM NYET response threshold
  * @hird_threshold: HIRD threshold
  * @rx_thr_num_pkt: USB receive packet count
@@ -1109,26 +1128,15 @@ struct dwc3_glue_ops {
  * @tx_thr_num_pkt_prd: periodic ESS transmit packet count
  * @tx_max_burst_prd: max periodic ESS transmit burst size
  * @tx_fifo_resize_max_num: max number of fifos allocated during txfifo resize
- * @clear_stall_protocol: endpoint number that requires a delayed status phase
  * @num_hc_interrupters: number of host controller interrupters
  * @hsphy_interface: "utmi" or "ulpi"
- * @connected: true when we're connected to a host, false otherwise
- * @softconnect: true when gadget connect is called, false when disconnect runs
- * @delayed_status: true when gadget driver asks for delayed status
- * @ep0_bounced: true when we used bounce buffer
- * @ep0_expect_in: true when we expect a DATA IN transfer
  * @sysdev_is_parent: true when dwc3 device has a parent driver
  * @has_lpm_erratum: true when core was configured with LPM Erratum. Note that
  *			there's now way for software to detect this in runtime.
  * @is_utmi_l1_suspend: the core asserts output signal
  *	0	- utmi_sleep_n
  *	1	- utmi_l1_suspend_n
- * @is_fpga: true when we are using the FPGA board
- * @pending_events: true when we have pending IRQs to be handled
  * @do_fifo_resize: true when txfifo resizing is enabled for dwc3 endpoints
- * @pullups_connected: true when Run/Stop bit is set
- * @setup_packet_pending: true when there's a Setup Packet in FIFO. Workaround
- * @three_stage_setup: set if we perform a three phase setup
  * @dis_start_transfer_quirk: set if start_transfer failure SW workaround is
  *			not needed for DWC_usb31 version 1.70a-ea06 and below
  * @usb3_lpm_capable: set if hadrware supports Link Power Management
@@ -1136,6 +1144,7 @@ struct dwc3_glue_ops {
  * @usb2_gadget_lpm_disable: set to disable usb2 lpm for gadget
  * @needs_full_reinit: set to indicate the core may lose power and need full
  *			initialization during system pm
+ * @skip_phy_init: skip xHCI PHY initialization on host init
  * @disable_scramble_quirk: set if we enable the disable scramble quirk
  * @u2exit_lfps_quirk: set if we enable u2exit lfps quirk
  * @u2ss_inp3_quirk: set if we enable P3 OK for U2/SS Inactive quirk
@@ -1151,8 +1160,6 @@ struct dwc3_glue_ops {
  * @dis_u1_entry_quirk: set if link entering into U1 state needs to be disabled.
  * @dis_u2_entry_quirk: set if link entering into U2 state needs to be disabled.
  * @dis_rxdet_inp3_quirk: set if we disable Rx.Detect in P3
- * @async_callbacks: if set, indicate that async callbacks will be used.
- *
  * @dis_u2_freeclk_exists_quirk : set if we clear u2_freeclk_exists
  *			in GUSB2PHYCFG, specify that USB2 PHY doesn't
  *			provide a free-running PHY clock.
@@ -1162,7 +1169,7 @@ struct dwc3_glue_ops {
  *			check during HS transmit.
  * @resume_hs_terminations: Set if we enable quirk for fixing improper crc
  *			generation after resume from suspend.
- * @ulpi_ext_vbus_drv: Set to confiure the upli chip to drives CPEN pin
+ * @ulpi_ext_vbus_drv: Set to configure the upli chip to drives CPEN pin
  *			VBUS with an external supply.
  * @parkmode_disable_ss_quirk: set if we need to disable all SuperSpeed
  *			instances in park mode.
@@ -1178,13 +1185,16 @@ struct dwc3_glue_ops {
  *	3	- Reserved
  * @dis_metastability_quirk: set to disable metastability quirk.
  * @dis_split_quirk: set to disable split boundary.
+ * @async_callbacks: if set, indicate that async callbacks will be used.
  * @enable_usb2_transceiver_delay: Set to insert a delay before the
  *			assertion of the TxValid signal during a HS Chirp.
- * @sys_wakeup: set if the device may do system wakeup.
+ * @wakeup_masked: set if system wakeup is masked during suspend.
  * @wakeup_configured: set if the device is configured for remote wakeup.
  * @suspended: set to track suspend event due to U3/L2.
  * @susphy_state: state of DWC3_GUSB2PHYCFG_SUSPHY + DWC3_GUSB3PIPECTL_SUSPHY
  *		  before PM suspend.
+ * @xhci_power_lost: the core was powered off for system suspend; xHCI
+ *		     must not try to restore its state on resume
  * @imod_interval: set the interrupt moderation interval in 250ns
  *			increments or 0 to disable.
  * @max_cfg_eps: current max number of IN eps used across all USB configs.
@@ -1193,9 +1203,6 @@ struct dwc3_glue_ops {
  * @num_ep_resized: carries the current number endpoints which have had its tx
  *		    fifo resized.
  * @debug_root: root debugfs directory for this device to put its files in.
- * @gsbuscfg0_reqinfo: store GSBUSCFG0.DATRDREQINFO, DESRDREQINFO,
- *		       DATWRREQINFO, and DESWRREQINFO value passed from
- *		       glue driver.
  * @wakeup_pending_funcs: Indicates whether any interface has requested for
  *			 function wakeup in bitmap format where bit position
  *			 represents interface_id.
@@ -1259,9 +1266,10 @@ struct dwc3 {
 	void __iomem		*regs;
 	size_t			regs_size;
 
-	enum usb_dr_mode	dr_mode;
 	u32			current_dr_role;
 	u32			desired_dr_role;
+	enum usb_role		requested_role;
+	bool			requested_role_pending;
 	struct extcon_dev	*edev;
 	struct notifier_block	edev_nb;
 	enum usb_phy_interface	hsphy_mode;
@@ -1276,17 +1284,13 @@ struct dwc3 {
 
 #define DWC3_CURRENT_UNSPECIFIED	UINT_MAX
 
-	u32			fladj;
-	u32			ref_clk_per;
 	u32			irq_gadget;
 	u32			otg_irq;
 	u32			current_otg_role;
 	u32			desired_otg_role;
 	bool			otg_restart_host;
 	u32			u1u2;
-	u32			maximum_speed;
 	u32			gadget_max_speed;
-	enum usb_ssp_rate	max_ssp_rate;
 	enum usb_ssp_rate	gadget_ssp_rate;
 
 	u32			ip;
@@ -1369,77 +1373,89 @@ struct dwc3 {
 
 	u8			test_mode;
 	u8			test_mode_nr;
-	u8			lpm_nyet_threshold;
-	u8			hird_threshold;
-	u8			rx_thr_num_pkt;
-	u8			rx_max_burst;
-	u8			tx_thr_num_pkt;
-	u8			tx_max_burst;
-	u8			rx_thr_num_pkt_prd;
-	u8			rx_max_burst_prd;
-	u8			tx_thr_num_pkt_prd;
-	u8			tx_max_burst_prd;
-	u8			tx_fifo_resize_max_num;
 	u8			clear_stall_protocol;
-	u16			num_hc_interrupters;
-
-	const char		*hsphy_interface;
 
 	unsigned		connected:1;
 	unsigned		softconnect:1;
 	unsigned		delayed_status:1;
 	unsigned		ep0_bounced:1;
 	unsigned		ep0_expect_in:1;
-	unsigned		sysdev_is_parent:1;
-	unsigned		has_lpm_erratum:1;
-	unsigned		is_utmi_l1_suspend:1;
 	unsigned		is_fpga:1;
 	unsigned		pending_events:1;
-	unsigned		do_fifo_resize:1;
 	unsigned		pullups_connected:1;
 	unsigned		setup_packet_pending:1;
 	unsigned		three_stage_setup:1;
-	unsigned		dis_start_transfer_quirk:1;
-	unsigned		usb3_lpm_capable:1;
-	unsigned		usb2_lpm_disable:1;
-	unsigned		usb2_gadget_lpm_disable:1;
-	unsigned		needs_full_reinit:1;
 
-	unsigned		disable_scramble_quirk:1;
-	unsigned		u2exit_lfps_quirk:1;
-	unsigned		u2ss_inp3_quirk:1;
-	unsigned		req_p1p2p3_quirk:1;
-	unsigned                del_p1p2p3_quirk:1;
-	unsigned		del_phy_power_chg_quirk:1;
-	unsigned		lfps_filter_quirk:1;
-	unsigned		rx_detect_poll_quirk:1;
-	unsigned		dis_u3_susphy_quirk:1;
-	unsigned		dis_u2_susphy_quirk:1;
-	unsigned		dis_enblslpm_quirk:1;
-	unsigned		dis_u1_entry_quirk:1;
-	unsigned		dis_u2_entry_quirk:1;
-	unsigned		dis_rxdet_inp3_quirk:1;
-	unsigned		dis_u2_freeclk_exists_quirk:1;
-	unsigned		dis_del_phy_power_chg_quirk:1;
-	unsigned		dis_tx_ipgap_linecheck_quirk:1;
-	unsigned		resume_hs_terminations:1;
-	unsigned		ulpi_ext_vbus_drv:1;
-	unsigned		parkmode_disable_ss_quirk:1;
-	unsigned		parkmode_disable_hs_quirk:1;
-	unsigned		gfladj_refclk_lpm_sel:1;
+	struct_group_tagged(dwc3_properties, properties,
+		enum usb_dr_mode	dr_mode;
+		u32			fladj;
+		u32			ref_clk_per;
+		u32			maximum_speed;
+		enum usb_ssp_rate	max_ssp_rate;
+		u32			gsbuscfg0_reqinfo;
+		u8			lpm_nyet_threshold;
+		u8			hird_threshold;
+		u8			rx_thr_num_pkt;
+		u8			rx_max_burst;
+		u8			tx_thr_num_pkt;
+		u8			tx_max_burst;
+		u8			rx_thr_num_pkt_prd;
+		u8			rx_max_burst_prd;
+		u8			tx_thr_num_pkt_prd;
+		u8			tx_max_burst_prd;
+		u8			tx_fifo_resize_max_num;
+		u16			num_hc_interrupters;
 
-	unsigned		tx_de_emphasis_quirk:1;
-	unsigned		tx_de_emphasis:2;
+		const char		*hsphy_interface;
 
-	unsigned		dis_metastability_quirk:1;
+		unsigned		sysdev_is_parent:1;
+		unsigned		has_lpm_erratum:1;
+		unsigned		is_utmi_l1_suspend:1;
+		unsigned		do_fifo_resize:1;
+		unsigned		dis_start_transfer_quirk:1;
+		unsigned		usb3_lpm_capable:1;
+		unsigned		usb2_lpm_disable:1;
+		unsigned		usb2_gadget_lpm_disable:1;
+		unsigned		needs_full_reinit:1;
+		unsigned		skip_phy_init:1;
 
-	unsigned		dis_split_quirk:1;
+		unsigned		disable_scramble_quirk:1;
+		unsigned		u2exit_lfps_quirk:1;
+		unsigned		u2ss_inp3_quirk:1;
+		unsigned		req_p1p2p3_quirk:1;
+		unsigned		del_p1p2p3_quirk:1;
+		unsigned		del_phy_power_chg_quirk:1;
+		unsigned		lfps_filter_quirk:1;
+		unsigned		rx_detect_poll_quirk:1;
+		unsigned		dis_u3_susphy_quirk:1;
+		unsigned		dis_u2_susphy_quirk:1;
+		unsigned		dis_enblslpm_quirk:1;
+		unsigned		dis_u1_entry_quirk:1;
+		unsigned		dis_u2_entry_quirk:1;
+		unsigned		dis_rxdet_inp3_quirk:1;
+		unsigned		dis_u2_freeclk_exists_quirk:1;
+		unsigned		dis_del_phy_power_chg_quirk:1;
+		unsigned		dis_tx_ipgap_linecheck_quirk:1;
+		unsigned		resume_hs_terminations:1;
+		unsigned		ulpi_ext_vbus_drv:1;
+		unsigned		parkmode_disable_ss_quirk:1;
+		unsigned		parkmode_disable_hs_quirk:1;
+		unsigned		gfladj_refclk_lpm_sel:1;
+
+		unsigned		tx_de_emphasis_quirk:1;
+		unsigned		tx_de_emphasis:2;
+
+		unsigned		dis_metastability_quirk:1;
+
+		unsigned		dis_split_quirk:1;
+	);
 	unsigned		enable_usb2_transceiver_delay:1;
 	unsigned		async_callbacks:1;
-	unsigned		sys_wakeup:1;
+	unsigned		wakeup_masked:1;
 	unsigned		wakeup_configured:1;
 	unsigned		suspended:1;
 	unsigned		susphy_state:1;
+	unsigned		xhci_power_lost:1;
 
 	u16			imod_interval;
 
@@ -1447,7 +1463,6 @@ struct dwc3 {
 	int			last_fifo_depth;
 	int			num_ep_resized;
 	struct dentry		*debug_root;
-	u32			gsbuscfg0_reqinfo;
 	u32			wakeup_pending_funcs;
 };
 
@@ -1615,6 +1630,7 @@ struct dwc3_gadget_ep_cmd_params {
 /* prototypes */
 void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy);
 void dwc3_set_mode(struct dwc3 *dwc, u32 mode);
+void dwc3_set_role(struct dwc3 *dwc, u32 mode, enum usb_role role);
 u32 dwc3_core_fifo_space(struct dwc3_ep *dep, u8 type);
 
 #define DWC3_IP_IS(_ip)							\
@@ -1673,6 +1689,13 @@ static inline void dwc3_pre_run_stop(struct dwc3 *dwc, bool is_on)
 {
 	if (dwc->glue_ops && dwc->glue_ops->pre_run_stop)
 		dwc->glue_ops->pre_run_stop(dwc, is_on);
+}
+
+static inline int dwc3_post_phy_registration(struct dwc3 *dwc)
+{
+	if (dwc->glue_ops && dwc->glue_ops->post_phy_registration)
+		return dwc->glue_ops->post_phy_registration(dwc);
+	return 0;
 }
 
 #if IS_ENABLED(CONFIG_USB_DWC3_HOST) || IS_ENABLED(CONFIG_USB_DWC3_DUAL_ROLE)

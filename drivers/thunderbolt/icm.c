@@ -580,12 +580,17 @@ static int icm_fr_challenge_switch_key(struct tb *tb, struct tb_switch *sw,
 }
 
 static int icm_fr_approve_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
-					int transmit_path, int transmit_ring,
-					int receive_path, int receive_ring)
+					int a_in_hopid, int a_out_hopid,
+					struct tb_xdomain *xd_b, int b_in_hopid,
+					int b_out_hopid)
 {
 	struct icm_fr_pkg_approve_xdomain_response reply;
 	struct icm_fr_pkg_approve_xdomain request;
 	int ret;
+
+	/* The firmware can only tunnel to the host interface */
+	if (xd_b)
+		return -EOPNOTSUPP;
 
 	if (atomic_read(&xd->ntunnels) >= 1) {
 		tb_warn(tb, "only one tunnel is supported by the firmware\n");
@@ -597,10 +602,10 @@ static int icm_fr_approve_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
 	request.link_info = xd->depth << ICM_LINK_INFO_DEPTH_SHIFT | xd->link;
 	memcpy(&request.remote_uuid, xd->remote_uuid, sizeof(*xd->remote_uuid));
 
-	request.transmit_path = transmit_path;
-	request.transmit_ring = transmit_ring;
-	request.receive_path = receive_path;
-	request.receive_ring = receive_ring;
+	request.transmit_path = a_out_hopid;
+	request.transmit_ring = b_in_hopid;
+	request.receive_path = a_in_hopid;
+	request.receive_ring = b_out_hopid;
 
 	memset(&reply, 0, sizeof(reply));
 	ret = icm_request(tb, &request, sizeof(request), &reply, sizeof(reply),
@@ -616,11 +621,15 @@ static int icm_fr_approve_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
 }
 
 static int icm_fr_disconnect_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
-					   int transmit_path, int transmit_ring,
-					   int receive_path, int receive_ring)
+					   int a_in_hopid, int a_out_hopid,
+					   struct tb_xdomain *xd_b,
+					   int b_in_hopid, int b_out_hopid)
 {
 	u8 phy_port;
 	u8 cmd;
+
+	if (xd_b)
+		return -EOPNOTSUPP;
 
 	phy_port = tb_phy_port_from_link(xd->link);
 	if (phy_port == 0)
@@ -1156,12 +1165,16 @@ static int icm_tr_challenge_switch_key(struct tb *tb, struct tb_switch *sw,
 }
 
 static int icm_tr_approve_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
-					int transmit_path, int transmit_ring,
-					int receive_path, int receive_ring)
+					int a_in_hopid, int a_out_hopid,
+					struct tb_xdomain *xd_b, int b_in_hopid,
+					int b_out_hopid)
 {
 	struct icm_tr_pkg_approve_xdomain_response reply;
 	struct icm_tr_pkg_approve_xdomain request;
 	int ret;
+
+	if (xd_b)
+		return -EOPNOTSUPP;
 
 	if (atomic_read(&xd->ntunnels) >= 1) {
 		tb_warn(tb, "only one tunnel is supported by the firmware\n");
@@ -1172,10 +1185,10 @@ static int icm_tr_approve_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
 	request.hdr.code = ICM_APPROVE_XDOMAIN;
 	request.route_hi = upper_32_bits(xd->route);
 	request.route_lo = lower_32_bits(xd->route);
-	request.transmit_path = transmit_path;
-	request.transmit_ring = transmit_ring;
-	request.receive_path = receive_path;
-	request.receive_ring = receive_ring;
+	request.transmit_path = a_out_hopid;
+	request.transmit_ring = b_in_hopid;
+	request.receive_path = a_in_hopid;
+	request.receive_ring = b_out_hopid;
 	memcpy(&request.remote_uuid, xd->remote_uuid, sizeof(*xd->remote_uuid));
 
 	memset(&reply, 0, sizeof(reply));
@@ -1218,10 +1231,14 @@ static int icm_tr_xdomain_tear_down(struct tb *tb, struct tb_xdomain *xd,
 }
 
 static int icm_tr_disconnect_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
-					   int transmit_path, int transmit_ring,
-					   int receive_path, int receive_ring)
+					   int a_in_hopid, int a_out_hopid,
+					   struct tb_xdomain *xd_b,
+					   int b_in_hopid, int b_out_hopid)
 {
 	int ret;
+
+	if (xd_b)
+		return -EOPNOTSUPP;
 
 	ret = icm_tr_xdomain_tear_down(tb, xd, 1);
 	if (ret)

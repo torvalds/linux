@@ -2182,6 +2182,16 @@ UNUSUAL_DEV(  0x13fe, 0x3600, 0x0100, 0x0100,
 		USB_SC_DEVICE, USB_PR_DEVICE, NULL,
 		US_FL_BULK_IGNORE_TAG ),
 
+/*
+ * Reported by Xuntao Chi <chotaotao1qaz2wsx@gmail.com>
+ * Large reads can make subsequent reads return data from the wrong LBA.
+ */
+UNUSUAL_DEV(0x14cd, 0x1212, 0x0100, 0x0100,
+		"Super Top",
+		"microSD card reader",
+		USB_SC_DEVICE, USB_PR_DEVICE, NULL,
+		US_FL_MAX_SECTORS_64),
+
 /* Reported by Francesco Foresti <frafore@tiscali.it> */
 UNUSUAL_DEV(  0x14cd, 0x6600, 0x0201, 0x0201,
 		"Super Top",

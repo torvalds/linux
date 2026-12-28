@@ -512,12 +512,14 @@ int cdns_resume(struct cdns *cdns)
 	int ret = 0;
 
 	if (power_lost) {
+		cdns_set_fast_sims(cdns);
+
 		if (!cdns->role_sw) {
 			real_role = cdns_hw_role_state_machine(cdns);
 			if (real_role != cdns->role) {
 				ret = cdns_hw_role_switch(cdns);
 				if (ret)
-					return ret;
+					goto err_power_lost;
 				role_changed = true;
 			}
 		}
@@ -529,7 +531,7 @@ int cdns_resume(struct cdns *cdns)
 				ret = cdns_drd_gadget_on(cdns);
 
 			if (ret)
-				return ret;
+				goto err_power_lost;
 		}
 	}
 
@@ -537,6 +539,11 @@ int cdns_resume(struct cdns *cdns)
 		cdns->roles[cdns->role]->resume(cdns, power_lost);
 
 	return 0;
+
+err_power_lost:
+	/* Keep power loss detectable so the next resume retries recovery */
+	cdns_clear_fast_sims(cdns);
+	return ret;
 }
 EXPORT_SYMBOL_GPL(cdns_resume);
 

@@ -144,8 +144,6 @@ allOf:
         - '#size-cells'
       properties:
         ports: false
-
-allOf:
   - if:
       properties:
         compatible:

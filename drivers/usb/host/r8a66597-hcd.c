@@ -79,14 +79,18 @@ static int r8a66597_clock_enable(struct r8a66597 *r8a66597)
 {
 	u16 tmp;
 	int i = 0;
+	int ret;
 
 	if (r8a66597->pdata->on_chip) {
-		clk_prepare_enable(r8a66597->clk);
+		ret = clk_prepare_enable(r8a66597->clk);
+		if (ret)
+			return ret;
 		do {
 			r8a66597_write(r8a66597, SCKE, SYSCFG0);
 			tmp = r8a66597_read(r8a66597, SYSCFG0);
 			if (i++ > 1000) {
 				printk(KERN_ERR "r8a66597: reg access fail.\n");
+				clk_disable_unprepare(r8a66597->clk);
 				return -ENXIO;
 			}
 		} while ((tmp & SCKE) != SCKE);

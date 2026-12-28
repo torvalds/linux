@@ -209,6 +209,7 @@ struct hw_bank {
  * @supports_runtime_pm: if runtime pm is supported
  * @in_lpm: if the core in low power mode
  * @wakeup_int: if wakeup interrupt occur
+ * @use_role_switch: ID and VBUS state come from a USB role switch consumer
  * @rev: The revision number for controller
  * @mutex: protect code from concorrent running when doing role switch
  */
@@ -227,6 +228,7 @@ struct ci_hdrc {
 	unsigned			enabled_otg_timer_bits;
 	enum otg_fsm_timer		next_otg_timer;
 	struct usb_role_switch		*role_switch;
+	bool				use_role_switch;
 	struct work_struct		work;
 	struct work_struct		power_lost_work;
 	struct workqueue_struct		*wq;
@@ -460,7 +462,7 @@ static inline u32 hw_test_and_write(struct ci_hdrc *ci, enum ci_hw_regs reg,
  */
 static inline bool ci_otg_is_fsm_mode(struct ci_hdrc *ci)
 {
-#ifdef CONFIG_USB_OTG_FSM
+#if IS_REACHABLE(CONFIG_USB_OTG_FSM)
 	struct usb_otg_caps *otg_caps = &ci->platdata->ci_otg_caps;
 
 	return ci->is_otg && ci->roles[CI_ROLE_HOST] &&

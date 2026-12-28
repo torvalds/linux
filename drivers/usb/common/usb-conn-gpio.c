@@ -118,7 +118,8 @@ static void usb_conn_detect_cable(struct work_struct *work)
 		dev_dbg(info->dev, "vbus regulator is %s\n",
 			str_enabled_disabled(regulator_is_enabled(info->vbus)));
 
-	power_supply_changed(info->charger);
+	if (info->charger)
+		power_supply_changed(info->charger);
 }
 
 static void usb_conn_queue_dwork(struct usb_conn_info *info,
@@ -157,6 +158,13 @@ static int usb_charger_get_property(struct power_supply *psy,
 	return 0;
 }
 
+static void usb_conn_ida_free(void *data)
+{
+	struct usb_conn_info *info = data;
+
+	ida_free(&usb_conn_ida, info->conn_id);
+}
+
 static int usb_conn_psy_register(struct usb_conn_info *info)
 {
 	struct device *dev = info->dev;
@@ -164,17 +172,20 @@ static int usb_conn_psy_register(struct usb_conn_info *info)
 	struct power_supply_config cfg = {
 		.fwnode = dev_fwnode(dev),
 	};
+	int ret;
 
 	info->conn_id = ida_alloc(&usb_conn_ida, GFP_KERNEL);
 	if (info->conn_id < 0)
 		return info->conn_id;
 
+	ret = devm_add_action_or_reset(dev, usb_conn_ida_free, info);
+	if (ret)
+		return ret;
+
 	desc->name = devm_kasprintf(dev, GFP_KERNEL, "usb-charger-%d",
 				    info->conn_id);
-	if (!desc->name) {
-		ida_free(&usb_conn_ida, info->conn_id);
+	if (!desc->name)
 		return -ENOMEM;
-	}
 
 	desc->properties = usb_charger_properties;
 	desc->num_properties = ARRAY_SIZE(usb_charger_properties);
@@ -183,10 +194,8 @@ static int usb_conn_psy_register(struct usb_conn_info *info)
 	cfg.drv_data = info;
 
 	info->charger = devm_power_supply_register(dev, desc, &cfg);
-	if (IS_ERR(info->charger)) {
+	if (IS_ERR(info->charger))
 		dev_err(dev, "Unable to register charger %d\n", info->conn_id);
-		ida_free(&usb_conn_ida, info->conn_id);
-	}
 
 	return PTR_ERR_OR_ZERO(info->charger);
 }
@@ -236,9 +245,11 @@ static int usb_conn_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(info->role_sw),
 				     "failed to get role switch\n");
 
-	ret = usb_conn_psy_register(info);
-	if (ret)
-		goto put_role_sw;
+	if (info->vbus_gpiod) {
+		ret = usb_conn_psy_register(info);
+		if (ret)
+			goto put_role_sw;
+	}
 
 	if (info->id_gpiod) {
 		info->id_irq = gpiod_to_irq(info->id_gpiod);
@@ -289,9 +300,6 @@ static void usb_conn_remove(struct platform_device *pdev)
 	struct usb_conn_info *info = platform_get_drvdata(pdev);
 
 	cancel_delayed_work_sync(&info->dw_det);
-
-	if (info->charger)
-		ida_free(&usb_conn_ida, info->conn_id);
 
 	if (info->last_role == USB_ROLE_HOST && info->vbus)
 		regulator_disable(info->vbus);

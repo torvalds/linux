@@ -69,8 +69,8 @@ static struct tb_switch *alloc_switch(struct kunit *test, u64 route,
 	sw->config.depth = tb_route_length(route);
 	sw->config.route_hi = upper_32_bits(route);
 	sw->config.route_lo = lower_32_bits(route);
-	sw->config.enabled = 0;
 	sw->config.max_port_number = max_port_number;
+	sw->config.enabled = true;
 
 	size = (sw->config.max_port_number + 1) * sizeof(*sw->ports);
 	sw->ports = kunit_kzalloc(test, size, GFP_KERNEL);
@@ -90,12 +90,33 @@ static struct tb_switch *alloc_switch(struct kunit *test, u64 route,
 	return sw;
 }
 
+/*
+ * Allocates a domain for the host router. The routers of the domain need
+ * to be able to reach the host router as some of the parameters, such as
+ * the buffer allocation, are read from it.
+ */
+static int alloc_domain(struct kunit *test, struct tb_switch *host)
+{
+	struct tb *tb;
+
+	tb = kunit_kzalloc(test, sizeof(*tb), GFP_KERNEL);
+	if (!tb)
+		return -ENOMEM;
+
+	tb->root_switch = host;
+	host->tb = tb;
+	return 0;
+}
+
 static struct tb_switch *alloc_host(struct kunit *test)
 {
 	struct tb_switch *sw;
 
 	sw = alloc_switch(test, 0, 7, 13);
 	if (!sw)
+		return NULL;
+
+	if (alloc_domain(test, sw))
 		return NULL;
 
 	sw->config.vendor_id = 0x8086;
@@ -180,6 +201,8 @@ static struct tb_switch *alloc_host_usb4(struct kunit *test)
 	if (!sw)
 		return NULL;
 
+	sw->config.thunderbolt_version = 0x20;
+
 	sw->generation = 4;
 	sw->credit_allocation = true;
 	sw->max_usb3_credits = 32;
@@ -198,6 +221,8 @@ static struct tb_switch *alloc_host_br(struct kunit *test)
 	sw = alloc_host_usb4(test);
 	if (!sw)
 		return NULL;
+
+	sw->config.thunderbolt_version = 0x40;
 
 	sw->ports[10].config.type = TB_TYPE_DP_HDMI_IN;
 	sw->ports[10].config.max_in_hop_id = 9;
@@ -333,6 +358,8 @@ static struct tb_switch *alloc_dev_default(struct kunit *test,
 	if (!parent)
 		return sw;
 
+	sw->tb = parent->tb;
+
 	/* Link them */
 	upstream_port = tb_upstream_port(sw);
 	port = tb_port_at(route, parent);
@@ -409,13 +436,14 @@ static struct tb_switch *alloc_dev_without_dp(struct kunit *test,
 	for (i = 18; i <= 19; i++)
 		sw->ports[i].disabled = true;
 
+	sw->config.thunderbolt_version = 0x40;
+
 	sw->generation = 4;
 	sw->credit_allocation = true;
 	sw->max_usb3_credits = 109;
 	sw->min_dp_aux_credits = 0;
 	sw->min_dp_main_credits = 0;
 	sw->max_pcie_credits = 30;
-	sw->max_dma_credits = 1;
 
 	return sw;
 }
@@ -430,13 +458,14 @@ static struct tb_switch *alloc_dev_usb4(struct kunit *test,
 	if (!sw)
 		return NULL;
 
+	sw->config.thunderbolt_version = 0x20;
+
 	sw->generation = 4;
 	sw->credit_allocation = true;
 	sw->max_usb3_credits = 14;
 	sw->min_dp_aux_credits = 1;
 	sw->min_dp_main_credits = 18;
 	sw->max_pcie_credits = 32;
-	sw->max_dma_credits = 14;
 
 	return sw;
 }
@@ -1352,6 +1381,30 @@ static void tb_test_path_mixed_chain_reverse(struct kunit *test)
 	tb_path_free(path);
 }
 
+static void tb_test_check_path_fc(struct kunit *test,
+				  const struct tb_path *path, bool last_efc)
+{
+	int i;
+
+	for (i = 0; i < path->path_length; i++) {
+		bool efc = i < path->path_length - 1 ? true : last_efc;
+
+		KUNIT_EXPECT_TRUE(test, path->hops[i].ingress_fc_enable);
+		KUNIT_EXPECT_EQ(test, path->hops[i].egress_fc_enable, efc);
+	}
+}
+
+static void tb_test_check_path_nfc(struct kunit *test,
+				   const struct tb_path *path)
+{
+	int i;
+
+	for (i = 0; i < path->path_length; i++) {
+		KUNIT_EXPECT_FALSE(test, path->hops[i].ingress_fc_enable);
+		KUNIT_EXPECT_FALSE(test, path->hops[i].egress_fc_enable);
+	}
+}
+
 static void tb_test_tunnel_pcie(struct kunit *test)
 {
 	struct tb_switch *host, *dev1, *dev2;
@@ -1407,7 +1460,7 @@ static void tb_test_tunnel_pcie(struct kunit *test)
 	tb_tunnel_put(tunnel1);
 }
 
-static void tb_test_dp_tunnel_active(struct tb_tunnel *tunnel, void *data)
+static void tb_test_dp_tunnel_active(struct tb_tunnel *tunnel)
 {
 }
 
@@ -1432,7 +1485,7 @@ static void tb_test_tunnel_dp(struct kunit *test)
 	out = &dev->ports[13];
 
 	tunnel = tb_tunnel_alloc_dp(NULL, in, out, 1, 0, 0,
-				    tb_test_dp_tunnel_active, NULL);
+				    tb_test_dp_tunnel_active);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
 	KUNIT_EXPECT_EQ(test, tunnel->type, TB_TUNNEL_DP);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->src_port, in);
@@ -1479,7 +1532,7 @@ static void tb_test_tunnel_dp_chain(struct kunit *test)
 	out = &dev4->ports[14];
 
 	tunnel = tb_tunnel_alloc_dp(NULL, in, out, 1, 0, 0,
-				    tb_test_dp_tunnel_active, NULL);
+				    tb_test_dp_tunnel_active);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
 	KUNIT_EXPECT_EQ(test, tunnel->type, TB_TUNNEL_DP);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->src_port, in);
@@ -1494,6 +1547,10 @@ static void tb_test_tunnel_dp_chain(struct kunit *test)
 	KUNIT_ASSERT_EQ(test, tunnel->paths[2]->path_length, 3);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[2]->hops[0].in_port, out);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[2]->hops[2].out_port, in);
+	tb_test_check_path_nfc(test, tunnel->paths[0]);
+	tb_test_check_path_fc(test, tunnel->paths[1], false);
+	tb_test_check_path_fc(test, tunnel->paths[2], false);
+
 	tb_tunnel_put(tunnel);
 }
 
@@ -1530,7 +1587,7 @@ static void tb_test_tunnel_dp_tree(struct kunit *test)
 	out = &dev5->ports[13];
 
 	tunnel = tb_tunnel_alloc_dp(NULL, in, out, 1, 0, 0,
-				    tb_test_dp_tunnel_active, NULL);
+				    tb_test_dp_tunnel_active);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
 	KUNIT_EXPECT_EQ(test, tunnel->type, TB_TUNNEL_DP);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->src_port, in);
@@ -1596,7 +1653,7 @@ static void tb_test_tunnel_dp_max_length(struct kunit *test)
 	out = &dev12->ports[13];
 
 	tunnel = tb_tunnel_alloc_dp(NULL, in, out, 1, 0, 0,
-				    tb_test_dp_tunnel_active, NULL);
+				    tb_test_dp_tunnel_active);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
 	KUNIT_EXPECT_EQ(test, tunnel->type, TB_TUNNEL_DP);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->src_port, in);
@@ -1626,6 +1683,10 @@ static void tb_test_tunnel_dp_max_length(struct kunit *test)
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[2]->hops[6].out_port,
 			    &host->ports[1]);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[2]->hops[12].out_port, in);
+	tb_test_check_path_nfc(test, tunnel->paths[0]);
+	tb_test_check_path_fc(test, tunnel->paths[1], false);
+	tb_test_check_path_fc(test, tunnel->paths[2], false);
+
 	tb_tunnel_put(tunnel);
 }
 
@@ -1652,11 +1713,18 @@ static void tb_test_tunnel_3dp(struct kunit *test)
 	 *         [Device #5]
 	 */
 	host = alloc_host_br(test);
-	dev1 = alloc_dev_default(test, host, 0x3, true);
-	dev2 = alloc_dev_default(test, dev1, 0x303, true);
-	dev3 = alloc_dev_default(test, dev1, 0x503, true);
-	dev4 = alloc_dev_default(test, dev1, 0x703, true);
-	dev5 = alloc_dev_default(test, dev3, 0x50503, true);
+	dev1 = alloc_dev_usb4(test, host, 0x3, true);
+	dev2 = alloc_dev_usb4(test, dev1, 0x303, true);
+	dev3 = alloc_dev_usb4(test, dev1, 0x503, true);
+	dev4 = alloc_dev_usb4(test, dev1, 0x703, true);
+	dev5 = alloc_dev_usb4(test, dev3, 0x50503, true);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev1), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev2), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev3), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev4), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev5), 0);
 
 	in1 = &host->ports[5];
 	in2 = &host->ports[6];
@@ -1667,7 +1735,7 @@ static void tb_test_tunnel_3dp(struct kunit *test)
 	out3 = &dev4->ports[14];
 
 	tunnel1 = tb_tunnel_alloc_dp(NULL, in1, out1, 1, 0, 0,
-				     tb_test_dp_tunnel_active, NULL);
+				     tb_test_dp_tunnel_active);
 	KUNIT_ASSERT_TRUE(test, tunnel1 != NULL);
 	KUNIT_EXPECT_EQ(test, tunnel1->type, TB_TUNNEL_DP);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel1->src_port, in1);
@@ -1676,7 +1744,7 @@ static void tb_test_tunnel_3dp(struct kunit *test)
 	KUNIT_ASSERT_EQ(test, tunnel1->paths[0]->path_length, 3);
 
 	tunnel2 = tb_tunnel_alloc_dp(NULL, in2, out2, 1, 0, 0,
-				     tb_test_dp_tunnel_active, NULL);
+				     tb_test_dp_tunnel_active);
 	KUNIT_ASSERT_TRUE(test, tunnel2 != NULL);
 	KUNIT_EXPECT_EQ(test, tunnel2->type, TB_TUNNEL_DP);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel2->src_port, in2);
@@ -1685,7 +1753,7 @@ static void tb_test_tunnel_3dp(struct kunit *test)
 	KUNIT_ASSERT_EQ(test, tunnel2->paths[0]->path_length, 4);
 
 	tunnel3 = tb_tunnel_alloc_dp(NULL, in3, out3, 1, 0, 0,
-				     tb_test_dp_tunnel_active, NULL);
+				     tb_test_dp_tunnel_active);
 	KUNIT_ASSERT_TRUE(test, tunnel3 != NULL);
 	KUNIT_EXPECT_EQ(test, tunnel3->type, TB_TUNNEL_DP);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel3->src_port, in3);
@@ -1696,6 +1764,13 @@ static void tb_test_tunnel_3dp(struct kunit *test)
 	tb_tunnel_put(tunnel3);
 	tb_tunnel_put(tunnel2);
 	tb_tunnel_put(tunnel1);
+
+	usb4_switch_free_credit_pools(dev5);
+	usb4_switch_free_credit_pools(dev4);
+	usb4_switch_free_credit_pools(dev3);
+	usb4_switch_free_credit_pools(dev2);
+	usb4_switch_free_credit_pools(dev1);
+	usb4_switch_free_credit_pools(host);
 }
 
 static void tb_test_tunnel_usb3(struct kunit *test)
@@ -1715,9 +1790,13 @@ static void tb_test_tunnel_usb3(struct kunit *test)
 	 *           \ 1
 	 *         [Device #2]
 	 */
-	host = alloc_host(test);
-	dev1 = alloc_dev_default(test, host, 0x1, true);
-	dev2 = alloc_dev_default(test, dev1, 0x701, true);
+	host = alloc_host_usb4(test);
+	dev1 = alloc_dev_usb4(test, host, 0x1, true);
+	dev2 = alloc_dev_usb4(test, dev1, 0x701, true);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev1), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev2), 0);
 
 	down = &host->ports[12];
 	up = &dev1->ports[16];
@@ -1751,6 +1830,10 @@ static void tb_test_tunnel_usb3(struct kunit *test)
 
 	tb_tunnel_put(tunnel2);
 	tb_tunnel_put(tunnel1);
+
+	usb4_switch_free_credit_pools(dev2);
+	usb4_switch_free_credit_pools(dev1);
+	usb4_switch_free_credit_pools(host);
 }
 
 static void tb_test_tunnel_port_on_path(struct kunit *test)
@@ -1784,7 +1867,7 @@ static void tb_test_tunnel_port_on_path(struct kunit *test)
 	out = &dev5->ports[13];
 
 	dp_tunnel = tb_tunnel_alloc_dp(NULL, in, out, 1, 0, 0,
-				       tb_test_dp_tunnel_active, NULL);
+				       tb_test_dp_tunnel_active);
 	KUNIT_ASSERT_NOT_NULL(test, dp_tunnel);
 
 	KUNIT_EXPECT_TRUE(test, tb_tunnel_port_on_path(dp_tunnel, in));
@@ -1841,7 +1924,7 @@ static void tb_test_tunnel_dma(struct kunit *test)
 	nhi = &host->ports[7];
 	port = &host->ports[1];
 
-	tunnel = tb_tunnel_alloc_dma(NULL, nhi, port, 8, 1, 8, 1);
+	tunnel = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
 	KUNIT_EXPECT_EQ(test, tunnel->type, TB_TUNNEL_DMA);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->src_port, nhi);
@@ -1884,7 +1967,7 @@ static void tb_test_tunnel_dma_rx(struct kunit *test)
 	nhi = &host->ports[7];
 	port = &host->ports[1];
 
-	tunnel = tb_tunnel_alloc_dma(NULL, nhi, port, -1, -1, 15, 2);
+	tunnel = tb_tunnel_alloc_dma(NULL, nhi, -1, 2, port, 15, -1);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
 	KUNIT_EXPECT_EQ(test, tunnel->type, TB_TUNNEL_DMA);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->src_port, nhi);
@@ -1896,6 +1979,8 @@ static void tb_test_tunnel_dma_rx(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].in_hop_index, 15);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].out_port, nhi);
 	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].next_hop_index, 2);
+
+	tb_test_check_path_fc(test, tunnel->paths[0], false);
 
 	tb_tunnel_put(tunnel);
 }
@@ -1921,7 +2006,7 @@ static void tb_test_tunnel_dma_tx(struct kunit *test)
 	nhi = &host->ports[7];
 	port = &host->ports[1];
 
-	tunnel = tb_tunnel_alloc_dma(NULL, nhi, port, 15, 2, -1, -1);
+	tunnel = tb_tunnel_alloc_dma(NULL, nhi, 2, -1, port, -1, 15);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
 	KUNIT_EXPECT_EQ(test, tunnel->type, TB_TUNNEL_DMA);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->src_port, nhi);
@@ -1933,6 +2018,8 @@ static void tb_test_tunnel_dma_tx(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].in_hop_index, 2);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].out_port, port);
 	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].next_hop_index, 15);
+
+	tb_test_check_path_fc(test, tunnel->paths[0], true);
 
 	tb_tunnel_put(tunnel);
 }
@@ -1967,7 +2054,7 @@ static void tb_test_tunnel_dma_chain(struct kunit *test)
 
 	nhi = &host->ports[7];
 	port = &dev2->ports[3];
-	tunnel = tb_tunnel_alloc_dma(NULL, nhi, port, 8, 1, 8, 1);
+	tunnel = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
 	KUNIT_EXPECT_EQ(test, tunnel->type, TB_TUNNEL_DMA);
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->src_port, nhi);
@@ -2000,6 +2087,9 @@ static void tb_test_tunnel_dma_chain(struct kunit *test)
 	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[1]->hops[2].out_port, port);
 	KUNIT_EXPECT_EQ(test, tunnel->paths[1]->hops[2].next_hop_index, 8);
 
+	tb_test_check_path_fc(test, tunnel->paths[0], false);
+	tb_test_check_path_fc(test, tunnel->paths[1], true);
+
 	tb_tunnel_put(tunnel);
 }
 
@@ -2013,45 +2103,288 @@ static void tb_test_tunnel_dma_match(struct kunit *test)
 	nhi = &host->ports[7];
 	port = &host->ports[1];
 
-	tunnel = tb_tunnel_alloc_dma(NULL, nhi, port, 15, 1, 15, 1);
+	tunnel = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 15, 15);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
 
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, 15, 1, 15, 1));
-	KUNIT_ASSERT_FALSE(test, tb_tunnel_match_dma(tunnel, 8, 1, 15, 1));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, -1, -1, 15, 1));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, 15, 1, -1, -1));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, 15, -1, -1, -1));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, -1, 1, -1, -1));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, -1, -1, 15, -1));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, -1, -1, -1, 1));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, -1, -1, -1, -1));
-	KUNIT_ASSERT_FALSE(test, tb_tunnel_match_dma(tunnel, 8, -1, 8, -1));
+#define MATCH(src, src_in, src_out, dst, dst_in, dst_out) \
+	tb_tunnel_match_dma(tunnel, src, src_in, src_out, dst, dst_in, dst_out)
+
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, 1, 1, port, 15, 15));
+	KUNIT_ASSERT_FALSE(test, MATCH(nhi, 1, 1, port, 15, 8));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, -1, 1, port, 15, -1));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, 1, -1, port, -1, 15));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, -1, -1, port, -1, 15));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, 1, -1, port, -1, -1));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, -1, -1, port, 15, -1));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, -1, 1, port, -1, -1));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, -1, -1, port, -1, -1));
+	KUNIT_ASSERT_TRUE(test, MATCH(NULL, -1, -1, NULL, -1, -1));
+	KUNIT_ASSERT_FALSE(test, MATCH(nhi, -1, -1, port, 8, 8));
+	/* The two ends can be given in either order */
+	KUNIT_ASSERT_TRUE(test, MATCH(port, 15, 15, nhi, 1, 1));
+	/* The tunnel does not end to this port */
+	KUNIT_ASSERT_FALSE(test, MATCH(nhi, -1, -1, &host->ports[3], -1, -1));
 
 	tb_tunnel_put(tunnel);
 
-	tunnel = tb_tunnel_alloc_dma(NULL, nhi, port, 15, 1, -1, -1);
+	tunnel = tb_tunnel_alloc_dma(NULL, nhi, 1, -1, port, -1, 15);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, 15, 1, -1, -1));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, 15, -1, -1, -1));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, -1, 1, -1, -1));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, -1, -1, -1, -1));
-	KUNIT_ASSERT_FALSE(test, tb_tunnel_match_dma(tunnel, 15, 1, 15, 1));
-	KUNIT_ASSERT_FALSE(test, tb_tunnel_match_dma(tunnel, -1, -1, 15, 1));
-	KUNIT_ASSERT_FALSE(test, tb_tunnel_match_dma(tunnel, 15, 11, -1, -1));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, 1, -1, port, -1, 15));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, -1, -1, port, -1, 15));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, 1, -1, port, -1, -1));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, -1, -1, port, -1, -1));
+	KUNIT_ASSERT_FALSE(test, MATCH(nhi, 1, 1, port, 15, 15));
+	KUNIT_ASSERT_FALSE(test, MATCH(nhi, -1, 1, port, 15, -1));
+	KUNIT_ASSERT_FALSE(test, MATCH(nhi, 11, -1, port, -1, 15));
 
 	tb_tunnel_put(tunnel);
 
-	tunnel = tb_tunnel_alloc_dma(NULL, nhi, port, -1, -1, 15, 11);
+	tunnel = tb_tunnel_alloc_dma(NULL, nhi, -1, 11, port, 15, -1);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, -1, -1, 15, 11));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, -1, -1, 15, -1));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, -1, -1, -1, 11));
-	KUNIT_ASSERT_TRUE(test, tb_tunnel_match_dma(tunnel, -1, -1, -1, -1));
-	KUNIT_ASSERT_FALSE(test, tb_tunnel_match_dma(tunnel, -1, -1, 15, 1));
-	KUNIT_ASSERT_FALSE(test, tb_tunnel_match_dma(tunnel, -1, -1, 10, 11));
-	KUNIT_ASSERT_FALSE(test, tb_tunnel_match_dma(tunnel, 15, 11, -1, -1));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, -1, 11, port, 15, -1));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, -1, -1, port, 15, -1));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, -1, 11, port, -1, -1));
+	KUNIT_ASSERT_TRUE(test, MATCH(nhi, -1, -1, port, -1, -1));
+	KUNIT_ASSERT_FALSE(test, MATCH(nhi, -1, 1, port, 15, -1));
+	KUNIT_ASSERT_FALSE(test, MATCH(nhi, -1, 11, port, 10, -1));
+	KUNIT_ASSERT_FALSE(test, MATCH(nhi, 11, -1, port, -1, 15));
 
 	tb_tunnel_put(tunnel);
+
+#undef MATCH
+}
+
+static void tb_test_tunnel_dma_lane2lane(struct kunit *test)
+{
+	struct tb_port *src_port, *dst_port;
+	struct tb_tunnel *tunnel;
+	struct tb_switch *host;
+
+	/*
+	 * Create DMA tunnel between two hosts that are connected to lane
+	 * adapters 1 and 3 of this host.
+	 *
+	 *   [Host 2]                     [Host 3]
+	 * ............ Domain border ............
+	 *      |                             |
+	 *    1 v In HopID 8 -> Out HopID 8   |
+	 *    1 ^ Out HopID 8 <- In HopID 8   v 3
+	 *              [Host 1]
+	 */
+	host = alloc_host(test);
+	src_port = &host->ports[1];
+	dst_port = &host->ports[3];
+
+	tunnel = tb_tunnel_alloc_dma(NULL, src_port, 8, 8, dst_port, 8, 8);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel);
+	KUNIT_EXPECT_EQ(test, tunnel->type, TB_TUNNEL_DMA);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->src_port, src_port);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->dst_port, dst_port);
+	KUNIT_ASSERT_EQ(test, tunnel->npaths, 2);
+	/* Path from the second host to the first one */
+	KUNIT_ASSERT_EQ(test, tunnel->paths[0]->path_length, 1);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].in_port, dst_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].in_hop_index, 8);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].out_port, src_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].next_hop_index, 8);
+	KUNIT_EXPECT_TRUE(test, tunnel->paths[0]->hops[0].ingress_fc_enable);
+	KUNIT_EXPECT_TRUE(test, tunnel->paths[0]->hops[0].egress_fc_enable);
+	/* Path from the first host to the second one */
+	KUNIT_ASSERT_EQ(test, tunnel->paths[1]->path_length, 1);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[1]->hops[0].in_port, src_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[1]->hops[0].in_hop_index, 8);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[1]->hops[0].out_port, dst_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[1]->hops[0].next_hop_index, 8);
+	KUNIT_EXPECT_TRUE(test, tunnel->paths[1]->hops[0].ingress_fc_enable);
+	KUNIT_EXPECT_TRUE(test, tunnel->paths[1]->hops[0].egress_fc_enable);
+
+	tb_tunnel_put(tunnel);
+}
+
+static void tb_test_tunnel_dma_lane2lane_one_way(struct kunit *test)
+{
+	struct tb_port *src_port, *dst_port;
+	struct tb_tunnel *tunnel;
+	struct tb_switch *host;
+
+	/*
+	 * Create uni-directional DMA tunnels between two hosts that are
+	 * connected to lane adapters 1 and 3 of this host.
+	 *
+	 *   [Host 2]                     [Host 3]
+	 * ............ Domain border ............
+	 *      |                             |
+	 *    1 v In HopID 8 -> Out HopID 8   v 3
+	 *              [Host 1]
+	 */
+	host = alloc_host(test);
+	src_port = &host->ports[1];
+	dst_port = &host->ports[3];
+
+	tunnel = tb_tunnel_alloc_dma(NULL, src_port, 8, -1, dst_port, -1, 8);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel);
+	KUNIT_ASSERT_EQ(test, tunnel->npaths, 1);
+	KUNIT_ASSERT_EQ(test, tunnel->paths[0]->path_length, 1);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].in_port, src_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].in_hop_index, 8);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].out_port, dst_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].next_hop_index, 8);
+
+	tb_tunnel_put(tunnel);
+
+	/* Now the other way around */
+	tunnel = tb_tunnel_alloc_dma(NULL, src_port, -1, 8, dst_port, 8, -1);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel);
+	KUNIT_ASSERT_EQ(test, tunnel->npaths, 1);
+	KUNIT_ASSERT_EQ(test, tunnel->paths[0]->path_length, 1);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].in_port, dst_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].in_hop_index, 8);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].out_port, src_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].next_hop_index, 8);
+
+	tb_tunnel_put(tunnel);
+}
+
+static void tb_test_tunnel_dma_lane2lane_chain(struct kunit *test)
+{
+	struct tb_port *src_port, *dst_port;
+	struct tb_switch *host, *dev;
+	struct tb_tunnel *tunnel;
+
+	/*
+	 * Create DMA tunnel between a host connected to lane adapter 1 of
+	 * this host and another one that is behind a device router.
+	 *
+	 *   [Host 2]
+	 * ............ Domain border
+	 *      |
+	 *    1 | In and Out HopID 8
+	 *  [Host 1]
+	 *      3 \
+	 *        1 \
+	 *      [Device #1]
+	 *          3 | In and Out HopID 8
+	 *            v
+	 * ............ Domain border
+	 *            |
+	 *         [Host 3]
+	 */
+	host = alloc_host(test);
+	dev = alloc_dev_default(test, host, 0x3, true);
+
+	src_port = &host->ports[1];
+	dst_port = &dev->ports[3];
+
+	tunnel = tb_tunnel_alloc_dma(NULL, src_port, 8, 8, dst_port, 8, 8);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel);
+	KUNIT_ASSERT_EQ(test, tunnel->npaths, 2);
+	/* Path from the second host to the first one */
+	KUNIT_ASSERT_EQ(test, tunnel->paths[0]->path_length, 2);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].in_port, dst_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].in_hop_index, 8);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].out_port,
+			    &dev->ports[1]);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[1].in_port,
+			    &host->ports[3]);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[1].out_port, src_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[1].next_hop_index, 8);
+	/* Path from the first host to the second one */
+	KUNIT_ASSERT_EQ(test, tunnel->paths[1]->path_length, 2);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[1]->hops[0].in_port, src_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[1]->hops[0].in_hop_index, 8);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[1]->hops[0].out_port,
+			    &host->ports[3]);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[1]->hops[1].in_port,
+			    &dev->ports[1]);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[1]->hops[1].out_port, dst_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[1]->hops[1].next_hop_index, 8);
+
+	tb_tunnel_put(tunnel);
+}
+
+static void tb_test_tunnel_dma_lane2lane_hub(struct kunit *test)
+{
+	struct tb_port *src_port, *dst_port;
+	struct tb_switch *host, *hub;
+	struct tb_tunnel *tunnel;
+
+	/*
+	 * Create DMA tunnel between two hosts that are both connected to a
+	 * hub below this host. Now the path goes directly from one downstream
+	 * port of the hub to the other one and does not reach this host at
+	 * all.
+	 *
+	 *              [Host 1]
+	 *                  1 |
+	 *                  1 |
+	 *               [Hub #1]
+	 *   3 v In HopID 8 -> Out HopID 8 v 5
+	 *   3 ^ Out HopID 8 <- In HopID 8 ^ 5
+	 * ............ Domain border ............
+	 *     |                              |
+	 *  [Host 2]                      [Host 3]
+	 */
+	host = alloc_host(test);
+	hub = alloc_dev_default(test, host, 0x1, true);
+
+	src_port = &hub->ports[3];
+	dst_port = &hub->ports[5];
+
+	tunnel = tb_tunnel_alloc_dma(NULL, src_port, 8, 8, dst_port, 8, 8);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel);
+	KUNIT_ASSERT_EQ(test, tunnel->npaths, 2);
+	/* Path from the second host to the first one */
+	KUNIT_ASSERT_EQ(test, tunnel->paths[0]->path_length, 1);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].in_port, dst_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].in_hop_index, 8);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[0]->hops[0].out_port, src_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[0]->hops[0].next_hop_index, 8);
+	/* Path from the first host to the second one */
+	KUNIT_ASSERT_EQ(test, tunnel->paths[1]->path_length, 1);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[1]->hops[0].in_port, src_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[1]->hops[0].in_hop_index, 8);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel->paths[1]->hops[0].out_port, dst_port);
+	KUNIT_EXPECT_EQ(test, tunnel->paths[1]->hops[0].next_hop_index, 8);
+
+	tb_tunnel_put(tunnel);
+}
+
+static void tb_test_tunnel_dma_lane2lane_match(struct kunit *test)
+{
+	struct tb_port *src_port, *dst_port, *nhi;
+	struct tb_tunnel *tunnel;
+	struct tb_switch *host;
+
+	host = alloc_host(test);
+	nhi = &host->ports[7];
+	src_port = &host->ports[1];
+	dst_port = &host->ports[3];
+
+	/*
+	 * Use a different HopID for each end and direction, which is what
+	 * happens when there are already other tunnels going through, so
+	 * that mixing them up gets caught below.
+	 */
+	tunnel = tb_tunnel_alloc_dma(NULL, src_port, 8, 9, dst_port, 10, 11);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel);
+
+#define MATCH(src, src_in, src_out, dst, dst_in, dst_out) \
+	tb_tunnel_match_dma(tunnel, src, src_in, src_out, dst, dst_in, dst_out)
+
+	KUNIT_EXPECT_TRUE(test, MATCH(src_port, 8, 9, dst_port, 10, 11));
+	KUNIT_EXPECT_TRUE(test, MATCH(src_port, 8, -1, NULL, -1, -1));
+	KUNIT_EXPECT_TRUE(test, MATCH(dst_port, 10, -1, NULL, -1, -1));
+	KUNIT_EXPECT_TRUE(test, MATCH(src_port, -1, -1, dst_port, -1, -1));
+	/* The HopIDs of the two ends cannot be mixed up */
+	KUNIT_EXPECT_FALSE(test, MATCH(src_port, 10, 11, dst_port, 8, 9));
+	KUNIT_EXPECT_FALSE(test, MATCH(src_port, 9, -1, NULL, -1, -1));
+	KUNIT_EXPECT_FALSE(test, MATCH(dst_port, -1, 10, NULL, -1, -1));
+	/* Neither end is at the host interface */
+	KUNIT_EXPECT_FALSE(test, MATCH(nhi, -1, -1, NULL, -1, -1));
+
+	tb_tunnel_put(tunnel);
+
+#undef MATCH
 }
 
 static void tb_test_credit_alloc_legacy_not_bonded(struct kunit *test)
@@ -2072,6 +2405,7 @@ static void tb_test_credit_alloc_legacy_not_bonded(struct kunit *test)
 
 	path = tunnel->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
@@ -2079,6 +2413,7 @@ static void tb_test_credit_alloc_legacy_not_bonded(struct kunit *test)
 
 	path = tunnel->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
@@ -2105,6 +2440,7 @@ static void tb_test_credit_alloc_legacy_bonded(struct kunit *test)
 
 	path = tunnel->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
@@ -2112,6 +2448,7 @@ static void tb_test_credit_alloc_legacy_bonded(struct kunit *test)
 
 	path = tunnel->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
@@ -2130,6 +2467,9 @@ static void tb_test_credit_alloc_pcie(struct kunit *test)
 	host = alloc_host_usb4(test);
 	dev = alloc_dev_usb4(test, host, 0x1, true);
 
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
 	down = &host->ports[8];
 	up = &dev->ports[9];
 	tunnel = tb_tunnel_alloc_pci(NULL, up, down);
@@ -2138,19 +2478,188 @@ static void tb_test_credit_alloc_pcie(struct kunit *test)
 
 	path = tunnel->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 32U);
 
 	path = tunnel->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 64U);
 
 	tb_tunnel_put(tunnel);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
+}
+
+static unsigned int tb_test_common_used(const struct tb_port *port)
+{
+	return usb4_credit_pool_used(&port->credit_pool[USB4_CREDIT_POOL_COMMON]);
+}
+
+static void tb_test_check_reserve(struct kunit *test,
+				  const struct tb_port *port,
+				  enum usb4_credit_pool_type type,
+				  unsigned int total, unsigned int common_used)
+{
+	const struct usb4_credit_pool *pool = &port->credit_pool[type];
+
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_total(pool), total);
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_used(pool), 0U);
+	KUNIT_EXPECT_EQ(test, tb_test_common_used(port), common_used);
+}
+
+static void tb_test_credit_alloc_pcie_reserve(struct kunit *test)
+{
+	unsigned int host_used, dev_used;
+	struct tb_port *host_port, *dev_port;
+	struct tb_switch *host, *dev;
+	struct tb_tunnel *tunnel;
+	int i;
+
+	host = alloc_host_usb4(test);
+	dev = alloc_dev_usb4(test, host, 0x1, true);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
+	host_port = &host->ports[1];
+	dev_port = &dev->ports[1];
+	host_used = tb_test_common_used(host_port);
+	dev_used = tb_test_common_used(dev_port);
+
+	tb_test_check_reserve(test, host_port, USB4_CREDIT_POOL_PCI, 6,
+			      host_used);
+	tb_test_check_reserve(test, dev_port, USB4_CREDIT_POOL_PCI, 6,
+			      dev_used);
+
+	/* The second round makes sure the release put everything back */
+	for (i = 0; i < 2; i++) {
+		tunnel = tb_tunnel_alloc_pci(NULL, &dev->ports[9],
+					     &host->ports[8]);
+		KUNIT_ASSERT_NOT_NULL(test, tunnel);
+		KUNIT_ASSERT_EQ(test, tunnel->npaths, (size_t)2);
+		KUNIT_ASSERT_PTR_EQ(test, tunnel->paths[0]->hops[1].in_port,
+				    dev_port);
+		KUNIT_ASSERT_PTR_EQ(test, tunnel->paths[1]->hops[1].in_port,
+				    host_port);
+
+		/*
+		 * Both sides got their credits from the common pool so
+		 * the PCIe reserves were returned there.
+		 */
+		tb_test_check_reserve(test, host_port, USB4_CREDIT_POOL_PCI, 0,
+				      host_used - 6 + 64);
+		tb_test_check_reserve(test, dev_port, USB4_CREDIT_POOL_PCI, 0,
+				      dev_used - 6 + 32);
+
+		tb_tunnel_put(tunnel);
+
+		tb_test_check_reserve(test, host_port, USB4_CREDIT_POOL_PCI, 6,
+				      host_used);
+		tb_test_check_reserve(test, dev_port, USB4_CREDIT_POOL_PCI, 6,
+				      dev_used);
+	}
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
+}
+
+static void tb_test_credit_alloc_pcie_from_reserve(struct kunit *test)
+{
+	struct usb4_credit_pool *common, *pci;
+	struct tb_switch *host, *dev;
+	struct tb_tunnel *tunnel;
+	unsigned int common_used;
+	struct tb_path_hop *hop;
+	struct tb_port *port;
+
+	host = alloc_host_usb4(test);
+	dev = alloc_dev_usb4(test, host, 0x1, true);
+
+	/*
+	 * Leave only enough buffers on the device upstream adapter for
+	 * the control path and the reservations:
+	 *
+	 *   2 + 2 * (1 + 18) + 2 + 6 + 1 = 49
+	 */
+	port = &dev->ports[1];
+	port->total_credits = 49;
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
+	common = &port->credit_pool[USB4_CREDIT_POOL_COMMON];
+	pci = &port->credit_pool[USB4_CREDIT_POOL_PCI];
+	KUNIT_ASSERT_EQ(test, usb4_credit_pool_available(common), 0U);
+	KUNIT_ASSERT_EQ(test, usb4_credit_pool_total(pci), 6U);
+	common_used = usb4_credit_pool_used(common);
+
+	tunnel = tb_tunnel_alloc_pci(NULL, &dev->ports[9], &host->ports[8]);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel);
+	KUNIT_ASSERT_EQ(test, tunnel->npaths, (size_t)2);
+
+	/* The minimum comes from the reserve and the reserve stays */
+	hop = &tunnel->paths[0]->hops[1];
+	KUNIT_ASSERT_PTR_EQ(test, hop->in_port, port);
+	KUNIT_EXPECT_PTR_EQ(test, hop->credit_pool, pci);
+	KUNIT_EXPECT_EQ(test, hop->initial_credits, 6U);
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_total(pci), 6U);
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_used(pci), 6U);
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_used(common), common_used);
+
+	tb_tunnel_put(tunnel);
+
+	tb_test_check_reserve(test, port, USB4_CREDIT_POOL_PCI, 6, common_used);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
+}
+
+static void tb_test_credit_alloc_reserve_below_min(struct kunit *test)
+{
+	struct usb4_credit_pool *common;
+	struct tb_switch *host, *dev;
+	struct tb_port *port;
+
+	host = alloc_host_usb4(test);
+	dev = alloc_dev_usb4(test, host, 0x1, true);
+
+	/*
+	 * Leave 3 buffers after the control path and DP. That is less
+	 * than the PCIe minimum but enough for USB3 and DMA:
+	 *
+	 *   2 + 2 * (1 + 18) + 3 = 43
+	 */
+	port = &dev->ports[1];
+	port->total_credits = 43;
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
+	common = &port->credit_pool[USB4_CREDIT_POOL_COMMON];
+	KUNIT_EXPECT_EQ(test,
+		usb4_credit_pool_total(&port->credit_pool[USB4_CREDIT_POOL_DP]),
+		38U);
+	KUNIT_EXPECT_EQ(test,
+		usb4_credit_pool_total(&port->credit_pool[USB4_CREDIT_POOL_PCI]),
+		0U);
+	KUNIT_EXPECT_EQ(test,
+		usb4_credit_pool_total(&port->credit_pool[USB4_CREDIT_POOL_USB3]),
+		2U);
+	KUNIT_EXPECT_EQ(test,
+		usb4_credit_pool_total(&port->credit_pool[USB4_CREDIT_POOL_DMA]),
+		1U);
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_available(common), 0U);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
 }
 
 static void tb_test_credit_alloc_without_dp(struct kunit *test)
@@ -2166,18 +2675,19 @@ static void tb_test_credit_alloc_without_dp(struct kunit *test)
 	/*
 	 * The device has no DP therefore baMinDPmain = baMinDPaux = 0
 	 *
-	 * Create PCIe path with buffers less than baMaxPCIe.
-	 *
 	 * For a device with buffers configurations:
 	 * baMaxUSB3 = 109
 	 * baMinDPaux = 0
 	 * baMinDPmain = 0
 	 * baMaxPCIe = 30
-	 * baMaxHI = 1
-	 * Remaining Buffers = Total - (CP + DP) = 120 - (2 + 0) = 118
-	 * PCIe Credits = Max(6, Min(baMaxPCIe, Remaining Buffers - baMaxUSB3)
-	 *		= Max(6, Min(30, 9) = 9
+	 * Remaining Buffers = Total - (CP + DP + Reserve)
+	 * Remaining Buffers = 120 - (2 + (2 * 0) + 2 + 6 + 1) = 109
+	 * PCIe Credits = Min(Remaining Buffers, baMaxPCIe)
+	 * PCIe Credits = Min(109, 30) = 30
 	 */
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
 	down = &host->ports[8];
 	up = &dev->ports[9];
 	tunnel = tb_tunnel_alloc_pci(NULL, up, down);
@@ -2187,20 +2697,25 @@ static void tb_test_credit_alloc_without_dp(struct kunit *test)
 	/* PCIe downstream path */
 	path = tunnel->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 9U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 30U);
 
 	/* PCIe upstream path */
 	path = tunnel->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 64U);
 
 	tb_tunnel_put(tunnel);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
 }
 
 static void tb_test_credit_alloc_dp(struct kunit *test)
@@ -2213,18 +2728,22 @@ static void tb_test_credit_alloc_dp(struct kunit *test)
 	host = alloc_host_usb4(test);
 	dev = alloc_dev_usb4(test, host, 0x1, true);
 
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
 	in = &host->ports[5];
 	out = &dev->ports[14];
 
 	tunnel = tb_tunnel_alloc_dp(NULL, in, out, 1, 0, 0,
-				    tb_test_dp_tunnel_active, NULL);
+				    tb_test_dp_tunnel_active);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
 	KUNIT_ASSERT_EQ(test, tunnel->npaths, (size_t)3);
 
 	/* Video (main) path */
 	path = tunnel->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
-	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 12U);
+	tb_test_check_path_nfc(test, path);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 18U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 0U);
@@ -2232,20 +2751,25 @@ static void tb_test_credit_alloc_dp(struct kunit *test)
 	/* AUX TX */
 	path = tunnel->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 1U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 1U);
 
 	/* AUX RX */
 	path = tunnel->paths[2];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 1U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 1U);
 
 	tb_tunnel_put(tunnel);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
 }
 
 static void tb_test_credit_alloc_usb3(struct kunit *test)
@@ -2258,6 +2782,9 @@ static void tb_test_credit_alloc_usb3(struct kunit *test)
 	host = alloc_host_usb4(test);
 	dev = alloc_dev_usb4(test, host, 0x1, true);
 
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
 	down = &host->ports[12];
 	up = &dev->ports[16];
 	tunnel = tb_tunnel_alloc_usb3(NULL, up, down, 0, 0);
@@ -2266,19 +2793,80 @@ static void tb_test_credit_alloc_usb3(struct kunit *test)
 
 	path = tunnel->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
 
 	path = tunnel->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 32U);
 
 	tb_tunnel_put(tunnel);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
+}
+
+static void tb_test_credit_alloc_usb3_reserve(struct kunit *test)
+{
+	unsigned int host_used, dev_used;
+	struct tb_port *host_port, *dev_port;
+	struct tb_switch *host, *dev;
+	struct tb_tunnel *tunnel;
+	int i;
+
+	host = alloc_host_usb4(test);
+	dev = alloc_dev_usb4(test, host, 0x1, true);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
+	host_port = &host->ports[1];
+	dev_port = &dev->ports[1];
+	host_used = tb_test_common_used(host_port);
+	dev_used = tb_test_common_used(dev_port);
+
+	tb_test_check_reserve(test, host_port, USB4_CREDIT_POOL_USB3, 2,
+			      host_used);
+	tb_test_check_reserve(test, dev_port, USB4_CREDIT_POOL_USB3, 2,
+			      dev_used);
+
+	/* The second round makes sure the release put everything back */
+	for (i = 0; i < 2; i++) {
+		tunnel = tb_tunnel_alloc_usb3(NULL, &dev->ports[16],
+					      &host->ports[12], 0, 0);
+		KUNIT_ASSERT_NOT_NULL(test, tunnel);
+		KUNIT_ASSERT_EQ(test, tunnel->npaths, (size_t)2);
+		KUNIT_ASSERT_PTR_EQ(test, tunnel->paths[0]->hops[1].in_port,
+				    dev_port);
+		KUNIT_ASSERT_PTR_EQ(test, tunnel->paths[1]->hops[1].in_port,
+				    host_port);
+
+		/*
+		 * Both sides got their credits from the common pool so
+		 * the USB3 reserves were returned there.
+		 */
+		tb_test_check_reserve(test, host_port, USB4_CREDIT_POOL_USB3, 0,
+				      host_used - 2 + 32);
+		tb_test_check_reserve(test, dev_port, USB4_CREDIT_POOL_USB3, 0,
+				      dev_used - 2 + 14);
+
+		tb_tunnel_put(tunnel);
+
+		tb_test_check_reserve(test, host_port, USB4_CREDIT_POOL_USB3, 2,
+				      host_used);
+		tb_test_check_reserve(test, dev_port, USB4_CREDIT_POOL_USB3, 2,
+				      dev_used);
+	}
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
 }
 
 static void tb_test_credit_alloc_dma(struct kunit *test)
@@ -2291,16 +2879,20 @@ static void tb_test_credit_alloc_dma(struct kunit *test)
 	host = alloc_host_usb4(test);
 	dev = alloc_dev_usb4(test, host, 0x1, true);
 
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
 	nhi = &host->ports[7];
 	port = &dev->ports[3];
 
-	tunnel = tb_tunnel_alloc_dma(NULL, nhi, port, 8, 1, 8, 1);
+	tunnel = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel);
 	KUNIT_ASSERT_EQ(test, tunnel->npaths, (size_t)2);
 
 	/* DMA RX */
 	path = tunnel->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
@@ -2309,51 +2901,67 @@ static void tb_test_credit_alloc_dma(struct kunit *test)
 	/* DMA TX */
 	path = tunnel->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, true);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
 
 	tb_tunnel_put(tunnel);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
 }
 
 static void tb_test_credit_alloc_dma_multiple(struct kunit *test)
 {
-	struct tb_tunnel *tunnel1, *tunnel2, *tunnel3;
+	struct tb_tunnel *tunnel1, *tunnel2, *tunnel3, *tunnel4;
+	struct tb_tunnel *tunnel5, *tunnel6;
 	struct tb_switch *host, *dev;
 	struct tb_port *nhi, *port;
 	struct tb_path *path;
 
-	host = alloc_host_usb4(test);
+	host = alloc_host_br(test);
 	dev = alloc_dev_usb4(test, host, 0x1, true);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
 
 	nhi = &host->ports[7];
 	port = &dev->ports[3];
 
 	/*
-	 * Create three DMA tunnels through the same ports. With the
-	 * default buffers we should be able to create two and the last
-	 * one fails.
+	 * Create six DMA tunnels through the same ports. With the
+	 * default reserved buffers we should be able to create five and
+	 * the last one fails.
 	 *
 	 * For default host we have following buffers for DMA:
 	 *
-	 *   120 - (2 + 2 * (1 + 0) + 32 + 64 + spare) = 20
+	 *   120 - (2 + 3 * (1 + 0) + 2 + 6 + 1) = 106
 	 *
 	 * For device we have following:
 	 *
-	 *  120 - (2 + 2 * (1 + 18) + 14 + 32 + spare) = 34
+	 *  120 - (2 + 3 * (1 + 18) + 2 + 6 + 1) = 52
 	 *
-	 * spare = 14 + 1 = 15
+	 * For the first 3 tunnels we get the full 14 credits both
+	 * directions.
 	 *
-	 * So on host the first tunnel gets 14 and the second gets the
-	 * remaining 1 and then we run out of buffers.
+	 * For the tunnel 4 we get 10 for the device ingres and 14 for
+	 * the host ingress.
+	 *
+	 * For the tunnel 5 we get 1 for the device ingres and 14 for
+	 * the host ingress.
+	 *
+	 * Tunnel 6 fails initially then we release tunnel 1 and then
+	 * tunnel 6 gets full 14 for both sides.
 	 */
-	tunnel1 = tb_tunnel_alloc_dma(NULL, nhi, port, 8, 1, 8, 1);
+	tunnel1 = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel1);
 	KUNIT_ASSERT_EQ(test, tunnel1->npaths, (size_t)2);
 
 	path = tunnel1->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
@@ -2361,43 +2969,39 @@ static void tb_test_credit_alloc_dma_multiple(struct kunit *test)
 
 	path = tunnel1->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, true);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
 
-	tunnel2 = tb_tunnel_alloc_dma(NULL, nhi, port, 9, 2, 9, 2);
+	tunnel2 = tb_tunnel_alloc_dma(NULL, nhi, 2, 2, port, 9, 9);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel2);
 	KUNIT_ASSERT_EQ(test, tunnel2->npaths, (size_t)2);
 
 	path = tunnel2->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 1U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
 
 	path = tunnel2->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, true);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 1U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
 
-	tunnel3 = tb_tunnel_alloc_dma(NULL, nhi, port, 10, 3, 10, 3);
-	KUNIT_ASSERT_NULL(test, tunnel3);
-
-	/*
-	 * Release the first DMA tunnel. That should make 14 buffers
-	 * available for the next tunnel.
-	 */
-	tb_tunnel_put(tunnel1);
-
-	tunnel3 = tb_tunnel_alloc_dma(NULL, nhi, port, 10, 3, 10, 3);
+	tunnel3 = tb_tunnel_alloc_dma(NULL, nhi, 3, 3, port, 10, 10);
 	KUNIT_ASSERT_NOT_NULL(test, tunnel3);
+	KUNIT_ASSERT_EQ(test, tunnel3->npaths, (size_t)2);
 
 	path = tunnel3->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
@@ -2405,13 +3009,778 @@ static void tb_test_credit_alloc_dma_multiple(struct kunit *test)
 
 	path = tunnel3->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, true);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
 
+	tunnel4 = tb_tunnel_alloc_dma(NULL, nhi, 4, 4, port, 11, 11);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel4);
+	KUNIT_ASSERT_EQ(test, tunnel4->npaths, (size_t)2);
+
+	path = tunnel4->paths[0];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 4U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
+
+	path = tunnel4->paths[1];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, true);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 10U);
+
+	tunnel5 = tb_tunnel_alloc_dma(NULL, nhi, 5, 5, port, 12, 12);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel5);
+	KUNIT_ASSERT_EQ(test, tunnel5->npaths, (size_t)2);
+
+	path = tunnel5->paths[0];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 1U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
+
+	path = tunnel5->paths[1];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, true);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 1U);
+
+	tunnel6 = tb_tunnel_alloc_dma(NULL, nhi, 6, 6, port, 13, 13);
+	KUNIT_ASSERT_NULL(test, tunnel6);
+
+	tb_tunnel_put(tunnel1);
+
+	tunnel6 = tb_tunnel_alloc_dma(NULL, nhi, 6, 6, port, 13, 13);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel6);
+	KUNIT_ASSERT_EQ(test, tunnel6->npaths, (size_t)2);
+
+	path = tunnel6->paths[0];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, false);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
+
+	path = tunnel6->paths[1];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, true);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
+
+	tb_tunnel_put(tunnel6);
+	tb_tunnel_put(tunnel5);
+	tb_tunnel_put(tunnel4);
 	tb_tunnel_put(tunnel3);
 	tb_tunnel_put(tunnel2);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
+}
+
+static void tb_switch_enable_shared_buffering(struct tb_switch *sw)
+{
+	struct tb_port *port;
+
+	tb_switch_for_each_port(sw, port) {
+		if (tb_port_is_null(port))
+			port->shared_buffering = true;
+	}
+}
+
+static void tb_switch_disable_shared_buffering(struct tb_switch *sw)
+{
+	struct tb_port *port;
+
+	tb_switch_for_each_port(sw, port)
+		port->shared_buffering = false;
+}
+
+static void tb_test_check_hop(struct kunit *test, const struct tb_path_hop *hop,
+			      unsigned int initial_credits, bool ingress_shared,
+			      bool egress_shared)
+{
+	KUNIT_EXPECT_EQ(test, hop->nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, hop->initial_credits, initial_credits);
+	KUNIT_EXPECT_EQ(test, hop->ingress_shared_buffer, ingress_shared);
+	KUNIT_EXPECT_EQ(test, hop->egress_shared_buffer, egress_shared);
+}
+
+static void tb_test_check_shared(struct kunit *test, const struct tb_port *port,
+				 unsigned int shared_credits,
+				 unsigned int shared_users)
+{
+	KUNIT_EXPECT_EQ(test, port->shared_credits, shared_credits);
+	KUNIT_EXPECT_EQ(test, port->shared_users, shared_users);
+}
+
+static void tb_test_check_dma_tunnel(struct kunit *test,
+				     const struct tb_tunnel *tunnel,
+				     unsigned int ingress_dev,
+				     unsigned int ingress_host,
+				     unsigned int egress_dev, bool shared)
+{
+	const struct tb_path *path;
+
+	KUNIT_ASSERT_NOT_NULL(test, tunnel);
+	KUNIT_ASSERT_EQ(test, tunnel->npaths, (size_t)2);
+
+	/* DMA RX */
+	path = tunnel->paths[0];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_hop(test, &path->hops[0], ingress_dev, false, shared);
+	tb_test_check_hop(test, &path->hops[1], ingress_host, shared, false);
+	tb_test_check_path_fc(test, path, false);
+
+	/* DMA TX */
+	path = tunnel->paths[1];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_hop(test, &path->hops[0], 0, false, shared);
+	tb_test_check_hop(test, &path->hops[1], egress_dev, shared, false);
+	tb_test_check_path_fc(test, path, true);
+}
+
+static void tb_test_credit_alloc_dma_shared(struct kunit *test)
+{
+	struct tb_switch *host, *dev;
+	struct tb_port *nhi, *port;
+	struct tb_tunnel *tunnel;
+
+	host = alloc_host_usb4(test);
+	dev = alloc_dev_usb4(test, host, 0x1, true);
+
+	tb_switch_enable_shared_buffering(host);
+	tb_switch_enable_shared_buffering(dev);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
+	nhi = &host->ports[7];
+	port = &dev->ports[3];
+
+	/*
+	 * The link between the host and the device uses shared
+	 * buffering in both directions. The device ingress lane adapter
+	 * (port 3) is not part of the link so it uses dedicated
+	 * buffers.
+	 */
+	tunnel = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
+	tb_test_check_dma_tunnel(test, tunnel, 14, 14, 14, true);
+
+	tb_test_check_shared(test, &host->ports[1], 14, 1);
+	tb_test_check_shared(test, &dev->ports[1], 14, 1);
+	tb_test_check_shared(test, &dev->ports[3], 0, 0);
+
+	tb_tunnel_put(tunnel);
+
+	tb_test_check_shared(test, &host->ports[1], 0, 0);
+	tb_test_check_shared(test, &dev->ports[1], 0, 0);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
+}
+
+static void tb_test_credit_alloc_dma_multiple_shared(struct kunit *test)
+{
+	struct tb_tunnel *tunnel1, *tunnel2, *tunnel3, *tunnel4;
+	struct tb_tunnel *tunnel5, *tunnel6;
+	struct tb_switch *host, *dev;
+	struct tb_port *nhi, *port;
+
+	host = alloc_host_br(test);
+	dev = alloc_dev_usb4(test, host, 0x1, true);
+
+	tb_switch_enable_shared_buffering(host);
+	tb_switch_enable_shared_buffering(dev);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
+	nhi = &host->ports[7];
+	port = &dev->ports[3];
+
+	/*
+	 * Same as tb_test_credit_alloc_dma_multiple() but intra-domain
+	 * links use shared buffering so they get the full credits. The
+	 * dev ingress port (3) is still using dedicated for the
+	 * inter-domain link (and runs out of credits the same way).
+	 */
+	tunnel1 = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
+	tb_test_check_dma_tunnel(test, tunnel1, 14, 14, 14, true);
+	tunnel2 = tb_tunnel_alloc_dma(NULL, nhi, 2, 2, port, 9, 9);
+	tb_test_check_dma_tunnel(test, tunnel2, 14, 14, 14, true);
+	tunnel3 = tb_tunnel_alloc_dma(NULL, nhi, 3, 3, port, 10, 10);
+	tb_test_check_dma_tunnel(test, tunnel3, 14, 14, 14, true);
+	tunnel4 = tb_tunnel_alloc_dma(NULL, nhi, 4, 4, port, 11, 11);
+	tb_test_check_dma_tunnel(test, tunnel4, 4, 14, 14, true);
+	tunnel5 = tb_tunnel_alloc_dma(NULL, nhi, 5, 5, port, 12, 12);
+	tb_test_check_dma_tunnel(test, tunnel5, 1, 14, 14, true);
+
+	tb_test_check_shared(test, &host->ports[1], 14, 5);
+	tb_test_check_shared(test, &dev->ports[1], 14, 5);
+
+	/*
+	 * This fails at the first hop of the RX path, before any of the
+	 * shared buffers are allocated. Releasing the failed tunnel
+	 * must not drop the users of the shared buffers.
+	 */
+	tunnel6 = tb_tunnel_alloc_dma(NULL, nhi, 6, 6, port, 13, 13);
+	KUNIT_ASSERT_NULL(test, tunnel6);
+
+	tb_test_check_shared(test, &host->ports[1], 14, 5);
+	tb_test_check_shared(test, &dev->ports[1], 14, 5);
+
+	tb_tunnel_put(tunnel1);
+
+	tb_test_check_shared(test, &host->ports[1], 14, 4);
+	tb_test_check_shared(test, &dev->ports[1], 14, 4);
+
+	tunnel6 = tb_tunnel_alloc_dma(NULL, nhi, 6, 6, port, 13, 13);
+	tb_test_check_dma_tunnel(test, tunnel6, 14, 14, 14, true);
+
+	tb_test_check_shared(test, &host->ports[1], 14, 5);
+	tb_test_check_shared(test, &dev->ports[1], 14, 5);
+
+	tb_tunnel_put(tunnel6);
+	tb_tunnel_put(tunnel5);
+	tb_tunnel_put(tunnel4);
+	tb_tunnel_put(tunnel3);
+	tb_tunnel_put(tunnel2);
+
+	tb_test_check_shared(test, &host->ports[1], 0, 0);
+	tb_test_check_shared(test, &dev->ports[1], 0, 0);
+
+	/*
+	 * All the shared buffers must have been returned to the common
+	 * pool so with dedicated buffering we should get the same
+	 * allocation as in tb_test_credit_alloc_dma_multiple().
+	 */
+	tb_switch_disable_shared_buffering(host);
+	tb_switch_disable_shared_buffering(dev);
+
+	tunnel1 = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
+	tb_test_check_dma_tunnel(test, tunnel1, 14, 14, 14, false);
+	tunnel2 = tb_tunnel_alloc_dma(NULL, nhi, 2, 2, port, 9, 9);
+	tb_test_check_dma_tunnel(test, tunnel2, 14, 14, 14, false);
+	tunnel3 = tb_tunnel_alloc_dma(NULL, nhi, 3, 3, port, 10, 10);
+	tb_test_check_dma_tunnel(test, tunnel3, 14, 14, 14, false);
+	tunnel4 = tb_tunnel_alloc_dma(NULL, nhi, 4, 4, port, 11, 11);
+	tb_test_check_dma_tunnel(test, tunnel4, 4, 14, 10, false);
+	tunnel5 = tb_tunnel_alloc_dma(NULL, nhi, 5, 5, port, 12, 12);
+	tb_test_check_dma_tunnel(test, tunnel5, 1, 14, 1, false);
+	tunnel6 = tb_tunnel_alloc_dma(NULL, nhi, 6, 6, port, 13, 13);
+	KUNIT_ASSERT_NULL(test, tunnel6);
+
+	tb_tunnel_put(tunnel5);
+	tb_tunnel_put(tunnel4);
+	tb_tunnel_put(tunnel3);
+	tb_tunnel_put(tunnel2);
+	tb_tunnel_put(tunnel1);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
+}
+
+static void tb_test_credit_alloc_dma_shared_partial(struct kunit *test)
+{
+	struct tb_tunnel *tunnel1, *tunnel2, *tunnel3, *tunnel4;
+	struct tb_tunnel *tunnel5;
+	struct tb_switch *host, *dev;
+	struct tb_port *nhi, *port;
+
+	host = alloc_host_br(test);
+	dev = alloc_dev_usb4(test, host, 0x1, true);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
+	nhi = &host->ports[7];
+	port = &dev->ports[3];
+
+	/*
+	 * First take most of the device upstream port common pool
+	 * with dedicated buffers. This leaves 52 - 3 * 14 = 10 credits
+	 * there.
+	 */
+	tunnel1 = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
+	tb_test_check_dma_tunnel(test, tunnel1, 14, 14, 14, false);
+	tunnel2 = tb_tunnel_alloc_dma(NULL, nhi, 2, 2, port, 9, 9);
+	tb_test_check_dma_tunnel(test, tunnel2, 14, 14, 14, false);
+	tunnel3 = tb_tunnel_alloc_dma(NULL, nhi, 3, 3, port, 10, 10);
+	tb_test_check_dma_tunnel(test, tunnel3, 14, 14, 14, false);
+
+	/*
+	 * Now enable shared buffering. The host side still has plenty
+	 * so it gets 14 shared buffers but the device side only gets
+	 * the remaining 10 and the path cannot use more than that.
+	 */
+	tb_switch_enable_shared_buffering(host);
+	tb_switch_enable_shared_buffering(dev);
+
+	tunnel4 = tb_tunnel_alloc_dma(NULL, nhi, 4, 4, port, 11, 11);
+	tb_test_check_dma_tunnel(test, tunnel4, 4, 14, 10, true);
+
+	tb_test_check_shared(test, &host->ports[1], 14, 1);
+	tb_test_check_shared(test, &dev->ports[1], 10, 1);
+
+	/* This one joins the existing shared buffers */
+	tunnel5 = tb_tunnel_alloc_dma(NULL, nhi, 5, 5, port, 12, 12);
+	tb_test_check_dma_tunnel(test, tunnel5, 1, 14, 10, true);
+
+	tb_test_check_shared(test, &host->ports[1], 14, 2);
+	tb_test_check_shared(test, &dev->ports[1], 10, 2);
+
+	tb_tunnel_put(tunnel4);
+
+	tb_test_check_shared(test, &host->ports[1], 14, 1);
+	tb_test_check_shared(test, &dev->ports[1], 10, 1);
+
+	tb_tunnel_put(tunnel5);
+
+	tb_test_check_shared(test, &host->ports[1], 0, 0);
+	tb_test_check_shared(test, &dev->ports[1], 0, 0);
+
+	/*
+	 * The 10 credits must be back in the device common pool so the
+	 * dedicated allocation continues as in
+	 * tb_test_credit_alloc_dma_multiple().
+	 */
+	tb_switch_disable_shared_buffering(host);
+	tb_switch_disable_shared_buffering(dev);
+
+	tunnel4 = tb_tunnel_alloc_dma(NULL, nhi, 4, 4, port, 11, 11);
+	tb_test_check_dma_tunnel(test, tunnel4, 4, 14, 10, false);
+	tunnel5 = tb_tunnel_alloc_dma(NULL, nhi, 5, 5, port, 12, 12);
+	tb_test_check_dma_tunnel(test, tunnel5, 1, 14, 1, false);
+
+	tb_tunnel_put(tunnel5);
+	tb_tunnel_put(tunnel4);
+	tb_tunnel_put(tunnel3);
+	tb_tunnel_put(tunnel2);
+	tb_tunnel_put(tunnel1);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
+}
+
+static void tb_test_credit_alloc_dma_shared_reserved(struct kunit *test)
+{
+	struct tb_tunnel *tunnel1, *tunnel2, *tunnel3, *tunnel4;
+	struct tb_tunnel *tunnel5, *tunnel6;
+	struct usb4_credit_pool *common, *dma;
+	struct tb_port *nhi, *port, *up;
+	struct tb_switch *host, *dev;
+	unsigned int common_used;
+
+	host = alloc_host_br(test);
+	dev = alloc_dev_usb4(test, host, 0x1, true);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
+	nhi = &host->ports[7];
+	port = &dev->ports[3];
+	up = &dev->ports[1];
+	common = &up->credit_pool[USB4_CREDIT_POOL_COMMON];
+	dma = &up->credit_pool[USB4_CREDIT_POOL_DMA];
+
+	tunnel1 = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
+	tb_test_check_dma_tunnel(test, tunnel1, 14, 14, 14, false);
+	tunnel2 = tb_tunnel_alloc_dma(NULL, nhi, 2, 2, port, 9, 9);
+	tb_test_check_dma_tunnel(test, tunnel2, 14, 14, 14, false);
+	tunnel3 = tb_tunnel_alloc_dma(NULL, nhi, 3, 3, port, 10, 10);
+	tb_test_check_dma_tunnel(test, tunnel3, 14, 14, 14, false);
+	tunnel4 = tb_tunnel_alloc_dma(NULL, nhi, 4, 4, port, 11, 11);
+	tb_test_check_dma_tunnel(test, tunnel4, 4, 14, 10, false);
+
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_available(common), 0U);
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_used(dma), 0U);
+	common_used = usb4_credit_pool_used(common);
+
+	tb_switch_enable_shared_buffering(host);
+	tb_switch_enable_shared_buffering(dev);
+
+	/*
+	 * The common pool of the device upstream port is exhausted so
+	 * the shared buffers get the minimum from the DMA pool, same as
+	 * the dedicated buffers would.
+	 */
+	tunnel5 = tb_tunnel_alloc_dma(NULL, nhi, 5, 5, port, 12, 12);
+	tb_test_check_dma_tunnel(test, tunnel5, 1, 14, 1, true);
+	tb_test_check_shared(test, up, 1, 1);
+	KUNIT_EXPECT_PTR_EQ(test, up->shared_pool, dma);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel5->paths[1]->hops[1].credit_pool, dma);
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_used(dma), 1U);
+
+	/* Port 3 has run out so this one goes through port 5 instead */
+	tunnel6 = tb_tunnel_alloc_dma(NULL, nhi, 6, 6, &dev->ports[5], 8, 8);
+	tb_test_check_dma_tunnel(test, tunnel6, 14, 14, 1, true);
+	tb_test_check_shared(test, up, 1, 2);
+	KUNIT_EXPECT_PTR_EQ(test, tunnel6->paths[1]->hops[1].credit_pool, dma);
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_used(dma), 1U);
+
+	/*
+	 * Release the tunnel that allocated the shared buffers first so
+	 * that the joiner returns them.
+	 */
+	tb_tunnel_put(tunnel5);
+	tb_test_check_shared(test, up, 1, 1);
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_used(dma), 1U);
+
+	tb_tunnel_put(tunnel6);
+	tb_test_check_shared(test, up, 0, 0);
+	KUNIT_EXPECT_NULL(test, up->shared_pool);
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_used(dma), 0U);
+	KUNIT_EXPECT_EQ(test, usb4_credit_pool_used(common), common_used);
+
+	tb_tunnel_put(tunnel4);
+	tb_tunnel_put(tunnel3);
+	tb_tunnel_put(tunnel2);
+	tb_tunnel_put(tunnel1);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
+}
+
+static void tb_test_credit_alloc_dma_shared_mixed(struct kunit *test)
+{
+	struct tb_switch *host, *dev1, *dev2;
+	struct tb_port *nhi, *port;
+	struct tb_tunnel *tunnel;
+	struct tb_path *path;
+
+	/*
+	 * Host <-> Dev1 link supports shared buffering but Dev1 <-> Dev2
+	 * does not because Dev2 lacks support so that link must use
+	 * dedicated buffers.
+	 */
+	host = alloc_host_usb4(test);
+	dev1 = alloc_dev_usb4(test, host, 0x1, true);
+	dev2 = alloc_dev_usb4(test, dev1, 0x301, true);
+
+	tb_switch_enable_shared_buffering(host);
+	tb_switch_enable_shared_buffering(dev1);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev1), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev2), 0);
+
+	nhi = &host->ports[7];
+	port = &dev2->ports[3];
+
+	tunnel = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel);
+	KUNIT_ASSERT_EQ(test, tunnel->npaths, (size_t)2);
+
+	/* DMA RX */
+	path = tunnel->paths[0];
+	KUNIT_ASSERT_EQ(test, path->path_length, 3);
+	tb_test_check_hop(test, &path->hops[0], 14, false, false);
+	tb_test_check_hop(test, &path->hops[1], 14, false, true);
+	tb_test_check_hop(test, &path->hops[2], 14, true, false);
+	tb_test_check_path_fc(test, path, false);
+
+	/* DMA TX */
+	path = tunnel->paths[1];
+	KUNIT_ASSERT_EQ(test, path->path_length, 3);
+	tb_test_check_hop(test, &path->hops[0], 0, false, true);
+	tb_test_check_hop(test, &path->hops[1], 14, true, false);
+	tb_test_check_hop(test, &path->hops[2], 14, false, false);
+	tb_test_check_path_fc(test, path, true);
+
+	tb_test_check_shared(test, &host->ports[1], 14, 1);
+	tb_test_check_shared(test, &dev1->ports[1], 14, 1);
+	tb_test_check_shared(test, &dev1->ports[3], 0, 0);
+	tb_test_check_shared(test, &dev2->ports[1], 0, 0);
+
+	tb_tunnel_put(tunnel);
+
+	tb_test_check_shared(test, &host->ports[1], 0, 0);
+	tb_test_check_shared(test, &dev1->ports[1], 0, 0);
+
+	usb4_switch_free_credit_pools(dev2);
+	usb4_switch_free_credit_pools(dev1);
+	usb4_switch_free_credit_pools(host);
+}
+
+static void tb_test_credit_alloc_dma_shared_no_credit_allocation(struct kunit *test)
+{
+	struct tb_switch *host, *dev;
+	struct tb_port *nhi, *port;
+	struct tb_tunnel *tunnel;
+	struct tb_path *path;
+
+	host = alloc_host_usb4(test);
+	dev = alloc_dev_usb4(test, host, 0x1, true);
+	dev->credit_allocation = false;
+
+	tb_switch_enable_shared_buffering(host);
+	tb_switch_enable_shared_buffering(dev);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
+	nhi = &host->ports[7];
+	port = &dev->ports[3];
+
+	/*
+	 * Shared buffering needs the credit allocation so only the
+	 * host ingress (RX path) can use shared buffers. The device
+	 * ingress uses the fixed dedicated credits.
+	 */
+	tunnel = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel);
+	KUNIT_ASSERT_EQ(test, tunnel->npaths, (size_t)2);
+
+	/* DMA RX */
+	path = tunnel->paths[0];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_hop(test, &path->hops[0], 6, false, true);
+	tb_test_check_hop(test, &path->hops[1], 14, true, false);
+	tb_test_check_path_fc(test, path, false);
+
+	/* DMA TX */
+	path = tunnel->paths[1];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_hop(test, &path->hops[0], 0, false, false);
+	tb_test_check_hop(test, &path->hops[1], 14, false, false);
+	tb_test_check_path_fc(test, path, true);
+
+	tb_test_check_shared(test, &host->ports[1], 14, 1);
+	tb_test_check_shared(test, &dev->ports[1], 0, 0);
+
+	tb_tunnel_put(tunnel);
+
+	tb_test_check_shared(test, &host->ports[1], 0, 0);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
+}
+
+static void tb_test_credit_alloc_shared_hop(struct kunit *test)
+{
+	struct tb_path_hop hop1 = {}, hop2 = {}, hop3 = {};
+	struct tb_switch *host;
+	struct tb_port *port;
+
+	host = alloc_host_usb4(test);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+
+	port = &host->ports[1];
+
+	/* Shared without dedicated buffers (PCA is not used) */
+	hop1.in_port = port;
+	KUNIT_ASSERT_EQ(test, tb_hop_alloc_credits(&hop1, TB_CREDITS_DMA,
+						   TB_HOP_ISE), 0);
+	KUNIT_EXPECT_EQ(test, hop1.initial_credits, 0U);
+	KUNIT_EXPECT_EQ(test, hop1.nfc_credits, 0U);
+	KUNIT_EXPECT_FALSE(test, hop1.ingress_fc_enable);
+	KUNIT_EXPECT_TRUE(test, hop1.ingress_shared_buffer);
+	tb_test_check_shared(test, port, 14, 1);
+
+	/* Restricted shared joins the same shared buffers */
+	hop2.in_port = port;
+	KUNIT_ASSERT_EQ(test, tb_hop_alloc_credits(&hop2, TB_CREDITS_DMA,
+						   TB_HOP_IFC | TB_HOP_ISE), 0);
+	KUNIT_EXPECT_EQ(test, hop2.initial_credits, 14U);
+	KUNIT_EXPECT_EQ(test, hop2.nfc_credits, 0U);
+	KUNIT_EXPECT_TRUE(test, hop2.ingress_fc_enable);
+	KUNIT_EXPECT_TRUE(test, hop2.ingress_shared_buffer);
+	tb_test_check_shared(test, port, 14, 2);
+
+	/* Releasing hop that was never allocated is a no-op */
+	hop3.in_port = port;
+	hop3.ingress_shared_buffer = true;
+	tb_hop_release_credits(&hop3);
+	tb_test_check_shared(test, port, 14, 2);
+
+	tb_hop_release_credits(&hop1);
+	tb_test_check_shared(test, port, 14, 1);
+	tb_hop_release_credits(&hop2);
+	tb_test_check_shared(test, port, 0, 0);
+	KUNIT_EXPECT_EQ(test, hop2.initial_credits, 0U);
+
+	usb4_switch_free_credit_pools(host);
+}
+
+/* Same as what tb_port_configure_xdomain() does for the credit pools */
+static void tb_test_connect_xdomain(struct kunit *test, struct tb_port *port)
+{
+	port->xdomain = kunit_kzalloc(test, sizeof(*port->xdomain), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, port->xdomain);
+	usb4_port_update_credit_pools(port);
+}
+
+static unsigned int tb_test_dma_credits_used(const struct tb_port *port)
+{
+	return usb4_credit_pool_used(&port->credit_pool[USB4_CREDIT_POOL_COMMON]);
+}
+
+static void tb_test_credit_alloc_dma_lane2lane(struct kunit *test)
+{
+	struct tb_port *src_port, *dst_port;
+	struct tb_switch *host, *dev;
+	struct tb_tunnel *tunnel;
+	struct tb_path *path;
+
+	host = alloc_host_usb4(test);
+	dev = alloc_dev_usb4(test, host, 0x3, true);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
+	src_port = &host->ports[1];
+	dst_port = &dev->ports[3];
+
+	tb_test_connect_xdomain(test, src_port);
+	tb_test_connect_xdomain(test, dst_port);
+
+	tunnel = tb_tunnel_alloc_dma(NULL, src_port, 8, 8, dst_port, 8, 8);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel);
+	KUNIT_ASSERT_EQ(test, tunnel->npaths, (size_t)2);
+
+	/*
+	 * Both directions are treated the same way. The first hop is the
+	 * lane adapter facing the remote host so all its buffers are
+	 * available for DMA, the rest are allocated from the intermediate
+	 * hops. Both paths end to a lane adapter so flow control is
+	 * enabled on egress of every hop.
+	 */
+	path = tunnel->paths[0];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, true);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
+
+	path = tunnel->paths[1];
+	KUNIT_ASSERT_EQ(test, path->path_length, 2);
+	tb_test_check_path_fc(test, path, true);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
+
+	tb_tunnel_put(tunnel);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
+}
+
+static void tb_test_credit_alloc_dma_lane2lane_multiple(struct kunit *test)
+{
+	struct tb_tunnel *tunnel1, *tunnel2, *tunnel3, *tunnel4, *tunnel5;
+	struct tb_port *src_port, *dst_port;
+	struct tb_tunnel *tunnel6;
+	struct tb_switch *host;
+	struct tb_path *path;
+
+	host = alloc_host_usb4(test);
+
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+
+	src_port = &host->ports[1];
+	dst_port = &host->ports[3];
+
+	tb_test_connect_xdomain(test, src_port);
+	tb_test_connect_xdomain(test, dst_port);
+
+	/*
+	 * Couple the two hosts connected to lane adapters 1 and 3 several
+	 * times, each coupling using different HopIDs.
+	 *
+	 * Neither lane adapter tunnels other protocols so all their
+	 * buffers except the ones reserved for control traffic stay in
+	 * the common pool:
+	 *
+	 *   60 - 2 = 58
+	 *
+	 * Each coupling takes 14 of those from both adapters, so the first
+	 * four get what they asked for, the fifth gets the remaining 2 and
+	 * after that we run out of buffers.
+	 */
+	tunnel1 = tb_tunnel_alloc_dma(NULL, src_port, 8, 8, dst_port, 8, 8);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel1);
+	KUNIT_ASSERT_EQ(test, tunnel1->npaths, (size_t)2);
+
+	path = tunnel1->paths[0];
+	KUNIT_ASSERT_EQ(test, path->path_length, 1);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
+
+	path = tunnel1->paths[1];
+	KUNIT_ASSERT_EQ(test, path->path_length, 1);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
+
+	tunnel2 = tb_tunnel_alloc_dma(NULL, src_port, 9, 9, dst_port, 9, 9);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel2);
+	tunnel3 = tb_tunnel_alloc_dma(NULL, src_port, 10, 10, dst_port, 10, 10);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel3);
+	tunnel4 = tb_tunnel_alloc_dma(NULL, src_port, 11, 11, dst_port, 11, 11);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel4);
+
+	path = tunnel4->paths[0];
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
+	path = tunnel4->paths[1];
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
+
+	/* Both adapters have now handed out 4 * 14 = 56 of their 58 */
+	KUNIT_EXPECT_EQ(test, tb_test_dma_credits_used(src_port), 56U);
+	KUNIT_EXPECT_EQ(test, tb_test_dma_credits_used(dst_port), 56U);
+
+	/* The fifth one has to make do with what is left */
+	tunnel5 = tb_tunnel_alloc_dma(NULL, src_port, 12, 12, dst_port, 12, 12);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel5);
+
+	path = tunnel5->paths[0];
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 2U);
+	path = tunnel5->paths[1];
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 2U);
+
+	KUNIT_EXPECT_EQ(test, tb_test_dma_credits_used(src_port), 58U);
+	KUNIT_EXPECT_EQ(test, tb_test_dma_credits_used(dst_port), 58U);
+
+	/* And the sixth one no longer fits */
+	tunnel6 = tb_tunnel_alloc_dma(NULL, src_port, 13, 13, dst_port, 13, 13);
+	KUNIT_ASSERT_NULL(test, tunnel6);
+
+	/* Releasing the first one makes room for another */
+	tb_tunnel_put(tunnel1);
+	KUNIT_EXPECT_EQ(test, tb_test_dma_credits_used(src_port), 44U);
+	KUNIT_EXPECT_EQ(test, tb_test_dma_credits_used(dst_port), 44U);
+
+	tunnel1 = tb_tunnel_alloc_dma(NULL, src_port, 13, 13, dst_port, 13, 13);
+	KUNIT_ASSERT_NOT_NULL(test, tunnel1);
+
+	path = tunnel1->paths[0];
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
+	path = tunnel1->paths[1];
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
+
+	tb_tunnel_put(tunnel5);
+	tb_tunnel_put(tunnel4);
+	tb_tunnel_put(tunnel3);
+	tb_tunnel_put(tunnel2);
+	tb_tunnel_put(tunnel1);
+
+	KUNIT_EXPECT_EQ(test, tb_test_dma_credits_used(src_port), 0U);
+	KUNIT_EXPECT_EQ(test, tb_test_dma_credits_used(dst_port), 0U);
+
+	usb4_switch_free_credit_pools(host);
 }
 
 static struct tb_tunnel *TB_TEST_PCIE_TUNNEL(struct kunit *test,
@@ -2430,14 +3799,14 @@ static struct tb_tunnel *TB_TEST_PCIE_TUNNEL(struct kunit *test,
 	path = pcie_tunnel->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 32U);
 
 	path = pcie_tunnel->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 64U);
 
@@ -2454,13 +3823,13 @@ static struct tb_tunnel *TB_TEST_DP_TUNNEL1(struct kunit *test,
 	in = &host->ports[5];
 	out = &dev->ports[13];
 	dp_tunnel1 = tb_tunnel_alloc_dp(NULL, in, out, 1, 0, 0,
-					tb_test_dp_tunnel_active, NULL);
+					tb_test_dp_tunnel_active);
 	KUNIT_ASSERT_NOT_NULL(test, dp_tunnel1);
 	KUNIT_ASSERT_EQ(test, dp_tunnel1->npaths, (size_t)3);
 
 	path = dp_tunnel1->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
-	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 12U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 18U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 0U);
@@ -2468,14 +3837,14 @@ static struct tb_tunnel *TB_TEST_DP_TUNNEL1(struct kunit *test,
 	path = dp_tunnel1->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 1U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 1U);
 
 	path = dp_tunnel1->paths[2];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 1U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 1U);
 
@@ -2492,13 +3861,13 @@ static struct tb_tunnel *TB_TEST_DP_TUNNEL2(struct kunit *test,
 	in = &host->ports[6];
 	out = &dev->ports[14];
 	dp_tunnel2 = tb_tunnel_alloc_dp(NULL, in, out, 1, 0, 0,
-					tb_test_dp_tunnel_active, NULL);
+					tb_test_dp_tunnel_active);
 	KUNIT_ASSERT_NOT_NULL(test, dp_tunnel2);
 	KUNIT_ASSERT_EQ(test, dp_tunnel2->npaths, (size_t)3);
 
 	path = dp_tunnel2->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
-	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 12U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 18U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 0U);
@@ -2506,14 +3875,14 @@ static struct tb_tunnel *TB_TEST_DP_TUNNEL2(struct kunit *test,
 	path = dp_tunnel2->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 1U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 1U);
 
 	path = dp_tunnel2->paths[2];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 1U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 1U);
 
@@ -2536,14 +3905,14 @@ static struct tb_tunnel *TB_TEST_USB3_TUNNEL(struct kunit *test,
 	path = usb3_tunnel->paths[0];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
 
 	path = usb3_tunnel->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 7U);
+	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 32U);
 
@@ -2559,7 +3928,7 @@ static struct tb_tunnel *TB_TEST_DMA_TUNNEL1(struct kunit *test,
 
 	nhi = &host->ports[7];
 	port = &dev->ports[3];
-	dma_tunnel1 = tb_tunnel_alloc_dma(NULL, nhi, port, 8, 1, 8, 1);
+	dma_tunnel1 = tb_tunnel_alloc_dma(NULL, nhi, 1, 1, port, 8, 8);
 	KUNIT_ASSERT_NOT_NULL(test, dma_tunnel1);
 	KUNIT_ASSERT_EQ(test, dma_tunnel1->npaths, (size_t)2);
 
@@ -2589,7 +3958,7 @@ static struct tb_tunnel *TB_TEST_DMA_TUNNEL2(struct kunit *test,
 
 	nhi = &host->ports[7];
 	port = &dev->ports[3];
-	dma_tunnel2 = tb_tunnel_alloc_dma(NULL, nhi, port, 9, 2, 9, 2);
+	dma_tunnel2 = tb_tunnel_alloc_dma(NULL, nhi, 2, 2, port, 9, 9);
 	KUNIT_ASSERT_NOT_NULL(test, dma_tunnel2);
 	KUNIT_ASSERT_EQ(test, dma_tunnel2->npaths, (size_t)2);
 
@@ -2598,14 +3967,14 @@ static struct tb_tunnel *TB_TEST_DMA_TUNNEL2(struct kunit *test,
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 14U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 1U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 5U);
 
 	path = dma_tunnel2->paths[1];
 	KUNIT_ASSERT_EQ(test, path->path_length, 2);
 	KUNIT_EXPECT_EQ(test, path->hops[0].nfc_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[0].initial_credits, 0U);
 	KUNIT_EXPECT_EQ(test, path->hops[1].nfc_credits, 0U);
-	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 1U);
+	KUNIT_EXPECT_EQ(test, path->hops[1].initial_credits, 14U);
 
 	return dma_tunnel2;
 }
@@ -2625,10 +3994,24 @@ static void tb_test_credit_alloc_all(struct kunit *test)
 	host = alloc_host_usb4(test);
 	dev = alloc_dev_usb4(test, host, 0x1, true);
 
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(host), 0);
+	KUNIT_ASSERT_EQ(test, usb4_switch_alloc_credit_pools(dev), 0);
+
 	pcie_tunnel = TB_TEST_PCIE_TUNNEL(test, host, dev);
 	dp_tunnel1 = TB_TEST_DP_TUNNEL1(test, host, dev);
 	dp_tunnel2 = TB_TEST_DP_TUNNEL2(test, host, dev);
 	usb3_tunnel = TB_TEST_USB3_TUNNEL(test, host, dev);
+	/*
+	 * PCIe and USB3 Gen X got their credits from the common pool so
+	 * their minimum (6 + 2) is back there. After all the above we
+	 * get for DMA:
+	 *
+	 *   120 - (2 + 2 * (1 + 0) + 1) - (32 + 64) = 19
+	 *
+	 * For device we have following:
+	 *
+	 *  120 - (2 + 2 * (1 + 18) + 1) - (14 + 32) = 33
+	 */
 	dma_tunnel1 = TB_TEST_DMA_TUNNEL1(test, host, dev);
 	dma_tunnel2 = TB_TEST_DMA_TUNNEL2(test, host, dev);
 
@@ -2638,6 +4021,9 @@ static void tb_test_credit_alloc_all(struct kunit *test)
 	tb_tunnel_put(dp_tunnel2);
 	tb_tunnel_put(dp_tunnel1);
 	tb_tunnel_put(pcie_tunnel);
+
+	usb4_switch_free_credit_pools(dev);
+	usb4_switch_free_credit_pools(host);
 }
 
 static const u32 root_directory[] = {
@@ -3162,14 +4548,32 @@ static struct kunit_case tb_test_cases[] = {
 	KUNIT_CASE(tb_test_tunnel_dma_tx),
 	KUNIT_CASE(tb_test_tunnel_dma_chain),
 	KUNIT_CASE(tb_test_tunnel_dma_match),
+	KUNIT_CASE(tb_test_tunnel_dma_lane2lane),
+	KUNIT_CASE(tb_test_tunnel_dma_lane2lane_one_way),
+	KUNIT_CASE(tb_test_tunnel_dma_lane2lane_chain),
+	KUNIT_CASE(tb_test_tunnel_dma_lane2lane_hub),
+	KUNIT_CASE(tb_test_tunnel_dma_lane2lane_match),
 	KUNIT_CASE(tb_test_credit_alloc_legacy_not_bonded),
 	KUNIT_CASE(tb_test_credit_alloc_legacy_bonded),
 	KUNIT_CASE(tb_test_credit_alloc_pcie),
+	KUNIT_CASE(tb_test_credit_alloc_pcie_reserve),
+	KUNIT_CASE(tb_test_credit_alloc_pcie_from_reserve),
+	KUNIT_CASE(tb_test_credit_alloc_reserve_below_min),
+	KUNIT_CASE(tb_test_credit_alloc_usb3_reserve),
 	KUNIT_CASE(tb_test_credit_alloc_without_dp),
 	KUNIT_CASE(tb_test_credit_alloc_dp),
 	KUNIT_CASE(tb_test_credit_alloc_usb3),
 	KUNIT_CASE(tb_test_credit_alloc_dma),
 	KUNIT_CASE(tb_test_credit_alloc_dma_multiple),
+	KUNIT_CASE(tb_test_credit_alloc_dma_shared),
+	KUNIT_CASE(tb_test_credit_alloc_dma_multiple_shared),
+	KUNIT_CASE(tb_test_credit_alloc_dma_shared_partial),
+	KUNIT_CASE(tb_test_credit_alloc_dma_shared_reserved),
+	KUNIT_CASE(tb_test_credit_alloc_dma_shared_mixed),
+	KUNIT_CASE(tb_test_credit_alloc_dma_shared_no_credit_allocation),
+	KUNIT_CASE(tb_test_credit_alloc_shared_hop),
+	KUNIT_CASE(tb_test_credit_alloc_dma_lane2lane),
+	KUNIT_CASE(tb_test_credit_alloc_dma_lane2lane_multiple),
 	KUNIT_CASE(tb_test_credit_alloc_all),
 	KUNIT_CASE(tb_test_property_parse),
 	KUNIT_CASE(tb_test_property_format),

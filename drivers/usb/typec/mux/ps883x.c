@@ -174,10 +174,23 @@ static void ps883x_reset(struct ps883x_retimer *retimer)
 	retimer->in_reset = true;
 }
 
+/* Must be called with the vregs enabled and the reset line asserted */
+static void ps883x_release_reset(struct ps883x_retimer *retimer)
+{
+	/* Let VDD IO stabilize before releasing reset */
+	msleep(20);
+
+	gpiod_set_value(retimer->reset_gpio, 0);
+
+	/* firmware initialization delay */
+	msleep(60);
+}
+
 static int ps883x_configure(struct ps883x_retimer *retimer, int cfg0,
 			    int cfg1, int cfg2, bool reset)
 {
 	struct device *dev = &retimer->client->dev;
+	unsigned int reg;
 	int ret;
 
 	if (reset) {
@@ -189,12 +202,25 @@ static int ps883x_configure(struct ps883x_retimer *retimer, int cfg0,
 		if (ret)
 			return ret;
 
-		gpiod_set_value(retimer->reset_gpio, 0);
-
-		/* firmware initialization delay */
-		msleep(60);
+		ps883x_release_reset(retimer);
 
 		retimer->in_reset = false;
+
+		/*
+		 * Start from a disconnected state. Without it, a USB 3
+		 * device plugged in with the reversed orientation is not
+		 * detected.
+		 */
+		for (reg = REG_USB_PORT_CONN_STATUS_0; reg <= REG_USB_PORT_CONN_STATUS_2; reg++) {
+			ret = regmap_write(retimer->regmap, reg, 0);
+			if (ret) {
+				dev_err(dev, "failed to clear conn_status_%u: %d\n", reg, ret);
+				ps883x_reset(retimer);
+				return ret;
+			}
+		}
+
+		fsleep(10000);
 	}
 
 	ret = regmap_write(retimer->regmap, REG_USB_PORT_CONN_STATUS_0, cfg0);
@@ -480,13 +506,7 @@ static int ps883x_retimer_probe(struct i2c_client *client)
 	} else {
 		gpiod_direction_output(retimer->reset_gpio, 1);
 
-		/* VDD IO supply enable to reset release delay */
-		usleep_range(4000, 14000);
-
-		gpiod_set_value(retimer->reset_gpio, 0);
-
-		/* firmware initialization delay */
-		msleep(60);
+		ps883x_release_reset(retimer);
 
 		/* make sure device is accessible */
 		ret = regmap_read(retimer->regmap, REG_USB_PORT_CONN_STATUS_0,

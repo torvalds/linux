@@ -36,10 +36,21 @@ static bool early_console_keep;
 static inline void xdbc_trace(const char *fmt, ...) { }
 #endif /* XDBC_TRACE */
 
+/* Size of xHCI capabilities, Protocol capability excludes the PSI dwords */
+#define XDBC_CAP_LEGACY_SIZE	8
+#define XDBC_CAP_PROTOCOL_SIZE	16
+
+#define	XDBC_CAP_FLAG_LEGACY	BIT(0)
+#define	XDBC_CAP_FLAG_PROTOCOL	BIT(1)
+#define	XDBC_CAP_FLAG_DEBUG	BIT(2)
+#define	XDBC_CAP_FLAG_ALL	(BIT(0) | BIT(1) | BIT(2))
+
 static void __iomem * __init xdbc_map_pci_mmio(u32 bus, u32 dev, u32 func)
 {
-	u64 val64, sz64, mask64;
+	u64 val64, sz64, mask64, fixmap_size;
+	unsigned int cap_flags = 0;
 	void __iomem *base;
+	int offset;
 	u32 val, sz;
 	u8 byte;
 
@@ -86,7 +97,62 @@ static void __iomem * __init xdbc_map_pci_mmio(u32 bus, u32 dev, u32 func)
 
 	xdbc.xhci_start = val64;
 	xdbc.xhci_length = sz64;
-	base = early_ioremap(val64, sz64);
+
+	fixmap_size = NR_FIX_BTMAPS << PAGE_SHIFT;
+	if (sz64 <= fixmap_size) {
+		xdbc.xhci_mapped_length = sz64;
+		return early_ioremap(val64, sz64);
+	}
+
+	xdbc.no_mapped_legacy_cap = 1;
+
+	/*
+	 * Base address size is greater than fixed size boot time mappings
+	 * hence, map maximum allowed fixmap size from base address and
+	 * determine if the required extended capabilities lie within the
+	 * fixmap.
+	 */
+	base = early_ioremap(val64, fixmap_size);
+	if (!base)
+		return NULL;
+
+	offset = xhci_find_next_ext_cap(base, 0, 0);
+
+	while (offset && offset < fixmap_size) {
+		val = readl(base + offset);
+		switch (XHCI_EXT_CAPS_ID(val)) {
+		case XHCI_EXT_CAPS_DEBUG:
+			if (offset + sizeof(struct xdbc_regs) <= fixmap_size)
+				cap_flags |= XDBC_CAP_FLAG_DEBUG;
+			break;
+		case XHCI_EXT_CAPS_PROTOCOL:
+			if (offset + XDBC_CAP_PROTOCOL_SIZE <= fixmap_size &&
+			    XHCI_EXT_PORT_MAJOR(val) == 0x3)
+				cap_flags |= XDBC_CAP_FLAG_PROTOCOL;
+			break;
+		case XHCI_EXT_CAPS_LEGACY:
+			if (offset + XDBC_CAP_LEGACY_SIZE <= fixmap_size) {
+				cap_flags |= XDBC_CAP_FLAG_LEGACY;
+				xdbc.no_mapped_legacy_cap = 0;
+			}
+			break;
+		}
+
+		if ((cap_flags & XDBC_CAP_FLAG_ALL) == XDBC_CAP_FLAG_ALL)
+			break;
+
+		offset = xhci_find_next_ext_cap(base, offset, 0);
+	}
+
+	/* Debug and USB3 Protocol capabilities are required, Legacy is optional */
+	if (cap_flags & XDBC_CAP_FLAG_PROTOCOL &&
+	    cap_flags & XDBC_CAP_FLAG_DEBUG) {
+		xdbc.xhci_mapped_length = fixmap_size;
+	} else {
+		early_iounmap(base, fixmap_size);
+		xdbc.xhci_mapped_length = 0;
+		base = NULL;
+	}
 
 	return base;
 }
@@ -154,7 +220,13 @@ static void __init xdbc_bios_handoff(void)
 	int offset, timeout;
 	u32 val;
 
+	if (xdbc.no_mapped_legacy_cap)
+		return;
+
 	offset = xhci_find_next_ext_cap(xdbc.xhci_base, 0, XHCI_EXT_CAPS_LEGACY);
+	if (!offset)
+		return;
+
 	val = readl(xdbc.xhci_base + offset);
 
 	if (val & XHCI_HC_BIOS_OWNED) {
@@ -384,6 +456,10 @@ static void xdbc_reset_debug_port(void)
 		port_count = XHCI_EXT_PORT_COUNT(val);
 
 		xdbc_do_reset_debug_port(port_offset, port_count);
+
+		/* avoid reading past first usb3 port capability in limited mmio map case */
+		if (xdbc.xhci_length != xdbc.xhci_mapped_length)
+			break;
 	} while (1);
 }
 
@@ -644,9 +720,9 @@ int __init early_xdbc_parse_parameter(char *s, int keep_early)
 	offset = xhci_find_next_ext_cap(xdbc.xhci_base, 0, XHCI_EXT_CAPS_DEBUG);
 	if (!offset) {
 		pr_notice("xhci host doesn't support debug capability\n");
-		early_iounmap(xdbc.xhci_base, xdbc.xhci_length);
+		early_iounmap(xdbc.xhci_base, xdbc.xhci_mapped_length);
 		xdbc.xhci_base = NULL;
-		xdbc.xhci_length = 0;
+		xdbc.xhci_mapped_length = 0;
 
 		return -ENODEV;
 	}
@@ -683,9 +759,9 @@ int __init early_xdbc_setup_hardware(void)
 		xdbc.table_base = NULL;
 		xdbc.out_buf = NULL;
 
-		early_iounmap(xdbc.xhci_base, xdbc.xhci_length);
+		early_iounmap(xdbc.xhci_base, xdbc.xhci_mapped_length);
 		xdbc.xhci_base = NULL;
-		xdbc.xhci_length = 0;
+		xdbc.xhci_mapped_length = 0;
 	}
 
 	return ret;
@@ -963,7 +1039,9 @@ static int xdbc_scrub_function(void *ptr)
 static int __init xdbc_init(void)
 {
 	unsigned long flags;
+	void __iomem *oldbase;
 	void __iomem *base;
+	size_t oldlength;
 	int ret = 0;
 	u32 offset;
 
@@ -987,12 +1065,17 @@ static int __init xdbc_init(void)
 		goto free_and_quit;
 	}
 
+	oldbase = xdbc.xhci_base;
+	oldlength = xdbc.xhci_mapped_length;
+
 	raw_spin_lock_irqsave(&xdbc.lock, flags);
-	early_iounmap(xdbc.xhci_base, xdbc.xhci_length);
 	xdbc.xhci_base = base;
 	offset = xhci_find_next_ext_cap(xdbc.xhci_base, 0, XHCI_EXT_CAPS_DEBUG);
 	xdbc.xdbc_reg = (struct xdbc_regs __iomem *)(xdbc.xhci_base + offset);
+	xdbc.xhci_mapped_length = xdbc.xhci_length;
 	raw_spin_unlock_irqrestore(&xdbc.lock, flags);
+
+	early_iounmap(oldbase, oldlength);
 
 	kthread_run(xdbc_scrub_function, NULL, "%s", "xdbc");
 
@@ -1005,7 +1088,7 @@ free_and_quit:
 	memblock_phys_free(xdbc.table_dma, PAGE_SIZE);
 	memblock_phys_free(xdbc.out_dma, PAGE_SIZE);
 	writel(0, &xdbc.xdbc_reg->control);
-	early_iounmap(xdbc.xhci_base, xdbc.xhci_length);
+	early_iounmap(xdbc.xhci_base, xdbc.xhci_mapped_length);
 
 	return ret;
 }

@@ -1754,8 +1754,12 @@ static void dwc2_gadget_start_next_request(struct dwc2_hsotg_ep *hs_ep)
 		dwc2_hsotg_start_req(hsotg, hs_ep, hs_req, false);
 		return;
 	}
-	if (!hs_ep->isochronous)
+	if (!hs_ep->isochronous) {
+		/* Nothing queued: NAK until something is, see dwc2_hsotg_ep_enable() */
+		if (!dir_in && hs_ep->index)
+			dwc2_set_bit(hsotg, DOEPCTL(hs_ep->index), DXEPCTL_SNAK);
 		return;
+	}
 
 	if (dir_in) {
 		dev_dbg(hsotg->dev, "%s: No more ISOC-IN requests\n",
@@ -2835,7 +2839,7 @@ static void dwc2_hsotg_complete_in(struct dwc2_hsotg *hsotg,
  * @dir_in: Endpoint direction 1-in 0-out.
  *
  * Reads for endpoint with given index and direction, by masking
- * epint_reg with coresponding mask.
+ * epint_reg with corresponding mask.
  */
 static u32 dwc2_gadget_read_ep_interrupts(struct dwc2_hsotg *hsotg,
 					  unsigned int idx, int dir_in)
@@ -4088,7 +4092,7 @@ static void dwc2_hsotg_ep_stop_xfr(struct dwc2_hsotg *hsotg,
 
 /**
  * dwc2_hsotg_ep_enable - enable the given endpoint
- * @ep: The USB endpint to configure
+ * @ep: The USB endpoint to configure
  * @desc: The USB endpoint descriptor to configure with.
  *
  * This is called from the USB gadget code's usb_ep_enable().
@@ -4294,6 +4298,15 @@ static int dwc2_hsotg_ep_enable(struct usb_ep *ep,
 		     gsnpsid == DWC2_HS_IOT_REV_1_00a)
 			epctrl |= DXEPCTL_CNAK;
 	}
+
+	/*
+	 * An OUT endpoint must NAK while it has no request, or the core takes
+	 * the host's packet into the shared RxFIFO with nowhere to put it, and
+	 * in DMA mode that stops every OUT endpoint. dwc2_hsotg_start_req()
+	 * clears the NAK when it starts a request.
+	 */
+	if (!dir_in)
+		epctrl |= DXEPCTL_SNAK;
 
 	dev_dbg(hsotg->dev, "%s: write DxEPCTL=0x%08x\n",
 		__func__, epctrl);
@@ -4672,7 +4685,7 @@ err:
  * dwc2_hsotg_udc_stop - stop the udc
  * @gadget: The usb gadget state
  *
- * Stop udc hw block and stay tunned for future transmissions
+ * Stop udc hw block and stay tuned for future transmissions
  */
 static int dwc2_hsotg_udc_stop(struct usb_gadget *gadget)
 {

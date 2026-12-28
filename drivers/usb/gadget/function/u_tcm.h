@@ -15,33 +15,23 @@
 
 #include <linux/usb/composite.h>
 
+struct usbg_tpg;
+
 /**
- * @dependent: optional dependent module. Meant for legacy gadget.
- * If non-null its refcount will be increased when a tpg is created and
- * decreased when tpg is dropped.
- * @dep_lock: lock for dependent module operations.
- * @ready: true if the dependent module information is set.
+ * @dep_lock: protects @can_attach.
+ * @ready: true once the function instance has been given a name.
  * @can_attach: true a function can be bound to gadget
- * @has_dep: true if there is a dependent module
+ * @tpg: target portal group associated with this function instance. Set
+ * when the TPG is created, before it can be enabled, and cleared after it
+ * has been detached, so it never changes while the function is bound.
  *
  */
 struct f_tcm_opts {
 	struct usb_function_instance	func_inst;
-	struct module			*dependent;
+	struct usbg_tpg			*tpg;
 	struct mutex			dep_lock;
 	bool				ready;
 	bool				can_attach;
-	bool				has_dep;
-
-	/*
-	 * Callbacks to be removed when legacy tcm gadget disappears.
-	 *
-	 * If you use the new function registration interface
-	 * programmatically, you MUST set these callbacks to
-	 * something sensible (e.g. probe/remove the composite).
-	 */
-	int (*tcm_register_callback)(struct usb_function_instance *);
-	void (*tcm_unregister_callback)(struct usb_function_instance *);
 };
 
 #endif /* U_TCM_H */

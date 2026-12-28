@@ -829,7 +829,7 @@ static int iowarrior_probe(struct usb_interface *interface,
 	dev->int_in_urb = usb_alloc_urb(0, GFP_KERNEL);
 	if (!dev->int_in_urb)
 		goto error;
-	dev->int_in_buffer = kmalloc(dev->report_size, GFP_KERNEL);
+	dev->int_in_buffer = kzalloc(dev->report_size, GFP_KERNEL);
 	if (!dev->int_in_buffer)
 		goto error;
 	usb_fill_int_urb(dev->int_in_urb, dev->udev,

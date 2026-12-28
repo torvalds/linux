@@ -31,6 +31,14 @@ static inline bool is_intel_quark_x1000(struct pci_dev *pdev)
 		pdev->device == PCI_DEVICE_ID_INTEL_QUARK_X1000_SOC;
 }
 
+/* The TDI EHCI core in the Intel CE5300 SoCs */
+static inline bool is_intel_ce_tdi(struct pci_dev *pdev)
+{
+	return pdev->vendor == PCI_VENDOR_ID_TDI &&
+		pdev->device == PCI_DEVICE_ID_TDI_EHCI &&
+		pdev->revision >= 0x6;
+}
+
 /*
  * This is the list of PCI IDs for the devices that have EHCI USB class and
  * specific drivers for that. One of the example is a ChipIdea device installed
@@ -147,6 +155,16 @@ static int ehci_pci_setup(struct usb_hcd *hcd)
 	case PCI_VENDOR_ID_TDI:
 		if (pdev->device == PCI_DEVICE_ID_TDI_EHCI)
 			hcd->has_tt = 1;
+		/*
+		 * The Intel CE5300 core selects host mode in USBMODE_EX and
+		 * reports port speed in HOSTPC, as on Moorestown. USBMODE
+		 * reads as 0 on it, so host mode is read back from
+		 * USBMODE_EX too.
+		 */
+		if (is_intel_ce_tdi(pdev)) {
+			ehci->has_hostpc = 1;
+			ehci->has_usbmode_ex = 1;
+		}
 		break;
 	case PCI_VENDOR_ID_AMD:
 		/* AMD PLL quirk */
@@ -312,6 +330,8 @@ static int ehci_pci_setup(struct usb_hcd *hcd)
 	else if (pdev->vendor == PCI_VENDOR_ID_HUAWEI
 			 && pdev->device == 0xa239)
 		;	/* HUAWEI Kunpeng920 USB EHCI has no sbrn register */
+	else if (is_intel_ce_tdi(pdev))
+		;	/* no EHCI registers at 0x60; those bytes shadow a BAR */
 	else
 		pci_read_config_byte(pdev, 0x60, &ehci->sbrn);
 
@@ -320,7 +340,7 @@ static int ehci_pci_setup(struct usb_hcd *hcd)
 	 * can be removed on 17 Dec 2009 if the dev_warn() hasn't
 	 * been triggered by then.
 	 */
-	if (!device_can_wakeup(&pdev->dev)) {
+	if (!device_can_wakeup(&pdev->dev) && !is_intel_ce_tdi(pdev)) {
 		u16	port_wake;
 
 		pci_read_config_word(pdev, 0x62, &port_wake);

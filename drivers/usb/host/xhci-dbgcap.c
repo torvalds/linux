@@ -835,6 +835,7 @@ static void dbc_handle_xfer_event(struct xhci_dbc *dbc, union xhci_trb *event)
 	/* Match the pending request: */
 	list_for_each_entry(r, &dep->list_pending, list_pending) {
 		if (r->trb_dma == event->trans_event.buffer) {
+			ring->dequeue = xhci_dma_to_trb(ring->deq_seg, r->trb_dma, &ring->deq_seg);
 			req = r;
 			break;
 		}

@@ -86,6 +86,7 @@ struct uvc_request {
 	struct sg_table sgt;
 	u8 header[UVCG_REQUEST_HEADER_LEN];
 	struct uvc_buffer *last_buf;
+	u32 frame_serial;
 	struct list_head list;
 };
 
@@ -129,6 +130,9 @@ struct uvc_video {
 	 */
 	struct list_head req_ready;
 	spinlock_t req_lock;
+	u32 completed_frame_serial;
+	u32 isoc_err_header_frame;
+	bool isoc_frame_error;
 
 	unsigned int req_int_count;
 

@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/jmicron,jms581.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: JMicron JMS581 USB to SD Express / SATA / PCIe bridge
+
+maintainers:
+  - Alexander Sowarka <alexander.sowarka@linaro.org>
+
+description:
+  The JMicron JMS581 is a USB 3.2 Gen2x1 device controller bridging to an
+  SD Express (SD 7.x) card slot, SATA or PCIe storage. When it is soldered
+  to a board and wired to a USB host port, its reset and supply can be
+  described so that the bridge is only released from reset once the host
+  controller is running.
+
+allOf:
+  - $ref: usb-device.yaml#
+
+properties:
+  compatible:
+    const: usb152d,581
+
+  reg: true
+
+  reset-gpios:
+    description: GPIO connected to the active-low RST# input.
+    maxItems: 1
+
+  vdd-supply:
+    description: Regulator for the 3V3 supply of the bridge.
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    usb {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        sd-bridge@1 {
+            compatible = "usb152d,581";
+            reg = <1>;
+            reset-gpios = <&gpio 40 GPIO_ACTIVE_LOW>;
+        };
+    };
+...

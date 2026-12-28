@@ -42,7 +42,8 @@ static void cdns3_ep0_run_transfer(struct cdns3_device *priv_dev,
 	priv_ep->trb_pool[0].length = cpu_to_le32(TRB_LEN(length));
 
 	if (zlp) {
-		priv_ep->trb_pool[0].control = cpu_to_le32(TRB_CYCLE | TRB_TYPE(TRB_NORMAL));
+		priv_ep->trb_pool[0].control = cpu_to_le32(TRB_CYCLE | TRB_CHAIN |
+		    TRB_TYPE(TRB_NORMAL));
 		priv_ep->trb_pool[1].buffer = cpu_to_le32(TRB_BUFFER(dma_addr));
 		priv_ep->trb_pool[1].length = cpu_to_le32(TRB_LEN(0));
 		priv_ep->trb_pool[1].control = cpu_to_le32(TRB_CYCLE | TRB_IOC |
@@ -643,7 +644,7 @@ void cdns3_check_ep0_interrupt_proceed(struct cdns3_device *priv_dev, int dir)
  * @desc: pointer to usb endpoint descriptor
  *
  * Function shouldn't be called by gadget driver,
- * endpoint 0 is allways active
+ * endpoint 0 is always active
  */
 static int cdns3_gadget_ep0_enable(struct usb_ep *ep,
 				   const struct usb_endpoint_descriptor *desc)
@@ -656,7 +657,7 @@ static int cdns3_gadget_ep0_enable(struct usb_ep *ep,
  * @ep: pointer to endpoint zero object
  *
  * Function shouldn't be called by gadget driver,
- * endpoint 0 is allways active
+ * endpoint 0 is always active
  */
 static int cdns3_gadget_ep0_disable(struct usb_ep *ep)
 {

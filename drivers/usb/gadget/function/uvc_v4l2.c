@@ -359,19 +359,21 @@ static int uvc_v4l2_s_parm(struct file *file, void *fh,
 	struct uvc_device *uvc = video_get_drvdata(vdev);
 	struct uvc_video *video = &uvc->video;
 	struct v4l2_fract timeperframe;
+	u32 interval;
 
 	if (!V4L2_TYPE_IS_OUTPUT(parm->type))
 		return -EINVAL;
 
 	timeperframe = parm->parm.output.timeperframe;
 
-	video->interval = v4l2_fraction_to_interval(timeperframe.numerator,
-						    timeperframe.denominator);
+	interval = v4l2_fraction_to_interval(timeperframe.numerator,
+					     timeperframe.denominator);
 
-	if (!video->interval) {
+	if (!interval) {
 		uvcg_dbg(&uvc->func, "Invalid zero interval, rejecting\n");
 		return -EINVAL;
 	}
+	video->interval = interval;
 
 	uvcg_dbg(&uvc->func, "Setting frame interval to %u/%u (%u)\n",
 		 timeperframe.numerator, timeperframe.denominator,

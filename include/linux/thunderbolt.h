@@ -78,6 +78,8 @@ enum tb_security_level {
  * @index: Linux assigned domain number
  * @security_level: Current security level
  * @nboot_acl: Number of boot ACLs the domain supports
+ * @removing: Domain is about to be removed, no new XDomain services are
+ *	      allowed to be registered
  * @privdata: Private connection manager specific data
  */
 struct tb {
@@ -91,6 +93,7 @@ struct tb {
 	int index;
 	enum tb_security_level security_level;
 	size_t nboot_acl;
+	bool removing;
 	unsigned long privdata[];
 };
 
@@ -226,6 +229,8 @@ enum tb_link_width {
  * @local_property_block_len: Length of the @local_property_block in dwords
  * @remote_properties: Properties exported by the remote domain
  * @remote_property_block_gen: Generation of @remote_properties
+ * @remote_properties_stale: Accept the next properties even if
+ *			     @remote_property_block_gen has not changed
  * @state: Next XDomain discovery state to run
  * @state_work: Work used to run the next state
  * @state_retries: Number of retries remain for the state
@@ -233,6 +238,7 @@ enum tb_link_width {
  *			     our properties have changed
  * @properties_changed_retries: Number of times left to send properties
  *				changed notification
+ * @services_work: Work used to add and remove the services
  * @bonding_possible: True if lane bonding is possible on local side
  * @target_link_width: Target link width from the remote host
  * @ntunnels: Keeps track of how many tunnels go through this XDomain
@@ -275,11 +281,13 @@ struct tb_xdomain {
 	u32 local_property_block_len;
 	struct tb_property_dir *remote_properties;
 	u32 remote_property_block_gen;
+	bool remote_properties_stale;
 	int state;
 	struct delayed_work state_work;
 	int state_retries;
 	struct delayed_work properties_changed_work;
 	int properties_changed_retries;
+	struct work_struct services_work;
 	bool bonding_possible;
 	u8 target_link_width;
 	atomic_t ntunnels;
@@ -299,6 +307,12 @@ int tb_xdomain_enable_paths(struct tb_xdomain *xd, int transmit_path,
 int tb_xdomain_disable_paths(struct tb_xdomain *xd, int transmit_path,
 			     int transmit_ring, int receive_path,
 			     int receive_ring);
+int tb_xdomains_enable_paths(struct tb_xdomain *xd_a, int a_in_hopid,
+			     int a_out_hopid, struct tb_xdomain *xd_b,
+			     int b_in_hopid, int b_out_hopid);
+int tb_xdomains_disable_paths(struct tb_xdomain *xd_a, int a_in_hopid,
+			      int a_out_hopid, struct tb_xdomain *xd_b,
+			      int b_in_hopid, int b_out_hopid);
 
 static inline int tb_xdomain_disable_all_paths(struct tb_xdomain *xd)
 {

@@ -1512,6 +1512,7 @@ static void usb_serial_deregister(struct usb_serial_driver *device)
  * __usb_serial_register_drivers - register drivers for a usb-serial module
  * @serial_drivers: NULL-terminated array of pointers to drivers to be registered
  * @owner: owning module
+ * @mod_name: name of the module containing the serial drivers
  * @name: name of the usb_driver for this set of @serial_drivers
  * @id_table: list of all devices this @serial_drivers set binds to
  *
@@ -1519,7 +1520,8 @@ static void usb_serial_deregister(struct usb_serial_driver *device)
  * creates a struct usb_driver with the name @name and id_table of @id_table.
  */
 int __usb_serial_register_drivers(struct usb_serial_driver *const serial_drivers[],
-				  struct module *owner, const char *name,
+				  struct module *owner, const char *mod_name,
+				  const char *name,
 				  const struct usb_device_id *id_table)
 {
 	int rc;
@@ -1559,7 +1561,7 @@ int __usb_serial_register_drivers(struct usb_serial_driver *const serial_drivers
 		}
 	}
 
-	rc = usb_register(udriver);
+	rc = usb_register_driver(udriver, owner, mod_name);
 	if (rc)
 		goto err_free_driver;
 

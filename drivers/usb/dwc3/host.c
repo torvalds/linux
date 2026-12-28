@@ -14,9 +14,7 @@
 #include <linux/usb/hcd.h>
 #include <linux/bitfield.h>
 
-#include "../host/xhci-port.h"
-#include "../host/xhci-ext-caps.h"
-#include "../host/xhci-caps.h"
+#include "../host/xhci.h"
 #include "../host/xhci-plat.h"
 #include "core.h"
 
@@ -78,7 +76,18 @@ static void dwc3_xhci_plat_start(struct usb_hcd *hcd)
 	dwc3_enable_susphy(dwc, true);
 }
 
+static int dwc3_xhci_resume_quirk(struct usb_hcd *hcd)
+{
+	struct dwc3 *dwc = dev_get_drvdata(hcd->self.controller->parent);
+
+	hcd_to_xhci_priv(hcd)->power_lost = dwc->xhci_power_lost;
+	dwc->xhci_power_lost = 0;
+
+	return 0;
+}
+
 static const struct xhci_plat_priv dwc3_xhci_plat_quirk = {
+	.resume_quirk = dwc3_xhci_resume_quirk,
 	.plat_start = dwc3_xhci_plat_start,
 };
 
@@ -130,7 +139,7 @@ out:
 
 int dwc3_host_init(struct dwc3 *dwc)
 {
-	struct property_entry	props[7];
+	struct property_entry	props[8];
 	struct platform_device	*xhci;
 	int			ret, irq;
 	int			prop_idx = 0;
@@ -174,6 +183,9 @@ int dwc3_host_init(struct dwc3 *dwc)
 	if (dwc->usb2_lpm_disable)
 		props[prop_idx++] = PROPERTY_ENTRY_BOOL("usb2-lpm-disable");
 
+	if (dwc->skip_phy_init)
+		props[prop_idx++] = PROPERTY_ENTRY_BOOL("xhci-skip-phy-init-quirk");
+
 	/**
 	 * WORKAROUND: dwc3 revisions <=3.00a have a limitation
 	 * where Port Disable command doesn't work.
@@ -208,14 +220,6 @@ int dwc3_host_init(struct dwc3 *dwc)
 		goto err;
 	}
 
-	if (dwc->sys_wakeup) {
-		/* Restore wakeup setting if switched from device */
-		device_wakeup_enable(dwc->sysdev);
-
-		/* Pass on wakeup setting to the new xhci platform device */
-		device_init_wakeup(&xhci->dev, true);
-	}
-
 	return 0;
 err:
 	platform_device_put(xhci);
@@ -228,9 +232,6 @@ void dwc3_host_exit(struct dwc3 *dwc)
 {
 	if (!dwc->xhci)
 		return;
-
-	if (dwc->sys_wakeup)
-		device_init_wakeup(&dwc->xhci->dev, false);
 
 	dwc3_enable_susphy(dwc, true);
 	platform_device_unregister(dwc->xhci);

@@ -1006,8 +1006,12 @@ int cdnsp_endpoint_init(struct cdnsp_device *pdev,
 	if (usb_endpoint_xfer_bulk(pep->endpoint.desc) &&
 	    pdev->gadget.speed > USB_SPEED_HIGH) {
 		ret = cdnsp_alloc_streams(pdev, pep);
-		if (ret < 0)
+		if (ret < 0) {
+			cdnsp_ring_free(pdev, pep->ring);
+			pep->ring = NULL;
+			cdnsp_endpoint_zero(pdev, pep);
 			return ret;
+		}
 	}
 
 	return 0;

@@ -55,7 +55,7 @@ struct gadget_info {
 	bool use_webusb;
 	u16 bcd_webusb_version;
 	u8 b_webusb_vendor_code;
-	char landing_page[WEBUSB_URL_RAW_MAX_LENGTH];
+	char landing_page[WEBUSB_URL_RAW_MAX_LENGTH + 1];
 
 	spinlock_t spinlock;
 	bool unbind;
@@ -326,7 +326,7 @@ static ssize_t gadget_dev_desc_max_speed_store(struct config_item *item,
 
 	mutex_lock(&gi->lock);
 
-	/* Prevent changing of max_speed after the driver is binded */
+	/* Prevent changing of max_speed after the driver is bound */
 	if (gi->composite.gadget_driver.udc_name)
 		goto err;
 
@@ -363,7 +363,7 @@ CONFIGFS_ATTR(gadget_dev_desc_, bcdUSB);
 CONFIGFS_ATTR(gadget_dev_desc_, UDC);
 CONFIGFS_ATTR(gadget_dev_desc_, max_speed);
 
-static struct configfs_attribute *gadget_root_attrs[] = {
+static const struct configfs_attribute *const gadget_root_attrs[] = {
 	&gadget_dev_desc_attr_bDeviceClass,
 	&gadget_dev_desc_attr_bDeviceSubClass,
 	&gadget_dev_desc_attr_bDeviceProtocol,
@@ -573,7 +573,7 @@ static ssize_t gadget_config_desc_bmAttributes_store(struct config_item *item,
 CONFIGFS_ATTR(gadget_config_desc_, MaxPower);
 CONFIGFS_ATTR(gadget_config_desc_, bmAttributes);
 
-static struct configfs_attribute *gadget_config_attrs[] = {
+static const struct configfs_attribute *const gadget_config_attrs[] = {
 	&gadget_config_desc_attr_MaxPower,
 	&gadget_config_desc_attr_bmAttributes,
 	NULL,
@@ -581,13 +581,13 @@ static struct configfs_attribute *gadget_config_attrs[] = {
 
 static const struct config_item_type gadget_config_type = {
 	.ct_item_ops	= &gadget_config_item_ops,
-	.ct_attrs	= gadget_config_attrs,
+	.ct_attrs_const	= gadget_config_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 
 static const struct config_item_type gadget_root_type = {
 	.ct_item_ops	= &gadget_root_item_ops,
-	.ct_attrs	= gadget_root_attrs,
+	.ct_attrs_const	= gadget_root_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 
@@ -675,7 +675,7 @@ static const struct config_item_type functions_type = {
 
 GS_STRINGS_RW(gadget_config_name, configuration);
 
-static struct configfs_attribute *gadget_config_name_langid_attrs[] = {
+static const struct configfs_attribute *const gadget_config_name_langid_attrs[] = {
 	&gadget_config_name_attr_configuration,
 	NULL,
 };
@@ -780,7 +780,7 @@ GS_STRINGS_RW(gadget_language, manufacturer);
 GS_STRINGS_RW(gadget_language, product);
 GS_STRINGS_RW(gadget_language, serialnumber);
 
-static struct configfs_attribute *gadget_language_langid_attrs[] = {
+static const struct configfs_attribute *const gadget_language_langid_attrs[] = {
 	&gadget_language_attr_manufacturer,
 	&gadget_language_attr_product,
 	&gadget_language_attr_serialnumber,
@@ -839,7 +839,7 @@ static ssize_t gadget_string_s_store(struct config_item *item, const char *page,
 }
 CONFIGFS_ATTR(gadget_string_, s);
 
-static struct configfs_attribute *gadget_string_attrs[] = {
+static const struct configfs_attribute *const gadget_string_attrs[] = {
 	&gadget_string_attr_id,
 	&gadget_string_attr_s,
 	NULL,
@@ -858,7 +858,7 @@ static const struct configfs_item_operations gadget_string_item_ops = {
 
 static const struct config_item_type gadget_string_type = {
 	.ct_item_ops	= &gadget_string_item_ops,
-	.ct_attrs	= gadget_string_attrs,
+	.ct_attrs_const	= gadget_string_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 
@@ -909,7 +909,7 @@ static const struct configfs_group_operations gadget_language_langid_group_ops =
 static const struct config_item_type gadget_language_type = {
 	.ct_item_ops	= &gadget_language_langid_item_ops,
 	.ct_group_ops	= &gadget_language_langid_group_ops,
-	.ct_attrs	= gadget_language_langid_attrs,
+	.ct_attrs_const	= gadget_language_langid_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 
@@ -1062,32 +1062,30 @@ static ssize_t webusb_landingPage_store(struct config_item *item, const char *pa
 				     size_t len)
 {
 	struct gadget_info *gi = webusb_item_to_gadget_info(item);
-	unsigned int bytes_to_strip = 0;
+	unsigned int scheme_len;
 	int l = len;
 
 	if (!len)
 		return len;
-	if (page[l - 1] == '\n') {
+	if (page[l - 1] == '\n')
 		--l;
-		++bytes_to_strip;
-	}
 
-	if (l > sizeof(gi->landing_page)) {
+	if (l > WEBUSB_URL_RAW_MAX_LENGTH) {
 		pr_err("webusb: landingPage URL too long\n");
 		return -EINVAL;
 	}
 
 	// validation
 	if (strncasecmp(page, "https://",  8) == 0)
-		bytes_to_strip = 8;
+		scheme_len = 8;
 	else if (strncasecmp(page, "http://", 7) == 0)
-		bytes_to_strip = 7;
+		scheme_len = 7;
 	else
-		bytes_to_strip = 0;
+		scheme_len = 0;
 
-	if (l > U8_MAX - WEBUSB_URL_DESCRIPTOR_HEADER_LENGTH + bytes_to_strip) {
+	if (l > U8_MAX - WEBUSB_URL_DESCRIPTOR_HEADER_LENGTH + scheme_len) {
 		pr_err("webusb: landingPage URL %d bytes too long for given URL scheme\n",
-			l - U8_MAX + WEBUSB_URL_DESCRIPTOR_HEADER_LENGTH - bytes_to_strip);
+			l - U8_MAX + WEBUSB_URL_DESCRIPTOR_HEADER_LENGTH - scheme_len);
 		return -EINVAL;
 	}
 
@@ -1104,7 +1102,7 @@ CONFIGFS_ATTR(webusb_, bVendorCode);
 CONFIGFS_ATTR(webusb_, bcdVersion);
 CONFIGFS_ATTR(webusb_, landingPage);
 
-static struct configfs_attribute *webusb_attrs[] = {
+static const struct configfs_attribute *const webusb_attrs[] = {
 	&webusb_attr_use,
 	&webusb_attr_bcdVersion,
 	&webusb_attr_bVendorCode,
@@ -1113,7 +1111,7 @@ static struct configfs_attribute *webusb_attrs[] = {
 };
 
 static const struct config_item_type webusb_type = {
-	.ct_attrs	= webusb_attrs,
+	.ct_attrs_const	= webusb_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 
@@ -1211,7 +1209,7 @@ CONFIGFS_ATTR(os_desc_, use);
 CONFIGFS_ATTR(os_desc_, b_vendor_code);
 CONFIGFS_ATTR(os_desc_, qw_sign);
 
-static struct configfs_attribute *os_desc_attrs[] = {
+static const struct configfs_attribute *const os_desc_attrs[] = {
 	&os_desc_attr_use,
 	&os_desc_attr_b_vendor_code,
 	&os_desc_attr_qw_sign,
@@ -1273,7 +1271,7 @@ static const struct configfs_item_operations os_desc_ops = {
 
 static const struct config_item_type os_desc_type = {
 	.ct_item_ops	= &os_desc_ops,
-	.ct_attrs	= os_desc_attrs,
+	.ct_attrs_const	= os_desc_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 
@@ -1281,6 +1279,15 @@ static inline struct usb_os_desc_ext_prop
 *to_usb_os_desc_ext_prop(struct config_item *item)
 {
 	return container_of(item, struct usb_os_desc_ext_prop, item);
+}
+
+/* For these types data_len is the UTF-16 length of data, in bytes */
+static bool ext_prop_type_is_unicode(u8 type)
+{
+	return type == USB_EXT_PROP_UNICODE ||
+	       type == USB_EXT_PROP_UNICODE_ENV ||
+	       type == USB_EXT_PROP_UNICODE_LINK ||
+	       type == USB_EXT_PROP_UNICODE_MULTI;
 }
 
 static ssize_t ext_prop_type_show(struct config_item *item, char *page)
@@ -1306,20 +1313,18 @@ static ssize_t ext_prop_type_store(struct config_item *item,
 	if (desc->opts_mutex)
 		mutex_lock(desc->opts_mutex);
 
+	desc->ext_prop_len -= ext_prop->data_len;
 	if ((ext_prop->type == USB_EXT_PROP_BINARY ||
 	    ext_prop->type == USB_EXT_PROP_LE32 ||
 	    ext_prop->type == USB_EXT_PROP_BE32) &&
-	    (type == USB_EXT_PROP_UNICODE ||
-	    type == USB_EXT_PROP_UNICODE_ENV ||
-	    type == USB_EXT_PROP_UNICODE_LINK))
+	    ext_prop_type_is_unicode(type))
 		ext_prop->data_len <<= 1;
-	else if ((ext_prop->type == USB_EXT_PROP_UNICODE ||
-		   ext_prop->type == USB_EXT_PROP_UNICODE_ENV ||
-		   ext_prop->type == USB_EXT_PROP_UNICODE_LINK) &&
-		   (type == USB_EXT_PROP_BINARY ||
-		   type == USB_EXT_PROP_LE32 ||
-		   type == USB_EXT_PROP_BE32))
+	else if (ext_prop_type_is_unicode(ext_prop->type) &&
+		 (type == USB_EXT_PROP_BINARY ||
+		  type == USB_EXT_PROP_LE32 ||
+		  type == USB_EXT_PROP_BE32))
 		ext_prop->data_len >>= 1;
+	desc->ext_prop_len += ext_prop->data_len;
 	ext_prop->type = type;
 
 	if (desc->opts_mutex)
@@ -1332,9 +1337,7 @@ static ssize_t ext_prop_data_show(struct config_item *item, char *page)
 	struct usb_os_desc_ext_prop *ext_prop = to_usb_os_desc_ext_prop(item);
 	int len = ext_prop->data_len;
 
-	if (ext_prop->type == USB_EXT_PROP_UNICODE ||
-	    ext_prop->type == USB_EXT_PROP_UNICODE_ENV ||
-	    ext_prop->type == USB_EXT_PROP_UNICODE_LINK)
+	if (ext_prop_type_is_unicode(ext_prop->type))
 		len >>= 1;
 	memcpy(page, ext_prop->data, len);
 
@@ -1363,9 +1366,7 @@ static ssize_t ext_prop_data_store(struct config_item *item,
 	desc->ext_prop_len -= ext_prop->data_len;
 	ext_prop->data_len = len;
 	desc->ext_prop_len += ext_prop->data_len;
-	if (ext_prop->type == USB_EXT_PROP_UNICODE ||
-	    ext_prop->type == USB_EXT_PROP_UNICODE_ENV ||
-	    ext_prop->type == USB_EXT_PROP_UNICODE_LINK) {
+	if (ext_prop_type_is_unicode(ext_prop->type)) {
 		desc->ext_prop_len -= ext_prop->data_len;
 		ext_prop->data_len <<= 1;
 		ext_prop->data_len += 2;
@@ -1379,7 +1380,7 @@ static ssize_t ext_prop_data_store(struct config_item *item,
 CONFIGFS_ATTR(ext_prop_, type);
 CONFIGFS_ATTR(ext_prop_, data);
 
-static struct configfs_attribute *ext_prop_attrs[] = {
+static const struct configfs_attribute *const ext_prop_attrs[] = {
 	&ext_prop_attr_type,
 	&ext_prop_attr_data,
 	NULL,
@@ -1418,7 +1419,7 @@ static struct config_item *ext_prop_make(
 
 	desc = container_of(group, struct usb_os_desc, group);
 	ext_prop_type->ct_item_ops = &ext_prop_ops;
-	ext_prop_type->ct_attrs = ext_prop_attrs;
+	ext_prop_type->ct_attrs_const = ext_prop_attrs;
 	ext_prop_type->ct_owner = desc->owner;
 
 	config_item_init_type_name(&ext_prop->item, name, ext_prop_type);
@@ -1517,7 +1518,7 @@ static ssize_t interf_grp_sub_compatible_id_store(struct config_item *item,
 CONFIGFS_ATTR(interf_grp_, compatible_id);
 CONFIGFS_ATTR(interf_grp_, sub_compatible_id);
 
-static struct configfs_attribute *interf_grp_attrs[] = {
+static const struct configfs_attribute *const interf_grp_attrs[] = {
 	&interf_grp_attr_compatible_id,
 	&interf_grp_attr_sub_compatible_id,
 	NULL
@@ -1551,7 +1552,7 @@ struct config_group *usb_os_desc_prepare_interf_dir(
 	configfs_add_default_group(os_desc_group, parent);
 
 	interface_type->ct_group_ops = &interf_grp_ops;
-	interface_type->ct_attrs = interf_grp_attrs;
+	interface_type->ct_attrs_const = interf_grp_attrs;
 	interface_type->ct_owner = owner;
 
 	while (n_interf--) {
@@ -1743,7 +1744,7 @@ static int configfs_composite_bind(struct usb_gadget *gadget,
 		cdev->use_webusb = true;
 		cdev->bcd_webusb_version = gi->bcd_webusb_version;
 		cdev->b_webusb_vendor_code = gi->b_webusb_vendor_code;
-		memcpy(cdev->landing_page, gi->landing_page, WEBUSB_URL_RAW_MAX_LENGTH);
+		memcpy(cdev->landing_page, gi->landing_page, sizeof(cdev->landing_page));
 	}
 
 	if (gi->use_os_desc) {

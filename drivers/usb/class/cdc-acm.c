@@ -108,14 +108,10 @@ static void acm_release_minor(struct acm *acm)
  * Functions for ACM control messages.
  */
 
-static int acm_ctrl_msg(struct acm *acm, int request, int value,
-							void *buf, int len)
+static int __acm_ctrl_msg(struct acm *acm, int request, int value,
+			  void *buf, int len)
 {
 	int retval;
-
-	retval = usb_autopm_get_interface(acm->control);
-	if (retval)
-		return retval;
 
 	retval = usb_control_msg(acm->dev, usb_sndctrlpipe(acm->dev, 0),
 		request, USB_RT_ACM, value,
@@ -126,9 +122,23 @@ static int acm_ctrl_msg(struct acm *acm, int request, int value,
 		"%s - rq 0x%02x, val %#x, len %#x, result %d\n",
 		__func__, request, value, len, retval);
 
+	return retval < 0 ? retval : 0;
+}
+
+static int acm_ctrl_msg(struct acm *acm, int request, int value,
+			void *buf, int len)
+{
+	int retval;
+
+	retval = usb_autopm_get_interface(acm->control);
+	if (retval)
+		return retval;
+
+	retval = __acm_ctrl_msg(acm, request, value, buf, len);
+
 	usb_autopm_put_interface(acm->control);
 
-	return retval < 0 ? retval : 0;
+	return retval;
 }
 
 /* devices aren't required to support these requests.
@@ -145,6 +155,8 @@ static inline int acm_set_control(struct acm *acm, int control)
 
 #define acm_set_line(acm, line) \
 	acm_ctrl_msg(acm, USB_CDC_REQ_SET_LINE_CODING, 0, line, sizeof *(line))
+#define __acm_set_line(acm, line) \
+	__acm_ctrl_msg(acm, USB_CDC_REQ_SET_LINE_CODING, 0, line, sizeof *(line))
 #define acm_send_break(acm, ms) \
 	acm_ctrl_msg(acm, USB_CDC_REQ_SEND_BREAK, ms, NULL, 0)
 
@@ -1739,9 +1751,25 @@ out:
 static int acm_reset_resume(struct usb_interface *intf)
 {
 	struct acm *acm = usb_get_intfdata(intf);
+	bool last;
 
 	if (tty_port_initialized(&acm->port))
 		tty_port_tty_hangup(&acm->port, false);
+
+	spin_lock_irq(&acm->write_lock);
+	last = acm->susp_count == 1;
+	spin_unlock_irq(&acm->write_lock);
+
+	/*
+	 * The device can lose its line coding, for example when it loses
+	 * power during system suspend, and acm_tty_set_termios() sends the
+	 * line coding only when it differs from acm->line. Send it from the
+	 * last interface to resume, before acm_resume() restarts the URBs.
+	 * In a runtime resume of the device, an autopm reference here would
+	 * wait for this resume and never return.
+	 */
+	if (last)
+		__acm_set_line(acm, &acm->line);
 
 	return acm_resume(intf);
 }

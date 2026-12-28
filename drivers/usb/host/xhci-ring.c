@@ -85,9 +85,9 @@ dma_addr_t xhci_trb_virt_to_dma(struct xhci_segment *seg,
 	return seg->dma + (segment_offset * sizeof(*trb));
 }
 
-static union xhci_trb *xhci_dma_to_trb(struct xhci_segment *start_seg,
-				       dma_addr_t dma,
-				       struct xhci_segment **match_seg)
+union xhci_trb *xhci_dma_to_trb(struct xhci_segment *start_seg,
+				dma_addr_t dma,
+				struct xhci_segment **match_seg)
 {
 	struct xhci_segment *seg;
 
@@ -1700,12 +1700,8 @@ static void xhci_handle_cmd_config_ep(struct xhci_hcd *xhci, int slot_id)
 	virt_dev = xhci->devs[slot_id];
 	if (!virt_dev)
 		return;
-	ctrl_ctx = xhci_get_input_control_ctx(virt_dev->in_ctx);
-	if (!ctrl_ctx) {
-		xhci_warn(xhci, "Could not get input context, bad type.\n");
-		return;
-	}
 
+	ctrl_ctx = xhci_get_input_control_ctx(virt_dev->in_ctx);
 	add_flags = le32_to_cpu(ctrl_ctx->add_flags);
 
 	/* Input ctx add_flags are the endpoint index plus one */

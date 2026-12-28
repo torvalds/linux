@@ -652,7 +652,7 @@ static int sudmac_alloc_channel(struct r8a66597 *r8a66597,
 		change_bfre_mode(r8a66597, ep->pipenum, 1);
 	}
 
-	/* set r8a66597_ep paramters */
+	/* set r8a66597_ep parameters */
 	ep->use_dma = 1;
 	ep->dma = dma;
 	ep->fifoaddr = D0FIFO;
@@ -925,7 +925,7 @@ __acquires(r8a66597->lock)
 	usb_gadget_giveback_request(&ep->ep, &req->req);
 	spin_lock(&ep->r8a66597->lock);
 
-	if (restart) {
+	if (restart && !list_empty(&ep->queue)) {
 		req = get_request_from_ep(ep);
 		if (ep->ep.desc)
 			start_packet(ep, req);

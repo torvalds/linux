@@ -557,7 +557,7 @@ printer_read(struct file *fd, char __user *buf, size_t len, loff_t *ptr)
 
 		/* If we not returning all the data left in this RX request
 		 * buffer then adjust the amount of data left in the buffer.
-		 * Othewise if we are done with this RX request buffer then
+		 * Otherwise if we are done with this RX request buffer then
 		 * requeue it to get any incoming data from the USB host.
 		 */
 		if (size < current_rx_bytes) {
@@ -665,7 +665,8 @@ printer_write(struct file *fd, const char __user *buf, size_t len, loff_t *ptr)
 		spin_unlock_irqrestore(&dev->lock, flags);
 
 		if (copy_from_user(req->buf, buf, size)) {
-			list_add(&req->list, &dev->tx_reqs);
+			scoped_guard(spinlock_irqsave, &dev->lock)
+				list_add(&req->list, &dev->tx_reqs);
 			mutex_unlock(&dev->lock_printer_io);
 			return bytes_copied;
 		}
@@ -1334,7 +1335,7 @@ end:
 
 CONFIGFS_ATTR(f_printer_opts_, q_len);
 
-static struct configfs_attribute *printer_attrs[] = {
+static const struct configfs_attribute *const printer_attrs[] = {
 	&f_printer_opts_attr_pnp_string,
 	&f_printer_opts_attr_q_len,
 	NULL,
@@ -1342,7 +1343,7 @@ static struct configfs_attribute *printer_attrs[] = {
 
 static const struct config_item_type printer_func_type = {
 	.ct_item_ops	= &printer_item_ops,
-	.ct_attrs	= printer_attrs,
+	.ct_attrs_const	= printer_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 

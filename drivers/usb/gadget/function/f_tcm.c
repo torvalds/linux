@@ -120,7 +120,8 @@ static void bot_send_bad_status(struct usbg_cmd *cmd)
 
 	csw->Residue = cpu_to_le32(cmd->data_len);
 
-	if (cmd->data_len) {
+	/* nothing to drain once the OUT data phase has completed */
+	if (cmd->data_len && !(cmd->flags & USBG_CMD_OUT_DATA_DONE)) {
 		if (cmd->is_read) {
 			ep = fu->ep_in;
 			req = fu->bot_req_in;
@@ -139,6 +140,9 @@ static void bot_send_bad_status(struct usbg_cmd *cmd)
 		req->complete = bot_err_compl;
 		req->context = cmd;
 		req->buf = fu->cmd[0].buf;
+		/* the status request is reused; drop the previous command's sg list */
+		req->num_sgs = 0;
+		req->sg = NULL;
 		usb_ep_queue(ep, req, GFP_ATOMIC);
 	} else {
 		bot_enqueue_sense_code(fu, cmd);
@@ -330,7 +334,7 @@ static int bot_prepare_reqs(struct f_uas *fu)
 	fu->bot_status.req->complete = bot_status_complete;
 	fu->bot_status.csw.Signature = cpu_to_le32(US_BULK_CS_SIGN);
 
-	fu->cmd[0].buf = kmalloc(fu->ep_out->maxpacket, GFP_KERNEL);
+	fu->cmd[0].buf = kzalloc(fu->ep_out->maxpacket, GFP_KERNEL);
 	if (!fu->cmd[0].buf)
 		goto err_buf;
 
@@ -682,8 +686,10 @@ static void uasp_status_data_cmpl(struct usb_ep *ep, struct usb_request *req)
 		if (ret)
 			goto cleanup;
 		ret = usb_ep_queue(fu->ep_in, stream->req_in, GFP_ATOMIC);
-		if (ret)
+		if (ret) {
 			pr_err("%s(%d) => %d\n", __func__, __LINE__, ret);
+			goto cleanup;
+		}
 		break;
 
 	case UASP_RECEIVE_DATA:
@@ -1090,7 +1096,11 @@ static void usbg_data_write_cmpl(struct usb_ep *ep, struct usb_request *req)
 		return;
 	}
 
-	if (req->status) {
+	/* the OUT data request completed; nothing is left to drain */
+	cmd->flags |= USBG_CMD_OUT_DATA_DONE;
+
+	/* a short data-out left the tail unwritten; don't commit stale data */
+	if (req->status || req->actual != req->length) {
 		pr_err("%s() state %d transfer failed\n", __func__, cmd->state);
 		goto cleanup;
 	}
@@ -1687,23 +1697,16 @@ static struct se_portal_group *usbg_make_tpg(struct se_wwn *wwn,
 	if (!READ_ONCE(opts->ready))
 		goto unlock_inst;
 
-	if (opts->has_dep) {
-		if (!try_module_get(opts->dependent))
-			goto unlock_inst;
-	} else {
-		/*
-		 * configfs_depend_item_unlocked() may acquire the configfs
-		 * root inode lock when the target belongs to a different
-		 * subsystem. Calling it under dep_lock would create a
-		 * circular dependency:
-		 *   dep_lock -> configfs inode lock -> su_mutex -> dep_lock
-		 */
-		ret = configfs_depend_item_unlocked(
-			wwn->wwn_group.cg_subsys,
-			&opts->func_inst.group.cg_item);
-		if (ret)
-			goto unlock_inst;
-	}
+	/*
+	 * configfs_depend_item_unlocked() may acquire the configfs root inode
+	 * lock when the target belongs to a different subsystem. Calling it
+	 * under dep_lock would create a circular dependency:
+	 *   dep_lock -> configfs inode lock -> su_mutex -> dep_lock
+	 */
+	ret = configfs_depend_item_unlocked(wwn->wwn_group.cg_subsys,
+					    &opts->func_inst.group.cg_item);
+	if (ret)
+		goto unlock_inst;
 
 	tpg = kzalloc_obj(struct usbg_tpg);
 	ret = -ENOMEM;
@@ -1729,6 +1732,7 @@ static struct se_portal_group *usbg_make_tpg(struct se_wwn *wwn,
 
 	tpg_instances[i].tpg = tpg;
 	tpg->fi = tpg_instances[i].func_inst;
+	opts->tpg = tpg;
 	mutex_unlock(&tpg_instances_lock);
 	return &tpg->se_tpg;
 
@@ -1737,10 +1741,7 @@ free_workqueue:
 free_tpg:
 	kfree(tpg);
 unref_dep:
-	if (opts->has_dep)
-		module_put(opts->dependent);
-	else
-		configfs_undepend_item_unlocked(&opts->func_inst.group.cg_item);
+	configfs_undepend_item_unlocked(&opts->func_inst.group.cg_item);
 unlock_inst:
 	mutex_unlock(&tpg_instances_lock);
 
@@ -1748,6 +1749,7 @@ unlock_inst:
 }
 
 static int tcm_usbg_drop_nexus(struct usbg_tpg *);
+static int usbg_enable_tpg(struct se_portal_group *se_tpg, bool enable);
 
 static void usbg_drop_tpg(struct se_portal_group *se_tpg)
 {
@@ -1755,6 +1757,9 @@ static void usbg_drop_tpg(struct se_portal_group *se_tpg)
 				struct usbg_tpg, se_tpg);
 	unsigned i;
 	struct f_tcm_opts *opts;
+
+	if (tpg->gadget_connect)
+		usbg_enable_tpg(se_tpg, false);
 
 	tcm_usbg_drop_nexus(tpg);
 	core_tpg_deregister(se_tpg);
@@ -1768,13 +1773,8 @@ static void usbg_drop_tpg(struct se_portal_group *se_tpg)
 		tpg_instances[i].tpg = NULL;
 		opts = container_of(tpg_instances[i].func_inst,
 			struct f_tcm_opts, func_inst);
-		mutex_lock(&opts->dep_lock);
-		if (opts->has_dep)
-			module_put(opts->dependent);
-		else
-			configfs_undepend_item_unlocked(
-				&opts->func_inst.group.cg_item);
-		mutex_unlock(&opts->dep_lock);
+		opts->tpg = NULL;
+		configfs_undepend_item_unlocked(&opts->func_inst.group.cg_item);
 	}
 	mutex_unlock(&tpg_instances_lock);
 
@@ -1825,20 +1825,17 @@ static struct configfs_attribute *usbg_wwn_attrs[] = {
 	NULL,
 };
 
-static int usbg_attach(struct usbg_tpg *);
+static void usbg_attach(struct usbg_tpg *);
 static void usbg_detach(struct usbg_tpg *);
 
 static int usbg_enable_tpg(struct se_portal_group *se_tpg, bool enable)
 {
 	struct usbg_tpg  *tpg = container_of(se_tpg, struct usbg_tpg, se_tpg);
-	int ret = 0;
 
 	if (enable)
-		ret = usbg_attach(tpg);
+		usbg_attach(tpg);
 	else
 		usbg_detach(tpg);
-	if (ret)
-		return ret;
 
 	tpg->gadget_connect = enable;
 
@@ -2313,6 +2310,11 @@ static int tcm_bind(struct usb_configuration *c, struct usb_function *f)
 		mutex_unlock(&opts->dep_lock);
 		return -ENODEV;
 	}
+	/*
+	 * tcm_bind() only runs for an enabled TPG, and usbg_drop_tpg()
+	 * detaches the gadget before clearing opts->tpg.
+	 */
+	fu->tpg = opts->tpg;
 	mutex_unlock(&opts->dep_lock);
 	us = usb_gstrings_attach(c->cdev, tcm_strings,
 		ARRAY_SIZE(tcm_us_strings));
@@ -2630,46 +2632,27 @@ static void tcm_free_inst(struct usb_function_instance *f)
 	kfree(opts);
 }
 
-static int tcm_register_callback(struct usb_function_instance *f)
+static void usbg_attach(struct usbg_tpg *tpg)
 {
-	struct f_tcm_opts *opts = container_of(f, struct f_tcm_opts, func_inst);
+	struct f_tcm_opts *opts = container_of(tpg->fi, struct f_tcm_opts,
+					       func_inst);
 
 	mutex_lock(&opts->dep_lock);
 	opts->can_attach = true;
 	mutex_unlock(&opts->dep_lock);
-
-	return 0;
-}
-
-static void tcm_unregister_callback(struct usb_function_instance *f)
-{
-	struct f_tcm_opts *opts = container_of(f, struct f_tcm_opts, func_inst);
-
-	mutex_lock(&opts->dep_lock);
-	unregister_gadget_item(opts->
-		func_inst.group.cg_item.ci_parent->ci_parent);
-	opts->can_attach = false;
-	mutex_unlock(&opts->dep_lock);
-}
-
-static int usbg_attach(struct usbg_tpg *tpg)
-{
-	struct usb_function_instance *f = tpg->fi;
-	struct f_tcm_opts *opts = container_of(f, struct f_tcm_opts, func_inst);
-
-	if (opts->tcm_register_callback)
-		return opts->tcm_register_callback(f);
-
-	return 0;
 }
 
 static void usbg_detach(struct usbg_tpg *tpg)
 {
-	struct usb_function_instance *f = tpg->fi;
-	struct f_tcm_opts *opts = container_of(f, struct f_tcm_opts, func_inst);
+	struct f_tcm_opts *opts = container_of(tpg->fi, struct f_tcm_opts,
+					       func_inst);
 
-	if (opts->tcm_unregister_callback)
-		opts->tcm_unregister_callback(f);
+	mutex_lock(&opts->dep_lock);
+	opts->can_attach = false;
+	mutex_unlock(&opts->dep_lock);
+
+	/* Takes gi->lock; UDC_store holds gi->lock while tcm_bind() takes dep_lock. */
+	unregister_gadget_item(opts->func_inst.group.cg_item.ci_parent->ci_parent);
 }
 
 static int tcm_set_name(struct usb_function_instance *f, const char *name)
@@ -2709,8 +2692,6 @@ static struct usb_function_instance *tcm_alloc_inst(void)
 	mutex_init(&opts->dep_lock);
 	opts->func_inst.set_inst_name = tcm_set_name;
 	opts->func_inst.free_func_inst = tcm_free_inst;
-	opts->tcm_register_callback = tcm_register_callback;
-	opts->tcm_unregister_callback = tcm_unregister_callback;
 
 	config_group_init_type_name(&opts->func_inst.group, "",
 			&tcm_func_type);
@@ -2738,22 +2719,10 @@ static void tcm_unbind(struct usb_configuration *c, struct usb_function *f)
 static struct usb_function *tcm_alloc(struct usb_function_instance *fi)
 {
 	struct f_uas *fu;
-	unsigned i;
-
-	mutex_lock(&tpg_instances_lock);
-	for (i = 0; i < TPG_INSTANCES; ++i)
-		if (tpg_instances[i].func_inst == fi)
-			break;
-	if (i == TPG_INSTANCES) {
-		mutex_unlock(&tpg_instances_lock);
-		return ERR_PTR(-ENODEV);
-	}
 
 	fu = kzalloc_obj(*fu);
-	if (!fu) {
-		mutex_unlock(&tpg_instances_lock);
+	if (!fu)
 		return ERR_PTR(-ENOMEM);
-	}
 
 	fu->function.name = "Target Function";
 	fu->function.bind = tcm_bind;
@@ -2763,12 +2732,10 @@ static struct usb_function *tcm_alloc(struct usb_function_instance *fi)
 	fu->function.setup = tcm_setup;
 	fu->function.disable = tcm_disable;
 	fu->function.free_func = tcm_free;
-	fu->tpg = tpg_instances[i].tpg;
 	INIT_WORK(&fu->delayed_set_alt, tcm_delayed_set_alt);
 	spin_lock_init(&fu->delayed_set_alt_lock);
 
 	hash_init(fu->stream_hash);
-	mutex_unlock(&tpg_instances_lock);
 
 	return &fu->function;
 }

@@ -170,7 +170,13 @@ The UVC specification requires that Format and Frame descriptors be preceded by
 Headers detailing things such as the number and cumulative size of the different
 Format descriptors that follow. This and similar operations are achieved in
 configfs by linking between the configfs item representing the header and the
-config items representing those other descriptors, in this manner:
+config items representing those other descriptors.
+
+The UVC function builds streaming descriptors for Full Speed, High Speed,
+SuperSpeed, and SuperSpeed Plus at bind time, regardless of the UDC's speed
+capabilities or the gadget's max_speed setting. SuperSpeed Plus uses the ss
+class. Link the streaming header from the fs, hs, and ss classes below.
+If any of these links is missing, the gadget cannot bind to the UDC.
 
 .. code-block:: bash
 
@@ -182,9 +188,7 @@ config items representing those other descriptors, in this manner:
 	ln -s ../../uncompressed/yuyv
 	ln -s ../../mjpeg/mjpeg
 
-	# This section ensures that the header will be transmitted for each
-	# speed's set of descriptors. If support for a particular speed is not
-	# needed then it can be skipped here.
+	# Link the streaming header to the USB speed classes
 	cd ../../class/fs
 	ln -s ../../header/h
 	cd ../../class/hs

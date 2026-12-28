@@ -96,8 +96,9 @@ static ssize_t disable_show(struct device *dev,
 		goto out_hdev_lock;
 	}
 
-	usb_hub_port_status(hub, port1, &portstatus, &unused);
-	disabled = !usb_port_is_power_on(hub, portstatus);
+	rc = usb_hub_port_status(hub, port1, &portstatus, &unused);
+	if (rc >= 0)
+		disabled = !usb_port_is_power_on(hub, portstatus);
 
  out_hdev_lock:
 	usb_unlock_device(hdev);
@@ -812,7 +813,7 @@ int usb_hub_create_port_device(struct usb_hub *hub, int port1)
 	find_and_link_peer(hub, port1);
 
 	/*
-	 * Enable runtime pm and hold a refernce that hub_configure()
+	 * Enable runtime pm and hold a reference that hub_configure()
 	 * will drop once the PM_QOS_NO_POWER_OFF flag state has been set
 	 * and the hub has been fully registered (hdev->maxchild set).
 	 */

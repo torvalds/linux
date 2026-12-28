@@ -862,6 +862,7 @@ static int ucsi_read_pdos(struct ucsi_connector *con,
 			  u32 *pdos, int offset, int num_pdos)
 {
 	struct ucsi *ucsi = con->ucsi;
+	int len = num_pdos * sizeof(u32);
 	u64 command;
 	int ret;
 
@@ -875,10 +876,16 @@ static int ucsi_read_pdos(struct ucsi_connector *con,
 	command |= UCSI_GET_PDOS_PDO_OFFSET(offset);
 	command |= UCSI_GET_PDOS_NUM_PDOS(num_pdos - 1);
 	command |= is_source(role) ? UCSI_GET_PDOS_SRC_PDOS : 0;
-	ret = ucsi_send_command(ucsi, command, pdos + offset,
-				num_pdos * sizeof(u32));
+	ret = ucsi_send_command(ucsi, command, pdos + offset, len);
 	if (ret < 0 && ret != -ETIMEDOUT)
 		dev_err(ucsi->dev, "UCSI_GET_PDOS failed (%d)\n", ret);
+
+	if (ret > len) {
+		dev_err(ucsi->dev,
+			"PPM returned %d bytes of PDOs, but only %d were requested\n",
+			ret, len);
+		return -EPROTO;
+	}
 
 	return ret;
 }
@@ -936,6 +943,20 @@ static struct usb_power_delivery_capabilities *ucsi_get_pd_caps(struct ucsi_conn
 	ret = ucsi_get_pdos(con, role, is_partner, pd_caps.pdo);
 	if (ret <= 0)
 		return ERR_PTR(ret);
+
+	/*
+	 * USB PD requires Source and Sink Capabilities to start with a vSafe5V
+	 * Fixed Supply PDO. Do not expose a list that does not.
+	 */
+	if (pd_caps.pdo[0] &&
+	    (pdo_type(pd_caps.pdo[0]) != PDO_TYPE_FIXED ||
+	     pdo_fixed_voltage(pd_caps.pdo[0]) != VSAFE5V)) {
+		dev_warn(con->ucsi->dev,
+			 FW_BUG "con%d: %s %s PDO 1 is not vSafe5V (0x%08x), ignoring\n",
+			 con->num, is_partner ? "partner" : "port",
+			 is_source(role) ? "source" : "sink", pd_caps.pdo[0]);
+		return NULL;
+	}
 
 	if (ret < PDO_MAX_OBJECTS)
 		pd_caps.pdo[ret] = 0;
@@ -1862,12 +1883,19 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	if (ret < 0)
 		goto out_unlock;
 
-	if (UCSI_CONCAP(con, OPMODE_DRP))
+	if (UCSI_CONCAP(con, OPMODE_DRP)) {
 		cap->data = TYPEC_PORT_DRD;
-	else if (UCSI_CONCAP(con, OPMODE_DFP))
+	} else if (UCSI_CONCAP(con, OPMODE_DFP)) {
 		cap->data = TYPEC_PORT_DFP;
-	else if (UCSI_CONCAP(con, OPMODE_UFP))
+		if (ucsi->version >= UCSI_VERSION_1_1 &&
+		    UCSI_CONCAP(con, SWAP_TO_UFP_V1_1))
+			cap->data = TYPEC_PORT_DRD;
+	} else if (UCSI_CONCAP(con, OPMODE_UFP)) {
 		cap->data = TYPEC_PORT_UFP;
+		if (ucsi->version >= UCSI_VERSION_1_1 &&
+		    UCSI_CONCAP(con, SWAP_TO_DFP_V1_1))
+			cap->data = TYPEC_PORT_DRD;
+	}
 
 	if (UCSI_CONCAP(con, PROVIDER) && UCSI_CONCAP(con, CONSUMER))
 		cap->type = TYPEC_PORT_DRP;
@@ -2003,6 +2031,7 @@ static void ucsi_unregister_port(struct ucsi_connector *con)
 
 	if (con->wq) {
 		mutex_lock(&con->lock);
+		clear_bit(UCSI_CONSTAT_CONNECTED.offset, con->status);
 		ucsi_unregister_partner(con);
 		/*
 		 * queue delayed items immediately so they can execute
@@ -2096,6 +2125,12 @@ static int ucsi_init(struct ucsi *ucsi)
 	ntfy = UCSI_ENABLE_NTFY_CMD_COMPLETE | UCSI_ENABLE_NTFY_ERROR;
 	command = UCSI_SET_NOTIFICATION_ENABLE | ntfy;
 	ret = ucsi_send_command(ucsi, command, NULL, 0);
+	/*
+	 * Some FW may not ack the notification enable the first time.
+	 * If this happens, repeat to confirm it is actually working
+	 */
+	if (ret == -ETIMEDOUT)
+		ret = ucsi_send_command(ucsi, command, NULL, 0);
 	if (ret < 0)
 		goto err_reset;
 
@@ -2324,7 +2359,7 @@ bool ucsi_con_mutex_lock(struct ucsi_connector *con)
 
 	while (connected && !mutex_locked) {
 		mutex_locked = mutex_trylock(&con->lock) != 0;
-		connected = UCSI_CONSTAT(con, CONNECTED);
+		connected = test_bit(UCSI_CONSTAT_CONNECTED.offset, con->status);
 		if (connected && !mutex_locked)
 			msleep(20);
 	}
@@ -2397,8 +2432,14 @@ int ucsi_register(struct ucsi *ucsi)
 	if (ret)
 		return ret;
 
-	if (!ucsi->version)
+	/*
+	 * Version of 0 is not valid but some vendors may report it due to bugged
+	 * FW and there may not already be a workaround quirk to correct it.
+	 */
+	if (!ucsi->version) {
+		dev_err(ucsi->dev, "UCSI interface reported version 0.0.0: possible firmware bug.");
 		return -ENODEV;
+	}
 
 	/*
 	 * Version format is JJ.M.N (JJ = Major version, M = Minor version,

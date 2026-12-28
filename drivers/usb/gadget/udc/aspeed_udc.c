@@ -1472,6 +1472,7 @@ static void ast_udc_remove(struct platform_device *pdev)
 		return;
 	}
 
+	devm_free_irq(&pdev->dev, udc->irq, udc);
 	ast_udc_cleanup(pdev);
 }
 
@@ -1573,6 +1574,7 @@ static int ast_udc_probe(struct platform_device *pdev)
 	rc = usb_add_gadget_udc(&pdev->dev, &udc->gadget);
 	if (rc) {
 		dev_err(&pdev->dev, "Failed to add gadget udc\n");
+		devm_free_irq(&pdev->dev, udc->irq, udc);
 		goto err_cleanup;
 	}
 

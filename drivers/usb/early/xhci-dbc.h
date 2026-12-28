@@ -146,6 +146,7 @@ struct xdbc_state {
 	void __iomem		*xhci_base;
 	u64			xhci_start;
 	size_t			xhci_length;
+	size_t			xhci_mapped_length;
 	int			port_number;
 
 	/* DbC register base */
@@ -187,6 +188,7 @@ struct xdbc_state {
 	dma_addr_t		in_dma;
 
 	u32			flags;
+	unsigned int		no_mapped_legacy_cap:1;
 
 	/* spinlock for early_xdbc_write() reentrancy */
 	raw_spinlock_t		lock;

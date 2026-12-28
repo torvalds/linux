@@ -412,11 +412,11 @@ struct ucsi_cable_property {
 	  UCSI_DECLARE_BITFIELD(UCSI_VERSION_3_0, (_offset_), (_size_))
 
 #define UCSI_DECLARE_BITFIELD(_ver_, _offset_, _size_)			\
-(struct ucsi_bitfield) {						\
+((struct ucsi_bitfield) {						\
 	.version = _ver_,						\
 	.offset = _offset_,						\
 	.size = _size_,							\
-}
+})
 
 struct ucsi_bitfield {
 	const u16 version;
@@ -510,7 +510,7 @@ struct ucsi {
 #define UCSI_NO_PARTNER_PDOS	BIT(0)	/* Don't read partner's PDOs */
 #define UCSI_DELAY_DEVICE_PDOS	BIT(1)	/* Reading PDOs fails until the parter is in PD mode */
 
-/* USB4 connection can imply that USB communcation is supported */
+/* USB4 connection can imply that USB communication is supported */
 #define UCSI_USB4_IMPLIES_USB	BIT(2)
 };
 

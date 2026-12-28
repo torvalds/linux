@@ -1,7 +1,7 @@
 What:		/sys/kernel/config/thunderbolt/stream/<xdomain>.<service>
 Date:		Sep 2026
 KernelVersion:	v7.2
-Contact:	Mika Westerberg <mika.westerberg@linux.intel.com>
+Contact:	Mika Westerberg <westeri@kernel.org>
 Description:
 		Configuration group for a stream Thunderbolt/USB4
 		service. It is possible to create groups even if there
@@ -21,7 +21,7 @@ Description:
 What:		/sys/kernel/config/thunderbolt/stream/<xdomain>.<service>/$name
 Date:		Sep 2026
 KernelVersion:	v7.2
-Contact:	Mika Westerberg <mika.westerberg@linux.intel.com>
+Contact:	Mika Westerberg <westeri@kernel.org>
 Description:
 		Creates new stream with $name and fills it with the
 		default values. If there is an advertised remote stream
@@ -30,7 +30,7 @@ Description:
 What:		/sys/kernel/config/thunderbolt/stream/<xdomain>.<service>/$name/busy_poll
 Date:		Nov 2026
 KernelVersion:	v7.3
-Contact:	Mika Westerberg <mika.westerberg@linux.intel.com>
+Contact:	Mika Westerberg <westeri@kernel.org>
 Description:
 		Instead of using interrupts for completing the frames in
 		the TX/RX rings, busy poll them directly from the
@@ -45,7 +45,7 @@ Description:
 What:		/sys/kernel/config/thunderbolt/stream/<xdomain>.<service>/$name/index
 Date:		Sep 2026
 KernelVersion:	v7.2
-Contact:	Mika Westerberg <mika.westerberg@linux.intel.com>
+Contact:	Mika Westerberg <westeri@kernel.org>
 Description:
 		This matches the X in /dev/tbstreamX and allows userspace
 		to map the configfs directory to the corresponding character
@@ -54,7 +54,7 @@ Description:
 What:		/sys/kernel/config/thunderbolt/stream/<xdomain>.<service>/$name/in_hopid
 Date:		Sep 2026
 KernelVersion:	v7.2
-Contact:	Mika Westerberg <mika.westerberg@linux.intel.com>
+Contact:	Mika Westerberg <westeri@kernel.org>
 Description:
 		In HopID used with the read path of the tunnel. Available HopIDs
 		for tunneling start from 8. You can pass also -1 for automatic
@@ -73,7 +73,7 @@ Description:
 What:		/sys/kernel/config/thunderbolt/stream/<xdomain>.<service>/$name/out_hopid
 Date:		Sep 2026
 KernelVersion:	v7.2
-Contact:	Mika Westerberg <mika.westerberg@linux.intel.com>
+Contact:	Mika Westerberg <westeri@kernel.org>
 Description:
 		Out HopID used with the write path of the tunnel. Available HopIDs
 		for tunneling start from 8. You can pass also -1 for automatic
@@ -84,7 +84,7 @@ Description:
 What:		/sys/kernel/config/thunderbolt/stream/<xdomain>.<service>/$name/ring_size
 Date:		Sep 2026
 KernelVersion:	v7.2
-Contact:	Mika Westerberg <mika.westerberg@linux.intel.com>
+Contact:	Mika Westerberg <westeri@kernel.org>
 Description:
 		Size of the TX/RX rings. Can be adjusted between 32 and
 		4096. The default is 256.
@@ -92,7 +92,89 @@ Description:
 What:		/sys/kernel/config/thunderbolt/stream/<xdomain>.<service>/$name/throttling
 Date:		Sep 2026
 KernelVersion:	v7.2
-Contact:	Mika Westerberg <mika.westerberg@linux.intel.com>
+Contact:	Mika Westerberg <westeri@kernel.org>
 Description:
 		Interrupt throttling rate in ns. Lower values can give
 		better latency. The default is 8192 ns.
+
+What:		/sys/kernel/config/thunderbolt/stream/coupling
+Date:		Feb 2027
+KernelVersion:	v7.5
+Contact:	Mika Westerberg <westeri@kernel.org>
+Description:
+		Fixed directory for coupled streams. If this host is
+		connected to two other hosts, for example A <-> B <-> C
+		where B is this host, then B can forward streams between A
+		and C through the routers in its domain.
+
+What:		/sys/kernel/config/thunderbolt/stream/coupling/<pair>
+Date:		Feb 2027
+KernelVersion:	v7.5
+Contact:	Mika Westerberg <westeri@kernel.org>
+Description:
+		Configuration group for a pair of stream services that are
+		coupled together. The <pair> name consists of the two
+		service names separated by "_", for instance
+		"0-1.0_0-3.0". The two must be different and belong to the
+		same domain. The order does not matter and the same two
+		services can be paired only once.
+
+		A service can be part of several pairs, so streams of one
+		host can be forwarded to more than one other host.
+
+		Like with the non-coupled streams the group can be created
+		before either of the two hosts is connected. The couplings
+		below it are established once both of them show up.
+
+What:		/sys/kernel/config/thunderbolt/stream/coupling/<pair>/$name
+Date:		Feb 2027
+KernelVersion:	v7.5
+Contact:	Mika Westerberg <westeri@kernel.org>
+Description:
+		Creates a new coupled stream with $name. The stream is
+		established once in_hopid and out_hopid of both sides
+		have been filled in. If the two hosts announce the
+		HopIDs of a stream with this name they are filled in
+		automatically. Likewise the HopIDs of each side are
+		announced to the host on that side, so it is enough to
+		configure this end.
+
+		There will be no /dev/tbstreamX device for coupled
+		streams.
+
+		Removing the directory tears the tunnel down and this is
+		also the only way to get rid of a coupling.
+
+What:		/sys/kernel/config/thunderbolt/stream/coupling/<pair>/$name/<xdomain>.<service>
+Date:		Feb 2027
+KernelVersion:	v7.5
+Contact:	Mika Westerberg <westeri@kernel.org>
+Description:
+		Holds the HopIDs of one side of the coupling. Both sides are
+		always present, named after the two stream services of
+		<pair>.
+
+What:		/sys/kernel/config/thunderbolt/stream/coupling/<pair>/$name/<xdomain>.<service>/in_hopid
+Date:		Feb 2027
+KernelVersion:	v7.5
+Contact:	Mika Westerberg <westeri@kernel.org>
+Description:
+		In HopID the host on this side of the coupling uses to send
+		packets to this host. It needs to match the out_hopid that
+		host has configured for the stream, and if that host
+		announces it in its XDomain properties it is picked up from
+		there. You can pass -1 for automatic allocation.
+
+		Once both HopIDs are filled in for both services the
+		tunnel will be established. Writing 0 to any of the
+		attributes will tear it down.
+
+What:		/sys/kernel/config/thunderbolt/stream/coupling/<pair>/$name/<xdomain>.<service>/out_hopid
+Date:		Feb 2027
+KernelVersion:	v7.5
+Contact:	Mika Westerberg <westeri@kernel.org>
+Description:
+		Out HopID this host uses to send packets to the host on
+		this side of the coupling. It needs to match the in_hopid
+		that host has configured for the stream. Otherwise this
+		behaves like in_hopid above.

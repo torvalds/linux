@@ -612,7 +612,7 @@ static void ncm_notify(struct f_ncm *ncm)
 	 *
 	 * If ncm_notify() is called before the second (CONNECT)
 	 * notification is sent, then it will reset to send the SPEED
-	 * notificaion again (and again, and again), but it's not a problem
+	 * notification again (and again, and again), but it's not a problem
 	 */
 	ncm->notify_state = NCM_NOTIFY_SPEED;
 	ncm_do_notify(ncm);
@@ -1030,20 +1030,31 @@ static struct sk_buff *ncm_wrap_ntb(struct gether *port,
 			put_unaligned_le32(crc, crc_pos);
 		}
 
+		if (ALIGN(ALIGN(opts->nth_size, div) + rem + skb->len,
+			  ndp_align) + opts->ndp_size + 2 * dgram_idx_len >
+		    max_size) {
+			skb->dev->stats.tx_dropped++;
+			dev_kfree_skb_any(skb);
+			return NULL;
+		}
+
 		/* If the new skb is too big for the current NCM NTB then
 		 * set the current stored skb to be sent now and clear it
 		 * ready for new data.
 		 * NOTE: Assume maximum align for speed of calculation.
 		 */
-		if (ncm->skb_tx_data
-		    && (ncm->ndp_dgram_count >= TX_MAX_NUM_DPE
-		    || (ncm->skb_tx_data->len +
-		    div + rem + skb->len +
-		    ncm->skb_tx_ndp->len + ndp_align + (2 * dgram_idx_len))
-		    > max_size)) {
-			skb2 = package_for_tx(ncm);
-			if (!skb2)
-				goto err;
+		if (ncm->skb_tx_data) {
+			int needed = div + rem + skb->len +
+				     ncm->skb_tx_ndp->len + ndp_align +
+				     (2 * dgram_idx_len);
+
+			if (ncm->ndp_dgram_count >= TX_MAX_NUM_DPE ||
+			    ncm->skb_tx_data->len + needed > max_size ||
+			    skb_tailroom(ncm->skb_tx_data) < needed) {
+				skb2 = package_for_tx(ncm);
+				if (!skb2)
+					goto err;
+			}
 		}
 
 		if (!ncm->skb_tx_data) {
@@ -1665,7 +1676,8 @@ static ssize_t ncm_opts_max_segment_size_store(struct config_item *item,
 	if (ret)
 		goto out;
 
-	if (segment_size > MAX_DATAGRAM_SIZE) {
+	if (segment_size < ETH_HLEN + opts->net->min_mtu ||
+	    segment_size > MAX_DATAGRAM_SIZE) {
 		ret = -EINVAL;
 		goto out;
 	}
@@ -1679,7 +1691,7 @@ out:
 
 CONFIGFS_ATTR(ncm_opts_, max_segment_size);
 
-static struct configfs_attribute *ncm_attrs[] = {
+static const struct configfs_attribute *const ncm_attrs[] = {
 	&ncm_opts_attr_dev_addr,
 	&ncm_opts_attr_host_addr,
 	&ncm_opts_attr_qmult,
@@ -1690,7 +1702,7 @@ static struct configfs_attribute *ncm_attrs[] = {
 
 static const struct config_item_type ncm_func_type = {
 	.ct_item_ops	= &ncm_item_ops,
-	.ct_attrs	= ncm_attrs,
+	.ct_attrs_const	= ncm_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 

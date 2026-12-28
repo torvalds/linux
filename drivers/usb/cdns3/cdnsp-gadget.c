@@ -2160,9 +2160,6 @@ static int cdnsp_gadget_resume(struct cdns *cdns, bool lost_power)
 
 	ret = cdnsp_run(pdev, max_speed);
 
-	if (!context_lost && pdev->link_state == XDEV_U3)
-		__cdnsp_gadget_wakeup(pdev);
-
 unlock:
 	spin_unlock_irqrestore(&pdev->lock, flags);
 

@@ -116,9 +116,8 @@ static bool ux500_configure_channel(struct dma_channel *channel,
 	if (!dma_desc)
 		return false;
 
-	dma_desc->callback = ux500_dma_callback;
-	dma_desc->callback_param = channel;
-	ux500_channel->cookie = dma_desc->tx_submit(dma_desc);
+	dmaengine_desc_set_callback(dma_desc, ux500_dma_callback, NULL, channel);
+	ux500_channel->cookie = dmaengine_submit(dma_desc);
 
 	dma_async_issue_pending(dma_chan);
 

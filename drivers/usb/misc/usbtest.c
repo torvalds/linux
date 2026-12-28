@@ -337,7 +337,7 @@ static struct urb *complicated_alloc_urb(
 static unsigned pattern;
 static unsigned mod_pattern;
 module_param_named(pattern, mod_pattern, uint, S_IRUGO | S_IWUSR);
-MODULE_PARM_DESC(mod_pattern, "i/o pattern (0 == zeroes)");
+MODULE_PARM_DESC(pattern, "i/o pattern (0 == zeroes)");
 
 static unsigned get_maxpacket(struct usb_device *udev, int pipe)
 {

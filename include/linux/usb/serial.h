@@ -321,9 +321,11 @@ struct usb_serial_driver {
 	container_of(d, struct usb_serial_driver, driver)
 
 #define usb_serial_register_drivers(serial_drivers, name, id_table) \
-	__usb_serial_register_drivers(serial_drivers, THIS_MODULE, name, id_table)
+	__usb_serial_register_drivers(serial_drivers, THIS_MODULE, \
+				      KBUILD_MODNAME, name, id_table)
 int __usb_serial_register_drivers(struct usb_serial_driver *const serial_drivers[],
-				  struct module *owner, const char *name,
+				  struct module *owner, const char *mod_name,
+				  const char *name,
 				  const struct usb_device_id *id_table);
 void usb_serial_deregister_drivers(struct usb_serial_driver *const serial_drivers[]);
 void usb_serial_port_softint(struct usb_serial_port *port);

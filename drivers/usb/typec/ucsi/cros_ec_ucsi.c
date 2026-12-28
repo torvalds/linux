@@ -277,8 +277,8 @@ static int cros_ucsi_probe(struct platform_device *pdev)
 	else
 		udata->ec = ((struct cros_ec_dev *)dev_get_drvdata(dev->parent))->ec_dev;
 
-	if (!udata->ec)
-		return dev_err_probe(dev, -ENODEV, "couldn't find parent EC device\n");
+	if (!udata->ec || !cros_ec_device_registered(udata->ec))
+		return dev_err_probe(dev, -EPROBE_DEFER, "couldn't find parent EC device\n");
 
 	platform_set_drvdata(pdev, udata);
 

@@ -57,15 +57,19 @@ MODULE_PARM_DESC(asym_threshold,
  *		    events and exit if this is not set (it needs to
  *		    acquire the lock one more time). Used to drain wq
  *		    after cfg has been paused.
+ * @rescan_on_complete: Topology rescan is needed in tb_complete()
  * @remove_work: Work used to remove any unplugged routers after
  *		 runtime resume
+ * @tunnel_dp_work: Work used to delay DP tunnel creation
  * @groups: Bandwidth groups used in this domain.
  */
 struct tb_cm {
 	struct list_head tunnel_list;
 	struct list_head dp_resources;
 	bool hotplug_active;
+	bool rescan_on_complete;
 	struct delayed_work remove_work;
+	struct delayed_work tunnel_dp_work;
 	struct tb_bandwidth_group groups[MAX_GROUPS];
 };
 
@@ -83,13 +87,17 @@ struct tb_hotplug_event {
 	int retry;
 };
 
+static void __tb_disconnect_dma_paths(struct tb *tb, struct tb_port *port_a,
+				      int a_in_hopid, int a_out_hopid,
+				      struct tb_port *port_b, int b_in_hopid,
+				      int b_out_hopid);
 static void tb_scan_port(struct tb_port *port);
 static void tb_handle_hotplug(struct work_struct *work);
 static void tb_dp_resource_unavailable(struct tb *tb, struct tb_port *port,
 				       const char *reason);
 static void tb_queue_dp_bandwidth_request(struct tb *tb, u64 route, u8 port,
 					  int retry, unsigned long delay);
-static void tb_dp_tunnel_active(struct tb_tunnel *tunnel, void *data);
+static void tb_dp_tunnel_active(struct tb_tunnel *tunnel);
 
 static void tb_queue_hotplug(struct tb *tb, u64 route, u8 port, bool unplug)
 {
@@ -375,8 +383,7 @@ static int tb_enable_tmu(struct tb_switch *sw)
 }
 
 static void tb_switch_discover_tunnels(struct tb_switch *sw,
-				       struct list_head *list,
-				       bool alloc_hopids)
+				       struct list_head *list)
 {
 	struct tb *tb = sw->tb;
 	struct tb_port *port;
@@ -386,17 +393,17 @@ static void tb_switch_discover_tunnels(struct tb_switch *sw,
 
 		switch (port->config.type) {
 		case TB_TYPE_DP_HDMI_IN:
-			tunnel = tb_tunnel_discover_dp(tb, port, alloc_hopids,
-						       tb_dp_tunnel_active, tb);
+			tunnel = tb_tunnel_discover_dp(tb, port,
+						       tb_dp_tunnel_active);
 			tb_increase_tmu_accuracy(tunnel);
 			break;
 
 		case TB_TYPE_PCIE_DOWN:
-			tunnel = tb_tunnel_discover_pci(tb, port, alloc_hopids);
+			tunnel = tb_tunnel_discover_pci(tb, port);
 			break;
 
 		case TB_TYPE_USB3_DOWN:
-			tunnel = tb_tunnel_discover_usb3(tb, port, alloc_hopids);
+			tunnel = tb_tunnel_discover_usb3(tb, port);
 			break;
 
 		default:
@@ -408,10 +415,8 @@ static void tb_switch_discover_tunnels(struct tb_switch *sw,
 	}
 
 	tb_switch_for_each_port(sw, port) {
-		if (tb_port_has_remote(port)) {
-			tb_switch_discover_tunnels(port->remote->sw, list,
-						   alloc_hopids);
-		}
+		if (tb_port_has_remote(port))
+			tb_switch_discover_tunnels(port->remote->sw, list);
 	}
 }
 
@@ -454,6 +459,23 @@ static void tb_scan_xdomain(struct tb_port *port)
 		tb_port_configure_xdomain(port, xd);
 		tb_xdomain_add(xd);
 	}
+}
+
+static void tb_remove_xdomain(struct tb_port *port)
+{
+	struct tb_xdomain *xd = tb_xdomain_get(port->xdomain);
+	struct tb *tb = xd->tb;
+
+	/*
+	 * Paths are torn down here so make tb_xdomain_disable_paths()
+	 * from the service drivers no-op.
+	 */
+	xd->is_unplugged = true;
+	tb_xdomain_remove(port->xdomain);
+	port->xdomain = NULL;
+	__tb_disconnect_dma_paths(tb, port, -1, -1, NULL, -1, -1);
+	tb_port_unconfigure_xdomain(port);
+	tb_xdomain_put(xd);
 }
 
 /*
@@ -1352,11 +1374,8 @@ static void tb_scan_port(struct tb_port *port)
 	 * If there was previously another domain connected remove it
 	 * first.
 	 */
-	if (port->xdomain) {
-		tb_xdomain_remove(port->xdomain);
-		tb_port_unconfigure_xdomain(port);
-		port->xdomain = NULL;
-	}
+	if (port->xdomain)
+		tb_remove_xdomain(port);
 
 	/*
 	 * Do not send uevents until we have discovered all existing
@@ -1698,7 +1717,7 @@ static void tb_discover_tunnels(struct tb *tb)
 	struct tb_cm *tcm = tb_priv(tb);
 	struct tb_tunnel *tunnel;
 
-	tb_switch_discover_tunnels(tb->root_switch, &tcm->tunnel_list, true);
+	tb_switch_discover_tunnels(tb->root_switch, &tcm->tunnel_list);
 
 	list_for_each_entry(tunnel, &tcm->tunnel_list, list) {
 		if (tb_tunnel_is_pci(tunnel)) {
@@ -1905,13 +1924,11 @@ static struct tb_port *tb_find_dp_out(struct tb *tb, struct tb_port *in)
 	return NULL;
 }
 
-static void tb_dp_tunnel_active(struct tb_tunnel *tunnel, void *data)
+static void tb_dp_tunnel_active(struct tb_tunnel *tunnel)
 {
 	struct tb_port *in = tunnel->src_port;
 	struct tb_port *out = tunnel->dst_port;
-	struct tb *tb = data;
-
-	mutex_lock(&tb->lock);
+	struct tb *tb = tunnel->tb;
 
 	/*
 	 * If the DPRX read was canceled the tunnel is already being torn
@@ -1920,7 +1937,6 @@ static void tb_dp_tunnel_active(struct tb_tunnel *tunnel, void *data)
 	 */
 	if (tunnel->dprx_canceled) {
 		tb_tunnel_dbg(tunnel, "DPRX read canceled, not activating\n");
-		mutex_unlock(&tb->lock);
 		return;
 	}
 
@@ -1977,7 +1993,6 @@ static void tb_dp_tunnel_active(struct tb_tunnel *tunnel, void *data)
 		tb_tunnel_warn(tunnel, "not active, tearing down\n");
 		tb_dp_resource_unavailable(tb, in, "DPRX negotiation failed");
 	}
-	mutex_unlock(&tb->lock);
 }
 
 static void tb_tunnel_one_dp(struct tb *tb, struct tb_port *in,
@@ -2038,7 +2053,7 @@ static void tb_tunnel_one_dp(struct tb *tb, struct tb_port *in,
 	       available_up, available_down);
 
 	tunnel = tb_tunnel_alloc_dp(tb, in, out, link_nr, available_up,
-				    available_down, tb_dp_tunnel_active, tb);
+				    available_down, tb_dp_tunnel_active);
 	if (!tunnel) {
 		tb_port_dbg(out, "could not allocate DP tunnel\n");
 		goto err_reclaim_usb;
@@ -2109,6 +2124,23 @@ static void tb_tunnel_dp(struct tb *tb)
 
 	if (!in)
 		tb_dbg(tb, "no suitable DP IN adapter available, not tunneling\n");
+}
+
+static void tb_tunnel_dp_work(struct work_struct *work)
+{
+	struct tb_cm *tcm = container_of(work, struct tb_cm,
+					 tunnel_dp_work.work);
+	struct tb *tb = tcm_to_tb(tcm);
+
+	pm_runtime_get_sync(&tb->dev);
+
+	scoped_guard(mutex, &tb->lock) {
+		if (tcm->hotplug_active)
+			tb_tunnel_dp(tb);
+	}
+
+	pm_runtime_mark_last_busy(&tb->dev);
+	pm_runtime_put_autosuspend(&tb->dev);
 }
 
 static void tb_enter_redrive(struct tb_port *port)
@@ -2188,6 +2220,7 @@ static void tb_switch_exit_redrive(struct tb_switch *sw)
 static void tb_dp_resource_unavailable(struct tb *tb, struct tb_port *port,
 				       const char *reason)
 {
+	struct tb_cm *tcm = tb_priv(tb);
 	struct tb_port *in, *out;
 	struct tb_tunnel *tunnel;
 
@@ -2213,7 +2246,7 @@ static void tb_dp_resource_unavailable(struct tb *tb, struct tb_port *port,
 	 * to create another tunnel.
 	 */
 	tb_recalc_estimated_bandwidth(tb);
-	tb_tunnel_dp(tb);
+	queue_delayed_work(tb->wq, &tcm->tunnel_dp_work, 0);
 }
 
 static void tb_dp_resource_available(struct tb *tb, struct tb_port *port)
@@ -2267,11 +2300,11 @@ static int tb_disconnect_pci(struct tb *tb, struct tb_switch *sw)
 	struct tb_port *up;
 
 	up = tb_switch_find_port(sw, TB_TYPE_PCIE_UP);
-	if (WARN_ON(!up))
+	if (!up)
 		return -ENODEV;
 
 	tunnel = tb_find_tunnel(tb, TB_TUNNEL_PCI, NULL, up);
-	if (WARN_ON(!tunnel))
+	if (!tunnel)
 		return -ENODEV;
 
 	tb_switch_xhci_disconnect(sw);
@@ -2280,6 +2313,21 @@ static int tb_disconnect_pci(struct tb *tb, struct tb_switch *sw)
 	list_del(&tunnel->list);
 	tb_tunnel_put(tunnel);
 	return 0;
+}
+
+static void tb_pci_post_activate(struct tb_tunnel *tunnel)
+{
+	struct tb_switch *sw = tunnel->dst_port->sw;
+
+	/*
+	 * PCIe L1 is needed to enable CL0s for Titan Ridge so enable it
+	 * here.
+	 */
+	if (tb_switch_pcie_l1_enable(sw))
+		tb_sw_warn(sw, "failed to enable PCIe L1 for Titan Ridge\n");
+
+	if (tb_switch_xhci_connect(sw))
+		tb_sw_warn(sw, "failed to connect xHCI\n");
 }
 
 static int tb_tunnel_pci(struct tb *tb, struct tb_switch *sw)
@@ -2312,52 +2360,103 @@ static int tb_tunnel_pci(struct tb *tb, struct tb_switch *sw)
 		return -EIO;
 	}
 
-	/*
-	 * PCIe L1 is needed to enable CL0s for Titan Ridge so enable it
-	 * here.
-	 */
-	if (tb_switch_pcie_l1_enable(sw))
-		tb_sw_warn(sw, "failed to enable PCIe L1 for Titan Ridge\n");
-
-	if (tb_switch_xhci_connect(sw))
-		tb_sw_warn(sw, "failed to connect xHCI\n");
+	tb_pci_post_activate(tunnel);
 
 	list_add_tail(&tunnel->list, &tcm->tunnel_list);
 	return 0;
 }
 
-static int tb_approve_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
-				    int transmit_path, int transmit_ring,
-				    int receive_path, int receive_ring)
+/*
+ * Tears down the DMA tunnels matching the two ends. Called with @tb->lock
+ * held. See tb_tunnel_match_dma() for the wildcards.
+ */
+static void __tb_disconnect_dma_paths(struct tb *tb, struct tb_port *port_a,
+				      int a_in_hopid, int a_out_hopid,
+				      struct tb_port *port_b, int b_in_hopid,
+				      int b_out_hopid)
 {
 	struct tb_cm *tcm = tb_priv(tb);
-	struct tb_port *nhi_port, *dst_port;
-	struct tb_tunnel *tunnel;
-	struct tb_switch *sw;
-	int ret;
+	struct tb_tunnel *tunnel, *n;
 
-	sw = tb_to_switch(xd->dev.parent);
-	dst_port = tb_port_at(xd->route, sw);
-	nhi_port = tb_switch_find_port(tb->root_switch, TB_TYPE_NHI);
+	list_for_each_entry_safe(tunnel, n, &tcm->tunnel_list, list) {
+		struct tb_switch *sw_a, *sw_b;
+
+		if (!tb_tunnel_is_dma(tunnel))
+			continue;
+		if (!tb_tunnel_match_dma(tunnel, port_a, a_in_hopid, a_out_hopid,
+					 port_b, b_in_hopid, b_out_hopid))
+			continue;
+
+		sw_a = tunnel->src_port->sw;
+		sw_b = tunnel->dst_port->sw;
+		tb_deactivate_and_free_tunnel(tunnel);
+
+		/*
+		 * Try to re-enable CL states now, it is OK if this
+		 * fails because we may still have another DMA tunnel
+		 * active through the same router USB4 port.
+		 */
+		tb_enable_clx(sw_a);
+		tb_enable_clx(sw_b);
+	}
+}
+
+/*
+ * Returns the adapter where the DMA paths of @xd end. Passing %NULL means
+ * the host interface.
+ */
+static struct tb_port *tb_xdomain_port(struct tb *tb, struct tb_xdomain *xd)
+{
+	if (!xd)
+		return tb_switch_find_port(tb->root_switch, TB_TYPE_NHI);
+	return tb_xdomain_downstream_port(xd);
+}
+
+static int tb_approve_xdomain_paths(struct tb *tb, struct tb_xdomain *xd_a,
+				    int a_in_hopid, int a_out_hopid,
+				    struct tb_xdomain *xd_b, int b_in_hopid,
+				    int b_out_hopid)
+{
+	struct tb_cm *tcm = tb_priv(tb);
+	struct tb_port *port_a, *port_b;
+	struct tb_tunnel *tunnel;
+	int ret;
 
 	mutex_lock(&tb->lock);
 
-	/*
-	 * When tunneling DMA paths the link should not enter CL states
-	 * so disable them now.
-	 */
-	tb_disable_clx(sw);
+	/* The remote host or hosts need to be still connected */
+	if (xd_a->is_unplugged || (xd_b && xd_b->is_unplugged)) {
+		ret = -ENODEV;
+		goto err_unlock;
+	}
 
-	tunnel = tb_tunnel_alloc_dma(tb, nhi_port, dst_port, transmit_path,
-				     transmit_ring, receive_path, receive_ring);
+	port_a = tb_xdomain_port(tb, xd_a);
+	port_b = tb_xdomain_port(tb, xd_b);
+
+	/*
+	 * When tunneling DMA paths the links should not enter CL states
+	 * so disable them now. This is a no-op for the host router.
+	 */
+	tb_disable_clx(port_a->sw);
+	tb_disable_clx(port_b->sw);
+
+	/*
+	 * Keep the host interface as the first end when it is one of the
+	 * two, the same way as with host-to-host tunnels.
+	 */
+	if (xd_b)
+		tunnel = tb_tunnel_alloc_dma(tb, port_a, a_in_hopid, a_out_hopid,
+					     port_b, b_in_hopid, b_out_hopid);
+	else
+		tunnel = tb_tunnel_alloc_dma(tb, port_b, b_in_hopid, b_out_hopid,
+					     port_a, a_in_hopid, a_out_hopid);
 	if (!tunnel) {
 		ret = -ENOMEM;
 		goto err_clx;
 	}
 
 	if (tb_tunnel_activate(tunnel)) {
-		tb_port_info(nhi_port,
-			     "DMA tunnel activation failed, aborting\n");
+		tb_tunnel_info(tunnel, "tunnel activation failed, aborting\n");
 		ret = -EIO;
 		goto err_free;
 	}
@@ -2369,55 +2468,33 @@ static int tb_approve_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
 err_free:
 	tb_tunnel_put(tunnel);
 err_clx:
-	tb_enable_clx(sw);
+	tb_enable_clx(port_b->sw);
+	tb_enable_clx(port_a->sw);
+err_unlock:
 	mutex_unlock(&tb->lock);
 
 	return ret;
 }
 
-static void __tb_disconnect_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
-					  int transmit_path, int transmit_ring,
-					  int receive_path, int receive_ring)
+static int tb_disconnect_xdomain_paths(struct tb *tb, struct tb_xdomain *xd_a,
+				       int a_in_hopid, int a_out_hopid,
+				       struct tb_xdomain *xd_b, int b_in_hopid,
+				       int b_out_hopid)
 {
-	struct tb_cm *tcm = tb_priv(tb);
-	struct tb_port *nhi_port, *dst_port;
-	struct tb_tunnel *tunnel, *n;
-	struct tb_switch *sw;
-
-	sw = tb_to_switch(xd->dev.parent);
-	dst_port = tb_port_at(xd->route, sw);
-	nhi_port = tb_switch_find_port(tb->root_switch, TB_TYPE_NHI);
-
-	list_for_each_entry_safe(tunnel, n, &tcm->tunnel_list, list) {
-		if (!tb_tunnel_is_dma(tunnel))
-			continue;
-		if (tunnel->src_port != nhi_port || tunnel->dst_port != dst_port)
-			continue;
-
-		if (tb_tunnel_match_dma(tunnel, transmit_path, transmit_ring,
-					receive_path, receive_ring))
-			tb_deactivate_and_free_tunnel(tunnel);
-	}
-
+	mutex_lock(&tb->lock);
 	/*
-	 * Try to re-enable CL states now, it is OK if this fails
-	 * because we may still have another DMA tunnel active through
-	 * the same host router USB4 downstream port.
+	 * If either end is unplugged the tunnels are already torn down by
+	 * tb_remove_xdomain() so there is nothing left to do here.
 	 */
-	tb_enable_clx(sw);
-}
+	if (!xd_a->is_unplugged && !(xd_b && xd_b->is_unplugged)) {
+		struct tb_port *port_a, *port_b;
 
-static int tb_disconnect_xdomain_paths(struct tb *tb, struct tb_xdomain *xd,
-				       int transmit_path, int transmit_ring,
-				       int receive_path, int receive_ring)
-{
-	if (!xd->is_unplugged) {
-		mutex_lock(&tb->lock);
-		__tb_disconnect_xdomain_paths(tb, xd, transmit_path,
-					      transmit_ring, receive_path,
-					      receive_ring);
-		mutex_unlock(&tb->lock);
+		port_a = tb_xdomain_port(tb, xd_a);
+		port_b = tb_xdomain_port(tb, xd_b);
+		__tb_disconnect_dma_paths(tb, port_a, a_in_hopid, a_out_hopid,
+					  port_b, b_in_hopid, b_out_hopid);
 	}
+	mutex_unlock(&tb->lock);
 	return 0;
 }
 
@@ -2485,22 +2562,8 @@ static void tb_handle_hotplug(struct work_struct *work)
 			tb_recalc_estimated_bandwidth(tb);
 			tb_tunnel_dp(tb);
 		} else if (port->xdomain) {
-			struct tb_xdomain *xd = tb_xdomain_get(port->xdomain);
-
 			tb_port_dbg(port, "xdomain unplugged\n");
-			/*
-			 * Service drivers are unbound during
-			 * tb_xdomain_remove() so setting XDomain as
-			 * unplugged here prevents deadlock if they call
-			 * tb_xdomain_disable_paths(). We will tear down
-			 * all the tunnels below.
-			 */
-			xd->is_unplugged = true;
-			tb_xdomain_remove(xd);
-			port->xdomain = NULL;
-			__tb_disconnect_xdomain_paths(tb, xd, -1, -1, -1, -1);
-			tb_xdomain_put(xd);
-			tb_port_unconfigure_xdomain(port);
+			tb_remove_xdomain(port);
 		} else if (tb_port_is_dpout(port) || tb_port_is_dpin(port)) {
 			tb_dp_resource_unavailable(tb, port, "adapter unplug");
 		} else if (!port->port) {
@@ -2957,6 +3020,7 @@ static void tb_stop(struct tb *tb)
 	struct tb_tunnel *n;
 
 	cancel_delayed_work(&tcm->remove_work);
+	cancel_delayed_work(&tcm->tunnel_dp_work);
 	/* tunnels are only present after everything has been initialized */
 	list_for_each_entry_safe(tunnel, n, &tcm->tunnel_list, list) {
 		/*
@@ -3161,30 +3225,31 @@ static void tb_free_unplugged_xdomains(struct tb_switch *sw)
 			continue;
 		if (port->xdomain && port->xdomain->is_unplugged) {
 			tb_retimer_remove_all(port);
-			tb_xdomain_remove(port->xdomain);
-			tb_port_unconfigure_xdomain(port);
-			port->xdomain = NULL;
+			tb_remove_xdomain(port);
 		} else if (port->remote) {
 			tb_free_unplugged_xdomains(port->remote->sw);
 		}
 	}
 }
 
-static int tb_resume_noirq(struct tb *tb)
+static int tb_resume_noirq(struct tb *tb, bool hibernate)
 {
 	struct tb_cm *tcm = tb_priv(tb);
 	struct tb_tunnel *tunnel, *n;
-	unsigned int usb3_delay = 0;
-	LIST_HEAD(tunnels);
+	bool usb3_delay = false;
 
 	tb_dbg(tb, "resuming...\n");
 
 	/*
-	 * For non-USB4 hosts (Apple systems) remove any PCIe devices
-	 * the firmware might have setup.
+	 * Resume from suspend-to-disk or non-USB4 Apple systems reset
+	 * the topology to get rid of the tunnels the restore kernel or
+	 * boot firmware created.
 	 */
-	if (!tb_switch_is_usb4(tb->root_switch))
+	if (hibernate || !tb_switch_is_usb4(tb->root_switch)) {
 		tb_switch_reset(tb->root_switch);
+		/* Plug events were masked over domain reset */
+		tcm->rescan_on_complete = true;
+	}
 
 	tb_switch_resume(tb->root_switch, false);
 	tb_free_invalid_tunnels(tb);
@@ -3192,29 +3257,27 @@ static int tb_resume_noirq(struct tb *tb)
 	tb_free_unplugged_xdomains(tb->root_switch);
 	tb_restore_children(tb->root_switch);
 
-	/*
-	 * If we get here from suspend to disk the boot firmware or the
-	 * restore kernel might have created tunnels of its own. Since
-	 * we cannot be sure they are usable for us we find and tear
-	 * them down.
-	 */
-	tb_switch_discover_tunnels(tb->root_switch, &tunnels, false);
-	list_for_each_entry_safe_reverse(tunnel, n, &tunnels, list) {
-		if (tb_tunnel_is_usb3(tunnel))
-			usb3_delay = 500;
-		tb_tunnel_deactivate(tunnel);
-		tb_tunnel_put(tunnel);
+	if (hibernate) {
+		tb_disconnect_and_release_dp(tb);
+		tb_add_dp_resources(tb->root_switch);
+		tb_switch_exit_redrive(tb->root_switch);
+		usb3_delay = true;
 	}
 
 	/* Re-create our tunnels now */
 	list_for_each_entry_safe(tunnel, n, &tcm->tunnel_list, list) {
-		/* USB3 requires delay before it can be re-activated */
-		if (tb_tunnel_is_usb3(tunnel)) {
-			msleep(usb3_delay);
-			/* Only need to do it once */
-			usb3_delay = 0;
+		/*
+		 * USB3 requires delay before it can be re-activated.
+		 * If we have it saved assume the restore kernel had it
+		 * as well.
+		 */
+		if (usb3_delay && tb_tunnel_is_usb3(tunnel)) {
+			msleep(500);
+			usb3_delay = false;
 		}
 		tb_tunnel_activate(tunnel);
+		if (tb_tunnel_is_pci(tunnel))
+			tb_pci_post_activate(tunnel);
 	}
 	if (!list_empty(&tcm->tunnel_list)) {
 		/*
@@ -3250,14 +3313,19 @@ static int tb_thaw_noirq(struct tb *tb)
 
 static void tb_complete(struct tb *tb)
 {
+	struct tb_cm *tcm = tb_priv(tb);
+	bool rescan;
+
+	rescan = tb_domain_unregister_unplugged_xdomains(tb);
+
+	guard(mutex)(&tb->lock);
 	/*
-	 * Unregister unplugged XDomains and if there is a case where
-	 * another domain is swapped in place of unplugged XDomain we
-	 * need to run another rescan.
+	 * Rescan if an unplugged XDomain was replaced by another
+	 * domain, or after host router reset.
 	 */
-	if (tb_domain_unregister_unplugged_xdomains(tb)) {
-		scoped_guard(mutex, &tb->lock)
-			tb_scan_switch(tb->root_switch);
+	if (rescan || tcm->rescan_on_complete) {
+		tcm->rescan_on_complete = false;
+		tb_scan_switch(tb->root_switch);
 	}
 }
 
@@ -3354,6 +3422,7 @@ struct tb *tb_probe(struct tb_nhi *nhi)
 	INIT_LIST_HEAD(&tcm->tunnel_list);
 	INIT_LIST_HEAD(&tcm->dp_resources);
 	INIT_DELAYED_WORK(&tcm->remove_work, tb_remove_work);
+	INIT_DELAYED_WORK(&tcm->tunnel_dp_work, tb_tunnel_dp_work);
 	tb_init_bandwidth_groups(tcm);
 
 	tb_dbg(tb, "using software connection manager\n");

@@ -13,6 +13,7 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 
 #include "core.h"
 #include "glue.h"
@@ -191,6 +192,12 @@ static const struct software_node dwc3_imx_swnode = {
 	.properties = dwc3_imx_properties,
 };
 
+static void dwc3_imx_fixup_properties(struct dwc3 *dwc,
+				      struct dwc3_properties *props)
+{
+	props->needs_full_reinit = true;
+}
+
 static int dwc3_imx_probe(struct platform_device *pdev)
 {
 	struct device		*dev = &pdev->dev;
@@ -264,8 +271,7 @@ static int dwc3_imx_probe(struct platform_device *pdev)
 
 	probe_data.res = res;
 	probe_data.dwc = dwc;
-	probe_data.properties = DWC3_DEFAULT_PROPERTIES;
-	probe_data.properties.needs_full_reinit = true;
+	probe_data.fixup_properties = dwc3_imx_fixup_properties;
 
 	ret = dwc3_core_probe(&probe_data);
 	if (ret) {

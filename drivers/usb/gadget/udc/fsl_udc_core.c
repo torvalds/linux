@@ -472,7 +472,7 @@ static int dr_ep_get_stall(unsigned char ep_num, unsigned char dir)
 ********************************************************************/
 
 /*------------------------------------------------------------------
-* struct_ep_qh_setup(): set the Endpoint Capabilites field of QH
+* struct_ep_qh_setup(): set the Endpoint Capabilities field of QH
  * @zlt: Zero Length Termination Select (1: disable; 0: enable)
  * @mult: Mult field
  ------------------------------------------------------------------*/
@@ -484,7 +484,7 @@ static void struct_ep_qh_setup(struct fsl_udc *udc, unsigned char ep_num,
 	struct ep_queue_head *p_QH = &udc->ep_qh[2 * ep_num + dir];
 	unsigned int tmp = 0;
 
-	/* set the Endpoint Capabilites in QH */
+	/* set the Endpoint Capabilities in QH */
 	switch (ep_type) {
 	case USB_ENDPOINT_XFER_CONTROL:
 		/* Interrupt On Setup (IOS). for control ep  */
@@ -594,7 +594,7 @@ static int fsl_ep_enable(struct usb_ep *_ep,
 	ep->stopped = 0;
 
 	/* Controller related setup */
-	/* Init EPx Queue Head (Ep Capabilites field in QH
+	/* Init EPx Queue Head (Ep Capabilities field in QH
 	 * according to max, zlt, mult) */
 	struct_ep_qh_setup(udc, (unsigned char) ep_index(ep),
 			(unsigned char) ((desc->bEndpointAddress & USB_DIR_IN)
@@ -876,7 +876,8 @@ fsl_ep_queue(struct usb_ep *_ep, struct usb_request *_req, gfp_t gfp_flags)
 		return -EINVAL;
 	}
 	if (usb_endpoint_xfer_isoc(ep->ep.desc)) {
-		if (req->req.length > ep->ep.maxpacket)
+		if (req->req.length >
+		    ep->ep.maxpacket * usb_endpoint_maxp_mult(ep->ep.desc))
 			return -EMSGSIZE;
 	}
 
@@ -1398,7 +1399,7 @@ __acquires(udc->lock)
 
 	udc_reset_ep_queue(udc, 0);
 
-	/* We process some stardard setup requests here */
+	/* We process some standard setup requests here */
 	switch (setup->bRequest) {
 	case USB_REQ_GET_STATUS:
 		/* Data+Status phase from udc */
@@ -1831,7 +1832,7 @@ static void reset_irq(struct fsl_udc *udc)
 
 	if (fsl_readl(&dr_regs->portsc1) & PORTSCX_PORT_RESET) {
 		dev_vdbg(udc->dev, "Bus reset\n");
-		/* Bus is reseting */
+		/* Bus is resetting */
 		udc->bus_reset = 1;
 		/* Reset all the queues, include XD, dTD, EP queue
 		 * head and TR Queue */
@@ -2217,10 +2218,12 @@ static int fsl_proc_read(struct seq_file *m, void *v)
 /* Release udc structures */
 static void fsl_udc_release(struct device *dev)
 {
-	complete(udc_controller->done);
-	dma_free_coherent(dev->parent, udc_controller->ep_qh_size,
-			udc_controller->ep_qh, udc_controller->ep_qh_dma);
-	kfree(udc_controller);
+	struct fsl_udc *udc = container_of(dev, struct fsl_udc, gadget.dev);
+	struct completion *done = udc->done;
+
+	kfree(udc);
+	if (done)
+		complete(done);
 }
 
 /******************************************************************
@@ -2290,7 +2293,8 @@ static int struct_udc_setup(struct fsl_udc *udc,
 udc_req_buf_alloc_failed:
 	kfree(udc->status_req);
 udc_status_alloc_failed:
-	kfree(udc->ep_qh);
+	dma_free_coherent(&pdev->dev, udc->ep_qh_size,
+			  udc->ep_qh, udc->ep_qh_dma);
 	udc->ep_qh_size = 0;
 ep_queue_alloc_failed:
 	kfree(udc->eps);
@@ -2298,6 +2302,15 @@ eps_alloc_failed:
 	udc->phy_mode = 0;
 	return -1;
 
+}
+
+static void struct_udc_cleanup(struct fsl_udc *udc)
+{
+	kfree(udc->status_req->req.buf);
+	kfree(udc->status_req);
+	dma_free_coherent(udc->dev, udc->ep_qh_size,
+			  udc->ep_qh, udc->ep_qh_dma);
+	kfree(udc->eps);
 }
 
 /*----------------------------------------------------------------
@@ -2359,12 +2372,15 @@ static int fsl_udc_probe(struct platform_device *pdev)
 	int ret = -ENODEV;
 	unsigned int i;
 	u32 dccparams;
+	DECLARE_COMPLETION_ONSTACK(done);
 
 	udc_controller = kzalloc_obj(struct fsl_udc);
 	if (udc_controller == NULL)
 		return -ENOMEM;
 
 	udc_controller->dev = &pdev->dev;
+	usb_initialize_gadget(&pdev->dev, &udc_controller->gadget,
+			      fsl_udc_release);
 	pdata = dev_get_platdata(&pdev->dev);
 	udc_controller->pdata = pdata;
 	spin_lock_init(&udc_controller->lock);
@@ -2376,7 +2392,7 @@ static int fsl_udc_probe(struct platform_device *pdev)
 		if (IS_ERR_OR_NULL(udc_controller->transceiver)) {
 			dev_err(&pdev->dev, "Can't find OTG driver!\n");
 			ret = -ENODEV;
-			goto err_kfree;
+			goto err_put_gadget;
 		}
 	}
 #endif
@@ -2384,7 +2400,7 @@ static int fsl_udc_probe(struct platform_device *pdev)
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (!res) {
 		ret = -ENXIO;
-		goto err_kfree;
+		goto err_put_gadget;
 	}
 
 	if (pdata->operating_mode == FSL_USB2_DR_DEVICE) {
@@ -2392,7 +2408,7 @@ static int fsl_udc_probe(struct platform_device *pdev)
 					driver_name)) {
 			dev_err(&pdev->dev, "failed to request mem region\n");
 			ret = -EBUSY;
-			goto err_kfree;
+			goto err_put_gadget;
 		}
 	}
 
@@ -2436,19 +2452,29 @@ static int fsl_udc_probe(struct platform_device *pdev)
 	}
 	udc_controller->irq = ret;
 
-	ret = request_irq(udc_controller->irq, fsl_udc_irq, IRQF_SHARED,
-			driver_name, udc_controller);
-	if (ret != 0) {
-		dev_err(&pdev->dev, "cannot request irq %d err %d\n",
-				udc_controller->irq, ret);
-		goto err_exit;
-	}
-
 	/* Initialize the udc structure including QH member and other member */
 	if (struct_udc_setup(udc_controller, pdev)) {
 		dev_err(&pdev->dev, "Can't initialize udc data structure\n");
 		ret = -ENOMEM;
-		goto err_free_irq;
+		goto err_exit;
+	}
+
+	/* Acquire the pool and IRQ before programming the queue head address. */
+	udc_controller->td_pool = dma_pool_create("udc_td", &pdev->dev,
+						  sizeof(struct ep_td_struct),
+						  DTD_ALIGNMENT,
+						  UDC_DMA_BOUNDARY);
+	if (!udc_controller->td_pool) {
+		ret = -ENOMEM;
+		goto err_free_setup;
+	}
+
+	ret = request_irq(udc_controller->irq, fsl_udc_irq, IRQF_SHARED,
+			  driver_name, udc_controller);
+	if (ret) {
+		dev_err(&pdev->dev, "cannot request irq %d err %d\n",
+			udc_controller->irq, ret);
+		goto err_destroy_pool;
 	}
 
 	if (IS_ERR_OR_NULL(udc_controller->transceiver)) {
@@ -2491,27 +2517,19 @@ static int fsl_udc_probe(struct platform_device *pdev)
 		struct_ep_setup(udc_controller, i * 2 + 1, name, 1);
 	}
 
-	/* use dma_pool for TD management */
-	udc_controller->td_pool = dma_pool_create("udc_td", &pdev->dev,
-			sizeof(struct ep_td_struct),
-			DTD_ALIGNMENT, UDC_DMA_BOUNDARY);
-	if (udc_controller->td_pool == NULL) {
-		ret = -ENOMEM;
-		goto err_free_irq;
-	}
-
-	ret = usb_add_gadget_udc_release(&pdev->dev, &udc_controller->gadget,
-			fsl_udc_release);
+	ret = usb_add_gadget(&udc_controller->gadget);
 	if (ret)
-		goto err_del_udc;
+		goto err_free_irq;
 
 	create_proc_file();
 	return 0;
 
-err_del_udc:
-	dma_pool_destroy(udc_controller->td_pool);
 err_free_irq:
 	free_irq(udc_controller->irq, udc_controller);
+err_destroy_pool:
+	dma_pool_destroy(udc_controller->td_pool);
+err_free_setup:
+	struct_udc_cleanup(udc_controller);
 err_exit:
 	if (pdata->exit)
 		pdata->exit(pdev);
@@ -2520,8 +2538,10 @@ err_iounmap:
 err_release_mem_region:
 	if (pdata->operating_mode == FSL_USB2_DR_DEVICE)
 		release_mem_region(res->start, resource_size(res));
-err_kfree:
-	kfree(udc_controller);
+err_put_gadget:
+	udc_controller->done = &done;
+	usb_put_gadget(&udc_controller->gadget);
+	wait_for_completion(&done);
 	udc_controller = NULL;
 	return ret;
 }
@@ -2536,25 +2556,23 @@ static void fsl_udc_remove(struct platform_device *pdev)
 
 	DECLARE_COMPLETION_ONSTACK(done);
 
-	udc_controller->done = &done;
-	usb_del_gadget_udc(&udc_controller->gadget);
+	usb_del_gadget(&udc_controller->gadget);
 
 	/* DR has been stopped in usb_gadget_unregister_driver() */
 	remove_proc_file();
 
-	/* Free allocated memory */
-	kfree(udc_controller->status_req->req.buf);
-	kfree(udc_controller->status_req);
-	kfree(udc_controller->eps);
-
-	dma_pool_destroy(udc_controller->td_pool);
 	free_irq(udc_controller->irq, udc_controller);
+	dma_pool_destroy(udc_controller->td_pool);
+	struct_udc_cleanup(udc_controller);
 	iounmap(dr_regs);
 	if (res && (pdata->operating_mode == FSL_USB2_DR_DEVICE))
 		release_mem_region(res->start, resource_size(res));
 
 	/* free udc --wait for the release() finished */
+	udc_controller->done = &done;
+	usb_put_gadget(&udc_controller->gadget);
 	wait_for_completion(&done);
+	udc_controller = NULL;
 
 	/*
 	 * do platform specific un-initialization:
