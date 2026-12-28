@@ -1158,8 +1158,19 @@ static int elo_read_data(struct usbtouch_usb *dev, unsigned char *pkt)
 {
 	dev->x = (pkt[3] << 8) | pkt[2];
 	dev->y = (pkt[5] << 8) | pkt[4];
-	dev->touch = pkt[6] > 0;
-	dev->press = pkt[6];
+
+	/*
+	 * pkt[1] is the status byte; bit 2 is set in the untouch packet.
+	 * Some controllers send that packet with the last non-zero Z value,
+	 * so Z alone cannot be used to detect the release.
+	 */
+	if (pkt[1] & 0x04) {
+		dev->touch = 0;
+		dev->press = 0;
+	} else {
+		dev->touch = pkt[6] > 0;
+		dev->press = pkt[6];
+	}
 
 	return 1;
 }

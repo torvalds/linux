@@ -129,6 +129,9 @@ static int max7360_rotary_probe(struct platform_device *pdev)
 					 &max7360_rotary->steps);
 	if (error)
 		max7360_rotary->steps = MAX7360_ROTARY_DEFAULT_STEPS;
+	else if (!max7360_rotary->steps)
+		return dev_err_probe(dev, -EINVAL,
+				     "rotary-encoder,steps must not be zero\n");
 
 	device_property_read_u32(dev->parent, "rotary-debounce-delay-ms",
 				 &max7360_rotary->debounce_ms);

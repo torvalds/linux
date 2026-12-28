@@ -346,8 +346,8 @@ static int bma150_open(struct input_dev *input)
 	struct bma150_data *bma150 = input_get_drvdata(input);
 	int error;
 
-	error = pm_runtime_get_sync(&bma150->client->dev);
-	if (error < 0 && error != -ENOSYS)
+	error = pm_runtime_resume_and_get(&bma150->client->dev);
+	if (error)
 		return error;
 
 	/*
@@ -356,8 +356,10 @@ static int bma150_open(struct input_dev *input)
 	 */
 	if (bma150->mode != BMA150_MODE_NORMAL) {
 		error = bma150_set_mode(bma150, BMA150_MODE_NORMAL);
-		if (error)
+		if (error) {
+			pm_runtime_put(&bma150->client->dev);
 			return error;
+		}
 	}
 
 	return 0;

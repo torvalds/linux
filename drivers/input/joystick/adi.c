@@ -7,6 +7,7 @@
  * Logitech ADI joystick family driver for Linux
  */
 
+#include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -39,39 +40,97 @@ MODULE_LICENSE("GPL");
 #define ADI_MAX_CNAME_LENGTH	16
 #define ADI_MAX_PHYS_LENGTH	64
 
-#define ADI_FLAG_HAT		0x04
-#define ADI_FLAG_10BIT		0x08
+#define ADI_FLAG_HAT		BIT(2)
+#define ADI_FLAG_10BIT		BIT(3)
+#define ADI_DATA_BIT		BIT(5)
+#define ADI_STROBE_MASK		GENMASK(5, 4)
 
+#define ADI_ID_WMED		0x00
 #define ADI_ID_TPD		0x01
+#define ADI_ID_SIDECAR		0x02
+#define ADI_ID_CM2		0x03
+#define ADI_ID_WMI		0x04
+#define ADI_ID_WMF		0x05
 #define ADI_ID_WGP		0x06
+#define ADI_ID_WMED3D		0x07
 #define ADI_ID_WGPE		0x08
+#define ADI_ID_WGP_USB		0x09
 #define ADI_ID_MAX		0x0a
 
 /*
  * Names, buttons, axes ...
  */
 
-static char *adi_names[] = {	"WingMan Extreme Digital", "ThunderPad Digital", "SideCar", "CyberMan 2",
-				"WingMan Interceptor", "WingMan Formula", "WingMan GamePad",
-				"WingMan Extreme Digital 3D", "WingMan GamePad Extreme",
-				"WingMan GamePad USB", "Unknown Device %#x" };
+static const unsigned char adi_wmgpe_abs[] = {
+	ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y
+};
 
-static char adi_wmgpe_abs[] =	{ ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y };
-static char adi_wmi_abs[] =	{ ABS_X, ABS_Y, ABS_THROTTLE, ABS_HAT0X, ABS_HAT0Y, ABS_HAT1X, ABS_HAT1Y, ABS_HAT2X, ABS_HAT2Y };
-static char adi_wmed3d_abs[] =	{ ABS_X, ABS_Y, ABS_THROTTLE, ABS_RZ, ABS_HAT0X, ABS_HAT0Y };
-static char adi_cm2_abs[] =	{ ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ };
-static char adi_wmf_abs[] =	{ ABS_WHEEL, ABS_GAS, ABS_BRAKE, ABS_HAT0X, ABS_HAT0Y, ABS_HAT1X, ABS_HAT1Y, ABS_HAT2X, ABS_HAT2Y };
+static const unsigned char adi_wmi_abs[] = {
+	ABS_X, ABS_Y, ABS_THROTTLE,
+	ABS_HAT0X, ABS_HAT0Y, ABS_HAT1X, ABS_HAT1Y, ABS_HAT2X, ABS_HAT2Y
+};
 
-static short adi_wmgpe_key[] =	{ BTN_A, BTN_B, BTN_C, BTN_X, BTN_Y, BTN_Z,  BTN_TL, BTN_TR, BTN_START, BTN_MODE, BTN_SELECT };
-static short adi_wmi_key[] =	{ BTN_TRIGGER,  BTN_TOP, BTN_THUMB, BTN_TOP2, BTN_BASE, BTN_BASE2, BTN_BASE3, BTN_BASE4, BTN_EXTRA };
-static short adi_wmed3d_key[] =	{ BTN_TRIGGER, BTN_THUMB, BTN_THUMB2, BTN_TOP, BTN_TOP2, BTN_BASE, BTN_BASE2 };
-static short adi_cm2_key[] =	{ BTN_1, BTN_2, BTN_3, BTN_4, BTN_5, BTN_6, BTN_7, BTN_8 };
+static const unsigned char adi_wmed3d_abs[] = {
+	ABS_X, ABS_Y, ABS_THROTTLE, ABS_RZ, ABS_HAT0X, ABS_HAT0Y
+};
 
-static char* adi_abs[] = { adi_wmi_abs, adi_wmgpe_abs, adi_wmf_abs, adi_cm2_abs, adi_wmi_abs, adi_wmf_abs,
-			   adi_wmgpe_abs, adi_wmed3d_abs, adi_wmgpe_abs, adi_wmgpe_abs, adi_wmi_abs };
+static const unsigned char adi_cm2_abs[] = {
+	ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ
+};
 
-static short* adi_key[] = { adi_wmi_key, adi_wmgpe_key, adi_cm2_key, adi_cm2_key, adi_wmi_key, adi_cm2_key,
-			    adi_wmgpe_key, adi_wmed3d_key, adi_wmgpe_key, adi_wmgpe_key, adi_wmi_key };
+static const unsigned char adi_wmf_abs[] = {
+	ABS_WHEEL, ABS_GAS, ABS_BRAKE,
+	ABS_HAT0X, ABS_HAT0Y, ABS_HAT1X, ABS_HAT1Y, ABS_HAT2X, ABS_HAT2Y
+};
+
+static const unsigned short adi_wmgpe_key[] = {
+	BTN_A, BTN_B, BTN_C, BTN_X, BTN_Y, BTN_Z,
+	BTN_TL, BTN_TR, BTN_START, BTN_MODE, BTN_SELECT
+};
+
+static const unsigned short adi_wmi_key[] = {
+	BTN_TRIGGER, BTN_TOP, BTN_THUMB, BTN_TOP2,
+	BTN_BASE, BTN_BASE2, BTN_BASE3, BTN_BASE4, BTN_EXTRA
+};
+
+static const unsigned short adi_wmed3d_key[] = {
+	BTN_TRIGGER, BTN_THUMB, BTN_THUMB2, BTN_TOP, BTN_TOP2,
+	BTN_BASE, BTN_BASE2
+};
+
+static const unsigned short adi_cm2_key[] = {
+	BTN_1, BTN_2, BTN_3, BTN_4, BTN_5, BTN_6, BTN_7, BTN_8
+};
+
+struct adi_model {
+	const char *name;
+	const unsigned char *abs;
+	const unsigned short *key;
+	unsigned char num_abs;
+	unsigned char num_key;
+};
+
+#define ADI_MODEL(_name, _abs, _key) {	\
+	.name = (_name),		\
+	.abs = (_abs),			\
+	.num_abs = ARRAY_SIZE(_abs),	\
+	.key = (_key),			\
+	.num_key = ARRAY_SIZE(_key),	\
+}
+
+static const struct adi_model adi_models[] = {
+	[ADI_ID_WMED] = ADI_MODEL("WingMan Extreme Digital", adi_wmi_abs, adi_wmi_key),
+	[ADI_ID_TPD] = ADI_MODEL("ThunderPad Digital", adi_wmgpe_abs, adi_wmgpe_key),
+	[ADI_ID_SIDECAR] = ADI_MODEL("SideCar", adi_wmf_abs, adi_cm2_key),
+	[ADI_ID_CM2] = ADI_MODEL("CyberMan 2", adi_cm2_abs, adi_cm2_key),
+	[ADI_ID_WMI] = ADI_MODEL("WingMan Interceptor", adi_wmi_abs, adi_wmi_key),
+	[ADI_ID_WMF] = ADI_MODEL("WingMan Formula", adi_wmf_abs, adi_cm2_key),
+	[ADI_ID_WGP] = ADI_MODEL("WingMan GamePad", adi_wmgpe_abs, adi_wmgpe_key),
+	[ADI_ID_WMED3D] = ADI_MODEL("WingMan Extreme Digital 3D", adi_wmed3d_abs, adi_wmed3d_key),
+	[ADI_ID_WGPE] = ADI_MODEL("WingMan GamePad Extreme", adi_wmgpe_abs, adi_wmgpe_key),
+	[ADI_ID_WGP_USB] = ADI_MODEL("WingMan GamePad USB", adi_wmgpe_abs, adi_wmgpe_key),
+	[ADI_ID_MAX] = ADI_MODEL(NULL, adi_wmi_abs, adi_wmi_key),
+};
 
 /*
  * Hat to axis conversion arrays.
@@ -80,7 +139,10 @@ static short* adi_key[] = { adi_wmi_key, adi_wmgpe_key, adi_cm2_key, adi_cm2_key
 static struct {
 	int x;
 	int y;
-} adi_hat_to_axis[] = {{ 0, 0}, { 0,-1}, { 1,-1}, { 1, 0}, { 1, 1}, { 0, 1}, {-1, 1}, {-1, 0}, {-1,-1}};
+} adi_hat_to_axis[] = {
+	{ 0, 0 }, { 0, -1 }, { 1, -1 }, { 1, 0 }, { 1, 1 },
+	{ 0, 1 }, { -1, 1 }, { -1, 0 }, { -1, -1 }
+};
 
 /*
  * Per-port information.
@@ -91,18 +153,17 @@ struct adi {
 	int length;
 	int ret;
 	int idx;
-	unsigned char id;
-	char buttons;
-	char axes10;
-	char axes8;
-	signed char pad;
-	char hats;
-	char *abs;
-	short *key;
+	u8 id;
+	u8 buttons;
+	u8 axes10;
+	u8 axes8;
+	s8 pad;
+	u8 hats;
+	const struct adi_model *model;
 	char name[ADI_MAX_NAME_LENGTH];
 	char cname[ADI_MAX_CNAME_LENGTH];
 	char phys[ADI_MAX_PHYS_LENGTH];
-	unsigned char data[ADI_MAX_LENGTH];
+	u8 data[ADI_MAX_LENGTH];
 };
 
 struct adi_port {
@@ -111,6 +172,11 @@ struct adi_port {
 	int bad;
 	int reads;
 };
+
+static int adi_num_axes(const struct adi *adi)
+{
+	return adi->axes10 + adi->axes8 + (adi->hats + (adi->pad != -1)) * 2;
+}
 
 /*
  * adi_read_packet() reads a Logitech ADI packet.
@@ -140,18 +206,21 @@ static void adi_read_packet(struct adi_port *port)
 		w = u ^ (v = x = gameport_read(gameport));
 		for (i = 0; i < 2; i++, w >>= 2, x >>= 2) {
 			t[i]--;
-			if ((w & 0x30) && s[i]) {
-				if ((w & 0x30) < 0x30 && adi[i].ret < ADI_MAX_LENGTH && t[i] > 0) {
+			if ((w & ADI_STROBE_MASK) && s[i]) {
+				if ((w & ADI_STROBE_MASK) != ADI_STROBE_MASK &&
+				    adi[i].ret < ADI_MAX_LENGTH - 1 && t[i] > 0) {
 					adi[i].data[++adi[i].ret] = w;
 					t[i] = gameport_time(gameport, ADI_MAX_STROBE);
-				} else t[i] = 0;
-			} else if (!(x & 0x30)) s[i] = 1;
+				} else {
+					t[i] = 0;
+				}
+			} else if (!(x & ADI_STROBE_MASK)) {
+				s[i] = 1;
+			}
 		}
 	} while (t[0] > 0 || t[1] > 0);
 
 	local_irq_restore(flags);
-
-	return;
 }
 
 /*
@@ -161,18 +230,34 @@ static void adi_read_packet(struct adi_port *port)
 
 static void adi_move_bits(struct adi_port *port, int length)
 {
-	int i;
 	struct adi *adi = port->adi;
+	int i, offset;
 
-	adi[0].idx = adi[1].idx = 0;
+	adi[0].idx = 0;
+	adi[1].idx = 0;
 
-	if (adi[0].ret <= 0 || adi[1].ret <= 0) return;
-	if (adi[0].data[0] & 0x20 || ~adi[1].data[0] & 0x20) return;
+	if (adi[0].ret <= 0 || adi[1].ret <= 0)
+		return;
+	if (adi[0].data[0] & ADI_DATA_BIT || !(adi[1].data[0] & ADI_DATA_BIT))
+		return;
+
+	if (length <= 0)
+		goto err_out;
+
+	offset = ((length - 1) >> 1) + 1;
+	if (adi[0].ret + adi[1].ret >= ADI_MAX_LENGTH ||
+	    offset + adi[1].ret >= ADI_MAX_LENGTH)
+		goto err_out;
 
 	for (i = 1; i <= adi[1].ret; i++)
-		adi[0].data[((length - 1) >> 1) + i + 1] = adi[1].data[i];
+		adi[0].data[offset + i] = adi[1].data[i];
 
 	adi[0].ret += adi[1].ret;
+	adi[1].ret = -1;
+	return;
+
+err_out:
+	adi[0].ret = -1;
 	adi[1].ret = -1;
 }
 
@@ -184,9 +269,13 @@ static inline int adi_get_bits(struct adi *adi, int count)
 {
 	int bits = 0;
 	int i;
-	if ((adi->idx += count) > adi->ret) return 0;
+
+	adi->idx += count;
+	if (adi->idx > adi->ret)
+		return 0;
+
 	for (i = 0; i < count; i++)
-		bits |= ((adi->data[adi->idx - i] >> 5) & 1) << i;
+		bits |= !!(adi->data[adi->idx - i] & ADI_DATA_BIT) << i;
 	return bits;
 }
 
@@ -197,11 +286,12 @@ static inline int adi_get_bits(struct adi *adi, int count)
 static int adi_decode(struct adi *adi)
 {
 	struct input_dev *dev = adi->dev;
-	char *abs = adi->abs;
-	short *key = adi->key;
+	const unsigned char *abs = adi->model->abs;
+	const unsigned short *key = adi->model->key;
 	int i, t;
 
-	if (adi->ret < adi->length || adi->id != (adi_get_bits(adi, 4) | (adi_get_bits(adi, 4) << 4)))
+	if (adi->ret < adi->length ||
+	    adi->id != (adi_get_bits(adi, 4) | (adi_get_bits(adi, 4) << 4)))
 		return -1;
 
 	for (i = 0; i < adi->axes10; i++)
@@ -213,14 +303,16 @@ static int adi_decode(struct adi *adi)
 	for (i = 0; i < adi->buttons && i < 63; i++) {
 		if (i == adi->pad) {
 			t = adi_get_bits(adi, 4);
-			input_report_abs(dev, *abs++, ((t >> 2) & 1) - ( t       & 1));
-			input_report_abs(dev, *abs++, ((t >> 1) & 1) - ((t >> 3) & 1));
+			input_report_abs(dev, *abs++, !!(t & BIT(2)) - !!(t & BIT(0)));
+			input_report_abs(dev, *abs++, !!(t & BIT(1)) - !!(t & BIT(3)));
 		}
 		input_report_key(dev, *key++, adi_get_bits(adi, 1));
 	}
 
 	for (i = 0; i < adi->hats; i++) {
-		if ((t = adi_get_bits(adi, 4)) > 8) t = 0;
+		t = adi_get_bits(adi, 4);
+		if (t > 8)
+			t = 0;
 		input_report_abs(dev, *abs++, adi_hat_to_axis[t].x);
 		input_report_abs(dev, *abs++, adi_hat_to_axis[t].y);
 	}
@@ -247,7 +339,7 @@ static int adi_read(struct adi_port *port)
 
 	for (i = 0; i < 2; i++)
 		if (port->adi[i].length)
-			 result |= adi_decode(port->adi + i);
+			result |= adi_decode(port->adi + i);
 
 	return result;
 }
@@ -303,31 +395,37 @@ static void adi_init_digital(struct gameport *gameport)
 			msleep(seq[i]);
 		if (seq[i] < 0) {
 			mdelay(-seq[i]);
-			udelay(-seq[i]*14);	/* It looks like mdelay() is off by approx 1.4% */
+			udelay(-seq[i] * 14);	/* It looks like mdelay() is off by approx 1.4% */
 		}
 	}
 }
 
 static void adi_id_decode(struct adi *adi, struct adi_port *port)
 {
+	struct device *dev = &port->gameport->dev;
+	const struct adi_model *model;
 	int i, t;
 
 	if (adi->ret < ADI_MIN_ID_LENGTH) /* Minimum ID packet length */
 		return;
 
-	if (adi->ret < (t = adi_get_bits(adi, 10))) {
-		printk(KERN_WARNING "adi: Short ID packet: reported: %d != read: %d\n", t, adi->ret);
+	t = adi_get_bits(adi, 10);
+	if (adi->ret < t) {
+		dev_warn(dev, "Short ID packet: reported: %d != read: %d\n",
+			 t, adi->ret);
 		return;
 	}
 
 	adi->id = adi_get_bits(adi, 4) | (adi_get_bits(adi, 4) << 4);
 
-	if ((t = adi_get_bits(adi, 4)) & ADI_FLAG_HAT) adi->hats++;
+	t = adi_get_bits(adi, 4);
+	if (t & ADI_FLAG_HAT)
+		adi->hats++;
 
 	adi->length = adi_get_bits(adi, 10);
 
 	if (adi->length >= ADI_MAX_LENGTH || adi->length < ADI_MIN_LENGTH) {
-		printk(KERN_WARNING "adi: Bad data packet length (%d).\n", adi->length);
+		dev_warn(dev, "Bad data packet length (%d).\n", adi->length);
 		adi->length = 0;
 		return;
 	}
@@ -336,7 +434,7 @@ static void adi_id_decode(struct adi *adi, struct adi_port *port)
 	adi->buttons = adi_get_bits(adi, 6);
 
 	if (adi_get_bits(adi, 6) != 8 && adi->hats) {
-		printk(KERN_WARNING "adi: Other than 8-dir POVs not supported yet.\n");
+		dev_warn(dev, "Other than 8-dir POVs not supported yet.\n");
 		adi->length = 0;
 		return;
 	}
@@ -347,6 +445,12 @@ static void adi_id_decode(struct adi *adi, struct adi_port *port)
 	i = adi_get_bits(adi, 4);
 
 	if (t & ADI_FLAG_10BIT) {
+		if (i > adi->axes8) {
+			dev_warn(dev, "Bad 10-bit axis count (%d > %d)\n",
+				 i, adi->axes8);
+			adi->length = 0;
+			return;
+		}
 		adi->axes10 = adi->axes8 - i;
 		adi->axes8 = i;
 	}
@@ -359,44 +463,65 @@ static void adi_id_decode(struct adi *adi, struct adi_port *port)
 
 	t = 8 + adi->buttons + adi->axes10 * 10 + adi->axes8 * 8 + adi->hats * 4;
 	if (adi->length != t && adi->length != t + (t & 1)) {
-		printk(KERN_WARNING "adi: Expected length %d != data length %d\n", t, adi->length);
+		dev_warn(dev, "Expected length %d != data length %d\n",
+			 t, adi->length);
 		adi->length = 0;
 		return;
 	}
 
 	switch (adi->id) {
-		case ADI_ID_TPD:
-			adi->pad = 4;
-			adi->buttons -= 4;
-			break;
-		case ADI_ID_WGP:
-			adi->pad = 0;
-			adi->buttons -= 4;
-			break;
-		default:
-			adi->pad = -1;
-			break;
+	case ADI_ID_TPD:
+		adi->pad = 4;
+		break;
+	case ADI_ID_WGP:
+		adi->pad = 0;
+		break;
+	default:
+		adi->pad = -1;
+		break;
 	}
+
+	if (adi->pad >= 0) {
+		if (adi->buttons <= adi->pad + 4) {
+			dev_warn(dev, "Invalid button count %d for pad %d\n",
+				 adi->buttons, adi->pad);
+			adi->length = 0;
+			return;
+		}
+		adi->buttons -= 4;
+	}
+
+	model = &adi_models[adi->id < ADI_ID_MAX ? adi->id : ADI_ID_MAX];
+	if (adi_num_axes(adi) > model->num_abs || adi->buttons > model->num_key) {
+		dev_warn(dev,
+			 "Model %#x reports too many axes (%d, max %d) or buttons (%d, max %d)\n",
+			 adi->id, adi_num_axes(adi), model->num_abs,
+			 adi->buttons, model->num_key);
+		adi->length = 0;
+		return;
+	}
+
+	adi->model = model;
 }
 
 static int adi_init_input(struct adi *adi, struct adi_port *port, int half)
 {
 	struct input_dev *input_dev;
-	char buf[ADI_MAX_NAME_LENGTH];
-	int i, t;
+	int i;
 
-	adi->dev = input_dev = input_allocate_device();
+	input_dev = input_allocate_device();
 	if (!input_dev)
 		return -ENOMEM;
+	adi->dev = input_dev;
 
-	t = adi->id < ADI_ID_MAX ? adi->id : ADI_ID_MAX;
-
-	snprintf(buf, ADI_MAX_PHYS_LENGTH, adi_names[t], adi->id);
-	snprintf(adi->name, ADI_MAX_NAME_LENGTH, "Logitech %s [%s]", buf, adi->cname);
+	if (adi->model->name)
+		scnprintf(adi->name, sizeof(adi->name),
+			  "Logitech %s [%s]", adi->model->name, adi->cname);
+	else
+		scnprintf(adi->name, sizeof(adi->name),
+			  "Logitech Unknown Device %#x [%s]",
+			  adi->id, adi->cname);
 	snprintf(adi->phys, ADI_MAX_PHYS_LENGTH, "%s/input%d", port->gameport->phys, half);
-
-	adi->abs = adi_abs[t];
-	adi->key = adi_key[t];
 
 	input_dev->name = adi->name;
 	input_dev->phys = adi->phys;
@@ -413,11 +538,11 @@ static int adi_init_input(struct adi *adi, struct adi_port *port, int half)
 
 	input_dev->evbit[0] = BIT_MASK(EV_KEY) | BIT_MASK(EV_ABS);
 
-	for (i = 0; i < adi->axes10 + adi->axes8 + (adi->hats + (adi->pad != -1)) * 2; i++)
-		set_bit(adi->abs[i], input_dev->absbit);
+	for (i = 0; i < adi_num_axes(adi); i++)
+		set_bit(adi->model->abs[i], input_dev->absbit);
 
 	for (i = 0; i < adi->buttons; i++)
-		set_bit(adi->key[i], input_dev->keybit);
+		set_bit(adi->model->key[i], input_dev->keybit);
 
 	return 0;
 }
@@ -429,9 +554,8 @@ static void adi_init_center(struct adi *adi)
 	if (!adi->length)
 		return;
 
-	for (i = 0; i < adi->axes10 + adi->axes8 + (adi->hats + (adi->pad != -1)) * 2; i++) {
-
-		t = adi->abs[i];
+	for (i = 0; i < adi_num_axes(adi); i++) {
+		t = adi->model->abs[i];
 		x = input_abs_get_val(adi->dev, t);
 
 		if (t == ABS_THROTTLE || t == ABS_RUDDER || adi->id == ADI_ID_WGPE)
@@ -509,16 +633,19 @@ static int adi_connect(struct gameport *gameport, struct gameport_driver *drv)
 
 	return 0;
 
- fail3: while (--i >= 0) {
+fail3:
+	while (--i >= 0) {
 		if (port->adi[i].length > 0) {
 			input_unregister_device(port->adi[i].dev);
 			port->adi[i].dev = NULL;
 		}
 	}
- fail2:	for (i = 0; i < 2; i++)
+fail2:
+	for (i = 0; i < 2; i++)
 		input_free_device(port->adi[i].dev);
 	gameport_close(gameport);
- fail1:	gameport_set_drvdata(gameport, NULL);
+fail1:
+	gameport_set_drvdata(gameport, NULL);
 	kfree(port);
 	return err;
 }

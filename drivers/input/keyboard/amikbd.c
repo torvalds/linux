@@ -27,7 +27,7 @@ MODULE_DESCRIPTION("Amiga keyboard driver");
 MODULE_LICENSE("GPL");
 
 #ifdef CONFIG_VT
-static unsigned char amikbd_keycode[0x78] __initdata = {
+static const unsigned char amikbd_keycode[0x78] __initconst = {
 	[0]	 = KEY_GRAVE,
 	[1]	 = KEY_1,
 	[2]	 = KEY_2,
@@ -132,16 +132,16 @@ static void __init amikbd_init_console_keymaps(void)
 	unsigned short temp_map[NR_KEYS];
 	int i, j;
 
-	for (i = 0; i < MAX_NR_KEYMAPS; i++) {
+	for (i = 0; i < ARRAY_SIZE(key_maps); i++) {
 		if (!key_maps[i])
 			continue;
 		memset(temp_map, 0, sizeof(temp_map));
-		for (j = 0; j < 0x78; j++) {
+		for (j = 0; j < ARRAY_SIZE(amikbd_keycode); j++) {
 			if (!amikbd_keycode[j])
 				continue;
 			temp_map[j] = key_maps[i][amikbd_keycode[j]];
 		}
-		for (j = 0; j < NR_KEYS; j++) {
+		for (j = 0; j < ARRAY_SIZE(temp_map); j++) {
 			if (!temp_map[j])
 				temp_map[j] = 0xf200;
 		}

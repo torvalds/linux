@@ -245,12 +245,26 @@ static void silead_ts_read_data(struct i2c_client *client)
 	struct input_dev *input = data->input;
 	struct device *dev = &client->dev;
 	u8 *bufp, buf[SILEAD_TS_DATA_LEN];
+	u8 reg = SILEAD_REG_DATA;
+	struct i2c_msg msgs[] = {
+		{
+			.addr = client->addr,
+			.len = 1,
+			.buf = &reg,
+		},
+		{
+			.addr = client->addr,
+			.flags = I2C_M_RD,
+			.len = SILEAD_TS_DATA_LEN,
+			.buf = buf,
+		},
+	};
 	int touch_nr, softbutton, error, i;
 	bool softbutton_pressed = false;
 
-	error = i2c_smbus_read_i2c_block_data(client, SILEAD_REG_DATA,
-					      SILEAD_TS_DATA_LEN, buf);
-	if (error < 0) {
+	error = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
+	if (error != ARRAY_SIZE(msgs)) {
+		error = error < 0 ? error : -EIO;
 		dev_err(dev, "Data read error %d\n", error);
 		return;
 	}

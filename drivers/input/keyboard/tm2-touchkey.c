@@ -33,12 +33,24 @@
 #define TM2_TOUCHKEY_LED_VOLTAGE_MIN	2500000
 #define TM2_TOUCHKEY_LED_VOLTAGE_MAX	3300000
 
+/*
+ * Zeroflte Cypress touchkey register 0x03 uses a 2-bit status field per key:
+ *   0b00: no event
+ *   0b01: key pressed
+ *   0b10: key released
+ */
+#define ZEROFLTE_TOUCHKEY_KEY_MASK	GENMASK(1, 0)
+#define ZEROFLTE_TOUCHKEY_KEY_PRESS	0x1
+#define ZEROFLTE_TOUCHKEY_KEY_RELEASE	0x2
+
 struct touchkey_variant {
 	u8 keycode_reg;
 	u8 base_reg;
 	u8 cmd_led_on;
 	u8 cmd_led_off;
 	bool no_reg;
+	bool no_led;
+	bool bitmask_events;
 	bool fixed_regulator;
 };
 
@@ -80,6 +92,12 @@ static const struct touchkey_variant tc360_touchkey_variant = {
 	.fixed_regulator = true,
 	.cmd_led_on = TM2_TOUCHKEY_CMD_LED_ON,
 	.cmd_led_off = TM2_TOUCHKEY_CMD_LED_OFF,
+};
+
+static const struct touchkey_variant zeroflte_touchkey_variant = {
+	.keycode_reg = 0x03,
+	.no_led = true,
+	.bitmask_events = true,
 };
 
 static int tm2_touchkey_led_brightness_set(struct led_classdev *led_dev,
@@ -130,6 +148,30 @@ static void tm2_touchkey_power_disable(void *data)
 			       touchkey->regulators);
 }
 
+static void tm2_touchkey_report_bitmask(struct tm2_touchkey_data *touchkey,
+					u8 data)
+{
+	struct input_dev *input = touchkey->input_dev;
+	bool reported = false;
+	unsigned int state;
+	int i;
+
+	for (i = 0; i < touchkey->num_keycodes; i++) {
+		state = (data >> (2 * i)) & ZEROFLTE_TOUCHKEY_KEY_MASK;
+		if (state != ZEROFLTE_TOUCHKEY_KEY_PRESS &&
+		    state != ZEROFLTE_TOUCHKEY_KEY_RELEASE)
+			continue;
+
+		input_event(input, EV_MSC, MSC_SCAN, i);
+		input_report_key(input, touchkey->keycodes[i],
+				 state == ZEROFLTE_TOUCHKEY_KEY_PRESS);
+		reported = true;
+	}
+
+	if (reported)
+		input_sync(input);
+}
+
 static irqreturn_t tm2_touchkey_irq_handler(int irq, void *devid)
 {
 	struct tm2_touchkey_data *touchkey = devid;
@@ -146,6 +188,11 @@ static irqreturn_t tm2_touchkey_irq_handler(int irq, void *devid)
 		dev_err(&touchkey->client->dev,
 			"failed to read i2c data: %d\n", data);
 		goto out;
+	}
+
+	if (touchkey->variant->bitmask_events) {
+		tm2_touchkey_report_bitmask(touchkey, data);
+		return IRQ_HANDLED;
 	}
 
 	index = (data & TM2_TOUCHKEY_BIT_KEYCODE) - 1;
@@ -276,6 +323,9 @@ static int tm2_touchkey_probe(struct i2c_client *client)
 		return error;
 	}
 
+	if (touchkey->variant->no_led)
+		return 0;
+
 	/* led device */
 	touchkey->led_dev.name = TM2_TOUCHKEY_DEV_NAME;
 	touchkey->led_dev.brightness = LED_ON;
@@ -341,6 +391,9 @@ static const struct of_device_id tm2_touchkey_of_match[] = {
 	}, {
 		.compatible = "cypress,aries-touchkey",
 		.data = &aries_touchkey_variant,
+	}, {
+		.compatible = "cypress,zeroflte-touchkey",
+		.data = &zeroflte_touchkey_variant,
 	}, {
 		.compatible = "coreriver,tc360-touchkey",
 		.data = &tc360_touchkey_variant,

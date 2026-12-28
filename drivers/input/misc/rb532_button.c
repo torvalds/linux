@@ -72,7 +72,7 @@ static int rb532_button_probe(struct platform_device *pdev)
 	if (!button)
 		return -ENOMEM;
 
-	button->gpio = devm_gpiod_get(&pdev->dev, "button", GPIOD_IN);
+	button->gpio = devm_gpiod_get(&pdev->dev, "button", GPIOD_ASIS);
 	if (IS_ERR(button->gpio))
 		return dev_err_probe(&pdev->dev, PTR_ERR(button->gpio),
 				     "error getting button GPIO\n");

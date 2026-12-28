@@ -365,6 +365,12 @@ static int psxpad_spi_probe(struct spi_device *spi)
 	input_set_min_poll_interval(idev, 8);
 	input_set_max_poll_interval(idev, 32);
 
+	spi_set_drvdata(spi, pad);
+
+	err = devm_pm_runtime_enable(&spi->dev);
+	if (err)
+		return err;
+
 	/* register input poll device */
 	err = input_register_device(idev);
 	if (err) {
@@ -372,9 +378,6 @@ static int psxpad_spi_probe(struct spi_device *spi)
 			"failed to register input device: %d\n", err);
 		return err;
 	}
-
-	spi_set_drvdata(spi, pad);
-	pm_runtime_enable(&spi->dev);
 
 	return 0;
 }
