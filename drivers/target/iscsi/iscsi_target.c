@@ -2300,6 +2300,8 @@ iscsit_handle_text_cmd(struct iscsit_conn *conn, struct iscsit_cmd *cmd,
 					" DataCRC error.\n", hdr->cmdsn);
 					kfree(text_in);
 					cmd->text_in_ptr = NULL;
+					if (hdr->ttt == cpu_to_be32(0xFFFFFFFF))
+						iscsit_free_cmd(cmd, false);
 					return 0;
 				}
 			} else {
@@ -4010,6 +4012,7 @@ static void iscsit_get_rx_pdu(struct iscsit_conn *conn)
 	int ret;
 	u8 *buffer, *tmp_buf, opcode;
 	u32 checksum = 0, digest = 0;
+	bool bad_hdr_digest;
 	struct iscsi_hdr *hdr;
 	struct kvec iov;
 
@@ -4024,6 +4027,7 @@ static void iscsit_get_rx_pdu(struct iscsit_conn *conn)
 		 */
 		iscsit_thread_check_cpumask(conn, current, 0);
 
+		bad_hdr_digest = false;
 		memset(&iov, 0, sizeof(struct kvec));
 
 		iov.iov_base	= buffer;
@@ -4075,6 +4079,7 @@ static void iscsit_get_rx_pdu(struct iscsit_conn *conn)
 				 * hit default in the switch below.
 				 */
 				memset(buffer, 0xff, ISCSI_HDR_LEN);
+				bad_hdr_digest = true;
 				atomic_long_inc(&conn->sess->conn_digest_errors);
 			} else {
 				pr_debug("Got HeaderDigest CRC32C"
@@ -4087,9 +4092,8 @@ static void iscsit_get_rx_pdu(struct iscsit_conn *conn)
 
 		opcode = buffer[0] & ISCSI_OPCODE_MASK;
 
-		if (conn->sess->sess_ops->SessionType &&
-		   ((!(opcode & ISCSI_OP_TEXT)) ||
-		    (!(opcode & ISCSI_OP_LOGOUT)))) {
+		if (!bad_hdr_digest && conn->sess->sess_ops->SessionType &&
+		    opcode != ISCSI_OP_TEXT && opcode != ISCSI_OP_LOGOUT) {
 			pr_err("Received illegal iSCSI Opcode: 0x%02x"
 			" while in Discovery Session, rejecting.\n", opcode);
 			iscsit_add_reject(conn, ISCSI_REASON_PROTOCOL_ERROR,

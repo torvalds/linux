@@ -19,6 +19,7 @@
 #include <linux/rpmb.h>
 #include <linux/string.h>
 #include <linux/list.h>
+#include <scsi/scsi_dbg.h>
 #include <ufs/ufshcd.h>
 #include <linux/unaligned.h>
 #include "ufshcd-priv.h"
@@ -55,10 +56,13 @@ static int ufs_sec_submit(struct ufs_rpmb_dev *ufs_rpmb, u16 spsp,
 	struct scsi_failures failures = {
 		.failure_definitions = failure_defs,
 	};
+	struct scsi_sense_hdr sshdr;
 	const struct scsi_exec_args exec_args = {
+		.sshdr = &sshdr,
 		.failures = &failures,
 	};
 	u8 cdb[12] = { };
+	int ret;
 
 	if (!sdev || !scsi_device_online(sdev))
 		return -ENODEV;
@@ -68,9 +72,19 @@ static int ufs_sec_submit(struct ufs_rpmb_dev *ufs_rpmb, u16 spsp,
 	put_unaligned_be16(spsp, &cdb[2]);
 	put_unaligned_be32(len, &cdb[6]);
 
-	return scsi_execute_cmd(sdev, cdb, send ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN,
-				buffer, len, /*timeout=*/30 * HZ, /*retries=*/0,
-				&exec_args);
+	ret = scsi_execute_cmd(sdev, cdb, send ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN,
+			       buffer, len, /*timeout=*/30 * HZ, /*retries=*/0,
+			       &exec_args);
+	if (ret > 0) {
+		dev_err(&ufs_rpmb->dev,
+			"SECURITY PROTOCOL %s failed: result %#x\n",
+			send ? "OUT" : "IN", ret);
+		if (scsi_sense_valid(&sshdr))
+			scsi_print_sense_hdr(sdev, NULL, &sshdr);
+		ret = -EIO;
+	}
+
+	return ret;
 }
 
 /* UFS RPMB route frames implementation */

@@ -362,13 +362,16 @@ efct_hw_new_rq_set(struct hw_cq *cqs[], struct hw_rq *rqs[],
 	}
 
 	for (i = 0; i < num_rq_pairs; i++) {
-		hw->hw_rq[rqs[i]->instance] = rqs[i];
-		INIT_LIST_HEAD(&rqs[i]->list_entry);
-		list_add_tail(&rqs[i]->list_entry, &cqs[i]->q_list);
 		size = sizeof(struct efc_hw_sequence *) * rqs[i]->entry_count;
 		rqs[i]->rq_tracker = kzalloc(size, GFP_KERNEL);
 		if (!rqs[i]->rq_tracker)
 			goto error;
+	}
+
+	for (i = 0; i < num_rq_pairs; i++) {
+		hw->hw_rq[rqs[i]->instance] = rqs[i];
+		INIT_LIST_HEAD(&rqs[i]->list_entry);
+		list_add_tail(&rqs[i]->list_entry, &cqs[i]->q_list);
 	}
 
 	return 0;
