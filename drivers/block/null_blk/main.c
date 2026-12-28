@@ -1945,6 +1945,11 @@ static int null_validate_conf(struct nullb_device *dev)
 		return -EINVAL;
 	}
 
+	if (blk_validate_block_size(dev->blocksize)) {
+		pr_err("invalid block size value\n");
+		return -EINVAL;
+	}
+
 	return 0;
 }
 
