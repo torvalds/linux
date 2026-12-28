@@ -432,7 +432,7 @@ again:
 		new_size, keep_alloc, use_da);
 
 	if (!attr_b->non_res) {
-		old_size = le64_to_cpu(attr_b->res.data_size);
+		old_size = le32_to_cpu(attr_b->res.data_size);
 		err = attr_set_size_res(ni, attr_b, le_b, mi_b, new_size, run,
 					&attr_b);
 		if (err)
