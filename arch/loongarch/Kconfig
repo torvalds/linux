@@ -124,6 +124,7 @@ config LOONGARCH
 	select HAVE_ARCH_JUMP_LABEL
 	select HAVE_ARCH_JUMP_LABEL_RELATIVE
 	select HAVE_ARCH_KASAN if 64BIT
+	select HAVE_ARCH_KASAN_VMALLOC if 64BIT
 	select HAVE_ARCH_KFENCE if 64BIT
 	select HAVE_ARCH_KGDB if PERF_EVENTS
 	select HAVE_ARCH_KSTACK_ERASE
@@ -191,6 +192,7 @@ config LOONGARCH
 	select HOTPLUG_SMT if HOTPLUG_CPU
 	select IRQ_FORCED_THREADING
 	select IRQ_LOONGARCH_CPU
+	select KASAN_VMALLOC if KASAN
 	select LOCK_MM_AND_FIND_VMA
 	select MMU_GATHER_MERGE_VMAS if MMU
 	select MODULES_USE_ELF_RELA if MODULES
@@ -590,22 +592,6 @@ config ARCH_IOREMAP
 	  We use generic TLB-based ioremap() by default since it has page
 	  protection support. However, you can enable LoongArch DMW-based
 	  ioremap() for better performance.
-
-config ARCH_WRITECOMBINE
-	bool "Enable WriteCombine (WUC) for ioremap()"
-	help
-	  LoongArch maintains cache coherency in hardware, but when paired
-	  with LS7A chipsets the WUC attribute (Weak-ordered UnCached, which
-	  is similar to WriteCombine) is out of the scope of cache coherency
-	  machanism for PCIe devices (this is a PCIe protocol violation, which
-	  may be fixed in newer chipsets).
-
-	  This means WUC can only used for write-only memory regions now, so
-	  this option is disabled by default, making WUC silently fallback to
-	  SUC for ioremap(). You can enable this option if the kernel is ensured
-	  to run on hardware without this bug.
-
-	  You can override this setting via writecombine=on/off boot parameter.
 
 config ARCH_STRICT_ALIGN
 	bool "Enable -mstrict-align to prevent unaligned accesses" if EXPERT

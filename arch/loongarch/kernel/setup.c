@@ -165,12 +165,7 @@ static void __init smbios_parse(void)
 	dmi_walk(find_tokens, NULL);
 }
 
-#ifdef CONFIG_ARCH_WRITECOMBINE
-bool wc_enabled = true;
-#else
-bool wc_enabled = false;
-#endif
-
+bool wc_enabled;
 EXPORT_SYMBOL(wc_enabled);
 
 static int __init setup_writecombine(char *p)
@@ -413,6 +408,7 @@ static void __init arch_mem_init(char **cmdline_p)
 				   PFN_UP(__pa_symbol(&__nosave_end)));
 
 	memblock_dump_all();
+	memblock_allow_resize();
 	memblock_set_bottom_up(false);
 
 	early_memtest(PFN_PHYS(ARCH_PFN_OFFSET), PFN_PHYS(max_low_pfn));

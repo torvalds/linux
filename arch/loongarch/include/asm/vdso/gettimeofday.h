@@ -7,12 +7,8 @@
 #ifndef __ASM_VDSO_GETTIMEOFDAY_H
 #define __ASM_VDSO_GETTIMEOFDAY_H
 
-#ifndef __ASSEMBLER__
-
 #include <asm/unistd.h>
 #include <asm/vdso/vdso.h>
-
-#ifdef CONFIG_GENERIC_GETTIMEOFDAY
 
 #define VDSO_HAS_CLOCK_GETRES		1
 
@@ -84,9 +80,5 @@ static __always_inline u64 __arch_get_hw_counter(s32 clock_mode,
 
 	return count;
 }
-
-#endif /* CONFIG_GENERIC_GETTIMEOFDAY */
-
-#endif /* !__ASSEMBLER__ */
 
 #endif /* __ASM_VDSO_GETTIMEOFDAY_H */

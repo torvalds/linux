@@ -39,12 +39,12 @@ asmlinkage void __flush_cache_all(void);
  */
 static inline void local_flush_icache_all(void)
 {
-	asm volatile ("ibar\t0\n"::);
+	asm volatile ("ibar\t0\n" : : : "memory");
 }
 
 static inline void local_flush_icache_range(unsigned long start, unsigned long end)
 {
-	asm volatile ("ibar\t0\n"::);
+	asm volatile ("ibar\t0\n" : : : "memory");
 }
 
 #define flush_icache_all	local_flush_icache_all

@@ -32,6 +32,11 @@ void __init init_environ(void)
 	early_memunmap(cmdline, COMMAND_LINE_SIZE);
 
 	efi_system_table = fw_arg2;
+
+	if (cpu_has_iocsr) {
+		wc_enabled = iocsr_read32(LOONGARCH_IOCSR_FEATURES) & IOCSRF_WUC;
+		pr_info("Hardware WriteCombine detection: %s\n", wc_enabled ? "on" : "off");
+	}
 }
 
 static int __init init_cpu_fullname(void)
