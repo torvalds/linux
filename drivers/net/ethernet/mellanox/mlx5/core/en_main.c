@@ -1105,6 +1105,7 @@ err_rq_wq_destroy:
 err_rq_xdp_prog:
 	if (params->xdp_prog)
 		bpf_prog_put(params->xdp_prog);
+	xdp_rxq_info_unreg(&rq->xdp_rxq);
 
 	return err;
 }
