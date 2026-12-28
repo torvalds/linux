@@ -20,7 +20,6 @@
 #include <linux/of.h>
 #include "hal.h"
 #include "errors.h"
-#include "sysfs.h"
 
 #define DMA_CHANNELS (32 - 1)  /* channel 0 is a system channel */
 
@@ -93,7 +92,6 @@ struct dim2_hdm {
 	unsigned char mac_addrs[6];
 	unsigned char link_state;
 	int atx_idx;
-	struct medialb_bus bus;
 	void (*on_netinfo)(struct most_interface *most_iface,
 			   unsigned char link_state, unsigned char *addrs);
 	void (*disable_platform)(struct platform_device *pdev);

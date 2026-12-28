@@ -584,8 +584,6 @@ static int sm750fb_set_drv(struct lynxfb_par *par)
 		crtc->vidmem_size >>= 1;
 
 	/* setup crtc and output member */
-	sm750_dev->hw_cursor = g_hwcursor;
-
 	crtc->line_pad = 16;
 	crtc->xpanstep = 8;
 	crtc->ypanstep = 1;
@@ -772,16 +770,12 @@ static int lynxfb_set_fbinfo(struct fb_info *info, int index)
 			break;
 	}
 
-	/* set par */
-	par->info = info;
-
 	/* set info */
 	line_length = ALIGN((var->xres_virtual * var->bits_per_pixel / 8),
 			    crtc->line_pad);
 
 	info->pseudo_palette = &par->pseudo_palette[0];
 	info->screen_base = crtc->v_screen;
-	info->screen_size = line_length * var->yres_virtual;
 
 	/* set info->fix */
 	fix->type = FB_TYPE_PACKED_PIXELS;
@@ -856,21 +850,21 @@ static void sm750fb_setup(struct sm750_dev *sm750_dev, char *src)
 		dev_info(&sm750_dev->pdev->dev, "opt=%s\n", opt);
 		dev_info(&sm750_dev->pdev->dev, "src=%s\n", src);
 
-		if (!strncmp(opt, "swap", strlen("swap"))) {
+		if (str_has_prefix(opt, "swap")) {
 			swap = 1;
-		} else if (!strncmp(opt, "nocrt", strlen("nocrt"))) {
+		} else if (str_has_prefix(opt, "nocrt")) {
 			sm750_dev->nocrt = 1;
-		} else if (!strncmp(opt, "36bit", strlen("36bit"))) {
+		} else if (str_has_prefix(opt, "36bit")) {
 			sm750_dev->pnltype = SM750_DOUBLE_TFT;
-		} else if (!strncmp(opt, "18bit", strlen("18bit"))) {
+		} else if (str_has_prefix(opt, "18bit")) {
 			sm750_dev->pnltype = SM750_DUAL_TFT;
-		} else if (!strncmp(opt, "24bit", strlen("24bit"))) {
+		} else if (str_has_prefix(opt, "24bit")) {
 			sm750_dev->pnltype = SM750_24TFT;
-		} else if (!strncmp(opt, "nohwc0", strlen("nohwc0"))) {
+		} else if (str_has_prefix(opt, "nohwc0")) {
 			g_hwcursor &= ~0x1;
-		} else if (!strncmp(opt, "nohwc1", strlen("nohwc1"))) {
+		} else if (str_has_prefix(opt, "nohwc1")) {
 			g_hwcursor &= ~0x2;
-		} else if (!strncmp(opt, "nohwc", strlen("nohwc"))) {
+		} else if (str_has_prefix(opt, "nohwc")) {
 			g_hwcursor = 0;
 		} else {
 			if (!g_fbmode[0]) {
@@ -1075,11 +1069,11 @@ static int __init lynxfb_setup(char *options)
 	 */
 	while ((opt = strsep(&options, ":")) != NULL) {
 		/* options that mean for any lynx chips are configured here */
-		if (!strncmp(opt, "noaccel", strlen("noaccel"))) {
+		if (str_has_prefix(opt, "noaccel")) {
 			g_noaccel = 1;
-		} else if (!strncmp(opt, "nomtrr", strlen("nomtrr"))) {
+		} else if (str_has_prefix(opt, "nomtrr")) {
 			g_nomtrr = 1;
-		} else if (!strncmp(opt, "dual", strlen("dual"))) {
+		} else if (str_has_prefix(opt, "dual")) {
 			g_dualview = 1;
 		} else {
 			strcat(tmp, opt);

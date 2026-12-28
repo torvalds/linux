@@ -145,7 +145,7 @@ static ssize_t axis_fifo_read(struct file *f, char __user *buf,
 	}
 
 	bytes_available = ioread32(fifo->base_addr + XLLF_RLR_OFFSET);
-	words_available = bytes_available / sizeof(u32);
+	words_available = DIV_ROUND_UP(bytes_available, sizeof(u32));
 
 	if (bytes_available > len) {
 		ret = -EINVAL;
