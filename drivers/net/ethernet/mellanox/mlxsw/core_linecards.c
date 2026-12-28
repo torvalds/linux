@@ -813,7 +813,10 @@ static void mlxsw_linecard_status_event_to_work(struct work_struct *work)
 		container_of(work, struct mlxsw_linecard,
 			     status_event_to_dw.work);
 
-	mutex_lock(&linecard->lock);
+	if (!mutex_trylock(&linecard->lock)) {
+		mlxsw_core_schedule_dw(&linecard->status_event_to_dw, 1);
+		return;
+	}
 	dev_err(linecard->linecards->bus_info->dev, "linecard %u: Timeout reached waiting on %s status event",
 		linecard->slot_index,
 		mlxsw_linecard_status_event_type_name[linecard->status_event_type_to]);
