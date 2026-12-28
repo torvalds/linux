@@ -7,53 +7,14 @@
  */
 
 #include <linux/fs.h>
-#include <linux/slab.h>
+#include <linux/iomap.h>
 #include <linux/kernel.h>
+#include <linux/slab.h>
 
 #include "debug.h"
 #include "ntfs.h"
 #include "ntfs_fs.h"
 #include <trace/events/ntfs3.h>
-
-/*
- * You can set external NTFS_MIN_LOG2_OF_CLUMP/NTFS_MAX_LOG2_OF_CLUMP to manage
- * preallocate algorithm.
- */
-#ifndef NTFS_MIN_LOG2_OF_CLUMP
-#define NTFS_MIN_LOG2_OF_CLUMP 16
-#endif
-
-#ifndef NTFS_MAX_LOG2_OF_CLUMP
-#define NTFS_MAX_LOG2_OF_CLUMP 26
-#endif
-
-// 16M
-#define NTFS_CLUMP_MIN (1 << (NTFS_MIN_LOG2_OF_CLUMP + 8))
-// 16G
-#define NTFS_CLUMP_MAX (1ull << (NTFS_MAX_LOG2_OF_CLUMP + 8))
-
-static inline u64 get_pre_allocated(u64 size)
-{
-	u32 clump;
-	u8 align_shift;
-	u64 ret;
-
-	if (size <= NTFS_CLUMP_MIN) {
-		clump = 1 << NTFS_MIN_LOG2_OF_CLUMP;
-		align_shift = NTFS_MIN_LOG2_OF_CLUMP;
-	} else if (size >= NTFS_CLUMP_MAX) {
-		clump = 1 << NTFS_MAX_LOG2_OF_CLUMP;
-		align_shift = NTFS_MAX_LOG2_OF_CLUMP;
-	} else {
-		align_shift = NTFS_MIN_LOG2_OF_CLUMP - 1 +
-			      __ffs(size >> (8 + NTFS_MIN_LOG2_OF_CLUMP));
-		clump = 1u << align_shift;
-	}
-
-	ret = (((size + clump - 1) >> align_shift)) << align_shift;
-
-	return ret;
-}
 
 /*
  * attr_load_runs - Load all runs stored in @attr.
@@ -101,7 +62,7 @@ static int run_deallocate_ex(struct ntfs_sb_info *sbi, struct runs_tree *run,
 			     struct runs_tree *run_da)
 {
 	int err = 0;
-	CLST vcn_next, vcn0 = vcn, lcn, clen, dn = 0;
+	CLST vcn_next, vcn0 = vcn, lcn, clen, dn = 0, da;
 	size_t idx;
 
 	if (!len)
@@ -127,18 +88,14 @@ failed:
 			if (sbi) {
 				/* mark bitmap range [lcn + clen) as free and trim clusters. */
 				mark_as_free_ex(sbi, lcn, clen, trim);
-
-				if (run_da) {
-					CLST da_len;
-					if (!run_remove_range(run_da, vcn, clen,
-							      &da_len)) {
-						err = -ENOMEM;
-						goto failed;
-					}
-					ntfs_sub_da(sbi, da_len);
-				}
 			}
 			dn += clen;
+		}
+
+		/* Remove range [vcn + clen) from delay run. */
+		if (run_da && run_remove_range(run_da, vcn, clen, &da)) {
+			/* looks like it is not critical if run_remove_range failed. */
+			ntfs_sub_da(sbi, da);
 		}
 
 		len -= clen;
@@ -162,29 +119,23 @@ out:
 
 /*
  * attr_allocate_clusters - Find free space, mark it as used and store in @run.
+ *
+ * fr - maximum fragments to allocate. 0 - means no limits
  */
 int attr_allocate_clusters(struct ntfs_sb_info *sbi, struct runs_tree *run,
 			   struct runs_tree *run_da, CLST vcn, CLST lcn,
-			   CLST len, CLST *pre_alloc, enum ALLOCATE_OPT opt,
-			   CLST *alen, const size_t fr, CLST *new_lcn,
-			   CLST *new_len)
+			   CLST len, enum ALLOCATE_OPT opt, CLST *alen,
+			   size_t fr, CLST *new_lcn, CLST *new_len)
 {
 	int err;
-	CLST flen, vcn0 = vcn, pre = pre_alloc ? *pre_alloc : 0;
-	size_t cnt = run->count;
+	CLST flen, vcn0 = vcn;
+	size_t cnt = 0;
 
 	trace_ntfs3_attr_allocate_clusters(sbi->sb, vcn, lcn, len, opt);
 
 	for (;;) {
-		err = ntfs_look_for_free_space(sbi, lcn, len + pre, &lcn, &flen,
-					       opt);
-
-		if (err == -ENOSPC && pre) {
-			pre = 0;
-			if (pre_alloc)
-				*pre_alloc = 0;
-			continue;
-		}
+		err = ntfs_look_for_free_space(sbi, lcn, len, &lcn, &flen, opt,
+					       run_da, vcn);
 
 		if (err == -ENOSPC && new_len && vcn - vcn0) {
 			/* Keep already allocated clusters. */
@@ -204,20 +155,12 @@ int attr_allocate_clusters(struct ntfs_sb_info *sbi, struct runs_tree *run,
 		}
 
 		/* Add new fragment into run storage. */
-		if (!run_add_entry(run, vcn, lcn, flen, opt & ALLOCATE_MFT)) {
-undo_alloc:
+		if (run &&
+		    !run_add_entry(run, vcn, lcn, flen, opt & ALLOCATE_MFT)) {
 			/* Undo last 'ntfs_look_for_free_space' */
-			mark_as_free_ex(sbi, lcn, len, false);
+			mark_as_free_ex(sbi, lcn, flen, false);
 			err = -ENOMEM;
 			goto out;
-		}
-
-		if (run_da) {
-			CLST da_len;
-			if (!run_remove_range(run_da, vcn, flen, &da_len)) {
-				goto undo_alloc;
-			}
-			ntfs_sub_da(sbi, da_len);
 		}
 
 		if (opt & ALLOCATE_ZERO) {
@@ -233,8 +176,7 @@ undo_alloc:
 
 		vcn += flen;
 
-		if (flen >= len || (opt & ALLOCATE_MFT) ||
-		    (opt & ALLOCATE_ONE_FR) || (fr && run->count - cnt >= fr)) {
+		if (flen >= len || (fr && ++cnt >= fr)) {
 			*alen = vcn - vcn0;
 			return 0;
 		}
@@ -244,10 +186,17 @@ undo_alloc:
 
 out:
 	/* Undo 'ntfs_look_for_free_space' */
-	if (vcn - vcn0) {
-		run_deallocate_ex(sbi, run, vcn0, vcn - vcn0, NULL, false,
-				  run_da);
-		run_truncate(run, vcn0);
+	flen = vcn - vcn0;
+	if (flen) {
+		if (run) {
+			run_deallocate_ex(sbi, run, vcn0, flen, NULL, false,
+					  run_da);
+			run_truncate(run, vcn0);
+		} else if (run_da &&
+			   run_remove_range(run_da, vcn0, flen, &flen)) {
+			/* looks like it is not critical if run_remove_range failed. */
+			ntfs_sub_da(sbi, flen);
+		}
 	}
 
 	return err;
@@ -311,7 +260,7 @@ int attr_make_nonresident(struct ntfs_inode *ni, struct ATTRIB *attr,
 	} else {
 		const char *data = resident_data(attr);
 
-		err = attr_allocate_clusters(sbi, run, NULL, 0, 0, len, NULL,
+		err = attr_allocate_clusters(sbi, run, NULL, 0, 0, len,
 					     ALLOCATE_DEF, &alen, 0, NULL,
 					     NULL);
 		if (err)
@@ -335,7 +284,7 @@ int attr_make_nonresident(struct ntfs_inode *ni, struct ATTRIB *attr,
 				goto out2;
 			}
 			folio_fill_tail(folio, 0, data, rsize);
-			folio_mark_uptodate(folio);
+			iomap_folio_mark_uptodate(folio);
 			folio_mark_dirty(folio);
 			folio_unlock(folio);
 			folio_put(folio);
@@ -433,14 +382,14 @@ static int attr_set_size_res(struct ntfs_inode *ni, struct ATTRIB *attr,
  *
  * Extend:
  *   - Sparse/compressed: No allocated clusters.
- *   - Normal: Append allocated and preallocated new clusters.
+ *   - Normal: Append new clusters.
  * Shrink:
- *   - No deallocate if @keep_prealloc is set.
+ *   - No deallocate if @keep_alloc is set.
  */
 int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
 		     const __le16 *name, u8 name_len, struct runs_tree *run,
-		     u64 new_size, const u64 *new_valid, bool keep_prealloc,
-		     struct ATTRIB **ret, bool no_da)
+		     u64 new_size, const u64 *new_valid, bool keep_alloc,
+		     struct ATTRIB **ret, bool use_da)
 {
 	int err = 0;
 	struct ntfs_inode *nb = ni->base;
@@ -450,16 +399,19 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
 		      !name_len;
 	u64 old_valid, old_size, old_alloc, new_alloc_tmp;
 	u64 new_alloc = 0;
+	__le64 t64;
 	struct ATTRIB *attr = NULL, *attr_b;
 	struct ATTR_LIST_ENTRY *le, *le_b;
 	struct mft_inode *mi, *mi_b;
 	CLST alen, vcn, lcn, new_alen, old_alen, svcn, evcn;
-	CLST next_svcn, pre_alloc = -1, done = 0;
+	CLST next_svcn, done = 0;
 	bool is_ext = false, is_bad = false;
 	bool dirty = false;
-	struct runs_tree *run_da = run == &ni->file.run ? &ni->file.run_da :
-							  NULL;
-	bool da = !is_mft && sbi->options->delalloc && run_da && !no_da;
+	struct runs_tree *run_da = !is_mft && sbi->options->delalloc &&
+						   !ni->disable_delalloc &&
+						   run == &ni->file.run ?
+					   &ni->file.run_da :
+					   NULL;
 	u32 align;
 	struct MFT_REC *rec;
 
@@ -473,13 +425,14 @@ again:
 		goto bad_inode;
 	}
 
-	trace_ntfs3_attr_set_size_ex(&ni->vfs_inode, le32_to_cpu(type),
-				     attr_b->non_res ?
-					     le64_to_cpu(attr_b->nres.data_size) :
-					     le32_to_cpu(attr_b->res.data_size),
-				     new_size, keep_prealloc, no_da);
+	trace_ntfs3_attr_set_size_ex(
+		&ni->vfs_inode, le32_to_cpu(type),
+		attr_b->non_res ? le64_to_cpu(attr_b->nres.data_size) :
+				  le32_to_cpu(attr_b->res.data_size),
+		new_size, keep_alloc, use_da);
 
 	if (!attr_b->non_res) {
+		old_size = le32_to_cpu(attr_b->res.data_size);
 		err = attr_set_size_res(ni, attr_b, le_b, mi_b, new_size, run,
 					&attr_b);
 		if (err)
@@ -492,6 +445,8 @@ again:
 		}
 
 		/* Layout of records may be changed, so do a full search. */
+		/* set original size to restore is error. */
+		attr_b->nres.data_size = cpu_to_le64(old_size);
 		goto again;
 	}
 
@@ -499,8 +454,6 @@ again:
 	align = sbi->cluster_size;
 	if (is_ext) {
 		align <<= attr_b->nres.c_unit;
-		keep_prealloc = false;
-		da = false;
 	}
 
 	old_valid = le64_to_cpu(attr_b->nres.valid_size);
@@ -510,44 +463,61 @@ again:
 again_1:
 	old_alen = old_alloc >> cluster_bits;
 
-	new_alloc = (new_size + align - 1) & ~(u64)(align - 1);
-	new_alen = new_alloc >> cluster_bits;
+	if (use_da) {
+		/* Request to allocate all delayed clusters. */
+		vcn = run_len(run_da);
+		if (!vcn) {
+			/* No delayed clusters. Update size and exit. */
+			t64 = cpu_to_le64(new_size);
+			if (attr_b->nres.data_size != t64) {
+				attr_b->nres.data_size = t64;
+				mi_b->dirty = dirty = true;
+			}
+			goto ok;
+		}
+		new_alen = old_alen + vcn;
+		new_alloc = (u64)new_alen << cluster_bits;
+	} else {
+		new_alloc = (new_size + align - 1) & ~(u64)(align - 1);
+		new_alen = new_alloc >> cluster_bits;
 
-	if (keep_prealloc && new_size < old_size) {
-		attr_b->nres.data_size = cpu_to_le64(new_size);
-		mi_b->dirty = dirty = true;
-		goto ok;
-	}
+		if (keep_alloc && new_size < old_size) {
+			t64 = cpu_to_le64(new_size);
+			if (t64 != attr_b->nres.data_size) {
+				attr_b->nres.data_size = t64;
+				mi_b->dirty = dirty = true;
+			}
+			goto ok;
+		}
 
-	if (da &&
-	    (vcn = old_alen + run_len(&ni->file.run_da), new_alen > vcn)) {
-		/* Resize up normal file. Delay new clusters allocation. */
-		alen = new_alen - vcn;
-
-		if (ntfs_check_free_space(sbi, alen, 0, true)) {
-			if (!run_add_entry(&ni->file.run_da, vcn, SPARSE_LCN,
-					   alen, false)) {
-				err = -ENOMEM;
-				goto out;
+		if (run_da && !is_ext) {
+			/* Check if required operation deals with delay allocated. */
+			if (new_alen >
+			    (vcn = old_alen + run_len(&ni->file.run_da))) {
+				/* Resize up normal file. Append new delayed clusters. */
+				/* Allocate all clusters. */
+				err = attr_allocate_clusters(
+					sbi, NULL, run_da, vcn, 0,
+					new_alen - vcn, ALLOCATE_ADD_DA, &alen,
+					0, NULL, NULL);
+				if (err)
+					goto out;
+				goto ok1;
 			}
 
-			ntfs_add_da(sbi, alen);
-			goto ok1;
+			if (!keep_alloc && run_da->count &&
+			    new_alen <
+				    (vcn = run_get_max_vcn(&ni->file.run_da))) {
+				/* Shrink delayed clusters in normal file. */
+				if (!run_remove_range(run_da, new_alen,
+						      vcn - new_alen, &alen)) {
+					err = -ENOMEM;
+					goto out;
+				}
+
+				ntfs_sub_da(sbi, alen);
+			}
 		}
-	}
-
-	if (!keep_prealloc && run_da && run_da->count &&
-	    (vcn = run_get_max_vcn(run_da), new_alen < vcn)) {
-		/* Shrink delayed clusters. */
-
-		/* Try to remove fragment from delay allocated run. */
-		if (!run_remove_range(run_da, new_alen, vcn - new_alen,
-				      &alen)) {
-			err = -ENOMEM;
-			goto out;
-		}
-
-		ntfs_sub_da(sbi, alen);
 	}
 
 	vcn = old_alen - 1;
@@ -590,9 +560,8 @@ next_le:
 	if (err)
 		goto out;
 
-	if (new_size > old_size) {
+	if (new_alen > old_alen || new_size > old_size) {
 		CLST to_allocate;
-		size_t free;
 
 		if (new_alloc <= old_alloc) {
 			attr_b->nres.data_size = cpu_to_le64(new_size);
@@ -610,22 +579,7 @@ next_le:
 		to_allocate = new_alen - old_alen;
 add_alloc_in_same_attr_seg:
 		lcn = 0;
-		if (is_mft) {
-			/* MFT allocates clusters from MFT zone. */
-			pre_alloc = 0;
-		} else if (is_ext) {
-			/* No preallocate for sparse/compress. */
-			pre_alloc = 0;
-		} else if (pre_alloc == -1) {
-			pre_alloc = 0;
-			if (type == ATTR_DATA && !name_len &&
-			    sbi->options->prealloc) {
-				pre_alloc = bytes_to_cluster(
-						    sbi, get_pre_allocated(
-								 new_size)) -
-					    new_alen;
-			}
-
+		if (!is_mft && !is_ext && !done) {
 			/* Get the last LCN to allocate from. */
 			if (old_alen &&
 			    !run_lookup_entry(run, vcn, &lcn, NULL, NULL)) {
@@ -637,14 +591,10 @@ add_alloc_in_same_attr_seg:
 			else if (lcn)
 				lcn += 1;
 
-			free = wnd_zeroes(&sbi->used.bitmap);
-			if (to_allocate > free) {
+			if (to_allocate > wnd_zeroes(&sbi->used.bitmap)) {
 				err = -ENOSPC;
 				goto out;
 			}
-
-			if (pre_alloc && to_allocate + pre_alloc > free)
-				pre_alloc = 0;
 		}
 
 		vcn = old_alen;
@@ -657,17 +607,27 @@ add_alloc_in_same_attr_seg:
 			}
 			alen = to_allocate;
 		} else {
-			/* ~3 bytes per fragment. */
-			err = attr_allocate_clusters(
-				sbi, run, run_da, vcn, lcn, to_allocate,
-				&pre_alloc,
-				is_mft ? ALLOCATE_MFT : ALLOCATE_DEF, &alen,
-				is_mft ? 0 :
-					 (sbi->record_size -
-					  le32_to_cpu(rec->used) + 8) /
-							 3 +
-						 1,
-				NULL, NULL);
+			size_t fr = 1;
+			enum ALLOCATE_OPT opt;
+
+			if (is_mft) {
+				/*Allocate one fragment for MFT (fr==1). */
+				opt = ALLOCATE_MFT;
+			} else {
+				/*
+				 * Do not allocate a lot of fragments.
+				 * Limit the number of fragments by free space in record.
+				 * ~3 bytes per fragment.
+				 */
+				fr += (sbi->record_size -
+				       le32_to_cpu(rec->used) + 8) /
+				      3;
+				opt = use_da ? ALLOCATE_USE_DA : ALLOCATE_DEF;
+			}
+
+			err = attr_allocate_clusters(sbi, run, run_da, vcn, lcn,
+						     to_allocate, opt, &alen,
+						     fr, NULL, NULL);
 			if (err)
 				goto out;
 		}
@@ -778,8 +738,7 @@ pack_runs:
 		goto again_1;
 	}
 
-	if (new_size != old_size ||
-	    (new_alloc != old_alloc && !keep_prealloc)) {
+	if (new_size < old_size || (new_alloc != old_alloc && !keep_alloc)) {
 		/*
 		 * Truncate clusters. In simple case we have to:
 		 *  - update packed run in 'mi'
@@ -800,12 +759,15 @@ pack_runs:
 			u16 le_sz = le16_to_cpu(le->size);
 
 			/*
-			 * NOTE: List entries for one attribute are always
-			 * the same size. We deal with last entry (vcn==0)
-			 * and it is not first in entries array
-			 * (list entry for std attribute always first).
-			 * So it is safe to step back.
+			 * List entries for one attribute are expected to have
+			 * the same size. Validate the on-disk size before using
+			 * it to step back.
 			 */
+			if (le_sz > PtrOffset(ni->attr_list.le, le)) {
+				err = -EINVAL;
+				goto bad_inode;
+			}
+
 			mi_remove_attr(NULL, mi, attr);
 
 			if (!al_remove_le(ni, le)) {
@@ -838,6 +800,7 @@ pack_runs:
 		}
 		mi_b->dirty = dirty = true;
 
+		/* true means 'trim' deallocated space. */
 		err = run_deallocate_ex(sbi, run, vcn, evcn - vcn + 1, &dlen,
 					true, run_da);
 		if (err)
@@ -886,10 +849,10 @@ pack_runs:
 
 ok:
 	if (new_valid) {
-		__le64 valid = cpu_to_le64(min(*new_valid, new_size));
+		t64 = cpu_to_le64(min(*new_valid, new_size));
 
-		if (attr_b->nres.valid_size != valid) {
-			attr_b->nres.valid_size = valid;
+		if (attr_b->nres.valid_size != t64) {
+			attr_b->nres.valid_size = t64;
 			mi_b->dirty = true;
 		}
 	}
@@ -898,10 +861,18 @@ ok1:
 	if (ret)
 		*ret = attr_b;
 
-	if ((type == ATTR_DATA || (type == ATTR_ALLOC && name == I30_NAME))) {
+	if (type == ATTR_DATA || (type == ATTR_ALLOC && name == I30_NAME)) {
 		/* Update inode_set_bytes. */
-		if (attr_b->non_res &&
-		    inode_get_bytes(&ni->vfs_inode) != new_alloc) {
+		new_alloc =
+			!attr_b->non_res ?
+				0 :
+				le64_to_cpu(is_ext ? attr_b->nres.total_size :
+						     attr_b->nres.alloc_size);
+		if (type == ATTR_DATA)
+			new_alloc += (u64)run_len(&ni->file.run_da)
+				     << cluster_bits;
+
+		if (inode_get_bytes(&ni->vfs_inode) != new_alloc) {
 			inode_set_bytes(&ni->vfs_inode, new_alloc);
 			dirty = true;
 		}
@@ -969,9 +940,11 @@ bad_inode:
  *  NOTE:
  *  - @new != NULL is called only for sparsed or compressed attributes.
  *  - new allocated clusters are zeroed via blkdev_issue_zeroout.
+ *  - @use_da - force to allocate delayed
  */
 int attr_data_get_block(struct ntfs_inode *ni, CLST vcn, CLST clen, CLST *lcn,
-			CLST *len, bool *new, bool zero, void **res, bool no_da)
+			CLST *len, bool *new, bool zero, void **res,
+			bool use_da)
 {
 	int err;
 
@@ -981,26 +954,34 @@ int attr_data_get_block(struct ntfs_inode *ni, CLST vcn, CLST clen, CLST *lcn,
 		*res = NULL;
 
 	trace_ntfs3_attr_data_get_block(&ni->vfs_inode, vcn, clen, new, zero,
-					no_da);
+					use_da);
 
-	/* Try to find in cache. */
+	/* Try to find [lcn + len) in cache. */
 	down_read(&ni->file.run_lock);
-	if (run_lookup_entry_da(&ni->file.run, !no_da ? &ni->file.run_da : NULL,
+	/* Do not use run_da unless we need to return a delay cluster.*/
+	if (run_lookup_entry_da(&ni->file.run, use_da ? NULL : &ni->file.run_da,
 				vcn, lcn, len)) {
+		/* vcn -> [lcn + len) found. */
 	} else {
 		*len = 0;
 	}
 	up_read(&ni->file.run_lock);
 
-	if (*len && (*lcn != SPARSE_LCN || !new))
-		return 0; /* Fast normal way without allocation. */
+	if (*len && (*lcn != SPARSE_LCN || !new)) {
+		if (!is_compressed(ni) ||
+		    (run_lookup_entry_cmpr(&ni->file.run, vcn, lcn, len) &&
+		     *len && (*lcn != SPARSE_LCN || !new))) {
+			/* Use cached pair [lcn + len). */
+			return 0;
+		}
+	}
 
 	/* No cluster in cache or we need to allocate cluster in hole. */
 	ni_lock(ni);
 	down_write(&ni->file.run_lock);
 
 	err = attr_data_get_block_locked(ni, vcn, clen, lcn, len, new, zero,
-					 res, no_da);
+					 res, use_da);
 
 	up_write(&ni->file.run_lock);
 	ni_unlock(ni);
@@ -1013,36 +994,41 @@ int attr_data_get_block(struct ntfs_inode *ni, CLST vcn, CLST clen, CLST *lcn,
  */
 int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
 			       CLST *lcn, CLST *len, bool *new, bool zero,
-			       void **res, bool no_da)
+			       void **res, bool use_da)
 {
 	int err = 0;
 	struct ntfs_sb_info *sbi = ni->mi.sbi;
 	struct runs_tree *run = &ni->file.run;
-	struct runs_tree *run_da = &ni->file.run_da;
-	bool da = sbi->options->delalloc && !no_da;
+	struct runs_tree *run_da =
+		use_da || !sbi->options->delalloc ? NULL : &ni->file.run_da;
 	u8 cluster_bits;
 	struct ATTRIB *attr, *attr_b;
 	struct ATTR_LIST_ENTRY *le, *le_b;
 	struct mft_inode *mi, *mi_b;
 	CLST hint, svcn, to_alloc, evcn1, next_svcn, asize, end, vcn0;
-	CLST alloc, evcn;
-	unsigned fr;
+	CLST alloc, evcn, alen;
+	u32 fr;
 	u64 total_size, total_size0;
-	int step;
+	int step = 0;
+	enum ALLOCATE_OPT opt;
 
-again:
-	if (!run_lookup_entry_da(run, da ? run_da : NULL, vcn, lcn, len))
+	if (!run_lookup_entry_da(run, run_da, vcn, lcn, len))
 		*len = 0;
 
 	if (*len) {
-		if (*lcn != SPARSE_LCN || !new)
-			goto out; /* normal way without allocation. */
+		if (*lcn != SPARSE_LCN || !new) {
+			if (!is_compressed(ni) ||
+			    (run_lookup_entry_cmpr(&ni->file.run, vcn, lcn,
+						   len) &&
+			     *len && (*lcn != SPARSE_LCN || !new))) {
+				goto out; /* normal way without allocation. */
+			}
+		}
 		if (clen > *len)
 			clen = *len;
 	}
 
 	cluster_bits = sbi->cluster_bits;
-	step = 0;
 
 	le_b = NULL;
 	attr_b = ni_find_attr(ni, NULL, &le_b, ATTR_DATA, ni->file.ads.name,
@@ -1138,8 +1124,7 @@ again:
 	}
 
 	if (!*len) {
-		if (run_lookup_entry_da(run, da ? run_da : NULL, vcn, lcn,
-					len)) {
+		if (run_lookup_entry_da(run, run_da, vcn, lcn, len)) {
 			if (*lcn != SPARSE_LCN || !new)
 				goto ok; /* Slow normal way without allocation. */
 
@@ -1160,7 +1145,7 @@ again:
 
 	vcn0 = vcn;
 	to_alloc = clen;
-	fr = (sbi->record_size - le32_to_cpu(mi->mrec->used) + 8) / 3 + 1;
+	fr = 1;
 	/* Allocate frame aligned clusters.
 	 * ntfs.sys usually uses 16 clusters per frame for sparsed or compressed.
 	 * ntfs3 uses 1 cluster per frame for new created sparsed files. */
@@ -1171,8 +1156,7 @@ again:
 		/* Get frame aligned vcn and to_alloc. */
 		vcn = vcn0 & cmask;
 		to_alloc = ((vcn0 + clen + clst_per_frame - 1) & cmask) - vcn;
-		if (fr < clst_per_frame)
-			fr = clst_per_frame;
+		fr = clst_per_frame;
 		if (vcn != vcn0 || clen < to_alloc)
 			zero = true;
 
@@ -1208,35 +1192,22 @@ again:
 				goto out;
 		}
 
-		da = false; /* no delalloc for compressed file. */
+		run_da = NULL; /* no delalloc for compressed file. */
 	}
 
 	if (vcn + to_alloc > asize)
 		to_alloc = asize - vcn;
 
-	if (da) {
-		CLST rlen1, rlen2;
-		if (!ntfs_check_free_space(sbi, to_alloc, 0, true)) {
-			err = ni_allocate_da_blocks_locked(ni);
-			if (err)
-				goto out;
-			/* Layout of records may be changed. Start again without 'da'. */
-			da = false;
-			goto again;
-		}
-
-		/* run_add_entry consolidates existed ranges. */
-		rlen1 = run_len(run_da);
-		if (!run_add_entry(run_da, vcn, SPARSE_LCN, to_alloc, false)) {
-			err = -ENOMEM;
+	if (run_da) {
+		/* Allocate delayed clusters. */
+		err = attr_allocate_clusters(sbi, NULL, run_da, vcn, 0,
+					     to_alloc, ALLOCATE_ADD_DA, &alen,
+					     1, lcn, len);
+		if (err)
 			goto out;
-		}
-		rlen2 = run_len(run_da);
 
-		/* new added delay clusters = rlen2 - rlen1. */
-		ntfs_add_da(sbi, rlen2 - rlen1);
-		*len = to_alloc;
-		*lcn = DELALLOC_LCN;
+		/* inode_set_bytes(inode, inode_get_bytes(inode) + (alen << (cluster_bits)) */
+		ni->vfs_inode.i_blocks += (blkcnt_t)alen << (cluster_bits - 9);
 		goto ok;
 	}
 
@@ -1253,26 +1224,25 @@ again:
 		hint = -1;
 	}
 
+	opt = zero ? ALLOCATE_ZERO : ALLOCATE_DEF;
+	if (use_da)
+		opt |= ALLOCATE_USE_DA;
+
 	/* Allocate and zeroout new clusters. */
-	err = attr_allocate_clusters(sbi, run, run_da, vcn, hint + 1, to_alloc,
-				     NULL,
-				     zero ? ALLOCATE_ZERO : ALLOCATE_ONE_FR,
-				     len, fr, lcn, len);
+	err = attr_allocate_clusters(sbi, run, &ni->file.run_da, vcn, hint + 1,
+				     to_alloc, opt, &alen, fr, lcn, len);
 	if (err)
 		goto out;
+
 	*new = true;
 	step = 1;
 
-	end = vcn + *len;
+	end = vcn + alen;
 	/* Save 'total_size0' to restore if error. */
 	total_size0 = le64_to_cpu(attr_b->nres.total_size);
-	total_size = total_size0 + ((u64)*len << cluster_bits);
+	total_size = total_size0 + ((u64)alen << cluster_bits);
 
 	if (vcn != vcn0) {
-		if (vcn0 >= end) {
-			err = -ENOSPC;
-			goto undo1;
-		}
 		if (!run_lookup_entry(run, vcn0, lcn, len, NULL)) {
 			err = -EINVAL;
 			goto out;
@@ -1294,7 +1264,9 @@ repack:
 		goto out;
 
 	attr_b->nres.total_size = cpu_to_le64(total_size);
-	inode_set_bytes(&ni->vfs_inode, total_size);
+	inode_set_bytes(&ni->vfs_inode,
+			total_size + ((u64)run_len(&ni->file.run_da)
+				      << cluster_bits));
 	ni->ni_flags |= NI_FLAG_UPDATE_PARENT;
 
 	mi_b->dirty = true;
@@ -1337,9 +1309,9 @@ repack:
 	 * in 'ni_insert_nonresident'.
 	 * Return in advance -ENOSPC here if there are no free cluster and no free MFT.
 	 */
-	if (!ntfs_check_free_space(sbi, 1, 1, false)) {
+	err = ntfs_estimate_free_space(sbi);
+	if (err) {
 		/* Undo step 1. */
-		err = -ENOSPC;
 		goto undo1;
 	}
 
@@ -1431,10 +1403,13 @@ out:
 undo1:
 	/* Undo step1. */
 	attr_b->nres.total_size = cpu_to_le64(total_size0);
-	inode_set_bytes(&ni->vfs_inode, total_size0);
+	inode_set_bytes(&ni->vfs_inode,
+			total_size0 + ((u64)run_len(&ni->file.run_da)
+				       << cluster_bits));
 
-	if (run_deallocate_ex(sbi, run, vcn, *len, NULL, false, run_da) ||
-	    !run_add_entry(run, vcn, SPARSE_LCN, *len, false) ||
+	if (run_deallocate_ex(sbi, run, vcn, alen, NULL, false,
+			      &ni->file.run_da) ||
+	    !run_add_entry(run, vcn, SPARSE_LCN, alen, false) ||
 	    mi_pack_runs(mi, attr, run, max(end, evcn1) - svcn)) {
 		_ntfs_bad_inode(&ni->vfs_inode);
 	}
@@ -1902,8 +1877,9 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
 			hint = -1;
 		}
 
+		/* Allocate all clusters. */
 		err = attr_allocate_clusters(sbi, run, NULL, vcn + clst_data,
-					     hint + 1, len - clst_data, NULL,
+					     hint + 1, len - clst_data,
 					     ALLOCATE_DEF, &alen, 0, NULL,
 					     NULL);
 		if (err)
@@ -2060,6 +2036,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 {
 	int err = 0;
 	struct runs_tree *run = &ni->file.run;
+	struct runs_tree *run_da = &ni->file.run_da;
 	struct ntfs_sb_info *sbi = ni->mi.sbi;
 	struct ATTRIB *attr = NULL, *attr_b;
 	struct ATTR_LIST_ENTRY *le, *le_b;
@@ -2108,7 +2085,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 		truncate_setsize(&ni->vfs_inode, vbo);
 		err = attr_set_size(ni, ATTR_DATA, ni->file.ads.name,
 				    ni->file.ads.len, &ni->file.run, vbo,
-				    &valid_size, true);
+				    &valid_size, false);
 
 		if (!err && valid_size < ni->i_valid)
 			ni->i_valid = valid_size;
@@ -2125,8 +2102,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 	/*
 	 * Check delayed clusters.
 	 */
-	if (ni->file.run_da.count) {
-		struct runs_tree *run_da = &ni->file.run_da;
+	if (run_da->count) {
 		if (run_is_mapped_full(run_da, vcn, end - 1)) {
 			/*
 			 * The requested range is full in delayed clusters.
@@ -2134,7 +2110,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 			err = attr_set_size_ex(ni, ATTR_DATA, ni->file.ads.name,
 					       ni->file.ads.len, run,
 					       i_size - bytes, NULL, false,
-					       NULL, true);
+					       NULL, false);
 			goto out;
 		}
 
@@ -2214,6 +2190,7 @@ check_seg:
 		vcn1 = vcn + done; /* original vcn in attr/run. */
 		eat = min(end, evcn1) - vcn1;
 
+		/* true means 'trim' deallocated space. */
 		err = run_deallocate_ex(sbi, run, vcn1, eat, &dealloc, true,
 					NULL);
 		if (err)
@@ -2291,6 +2268,12 @@ check_seg:
 				}
 				continue;
 			}
+
+			if (le_sz > PtrOffset(ni->attr_list.le, le)) {
+				err = -EINVAL;
+				goto out;
+			}
+
 			le = (struct ATTR_LIST_ENTRY *)((u8 *)le - le_sz);
 		}
 
@@ -2355,6 +2338,7 @@ int attr_punch_hole(struct ntfs_inode *ni, u64 vbo, u64 bytes, u32 *frame_size)
 {
 	int err = 0;
 	struct runs_tree *run = &ni->file.run;
+	struct runs_tree *run_da = &ni->file.run_da;
 	struct ntfs_sb_info *sbi = ni->mi.sbi;
 	struct ATTRIB *attr = NULL, *attr_b;
 	struct ATTR_LIST_ENTRY *le, *le_b;
@@ -2409,6 +2393,10 @@ int attr_punch_hole(struct ntfs_inode *ni, u64 vbo, u64 bytes, u32 *frame_size)
 		/* We have to zero a range(s). */
 		if (is_attr_compressed(attr_b)) {
 			/* Compressed file punch must be frame aligned. */
+			ntfs_inode_warn(
+				&ni->vfs_inode,
+				"compressed file punch must be 0x%x aligned",
+				mask + 1);
 			return -EINVAL;
 		}
 
@@ -2459,6 +2447,13 @@ int attr_punch_hole(struct ntfs_inode *ni, u64 vbo, u64 bytes, u32 *frame_size)
 		evcn1 = le64_to_cpu(attr->nres.evcn) + 1;
 	}
 
+	/* Step1: punch delallocated clusters. */
+	if (run_remove_range(run_da, vcn, len, &hole) && hole) {
+		ntfs_sub_da(sbi, hole);
+		hole = 0;
+	}
+
+	/* Step2: punch real allocated clusters. */
 	while (svcn < end) {
 		CLST vcn1, zero, hole2 = hole;
 
@@ -2512,8 +2507,8 @@ int attr_punch_hole(struct ntfs_inode *ni, u64 vbo, u64 bytes, u32 *frame_size)
 		}
 
 		/* Real deallocate. Should not fail. */
-		run_deallocate_ex(sbi, &run2, vcn1, zero, &hole, true,
-				  &ni->file.run_da);
+		/* true means 'trim' deallocated space. */
+		run_deallocate_ex(sbi, &run2, vcn1, zero, &hole, true, run_da);
 
 next_attr:
 		/* Free all allocated memory. */
@@ -2552,7 +2547,8 @@ done:
 	mi_b->dirty = true;
 
 	/* Update inode size. */
-	inode_set_bytes(&ni->vfs_inode, total_size);
+	inode_set_bytes(&ni->vfs_inode, total_size + ((u64)run_len(run_da)
+						      << sbi->cluster_bits));
 	ni->ni_flags |= NI_FLAG_UPDATE_PARENT;
 	mark_inode_dirty(&ni->vfs_inode);
 
@@ -2645,35 +2641,37 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 	down_write(&ni->file.run_lock);
 
 	if (!attr_b->non_res) {
+		char *data;
+		u32 used = le32_to_cpu(mi_b->mrec->used);
+		u64 dsize;
+
+		dsize = ALIGN(data_size + bytes, 8) - ALIGN(data_size, 8);
+		if (used + dsize > sbi->max_bytes_per_attr) {
+			err = E_NTFS_NONRESIDENT;
+			goto out;
+		}
+
 		err = attr_set_size(ni, ATTR_DATA, ni->file.ads.name,
 				    ni->file.ads.len, run, data_size + bytes,
 				    NULL, false);
+		if (err)
+			goto out;
 
 		le_b = NULL;
 		attr_b = ni_find_attr(ni, NULL, &le_b, ATTR_DATA,
 				      ni->file.ads.name, ni->file.ads.len, NULL,
 				      &mi_b);
-		if (!attr_b) {
+		if (!attr_b || attr_b->non_res) {
 			err = -EINVAL;
 			goto bad_inode;
 		}
 
-		if (err)
-			goto out;
-
-		if (!attr_b->non_res) {
-			/* Still resident. */
-			char *data = Add2Ptr(attr_b,
-					     le16_to_cpu(attr_b->res.data_off));
-
-			memmove(data + vbo + bytes, data + vbo, data_size - vbo);
-			memset(data + vbo, 0, bytes);
-			goto done;
-		}
-
-		/* Resident file becomes nonresident. */
-		data_size = le64_to_cpu(attr_b->nres.data_size);
-		alloc_size = le64_to_cpu(attr_b->nres.alloc_size);
+		data = resident_data(attr_b) + vbo;
+		memmove(data + bytes, data, data_size - vbo);
+		memset(data, 0, bytes);
+		if (vbo <= ni->i_valid)
+			ni->i_valid += bytes;
+		goto out;
 	}
 
 	/*
@@ -2772,7 +2770,6 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 		attr_b->nres.valid_size = cpu_to_le64(ni->i_valid);
 	mi_b->dirty = true;
 
-done:
 	i_size_write(&ni->vfs_inode, ni->vfs_inode.i_size + bytes);
 	ni->ni_flags |= NI_FLAG_UPDATE_PARENT;
 	mark_inode_dirty(&ni->vfs_inode);
@@ -2862,6 +2859,11 @@ int attr_force_nonresident(struct ntfs_inode *ni)
 	err = attr_make_nonresident(ni, attr, le, mi, &ni->file.run, &attr,
 				    NULL);
 	up_write(&ni->file.run_lock);
+	if (!err) {
+		inode_set_bytes(&ni->vfs_inode, attr_ondisk_size(attr));
+		ni->ni_flags |= NI_FLAG_UPDATE_PARENT;
+		mark_inode_dirty(&ni->vfs_inode);
+	}
 
 	return err;
 }

@@ -7,6 +7,7 @@
 
 #include <linux/blkdev.h>
 #include <linux/fs.h>
+#include <linux/limits.h>
 #include <linux/overflow.h>
 #include <linux/random.h>
 #include <linux/slab.h>
@@ -255,6 +256,9 @@ struct LFS_RECORD_HDR {
 };
 
 #define LOG_RECORD_MULTI_PAGE cpu_to_le16(1)
+/* Optimization of zero filled buffers. */
+#define LOG_RECORD_ZERO_REDO  cpu_to_le16(2)
+#define LOG_RECORD_ZERO_UNDO  cpu_to_le16(4)
 
 static_assert(sizeof(struct LFS_RECORD_HDR) == 0x30);
 
@@ -296,7 +300,6 @@ static_assert(offsetof(struct RECORD_PAGE_HDR, file_off) == 0x3c);
 #define INITIAL_NUMBER_TRANSACTIONS 5
 
 enum NTFS_LOG_OPERATION {
-
 	Noop = 0x00,
 	CompensationLogRecord = 0x01,
 	InitializeFileRecordSegment = 0x02,
@@ -332,27 +335,92 @@ enum NTFS_LOG_OPERATION {
 	TransactionTableDump = 0x20,
 	UpdateRecordDataRoot = 0x21,
 	UpdateRecordDataAllocation = 0x22,
-
-	UpdateRelativeDataInIndex =
-		0x23, // NtOfsRestartUpdateRelativeDataInIndex
+	UpdateRelativeDataInIndex = 0x23,
 	UpdateRelativeDataInIndex2 = 0x24,
 	ZeroEndOfFileRecord = 0x25,
+	LogOperationLast = 0x26,
 };
 
-/*
- * Array for log records which require a target attribute.
- * A true indicates that the corresponding restart operation
- * requires a target attribute.
- */
-static const u8 AttributeRequired[] = {
-	0xFC, 0xFB, 0xFF, 0x10, 0x06,
-};
 
-static inline bool is_target_required(u16 op)
+static inline bool is_target_required(enum NTFS_LOG_OPERATION op)
 {
-	bool ret = op <= UpdateRecordDataAllocation &&
-		   (AttributeRequired[op >> 3] >> (op & 7) & 1);
-	return ret;
+	switch (op) {
+	case InitializeFileRecordSegment:
+	case DeallocateFileRecordSegment:
+	case WriteEndOfFileRecordSegment:
+	case CreateAttribute:
+	case DeleteAttribute:
+	case UpdateResidentValue:
+	case UpdateNonresidentValue:
+	case UpdateMappingPairs:
+	case SetNewAttributeSizes:
+	case AddIndexEntryRoot:
+	case DeleteIndexEntryRoot:
+	case AddIndexEntryAllocation:
+	case DeleteIndexEntryAllocation:
+	case WriteEndOfIndexBuffer:
+	case SetIndexEntryVcnRoot:
+	case SetIndexEntryVcnAllocation:
+	case UpdateFileNameRoot:
+	case UpdateFileNameAllocation:
+	case SetBitsInNonresidentBitMap:
+	case ClearBitsInNonresidentBitMap:
+	case HotFix:
+	case OpenNonresidentAttribute:
+	case UpdateRecordDataRoot:
+	case UpdateRecordDataAllocation:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static inline bool is_buf_required(enum NTFS_LOG_OPERATION op)
+{
+	switch (op) {
+	case InitializeFileRecordSegment:
+	case WriteEndOfFileRecordSegment:
+	case CreateAttribute:
+	case UpdateMappingPairs:
+	case SetNewAttributeSizes:
+	case AddIndexEntryRoot:
+	case AddIndexEntryAllocation:
+	case WriteEndOfIndexBuffer:
+	case SetIndexEntryVcnRoot:
+	case SetIndexEntryVcnAllocation:
+	case UpdateFileNameRoot:
+	case UpdateFileNameAllocation:
+	case SetBitsInNonresidentBitMap:
+	case ClearBitsInNonresidentBitMap:
+	case OpenNonresidentAttribute:
+	case OpenAttributeTableDump:
+	case AttributeNamesDump:
+	case DirtyPageTableDump:
+	case TransactionTableDump:
+	case UpdateRecordDataRoot:
+	case UpdateRecordDataAllocation:
+	case UpdateRelativeDataInIndex:
+	case UpdateRelativeDataInIndex2:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static inline bool is_len_required(enum NTFS_LOG_OPERATION op)
+{
+	switch (op) {
+	case CompensationLogRecord:
+	case WriteEndOfFileRecordSegment:
+	case CreateAttribute:
+	case UpdateResidentValue:
+	case UpdateNonresidentValue:
+	case SetNewAttributeSizes:
+	case ZeroEndOfFileRecord:
+		return true;
+	default:
+		return false;
+	}
 }
 
 static inline bool can_skip_action(enum NTFS_LOG_OPERATION op)
@@ -692,13 +760,20 @@ static inline u32 norm_file_page(u32 page_size, u32 *l_size, bool use_default)
 	return page_size;
 }
 
-static bool check_log_rec(const struct LOG_REC_HDR *lr, u32 bytes, u32 tr,
-			  u32 bytes_per_attr_entry)
+static noinline bool check_log_rec(const struct LFS_RECORD_HDR *frh,
+				   const struct LOG_REC_HDR *lr, u32 bytes,
+				   u32 tr, u32 bytes_per_attr_entry)
 {
-	u16 t16;
+	u16 redo_op, undo_op, redo_off, undo_off;
+	/*
+	 * Unfortunately the latest ntfs.sys rejects a lot of journals before 2016.
+	 * Activate 'ntfs_2016_compatible' to replay journals before 2016.
+	 */
+	const int ntfs_2016_compatible = 0;
 
 	if (bytes < sizeof(struct LOG_REC_HDR))
 		return false;
+
 	if (!tr)
 		return false;
 
@@ -706,30 +781,65 @@ static bool check_log_rec(const struct LOG_REC_HDR *lr, u32 bytes, u32 tr,
 	    sizeof(struct TRANSACTION_ENTRY))
 		return false;
 
-	if (le16_to_cpu(lr->redo_off) & 7)
+	redo_op = le16_to_cpu(lr->redo_op);
+	if (redo_op >= LogOperationLast)
 		return false;
 
-	if (le16_to_cpu(lr->undo_off) & 7)
+	undo_op = le16_to_cpu(lr->undo_op);
+	if (undo_op >= LogOperationLast)
 		return false;
 
-	if (lr->target_attr)
-		goto check_lcns;
-
-	if (is_target_required(le16_to_cpu(lr->redo_op)))
+	redo_off = le16_to_cpu(lr->redo_off);
+	if (redo_off & 7)
 		return false;
 
-	if (is_target_required(le16_to_cpu(lr->undo_op)))
+	undo_off = le16_to_cpu(lr->undo_off);
+	if (undo_off & 7)
 		return false;
 
-check_lcns:
-	if (!lr->lcns_follow)
-		goto check_length;
+	if (frh->flags & LOG_RECORD_ZERO_REDO) {
+		if (is_buf_required(redo_op))
+			return false;
 
-	t16 = le16_to_cpu(lr->target_attr);
-	if ((t16 - sizeof(struct RESTART_TABLE)) % bytes_per_attr_entry)
+		if (!is_len_required(redo_op) && lr->redo_len)
+			return false;
+	} else if (le16_to_cpu(lr->redo_len) + redo_off > bytes) {
 		return false;
+	} else if (!ntfs_2016_compatible && !is_len_required(redo_op) &&
+		   !lr->redo_len) {
+		return false;
+	}
 
-check_length:
+	if (frh->flags & LOG_RECORD_ZERO_UNDO) {
+		if (is_buf_required(undo_op))
+			return false;
+
+		if (!is_len_required(undo_op) && lr->undo_len)
+			return false;
+	} else if (undo_op != CompensationLogRecord) {
+		if (le16_to_cpu(lr->undo_len) + undo_off > bytes)
+			return false;
+
+		if (!ntfs_2016_compatible && !is_len_required(undo_op) &&
+		    !lr->undo_len) {
+			return false;
+		}
+	}
+
+	if (!lr->target_attr) {
+		if (is_target_required(redo_op))
+			return false;
+
+		if (is_target_required(undo_op))
+			return false;
+	} else if (redo_op != ForgetTransaction) {
+		if ((le16_to_cpu(lr->target_attr) -
+		     sizeof(struct RESTART_TABLE)) %
+		    bytes_per_attr_entry) {
+			return false;
+		}
+	}
+
 	if (bytes < lrh_length(lr))
 		return false;
 
@@ -747,12 +857,14 @@ static bool check_rstbl(const struct RESTART_TABLE *rt, size_t bytes)
 
 	ts = rsize * ne + sizeof(struct RESTART_TABLE);
 
-	if (!rsize || rsize > bytes ||
+	if (rsize < sizeof(__le32) || rsize > bytes ||
 	    rsize + sizeof(struct RESTART_TABLE) > bytes || bytes < ts ||
 	    le16_to_cpu(rt->total) > ne || ff > ts - sizeof(__le32) ||
 	    lf > ts - sizeof(__le32) ||
-	    (ff && ff < sizeof(struct RESTART_TABLE)) ||
-	    (lf && lf < sizeof(struct RESTART_TABLE))) {
+	    (ff && (ff < sizeof(struct RESTART_TABLE) ||
+		     (ff - sizeof(struct RESTART_TABLE)) % rsize)) ||
+	    (lf && (lf < sizeof(struct RESTART_TABLE) ||
+		     (lf - sizeof(struct RESTART_TABLE)) % rsize))) {
 		return false;
 	}
 
@@ -2692,6 +2804,8 @@ bool check_index_header(const struct INDEX_HDR *hdr, size_t bytes)
 			return false;
 
 		de_off += esize;
+		if (size_add(de_off, min_de) > used)
+			return false;
 	}
 
 	return true;
@@ -2775,6 +2889,9 @@ static inline bool check_attr(const struct MFT_REC *rec,
 		break;
 
 	case 1:
+		if (asize < SIZEOF_NONRESIDENT)
+			return false;
+
 		dsize = le64_to_cpu(attr->nres.data_size);
 		svcn = le64_to_cpu(attr->nres.svcn);
 		evcn = le64_to_cpu(attr->nres.evcn);
@@ -2953,10 +3070,13 @@ static inline bool check_if_root_index(const struct ATTRIB *attr,
 	u32 o = PtrOffset(attr, hdr) + de_off;
 	const struct NTFS_DE *e = Add2Ptr(hdr, de_off);
 	u32 asize = le32_to_cpu(attr->size);
+	u32 used = le32_to_cpu(hdr->used);
+	bool has_subnode = hdr_has_subnode(hdr);
+	u32 min_de = has_subnode ? sizeof(struct NTFS_DE) + sizeof(u64)
+				: sizeof(struct NTFS_DE);
+	u16 esize;
 
 	while (o < ao) {
-		u16 esize;
-
 		if (o >= asize)
 			break;
 
@@ -2964,11 +3084,24 @@ static inline bool check_if_root_index(const struct ATTRIB *attr,
 		if (!esize)
 			break;
 
+		if (de_is_last(e))
+			break;
+
 		o += esize;
+		de_off += esize;
 		e = Add2Ptr(e, esize);
 	}
 
-	return o == ao;
+	if (o != ao)
+		return false;
+
+	/* Validate the target entry itself. */
+	esize = le16_to_cpu(e->size);
+	if (!IS_ALIGNED(esize, 8) || esize < min_de ||
+	    size_add(de_off, esize) > used)
+		return false;
+
+	return true;
 }
 
 static inline bool check_if_alloc_index(const struct INDEX_HDR *hdr,
@@ -2978,10 +3111,12 @@ static inline bool check_if_alloc_index(const struct INDEX_HDR *hdr,
 	u32 o = offsetof(struct INDEX_BUFFER, ihdr) + de_off;
 	const struct NTFS_DE *e = Add2Ptr(hdr, de_off);
 	u32 used = le32_to_cpu(hdr->used);
+	bool has_subnode = hdr_has_subnode(hdr);
+	u32 min_de = has_subnode ? sizeof(struct NTFS_DE) + sizeof(u64)
+				: sizeof(struct NTFS_DE);
+	u16 esize;
 
 	while (o < attr_off) {
-		u16 esize;
-
 		if (de_off >= used)
 			break;
 
@@ -2989,12 +3124,53 @@ static inline bool check_if_alloc_index(const struct INDEX_HDR *hdr,
 		if (!esize)
 			break;
 
+		if (de_is_last(e))
+			break;
+
 		o += esize;
 		de_off += esize;
 		e = Add2Ptr(e, esize);
 	}
 
-	return o == attr_off;
+	if (o != attr_off)
+		return false;
+
+	/* Validate the target entry itself. */
+	esize = le16_to_cpu(e->size);
+	if (!IS_ALIGNED(esize, 8) || esize < min_de ||
+	    size_add(de_off, esize) > used)
+		return false;
+
+	return true;
+}
+
+static inline bool calc_log_buffer_size(u32 min_bytes, u64 data_bytes, u16 roff,
+					bool align, u32 *bytes)
+{
+	u64 bytes64 = min_bytes ? min_bytes : data_bytes;
+
+	if (check_add_overflow(bytes64, (u64)roff, &bytes64))
+		return false;
+
+	if (align) {
+		if (check_add_overflow(bytes64, 511ULL, &bytes64))
+			return false;
+		bytes64 &= ~511ULL;
+	}
+
+	if (bytes64 > U32_MAX)
+		return false;
+
+	*bytes = bytes64;
+	return true;
+}
+
+static inline bool check_if_bitmap_range(u64 bytes, u32 off, u32 bits)
+{
+	u64 rounded_end = (u64)off + bits + 7;
+
+	return bits <= S32_MAX && rounded_end <= U32_MAX &&
+	       rounded_end / 8 <= bytes;
 }
 
 static inline void change_attr_size(struct MFT_REC *rec, struct ATTRIB *attr,
@@ -3144,12 +3320,14 @@ static int do_action(struct ntfs_log *log, struct OPEN_ATTR_ENRTY *oe,
 	u16 roff = le16_to_cpu(lrh->record_off);
 	u16 aoff = le16_to_cpu(lrh->attr_off);
 	u64 lco = 0;
+	u64 data_bytes = 0;
 	u64 cbo = (u64)le16_to_cpu(lrh->cluster_off) << SECTOR_SHIFT;
 	u64 tvo = le64_to_cpu(lrh->target_vcn) << sbi->cluster_bits;
 	u64 vbo = cbo + tvo;
 	void *buffer_le = NULL;
 	u32 bytes = 0;
 	bool a_dirty = false;
+	void *dst;
 	u16 data_off;
 
 	oa = oe->ptr;
@@ -3255,6 +3433,10 @@ skip_load_parent:
 		attr = oa->attr;
 		bytes = UpdateNonresidentValue == op ? dlen : 0;
 		lco = (u64)le16_to_cpu(lrh->lcns_follow) << sbi->cluster_bits;
+		if (lco < cbo)
+			goto dirty_vol;
+
+		data_bytes = lco - cbo;
 
 		if (attr->type == ATTR_ALLOC) {
 			t32 = le32_to_cpu(oe->bytes_per_index);
@@ -3262,12 +3444,9 @@ skip_load_parent:
 				bytes = t32;
 		}
 
-		if (!bytes)
-			bytes = lco - cbo;
-
-		bytes += roff;
-		if (attr->type == ATTR_ALLOC)
-			bytes = (bytes + 511) & ~511; // align
+		if (!calc_log_buffer_size(bytes, data_bytes, roff,
+					  attr->type == ATTR_ALLOC, &bytes))
+			goto dirty_vol;
 
 		buffer_le = kmalloc(bytes, GFP_NOFS);
 		if (!buffer_le)
@@ -3292,7 +3471,12 @@ skip_load_parent:
 		if (roff + dlen > record_size)
 			goto dirty_vol;
 
-		memcpy(Add2Ptr(rec, roff), data, dlen);
+		dst = Add2Ptr(rec, roff);
+		if (data)
+			memcpy(dst, data, dlen);
+		else
+			memset(dst, 0, dlen);
+
 		mi->dirty = true;
 		break;
 
@@ -3323,10 +3507,10 @@ skip_load_parent:
 		 * by the log record length, not by the MFT record.  Refuse an
 		 * attribute that does not fit, as mi_insert_attr() does.
 		 */
-		if (!check_if_attr(rec, lrh) || dlen < SIZEOF_RESIDENT ||
+		if (!check_if_attr(rec, lrh) || asize < SIZEOF_RESIDENT ||
 		    !IS_ALIGNED(asize, 8) ||
 		    Add2Ptr(attr2, asize) > Add2Ptr(lrh, rec_len) ||
-		    dlen > record_size - used || asize > record_size - used) {
+		    asize > record_size - used) {
 			goto dirty_vol;
 		}
 
@@ -3408,7 +3592,11 @@ skip_load_parent:
 			goto dirty_vol;
 
 		if (nsize < asize) {
-			memmove(Add2Ptr(attr, aoff), data, dlen);
+			dst = Add2Ptr(attr, aoff);
+			if (data)
+				memmove(dst, data, dlen);
+			else
+				memset(dst, 0, dlen);
 			data = NULL; // To skip below memmove().
 		}
 
@@ -3448,7 +3636,11 @@ move_data:
 			used - le16_to_cpu(lrh->record_off) - asize);
 		rec->used = cpu_to_le32(used + nsize - asize);
 		attr->size = cpu_to_le32(nsize);
-		memmove(Add2Ptr(attr, aoff), data, dlen);
+		dst = Add2Ptr(attr, aoff);
+		if (data)
+			memmove(dst, data, dlen);
+		else
+			memset(dst, 0, dlen);
 
 		if (run_get_highest_vcn(le64_to_cpu(attr->nres.svcn),
 					attr_run(attr),
@@ -3488,12 +3680,19 @@ move_data:
 	case AddIndexEntryRoot:
 		e = (struct NTFS_DE *)data;
 		esize = le16_to_cpu(e->size);
+
+		/*
+		 * check_if_index_root() is what validates lrh->record_off, so
+		 * it has to run before attr is dereferenced.
+		 */
+		if (!check_if_index_root(rec, lrh))
+			goto dirty_vol;
+
 		root = resident_data(attr);
 		hdr = &root->ihdr;
 		used = le32_to_cpu(hdr->used);
 
-		if (!check_if_index_root(rec, lrh) ||
-		    !check_if_root_index(attr, hdr, lrh) ||
+		if (!check_if_root_index(attr, hdr, lrh) ||
 		    Add2Ptr(data, esize) > Add2Ptr(lrh, rec_len) ||
 		    esize > le32_to_cpu(rec->total) - le32_to_cpu(rec->used)) {
 			goto dirty_vol;
@@ -3515,14 +3714,15 @@ move_data:
 		break;
 
 	case DeleteIndexEntryRoot:
+		if (!check_if_index_root(rec, lrh))
+			goto dirty_vol;
+
 		root = resident_data(attr);
 		hdr = &root->ihdr;
 		used = le32_to_cpu(hdr->used);
 
-		if (!check_if_index_root(rec, lrh) ||
-		    !check_if_root_index(attr, hdr, lrh)) {
+		if (!check_if_root_index(attr, hdr, lrh))
 			goto dirty_vol;
-		}
 
 		e1 = Add2Ptr(attr, le16_to_cpu(lrh->attr_off));
 		esize = le16_to_cpu(e1->size);
@@ -3543,43 +3743,69 @@ move_data:
 		break;
 
 	case SetIndexEntryVcnRoot:
+		if (!check_if_index_root(rec, lrh))
+			goto dirty_vol;
+
 		root = resident_data(attr);
 		hdr = &root->ihdr;
 
-		if (!check_if_index_root(rec, lrh) ||
-		    !check_if_root_index(attr, hdr, lrh)) {
-			goto dirty_vol;
-		}
+		{
+			u32 eoff, de_off;
 
-		e = Add2Ptr(attr, le16_to_cpu(lrh->attr_off));
+			if (!check_if_root_index(attr, hdr, lrh))
+				goto dirty_vol;
+
+			de_off = le32_to_cpu(hdr->de_off);
+			used = le32_to_cpu(hdr->used);
+			if (used < sizeof(*e) || aoff < PtrOffset(attr, hdr))
+				goto dirty_vol;
+
+			eoff = aoff - PtrOffset(attr, hdr);
+			if (eoff < de_off || eoff > used - sizeof(*e))
+				goto dirty_vol;
+
+			e = Add2Ptr(attr, aoff);
+			esize = le16_to_cpu(e->size);
+			if (esize < sizeof(*e) + sizeof(__le64) ||
+			    esize > used || eoff > used - esize ||
+			    !de_has_vcn(e))
+				goto dirty_vol;
+		}
 
 		de_set_vbn_le(e, *(__le64 *)data);
 		mi->dirty = true;
 		break;
 
 	case UpdateFileNameRoot:
+		if (!check_if_index_root(rec, lrh))
+			goto dirty_vol;
+
 		root = resident_data(attr);
 		hdr = &root->ihdr;
 
-		if (!check_if_index_root(rec, lrh) ||
-		    !check_if_root_index(attr, hdr, lrh)) {
+		if (!check_if_root_index(attr, hdr, lrh))
 			goto dirty_vol;
-		}
 
 		e = Add2Ptr(attr, le16_to_cpu(lrh->attr_off));
-		fname = (struct ATTR_FILE_NAME *)(e + 1);
-		memmove(&fname->dup, data, sizeof(fname->dup)); //
+		fname = de_get_fname(e);
+		if (!fname)
+			goto dirty_vol;
+		if (data)
+			memmove(&fname->dup, data, sizeof(fname->dup));
+		else
+			memset(&fname->dup, 0, sizeof(fname->dup));
 		mi->dirty = true;
 		break;
 
 	case UpdateRecordDataRoot:
+		if (!check_if_index_root(rec, lrh))
+			goto dirty_vol;
+
 		root = resident_data(attr);
 		hdr = &root->ihdr;
 
-		if (!check_if_index_root(rec, lrh) ||
-		    !check_if_root_index(attr, hdr, lrh)) {
+		if (!check_if_root_index(attr, hdr, lrh))
 			goto dirty_vol;
-		}
 
 		e = Add2Ptr(attr, le16_to_cpu(lrh->attr_off));
 
@@ -3594,7 +3820,11 @@ move_data:
 		    le16_to_cpu(e->view.data_off) + dlen > le16_to_cpu(e->size))
 			goto dirty_vol;
 
-		memmove(Add2Ptr(e, le16_to_cpu(e->view.data_off)), data, dlen);
+		dst = Add2Ptr(e, le16_to_cpu(e->view.data_off));
+		if (data)
+			memmove(dst, data, dlen);
+		else
+			memset(dst, 0, dlen);
 
 		mi->dirty = true;
 		break;
@@ -3611,7 +3841,11 @@ move_data:
 		if (lco < cbo + roff + dlen)
 			goto dirty_vol;
 
-		memcpy(Add2Ptr(buffer_le, roff), data, dlen);
+		dst = Add2Ptr(buffer_le, roff);
+		if (data)
+			memcpy(dst, data, dlen);
+		else
+			memset(dst, 0, dlen);
 
 		a_dirty = true;
 		if (attr->type == ATTR_ALLOC)
@@ -3632,7 +3866,7 @@ move_data:
 
 		used = le32_to_cpu(hdr->used);
 
-		if (!check_index_buffer(ib, bytes) ||
+		if (!check_index_buffer(ib, bytes - roff) ||
 		    !check_if_alloc_index(hdr, aoff) ||
 		    Add2Ptr(e, esize) > Add2Ptr(lrh, rec_len) ||
 		    used + esize > le32_to_cpu(hdr->total)) {
@@ -3647,25 +3881,25 @@ move_data:
 
 		a_dirty = true;
 
-		ntfs_fix_pre_write(&ib->rhdr, bytes);
+		ntfs_fix_pre_write(&ib->rhdr, bytes - roff);
 		break;
 
 	case DeleteIndexEntryAllocation:
 		ib = Add2Ptr(buffer_le, roff);
 		hdr = &ib->ihdr;
 		e = Add2Ptr(ib, aoff);
-		esize = le16_to_cpu(e->size);
 
 		if (is_baad(&ib->rhdr))
 			goto dirty_vol;
 		if (!check_lsn(&ib->rhdr, rlsn))
 			goto out;
 
-		if (!check_index_buffer(ib, bytes) ||
+		if (!check_index_buffer(ib, bytes - roff) ||
 		    !check_if_alloc_index(hdr, aoff)) {
 			goto dirty_vol;
 		}
 
+		esize = le16_to_cpu(e->size);
 		e1 = Add2Ptr(e, esize);
 		used = le32_to_cpu(hdr->used);
 
@@ -3690,7 +3924,7 @@ move_data:
 
 		a_dirty = true;
 
-		ntfs_fix_pre_write(&ib->rhdr, bytes);
+		ntfs_fix_pre_write(&ib->rhdr, bytes - roff);
 		break;
 
 	case WriteEndOfIndexBuffer:
@@ -3702,7 +3936,7 @@ move_data:
 			goto dirty_vol;
 		if (!check_lsn(&ib->rhdr, rlsn))
 			goto out;
-		if (!check_index_buffer(ib, bytes) ||
+		if (!check_index_buffer(ib, bytes - roff) ||
 		    !check_if_alloc_index(hdr, aoff) ||
 		    aoff + dlen > offsetof(struct INDEX_BUFFER, ihdr) +
 					  le32_to_cpu(hdr->total)) {
@@ -3710,10 +3944,13 @@ move_data:
 		}
 
 		hdr->used = cpu_to_le32(dlen + PtrOffset(hdr, e));
-		memmove(e, data, dlen);
+		if (data)
+			memmove(e, data, dlen);
+		else
+			memset(e, 0, dlen);
 
 		a_dirty = true;
-		ntfs_fix_pre_write(&ib->rhdr, bytes);
+		ntfs_fix_pre_write(&ib->rhdr, bytes - roff);
 		break;
 
 	case SetIndexEntryVcnAllocation:
@@ -3726,7 +3963,7 @@ move_data:
 
 		if (!check_lsn(&ib->rhdr, rlsn))
 			goto out;
-		if (!check_index_buffer(ib, bytes) ||
+		if (!check_index_buffer(ib, bytes - roff) ||
 		    !check_if_alloc_index(hdr, aoff)) {
 			goto dirty_vol;
 		}
@@ -3734,7 +3971,7 @@ move_data:
 		de_set_vbn_le(e, *(__le64 *)data);
 
 		a_dirty = true;
-		ntfs_fix_pre_write(&ib->rhdr, bytes);
+		ntfs_fix_pre_write(&ib->rhdr, bytes - roff);
 		break;
 
 	case UpdateFileNameAllocation:
@@ -3747,26 +3984,37 @@ move_data:
 
 		if (!check_lsn(&ib->rhdr, rlsn))
 			goto out;
-		if (!check_index_buffer(ib, bytes) ||
-		    !check_if_alloc_index(hdr, aoff)) {
+
+		if (!check_index_buffer(ib, bytes - roff) ||
+		    !check_if_alloc_index(hdr, aoff) || roff > bytes ||
+		    aoff > bytes - roff ||
+		    sizeof(*e) + offsetof(struct ATTR_FILE_NAME, dup) +
+				    sizeof(fname->dup) >
+			    bytes - roff - aoff ||
+		    le16_to_cpu(e->size) <
+			    sizeof(*e) + offsetof(struct ATTR_FILE_NAME, dup) +
+				    sizeof(fname->dup)) {
 			goto dirty_vol;
 		}
 
-		fname = (struct ATTR_FILE_NAME *)(e + 1);
-		memmove(&fname->dup, data, sizeof(fname->dup));
+		fname = de_get_fname(e);
+		if (!fname)
+			goto dirty_vol;
+		if (data)
+			memmove(&fname->dup, data, sizeof(fname->dup));
+		else
+			memset(&fname->dup, 0, sizeof(fname->dup));
 
 		a_dirty = true;
-		ntfs_fix_pre_write(&ib->rhdr, bytes);
+		ntfs_fix_pre_write(&ib->rhdr, bytes - roff);
 		break;
 
 	case SetBitsInNonresidentBitMap:
 		off = le32_to_cpu(((struct BITMAP_RANGE *)data)->bitmap_off);
 		bits = le32_to_cpu(((struct BITMAP_RANGE *)data)->bits);
 
-		if (cbo + (off + 7) / 8 > lco ||
-		    cbo + ((off + bits + 7) / 8) > lco) {
+		if (!check_if_bitmap_range(data_bytes, off, bits))
 			goto dirty_vol;
-		}
 
 		ntfs_bitmap_set_le(Add2Ptr(buffer_le, roff), off, bits);
 		a_dirty = true;
@@ -3776,10 +4024,8 @@ move_data:
 		off = le32_to_cpu(((struct BITMAP_RANGE *)data)->bitmap_off);
 		bits = le32_to_cpu(((struct BITMAP_RANGE *)data)->bits);
 
-		if (cbo + (off + 7) / 8 > lco ||
-		    cbo + ((off + bits + 7) / 8) > lco) {
+		if (!check_if_bitmap_range(data_bytes, off, bits))
 			goto dirty_vol;
-		}
 
 		ntfs_bitmap_clear_le(Add2Ptr(buffer_le, roff), off, bits);
 		a_dirty = true;
@@ -3795,7 +4041,7 @@ move_data:
 
 		if (!check_lsn(&ib->rhdr, rlsn))
 			goto out;
-		if (!check_index_buffer(ib, bytes) ||
+		if (!check_index_buffer(ib, bytes - roff) ||
 		    !check_if_alloc_index(hdr, aoff)) {
 			goto dirty_vol;
 		}
@@ -3805,10 +4051,14 @@ move_data:
 		    le16_to_cpu(e->view.data_off) + dlen > le16_to_cpu(e->size))
 			goto dirty_vol;
 
-		memmove(Add2Ptr(e, le16_to_cpu(e->view.data_off)), data, dlen);
+		dst = Add2Ptr(e, le16_to_cpu(e->view.data_off));
+		if (data)
+			memmove(dst, data, dlen);
+		else
+			memset(dst, 0, dlen);
 
 		a_dirty = true;
-		ntfs_fix_pre_write(&ib->rhdr, bytes);
+		ntfs_fix_pre_write(&ib->rhdr, bytes - roff);
 		break;
 
 	default:
@@ -4283,7 +4533,7 @@ process_log:
 	frh = lcb->lrh;
 	rec_len = le32_to_cpu(frh->client_data_len);
 
-	if (!check_log_rec(lrh, rec_len, le32_to_cpu(frh->transact_id),
+	if (!check_log_rec(frh, lrh, rec_len, le32_to_cpu(frh->transact_id),
 			   bytes_per_attr_entry)) {
 		err = -EINVAL;
 		goto out;
@@ -4323,7 +4573,7 @@ check_dirty_page_table:
 	frh = lcb->lrh;
 	rec_len = le32_to_cpu(frh->client_data_len);
 
-	if (!check_log_rec(lrh, rec_len, le32_to_cpu(frh->transact_id),
+	if (!check_log_rec(frh, lrh, rec_len, le32_to_cpu(frh->transact_id),
 			   bytes_per_attr_entry)) {
 		err = -EINVAL;
 		goto out;
@@ -4418,7 +4668,7 @@ check_attribute_names:
 	frh = lcb->lrh;
 	rec_len = le32_to_cpu(frh->client_data_len);
 
-	if (!check_log_rec(lrh, rec_len, le32_to_cpu(frh->transact_id),
+	if (!check_log_rec(frh, lrh, rec_len, le32_to_cpu(frh->transact_id),
 			   bytes_per_attr_entry)) {
 		err = -EINVAL;
 		goto out;
@@ -4450,7 +4700,7 @@ check_attr_table:
 	frh = lcb->lrh;
 	rec_len = le32_to_cpu(frh->client_data_len);
 
-	if (!check_log_rec(lrh, rec_len, le32_to_cpu(frh->transact_id),
+	if (!check_log_rec(frh, lrh, rec_len, le32_to_cpu(frh->transact_id),
 			   bytes_per_attr_entry)) {
 		err = -EINVAL;
 		goto out;
@@ -4461,7 +4711,8 @@ check_attr_table:
 	rt = Add2Ptr(lrh, t16);
 	oatbl_bytes = rec_len - t16;
 
-	if (!check_rstbl(rt, oatbl_bytes)) {
+	if (le16_to_cpu(rt->size) < bytes_per_attr_entry ||
+	    !check_rstbl(rt, oatbl_bytes)) {
 		err = -EINVAL;
 		goto out;
 	}
@@ -4492,6 +4743,7 @@ check_attr_table:
 		}
 
 		oe->is_attr_name = 0;
+		oe->name_len = 0;
 		oe->ptr = NULL;
 	}
 
@@ -4577,7 +4829,8 @@ next_log_record_analyze:
 	rec_len = le32_to_cpu(frh->client_data_len);
 	lrh = lcb->log_rec;
 
-	if (!check_log_rec(lrh, rec_len, transact_id, bytes_per_attr_entry)) {
+	if (!check_log_rec(frh, lrh, rec_len, transact_id,
+			   bytes_per_attr_entry)) {
 		err = -EINVAL;
 		goto out;
 	}
@@ -4809,6 +5062,7 @@ copy_lcns:
 		} else {
 			oe->ptr = NULL;
 			oe->is_attr_name = 0;
+			oe->name_len = 0;
 		}
 
 		goto next_log_record_analyze;
@@ -5080,7 +5334,8 @@ do_action_next:
 	rec_len = le32_to_cpu(frh->client_data_len);
 	lrh = lcb->log_rec;
 
-	if (!check_log_rec(lrh, rec_len, transact_id, bytes_per_attr_entry)) {
+	if (!check_log_rec(frh, lrh, rec_len, transact_id,
+			   bytes_per_attr_entry)) {
 		err = -EINVAL;
 		goto out;
 	}
@@ -5131,7 +5386,9 @@ find_dirty_page:
 	}
 
 	/* Point to the Redo data and get its length. */
-	data = Add2Ptr(lrh, le16_to_cpu(lrh->redo_off));
+	data = (frh->flags & LOG_RECORD_ZERO_REDO) ?
+		       NULL :
+		       Add2Ptr(lrh, le16_to_cpu(lrh->redo_off));
 	dlen = le16_to_cpu(lrh->redo_len);
 
 	/* Shorten length by any Lcns which were deleted. */
@@ -5240,7 +5497,8 @@ undo_action_next:
 	transact_id = le32_to_cpu(frh->transact_id);
 	rec_len = le32_to_cpu(frh->client_data_len);
 
-	if (!check_log_rec(lrh, rec_len, transact_id, bytes_per_attr_entry)) {
+	if (!check_log_rec(frh, lrh, rec_len, transact_id,
+			   bytes_per_attr_entry)) {
 		err = -EINVAL;
 		goto out;
 	}
@@ -5290,7 +5548,9 @@ add_allocated_vcns:
 		goto read_next_log_undo_action;
 
 	/* Point to the Redo data and get its length. */
-	data = Add2Ptr(lrh, le16_to_cpu(lrh->undo_off));
+	data = (frh->flags & LOG_RECORD_ZERO_UNDO) ?
+		       NULL :
+		       Add2Ptr(lrh, le16_to_cpu(lrh->undo_off));
 	dlen = le16_to_cpu(lrh->undo_len);
 
 	/* It is time to apply the undo action. */

@@ -132,6 +132,15 @@ this table marked with no it means default is without **no**.
        rather than allocating as each write is issued. This lets the
        driver allocate larger contiguous runs and reduces fragmentation.
 
+   * - permissions
+     - Trust the WSL metadata stored in \$LXUID, \$LXGID, \$LXMOD and \$LXDEV.
+       This includes the owner, setuid, setgid, the sticky bit and device
+       nodes. Without this option the driver still applies the stored owner
+       and the rwx bits, but it keeps the file type it read from the MFT and
+       drops setuid, setgid, the sticky bit and device nodes. Mount a volume
+       with this option only when you trust it, for example a WSL disk that
+       legitimately contains setuid binaries.
+
 Todo list
 =========
 - Full journaling support over JBD. Currently journal replaying is supported

@@ -63,7 +63,7 @@ static bool ntfs_should_use_dio(struct kiocb *iocb, struct iov_iter *iter)
 static int ntfs_ioctl_fitrim(struct ntfs_sb_info *sbi, unsigned long arg)
 {
 	struct fstrim_range __user *user_range;
-	struct fstrim_range range;
+	struct fstrim_range range = {};
 	struct block_device *dev;
 	int err;
 
@@ -275,6 +275,10 @@ int ntfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
 	if (unlikely(is_bad_ni(ni)))
 		return -EINVAL;
 
+	/* Step 1: get the default stat. */
+	generic_fillattr(idmap, request_mask, inode, stat);
+
+	/* Step 2: correct stat. */
 	stat->result_mask |= STATX_BTIME;
 	stat->btime = ni->i_crtime;
 	stat->blksize = ni->mi.sbi->cluster_size; /* 512, 1K, ..., 2M */
@@ -288,16 +292,17 @@ int ntfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
 	if (ni->nodump)
 		stat->attributes |= STATX_ATTR_NODUMP;
 
-	if (is_compressed(ni))
+	if (is_compressed(ni)) {
+		/* 16 clusters per compressed frame. */
 		stat->attributes |= STATX_ATTR_COMPRESSED;
+		stat->blksize <<= NTFS_LZNT_CUNIT;
+	}
 
 	if (is_encrypted(ni))
 		stat->attributes |= STATX_ATTR_ENCRYPTED;
 
 	stat->attributes_mask |= STATX_ATTR_COMPRESSED | STATX_ATTR_ENCRYPTED |
-				 STATX_ATTR_IMMUTABLE | STATX_ATTR_APPEND;
-
-	generic_fillattr(idmap, request_mask, inode, stat);
+				 STATX_ATTR_IMMUTABLE | STATX_ATTR_APPEND | STATX_ATTR_NODUMP;
 
 	return 0;
 }
@@ -431,6 +436,7 @@ static int ntfs_file_mmap_prepare(struct vm_area_desc *desc)
 			bool new;
 
 			for (; vcn < end; vcn += len) {
+				/* zero new clusters. */
 				err = attr_data_get_block(ni, vcn, 1, &lcn,
 							  &len, &new, true,
 							  NULL, false);
@@ -621,6 +627,23 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
 		ni_lock(ni);
 		err = attr_insert_range(ni, vbo, len);
 		ni_unlock(ni);
+		if (err == E_NTFS_NONRESIDENT) {
+			ni_lock(ni);
+			err = attr_force_nonresident(ni);
+			ni_unlock(ni);
+			if (err)
+				goto out;
+
+			err = filemap_write_and_wait_range(mapping, vbo_down,
+							   LLONG_MAX);
+			if (err)
+				goto out;
+			truncate_pagecache(inode, vbo_down);
+
+			ni_lock(ni);
+			err = attr_insert_range(ni, vbo, len);
+			ni_unlock(ni);
+		}
 		if (err)
 			goto out;
 	} else {
@@ -636,18 +659,6 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
 				goto out;
 		}
 
-		/* generic/213: expected -ENOSPC instead of -EFBIG. */
-		if (!is_supported_holes) {
-			loff_t to_alloc = new_size - inode_get_bytes(inode);
-
-			if (to_alloc > 0 &&
-			    (to_alloc >> cluster_bits) >
-				    wnd_zeroes(&sbi->used.bitmap)) {
-				err = -ENOSPC;
-				goto out;
-			}
-		}
-
 		err = inode_newsize_ok(inode, new_size);
 		if (err)
 			goto out;
@@ -656,7 +667,11 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
 			/*
 			 * Allocate clusters, do not change 'valid' size.
 			 */
-			err = ntfs_set_size(inode, new_size);
+			err = ntfs_set_size(inode, new_size, false);
+			/* generic/213: expected -ENOSPC instead of -EFBIG. */
+			if (!is_supported_holes && -EFBIG == err) {
+				err = -ENOSPC;
+			}
 			if (err)
 				goto out;
 		}
@@ -671,16 +686,37 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
 			 * Allocate and zero new clusters.
 			 */
 			for (; vcn < cend; vcn += clen) {
+				/* zero new clusters. */
 				err = attr_data_get_block(ni, vcn, cend - vcn,
 							  &lcn, &clen, &new,
 							  true, NULL, false);
+				if (err == -ENOSPC && sbi->options->delalloc) {
+					/* 
+					 * xfstest 103: When delalloc is active, 
+					 * the code makes a pessimistic estimate of available space.
+					 */
+					down_write(&ni->file.run_lock);
+					err = ni_allocate_da_blocks_locked(ni);
+					up_write(&ni->file.run_lock);
+					if (!err) {
+						/* Try again without delalloc. */
+						/* TODO: ni->disable_delalloc vs new argument? */
+						ni->disable_delalloc = true;
+						err = attr_data_get_block(
+							ni, vcn, cend - vcn,
+							&lcn, &clen, &new, true,
+							NULL, false);
+						ni->disable_delalloc = false;
+					}
+				}
 				if (err)
 					goto out;
 			}
 		}
 
 		if (mode & FALLOC_FL_KEEP_SIZE) {
-			err = ntfs_set_size(inode, i_size);
+			/* keep allocated. */
+			err = ntfs_set_size(inode, i_size, true);
 			if (err)
 				goto out;
 		}
@@ -741,8 +777,7 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 
 		if (newsize != oldsize) {
 			truncate_setsize(inode, newsize);
-
-			err = ntfs_set_size(inode, newsize);
+			err = ntfs_set_size(inode, newsize, false);
 			if (err) {
 				i_size_write(inode, oldsize);
 				goto out;
@@ -1077,7 +1112,7 @@ static ssize_t ntfs_compress_write(struct kiocb *iocb, struct iov_iter *from)
 			folio = page_folio(pages[ip]);
 			folio_zero_segment(folio, off, PAGE_SIZE);
 			flush_dcache_folio(folio);
-			folio_mark_uptodate(folio);
+			iomap_folio_mark_uptodate(folio);
 		}
 
 		ni_lock(ni);
@@ -1086,7 +1121,7 @@ static ssize_t ntfs_compress_write(struct kiocb *iocb, struct iov_iter *from)
 
 		for (ip = 0; ip < pages_per_frame; ip++) {
 			folio = page_folio(pages[ip]);
-			folio_mark_uptodate(folio);
+			iomap_folio_mark_uptodate(folio);
 			folio_unlock(folio);
 			folio_put(folio);
 		}
@@ -1172,7 +1207,7 @@ static ssize_t ntfs_compress_write(struct kiocb *iocb, struct iov_iter *from)
 		for (ip = 0; ip < pages_per_frame; ip++) {
 			folio = page_folio(pages[ip]);
 			folio_clear_dirty(folio);
-			folio_mark_uptodate(folio);
+			iomap_folio_mark_uptodate(folio);
 			folio_unlock(folio);
 			folio_put(folio);
 		}
@@ -1247,7 +1282,7 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	struct file *file = iocb->ki_filp;
 	struct inode *inode = file_inode(file);
 	struct ntfs_inode *ni = ntfs_i(inode);
-	loff_t vbo, endbyte;
+	loff_t vbo, endbyte, i_valid;
 	ssize_t ret, err;
 
 	trace_ntfs3_file_write_iter(iocb, from);
@@ -1257,6 +1292,7 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			return -EAGAIN;
 		inode_lock(inode);
 	}
+	i_valid = ni->i_valid;
 
 	ret = check_write_restriction(inode);
 	if (ret)
@@ -1292,7 +1328,7 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		 * Normal files: increase file size, allocate space.
 		 * Sparse/Compressed: increase file size. No space allocated.
 		 */
-		ret = ntfs_set_size(inode, endbyte);
+		ret = ntfs_set_size(inode, endbyte, true);
 		if (ret)
 			goto out;
 	}
@@ -1347,7 +1383,7 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 						&ntfs_iomap_folio_ops, NULL);
 		if (err < 0) {
 			ret = err;
-			goto out;
+			goto undo_di;
 		}
 
 		/*
@@ -1363,13 +1399,20 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 						   endbyte);
 		if (err) {
 			ret = err;
-			goto out;
+			goto undo_di;
 		}
 
 		invalidate_mapping_pages(inode->i_mapping, vbo >> PAGE_SHIFT,
 					 endbyte >> PAGE_SHIFT);
 	}
 
+undo_di:
+	if (ret < 0) {
+		/*
+		 * Undo valid size growing (xfstest 252).
+		 */
+		ni->i_valid = iocb->ki_pos > i_valid ? iocb->ki_pos : i_valid;
+	}
 out:
 	inode_unlock(inode);
 
@@ -1425,9 +1468,6 @@ int ntfs_file_open(struct inode *inode, struct file *file)
  */
 static int ntfs_file_release(struct inode *inode, struct file *file)
 {
-	int err;
-	struct ntfs_inode *ni;
-
 	if (!(file->f_mode & FMODE_WRITE) ||
 	    atomic_read(&inode->i_writecount) != 1 ||
 	    inode->i_ino == MFT_REC_MFT) {
@@ -1435,28 +1475,8 @@ static int ntfs_file_release(struct inode *inode, struct file *file)
 	}
 
 	/* Close the last writer on the inode. */
-	ni = ntfs_i(inode);
-
 	/* Allocate delayed blocks (clusters). */
-	err = ni_allocate_da_blocks(ni);
-	if (err)
-		goto out;
-
-	if (ni->mi.sbi->options->prealloc) {
-		ni_lock(ni);
-		down_write(&ni->file.run_lock);
-
-		/* Deallocate preallocated. */
-		err = attr_set_size_ex(ni, ATTR_DATA, ni->file.ads.name,
-				       ni->file.ads.len, &ni->file.run,
-				       inode->i_size, &ni->i_valid, false, NULL,
-				       true);
-
-		up_write(&ni->file.run_lock);
-		ni_unlock(ni);
-	}
-out:
-	return err;
+	return ni_allocate_da_blocks(ntfs_i(inode));
 }
 
 /*
@@ -1471,13 +1491,6 @@ int ntfs_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo,
 	/* Avoid any operation if inode is bad. */
 	if (unlikely(is_bad_ni(ni)))
 		return -EINVAL;
-
-	if (is_compressed(ni)) {
-		/* Unfortunately cp -r incorrectly treats compressed clusters. */
-		ntfs_inode_warn(inode,
-				"fiemap is not supported for compressed file");
-		return -EOPNOTSUPP;
-	}
 
 	if (S_ISDIR(inode->i_mode)) {
 		/* TODO: add support for dirs (ATTR_ALLOC). */
@@ -1496,6 +1509,26 @@ int ntfs_fiemap(struct inode *inode, struct fiemap_extent_info *fieinfo,
 	err = iomap_fiemap(inode, fieinfo, start, len, ntfs_iomap_next);
 
 	inode_unlock_shared(inode);
+
+	/*
+	 * iomap_fiemap does not process FIEMAP_EXTENT_ENCODED.
+	 * Correct extents for compressed files after iomap_fiemap.
+	 */
+	if (!err && fieinfo->fi_extents_mapped && is_compressed(ni)) {
+		u64 lbo;
+		u32 k, fe_flags;
+		struct fiemap_extent __user *fe = fieinfo->fi_extents_start;
+
+		for (k = 0; k < fieinfo->fi_extents_mapped; k++, fe++) {
+			get_user(lbo, &fe->fe_physical);
+			if (lbo == COMPRESSED_LBO) {
+				get_user(fe_flags, &fe->fe_flags);
+				fe_flags |= FIEMAP_EXTENT_ENCODED;
+				put_user(fe_flags, &fe->fe_flags);
+			}
+		}
+	}
+
 	return err;
 }
 

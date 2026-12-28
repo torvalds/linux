@@ -356,19 +356,34 @@ out:
  * ntfs_look_for_free_space - Look for a free space in bitmap.
  */
 int ntfs_look_for_free_space(struct ntfs_sb_info *sbi, CLST lcn, CLST len,
-			     CLST *new_lcn, CLST *new_len,
-			     enum ALLOCATE_OPT opt)
+			     CLST *new_lcn, CLST *new_len, enum ALLOCATE_OPT op,
+			     struct runs_tree *run_da, CLST vcn)
 {
 	int err;
-	CLST alen;
-	struct super_block *sb = sbi->sb;
-	size_t alcn, zlen, zeroes, zlcn, zlen2, ztrim, new_zlen;
+	CLST alen, da, mlen;
+	size_t alcn, zlen, zmin, free, zlcn, new_zlen;
 	struct wnd_bitmap *wnd = &sbi->used.bitmap;
 
 	down_write_nested(&wnd->rw_lock, BITMAP_MUTEX_CLUSTERS);
-	if (opt & ALLOCATE_MFT) {
-		zlen = wnd_zone_len(wnd);
 
+	/*
+	 * da   - reserved for delay allocated clusters
+	 * [zlcn + zlen) - reserved for zone (MFT extend)
+	 * free - total number of free clusters
+	 * zmin - minimum zone for mft
+	 * mlen - approximate mft records to store 'da' clusters
+	 */
+	da = (op & ALLOCATE_USE_DA) ? 0 : ntfs_get_da(sbi);
+	zlcn = wnd_zone_bit(wnd);
+	zlen = wnd_zone_len(wnd);
+	free = wnd_zeroes(wnd);
+
+	if (free <= da) {
+		err = -ENOSPC;
+		goto up_write;
+	}
+
+	if (op & ALLOCATE_MFT) {
 		if (!zlen) {
 			err = ntfs_refresh_zone(sbi);
 			if (err)
@@ -377,24 +392,101 @@ int ntfs_look_for_free_space(struct ntfs_sb_info *sbi, CLST lcn, CLST len,
 			zlen = wnd_zone_len(wnd);
 		}
 
-		if (!zlen) {
+		/* Maximum free space to return. */
+		free -= da;
+		alen = min_t(CLST, len, min(free, zlen));
+		if (!alen) {
 			ntfs_err(sbi->sb, "no free space to extend mft");
 			err = -ENOSPC;
 			goto up_write;
 		}
 
-		lcn = wnd_zone_bit(wnd);
-		alen = min_t(CLST, len, zlen);
+		zlcn = wnd_zone_bit(wnd);
+		wnd_zone_set(wnd, zlcn + alen, zlen - alen);
 
-		wnd_zone_set(wnd, lcn + alen, zlen - alen);
-
-		err = wnd_set_used(wnd, lcn, alen);
-		if (err)
+		err = wnd_set_used(wnd, zlcn, alen);
+		if (err) {
+			/* undo previous wnd_zone_set. */
+			wnd_zone_set(wnd, zlcn, zlen);
 			goto up_write;
+		}
 
-		alcn = lcn;
+		alcn = zlcn;
 		goto space_found;
 	}
+
+	if (op & ALLOCATE_USE_DA) {
+		da = 0;
+		zmin = 0;
+		mlen = 0;
+	} else {
+		/* Maximum free space to return. */
+		free -= da;
+
+		/*
+		 * When delalloc is active then keep in mind some reserved space.
+		 * The worst case: 1 mft record per each ~500 clusters.
+		 * Assume 1 mft record per each 512 clusters
+		 */
+		mlen = da >> 9;
+		zmin = bytes_to_cluster(sbi, mlen << sbi->record_bits);
+
+		if (free <= zmin) {
+			err = -ENOSPC;
+			goto up_write;
+		}
+
+		free -= zmin;
+	}
+
+	if (op & ALLOCATE_ESTIMATE) {
+		/* Estimate if it is possible to allocate len (==1) clusters and 1 mft. */
+		alen = bytes_to_cluster(sbi, (mlen + 1) << sbi->record_bits);
+		err = free < len || free < len + alen ? -ENOSPC : 0;
+		goto up_write;
+	}
+
+	if (op & ALLOCATE_ADD_DA) {
+		/* Request to allocated delayed clusters. */
+		if (!free) {
+			err = -ENOSPC;
+			goto up_write;
+		}
+
+		/* 'len' delay clusters require (len>>9) mft records. rough. */
+		alen = len +
+		       bytes_to_cluster(sbi, (len >> 9) << sbi->record_bits);
+
+		if (alen > free) {
+			/*
+			 * Rough solution of an equation:
+			 * free = alen + bytes_to_cluster(sbi, (len >> 9) << sbi->record_bits)
+			 */
+			alen = free - (free >> 9);
+			if (!alen) {
+				err = -ENOSPC;
+				goto up_write;
+			}
+		} else {
+			alen = len;
+		}
+
+		/* Add 'alen' clusters into run_da */
+		if (!run_add_entry(run_da, vcn, SPARSE_LCN, alen, false)) {
+			err = -ENOMEM;
+		} else {
+			/* Estimate new zone length. */
+			new_zlen = free + zmin - alen;
+			if (new_zlen < zlen)
+				wnd_zone_set(wnd, zlcn, new_zlen);
+			*new_len = alen;
+			*new_lcn = DELALLOC_LCN;
+			ntfs_add_da(sbi, *new_len);
+			err = 0;
+		}
+		goto up_write;
+	}
+
 	/*
 	 * 'Cause cluster 0 is always used this value means that we should use
 	 * cached value of 'next_free_lcn' to improve performance.
@@ -405,105 +497,51 @@ int ntfs_look_for_free_space(struct ntfs_sb_info *sbi, CLST lcn, CLST len,
 	if (lcn >= wnd->nbits)
 		lcn = 0;
 
-	alen = wnd_find(wnd, len, lcn, BITMAP_FIND_MARK_AS_USED, &alcn);
-	if (alen)
-		goto space_found;
+	/* Lookup free space at 'lcn' or from the biggest free space fragment. */
+	alen = wnd_find(wnd, len, lcn, 0, &alcn);
+	if (alen) {
+		/* New allocated range [alcn + alen). */
+	} else {
+		/* Trim 1/2 zone tail to increase space. */
+		size_t ztrim = clamp_val(len, zlen >> 1, zlen);
+		new_zlen = max_t(size_t, zlen - ztrim, zmin);
 
-	/* Try to use clusters from MftZone. */
-	zlen = wnd_zone_len(wnd);
-	zeroes = wnd_zeroes(wnd);
+		wnd_zone_set(wnd, zlcn, new_zlen);
 
-	/* Check too big request */
-	if (len > zeroes + zlen || zlen <= NTFS_MIN_MFT_ZONE) {
-		err = -ENOSPC;
-		goto up_write;
+		alen = wnd_find(wnd, len, 0, 0, &alcn);
+		if (!alen) {
+			/* Restore zone. */
+			wnd_zone_set(wnd, zlcn, zlen);
+			err = -ENOSPC;
+			goto up_write;
+		}
 	}
 
-	/* How many clusters to cat from zone. */
-	zlcn = wnd_zone_bit(wnd);
-	zlen2 = zlen >> 1;
-	ztrim = clamp_val(len, zlen2, zlen);
-	new_zlen = max_t(size_t, zlen - ztrim, NTFS_MIN_MFT_ZONE);
+	if (alen > free)
+		alen = free;
 
-	wnd_zone_set(wnd, zlcn, new_zlen);
+	if (run_da) {
+		if (!run_remove_range(run_da, vcn, alen, &da)) {
+			err = -ENOMEM;
+			goto up_write;
+		}
 
-	/* Allocate continues clusters. */
-	alen = wnd_find(wnd, len, 0,
-			BITMAP_FIND_MARK_AS_USED | BITMAP_FIND_FULL, &alcn);
-	if (!alen) {
-		err = -ENOSPC;
-		goto up_write;
+		ntfs_sub_da(sbi, da);
 	}
+	wnd_set_used(wnd, alcn, alen);
+
+	/* Set hint for next requests. */
+	sbi->used.next_free_lcn = alcn + alen;
 
 space_found:
 	err = 0;
 	*new_len = alen;
 	*new_lcn = alcn;
 
-	ntfs_unmap_meta(sb, alcn, alen);
-
-	/* Set hint for next requests. */
-	if (!(opt & ALLOCATE_MFT))
-		sbi->used.next_free_lcn = alcn + alen;
+	ntfs_unmap_meta(sbi->sb, alcn, alen);
 up_write:
 	up_write(&wnd->rw_lock);
 	return err;
-}
-
-/*
- * ntfs_check_free_space
- *
- * Check if it is possible to allocate 'clen' clusters and 'mlen' Mft records
- */
-bool ntfs_check_free_space(struct ntfs_sb_info *sbi, CLST clen, CLST mlen,
-			   bool da)
-{
-	size_t free, zlen, avail;
-	struct wnd_bitmap *wnd;
-	CLST da_clusters = ntfs_get_da(sbi);
-
-	wnd = &sbi->used.bitmap;
-	down_read_nested(&wnd->rw_lock, BITMAP_MUTEX_CLUSTERS);
-	free = wnd_zeroes(wnd);
-
-	if (free >= da_clusters) {
-		free -= da_clusters;
-	} else {
-		free = 0;
-	}
-
-	zlen = min_t(size_t, NTFS_MIN_MFT_ZONE, wnd_zone_len(wnd));
-	up_read(&wnd->rw_lock);
-
-	if (free < zlen + clen) {
-		return false;
-	}
-
-	avail = free - (zlen + clen);
-
-	/*
-	 * When delalloc is active then keep in mind some reserved space.
-	 * The worst case: 1 mft record per each ~500 clusters.
-	 */
-	if (da) {
-		/* 1 mft record per each 1024 clusters. */
-		mlen += da_clusters >> 10;
-	}
-
-	if (mlen || !avail) {
-		wnd = &sbi->mft.bitmap;
-		down_read_nested(&wnd->rw_lock, BITMAP_MUTEX_MFT);
-		free = wnd_zeroes(wnd);
-		zlen = wnd_zone_len(wnd);
-		up_read(&wnd->rw_lock);
-
-		if (free < zlen + mlen &&
-		    avail < bytes_to_cluster(sbi, mlen << sbi->record_bits)) {
-			return false;
-		}
-	}
-
-	return true;
 }
 
 /*
@@ -747,10 +785,20 @@ found:
 	}
 
 	/* We have found a record that are not reserved for next MFT. */
-	if (*rno >= MFT_REC_FREE)
-		wnd_set_used(wnd, *rno, 1);
-	else if (*rno >= MFT_REC_RESERVED && sbi->mft.reserved_bitmap_inited)
+	if (*rno >= MFT_REC_FREE) {
+		err = wnd_set_used(wnd, *rno, 1);
+		if (err) {
+			if (ni) {
+				ni_remove_mi(ni, *mi);
+				mi_put(*mi);
+				*mi = NULL;
+			}
+			goto out;
+		}
+	} else if (*rno >= MFT_REC_RESERVED &&
+		   sbi->mft.reserved_bitmap_inited) {
 		__set_bit(*rno - MFT_REC_RESERVED, &sbi->mft.reserved_bitmap);
+	}
 
 out:
 	if (!mft)
@@ -841,7 +889,7 @@ out:
  */
 int ntfs_refresh_zone(struct ntfs_sb_info *sbi)
 {
-	CLST lcn, vcn, len;
+	CLST lcn, vcn, len, da, free;
 	size_t lcn_s, zlen;
 	struct wnd_bitmap *wnd = &sbi->used.bitmap;
 	struct ntfs_inode *ni = sbi->mft.ni;
@@ -864,6 +912,12 @@ int ntfs_refresh_zone(struct ntfs_sb_info *sbi)
 
 	/* Try to allocate clusters after last MFT run. */
 	zlen = wnd_find(wnd, sbi->zone_max, lcn_s, 0, &lcn_s);
+	free = wnd_zeroes(wnd);
+	da = ntfs_get_da(sbi);
+	if (zlen + da > free) {
+		/* Truncate zone due to delayed clusters. */
+		zlen = free - da;
+	}
 	wnd_zone_set(wnd, lcn_s, zlen);
 
 	return 0;
@@ -1700,6 +1754,7 @@ struct ntfs_inode *ntfs_new_inode(struct ntfs_sb_info *sbi, CLST rno,
 		return ERR_PTR(-ENOMEM);
 
 	ni = ntfs_i(inode);
+	ni->base = ni;
 
 	err = mi_format_new(&ni->mi, sbi, rno, flag, false);
 	if (err)
@@ -1710,8 +1765,6 @@ struct ntfs_inode *ntfs_new_inode(struct ntfs_sb_info *sbi, CLST rno,
 		err = -EIO;
 		goto out;
 	}
-
-	ni->base = ni;
 
 out:
 	if (err) {

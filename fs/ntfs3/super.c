@@ -194,7 +194,7 @@ static struct {
  * * @ptr - If pointer was saved in shared memory.
  * * NULL - If pointer was not shared.
  */
-void *ntfs_set_shared(void *ptr, u32 bytes)
+static void *ntfs_set_shared(void *ptr, u32 bytes)
 {
 	void *ret = NULL;
 	int i, j = -1;
@@ -229,7 +229,7 @@ void *ntfs_set_shared(void *ptr, u32 bytes)
  * * @ptr - If pointer is not shared anymore.
  * * NULL - If pointer is still shared.
  */
-void *ntfs_put_shared(void *ptr)
+static void *ntfs_put_shared(void *ptr)
 {
 	void *ret = ptr;
 	int i;
@@ -276,8 +276,6 @@ enum Opt {
 	Opt_acl,
 	Opt_acl_bool,
 	Opt_iocharset,
-	Opt_prealloc,
-	Opt_prealloc_bool,
 	Opt_nocase,
 	Opt_delalloc,
 	Opt_delalloc_bool,
@@ -285,6 +283,7 @@ enum Opt {
 	Opt_ads_bool,
 	Opt_ugm,
 	Opt_ugm_bool,
+	Opt_permissions,
 	Opt_err,
 };
 
@@ -306,8 +305,6 @@ static const struct fs_parameter_spec ntfs_fs_parameters[] = {
 	fsparam_flag("acl",		Opt_acl),
 	fsparam_bool("acl",		Opt_acl_bool),
 	fsparam_string("iocharset",	Opt_iocharset),
-	fsparam_flag("prealloc",	Opt_prealloc),
-	fsparam_bool("prealloc",	Opt_prealloc_bool),
 	fsparam_flag("nocase",		Opt_nocase),
 	fsparam_flag("delalloc",	Opt_delalloc),
 	fsparam_bool("delalloc",	Opt_delalloc_bool),
@@ -315,6 +312,7 @@ static const struct fs_parameter_spec ntfs_fs_parameters[] = {
 	fsparam_bool("ads",		Opt_ads_bool),
 	fsparam_flag("ugm",		Opt_ugm),
 	fsparam_bool("ugm",		Opt_ugm_bool),
+	fsparam_flag("permissions",	Opt_permissions),
 	{}
 };
 // clang-format on
@@ -357,7 +355,7 @@ static int ntfs_fs_parse_param(struct fs_context *fc,
 		pr_err("ntfs3: unknown option \"%s\". Use uid,gid,umask,"
 		       "dmask,fmask,sys_immutable,discard,force,sparse,"
 		       "nohidden,hide_dot_files,windows_names,showmeta,acl,"
-		       "iocharset,prealloc,nocase,delalloc,ads,ugm",
+		       "iocharset,nocase,delalloc,ads,ugm",
 		       param->key);
 		return -ENOPARAM;
 	}
@@ -434,12 +432,6 @@ static int ntfs_fs_parse_param(struct fs_context *fc,
 		opts->nls_name = param->string;
 		param->string = NULL;
 		break;
-	case Opt_prealloc:
-		opts->prealloc = 1;
-		break;
-	case Opt_prealloc_bool:
-		opts->prealloc = result.boolean;
-		break;
 	case Opt_nocase:
 		opts->nocase = 1;
 		break;
@@ -460,6 +452,9 @@ static int ntfs_fs_parse_param(struct fs_context *fc,
 		break;
 	case Opt_ugm_bool:
 		opts->ugm = result.boolean;
+		break;
+	case Opt_permissions:
+		opts->permissions = 1;
 		break;
 	default:
 		/* Should not be here unless we forget add case. */
@@ -756,15 +751,15 @@ static int ntfs_statfs(struct dentry *dentry, struct kstatfs *buf)
 	struct super_block *sb = dentry->d_sb;
 	struct ntfs_sb_info *sbi = sb->s_fs_info;
 	struct wnd_bitmap *wnd = &sbi->used.bitmap;
-	CLST da_clusters = ntfs_get_da(sbi);
+	CLST da = ntfs_get_da(sbi);
 
 	buf->f_type = sb->s_magic;
 	buf->f_bsize = buf->f_frsize = sbi->cluster_size;
 	buf->f_blocks = wnd->nbits;
 
 	buf->f_bfree = wnd_zeroes(wnd);
-	if (buf->f_bfree > da_clusters) {
-		buf->f_bfree -= da_clusters;
+	if (buf->f_bfree > da) {
+		buf->f_bfree -= da;
 	} else {
 		buf->f_bfree = 0;
 	}
@@ -812,14 +807,14 @@ static int ntfs_show_options(struct seq_file *m, struct dentry *root)
 		seq_printf(m, ",iocharset=%s", opts->nls->charset);
 	else
 		seq_puts(m, ",iocharset=utf8");
-	if (opts->prealloc)
-		seq_puts(m, ",prealloc");
 	if (opts->nocase)
 		seq_puts(m, ",nocase");
 	if (opts->delalloc)
 		seq_puts(m, ",delalloc");
 	if (opts->ads)
 		seq_puts(m, ",ads");
+	if (opts->permissions)
+		seq_puts(m, ",permissions");
 
 	return 0;
 }
@@ -1229,7 +1224,7 @@ read_boot:
 	sbi->maxbytes_sparse = MAX_LFS_FILESIZE;
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 #else
-	/* 
+	/*
 	 * Maximum size for sparse file:
 	 * 16 aligned up clusters should fit in 32 bits.
 	 * xfstest 308 on sparse file.
@@ -1918,8 +1913,6 @@ static int ntfs_init_fs_context(struct fs_context *fc)
 	opts->fs_uid = current_uid();
 	opts->fs_gid = current_gid();
 	opts->fs_fmask_inv = opts->fs_dmask_inv = ~current_umask();
-	opts->prealloc = 1;
-	opts->ads = 1;
 	opts->ugm = 1;
 
 #ifdef CONFIG_NTFS3_FS_POSIX_ACL

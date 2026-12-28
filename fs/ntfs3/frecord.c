@@ -7,6 +7,7 @@
 
 #include <linux/fiemap.h>
 #include <linux/fs.h>
+#include <linux/iomap.h>
 #include <linux/minmax.h>
 #include <linux/vmalloc.h>
 
@@ -493,11 +494,11 @@ static int ni_repack(struct ntfs_inode *ni)
 	int err = 0;
 	struct ntfs_sb_info *sbi = ni->mi.sbi;
 	struct mft_inode *mi, *mi_p = NULL;
-	struct ATTRIB *attr = NULL, *attr_p;
-	struct ATTR_LIST_ENTRY *le = NULL, *le_p;
+	struct ATTRIB *attr = NULL, *attr_p = NULL;
+	struct ATTR_LIST_ENTRY *le = NULL, *le_p = NULL;
 	CLST alloc = 0;
 	u8 cluster_bits = sbi->cluster_bits;
-	CLST svcn, evcn = 0, svcn_p, evcn_p, next_svcn;
+	CLST svcn, evcn = 0, svcn_p = 0, evcn_p = 0, next_svcn;
 	u32 roff, rs = sbi->record_size;
 	struct runs_tree run;
 
@@ -1943,7 +1944,7 @@ int ni_read_folio_cmpr(struct ntfs_inode *ni, struct folio *folio)
 
 	if (vbo >= i_size_read(&ni->vfs_inode)) {
 		folio_zero_range(folio, 0, folio_size(folio));
-		folio_mark_uptodate(folio);
+		iomap_folio_mark_uptodate(folio);
 		err = 0;
 		goto out;
 	}
@@ -2454,7 +2455,6 @@ int ni_read_frame(struct ntfs_inode *ni, u64 frame_vbo, struct page **pages,
 		}
 		vbo_disk = frame_vbo;
 	} else {
-		__builtin_unreachable();
 		err = -EINVAL;
 		goto out1;
 	}
@@ -2523,7 +2523,7 @@ out1:
 out:
 	if (!err) {
 		for (i = 0; i < pages_per_frame; i++) {
-			SetPageUptodate(pages[i]);
+			iomap_folio_mark_uptodate(page_folio(pages[i]));
 		}
 	}
 
@@ -2859,9 +2859,10 @@ int ni_rename(struct ntfs_inode *dir_ni, struct ntfs_inode *new_dir_ni,
 		err = ni_add_name(new_dir_ni, ni, new_de);
 		if (!err) {
 			err = ni_remove_name(dir_ni, ni, de, &de2, &undo);
-			if (err &&
-			    ni_remove_name(new_dir_ni, ni, new_de, &de2, &undo))
+			if (err && ni_remove_name(new_dir_ni, ni, new_de, &de2,
+						  &undo)) {
 				_ntfs_bad_inode(&ni->vfs_inode);
+			}
 		}
 	} else {
 		/*
@@ -2871,8 +2872,9 @@ int ni_rename(struct ntfs_inode *dir_ni, struct ntfs_inode *new_dir_ni,
 		if (!err) {
 			err = ni_add_name(new_dir_ni, ni, new_de);
 			if (err &&
-			    !ni_remove_name_undo(dir_ni, ni, de, de2, undo))
+			    !ni_remove_name_undo(dir_ni, ni, de, de2, undo)) {
 				_ntfs_bad_inode(&ni->vfs_inode);
+			}
 		}
 	}
 
@@ -2947,37 +2949,9 @@ loff_t ni_seek_data_or_hole(struct ntfs_inode *ni, loff_t offset, bool data)
 			return ni->vfs_inode.i_size;
 		}
 
-		if (data) {
-			/*
-			 * Adjust the file offset to the next location in the file greater than
-			 * or equal to offset containing data. If offset points to data, then
-			 * the file offset is set to offset.
-			 */
-			if (lcn != SPARSE_LCN) {
-				/* Normal cluster. */
-				break;
-			}
-
-			if ((ni->std_fa & FILE_ATTRIBUTE_COMPRESSED) &&
-			    (vcn & (NTFS_LZNT_CLUSTERS - 1))) {
-				/* Compressed cluster in compressed frame. */
-				break;
-			}
-		} else {
-			/*
-			 * Adjust the file offset to the next hole in the file greater than or
-			 * equal to offset. If offset points into the middle of a hole, then the
-			 * file offset is set to offset. If there is no hole past offset, then the
-			 * file offset is adjusted to the end of the file
-			 * (i.e., there is an implicit hole at the end of any file).
-			 */
-			if (lcn == SPARSE_LCN &&
-			    /* native compression hole begins at aligned vcn. */
-			    (!(ni->std_fa & FILE_ATTRIBUTE_COMPRESSED) ||
-			     !(vcn & (NTFS_LZNT_CLUSTERS - 1)))) {
-				/* Hole in sparsed or compressed file frame. */
-				break;
-			}
+		if (data == (lcn != SPARSE_LCN)) {
+			/* sutable for hole and data */
+			break;
 		}
 	}
 
@@ -3355,7 +3329,6 @@ int ni_allocate_da_blocks_locked(struct ntfs_inode *ni)
 		 * Sparse file allocates clusters in 'attr_data_get_block_locked'
 		 */
 		while (run_get_entry(&ni->file.run_da, 0, &vcn, &lcn, &clen)) {
-			/* TODO: zero=true? */
 			err = attr_data_get_block_locked(ni, vcn, clen, &lcn,
 							 &alen, &new, true,
 							 NULL, true);
@@ -3419,7 +3392,7 @@ ssize_t ni_query_ads(struct ntfs_inode *ni, loff_t *pos, struct iov_iter *iter)
 			break;
 		}
 
-		/* 
+		/*
 		 * err is the length of ADS name in bytes.
 		 * Copy pseudo data interval [vbo, err + 1).
 		 * into 'iter': [*pos, bytes)

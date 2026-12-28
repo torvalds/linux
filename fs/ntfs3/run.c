@@ -224,6 +224,86 @@ bool run_lookup_entry(const struct runs_tree *run, CLST vcn, CLST *lcn,
 }
 
 /*
+ * Compressed files use NTFS_LZNT_CLUSTERS(==16) clusters frame.
+ * This code is simplified version of 'attr_is_frame_compressed'
+ * assumed all runs are loaded
+ */
+bool run_lookup_entry_cmpr(const struct runs_tree *run, CLST vcn, CLST *lcn,
+			   CLST *len)
+{
+	size_t idx;
+	const struct ntfs_run *r;
+	CLST slen, dlen;
+	const CLST dvcn = vcn & (NTFS_LZNT_CLUSTERS - 1);
+	bool sp;
+
+	if (!run_lookup_entry(run, vcn & ~(u64)(NTFS_LZNT_CLUSTERS - 1), lcn,
+			      len, &idx)) {
+		/* not loaded. Try slow way. */
+		return false;
+	}
+
+	if (*lcn == SPARSE_LCN) {
+		sp = true;
+		slen = *len;
+		dlen = 0;
+	} else {
+		sp = false;
+		slen = 0;
+		dlen = *len;
+	}
+
+	while (dlen + slen < NTFS_LZNT_CLUSTERS) {
+		if (++idx >= run->count) {
+			/* not loaded. */
+			return false;
+		}
+
+		r = run->runs + idx;
+
+		/* TODO: check 16 clusters frame for all cases:
+		 *  (1): |sparse| |sparse| ...    - ok
+		 *  (2): |data|   |data| ...      - ok
+		 *  (3): |data|   |sparse| ...    - ok
+		 *  (4): |data|   |sparse| |data| - fail
+		 *  (5): |sparse| |data|          - fail
+		 */
+
+		if (r->lcn == SPARSE_LCN) {
+			slen += r->len;
+		} else {
+			if (sp) {
+				/* case (5)*/
+				return false;
+			}
+			dlen += r->len;
+		}
+	}
+
+	/* We have full frame position. */
+	if (!dlen) {
+		/* case (1) */
+		*lcn = SPARSE_LCN;
+		*len = slen - dvcn;
+	} else if (!slen) {
+		/* case (2) */
+		if (dvcn)
+			return run_lookup_entry(run, vcn, lcn, len, NULL);
+		/* lcn and len already filled. */
+	} else {
+		/* case (3) */
+		*lcn = COMPRESSED_LCN;
+		/* 
+		 * Return one compressed frame.
+		 * TODO: check for consecutive compressed frames
+		 * to return several compressed frames in one time (fiemap).
+		 */
+		*len = NTFS_LZNT_CLUSTERS - dvcn;
+	}
+	return true;
+}
+
+/*
  * run_overlaps
  *
  * true if run overlaps with range [svcn, svcn + len)

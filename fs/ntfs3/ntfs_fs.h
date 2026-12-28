@@ -110,11 +110,11 @@ struct ntfs_mount_options {
 	unsigned hide_dot_files : 1; /* Set hidden flag on dot files. */
 	unsigned windows_names : 1; /* Disallow names forbidden by Windows. */
 	unsigned force : 1; /* RW mount dirty volume. */
-	unsigned prealloc : 1; /* Preallocate space when file is growing. */
 	unsigned nocase : 1; /* case insensitive. */
 	unsigned delalloc : 1; /* delay allocation. */
 	unsigned ads : 1; /* ads support. */
 	unsigned ugm : 1; /* store user/group/mode in xattr. */
+	unsigned permissions : 1; /* Trust on-disk WSL uid, mode, devices. */
 };
 
 /* Special value to unpack and deallocate. */
@@ -136,11 +136,14 @@ struct ntfs_buffers {
 	u32 off;
 };
 
+/* Hints for attr_allocate_clusters. */
 enum ALLOCATE_OPT {
-	ALLOCATE_DEF = 0, // Allocate all clusters.
+	ALLOCATE_DEF = 0,
 	ALLOCATE_MFT = 1, // Allocate for MFT.
 	ALLOCATE_ZERO = 2, // Zeroout new allocated clusters.
-	ALLOCATE_ONE_FR = 4, // Allocate one fragment only.
+	ALLOCATE_ADD_DA = 8, // Just add delay clusters.
+	ALLOCATE_USE_DA = 0x10, // Allocate delay clusters.
+	ALLOCATE_ESTIMATE = 0x20, // No allocate, estimate (+1 mft record)
 };
 
 enum bitmap_mutex_classes {
@@ -401,16 +404,26 @@ struct ntfs_inode {
 	/* Keep track of FS_NODUMP_FL. */
 	u8 nodump;
 
+	/* true when delalloc should be disabled. */
+	u8 disable_delalloc;
+
 	union {
 		struct ntfs_index dir;
 		struct {
 			struct rw_semaphore run_lock;
-			/* Unpacked runs from just one record. */
+			/*
+			 * Unpacked runs from just one record.
+			 * 'run' trims head or tail to avoid a lot of memory usage.
+			 */
 			struct runs_tree run;
+
 			/*
 			 * Pairs [vcn, len] for all delay allocated clusters.
 			 * Normal file always contains delayed clusters in one fragment.
 			 * TODO: use 2 CLST per pair instead of 3.
+			 * 'run_da' never trims head or tail!
+			 * sparse file + delalloc potentially uses a lot of memory.
+			 * TODO: stop delalloc for files with 100+ 'run_da' fragments?
 			 */
 			struct runs_tree run_da;
 #ifdef CONFIG_NTFS3_LZX_XPRESS
@@ -464,31 +477,30 @@ static inline bool is_ni_base(const struct ntfs_inode *ni)
 /* Functions from attrib.c */
 int attr_allocate_clusters(struct ntfs_sb_info *sbi, struct runs_tree *run,
 			   struct runs_tree *run_da, CLST vcn, CLST lcn,
-			   CLST len, CLST *pre_alloc, enum ALLOCATE_OPT opt,
-			   CLST *alen, const size_t fr, CLST *new_lcn,
-			   CLST *new_len);
+			   CLST len, enum ALLOCATE_OPT opt, CLST *alen,
+			   size_t fr, CLST *new_lcn, CLST *new_len);
 int attr_make_nonresident(struct ntfs_inode *ni, struct ATTRIB *attr,
 			  struct ATTR_LIST_ENTRY *le, struct mft_inode *mi,
 			  struct runs_tree *run, struct ATTRIB **ins_attr,
 			  struct page *page);
 int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
 		     const __le16 *name, u8 name_len, struct runs_tree *run,
-		     u64 new_size, const u64 *new_valid, bool keep_prealloc,
-		     struct ATTRIB **ret, bool no_da);
+		     u64 new_size, const u64 *new_valid, bool keep_alloc,
+		     struct ATTRIB **ret, bool use_da);
 static inline int attr_set_size(struct ntfs_inode *ni, enum ATTR_TYPE type,
 				const __le16 *name, u8 name_len,
 				struct runs_tree *run, u64 new_size,
-				const u64 *new_valid, bool keep_prealloc)
+				const u64 *new_valid, bool keep_alloc)
 {
 	return attr_set_size_ex(ni, type, name, name_len, run, new_size,
-				new_valid, keep_prealloc, NULL, false);
+				new_valid, keep_alloc, NULL, false);
 }
 int attr_data_get_block(struct ntfs_inode *ni, CLST vcn, CLST clen, CLST *lcn,
 			CLST *len, bool *new, bool zero, void **res,
-			bool no_da);
+			bool use_da);
 int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
 			       CLST *lcn, CLST *len, bool *new, bool zero,
-			       void **res, bool no_da);
+			       void **res, bool use_da);
 int attr_data_write_resident(struct ntfs_inode *ni, struct folio *folio);
 int attr_load_runs_vcn(struct ntfs_inode *ni, enum ATTR_TYPE type,
 		       const __le16 *name, u8 name_len, struct runs_tree *run,
@@ -660,9 +672,14 @@ int ntfs_extend_init(struct ntfs_sb_info *sbi);
 int ntfs_loadlog_and_replay(struct ntfs_inode *ni, struct ntfs_sb_info *sbi);
 int ntfs_look_for_free_space(struct ntfs_sb_info *sbi, CLST lcn, CLST len,
 			     CLST *new_lcn, CLST *new_len,
-			     enum ALLOCATE_OPT opt);
-bool ntfs_check_free_space(struct ntfs_sb_info *sbi, CLST clen, CLST mlen,
-			   bool da);
+			     enum ALLOCATE_OPT opt, struct runs_tree *run_da,
+			     CLST vcn);
+static inline int ntfs_estimate_free_space(struct ntfs_sb_info *sbi)
+{
+	/* Check for 1 free cluster and 1 free mft record. */
+	return ntfs_look_for_free_space(sbi, 1, 1, NULL, NULL,
+					ALLOCATE_ESTIMATE, NULL, 0);
+}
 int ntfs_look_free_mft(struct ntfs_sb_info *sbi, CLST *rno, bool mft,
 		       struct ntfs_inode *ni, struct mft_inode **mi);
 void ntfs_mark_rec_free(struct ntfs_sb_info *sbi, CLST rno, bool is_mft);
@@ -804,7 +821,7 @@ static inline struct inode *ntfs_iget5(struct super_block *sb,
 {
 	return ntfs_iget5_flags(sb, ref, name, 0);
 }
-int ntfs_set_size(struct inode *inode, u64 new_size);
+int ntfs_set_size(struct inode *inode, u64 new_size, bool keep_alloc);
 int ntfs3_write_inode(struct inode *inode, struct writeback_control *wbc);
 int ntfs_sync_inode(struct inode *inode);
 int inode_read_data(struct inode *inode, void *data, size_t bytes);
@@ -888,6 +905,8 @@ static inline void mi_get_ref(const struct mft_inode *mi, struct MFT_REF *ref)
 /* Globals from run.c */
 bool run_lookup_entry(const struct runs_tree *run, CLST vcn, CLST *lcn,
 		      CLST *len, size_t *index);
+bool run_lookup_entry_cmpr(const struct runs_tree *run, CLST vcn, CLST *lcn,
+			   CLST *len);
 bool run_lookup_entry_da(const struct runs_tree *run,
 			 const struct runs_tree *run_da, CLST vcn, CLST *lcn,
 			 CLST *len);
@@ -924,8 +943,6 @@ CLST run_len(const struct runs_tree *run);
 CLST run_get_max_vcn(const struct runs_tree *run);
 
 /* Globals from super.c */
-void *ntfs_set_shared(void *ptr, u32 bytes);
-void *ntfs_put_shared(void *ptr);
 void ntfs_unmap_meta(struct super_block *sb, CLST lcn, CLST len);
 int ntfs_discard(struct ntfs_sb_info *sbi, CLST Lcn, CLST Len);
 
@@ -968,8 +985,8 @@ unsigned long ntfs_names_hash(const u16 *name, size_t len, const u16 *upcase,
 
 /* globals from xattr.c */
 #ifdef CONFIG_NTFS3_FS_POSIX_ACL
-struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
-			       int type);
+struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
+			       struct dentry *dentry, int type);
 int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
 		 struct posix_acl *acl, int type);
 int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,

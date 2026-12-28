@@ -546,8 +546,8 @@ out:
 /*
  * ntfs_get_acl - inode_operations::get_acl
  */
-struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
-			       int type)
+struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
+			       struct dentry *dentry, int type)
 {
 	struct inode *inode = d_inode(dentry);
 	struct ntfs_inode *ni = ntfs_i(inode);
@@ -866,13 +866,30 @@ static bool ntfs_is_reserved_lxattr(const char *name)
  * ntfs_setxattr - inode_operations::setxattr
  */
 static noinline int ntfs_setxattr(const struct xattr_handler *handler,
-				  const struct mnt_idmap *idmap, struct dentry *de,
-				  struct inode *inode, const char *name,
-				  const void *value, size_t size, int flags)
+				  const struct mnt_idmap *idmap,
+				  struct dentry *de, struct inode *inode,
+				  const char *name, const void *value,
+				  size_t size, int flags)
 {
 	int err = -EINVAL;
 	struct ntfs_inode *ni = ntfs_i(inode);
 	enum FILE_ATTRIBUTE new_fa;
+
+	/*
+	 * system.dos_attrib and system.ntfs_attrib affect file permissions
+	 * because the READONLY flag is mapped to write permission bits.
+	 * system.ntfs_security controls NTFS security descriptors.
+	 *
+	 * Require the caller to own the inode or hold CAP_FOWNER before allowing
+	 * these NTFS system attributes to be changed.
+	 */
+	if (!strcmp(name, SYSTEM_DOS_ATTRIB) ||
+	    !strcmp(name, SYSTEM_NTFS_ATTRIB) ||
+	    !strcmp(name, SYSTEM_NTFS_ATTRIB_BE) ||
+	    !strcmp(name, SYSTEM_NTFS_SECURITY)) {
+		if (!inode_owner_or_capable(idmap, inode))
+			return -EPERM;
+	}
 
 	/* Dispatch request. */
 	if (!strcmp(name, SYSTEM_DOS_ATTRIB)) {
@@ -1048,6 +1065,8 @@ void ntfs_get_wsl_perm(struct inode *inode)
 {
 	size_t sz;
 	__le32 value[3];
+	struct ntfs_sb_info *sbi = inode->i_sb->s_fs_info;
+	umode_t disk_mode, type;
 
 	if (ntfs_get_ea(inode, "$LXUID", sizeof("$LXUID") - 1, &value[0],
 			sizeof(value[0]), &sz) == sizeof(value[0]) &&
@@ -1055,15 +1074,34 @@ void ntfs_get_wsl_perm(struct inode *inode)
 			sizeof(value[1]), &sz) == sizeof(value[1]) &&
 	    ntfs_get_ea(inode, "$LXMOD", sizeof("$LXMOD") - 1, &value[2],
 			sizeof(value[2]), &sz) == sizeof(value[2])) {
+		disk_mode = le32_to_cpu(value[2]);
+
+		/*
+		 * $LXUID/$LXGID/$LXMOD/$LXDEV are stored on the volume.
+		 * A crafted image can claim to be a setuid-root binary or
+		 * a device node. Those bits are copied onto a trusted
+		 * filesystem by cp -a and rsync -a, even when this mount
+		 * itself is nosuid,nodev. Trust them only with -o permissions.
+		 */
+		if (sbi->options->permissions) {
+			i_uid_write(inode, (uid_t)le32_to_cpu(value[0]));
+			i_gid_write(inode, (gid_t)le32_to_cpu(value[1]));
+			inode->i_mode = disk_mode;
+
+			if (S_ISCHR(disk_mode) || S_ISBLK(disk_mode)) {
+				if (ntfs_get_ea(inode, "$LXDEV",
+						sizeof("$LXDEV") - 1, &value[0],
+						sizeof(value[0]),
+						&sz) == sizeof(value[0]))
+					inode->i_rdev = le32_to_cpu(value[0]);
+			}
+			return;
+		}
+
 		i_uid_write(inode, (uid_t)le32_to_cpu(value[0]));
 		i_gid_write(inode, (gid_t)le32_to_cpu(value[1]));
-		inode->i_mode = le32_to_cpu(value[2]);
-
-		if (ntfs_get_ea(inode, "$LXDEV", sizeof("$LXDEV") - 1,
-				&value[0], sizeof(value),
-				&sz) == sizeof(value[0])) {
-			inode->i_rdev = le32_to_cpu(value[0]);
-		}
+		type = inode->i_mode & S_IFMT;
+		inode->i_mode = type | (disk_mode & 0777);
 	}
 }
 

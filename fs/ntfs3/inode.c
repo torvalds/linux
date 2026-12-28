@@ -688,6 +688,10 @@ static int ntfs_set_inode(struct inode *inode, void *data)
 	return 0;
 }
 
+/*
+ * flags - LOOKUP_CREATE
+ *         It comes from ntfs_lookup(flags) -> dir_search_flags(flags)
+ */
 struct inode *ntfs_iget5_flags(struct super_block *sb,
 			       const struct MFT_REF *ref,
 			       const struct cpu_str *name, u32 flags)
@@ -849,7 +853,7 @@ static int ntfs_read_folio(struct file *file, struct folio *folio)
 
 	if (ni->i_valid <= vbo) {
 		folio_zero_range(folio, 0, folio_size(folio));
-		folio_mark_uptodate(folio);
+		iomap_folio_mark_uptodate(folio);
 		folio_unlock(folio);
 		return 0;
 	}
@@ -887,7 +891,7 @@ static void ntfs_readahead(struct readahead_control *rac)
 	iomap_readahead(ntfs_iomap_next, &ctx, NULL);
 }
 
-int ntfs_set_size(struct inode *inode, u64 new_size)
+int ntfs_set_size(struct inode *inode, u64 new_size, bool keep_alloc)
 {
 	struct super_block *sb = inode->i_sb;
 	struct ntfs_sb_info *sbi = sb->s_fs_info;
@@ -911,9 +915,24 @@ int ntfs_set_size(struct inode *inode, u64 new_size)
 	if (new_size < ni->i_valid)
 		ni->i_valid = new_size;
 
-	/* last 'true' means keep preallocated. */
 	err = attr_set_size(ni, ATTR_DATA, ni->file.ads.name, ni->file.ads.len,
-			    &ni->file.run, new_size, &ni->i_valid, true);
+			    &ni->file.run, new_size, &ni->i_valid, keep_alloc);
+	if (err == -ENOSPC && sbi->options->delalloc) {
+		/* 
+		 * xfstest 103: When delalloc is active, 
+		 * the code makes a pessimistic estimate of available space.
+		 */
+		err = ni_allocate_da_blocks_locked(ni);
+		if (!err) {
+			/* Try again without delalloc. */
+			/* TODO: ni->disable_delalloc vs new argument? */
+			ni->disable_delalloc = true;
+			err = attr_set_size(ni, ATTR_DATA, ni->file.ads.name,
+					    ni->file.ads.len, &ni->file.run,
+					    new_size, &ni->i_valid, keep_alloc);
+			ni->disable_delalloc = false;
+		}
+	}
 
 	up_write(&ni->file.run_lock);
 	ni_unlock(ni);
@@ -952,8 +971,6 @@ static int ntfs_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 	int err;
 	CLST lcn, clen, clen_max = 1;
 	bool new_clst = false;
-	bool no_da;
-	bool zero = false;
 
 	trace_ntfs3_iomap_begin(inode, offset, length, flags);
 	if (unlikely(ntfs3_forced_shutdown(sbi->sb)))
@@ -980,10 +997,10 @@ static int ntfs_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 	 * NOTE: attr_data_get_block allocates clusters only for sparse file.
 	 * Normal file allocates clusters in attr_set_size.
 	 */
-	no_da = flags == (IOMAP_DIRECT | IOMAP_WRITE) || srcmap == WB_NO_DA;
-
 	err = attr_data_get_block(ni, vcn, clen_max, &lcn, &clen,
-				  rw ? &new_clst : NULL, zero, &res, no_da);
+				  rw ? &new_clst : NULL, false, &res,
+				  srcmap == WB_NO_DA || flags == (IOMAP_DIRECT |
+								  IOMAP_WRITE));
 
 	if (err) {
 		return err;
@@ -1033,11 +1050,14 @@ static int ntfs_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 	iomap->length = ((loff_t)clen << cluster_bits) - off;
 
 	if (lcn == COMPRESSED_LCN) {
-		/* should never be here. */
-		return -EOPNOTSUPP;
-	}
-
-	if (lcn == DELALLOC_LCN) {
+		if (!(flags & IOMAP_REPORT)) {
+			/* should never be here. */
+			return -EOPNOTSUPP;
+		}
+		/* special value for report. */
+		iomap->addr = COMPRESSED_LBO;
+		iomap->type = IOMAP_MAPPED;
+	} else if (lcn == DELALLOC_LCN) {
 		iomap->type = IOMAP_DELALLOC;
 		iomap->addr = IOMAP_NULL_ADDR;
 	} else {
@@ -1051,10 +1071,6 @@ static int ntfs_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 		if (lcn == SPARSE_LCN) {
 			iomap->addr = IOMAP_NULL_ADDR;
 			iomap->type = IOMAP_HOLE;
-			//			if (IOMAP_ZERO == flags && !off) {
-			//				iomap->length = (endbyte - offset) &
-			//						sbi->cluster_mask_inv;
-			//			}
 		} else if (endbyte <= ni->i_valid) {
 			iomap->type = IOMAP_MAPPED;
 		} else if (offset < ni->i_valid) {
@@ -1174,27 +1190,27 @@ static ssize_t ntfs_writeback_range(struct iomap_writepage_ctx *wpc,
 				    unsigned int len, u64 end_pos)
 {
 	struct iomap *iomap = &wpc->iomap;
-	/* Check iomap position. */
-	if (iomap->offset + iomap->length <= offset || offset < iomap->offset) {
-		int err;
-		struct inode *inode = wpc->inode;
-		struct ntfs_inode *ni = ntfs_i(inode);
-		struct ntfs_sb_info *sbi = ntfs_sb(inode->i_sb);
-		loff_t i_size_up = ntfs_up_cluster(sbi, inode->i_size);
-		loff_t len_max = i_size_up - offset;
+	struct inode *inode = wpc->inode;
+	struct ntfs_inode *ni = ntfs_i(inode);
+	struct ntfs_sb_info *sbi = ntfs_sb(inode->i_sb);
+	loff_t i_size_up = ntfs_up_cluster(sbi, inode->i_size);
+	loff_t len_max = i_size_up - offset;
+	int err;
 
-		err = ni->file.run_da.count ? ni_allocate_da_blocks(ni) : 0;
-
-		if (!err) {
-			/* Use local special value 'WB_NO_DA' to disable delalloc. */
-			err = ntfs_iomap_begin(inode, offset, len_max,
-					       IOMAP_WRITE, iomap, WB_NO_DA);
-		}
-
-		if (err) {
-			ntfs_set_state(sbi, NTFS_DIRTY_DIRTY);
-			return err;
-		}
+	/*
+	 * Punch-hole and truncate can change the physical run while this
+	 * writeback pass retains an iomap from an earlier folio. Resolve the
+	 * mapping again after locking each folio.
+	 */
+	err = ni->file.run_da.count ? ni_allocate_da_blocks(ni) : 0;
+	if (!err) {
+		/* Use local special value 'WB_NO_DA' to disable delalloc. */
+		err = ntfs_iomap_begin(inode, offset, len_max,
+				       IOMAP_WRITE, iomap, WB_NO_DA);
+	}
+	if (err) {
+		ntfs_set_state(sbi, NTFS_DIRTY_DIRTY);
+		return err;
 	}
 
 	return iomap_add_to_ioend(wpc, folio, offset, end_pos, len);
@@ -1511,6 +1527,8 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 
 	if (!(mode & 0222))
 		fa |= FILE_ATTRIBUTE_READONLY;
+	else
+		fa &= ~FILE_ATTRIBUTE_READONLY;
 
 	new_de = kzalloc(PATH_MAX, GFP_KERNEL);
 	if (!new_de) {
@@ -1771,9 +1789,8 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 				cpu_to_le64(ntfs_up_cluster(sbi, nsize));
 
 			err = attr_allocate_clusters(sbi, &ni->file.run, NULL,
-						     0, 0, clst, NULL,
-						     ALLOCATE_DEF, &alen, 0,
-						     NULL, NULL);
+						     0, 0, clst, ALLOCATE_DEF,
+						     &alen, 0, NULL, NULL);
 			if (err)
 				goto out5;
 
@@ -1789,6 +1806,11 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 			}
 
 			asize = SIZEOF_NONRESIDENT + ALIGN(err, 8);
+			if (asize + PtrOffset(rec, attr) + 8 >
+			    sbi->record_size) {
+				err = -EINVAL;
+				goto out5;
+			}
 			/* Write non resident data. */
 			err = ntfs_sb_write_run(sbi, &ni->file.run, 0, rp,
 						nsize, 0);
@@ -2313,6 +2335,7 @@ static const char *ntfs_get_link(struct dentry *de, struct inode *inode,
 const struct inode_operations ntfs_link_inode_operations = {
 	.get_link	= ntfs_get_link,
 	.setattr	= ntfs_setattr,
+	.getattr	= ntfs_getattr,
 	.listxattr	= ntfs_listxattr,
 	.fileattr_get	= ntfs_fileattr_get,
 	.fileattr_set	= ntfs_fileattr_set,
