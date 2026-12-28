@@ -167,6 +167,7 @@ static inline int IS_PLUTO(struct parisc_device *d) {
 #define ROPE7_CTL	0x238
 
 #define IOC_ROPE0_CFG	0x500	/* pluto only */
+#define   IOC_ROPE_BIT2	  0x04	/* undocumented, see sba_hw_init() */
 #define   IOC_ROPE_AO	  0x10	/* Allow "Relaxed Ordering" */
 
 #define HF_ENABLE	0x40

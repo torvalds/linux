@@ -28,6 +28,7 @@
 #include <linux/dma-map-ops.h>
 #include <linux/scatterlist.h>
 #include <linux/iommu-helper.h>
+#include <linux/log2.h>
 /*
  * The semantics of 64 register access on 32bit systems can't be guaranteed
  * by the C standard, we hope the _lo_hi() macros defining readq and writeq
@@ -357,20 +358,40 @@ sba_search_bitmap(struct ioc *ioc, struct device *dev,
 #endif
 
 	if (bits_wanted > (BITS_PER_LONG/2)) {
-		/* Search word at a time - no mask needed */
-		for(; res_ptr < res_end; ++res_ptr) {
+		/*
+		 * Search a word at a time - no mask needed.
+		 * A request for more than BITS_PER_LONG entries takes
+		 * several whole words, aligned to the next power of two
+		 * so that sba_mark_invalid() can purge it with one PCOM.
+		 */
+		unsigned long nwords = DIV_ROUND_UP(bits_wanted, BITS_PER_LONG);
+		unsigned long align = roundup_pow_of_two(nwords);
+		unsigned long idx, i;
+
+		idx = res_ptr - (unsigned long *)ioc->res_map;
+		res_ptr = (unsigned long *)ioc->res_map + ALIGN(idx, align);
+		for (; res_ptr + nwords <= res_end; res_ptr += align) {
 			tpide = ptr_to_pide(ioc, res_ptr, 0);
 			ret = iommu_is_span_boundary(tpide, bits_wanted,
 						     shift,
 						     boundary_size);
-			if ((*res_ptr == 0) && !ret) {
-				*res_ptr = RESMAP_MASK(bits_wanted);
-				pide = tpide;
-				break;
-			}
+			if (ret)
+				continue;
+			for (i = 0; i < nwords; i++)
+				if (res_ptr[i])
+					break;
+			if (i < nwords)
+				continue;
+
+			for (i = 0; i < nwords - 1; i++)
+				res_ptr[i] = ~0UL;
+			res_ptr[i] = RESMAP_MASK(bits_wanted -
+						 i * BITS_PER_LONG);
+			pide = tpide;
+			break;
 		}
 		/* point to the next word on next pass */
-		res_ptr++;
+		res_ptr += nwords;
 		ioc->res_bitshift = 0;
 	} else {
 		/*
@@ -427,13 +448,67 @@ sba_search_bitmap(struct ioc *ioc, struct device *dev,
 
 
 /**
+ * sba_free_range - unmark bits in IO PDIR resource bitmap
+ * @ioc: IO MMU structure which owns the pdir we are interested in.
+ * @iova: IO virtual address which was previously allocated.
+ * @size: number of bytes to create a mapping for
+ *
+ * clear bits in the ioc's resource map
+ */
+static void
+sba_free_range(struct ioc *ioc, dma_addr_t iova, size_t size)
+{
+	unsigned long iovp = SBA_IOVP(ioc, iova);
+	unsigned int pide = PDIR_INDEX(iovp);
+	unsigned int ridx = pide >> 3;	/* convert bit to byte address */
+	unsigned long *res_ptr = (unsigned long *) &((ioc)->res_map[ridx & ~RESMAP_IDX_MASK]);
+
+	int bits_not_wanted = size >> IOVP_SHIFT;
+	unsigned long m;
+
+	DBG_RES("%s( ,%x,%x) %x %x %p %lx\n",
+		__func__, (uint) iova, size,
+		bits_not_wanted, pide, res_ptr, *res_ptr);
+
+#ifdef SBA_COLLECT_STATS
+	ioc->used_pages -= bits_not_wanted;
+#endif
+
+	/* ranges of more than BITS_PER_LONG entries start word-aligned */
+	while (bits_not_wanted > BITS_PER_LONG) {
+		*res_ptr++ = 0UL;
+		bits_not_wanted -= BITS_PER_LONG;
+	}
+
+	/* 3-bits "bit" address plus 2 (or 3) bits for "byte" == bit in word */
+	m = RESMAP_MASK(bits_not_wanted) >> (pide & (BITS_PER_LONG - 1));
+	*res_ptr &= ~m;
+}
+
+
+#if DELAYED_RESOURCE_CNT > 0
+/* Free the ranges whose release sba_unmap_phys() delayed. */
+static void
+sba_free_saved(struct ioc *ioc)
+{
+	while (ioc->saved_cnt) {
+		struct sba_dma_pair *d = &ioc->saved[--ioc->saved_cnt];
+
+		sba_free_range(ioc, d->iova, d->size);
+	}
+
+	READ_REG(ioc->ioc_hpa + IOC_PCOM);	/* flush purges */
+}
+#endif
+
+/**
  * sba_alloc_range - find free bits and mark them in IO PDIR resource bitmap
  * @ioc: IO MMU structure which owns the pdir we are interested in.
  * @dev: device for which pages should be alloced
  * @size: number of bytes to create a mapping for
  *
  * Given a size, find consecutive unmarked and then mark those bits in the
- * resource bit map.
+ * resource bit map. Returns the pdir index, or -1 if there is no room.
  */
 static int
 sba_alloc_range(struct ioc *ioc, struct device *dev, size_t size)
@@ -447,9 +522,14 @@ sba_alloc_range(struct ioc *ioc, struct device *dev, size_t size)
 	pide = sba_search_bitmap(ioc, dev, pages_needed);
 	if (pide >= (ioc->res_size << 3)) {
 		pide = sba_search_bitmap(ioc, dev, pages_needed);
+#if DELAYED_RESOURCE_CNT > 0
+		if (pide >= (ioc->res_size << 3) && ioc->saved_cnt) {
+			sba_free_saved(ioc);
+			pide = sba_search_bitmap(ioc, dev, pages_needed);
+		}
+#endif
 		if (pide >= (ioc->res_size << 3))
-			panic("%s: I/O MMU @ %p is out of mapping resources\n",
-			      __FILE__, ioc->ioc_hpa);
+			return -1;
 	}
 
 #ifdef ASSERT_PDIR_SANITY
@@ -478,39 +558,6 @@ sba_alloc_range(struct ioc *ioc, struct device *dev, size_t size)
 #endif
 
 	return (pide);
-}
-
-
-/**
- * sba_free_range - unmark bits in IO PDIR resource bitmap
- * @ioc: IO MMU structure which owns the pdir we are interested in.
- * @iova: IO virtual address which was previously allocated.
- * @size: number of bytes to create a mapping for
- *
- * clear bits in the ioc's resource map
- */
-static void
-sba_free_range(struct ioc *ioc, dma_addr_t iova, size_t size)
-{
-	unsigned long iovp = SBA_IOVP(ioc, iova);
-	unsigned int pide = PDIR_INDEX(iovp);
-	unsigned int ridx = pide >> 3;	/* convert bit to byte address */
-	unsigned long *res_ptr = (unsigned long *) &((ioc)->res_map[ridx & ~RESMAP_IDX_MASK]);
-
-	int bits_not_wanted = size >> IOVP_SHIFT;
-
-	/* 3-bits "bit" address plus 2 (or 3) bits for "byte" == bit in word */
-	unsigned long m = RESMAP_MASK(bits_not_wanted) >> (pide & (BITS_PER_LONG - 1));
-
-	DBG_RES("%s( ,%x,%x) %x/%lx %x %p %lx\n",
-		__func__, (uint) iova, size,
-		bits_not_wanted, m, pide, res_ptr, *res_ptr);
-
-#ifdef SBA_COLLECT_STATS
-	ioc->used_pages -= bits_not_wanted;
-#endif
-
-	*res_ptr &= ~m;
 }
 
 
@@ -699,12 +746,13 @@ static int sba_dma_supported( struct device *dev, u64 mask)
  * @addr:  driver buffer to map.
  * @size:  number of bytes to map in driver buffer.
  * @direction:  R/W or both.
+ * @attrs: attributes
  *
  * See Documentation/core-api/dma-api-howto.rst
  */
 static dma_addr_t
 sba_map_single(struct device *dev, phys_addr_t addr, size_t size,
-	       enum dma_data_direction direction)
+	       enum dma_data_direction direction, unsigned long attrs)
 {
 	struct ioc *ioc;
 	unsigned long flags; 
@@ -733,6 +781,13 @@ sba_map_single(struct device *dev, phys_addr_t addr, size_t size,
 	ioc->msingle_pages += size >> IOVP_SHIFT;
 #endif
 	pide = sba_alloc_range(ioc, dev, size);
+	if (pide < 0) {
+		spin_unlock_irqrestore(&ioc->res_lock, flags);
+		if (!(attrs & DMA_ATTR_NO_WARN))
+			dev_err_ratelimited(dev, "out of IOVA space for %zu bytes\n",
+					    size);
+		return DMA_MAPPING_ERROR;
+	}
 	iovp = (dma_addr_t) pide << IOVP_SHIFT;
 
 	DBG_RUN("%s() 0x%pa -> 0x%lx\n",
@@ -780,7 +835,7 @@ sba_map_phys(struct device *dev, phys_addr_t phys, size_t size,
 	if (unlikely(attrs & DMA_ATTR_MMIO))
 		return DMA_MAPPING_ERROR;
 
-	return sba_map_single(dev, phys, size, direction);
+	return sba_map_single(dev, phys, size, direction, attrs);
 }
 
 
@@ -833,16 +888,8 @@ sba_unmap_phys(struct device *dev, dma_addr_t iova, size_t size,
 	d = &(ioc->saved[ioc->saved_cnt]);
 	d->iova = iova;
 	d->size = size;
-	if (++(ioc->saved_cnt) >= DELAYED_RESOURCE_CNT) {
-		int cnt = ioc->saved_cnt;
-		while (cnt--) {
-			sba_free_range(ioc, d->iova, d->size);
-			d--;
-		}
-		ioc->saved_cnt = 0;
-
-		READ_REG(ioc->ioc_hpa+IOC_PCOM);	/* flush purges */
-	}
+	if (++(ioc->saved_cnt) >= DELAYED_RESOURCE_CNT)
+		sba_free_saved(ioc);
 #else /* DELAYED_RESOURCE_CNT == 0 */
 	sba_free_range(ioc, iova, size);
 
@@ -890,7 +937,12 @@ static void *sba_alloc(struct device *hwdev, size_t size, dma_addr_t *dma_handle
 
 	if (ret) {
 		memset(ret, 0, size);
-		*dma_handle = sba_map_single(hwdev, virt_to_phys(ret), size, 0);
+		*dma_handle = sba_map_single(hwdev, virt_to_phys(ret), size, 0,
+					     attrs);
+		if (*dma_handle == DMA_MAPPING_ERROR) {
+			free_pages((unsigned long)ret, get_order(size));
+			return NULL;
+		}
 	}
 
 	return ret;
@@ -948,7 +1000,7 @@ sba_map_sg(struct device *dev, struct scatterlist *sglist, int nents,
 	   enum dma_data_direction direction, unsigned long attrs)
 {
 	struct ioc *ioc;
-	int filled = 0;
+	int coalesced, filled = 0;
 	unsigned long flags;
 
 	DBG_RUN_SG("%s() START %d entries\n", __func__, nents);
@@ -960,7 +1012,10 @@ sba_map_sg(struct device *dev, struct scatterlist *sglist, int nents,
 	/* Fast path single entry scatterlists. */
 	if (nents == 1) {
 		sg_dma_address(sglist) = sba_map_single(dev, sg_phys(sglist),
-						sglist->length, direction);
+						sglist->length, direction,
+						attrs);
+		if (sg_dma_address(sglist) == DMA_MAPPING_ERROR)
+			return -ENOMEM;
 		sg_dma_len(sglist)     = sglist->length;
 		return 1;
 	}
@@ -987,7 +1042,15 @@ sba_map_sg(struct device *dev, struct scatterlist *sglist, int nents,
 	** w/o this association, we wouldn't have coherent DMA!
 	** Access to the virtual address is what forces a two pass algorithm.
 	*/
-	iommu_coalesce_chunks(ioc, dev, sglist, nents, sba_alloc_range);
+	coalesced = iommu_coalesce_chunks(ioc, dev, sglist, nents,
+					  sba_alloc_range, sba_free_range);
+	if (coalesced < 0) {
+		spin_unlock_irqrestore(&ioc->res_lock, flags);
+		if (!(attrs & DMA_ATTR_NO_WARN))
+			dev_err_ratelimited(dev, "out of IOVA space for %d sg entries\n",
+					    nents);
+		return coalesced;
+	}
 
 	/*
 	** Program the I/O Pdir
@@ -1651,6 +1714,16 @@ printk("sba_hw_init(): mem_boot 0x%x 0x%x 0x%x 0x%x\n", PAGE0->mem_boot.hpa,
 				rope_cfg = ioc_hpa + IOC_ROPE0_CFG + j;
 				cfg_val = READ_REG(rope_cfg);
 				cfg_val &= ~IOC_ROPE_AO;
+
+				/*
+				 * Clear undocumented bit 2. Firmware sets it
+				 * on every rope but rope 0. With it set, a
+				 * card behind the Quicksilver (AGP) bridge
+				 * cannot DMA: a Radeon's CP never fetches its
+				 * ring. Mercury ropes work either way. HP-UX
+				 * 11.11 clears it for every graphics rope.
+				 */
+				cfg_val &= ~IOC_ROPE_BIT2;
 				WRITE_REG(cfg_val, rope_cfg);
 			}
 

@@ -90,21 +90,23 @@ iommu_fill_pdir(struct ioc *ioc, struct scatterlist *startsg, int nents,
 /*
 ** First pass is to walk the SG list and determine where the breaks are
 ** in the DMA stream. Allocates PDIR entries but does not fill them.
-** Returns the number of DMA chunks.
+** Returns the number of DMA chunks, or -ENOMEM with nothing allocated.
 **
 ** Doing the fill separate from the coalescing/allocation keeps the
 ** code simpler. Future enhancement could make one pass through
 ** the sglist do both.
 */
 
-static inline unsigned int
+static inline int
 iommu_coalesce_chunks(struct ioc *ioc, struct device *dev,
 		struct scatterlist *startsg, int nents,
-		int (*iommu_alloc_range)(struct ioc *, struct device *, size_t))
+		int (*iommu_alloc_range)(struct ioc *, struct device *, size_t),
+		void (*iommu_free_range)(struct ioc *, dma_addr_t, size_t))
 {
+	struct scatterlist *sg = startsg;
 	struct scatterlist *contig_sg;	   /* contig chunk head */
 	unsigned long dma_offset, dma_len; /* start/len of DMA stream */
-	unsigned int n_mappings = 0;
+	int idx, n_mappings = 0;
 	unsigned int max_seg_size = min(dma_get_max_seg_size(dev),
 					(unsigned)DMA_CHUNK_SIZE);
 	unsigned int max_seg_boundary = dma_get_seg_boundary(dev) + 1;
@@ -170,13 +172,26 @@ iommu_coalesce_chunks(struct ioc *ioc, struct device *dev,
 		*/
 		sg_dma_len(contig_sg) = dma_len;
 		dma_len = ALIGN(dma_len + dma_offset, IOVP_SIZE);
+		idx = iommu_alloc_range(ioc, dev, dma_len);
+		if (idx < 0)
+			goto unwind;
 		sg_dma_address(contig_sg) =
-			PIDE_FLAG 
-			| (iommu_alloc_range(ioc, dev, dma_len) << IOVP_SHIFT)
-			| dma_offset;
+			PIDE_FLAG | (idx << IOVP_SHIFT) | dma_offset;
 		n_mappings++;
 	}
 
 	return n_mappings;
+
+unwind:
+	for (; sg < contig_sg; sg++) {
+		dma_addr_t iova = sg_dma_address(sg) & ~PIDE_FLAG;
+
+		if (!(sg_dma_address(sg) & PIDE_FLAG))
+			continue;
+		dma_offset = iova & ~IOVP_MASK;
+		iommu_free_range(ioc, iova - dma_offset,
+				 ALIGN(sg_dma_len(sg) + dma_offset, IOVP_SIZE));
+	}
+	return -ENOMEM;
 }
 

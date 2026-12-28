@@ -43,6 +43,7 @@
 #include <asm/io.h>		/* for __raw_read() */
 
 #include "perf_images.h"
+#include "perf_mako.h"
 
 #define MAX_RDR_WORDS	24
 #define PERF_VERSION	2	/* derived from hpux's PI v2 interface */
@@ -56,6 +57,7 @@ struct rdr_tbl_ent {
 
 static int perf_processor_interface __read_mostly = UNKNOWN_INTF;
 static int perf_enabled __read_mostly;
+static bool perf_mako __ro_after_init;
 static DEFINE_SPINLOCK(perf_lock);
 static struct parisc_device *cpu_device __read_mostly;
 
@@ -67,8 +69,8 @@ static const int perf_rdrs_W[] =
 static const int perf_rdrs_U[] =
 	{ 0, 1, 4, 5, 6, 7, 16, 17, 18, 20, 21, 22, 23, 24, 25, -1 };
 
-/* RDR register descriptions for PCX-W */
-static const struct rdr_tbl_ent perf_rdr_tbl_W[] = {
+/* RDR register descriptions for PCX-U */
+static const struct rdr_tbl_ent perf_rdr_tbl_U[] = {
 	{ 19,	1,	8 },   /* RDR 0 */
 	{ 16,	1,	16 },  /* RDR 1 */
 	{ 72,	2,	0 },   /* RDR 2 */
@@ -103,8 +105,8 @@ static const struct rdr_tbl_ent perf_rdr_tbl_W[] = {
 	{ 16,	1,	0 },   /* RDR 31 */
 };
 
-/* RDR register descriptions for PCX-U */
-static const struct rdr_tbl_ent perf_rdr_tbl_U[] = {
+/* RDR register descriptions for PCX-W */
+static const struct rdr_tbl_ent perf_rdr_tbl_W[] = {
 	{ 19,	1,	8 },              /* RDR 0 */
 	{ 32,	1,	16 },             /* RDR 1 */
 	{ 20,	1,	0 },              /* RDR 2 */
@@ -140,6 +142,45 @@ static const struct rdr_tbl_ent perf_rdr_tbl_U[] = {
 };
 
 /*
+ * RDR register descriptions for PCX-W2 (PA-8700).  RDR11, RDR12, RDR13,
+ * RDR22, RDR23, RDR27 and RDR30 differ from PCX-W.
+ */
+static const struct rdr_tbl_ent perf_rdr_tbl_piranha[] = {
+	{ 19,	1,	8 },              /* RDR 0 */
+	{ 32,	1,	16 },             /* RDR 1 */
+	{ 20,	1,	0 },              /* RDR 2 */
+	{ 0,	0,	0 },              /* RDR 3 */
+	{ 344,	6,	0 },              /* RDR 4 */
+	{ 176,	3,	0 },              /* RDR 5 */
+	{ 336,	6,	0 },              /* RDR 6 */
+	{ 0,	0,	0 },              /* RDR 7 */
+	{ 0,	0,	0 },              /* RDR 8 */
+	{ 0,	0,	0 },              /* RDR 9 */
+	{ 28,	1,	0 },              /* RDR 10 */
+	{ 32,	1,	0 },              /* RDR 11 */
+	{ 704,	11,	0 },              /* RDR 12 */
+	{ 704,	11,	0 },              /* RDR 13 */
+	{ 32,	1,	0 },              /* RDR 14 */
+	{ 128,	2,	0 },              /* RDR 15 */
+	{ 1494,	24,	0 },              /* RDR 16 */
+	{ 18,	1,	0 },              /* RDR 17 */
+	{ 4,	1,	0 },              /* RDR 18 */
+	{ 0,	0,	0 },              /* RDR 19 */
+	{ 158,	3,	24 },             /* RDR 20 */
+	{ 158,	3,	24 },             /* RDR 21 */
+	{ 210,	4,	48 },             /* RDR 22 */
+	{ 210,	4,	48 },             /* RDR 23 */
+	{ 71,	2,	0 },              /* RDR 24 */
+	{ 71,	2,	0 },              /* RDR 25 */
+	{ 28,	1,	0 },              /* RDR 26 */
+	{ 32,	1,	0 },              /* RDR 27 */
+	{ 88,	2,	0 },              /* RDR 28 */
+	{ 32,	1,	0 },              /* RDR 29 */
+	{ 32,	1,	0 },              /* RDR 30 */
+	{ 16,	1,	0 },              /* RDR 31 */
+};
+
+/*
  * A non-zero write_control in the above tables is a byte offset into
  * this array.
  */
@@ -147,10 +188,10 @@ static const uint64_t perf_bitmasks[] = {
 	0x0000000000000000ul,     /* first dbl word must be zero */
 	0xfdffe00000000000ul,     /* RDR0 bitmask */
 	0x003f000000000000ul,     /* RDR1 bitmask */
-	0x00fffffffffffffful,     /* RDR20-RDR21 bitmask (152 bits) */
+	0x00fffffffffffffful,     /* RDR20-RDR21 bitmask (158 bits) */
 	0xfffffffffffffffful,
 	0xfffffffc00000000ul,
-	0xfffffffffffffffful,     /* RDR22-RDR23 bitmask (233 bits) */
+	0xfffffffffffffffful,     /* RDR22-RDR23 bitmask (194 bits) */
 	0xfffffffffffffffful,
 	0xfffffffffffffffcul,
 	0xff00000000000000ul
@@ -174,6 +215,7 @@ static const uint64_t perf_bitmasks_piranha[] = {
 };
 
 static const uint64_t *bitmask_array;   /* array of bitmasks to use */
+static const struct rdr_tbl_ent *perf_rdr_tbl_cuda __read_mostly;
 
 /******************************************************************************
  * Function Prototypes
@@ -248,7 +290,7 @@ printk("Preparing to start counters\n");
 static int perf_open(struct inode *inode, struct file *file)
 {
 	spin_lock(&perf_lock);
-	if (perf_enabled) {
+	if (perf_enabled || (perf_mako && !perf_mako_dev_get())) {
 		spin_unlock(&perf_lock);
 		return -EBUSY;
 	}
@@ -265,6 +307,8 @@ static int perf_release(struct inode *inode, struct file *file)
 {
 	spin_lock(&perf_lock);
 	perf_enabled = 0;
+	if (perf_mako)
+		perf_mako_dev_put();
 	spin_unlock(&perf_lock);
 
 	return 0;
@@ -293,15 +337,18 @@ static ssize_t perf_write(struct file *file, const char __user *buf,
 	uint32_t interface_type;
 	uint32_t test;
 
+	if (!perfmon_capable())
+		return -EACCES;
+
+	if (perf_mako)
+		return perf_mako_write(buf, count);
+
 	if (perf_processor_interface == ONYX_INTF)
 		image_size = PCXU_IMAGE_SIZE;
 	else if (perf_processor_interface == CUDA_INTF)
 		image_size = PCXW_IMAGE_SIZE;
 	else
 		return -EFAULT;
-
-	if (!perfmon_capable())
-		return -EACCES;
 
 	if (count != sizeof(uint32_t))
 		return -EIO;
@@ -434,11 +481,17 @@ static long perf_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	    case PA_PERF_ON:
 			/* Start the counters */
-			perf_start_counters();
+			if (perf_mako)
+				error = perf_mako_start();
+			else
+				perf_start_counters();
 			break;
 
 	    case PA_PERF_OFF:
-			error_start = perf_stop_counters(raddr);
+			if (perf_mako)
+				error_start = perf_mako_stop(raddr);
+			else
+				error_start = perf_stop_counters(raddr);
 			if (error_start != 0) {
 				printk(KERN_ERR "perf_off: perf_stop_counters = %ld\n", error_start);
 				error = -EFAULT;
@@ -499,10 +552,13 @@ static int __init perf_init(void)
 		 boot_cpu_data.cpu_type == mako ||
 		 boot_cpu_data.cpu_type == mako2) {
 		perf_processor_interface = CUDA_INTF;
-		if (boot_cpu_data.cpu_type == pcxw2 ||
-		    boot_cpu_data.cpu_type == mako ||
-		    boot_cpu_data.cpu_type == mako2)
+		perf_rdr_tbl_cuda = perf_rdr_tbl_W;
+		if (boot_cpu_data.cpu_type == pcxw2) {
+			perf_rdr_tbl_cuda = perf_rdr_tbl_piranha;
 			bitmask_array = perf_bitmasks_piranha;
+		}
+		perf_mako = boot_cpu_data.cpu_type == mako ||
+			    boot_cpu_data.cpu_type == mako2;
 	} else {
 		perf_processor_interface = UNKNOWN_INTF;
 		printk("Performance monitoring counters not supported on this processor\n");
@@ -643,7 +699,7 @@ static const struct rdr_tbl_ent * perf_rdr_get_entry(uint32_t rdr_num)
 	if (perf_processor_interface == ONYX_INTF) {
 		return &perf_rdr_tbl_U[rdr_num];
 	} else {
-		return &perf_rdr_tbl_W[rdr_num];
+		return &perf_rdr_tbl_cuda[rdr_num];
 	}
 }
 

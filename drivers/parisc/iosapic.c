@@ -606,14 +606,17 @@ static void iosapic_mask_irq(struct irq_data *d)
 
 static void iosapic_unmask_irq(struct irq_data *d)
 {
+	unsigned long flags;
 	struct vector_info *vi = irq_data_get_irq_chip_data(d);
 	u32 d0, d1;
 
 	/* data is initialized by fixup_irq */
 	WARN_ON(vi->txn_irq  == 0);
 
+	spin_lock_irqsave(&iosapic_lock, flags);
 	iosapic_set_irt_data(vi, &d0, &d1);
 	iosapic_wr_irt_entry(vi, d0, d1);
+	spin_unlock_irqrestore(&iosapic_lock, flags);
 
 #ifdef DEBUG_IOSAPIC_IRT
 {

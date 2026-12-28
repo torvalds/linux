@@ -33,32 +33,10 @@ static __inline__ __sum16 csum_ipv6_magic(const struct in6_addr *saddr,
 
 	__asm__ __volatile__ (
 
-#if BITS_PER_LONG > 32
-
 	/*
-	** We can execute two loads and two adds per cycle on PA 8000.
-	** But add insn's get serialized waiting for the carry bit.
-	** Try to keep 4 registers with "live" values ahead of the ALU.
-	*/
-
-"	depdi		0, 31, 32, %0\n"/* clear upper half of incoming checksum */
-"	ldd,ma		8(%1), %4\n"	/* get 1st saddr word */
-"	ldd,ma		8(%2), %5\n"	/* get 1st daddr word */
-"	add		%4, %0, %0\n"
-"	ldd,ma		8(%1), %6\n"	/* 2nd saddr */
-"	ldd,ma		8(%2), %7\n"	/* 2nd daddr */
-"	add,dc		%5, %0, %0\n"
-"	add,dc		%6, %0, %0\n"
-"	add,dc		%7, %0, %0\n"
-"	add,dc		%3, %0, %0\n"  /* fold in proto+len | carry bit */
-"	extrd,u		%0, 31, 32, %4\n"/* copy upper half down */
-"	depdi		0, 31, 32, %0\n"/* clear upper half */
-"	add,dc		%4, %0, %0\n"	/* fold into 32-bits, plus carry */
-"	addc		0, %0, %0\n"	/* add final carry */
-
-#else
-
-	/*
+	** struct in6_addr is only 4-byte aligned, so do not use ldd, even on
+	** 64-bit.
+	**
 	** For PA 1.x, the insn order doesn't matter as much.
 	** Insn stream is serialized on the carry bit here too.
 	** result from the previous operation (eg r0 + x)
@@ -82,7 +60,6 @@ static __inline__ __sum16 csum_ipv6_magic(const struct in6_addr *saddr,
 "	addc		%3, %0, %0\n"	/* fold in proto+len */
 "	addc		0, %0, %0\n"	/* add carry */
 
-#endif
 	: "=r" (sum), "=r" (saddr), "=r" (daddr), "=r" (len),
 	  "=r" (t0), "=r" (t1), "=r" (t2), "=r" (t3)
 	: "0" (sum), "1" (saddr), "2" (daddr), "3" (len)

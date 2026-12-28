@@ -17,13 +17,12 @@
  * have the option to examine and print values from memory that
  * would help in debugging an HPMC caused by a software bug.
  *
- * There is more to do here:
+ * Only the first CPU to take an HPMC runs this handler. Any other CPU
+ * that takes one, at the same time or later, spins forever, as PDC,
+ * IODC and the buffers below are not safe to use from two CPUs at once.
  *
- *      1) On MP systems we need to synchronize processors
- *         before calling pdc/iodc.
- *      2) We should be checking the system state and not
- *         returning to the fault handler if things are really
- *         bad.
+ * It should also check the system state and not return to the fault
+ * handler if things are really bad.
  *
  */
 
@@ -48,15 +47,23 @@
 
 #define HPMC_IODC_BUF_SIZE 0x8000
 
+#ifndef CONFIG_64BIT
 	__PAGE_ALIGNED_BSS
 	.align 4096
 hpmc_iodc_buf:
 	.block HPMC_IODC_BUF_SIZE
+#endif
 
 	.section .bss
 	.align 8
 hpmc_raddr:
 	.block 128
+
+	/* Cleared by the first CPU to enter os_hpmc. */
+	.section .data
+	.align 16
+hpmc_lock:
+	.word 1
 
 #define HPMC_PIM_DATA_SIZE 896 /* Enough to hold all architected 2.0 state */
 
@@ -79,6 +86,7 @@ ENTRY(os_hpmc)
 	 *   Using callee saves registers without saving them.  The
 	 *   original values are in the pim dump if we need them.
 	 *
+	 *   r1   scratch
 	 *   r2   (rp)  return pointer
 	 *   r3   address of PDCE_PROC
 	 *   r4   scratch
@@ -95,6 +103,11 @@ ENTRY(os_hpmc)
 	 *   r28  (ret0) return value from procedure
 	 */
 
+	load32	PA(hpmc_lock),%r4
+1:	LDCW	0(%r4),%r5
+	cmpib,=	0,%r5,1b
+	nop
+
 	copy    arg0, %r3       /* save address of PDCE_PROC */
 
 	/*
@@ -109,12 +122,23 @@ ENTRY(os_hpmc)
 	addi    1,%r5,%r5
 	stw     %r5,52(%r4)
 
-	/* MP_FIXME: synchronize all processors. */
-
 	/* Setup stack pointer. */
 
 	load32	PA(hpmc_stack),sp
-	
+
+#ifdef CONFIG_SMP
+	/*
+	 * Use this CPU's toc_stack. PA(toc_stack) by itself is the per-cpu
+	 * template in the init section, which is freed after boot.
+	 */
+	mfctl	%cr30, %r1
+	tophys	%r1,%r4			/* task_struct */
+	ldw	TASK_TI_CPU(%r4),%r4	/* cpu */
+	load32	PA(__per_cpu_offset),%r1
+	LDREGX	%r4(%r1),%r4
+	add	%r4,sp,sp
+#endif
+
 	ldo     128(sp),sp /* leave room for arguments */
 
 	/*
@@ -149,6 +173,9 @@ os_hpmc_1:
 	load32	PA(hpmc_pim_data),arg3
 	load32	HPMC_PIM_DATA_SIZE,%r4
 	stw     %r4,-52(sp)
+#ifdef CONFIG_64BIT
+	copy	%r4,%r22			/* arg4 for wide firmware */
+#endif
 
 	ldil    L%PA(os_hpmc_2), rp
 	bv      (r3)                            /* call pdce_proc */
@@ -164,6 +191,9 @@ os_hpmc_2:
 	ldo     0(%r0),arg2                     /* reserved */
 	ldo     0(%r0),arg3                     /* reserved */
 	stw     %r0,-52(sp)                     /* reserved */
+#ifdef CONFIG_64BIT
+	copy	%r0,%r22			/* arg4 for wide firmware */
+#endif
 
 	ldil    L%PA(os_hpmc_3),rp
 	bv      (%r3)                           /* call pdce_proc */
@@ -172,6 +202,13 @@ os_hpmc_2:
 os_hpmc_3:
 
 	/* FIXME? Check for errors from PDC_IO (-1 might be OK) */
+
+#ifndef CONFIG_64BIT
+	/*
+	 * The IODC calls below pass arguments 4 and up only on the stack,
+	 * which wide firmware does not accept. parisc_terminate() prints
+	 * through the kernel's console driver anyway.
+	 */
 
 	/*
 	 * Initialize the IODC console device (HPA,SPA, path etc.
@@ -223,6 +260,7 @@ os_hpmc_4:
 
 os_hpmc_5:
 	comib,<>  0,ret0,os_hpmc_fail
+#endif
 
 	/* Prepare to call intr_save */
 

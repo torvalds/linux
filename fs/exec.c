@@ -711,7 +711,8 @@ int setup_arg_pages(struct linux_binprm *bprm,
 	stack_expand = min(rlim_stack, stack_size + stack_expand);
 
 #ifdef CONFIG_STACK_GROWSUP
-	stack_base = vma->vm_start + stack_expand;
+	/* expand_upwards takes an inclusive end address (last byte in VMA). */
+	stack_base = vma->vm_start + max(stack_size, stack_expand) - 1;
 #else
 	stack_base = vma->vm_end - stack_expand;
 #endif
