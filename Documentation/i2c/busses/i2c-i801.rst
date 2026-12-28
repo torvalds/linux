@@ -53,6 +53,7 @@ Supported adapters:
   * Intel Wildcat Lake (SOC)
   * Intel Diamond Rapids (SOC)
   * Intel Nova Lake (PCH)
+  * Intel Lunar Lake (SOC)
 
    Datasheets: Publicly available at the Intel website
 

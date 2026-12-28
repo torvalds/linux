@@ -969,8 +969,10 @@ static int piix4_add_adapter(struct pci_dev *dev, unsigned short smba,
 	 * The AUX bus can not be probed as on some platforms it reports all
 	 * devices present and all reads return "0".
 	 * This would allow the ee1004 to be probed incorrectly.
+	 * The AUX adapter is also registered with port 0, so check the
+	 * hardware port number, which is 1 for AUX.
 	 */
-	if (port == 0)
+	if (hw_port_nr == 0)
 		i2c_register_spd_write_enable(adap);
 
 	*padap = adap;

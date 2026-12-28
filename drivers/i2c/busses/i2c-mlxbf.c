@@ -2125,7 +2125,7 @@ static int mlxbf_i2c_reg_slave(struct i2c_client *slave)
 	if (ret)
 		dev_err(dev, "Surpassed max number of registered slaves allowed\n");
 
-	return 0;
+	return ret;
 }
 
 static int mlxbf_i2c_unreg_slave(struct i2c_client *slave)

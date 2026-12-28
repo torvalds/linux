@@ -720,14 +720,15 @@ static int ocores_i2c_probe(struct platform_device *pdev)
 static void ocores_i2c_remove(struct platform_device *pdev)
 {
 	struct ocores_i2c *i2c = platform_get_drvdata(pdev);
-	u8 ctrl = oc_getreg(i2c, OCI2C_CONTROL);
-
-	/* disable i2c logic */
-	ctrl &= ~(OCI2C_CTRL_EN | OCI2C_CTRL_IEN);
-	oc_setreg(i2c, OCI2C_CONTROL, ctrl);
+	u8 ctrl;
 
 	/* remove adapter & data */
 	i2c_del_adapter(&i2c->adap);
+
+	/* disable i2c logic */
+	ctrl = oc_getreg(i2c, OCI2C_CONTROL);
+	ctrl &= ~(OCI2C_CTRL_EN | OCI2C_CTRL_IEN);
+	oc_setreg(i2c, OCI2C_CONTROL, ctrl);
 }
 
 static int ocores_i2c_suspend(struct device *dev)
