@@ -21,10 +21,6 @@
 
 #include <trace/events/f2fs.h>
 
-#ifdef CONFIG_F2FS_FS_COMPRESSION
-extern const struct address_space_operations f2fs_compress_aops;
-#endif
-
 #define NUM_PREALLOC_EVICT_INODE_WORK 8
 
 static struct kmem_cache *evict_inode_work_cache;
@@ -422,7 +418,7 @@ static void init_idisk_time(struct inode *inode)
 	fi->i_disk_time[2] = inode_get_mtime(inode);
 }
 
-static int do_read_inode(struct inode *inode)
+static int do_read_inode(struct inode *inode, bool from_handle)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct f2fs_inode_info *fi = F2FS_I(inode);
@@ -434,9 +430,17 @@ static int do_read_inode(struct inode *inode)
 	if (f2fs_check_nid_range(sbi, inode->i_ino))
 		return -EINVAL;
 
-	node_entry = f2fs_get_inode_cache(sbi, inode->i_ino);
+	if (from_handle)
+		node_entry = f2fs_get_node_cache(sbi, inode->i_ino,
+						 NODE_TYPE_REGULAR);
+	else
+		node_entry = f2fs_get_inode_cache(sbi, inode->i_ino);
 	if (IS_ERR(node_entry))
 		return PTR_ERR(node_entry);
+	if (from_handle && !IS_INODE(sbi, node_entry)) {
+		f2fs_put_cache(node_entry, true);
+		return -ESTALE;
+	}
 
 	ri = F2FS_INODE(node_entry);
 
@@ -574,7 +578,8 @@ static int do_read_inode(struct inode *inode)
 	return 0;
 }
 
-struct inode *f2fs_iget(struct super_block *sb, unsigned long ino)
+static struct inode *__f2fs_iget(struct super_block *sb, unsigned long ino,
+				 bool from_handle)
 {
 	struct f2fs_sb_info *sbi = F2FS_SB(sb);
 	struct inode *inode;
@@ -589,7 +594,7 @@ struct inode *f2fs_iget(struct super_block *sb, unsigned long ino)
 		return inode;
 	}
 
-	ret = do_read_inode(inode);
+	ret = do_read_inode(inode, from_handle);
 	if (ret)
 		goto bad_inode;
 
@@ -599,9 +604,7 @@ struct inode *f2fs_iget(struct super_block *sb, unsigned long ino)
 		inode->i_op = &f2fs_file_inode_operations;
 		inode->i_fop = &f2fs_file_operations;
 		inode->i_mapping->a_ops = &f2fs_dblock_aops;
-		if (IS_IMMUTABLE(inode) && !f2fs_compressed_file(inode) &&
-		    !f2fs_quota_file(sbi, inode->i_ino))
-			mapping_set_folio_min_order(inode->i_mapping, 0);
+		f2fs_mapping_set_large_folio(inode);
 	} else if (S_ISDIR(inode->i_mode)) {
 		inode->i_op = &f2fs_dir_inode_operations;
 		inode->i_fop = &f2fs_dir_operations;
@@ -635,6 +638,16 @@ bad_inode:
 	iget_failed(inode);
 	trace_f2fs_iget_exit(inode, ret);
 	return ERR_PTR(ret);
+}
+
+struct inode *f2fs_iget(struct super_block *sb, unsigned long ino)
+{
+	return __f2fs_iget(sb, ino, false);
+}
+
+struct inode *f2fs_iget_handle(struct super_block *sb, unsigned long ino)
+{
+	return __f2fs_iget(sb, ino, true);
 }
 
 struct inode *f2fs_iget_retry(struct super_block *sb, unsigned long ino)
@@ -853,6 +866,7 @@ static void f2fs_pre_evict_inode(struct inode *inode)
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct f2fs_inode_info *fi = F2FS_I(inode);
 
+	/* No one else uses the inode now, so the locks are not needed. */
 	f2fs_abort_atomic_write(inode, true);
 
 	if (fi->cow_inode && f2fs_is_cow_file(fi->cow_inode)) {
@@ -874,7 +888,7 @@ static void f2fs_pre_evict_inode(struct inode *inode)
 	    test_opt(sbi, COMPRESS_CACHE) && f2fs_compressed_file(inode))
 		f2fs_invalidate_compress_pages(sbi, inode->i_ino);
 
-	f2fs_bug_on(sbi, get_dirty_pages(inode));
+	f2fs_bug_on(sbi, get_dirty_blocks(inode));
 	f2fs_remove_dirty_inode(inode);
 	f2fs_remove_donate_inode(inode);
 

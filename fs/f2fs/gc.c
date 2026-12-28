@@ -1228,6 +1228,7 @@ static int ra_data_block(struct inode *inode, pgoff_t index)
 		.temp = COLD,
 		.op = REQ_OP_READ,
 		.op_flags = 0,
+		.folio_blkcnt = 1,
 		.encrypted_page = NULL,
 		.in_list = 0,
 		.is_cache = 1,
@@ -1245,7 +1246,9 @@ static int ra_data_block(struct inode *inode, pgoff_t index)
 	}
 	f2fs_up_read(&F2FS_I(inode)->i_sem);
 
-	folio = f2fs_grab_cache_folio(mapping, index, true);
+	pgoff_t f_index = f2fs_lblk_to_folio_index(sbi, index);
+
+	folio = f2fs_grab_cache_folio(mapping, f_index, true);
 	if (IS_ERR(folio)) {
 		err = PTR_ERR(folio);
 		goto out_iput;
@@ -1323,6 +1326,35 @@ out_iput:
 }
 
 /*
+ * Prefetch the whole folio holding @bidx with one read, so that contiguous
+ * blocks in the folio share a bio. Skip the folio if it is locked, e.g. by
+ * the read issued for a previous block in the folio.
+ */
+static void ra_data_folio(struct inode *inode, pgoff_t bidx)
+{
+	struct address_space *mapping = inode->i_mapping;
+	struct folio *folio;
+
+	folio = __filemap_get_folio(mapping,
+			f2fs_lblk_to_folio_index(F2FS_I_SB(inode), bidx),
+			FGP_LOCK | FGP_CREAT | FGP_NOWAIT,
+			mapping_gfp_mask(mapping));
+	if (IS_ERR(folio))
+		return;
+
+	if (folio_test_uptodate(folio)) {
+		folio_unlock(folio);
+	} else {
+		/* GC locks are held, so do not recurse into fs reclaim. */
+		unsigned int nofs_flags = memalloc_nofs_save();
+
+		mapping->a_ops->read_folio(NULL, folio);
+		memalloc_nofs_restore(nofs_flags);
+	}
+	folio_put(folio);
+}
+
+/*
  * Move data block via meta cache while keeping locked data page.
  * This can be used to move blocks, aka LBAs, directly on disk.
  */
@@ -1338,6 +1370,7 @@ static int move_data_block(struct inode *inode, block_t bidx,
 		.temp = COLD,
 		.op = REQ_OP_READ,
 		.op_flags = 0,
+		.folio_blkcnt = 1,
 		.encrypted_page = NULL,
 		.in_list = 0,
 		.is_cache = 1,
@@ -1365,8 +1398,10 @@ static int move_data_block(struct inode *inode, block_t bidx,
 	}
 	f2fs_up_read(&F2FS_I(inode)->i_sem);
 
+	pgoff_t f_index = f2fs_lblk_to_folio_index(fio.sbi, bidx);
+
 	/* do not read out */
-	folio = f2fs_grab_cache_folio(mapping, bidx, false);
+	folio = f2fs_grab_cache_folio(mapping, f_index, false);
 	if (IS_ERR(folio)) {
 		err = PTR_ERR(folio);
 		goto out_iput;
@@ -1387,7 +1422,9 @@ static int move_data_block(struct inode *inode, block_t bidx,
 		goto out;
 
 	if (unlikely(dn.data_blkaddr == NULL_ADDR)) {
-		folio_clear_uptodate(folio);
+		f2fs_ffs_clear_subrange_uptodate(folio,
+			f2fs_folio_byte_offset(fio.sbi, folio, bidx),
+			F2FS_BLKSIZE(fio.sbi));
 		err = -ENOENT;
 		goto put_out;
 	}
@@ -1514,17 +1551,26 @@ out_iput:
 	return err;
 }
 
-static int move_data_page(struct inode *inode, block_t bidx, int gc_type,
+static int move_data_cache_block(struct inode *inode, block_t bidx, int gc_type,
 						unsigned int segno, int off)
 {
+	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct folio *folio;
+	size_t foff = 0;
+	bool has_ffs = false;
 	int err = 0;
 
 	folio = f2fs_get_lock_data_folio(inode, bidx, true);
 	if (IS_ERR(folio))
 		return PTR_ERR(folio);
 
-	if (!check_valid_map(F2FS_I_SB(inode), segno, off)) {
+	if (f2fs_is_multiblock_folio(sbi, folio)) {
+		has_ffs = true;
+		f2fs_ffs_find_or_alloc(folio);
+		foff = f2fs_folio_byte_offset(sbi, folio, bidx);
+	}
+
+	if (!check_valid_map(sbi, segno, off)) {
 		err = -ENOENT;
 		goto out;
 	}
@@ -1538,11 +1584,13 @@ static int move_data_page(struct inode *inode, block_t bidx, int gc_type,
 			err = -EAGAIN;
 			goto out;
 		}
-		folio_mark_dirty(folio);
+		if (has_ffs)
+			f2fs_ffs_mark_subrange_dirty(folio, foff, F2FS_BLKSIZE(sbi));
+		f2fs_folio_mark_dirty(folio);
 		folio_set_f2fs_gcing(folio);
 	} else {
 		struct f2fs_io_info fio = {
-			.sbi = F2FS_I_SB(inode),
+			.sbi = sbi,
 			.ino = inode->i_ino,
 			.type = DATA,
 			.temp = COLD,
@@ -1550,18 +1598,27 @@ static int move_data_page(struct inode *inode, block_t bidx, int gc_type,
 			.op_flags = REQ_SYNC,
 			.old_blkaddr = NULL_ADDR,
 			.folio = folio,
+			.folio_offset = f2fs_folio_blk_offset(sbi, folio, bidx),
+			.folio_blkcnt = 1,
 			.encrypted_page = NULL,
 			.need_lock = LOCK_REQ,
 			.io_type = FS_GC_DATA_IO,
 		};
-		bool is_dirty = folio_test_dirty(folio);
+		bool is_dirty = f2fs_ffs_test_blk_dirty(folio, bidx);
 
 retry:
 		f2fs_folio_wait_writeback(folio, true, true);
 
-		folio_mark_dirty(folio);
+		if (has_ffs)
+			f2fs_ffs_mark_subrange_dirty(folio, foff, F2FS_BLKSIZE(sbi));
+		f2fs_folio_mark_dirty(folio);
 		if (folio_clear_dirty_for_io(folio)) {
-			inode_dec_dirty_pages(inode);
+			/* The other dirty blocks keep the folio dirty. */
+			if (!has_ffs)
+				f2fs_folio_clear_dirty_blocks(folio, true);
+			else if (f2fs_ffs_clear_subrange_dirty_and_test(folio,
+						foff, F2FS_BLKSIZE(sbi)))
+				f2fs_folio_mark_dirty(folio);
 			f2fs_remove_dirty_inode(inode);
 		}
 
@@ -1569,13 +1626,35 @@ retry:
 
 		err = f2fs_do_write_data_page(&fio);
 		if (err) {
-			folio_clear_f2fs_gcing(folio);
 			if (err == -ENOMEM) {
 				memalloc_retry_wait(GFP_NOFS);
 				goto retry;
 			}
-			if (is_dirty)
-				folio_mark_dirty(folio);
+			if (is_dirty) {
+				/*
+				 * Keep gcing flag for redirtied folio, so that
+				 * it can be guaranteed by checkpoint.
+				 */
+				if (has_ffs)
+					f2fs_ffs_mark_subrange_dirty(folio, foff,
+							F2FS_BLKSIZE(sbi));
+				f2fs_folio_mark_dirty(folio);
+				folio_set_f2fs_gcing(folio);
+			} else if (!f2fs_ffs_has_dirty_subpage(folio)) {
+				/* migrate this block in later GC */
+				folio_clear_f2fs_gcing(folio);
+			}
+		} else if (has_ffs && folio_test_dirty(folio)) {
+			/*
+			 * The folio is left both dirty and under writeback,
+			 * submit the cached bio before unlocking it, otherwise
+			 * a WB_SYNC_ALL writer may lock the folio and wait on
+			 * its writeback in folio_prepare_writeback(), while we
+			 * are blocked on folio_lock() for the next block of the
+			 * same folio, before the bio is submitted.
+			 */
+			f2fs_submit_merged_write_cond(F2FS_I_SB(inode), NULL,
+							folio);
 		}
 	}
 out:
@@ -1664,12 +1743,12 @@ next_step:
 			}
 
 			if (f2fs_has_inline_data(inode)) {
-				iput(inode);
 				set_sbi_flag(sbi, SBI_NEED_FSCK);
 				f2fs_err_ratelimited(sbi,
 					"inode %llu has both inline_data flag and "
 					"data block, nid=%u, ofs_in_node=%u",
 					inode->i_ino, dni.nid, ofs_in_node);
+				iput(inode);
 				continue;
 			}
 
@@ -1697,6 +1776,13 @@ next_step:
 					iput(inode);
 					continue;
 				}
+				add_gc_inode(gc_list, inode);
+				continue;
+			}
+
+			if (f2fs_has_subpage_blocks(sbi)) {
+				ra_data_folio(inode, start_bidx);
+				f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
 				add_gc_inode(gc_list, inode);
 				continue;
 			}
@@ -1744,7 +1830,7 @@ next_step:
 				err = move_data_block(inode, start_bidx,
 							gc_type, segno, off);
 			else
-				err = move_data_page(inode, start_bidx, gc_type,
+				err = move_data_cache_block(inode, start_bidx, gc_type,
 								segno, off);
 
 			if (!err && (gc_type == FG_GC ||
@@ -1865,6 +1951,7 @@ static int do_garbage_collect(struct f2fs_sb_info *sbi,
 	while (segno < end_segno) {
 		unsigned int cur_segno;
 		unsigned int block_end_segno;
+		bool is_log;
 
 		/* find segment summary of victim */
 		struct f2fs_cached_block *sum_entry =
@@ -1882,7 +1969,16 @@ static int do_garbage_collect(struct f2fs_sb_info *sbi,
 		if (unlikely(freezing(current)))
 			goto next_block;
 
-		if (is_cursec(sbi, GET_SEC_FROM_SEG(sbi, segno))) {
+		/*
+		 * f2fs_do_replace_block() may switch a curseg to this segment
+		 * and back under sentry_lock, so check curseg w/ it held to
+		 * avoid seeing the transient state.
+		 */
+		down_read(&SIT_I(sbi)->sentry_lock);
+		is_log = is_cursec(sbi, GET_SEC_FROM_SEG(sbi, segno));
+		up_read(&SIT_I(sbi)->sentry_lock);
+
+		if (is_log) {
 			f2fs_err(sbi, "%s: segment %u is used by log",
 							__func__, segno);
 			f2fs_bug_on(sbi, 1);
@@ -1980,6 +2076,7 @@ int f2fs_gc(struct f2fs_sb_info *sbi, struct f2fs_gc_control *gc_control)
 	};
 	unsigned int skipped_round = 0, round = 0;
 	unsigned int upper_secs;
+	bool checkpointed = false;
 
 	trace_f2fs_gc_begin(sbi->sb, gc_type, gc_control->no_bg_gc,
 				gc_control->nr_free_secs,
@@ -2020,6 +2117,7 @@ gc_more:
 				goto stop;
 			/* Reset due to checkpoint */
 			sec_freed = 0;
+			checkpointed = true;
 		}
 	}
 
@@ -2041,6 +2139,31 @@ retry:
 			f2fs_unpin_all_sections(sbi, false);
 			goto retry;
 		}
+		/*
+		 * If no collectable dirty segment is available for FG_GC while
+		 * dirty checkpointable metadata blocks are holding up free
+		 * sections, write a checkpoint to flush them and reclaim or
+		 * dirty obsolete segments before giving up.
+		 */
+		if (ret == -ENODATA && gc_type == FG_GC &&
+		    segno == NULL_SEGNO &&
+		    !is_sbi_flag_set(sbi, SBI_CP_DISABLED) &&
+		    !checkpointed &&
+		    has_not_enough_free_secs_for_cp(sbi)) {
+			stat_inc_cp_call_count(sbi, TOTAL_CALL);
+			ret = f2fs_write_checkpoint(sbi, &cpc);
+			if (ret)
+				goto stop;
+			/* Reset due to checkpoint */
+			sec_freed = 0;
+			checkpointed = true;
+			if (has_enough_free_secs(sbi, 0, 0) &&
+			    !gc_control->err_gc_skipped &&
+			    (gc_control->no_bg_gc ||
+			     total_sec_freed >= gc_control->nr_free_secs))
+				goto stop;
+			goto go_gc_more;
+		}
 		goto stop;
 	}
 
@@ -2049,6 +2172,9 @@ retry:
 				gc_control->one_time);
 	if (seg_freed < 0)
 		goto stop;
+
+	if (seg_freed)
+		checkpointed = false;
 
 	total_freed += seg_freed;
 
@@ -2096,6 +2222,7 @@ retry:
 			goto stop;
 		/* Reset due to checkpoint */
 		sec_freed = 0;
+		checkpointed = true;
 	}
 go_gc_more:
 	segno = NULL_SEGNO;
@@ -2199,6 +2326,14 @@ int f2fs_gc_range(struct f2fs_sb_info *sbi,
 
 		if (is_cursec(sbi, GET_SEC_FROM_SEG(sbi, segno)))
 			goto next;
+
+		/*
+		 * Checkpoint is blocked in the dry run of resize, so the space
+		 * freed in the meantime can't be reused. Stop before free
+		 * sections run out, and let the caller migrate the rest later.
+		 */
+		if (dry_run && !lock && has_not_enough_free_secs(sbi, 0, 0))
+			break;
 
 		do_garbage_collect(sbi, segno, &gc_list, FG_GC, true, false);
 		put_gc_inode(&gc_list);
@@ -2364,10 +2499,24 @@ static void update_fs_metadata(struct f2fs_sb_info *sbi, int secs)
 		FDEV(last_dev).end_blk =
 				(long long)FDEV(last_dev).end_blk + blks;
 #ifdef CONFIG_BLK_DEV_ZONED
-		FDEV(last_dev).nr_blkz = FDEV(last_dev).nr_blkz +
-					div_u64(blks, sbi->blocks_per_blkz);
+		if (bdev_is_zoned(FDEV(last_dev).bdev))
+			FDEV(last_dev).nr_blkz = FDEV(last_dev).nr_blkz +
+					div_s64(blks, sbi->blocks_per_blkz);
 #endif
 	}
+}
+
+/* Count the valid blocks in the last @secs sections. */
+static block_t f2fs_valid_blocks_in_tail(struct f2fs_sb_info *sbi,
+					 unsigned int secs)
+{
+	unsigned int secno;
+	block_t valid = 0;
+
+	for (secno = MAIN_SECS(sbi) - secs; secno < MAIN_SECS(sbi); secno++)
+		valid += get_valid_blocks(sbi, GET_SEG_FROM_SEC(sbi, secno),
+					  true);
+	return valid;
 }
 
 int f2fs_resize_fs(struct file *filp, __u64 block_count)
@@ -2375,10 +2524,13 @@ int f2fs_resize_fs(struct file *filp, __u64 block_count)
 	struct f2fs_sb_info *sbi = F2FS_I_SB(file_inode(filp));
 	__u64 old_block_count, shrunk_blocks;
 	struct cp_control cpc = { CP_RESIZE, 0, 0, 0 };
+	struct cp_control sync_cpc = { __get_cp_reason(sbi), 0, 0, 0 };
 	struct f2fs_lock_context lc;
 	struct f2fs_lock_context glc;
 	struct f2fs_lock_context clc;
 	unsigned int secs, old_tail;
+	block_t valid, prev_valid;
+	unsigned long timeout;
 	int err = 0;
 	__u32 rem;
 
@@ -2426,9 +2578,6 @@ int f2fs_resize_fs(struct file *filp, __u64 block_count)
 		goto out_drop_write;
 	}
 
-	/* stop CP to protect MAIN_SEC in free_segment_range */
-	f2fs_lock_op(sbi, &lc);
-
 	spin_lock(&sbi->stat_lock);
 	if (shrunk_blocks + valid_user_blocks(sbi) +
 		sbi->current_reserved_blocks + sbi->unusable_block_count +
@@ -2439,10 +2588,35 @@ int f2fs_resize_fs(struct file *filp, __u64 block_count)
 	if (err)
 		goto out_unlock;
 
-	err = free_segment_range(sbi, secs, true);
+	/*
+	 * Migrate the blocks in the range to be shrunk before freeze_super().
+	 * Checkpoint is blocked in the dry run, so the dry run stops before
+	 * free sections run out. A checkpoint makes the space freed so far
+	 * reusable: write one first, and repeat as long as the range gets
+	 * emptier. gc_lock keeps other checkpoints waiting meanwhile, so don't
+	 * start another round after DEF_RESIZE_DRY_RUN_TIMEOUT. The rest is
+	 * migrated after freeze_super().
+	 */
+	timeout = jiffies + DEF_RESIZE_DRY_RUN_TIMEOUT * HZ;
+	valid = f2fs_valid_blocks_in_tail(sbi, secs);
+	do {
+		prev_valid = valid;
+
+		stat_inc_cp_call_count(sbi, TOTAL_CALL);
+		err = f2fs_write_checkpoint(sbi, &sync_cpc);
+		if (err)
+			break;
+
+		/* stop CP to protect MAIN_SEC in free_segment_range */
+		f2fs_lock_op(sbi, &lc);
+		err = free_segment_range(sbi, secs, true);
+		f2fs_unlock_op(sbi, &lc);
+
+		valid = f2fs_valid_blocks_in_tail(sbi, secs);
+	} while (!err && valid && valid < prev_valid &&
+			time_before(jiffies, timeout));
 
 out_unlock:
-	f2fs_unlock_op(sbi, &lc);
 	f2fs_up_write_trace(&sbi->gc_lock, &glc);
 out_drop_write:
 	mnt_drop_write_file(filp);

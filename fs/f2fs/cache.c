@@ -32,6 +32,12 @@ void f2fs_cache_wait_writeback_cond(struct f2fs_cached_block *entry,
 
 	/* submit cached bio */
 	f2fs_submit_merged_write_cache(entry->cache->sbi, entry, 0, type);
+	/*
+	 * GC writes meta cache entries w/ DATA bio in move_data_block(),
+	 * submit it as well, or we may wait for a bio cached by GC forever.
+	 */
+	if (type == META)
+		f2fs_submit_merged_write_cache(entry->cache->sbi, entry, 0, DATA);
 
 	wait_on_bit_io(&entry->state, F2FS_BLOCK_WRITEBACK,
 					TASK_UNINTERRUPTIBLE);
@@ -121,15 +127,12 @@ void f2fs_start_cache_writeback(struct f2fs_cached_block *entry)
 
 static void f2fs_cache_pin(struct f2fs_cached_block *entry)
 {
-	atomic_add(F2FS_CACHE_PIN_BIAS, &entry->refcount);
+	refcount_add(F2FS_CACHE_PIN_BIAS, &entry->refcount);
 }
 
 static void f2fs_cache_unpin(struct f2fs_cached_block *entry)
 {
-	int ref = atomic_sub_return(F2FS_CACHE_PIN_BIAS, &entry->refcount);
-
-	WARN_ON_ONCE(ref < 0);
-	if (!ref)
+	if (refcount_sub_and_test(F2FS_CACHE_PIN_BIAS, &entry->refcount))
 		f2fs_free_cache(entry);
 }
 
@@ -152,13 +155,13 @@ void f2fs_end_cache_writeback(struct f2fs_cached_block *entry)
 	f2fs_cache_unpin(entry);
 }
 
-static int f2fs_cache_refcount(struct f2fs_cached_block *entry)
+static unsigned int f2fs_cache_refcount(struct f2fs_cached_block *entry)
 {
-	return atomic_read(&entry->refcount);
+	return refcount_read(&entry->refcount);
 }
 
 /* the number of regular references, excluding the temporary ones */
-static int f2fs_cache_users(struct f2fs_cached_block *entry)
+static unsigned int f2fs_cache_users(struct f2fs_cached_block *entry)
 {
 	return f2fs_cache_refcount(entry) & (F2FS_CACHE_PIN_BIAS - 1);
 }
@@ -178,13 +181,12 @@ static void f2fs_free_cache(struct f2fs_cached_block *entry)
 
 void f2fs_cache_get(struct f2fs_cached_block *entry)
 {
-	atomic_inc(&entry->refcount);
+	refcount_inc(&entry->refcount);
 }
 
 static bool f2fs_cache_put(struct f2fs_cached_block *entry)
 {
-	WARN_ON_ONCE(!f2fs_cache_refcount(entry));
-	if (atomic_dec_and_test(&entry->refcount)) {
+	if (refcount_dec_and_test(&entry->refcount)) {
 		f2fs_free_cache(entry);
 		return true;
 	}
@@ -197,7 +199,7 @@ static struct f2fs_cached_block *f2fs_create_cache(
 {
 	struct f2fs_sb_info *sbi = cache->sbi;
 	struct f2fs_cached_block *entry;
-	unsigned int flags = GFP_NOFS;
+	gfp_t flags = GFP_NOFS | __GFP_RECLAIMABLE;
 
 	if (index == ULONG_MAX)
 		return ERR_PTR(-ERANGE);
@@ -219,7 +221,7 @@ static struct f2fs_cached_block *f2fs_create_cache(
 	}
 	entry->index = index;
 
-	atomic_set(&entry->refcount, 0);
+	refcount_set(&entry->refcount, 0);
 	if (!IS_COMPRESS_CACHE(cache))
 		entry->next_entry = NULL;
 	else
@@ -254,7 +256,7 @@ static struct f2fs_cached_block *f2fs_insert_cache(
 		f2fs_bug_on(cache->sbi, ret);
 
 		/* radix tree referenced cache entry */
-		f2fs_cache_get(e);
+		refcount_set(&e->refcount, 1);
 		f2fs_bug_on(cache->sbi, !list_empty(&e->list));
 		list_add_tail(&e->list, &cache->lru_list);
 		cache->num_entries++;
@@ -482,8 +484,8 @@ drop_it:
 	entry->cache = NULL;
 	cache->num_entries--;
 
-	atomic_dec(&entry->refcount);
-	f2fs_bug_on(cache->sbi, !f2fs_cache_refcount(entry));
+	f2fs_bug_on(cache->sbi, f2fs_cache_refcount(entry) <= 1);
+	refcount_dec(&entry->refcount);
 
 	f2fs_bug_on(cache->sbi, list_empty(&entry->list));
 	list_del_init(&entry->list);
@@ -844,8 +846,7 @@ void f2fs_wake_up_cache_wb(struct f2fs_sb_info *sbi)
 {
 	struct f2fs_cache_kthread *cache_thread = &sbi->cache_thread;
 
-	/* pairs with smp_store_release() in f2fs_start_cache_wb_thread() */
-	if (!smp_load_acquire(&cache_thread->cache_wb_task))
+	if (!READ_ONCE(cache_thread->cache_wb_task))
 		return;
 
 	if (!f2fs_should_wake_up_cache_wb(sbi))
@@ -853,6 +854,17 @@ void f2fs_wake_up_cache_wb(struct f2fs_sb_info *sbi)
 
 	if (wq_has_sleeper(&cache_thread->cache_wb_wq))
 		wake_up(&cache_thread->cache_wb_wq);
+}
+
+void f2fs_init_cache_wb_info(struct f2fs_sb_info *sbi)
+{
+	struct f2fs_cache_kthread *cache_thread = &sbi->cache_thread;
+
+	init_waitqueue_head(&cache_thread->cache_wb_wq);
+	cache_thread->cache_wb_interval = DEF_DIRTY_CACHE_TIMEOUT;
+	cache_thread->cache_wb_dirty_threshold = DEF_CACHE_WB_DIRTY_THRESH;
+	cache_thread->cache_wb_total_threshold = 0;
+	cache_thread->cache_wb_throttled = false;
 }
 
 int f2fs_start_cache_wb_thread(struct f2fs_sb_info *sbi)
@@ -865,11 +877,7 @@ int f2fs_start_cache_wb_thread(struct f2fs_sb_info *sbi)
 	if (cache_thread->cache_wb_task)
 		return 0;
 
-	init_waitqueue_head(&cache_thread->cache_wb_wq);
-	cache_thread->cache_wb_interval = DEF_DIRTY_CACHE_TIMEOUT;
-	cache_thread->cache_wb_dirty_threshold = DEF_CACHE_WB_DIRTY_THRESH;
-	cache_thread->cache_wb_total_threshold = 0;
-	cache_thread->cache_wb_throttled = false;
+	WRITE_ONCE(cache_thread->cache_wb_throttled, false);
 	snprintf(name, sizeof(name), "f2fs_writeback-%u:%u",
 			MAJOR(dev), MINOR(dev));
 
@@ -877,8 +885,7 @@ int f2fs_start_cache_wb_thread(struct f2fs_sb_info *sbi)
 	if (IS_ERR(task))
 		return PTR_ERR(task);
 
-	/* pairs with smp_load_acquire() in f2fs_wake_up_cache_wb() */
-	smp_store_release(&cache_thread->cache_wb_task, task);
+	WRITE_ONCE(cache_thread->cache_wb_task, task);
 	return 0;
 }
 

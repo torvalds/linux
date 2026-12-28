@@ -319,7 +319,12 @@ compress_algorithm=%s:%d Control compress algorithm and its compress level, now,
 				 =========      ===========
 
 compress_log_size=%u	 Support configuring compress cluster size. The size will
-			 be 4KB * (1 << %u). The default and minimum sizes are 16KB.
+			 be block size * (1 << %u). The default and minimum sizes
+			 are four blocks, i.e. 16KB with 4KB blocks. A cluster has
+			 to cover at least one page, so they are one page if a page
+			 has more than four blocks, e.g. 64KB with 4KB blocks on a
+			 64KB page kernel, where a file with a smaller cluster
+			 cannot be opened (-EOPNOTSUPP).
 compress_extension=%s	 Support adding specified extension, so that f2fs can enable
 			 compression on those corresponding files, e.g. if all files
 			 with '.ext' has high compression rate, we can set the '.ext'
@@ -447,6 +452,30 @@ The files in each per-device directory are shown in table below.
 
 Files in /sys/fs/f2fs/<devname>
 (see also Documentation/ABI/testing/sysfs-fs-f2fs)
+
+Module Parameters
+=================
+
+Module parameters apply to all f2fs instances. They can be set via
+"f2fs.<parameter>=<value>" in the kernel command line, or via modprobe
+if f2fs is built as a module, and are read-only at runtime.
+
+======================== ============================================================
+max_write_bio_folio_cnt	 Maximum number of pagecache folios in a write bio whose
+			 completion is done in atomic context, a write bio w/ more
+			 folios will be completed in a workqueue instead, to bound
+			 the latency of f2fs_write_end_io() in atomic context.
+			 Default: UINT_MAX, i.e. disabled.
+max_write_bio_entry_cnt	 Same as max_write_bio_folio_cnt, but for write bios of
+			 cached metadata blocks.
+			 Default: UINT_MAX, i.e. disabled.
+num_compress_pages	 Number of 4KB pages preallocated in the mempool for the
+			 intermediate pages of compression and decompression, i.e.
+			 the compressed pages of a cluster being written back, and
+			 the temporary pages of a cluster being read. Only available
+			 when CONFIG_F2FS_FS_COMPRESSION is enabled.
+			 Default: 512.
+======================== ============================================================
 
 Usage
 =====
@@ -626,7 +655,7 @@ start block address of Main area with the zone size by reserving some segments
 in SSA area.
 
 Reference the following survey for additional technical details.
-https://wiki.linaro.org/WorkingGroups/Kernel/Projects/FlashCardSurvey
+https://web.archive.org/web/20171016194250/https://wiki.linaro.org/WorkingGroups/KernelArchived/Projects/FlashCardSurvey
 
 File System Metadata Structure
 ------------------------------
@@ -941,6 +970,16 @@ Compression implementation
   will block writing data to the file until either the compressed space is
   reserved via ioctl(F2FS_IOC_RESERVE_COMPRESS_BLOCKS) or the file size is
   truncated to zero.
+
+- Compression and large folios are not effective at the same time on a file:
+  a compressed inode does not use large folios, while an inode which is
+  using large folios keeps its data uncompressed on disk.  If the compression
+  flag is set on an inode that is already using large folios, the flag works
+  as a hint until the inode is evicted: the inode keeps using the large folio
+  read/write paths, f2fs_write_begin() skips the compression overwrite
+  preparation, and ioctl(F2FS_IOC_COMPRESS_FILE) fails with -EOPNOTSUPP.
+  Once the inode is evicted and read back, it uses order-0 folios again and
+  compression is applied as usual.
 
 Compress metadata layout::
 
