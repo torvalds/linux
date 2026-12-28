@@ -1009,7 +1009,7 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
 	CLST alloc, evcn, alen;
 	u32 fr;
 	u64 total_size, total_size0;
-	int step;
+	int step = 0;
 	enum ALLOCATE_OPT opt;
 
 	if (!run_lookup_entry_da(run, run_da, vcn, lcn, len))
@@ -1029,7 +1029,6 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
 	}
 
 	cluster_bits = sbi->cluster_bits;
-	step = 0;
 
 	le_b = NULL;
 	attr_b = ni_find_attr(ni, NULL, &le_b, ATTR_DATA, ni->file.ads.name,
