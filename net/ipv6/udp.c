@@ -680,13 +680,20 @@ static struct sock *__udp6_lib_err_encap(struct net *net,
 	}
 
 out:
+	/* Only the encap_err_lookup() callbacks above need the network
+	 * header on the quoted packet; restore it before
+	 * __udp6_lib_err_encap_no_sk() dispatches to the inner protocol
+	 * error handlers, which expect it on the received packet. The
+	 * transport header is restored afterwards.
+	 */
+	skb_set_network_header(skb, network_offset);
+
 	if (!sk) {
 		sk = ERR_PTR(__udp6_lib_err_encap_no_sk(skb, opt, type, code,
 							offset, info));
 	}
 
 	skb_set_transport_header(skb, transport_offset);
-	skb_set_network_header(skb, network_offset);
 
 	return sk;
 }
