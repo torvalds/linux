@@ -474,7 +474,8 @@ static int ncsi_rsp_handler_sma(struct ncsi_request *nr)
 	bitmap = &ncf->bitmap;
 
 	if (cmd->index == 0 ||
-	    cmd->index > ncf->n_uc + ncf->n_mc + ncf->n_mixed)
+	    cmd->index > ncf->n_uc + ncf->n_mc + ncf->n_mixed ||
+	    cmd->index > BITS_PER_TYPE(ncf->bitmap))
 		return -ERANGE;
 
 	index = (cmd->index - 1) * ETH_ALEN;
@@ -790,6 +791,7 @@ static int ncsi_rsp_handler_gc(struct ncsi_request *nr)
 	struct ncsi_dev_priv *ndp = nr->ndp;
 	struct ncsi_channel *nc;
 	struct ncsi_package *np;
+	unsigned int vlan_cnt;
 	size_t size;
 
 	/* Find the channel */
@@ -820,15 +822,25 @@ static int ncsi_rsp_handler_gc(struct ncsi_request *nr)
 	nc->mac_filter.n_mc = rsp->mc_cnt;
 	nc->mac_filter.n_mixed = rsp->mixed_cnt;
 
+	/* One u64 bitmap tracks the VLAN filters; DSP0222 allows 15 */
+	vlan_cnt = rsp->vlan_cnt;
+	if (vlan_cnt > BITS_PER_TYPE(nc->vlan_filter.bitmap)) {
+		netdev_warn(ndp->ndev.dev,
+			    "NCSI: Channel %u reports %u VLAN filters, using %zu\n",
+			    nc->id, vlan_cnt,
+			    BITS_PER_TYPE(nc->vlan_filter.bitmap));
+		vlan_cnt = BITS_PER_TYPE(nc->vlan_filter.bitmap);
+	}
+
 	nc->vlan_filter.vids = kzalloc_objs(*nc->vlan_filter.vids,
-					    rsp->vlan_cnt, GFP_ATOMIC);
+					    vlan_cnt, GFP_ATOMIC);
 	if (!nc->vlan_filter.vids)
 		return -ENOMEM;
 	/* Set VLAN filters active so they are cleared in the first
 	 * configuration state
 	 */
 	nc->vlan_filter.bitmap = U64_MAX;
-	nc->vlan_filter.n_vids = rsp->vlan_cnt;
+	nc->vlan_filter.n_vids = vlan_cnt;
 	/* Channel Count bounds the per-channel walks in ncsi-manage.c, and
 	 * the channel ID is only 5 bits wide with 0x1f reserved. A controller
 	 * that answered on this channel has at least one channel, so keep
@@ -844,11 +856,16 @@ static int ncsi_rsp_handler_gc(struct ncsi_request *nr)
 	return 0;
 }
 
+/* Get Parameters response payload up to the MAC address table */
+#define NCSI_RSP_GP_FIXED_LEN	(offsetof(struct ncsi_rsp_gp_pkt, mac) - \
+				 sizeof(struct ncsi_pkt_hdr))
+
 static int ncsi_rsp_handler_gp(struct ncsi_request *nr)
 {
 	struct ncsi_channel_vlan_filter *ncvf;
 	struct ncsi_channel_mac_filter *ncmf;
 	struct ncsi_dev_priv *ndp = nr->ndp;
+	unsigned int len, mac_cnt, vlan_cnt;
 	struct ncsi_rsp_gp_pkt *rsp;
 	struct ncsi_channel *nc;
 	unsigned short enable;
@@ -863,6 +880,35 @@ static int ncsi_rsp_handler_gp(struct ncsi_request *nr)
 				      NULL, &nc);
 	if (!nc)
 		return -ENODEV;
+
+	/* Check the fixed part before reading the table sizes, then that the
+	 * tables fit the packet, their enable flags (DSP0222 1.2.1 Tables 95
+	 * and 96) and the tables sized from Get Capabilities.
+	 */
+	len = ntohs(rsp->rsp.common.length);
+	if (len < NCSI_RSP_GP_FIXED_LEN ||
+	    !pskb_may_pull(nr->rsp, sizeof(struct ncsi_pkt_hdr) + len))
+		return -EINVAL;
+
+	/* The pull may have moved the data */
+	rsp = (struct ncsi_rsp_gp_pkt *)skb_network_header(nr->rsp);
+	mac_cnt = rsp->mac_cnt;
+	vlan_cnt = rsp->vlan_cnt;
+	ncmf = &nc->mac_filter;
+	ncvf = &nc->vlan_filter;
+	/* No tables: Get Capabilities has not run, or failed to allocate */
+	if (!ncmf->addrs || !ncvf->vids)
+		return -EINVAL;
+
+	if (mac_cnt > BITS_PER_TYPE(rsp->mac_enable) ||
+	    mac_cnt > ncmf->n_uc + ncmf->n_mc + ncmf->n_mixed ||
+	    vlan_cnt > BITS_PER_TYPE(rsp->vlan_enable) ||
+	    vlan_cnt > ncvf->n_vids)
+		return -ERANGE;
+
+	if (len < NCSI_RSP_GP_FIXED_LEN + mac_cnt * ETH_ALEN +
+		  vlan_cnt * sizeof(__be16))
+		return -EINVAL;
 
 	/* Modes with explicit enabled indications */
 	if (ntohl(rsp->valid_modes) & 0x1) {	/* BC filter mode */
@@ -887,12 +933,11 @@ static int ncsi_rsp_handler_gp(struct ncsi_request *nr)
 	nc->modes[NCSI_MODE_AEN].data[0] = ntohl(rsp->aen_mode);
 
 	/* MAC addresses filter table */
-	pdata = (unsigned char *)rsp + 48;
+	pdata = (unsigned char *)rsp + offsetof(struct ncsi_rsp_gp_pkt, mac);
 	enable = rsp->mac_enable;
-	ncmf = &nc->mac_filter;
 	spin_lock_irqsave(&nc->lock, flags);
 	bitmap = &ncmf->bitmap;
-	for (i = 0; i < rsp->mac_cnt; i++, pdata += 6) {
+	for (i = 0; i < mac_cnt; i++, pdata += 6) {
 		assign_bit(i, bitmap, enable & (0x1 << i));
 
 		memcpy(&ncmf->addrs[i * ETH_ALEN], pdata, ETH_ALEN);
@@ -901,10 +946,9 @@ static int ncsi_rsp_handler_gp(struct ncsi_request *nr)
 
 	/* VLAN filter table */
 	enable = ntohs(rsp->vlan_enable);
-	ncvf = &nc->vlan_filter;
 	bitmap = &ncvf->bitmap;
 	spin_lock_irqsave(&nc->lock, flags);
-	for (i = 0; i < rsp->vlan_cnt; i++, pdata += 2) {
+	for (i = 0; i < vlan_cnt; i++, pdata += 2) {
 		assign_bit(i, bitmap, enable & (0x1 << i));
 
 		ncvf->vids[i] = ntohs(*(__be16 *)pdata);
@@ -1253,7 +1297,7 @@ int ncsi_rcv_rsp(struct sk_buff *skb, struct net_device *dev,
 	if (ret)
 		netdev_err(ndp->ndev.dev,
 			   "NCSI: Handler for packet type 0x%x returned %d\n",
-			   hdr->type, ret);
+			   nrh->type, ret);
 
 out_netlink:
 	if (nr->flags == NCSI_REQ_FLAG_NETLINK_DRIVEN) {
@@ -1261,7 +1305,7 @@ out_netlink:
 		if (ret) {
 			netdev_err(ndp->ndev.dev,
 				   "NCSI: Netlink handler for packet type 0x%x returned %d\n",
-				   hdr->type, ret);
+				   nrh->type, ret);
 		}
 	}
 
