@@ -678,7 +678,7 @@ static void io_waitid_mshot_grow(struct io_kiocb *req, unsigned int dropped)
 	dropped = min(dropped, IO_WAITID_MAX_WOKEN - ms->max_woken);
 	max = 2 * roundup_pow_of_two(ms->max_woken + dropped);
 	max = min(max, IO_WAITID_MAX_WOKEN);
-	mem = kvmalloc_array(2 * max, sizeof(struct pid *), GFP_KERNEL);
+	mem = kvmalloc_array(2 * max, sizeof(struct pid *), GFP_KERNEL_ACCOUNT);
 	if (!mem)
 		return;
 
