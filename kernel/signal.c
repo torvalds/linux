@@ -522,6 +522,9 @@ flush_signal_handlers(struct task_struct *t, int force_default)
 		sigemptyset(&ka->sa.sa_mask);
 		ka++;
 	}
+
+	/* The handlers are gone so there's nothing left to restart. */
+	t->restart_block.fn = do_no_restart_syscall;
 }
 
 bool unhandled_signal(struct task_struct *tsk, int sig)
