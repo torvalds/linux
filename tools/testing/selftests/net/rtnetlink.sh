@@ -1396,12 +1396,6 @@ do_test_address_proto()
 		return $ksft_skip
 	fi
 
-	ip address add dev "$devdummy" "$addr3"
-	check_err $?
-	proto=$(address_get_proto "$addr3")
-	[[ "$proto" == null ]]
-	check_err $?
-
 	ip address add dev "$devdummy" "$addr2" proto 0x99
 	check_err $?
 	proto=$(address_get_proto "$addr2")
@@ -1420,6 +1414,22 @@ do_test_address_proto()
 	[[ "$proto" == 0x11 ]]
 	check_err $?
 
+	count=$(address_count proto 0x11)
+	check_err $?
+	(( count == 1 )) # just $addr
+	check_err $?
+
+	count=$(address_count proto 0xab)
+	check_err $?
+	(( count == 0 ))
+	check_err $?
+
+	ip address add dev "$devdummy" "$addr3"
+	check_err $?
+	proto=$(address_get_proto "$addr3")
+	[[ "$proto" == null ]]
+	check_err $?
+
 	count=$(address_count)
 	check_err $?
 	(( count >= 3 )) # $addr, $addr2 and $addr3 plus any kernel addresses
@@ -1430,19 +1440,9 @@ do_test_address_proto()
 	(( count == 1 )) # just $addr3
 	check_err $?
 
-	count=$(address_count proto 0x11)
-	check_err $?
-	(( count == 2 )) # $addr and $addr3
-	check_err $?
-
-	count=$(address_count proto 0xab)
-	check_err $?
-	(( count == 1 )) # just $addr3
-	check_err $?
-
+	ip address del dev "$devdummy" "$addr3"
 	ip address del dev "$devdummy" "$addr"
 	ip address del dev "$devdummy" "$addr2"
-	ip address del dev "$devdummy" "$addr3"
 
 	if [ $ret -ne 0 ]; then
 		end_test "FAIL: address proto $what"
