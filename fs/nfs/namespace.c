@@ -96,7 +96,7 @@ rename_retry:
 		*--end = '/';
 	}
 	*p = end;
-	base = dentry->d_fsdata;
+	base = nfs_dentry_devname(dentry);
 	if (!base) {
 		spin_unlock(&dentry->d_lock);
 		rcu_read_unlock();

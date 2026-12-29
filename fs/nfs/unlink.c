@@ -74,6 +74,40 @@ static void nfs_async_unlink_release(void *calldata)
 	nfs_sb_deactive(sb);
 }
 
+/*
+ * ->d_fsdata of a sillyrenamed dentry points to its unlink data. The
+ * verifier that was stored in ->d_fsdata is moved into the unlink data. If
+ * ->d_fsdata held a pointer instead it is returned and the caller has to
+ * free it after dropping ->d_lock.
+ */
+static void *nfs_dentry_attach_unlinkdata(struct dentry *dentry,
+					  struct nfs_unlinkdata *data)
+{
+	void *devname_garbage = NULL;
+
+	lockdep_assert_held(&dentry->d_lock);
+	if (nfs_fsdata_is_ptr(dentry->d_fsdata)) {
+		devname_garbage = nfs_fsdata_to_ptr(dentry->d_fsdata);
+		data->verf = NFS_VERF_NONE;
+	} else {
+		data->verf = (unsigned long)dentry->d_fsdata;
+	}
+	dentry->d_flags |= DCACHE_NFSFS_RENAMED;
+	WRITE_ONCE(dentry->d_fsdata, nfs_ptr_to_fsdata(data));
+	return devname_garbage;
+}
+
+/* Move the verifier back into ->d_fsdata. */
+static struct nfs_unlinkdata *nfs_dentry_detach_unlinkdata(struct dentry *dentry)
+{
+	struct nfs_unlinkdata *data = nfs_dentry_unlinkdata(dentry);
+
+	lockdep_assert_held(&dentry->d_lock);
+	dentry->d_flags &= ~DCACHE_NFSFS_RENAMED;
+	WRITE_ONCE(dentry->d_fsdata, (void *)data->verf);
+	return data;
+}
+
 static void nfs_unlink_prepare(struct rpc_task *task, void *calldata)
 {
 	struct nfs_unlinkdata *data = calldata;
@@ -142,9 +176,8 @@ static int nfs_call_unlink(struct dentry *dentry, struct inode *inode, struct nf
 		if (d_really_is_positive(alias) &&
 		    !nfs_compare_fh(NFS_FH(inode), NFS_FH(d_inode(alias))) &&
 		    !(alias->d_flags & DCACHE_NFSFS_RENAMED)) {
-			devname_garbage = alias->d_fsdata;
-			alias->d_fsdata = data;
-			alias->d_flags |= DCACHE_NFSFS_RENAMED;
+			devname_garbage = nfs_dentry_attach_unlinkdata(alias,
+								       data);
 			ret = 1;
 		} else
 			ret = 0;
@@ -193,9 +226,7 @@ nfs_async_unlink(struct dentry *dentry, const struct qstr *name)
 	spin_lock(&dentry->d_lock);
 	if (dentry->d_flags & DCACHE_NFSFS_RENAMED)
 		goto out_unlock;
-	dentry->d_flags |= DCACHE_NFSFS_RENAMED;
-	devname_garbage = dentry->d_fsdata;
-	dentry->d_fsdata = data;
+	devname_garbage = nfs_dentry_attach_unlinkdata(dentry, data);
 	spin_unlock(&dentry->d_lock);
 	/*
 	 * If we'd displaced old cached devname, free it.  At that
@@ -229,9 +260,7 @@ nfs_complete_unlink(struct dentry *dentry, struct inode *inode)
 	struct nfs_unlinkdata	*data;
 
 	spin_lock(&dentry->d_lock);
-	dentry->d_flags &= ~DCACHE_NFSFS_RENAMED;
-	data = dentry->d_fsdata;
-	dentry->d_fsdata = NULL;
+	data = nfs_dentry_detach_unlinkdata(dentry);
 	spin_unlock(&dentry->d_lock);
 
 	NFS_PROTO(inode)->return_delegation(inode);
@@ -246,10 +275,9 @@ nfs_cancel_async_unlink(struct dentry *dentry)
 {
 	spin_lock(&dentry->d_lock);
 	if (dentry->d_flags & DCACHE_NFSFS_RENAMED) {
-		struct nfs_unlinkdata *data = dentry->d_fsdata;
+		struct nfs_unlinkdata *data;
 
-		dentry->d_flags &= ~DCACHE_NFSFS_RENAMED;
-		dentry->d_fsdata = NULL;
+		data = nfs_dentry_detach_unlinkdata(dentry);
 		spin_unlock(&dentry->d_lock);
 		nfs_free_unlinkdata(data);
 		return;
@@ -453,7 +481,7 @@ nfs_sillyrename(struct inode *dir, struct dentry *dentry)
 	struct rpc_task *task;
 	int            error = -EBUSY;
 
-	dfprintk(VFS, "NFS: silly-rename(%pd2, ct=%d)\n",
+	dfprintk(VFS, "NFS: silly-rename(%pd2, ct=%lu)\n",
 		dentry, d_count(dentry));
 	nfs_inc_stats(dir, NFSIOS_SILLYRENAME);
 

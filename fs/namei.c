@@ -883,7 +883,7 @@ static bool __legitimize_path(struct path *path, unsigned seq, unsigned mseq)
 		path->dentry = NULL;
 		return false;
 	}
-	if (unlikely(!lockref_get_not_dead(&path->dentry->d_lockref))) {
+	if (unlikely(!dget_not_dead(path->dentry))) {
 		path->dentry = NULL;
 		return false;
 	}
@@ -1004,7 +1004,7 @@ static bool try_to_unlazy_next(struct nameidata *nd, struct dentry *dentry)
 			goto out2;
 		goto out1;
 	}
-	if (unlikely(!lockref_get_not_dead(&nd->path.dentry->d_lockref)))
+	if (unlikely(!dget_not_dead(nd->path.dentry)))
 		goto out1;
 
 	/*
@@ -1014,7 +1014,7 @@ static bool try_to_unlazy_next(struct nameidata *nd, struct dentry *dentry)
 	 * number of the parent after we got the child sequence number. So we
 	 * know the parent must still be valid if the child sequence number is
 	 */
-	if (unlikely(!lockref_get_not_dead(&dentry->d_lockref)))
+	if (unlikely(!dget_not_dead(dentry)))
 		goto out;
 	if (read_seqcount_retry(&dentry->d_seq, nd->next_seq))
 		goto out_dput;

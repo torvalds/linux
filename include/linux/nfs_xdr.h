@@ -1755,6 +1755,8 @@ struct nfs_unlinkdata {
 	const struct cred *cred;
 	struct nfs_fattr dir_attr;
 	long timeout;
+	/* the verifier of the sillyrenamed dentry, protected by ->d_lock */
+	unsigned long verf;
 };
 
 struct nfs_renamedata {

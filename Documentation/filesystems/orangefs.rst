@@ -534,7 +534,7 @@ d_instantiate().
 The evaluation of a pathname for an object resolves to its corresponding
 dentry. If there is no corresponding dentry, one is created for it in
 the dcache. Whenever a dentry is modified or verified Orangefs stores a
-short timeout value in the dentry's d_time, and the dentry will be trusted
+short timeout value in the dentry's d_fsdata, and the dentry will be trusted
 for that amount of time. Orangefs is a network filesystem, and objects
 can potentially change out-of-band with any particular Orangefs kernel module
 instance, so trusting a dentry is risky. The alternative to trusting
@@ -543,7 +543,7 @@ least a trip to the client-core, maybe to the servers. Obtaining information
 from a dentry is cheap, obtaining it from userspace is relatively expensive,
 hence the motivation to use the dentry when possible.
 
-The timeout values d_time and getattr_time are jiffy based, and the
+The timeout values in d_fsdata and getattr_time are jiffy based, and the
 code is designed to avoid the jiffy-wrap problem::
 
     "In general, if the clock may have wrapped around more than once, there

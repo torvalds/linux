@@ -152,10 +152,15 @@ static inline struct kernfs_node *kernfs_dentry_node(struct dentry *dentry)
 	return d_inode(dentry)->i_private;
 }
 
+/*
+ * ->d_fsdata of a kernfs dentry stores the revision that its parent
+ * directory had when the dentry was looked up. Negative dentries are
+ * validated against it.
+ */
 static inline void kernfs_set_rev(struct kernfs_node *parent,
 				  struct dentry *dentry)
 {
-	WRITE_ONCE(dentry->d_time, READ_ONCE(parent->dir.rev));
+	WRITE_ONCE(dentry->d_fsdata, (void *)READ_ONCE(parent->dir.rev));
 }
 
 static inline void kernfs_inc_rev(struct kernfs_node *parent)
@@ -167,7 +172,8 @@ static inline void kernfs_inc_rev(struct kernfs_node *parent)
 static inline bool kernfs_dir_changed(struct kernfs_node *parent,
 				      struct dentry *dentry)
 {
-	return READ_ONCE(parent->dir.rev) != READ_ONCE(dentry->d_time);
+	return READ_ONCE(parent->dir.rev) !=
+	       (unsigned long)READ_ONCE(dentry->d_fsdata);
 }
 
 extern const struct super_operations kernfs_sops;

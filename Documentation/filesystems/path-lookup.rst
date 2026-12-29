@@ -161,13 +161,12 @@ as in `Meet the Lockers`_.
 
 The locking mechanisms used by REF-walk include:
 
-dentry->d_lockref
+dentry->__d_count
 ~~~~~~~~~~~~~~~~~
 
-This uses the lockref primitive to provide both a spinlock and a
-reference count.  The special-sauce of this primitive is that the
-conceptual sequence "lock; inc_ref; unlock;" can often be performed
-with a single atomic memory operation.
+A dentry uses a spinlock ->d_lock and an atomic reference count.  Taking
+and dropping a reference is usually a single atomic memory operation
+that doesn't involve the spinlock.
 
 Holding a reference on a dentry ensures that the dentry won't suddenly
 be freed and used for something else, so the values in various fields
@@ -186,7 +185,7 @@ setting ``d_inode`` to ``NULL``, or by removing it from the hash table
 If the dentry is still in use the second option is used as it is
 perfectly legal to keep using an open file after it has been deleted
 and having the dentry around helps.  If the dentry is not otherwise in
-use (i.e. if the refcount in ``d_lockref`` is one), only then will
+use (i.e. if its reference count is one), only then will
 ``d_inode`` be set to ``NULL``.  Doing it this way is more efficient for a
 very common case.
 
@@ -196,7 +195,7 @@ value will never be changed.
 dentry->d_lock
 ~~~~~~~~~~~~~~
 
-``d_lock`` is a synonym for the spinlock that is part of ``d_lockref`` above.
+``d_lock`` is the spinlock of the dentry.
 For our purposes, holding this lock protects against the dentry being
 renamed or unlinked.  In particular, its parent (``d_parent``), and its
 name (``d_name``) cannot be changed, and it cannot be removed from the
@@ -392,7 +391,7 @@ embedded in a ``struct mount``) and a ``struct dentry``.  Together these
 record the current status of the walk.  They start out referring to the
 starting point (the current working directory, the root directory, or some other
 directory identified by a file descriptor), and are updated on each
-step.  A reference through ``d_lockref`` and ``mnt_count`` is always
+step.  A reference through ``__d_count`` and ``mnt_count`` is always
 held.
 
 ``struct qstr last``
@@ -859,10 +858,10 @@ Taking a reference on those pointers is not quite as simple as just
 incrementing a counter.  That works to take a second reference if you
 already have one (often indirectly through another object), but it
 isn't sufficient if you don't actually have a counted reference at
-all.  For ``dentry->d_lockref``, it is safe to increment the reference
+all.  For ``dentry->__d_count``, it is safe to increment the reference
 counter to get a reference unless it has been explicitly marked as
-"dead" which involves setting the counter to ``-128``.
-``lockref_get_not_dead()`` achieves this.
+"dead" which involves setting the counter to ``D_COUNT_DEAD``.
+``dget_not_dead()`` achieves this.
 
 For ``mnt->mnt_count`` it is safe to take a reference as long as
 ``mount_lock`` is then used to validate the reference.  If that

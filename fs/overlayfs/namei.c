@@ -218,12 +218,11 @@ static struct dentry *ovl_lookup_positive_unlocked(struct ovl_lookup_data *d,
 						 &QSTR_LEN(name, len), base);
 
 	if (!IS_ERR(ret) && d_flags_negative(smp_load_acquire(&ret->d_flags))) {
-		if (drop_negative && ret->d_lockref.count == 1) {
-			spin_lock(&ret->d_lock);
+		if (drop_negative && d_count(ret) == 1) {
 			/* Recheck condition under lock */
-			if (d_is_negative(ret) && ret->d_lockref.count == 1)
+			if (d_lock_users(ret) == 1 && d_is_negative(ret))
 				__d_drop(ret);
-			spin_unlock(&ret->d_lock);
+			d_unlock_users(ret);
 		}
 		dput(ret);
 		ret = ERR_PTR(-ENOENT);

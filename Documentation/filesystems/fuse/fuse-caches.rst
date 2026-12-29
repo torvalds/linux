@@ -189,10 +189,10 @@ workqueue is disabled (``inval_wq`` is set to 0).
 There is yet another mechanism that allows to clean all the cached dentries for
 a mounted file system, which is by incrementing the 'epoch'
 (``FUSE_NOTIFY_INC_EPOCH``). Each FUSE connection will have its epoch value set
-when it is created, and every new dentry have its ``->d_time`` set to the
-current connection epoch value. By incrementing the connection epoch value, all
-dentries that go through ``->d_revalidate()`` will be automatically invalidated
-because their ``->d_time`` is be smaller than the connection epoch. If
+when it is created, and every new dentry have its ``fuse_dentry->epoch`` set to
+the current connection epoch value. By incrementing the connection epoch value,
+all dentries that go through ``->d_revalidate()`` will be automatically
+invalidated because their epoch is smaller than the connection epoch. If
 ``inval_wq`` is set, the workqueue to invalidate the dentries will be triggered
 immediately after the epoch is incremented.
 

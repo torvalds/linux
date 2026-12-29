@@ -700,8 +700,10 @@ struct cgroup_root {
  * struct cftype: handler definitions for cgroup control files
  *
  * When reading/writing to a file:
- *	- the cgroup to use is file->f_path.dentry->d_parent->d_fsdata
- *	- the 'cftype' of the file is file->f_path.dentry->d_fsdata
+ *	- the cgroup to use is the ->priv of the parent of the file's
+ *	  kernfs node
+ *	- the 'cftype' of the file is the ->priv of the file's kernfs node,
+ *	  see of_cft()
  */
 struct cftype {
 	/*
