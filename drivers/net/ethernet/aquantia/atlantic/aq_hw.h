@@ -215,6 +215,7 @@ struct aq_hw_s {
 	struct hw_atl_utils_fw_rpc rpc;
 	s64 ptp_clk_offset;
 	s8 clk_select;
+	u8 multicast_address_max;
 	u16 phy_id;
 	void *priv;
 };

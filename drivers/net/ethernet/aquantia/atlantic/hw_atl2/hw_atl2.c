@@ -162,6 +162,8 @@ static int hw_atl2_hw_reset(struct aq_hw_s *self)
 				   aq_utils_obj_test(&self->flags, AQ_HW_PTP_AVAILABLE) ?
 				   1 : 0);
 
+	self->multicast_address_max = min(priv->l2_filter_count - 1,
+					  AQ_HW_MULTICAST_ADDRESS_MAX);
 	self->aq_fw_ops->set_state(self, MPI_RESET);
 
 	err = aq_hw_err_from_flags(self);
@@ -759,9 +761,27 @@ static int hw_atl2_hw_ring_tx_init(struct aq_hw_s *self,
 static int hw_atl2_hw_packet_filter_set(struct aq_hw_s *self,
 					unsigned int packet_filter)
 {
+	struct aq_nic_cfg_s *cfg = self->aq_nic_cfg;
+	struct hw_atl2_priv *priv = self->priv;
+	unsigned int num_l2_filters, i;
+	u32 base_location;
+
 	hw_atl2_hw_new_rx_filter_promisc(self, IS_FILTER_ENABLED(IFF_PROMISC));
 
-	return hw_atl_b0_hw_packet_filter_set(self, packet_filter);
+	hw_atl_b0_hw_packet_filter_set_mc(self, packet_filter);
+
+	base_location = priv->l2_filters_base_index + 1;
+	num_l2_filters = min_t(unsigned int,
+			       HW_ATL2_MAC_MAX - base_location,
+			       priv->l2_filter_count - 1);
+
+	for (i = 0; i < num_l2_filters; ++i)
+		hw_atl_rpfl2_uc_flr_en_set(self,
+					   (cfg->is_mc_list_enabled &&
+					    (i < cfg->mc_list_count)) ?
+					   1U : 0U, base_location + i);
+
+	return aq_hw_err_from_flags(self);
 }
 
 #undef IS_FILTER_ENABLED
@@ -777,7 +797,7 @@ static int hw_atl2_hw_multicast_list_set(struct aq_hw_s *self,
 	struct aq_nic_cfg_s *cfg = self->aq_nic_cfg;
 	int err = 0;
 
-	if (count > (HW_ATL2_MAC_MAX - HW_ATL2_MAC_MIN)) {
+	if (count > (priv->l2_filter_count - 1)) {
 		err = -EBADRQC;
 		goto err_exit;
 	}
