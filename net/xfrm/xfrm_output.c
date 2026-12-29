@@ -34,12 +34,13 @@ static int xfrm_skb_check_space(struct sk_buff *skb)
 		- skb_headroom(skb);
 	int ntail = dst->dev->needed_tailroom - skb_tailroom(skb);
 
-	if (nhead <= 0) {
-		if (ntail <= 0)
-			return 0;
+	if (nhead < 0)
 		nhead = 0;
-	} else if (ntail < 0)
+	if (ntail < 0)
 		ntail = 0;
+	/* The mode and type outputs write into the head: make it our own. */
+	if (!nhead && !ntail && !skb_header_cloned(skb))
+		return 0;
 
 	return pskb_expand_head(skb, nhead, ntail, GFP_ATOMIC);
 }
@@ -794,6 +795,7 @@ int xfrm_output(struct sock *sk, struct sk_buff *skb)
 	secpath_reset(skb);
 
 	if (xfrm_dev_offload_ok(skb, x)) {
+		bool encap = skb->encapsulation;
 		struct sec_path *sp;
 
 		sp = secpath_set(skb);
@@ -807,6 +809,15 @@ int xfrm_output(struct sock *sk, struct sk_buff *skb)
 		sp->xvec[sp->len++] = x;
 		xfrm_state_hold(x);
 
+		/*
+		 * inner_protocol is only valid on an encapsulated skb: a tunnel
+		 * that decapsulated the packet leaves it set, and so does
+		 * iptunnel_handle_offloads() on a packet without offloads.
+		 * Clear it, so that the tunnel and transport mode outputs
+		 * record this packet's inner headers.
+		 */
+		if (!encap)
+			skb->inner_protocol = 0;
 		xfrm_get_inner_ipproto(skb, x);
 		skb->encapsulation = 1;
 
@@ -814,6 +825,27 @@ int xfrm_output(struct sock *sk, struct sk_buff *skb)
 			if (skb->inner_protocol && x->props.mode == XFRM_MODE_TUNNEL)
 				return xfrm_output_gso(net, sk, skb);
 
+			/*
+			 * The GSO type is in the shared info. Make the room
+			 * of the first transform as well, so that
+			 * xfrm_output_one() need not expand the head again.
+			 */
+			err = xfrm_skb_check_space(skb);
+			if (err)
+				goto error;
+			/*
+			 * Transport mode keeps the IPv4 header, and BEET mode
+			 * over IPv4 gives its new header the ID of the old one,
+			 * so the header that SKB_GSO_TCP_FIXEDID describes is
+			 * the outer one as well.
+			 */
+			if (!encap &&
+			    (x->props.mode == XFRM_MODE_TRANSPORT ||
+			     (x->props.mode == XFRM_MODE_BEET &&
+			      x->props.family == AF_INET)) &&
+			    (skb_shinfo(skb)->gso_type & SKB_GSO_TCP_FIXEDID))
+				skb_shinfo(skb)->gso_type |=
+					SKB_GSO_TCP_FIXEDID_OUTER;
 			skb_shinfo(skb)->gso_type |= SKB_GSO_ESP;
 			goto out;
 		}

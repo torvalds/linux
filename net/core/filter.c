@@ -3795,7 +3795,7 @@ static void bpf_skb_clear_encap(struct sk_buff *skb, u32 off)
 }
 
 static int bpf_skb_net_shrink(struct sk_buff *skb, u32 off, u32 len_diff,
-			      u64 flags)
+			      u32 mode, u64 flags)
 {
 	bool decap = flags & BPF_F_ADJ_ROOM_DECAP_L3_MASK;
 	int ret;
@@ -3868,14 +3868,35 @@ static int bpf_skb_net_shrink(struct sk_buff *skb, u32 off, u32 len_diff,
 		/* Clear encapsulation flag only when no tunnel GSO flags remain */
 		if (flags & (BPF_F_ADJ_ROOM_DECAP_L4_MASK |
 			     BPF_F_ADJ_ROOM_DECAP_IPXIP_MASK)) {
+			bool outer_fixedid = shinfo->gso_type &
+					     SKB_GSO_TCP_FIXEDID_OUTER;
+
+			/*
+			 * The outer flag describes the outer header, which
+			 * only BPF_ADJ_ROOM_MAC removes. BPF_ADJ_ROOM_NET keeps
+			 * it, and it is the header SKB_GSO_TCP_FIXEDID
+			 * describes once the packet is no longer encapsulated.
+			 */
+			if (mode == BPF_ADJ_ROOM_MAC)
+				shinfo->gso_type &= ~SKB_GSO_TCP_FIXEDID_OUTER;
 			if (!(shinfo->gso_type & (SKB_GSO_UDP_TUNNEL |
 						  SKB_GSO_UDP_TUNNEL_CSUM |
 						  SKB_GSO_GRE |
 						  SKB_GSO_GRE_CSUM |
 						  SKB_GSO_IPXIP4 |
 						  SKB_GSO_IPXIP6 |
-						  SKB_GSO_ESP)))
+						  SKB_GSO_ESP))) {
+				if (mode == BPF_ADJ_ROOM_NET &&
+				    skb->encapsulation) {
+					shinfo->gso_type &=
+						~(SKB_GSO_TCP_FIXEDID |
+						  SKB_GSO_TCP_FIXEDID_OUTER);
+					if (outer_fixedid)
+						shinfo->gso_type |=
+							SKB_GSO_TCP_FIXEDID;
+				}
 				bpf_skb_clear_encap(skb, off);
+			}
 		}
 
 		/* Header must be checked, and gso_segs recomputed. */
@@ -4026,7 +4047,7 @@ BPF_CALL_4(bpf_skb_adjust_room, struct sk_buff *, skb, s32, len_diff,
 			 !skb_is_gso(skb))))
 		return -ENOTSUPP;
 
-	ret = shrink ? bpf_skb_net_shrink(skb, off, len_diff_abs, flags) :
+	ret = shrink ? bpf_skb_net_shrink(skb, off, len_diff_abs, mode, flags) :
 		       bpf_skb_net_grow(skb, off, len_diff_abs, flags);
 	if (!ret && !(flags & BPF_F_ADJ_ROOM_NO_CSUM_RESET))
 		__skb_reset_checksum_unnecessary(skb);

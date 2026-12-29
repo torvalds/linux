@@ -724,9 +724,24 @@ enum {
 
 	/* These indirectly map onto the same netdev feature.
 	 * If NETIF_F_TSO_MANGLEID is set it may mangle both inner and outer IDs.
+	 * SKB_GSO_TCP_FIXEDID describes the innermost IPv4 header and
+	 * SKB_GSO_TCP_FIXEDID_OUTER the outermost one. Adding a header in
+	 * iptunnel_handle_offloads() or with BPF LWT clears the outer flag, and
+	 * so does removing one in iptunnel_pull_offloads() or in
+	 * bpf_skb_adjust_room() with BPF_ADJ_ROOM_MAC and a
+	 * BPF_F_ADJ_ROOM_DECAP_L4_* or BPF_F_ADJ_ROOM_DECAP_IPXIP* flag;
+	 * with BPF_ADJ_ROOM_NET, which keeps the outer header, that moves it
+	 * to SKB_GSO_TCP_FIXEDID once the packet is no longer encapsulated.
+	 * xfrm_output() sets it from the inner flag for ESP transport mode
+	 * offload, which keeps the header, and for BEET mode over IPv4, which
+	 * keeps its ID.
+	 * Software segmentation uses SKB_GSO_TCP_FIXEDID for any header in
+	 * between. geneve sets the outer flag for the nested header that its
+	 * GRO hint decapsulation leaves outermost, whose ID GRO and
+	 * segmentation keep fixed.
 	 */
 	SKB_GSO_TCP_FIXEDID = 1 << 30,
-	SKB_GSO_TCP_FIXEDID_INNER = 1 << 31,
+	SKB_GSO_TCP_FIXEDID_OUTER = 1 << 31,
 };
 
 #if BITS_PER_LONG > 32
