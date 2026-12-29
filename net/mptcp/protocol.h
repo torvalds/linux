@@ -233,6 +233,9 @@ enum mptcp_addr_signal_status {
 /* max value of mptcp_addr_info.id */
 #define MPTCP_PM_MAX_ADDR_ID		U8_MAX
 
+/* mptcpi_subflows_total, also a u8, counts the initial subflow as well */
+#define MPTCP_PM_MAX_EXTRA_SUBFLOWS	(U8_MAX - 1)
+
 struct mptcp_pm_data {
 	struct mptcp_addr_info local;
 	struct mptcp_addr_info remote;
