@@ -434,6 +434,10 @@ terminate_pids() {
 	for pid in "$@"; do
 		kill -SIGTERM "${pid}" &>/dev/null || :
 	done
+
+	for pid in "$@"; do
+		wait "${pid}" &>/dev/null || :
+	done
 }
 
 vng_dry_run() {
@@ -1065,9 +1069,10 @@ test_ns_diff_local_vm_connect_to_local_host_fails() {
 	return "${KSFT_FAIL}"
 }
 
-__test_loopback_two_netns() {
+__test_loopback_two_netns_sotype() {
 	local ns0=$1
 	local ns1=$2
+	local socktype_arg=$3
 	local port=12345
 	local result
 	local pid
@@ -1077,12 +1082,16 @@ __test_loopback_two_netns() {
 	log_host "Launching socat in ns ${ns1}"
 	outfile=$(mktemp)
 
-	ip netns exec "${ns1}" socat VSOCK-LISTEN:"${port}" STDOUT > "${outfile}" 2>/dev/null &
+	ip netns exec "${ns1}" \
+		socat VSOCK-LISTEN:"${port},${socktype_arg}" STDOUT \
+		> "${outfile}" 2>/dev/null &
 	pid=$!
 	host_wait_for_listener "${ns1}" "${port}" "vsock"
 
 	log_host "Launching socat in ns ${ns0}"
-	echo TEST | ip netns exec "${ns0}" socat STDIN VSOCK-CONNECT:1:"${port}" 2>/dev/null
+	echo TEST | ip netns exec "${ns0}" \
+		socat STDIN VSOCK-CONNECT:1:"${port},${socktype_arg}" \
+		2>/dev/null
 	terminate_pids "${pid}"
 
 	result=$(cat "${outfile}")
@@ -1095,54 +1104,48 @@ __test_loopback_two_netns() {
 	return 1
 }
 
-test_ns_diff_global_to_local_loopback_local_fails() {
+__test_loopback_two_netns() {
+	local exp_rc=$1
+	shift
+	local rc0 rc1
+
 	init_namespaces
 
-	if ! __test_loopback_two_netns "global0" "local0"; then
+	# SOCK_STREAM
+	# socat takes socktype as an integer, but its value for STREAM varies by
+	# arch (1 on most, 2 on MIPS). Omit it: that's socat's default anyway.
+	__test_loopback_two_netns_sotype "$@" ""
+	rc0=$?
+
+	# SOCK_SEQPACKET
+	__test_loopback_two_netns_sotype "$@" "socktype=5"
+	rc1=$?
+
+	if [[ "${rc0}" -eq "${rc1}" ]] && [[ "${rc0}" -eq "${exp_rc}" ]]; then
 		return "${KSFT_PASS}"
 	fi
 
 	return "${KSFT_FAIL}"
+}
+
+test_ns_diff_global_to_local_loopback_local_fails() {
+	__test_loopback_two_netns 1 "global0" "local0"
 }
 
 test_ns_diff_local_to_global_loopback_fails() {
-	init_namespaces
-
-	if ! __test_loopback_two_netns "local0" "global0"; then
-		return "${KSFT_PASS}"
-	fi
-
-	return "${KSFT_FAIL}"
+	__test_loopback_two_netns 1 "local0" "global0"
 }
 
 test_ns_diff_local_to_local_loopback_fails() {
-	init_namespaces
-
-	if ! __test_loopback_two_netns "local0" "local1"; then
-		return "${KSFT_PASS}"
-	fi
-
-	return "${KSFT_FAIL}"
+	__test_loopback_two_netns 1 "local0" "local1"
 }
 
 test_ns_diff_global_to_global_loopback_ok() {
-	init_namespaces
-
-	if __test_loopback_two_netns "global0" "global1"; then
-		return "${KSFT_PASS}"
-	fi
-
-	return "${KSFT_FAIL}"
+	__test_loopback_two_netns 0 "global0" "global1"
 }
 
 test_ns_same_local_loopback_ok() {
-	init_namespaces
-
-	if __test_loopback_two_netns "local0" "local0"; then
-		return "${KSFT_PASS}"
-	fi
-
-	return "${KSFT_FAIL}"
+	__test_loopback_two_netns 0 "local0" "local0"
 }
 
 test_ns_same_local_host_connect_to_local_vm_ok() {
