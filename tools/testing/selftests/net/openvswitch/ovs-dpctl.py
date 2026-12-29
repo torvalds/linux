@@ -2219,7 +2219,7 @@ class OvsPacket(GenericNetlinkSocket):
         self.bind(OVS_PACKET_FAMILY, OvsPacket.ovs_packet_msg)
 
     def upcall_handler(self, up=None):
-        print("listening on upcall packet handler:", self.epid)
+        print("listening on upcall packet handler:", self.epid, flush=True)
         while True:
             try:
                 msgs = self.get()
