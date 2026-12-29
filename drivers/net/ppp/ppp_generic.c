@@ -303,6 +303,8 @@ static const struct class ppp_class = {
 	.name = "ppp",
 };
 
+static DEFINE_MUTEX(ppp_comp_mutex);
+
 /* per net-namespace data */
 static inline struct ppp_net *ppp_pernet(struct net *net)
 {
@@ -718,7 +720,7 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	struct ppp_idle64 idle64;
 	struct npioctl npi;
 	int unit, cflags;
-	struct slcompress *vj;
+	struct slcompress *vj, *old_vj = NULL;
 	void __user *argp = (void __user *)arg;
 	int __user *p = argp;
 
@@ -897,9 +899,12 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			break;
 		}
 		ppp_lock(ppp);
-		if (ppp->vj)
-			slhc_free(ppp->vj);
-		ppp->vj = vj;
+		old_vj = ppp->vj;
+		/* Ensure slhc_init() stores are visible before
+		 * publishing ppp->vj to RCU readers.
+		 */
+		smp_wmb();
+		WRITE_ONCE(ppp->vj, vj);
 		ppp_unlock(ppp);
 		err = 0;
 		break;
@@ -967,6 +972,10 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 out:
 	mutex_unlock(&ppp_mutex);
+	if (old_vj) {
+		synchronize_rcu();
+		slhc_free(old_vj);
+	}
 
 	return err;
 }
@@ -1508,10 +1517,12 @@ ppp_net_siocdevprivate(struct net_device *dev, struct ifreq *ifr,
 
 	case SIOCGPPPCSTATS:
 		memset(&cstats, 0, sizeof(cstats));
+		mutex_lock(&ppp_comp_mutex);
 		if (ppp->xc_state)
 			ppp->xcomp->comp_stat(ppp->xc_state, &cstats.c);
 		if (ppp->rc_state)
 			ppp->rcomp->decomp_stat(ppp->rc_state, &cstats.d);
+		mutex_unlock(&ppp_comp_mutex);
 		if (copy_to_user(addr, &cstats, sizeof(cstats)))
 			break;
 		err = 0;
@@ -3152,6 +3163,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 	if (data->transmit) {
 		state = cp->comp_alloc(ccp_option, data->length);
 		if (state) {
+			mutex_lock(&ppp_comp_mutex);
 			ppp_xmit_lock(ppp);
 			ppp->xstate &= ~SC_COMP_RUN;
 			ocomp = ppp->xcomp;
@@ -3163,6 +3175,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 				ocomp->comp_free(ostate);
 				module_put(ocomp->owner);
 			}
+			mutex_unlock(&ppp_comp_mutex);
 			err = 0;
 		} else
 			module_put(cp->owner);
@@ -3170,6 +3183,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 	} else {
 		state = cp->decomp_alloc(ccp_option, data->length);
 		if (state) {
+			mutex_lock(&ppp_comp_mutex);
 			ppp_recv_lock(ppp);
 			ppp->rstate &= ~SC_DECOMP_RUN;
 			ocomp = ppp->rcomp;
@@ -3181,6 +3195,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 				ocomp->decomp_free(ostate);
 				module_put(ocomp->owner);
 			}
+			mutex_unlock(&ppp_comp_mutex);
 			err = 0;
 		} else
 			module_put(cp->owner);
@@ -3288,6 +3303,7 @@ ppp_ccp_closed(struct ppp *ppp)
 	void *xstate, *rstate;
 	struct compressor *xcomp, *rcomp;
 
+	mutex_lock(&ppp_comp_mutex);
 	ppp_lock(ppp);
 	ppp->flags &= ~(SC_CCP_OPEN | SC_CCP_UP);
 	ppp->xstate = 0;
@@ -3308,6 +3324,7 @@ ppp_ccp_closed(struct ppp *ppp)
 		rcomp->decomp_free(rstate);
 		module_put(rcomp->owner);
 	}
+	mutex_unlock(&ppp_comp_mutex);
 }
 
 /* List of compressors. */
@@ -3394,7 +3411,7 @@ static void
 ppp_get_stats(struct ppp *ppp, struct ppp_stats *st)
 {
 	struct net_device *dev = netdev_from_priv(ppp);
-	struct slcompress *vj = ppp->vj;
+	struct slcompress *vj;
 	int cpu;
 
 	memset(st, 0, sizeof(*st));
@@ -3414,16 +3431,20 @@ ppp_get_stats(struct ppp *ppp, struct ppp_stats *st)
 	}
 	st->p.ppp_ierrors = DEV_STATS_READ(dev, rx_errors);
 	st->p.ppp_oerrors = DEV_STATS_READ(dev, tx_errors);
-	if (!vj)
-		return;
-	st->vj.vjs_packets = vj->sls_o_compressed + vj->sls_o_uncompressed;
-	st->vj.vjs_compressed = vj->sls_o_compressed;
-	st->vj.vjs_searches = vj->sls_o_searches;
-	st->vj.vjs_misses = vj->sls_o_misses;
-	st->vj.vjs_errorin = vj->sls_i_error;
-	st->vj.vjs_tossed = vj->sls_i_tossed;
-	st->vj.vjs_uncompressedin = vj->sls_i_uncompressed;
-	st->vj.vjs_compressedin = vj->sls_i_compressed;
+	rcu_read_lock();
+	vj = READ_ONCE(ppp->vj);
+	if (vj) {
+		st->vj.vjs_packets = vj->sls_o_compressed +
+				     vj->sls_o_uncompressed;
+		st->vj.vjs_compressed = vj->sls_o_compressed;
+		st->vj.vjs_searches = vj->sls_o_searches;
+		st->vj.vjs_misses = vj->sls_o_misses;
+		st->vj.vjs_errorin = vj->sls_i_error;
+		st->vj.vjs_tossed = vj->sls_i_tossed;
+		st->vj.vjs_uncompressedin = vj->sls_i_uncompressed;
+		st->vj.vjs_compressedin = vj->sls_i_compressed;
+	}
+	rcu_read_unlock();
 }
 
 /*
