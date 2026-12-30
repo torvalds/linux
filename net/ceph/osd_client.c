@@ -1091,7 +1091,7 @@ struct ceph_osd_request *ceph_osdc_new_request(struct ceph_osd_client *osdc,
 		osd_req_op_init(req, which, opcode, 0);
 	} else {
 		u32 object_size = layout->object_size;
-		u32 object_base = off - objoff;
+		u64 object_base = off - objoff;
 		if (!(truncate_seq == 1 && truncate_size == -1ULL)) {
 			if (truncate_size <= object_base) {
 				truncate_size = 0;
@@ -1474,6 +1474,14 @@ static void unlink_request(struct ceph_osd *osd, struct ceph_osd_request *req)
 	dout("%s osd %p osd%d req %p tid %llu\n", __func__, osd, osd->o_osd,
 	     req, req->r_tid);
 
+	/*
+	 * A reply that is being received for it is of no use now, and the
+	 * connection's worker looks the request up as it goes through a
+	 * sparse reply: revoke it while the request can still be found.
+	 */
+	if (req->r_reply)
+		ceph_msg_revoke_incoming(req->r_reply);
+
 	req->r_osd = NULL;
 	spin_lock(&osd->o_requests_lock);
 	erase_request(&osd->o_requests, req);
@@ -1594,7 +1602,7 @@ static enum calc_target_result calc_target(struct ceph_osd_client *osdc,
 	bool force_resend = false;
 	bool unpaused = false;
 	bool legacy_change = false;
-	bool split = false;
+	bool split_or_merge = false;
 	bool sort_bitwise = ceph_osdmap_flag(osdc, CEPH_OSDMAP_SORTBITWISE);
 	bool recovery_deletes = ceph_osdmap_flag(osdc,
 						 CEPH_OSDMAP_RECOVERY_DELETES);
@@ -1671,9 +1679,12 @@ static enum calc_target_result calc_target(struct ceph_osd_client *osdc,
 			ceph_osds_changed(&t->acting, &acting,
 					  t->used_replica || any_change);
 	if (t->pg_num)
-		split = ceph_pg_is_split(&last_pgid, t->pg_num, pi->pg_num);
+		split_or_merge =
+		    ceph_pg_is_split(&last_pgid, t->pg_num, pi->pg_num) ||
+		    ceph_pg_is_merge_source(&last_pgid, t->pg_num, pi->pg_num) ||
+		    ceph_pg_is_merge_target(&last_pgid, t->pg_num, pi->pg_num);
 
-	if (legacy_change || force_resend || split) {
+	if (legacy_change || force_resend || split_or_merge) {
 		t->pgid = pgid; /* struct */
 		ceph_pg_to_primary_shard(osdc->osdmap, pi, &pgid, &t->spgid);
 		ceph_osds_copy(&t->acting, &acting);
@@ -1705,14 +1716,14 @@ static enum calc_target_result calc_target(struct ceph_osd_client *osdc,
 		}
 	}
 
-	if (unpaused || legacy_change || force_resend || split)
+	if (unpaused || legacy_change || force_resend || split_or_merge)
 		ct_res = CALC_TARGET_NEED_RESEND;
 	else
 		ct_res = CALC_TARGET_NO_ACTION;
 
 out:
 	dout("%s t %p -> %d%d%d%d ct_res %d osd%d\n", __func__, t, unpaused,
-	     legacy_change, force_resend, split, ct_res, t->osd);
+	     legacy_change, force_resend, split_or_merge, ct_res, t->osd);
 	return ct_res;
 }
 
@@ -2502,20 +2513,19 @@ static void finish_request(struct ceph_osd_request *req)
 
 	req->r_end_latency = ktime_get();
 
-	if (req->r_osd) {
-		ceph_init_sparse_read(&req->r_osd->o_sparse_read);
-		unlink_request(req->r_osd, req);
-	}
-	atomic_dec(&osdc->num_requests);
-
 	/*
 	 * If an OSD has failed or returned and a request has been sent
 	 * twice, it's possible to get a reply and end up here while the
 	 * request message is queued for delivery.  We will ignore the
 	 * reply, so not a big deal, but better to try and catch it.
+	 * unlink_request() revokes the reply.
 	 */
 	ceph_msg_revoke(req->r_request);
-	ceph_msg_revoke_incoming(req->r_reply);
+	if (req->r_osd)
+		unlink_request(req->r_osd, req);
+	else
+		ceph_msg_revoke_incoming(req->r_reply);
+	atomic_dec(&osdc->num_requests);
 }
 
 static void __complete_request(struct ceph_osd_request *req)
@@ -4293,9 +4303,6 @@ static void osd_fault(struct ceph_connection *con)
 		goto out_unlock;
 	}
 
-	osd->o_sparse_op_idx = -1;
-	ceph_init_sparse_read(&osd->o_sparse_read);
-
 	if (!reopen_osd(osd))
 		kick_osd_requests(osd);
 	maybe_request_map(osdc);
@@ -5119,6 +5126,17 @@ void ceph_osdc_flush_notifies(struct ceph_osd_client *osdc)
 }
 EXPORT_SYMBOL(ceph_osdc_flush_notifies);
 
+/*
+ * Wait for the request callbacks queued on completion_wq to finish - for
+ * use before freeing what those callbacks touch
+ */
+void ceph_osdc_flush_completions(struct ceph_osd_client *osdc)
+{
+	dout("%s osdc %p\n", __func__, osdc);
+	flush_workqueue(osdc->completion_wq);
+}
+EXPORT_SYMBOL(ceph_osdc_flush_completions);
+
 void ceph_osdc_maybe_request_map(struct ceph_osd_client *osdc)
 {
 	down_read(&osdc->lock);
@@ -5449,29 +5467,48 @@ static struct ceph_msg *get_reply(struct ceph_connection *con,
 	ceph_msg_revoke_incoming(req->r_reply);
 
 	if (front_len > req->r_reply->front_alloc_len) {
-		pr_warn("%s osd%d tid %llu front %d > preallocated %d\n",
-			__func__, osd->o_osd, req->r_tid, front_len,
-			req->r_reply->front_alloc_len);
-		m = ceph_msg_new(CEPH_MSG_OSD_OPREPLY, front_len, GFP_NOFS,
-				 false);
-		if (!m)
+		pr_warn_ratelimited(
+		    "osd%d tid %llu front %d > preallocated %d\n",
+		    osd->o_osd, req->r_tid, front_len,
+		    req->r_reply->front_alloc_len);
+		kvfree(req->r_reply->front.iov_base);
+		req->r_reply->front.iov_base = kvmalloc(front_len, GFP_NOFS);
+		if (!req->r_reply->front.iov_base) {
+			dout("%s can't allocate %d bytes\n",
+			     __func__, front_len);
+			req->r_reply->front_alloc_len = 0;
+			req->r_reply->front.iov_len = 0;
+			*skip = 0;
 			goto out_unlock_session;
-		ceph_msg_put(req->r_reply);
-		req->r_reply = m;
+		}
+		req->r_reply->front_alloc_len = front_len;
+		req->r_reply->front.iov_len = front_len;
 	}
 
 	srlen = sparse_data_requested(req);
 	if (!srlen && data_len > req->r_reply->data_length) {
-		pr_warn("%s osd%d tid %llu data %d > preallocated %zu, skipping\n",
-			__func__, osd->o_osd, req->r_tid, data_len,
-			req->r_reply->data_length);
+		pr_warn_ratelimited(
+		    "osd%d tid %llu data %d > preallocated %zu, skipping\n",
+		    osd->o_osd, req->r_tid, data_len,
+		    req->r_reply->data_length);
 		m = NULL;
 		*skip = 1;
 		goto out_unlock_session;
 	}
 
+	/*
+	 * Each reply starts with the sparse read state reset, whatever
+	 * became of the reply before it.  Only the connection's own
+	 * worker may do this, and this is it: resetting the state when a
+	 * request finishes would pull it from under the reply that the
+	 * worker is receiving for another request of this OSD.
+	 */
+	osd->o_sparse_op_idx = -1;
+	ceph_init_sparse_read(&osd->o_sparse_read);
+
 	m = ceph_msg_get(req->r_reply);
 	m->sparse_read_total = srlen;
+	ceph_msg_hand_over(m, con);
 
 	dout("get_reply tid %lld %p\n", tid, m);
 

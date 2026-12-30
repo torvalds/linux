@@ -2896,9 +2896,7 @@ again:
 			if (*result < obj_req->ex.oe_len)
 				rbd_obj_zero_range(obj_req, *result,
 						obj_req->ex.oe_len - *result);
-			else
-				rbd_assert(*result == obj_req->ex.oe_len);
-			*result = 0;
+			*result = *result <= obj_req->ex.oe_len ? 0 : -EIO;
 		}
 		return true;
 	case RBD_OBJ_READ_PARENT:
@@ -6706,6 +6704,17 @@ static int rbd_dev_v2_header_onetime(struct rbd_device *rbd_dev,
 					       &header->stripe_count);
 		if (ret)
 			return ret;
+
+		/* zero means default, see rbd_init_layout() */
+		if (header->stripe_unit && header->stripe_count &&
+		    (header->stripe_unit < SECTOR_SIZE ||
+		     header->stripe_unit > rbd_obj_bytes(header) ||
+		     rbd_obj_bytes(header) % (u32)header->stripe_unit ||
+		     header->stripe_count > U32_MAX)) {
+			rbd_warn(rbd_dev, "invalid striping: su %llu sc %llu",
+				 header->stripe_unit, header->stripe_count);
+			return -EINVAL;
+		}
 	}
 
 	if (header->features & RBD_FEATURE_DATA_POOL) {

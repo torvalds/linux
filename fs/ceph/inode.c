@@ -103,9 +103,14 @@ static struct inode *ceph_get_reply_dir(struct super_block *sb,
 	if (likely(ceph_vino_matches_parent(parent, vino)))
 		return parent; /* matches – use the original reference */
 
-	/* Mismatch – this should be rare.  Emit a WARN and obtain the correct inode. */
-	WARN_ONCE(1, "ceph: reply dir mismatch (parent valid %llx.%llx reply %llx.%llx)\n",
-		  ceph_ino(parent), ceph_snap(parent), vino.ino, vino.snap);
+	/*
+	 * Mismatch - should be rare.  Warn (rate-limited, as a hostile
+	 * MDS can trigger this on unlocked lookups) and obtain the
+	 * reply's inode.
+	 */
+	pr_warn_ratelimited_client(ceph_inode_to_client(parent),
+	    "reply dir mismatch (parent valid %llx.%llx reply %llx.%llx)\n",
+	    ceph_ino(parent), ceph_snap(parent), vino.ino, vino.snap);
 
 	return ceph_get_inode(sb, vino, NULL);
 }
@@ -686,12 +691,13 @@ struct inode *ceph_alloc_inode(struct super_block *sb)
 	for (i = 0; i < CEPH_FILE_MODE_BITS; i++)
 		ci->i_nr_by_mode[i] = 0;
 
-	mutex_init(&ci->i_truncate_mutex);
 	ci->i_truncate_seq = 0;
 	ci->i_truncate_size = 0;
 	ci->i_truncate_pending = false;
 	ci->i_truncate_shrank = false;
+#ifdef CONFIG_FS_ENCRYPTION
 	ci->i_truncate_pagecache_size = 0;
+#endif
 
 	ci->i_max_size = 0;
 	ci->i_reported_size = 0;
@@ -937,6 +943,7 @@ int ceph_fill_file_size(struct inode *inode, int issued,
 
 		ci->i_truncate_size = truncate_size;
 
+#ifdef CONFIG_FS_ENCRYPTION
 		if (IS_ENCRYPTED(inode)) {
 			doutc(cl, "truncate_pagecache_size %lld -> %llu\n",
 			      ci->i_truncate_pagecache_size, size);
@@ -944,6 +951,7 @@ int ceph_fill_file_size(struct inode *inode, int issued,
 		} else {
 			ci->i_truncate_pagecache_size = truncate_size;
 		}
+#endif
 	}
 	return queue_trunc;
 }
@@ -1626,9 +1634,6 @@ static int splice_dentry(struct dentry **pdn, struct inode *in)
 		}
 	}
 
-	/* dn must be unhashed */
-	if (!d_unhashed(dn))
-		d_drop(dn);
 	realdn = d_splice_alias(in, dn);
 	if (IS_ERR(realdn)) {
 		pr_err_client(cl, "error %ld %p inode %p ino %llx.%llx\n",
@@ -1683,6 +1688,28 @@ int ceph_fill_trace(struct super_block *sb, struct ceph_mds_request *req)
 	}
 
 	if (rinfo->head->is_dentry) {
+		if (rinfo->diri.in) {
+			dvino.ino = le64_to_cpu(rinfo->diri.in->ino);
+			dvino.snap = le64_to_cpu(rinfo->diri.in->snapid);
+			if (unlikely(rinfo->head->is_target &&
+				     rinfo->targeti.in &&
+				     le64_to_cpu(rinfo->targeti.in->ino) == dvino.ino &&
+				     le64_to_cpu(rinfo->targeti.in->snapid) == dvino.snap)) {
+				err = -EIO;
+				goto done;
+			}
+			if (unlikely(req->r_parent &&
+				     test_bit(CEPH_MDS_R_PARENT_LOCKED,
+					      &req->r_req_flags) &&
+				     !test_bit(CEPH_MDS_R_ABORTED,
+					       &req->r_req_flags) &&
+				     !ceph_vino_matches_parent(req->r_parent,
+							       dvino))) {
+				err = -EIO;
+				goto done;
+			}
+		}
+
 		/*
 		 * r_parent may be stale, in cases when R_PARENT_LOCKED is not set,
 		 * so we need to get the correct inode
@@ -1700,6 +1727,9 @@ int ceph_fill_trace(struct super_block *sb, struct ceph_mds_request *req)
 					      &req->r_caps_reservation);
 			if (err < 0)
 				goto done;
+			if (parent_dir != req->r_parent &&
+			    (inode_state_read_once(parent_dir) & I_NEW))
+				unlock_new_inode(parent_dir);
 		} else {
 			WARN_ON_ONCE(1);
 		}
@@ -1717,11 +1747,17 @@ int ceph_fill_trace(struct super_block *sb, struct ceph_mds_request *req)
 						    .name_len	= rinfo->dname_len,
 						    .ctext_len	= rinfo->altname_len };
 
-			BUG_ON(!rinfo->head->is_target);
+			if (unlikely(!rinfo->head->is_target)) {
+				err = -EIO;
+				goto done;
+			}
 			BUG_ON(req->r_dentry);
 
 			parent = d_find_any_alias(parent_dir);
-			BUG_ON(!parent);
+			if (unlikely(!parent)) {
+				err = -ESTALE;
+				goto done;
+			}
 
 			err = ceph_fname_alloc_buffer(parent_dir, &oname);
 			if (err < 0) {
@@ -1830,8 +1866,11 @@ retry_lookup:
 		dvino.ino = le64_to_cpu(rinfo->diri.in->ino);
 		dvino.snap = le64_to_cpu(rinfo->diri.in->snapid);
 
-		BUG_ON(ceph_ino(dir) != dvino.ino);
-		BUG_ON(ceph_snap(dir) != dvino.snap);
+		if (unlikely(ceph_ino(dir) != dvino.ino ||
+			     ceph_snap(dir) != dvino.snap)) {
+			err = -EIO;
+			goto done;
+		}
 
 		/* do we have a lease on the whole dir? */
 		have_dir_cap =
@@ -1963,9 +2002,19 @@ retry_lookup:
 					    &dvino, ptvino);
 	}
 done:
+	if (unlikely(err < 0 && req->r_target_inode &&
+		     (inode_state_read_once(req->r_target_inode) & I_NEW))) {
+		iget_failed(req->r_target_inode);
+		req->r_target_inode = NULL;
+	}
 	/* Drop extra ref from ceph_get_reply_dir() if it returned a new inode */
-	if (unlikely(!IS_ERR_OR_NULL(parent_dir) && parent_dir != req->r_parent))
-		iput(parent_dir);
+	if (!IS_ERR_OR_NULL(parent_dir) &&
+	    unlikely(parent_dir != req->r_parent)) {
+		if (inode_state_read_once(parent_dir) & I_NEW)
+			iget_failed(parent_dir);
+		else
+			iput(parent_dir);
+	}
 	doutc(cl, "done err=%d\n", err);
 	return err;
 }
@@ -2140,9 +2189,7 @@ int ceph_readdir_prepopulate(struct ceph_mds_request *req,
 		struct ceph_mds_reply_dir_entry *rde = rinfo->dir_entries + i;
 		struct ceph_vino tvino;
 
-		dname.name = rde->name;
-		dname.len = rde->name_len;
-		dname.hash = full_name_hash(parent, dname.name, dname.len);
+		dname = QSTR_LEN(rde->name, rde->name_len);
 
 		tvino.ino = le64_to_cpu(rde->inode.in->ino);
 		tvino.snap = le64_to_cpu(rde->inode.in->snapid);
@@ -2158,24 +2205,21 @@ int ceph_readdir_prepopulate(struct ceph_mds_request *req,
 		}
 
 retry_lookup:
-		dn = d_lookup(parent, &dname);
-		doutc(cl, "d_lookup on parent=%p name=%.*s got %p\n",
+		dn = d_alloc_trylock(parent, &dname);
+		doutc(cl, "d_alloc_trylock on parent=%p name=%.*s got %p\n",
 		      parent, dname.len, dname.name, dn);
-
-		if (!dn) {
-			dn = d_alloc(parent, &dname);
-			doutc(cl, "d_alloc %p '%.*s' = %p\n", parent,
-			      dname.len, dname.name, dn);
-			if (!dn) {
-				doutc(cl, "d_alloc badness\n");
-				err = -ENOMEM;
-				goto out;
-			}
-			if (rde->is_nokey) {
-				spin_lock(&dn->d_lock);
-				dn->d_flags |= DCACHE_NOKEY_NAME;
-				spin_unlock(&dn->d_lock);
-			}
+		if (dn == ERR_PTR(-EWOULDBLOCK)) {
+			/* Some other thread is working on this name */
+			skipped++;
+			continue;
+		} else if (IS_ERR(dn)) {
+			doutc(cl, "d_alloc_trylock badness\n");
+			err = PTR_ERR(dn);
+			goto out;
+		} else if (d_in_lookup(dn) && rde->is_nokey) {
+			spin_lock(&dn->d_lock);
+			dn->d_flags |= DCACHE_NOKEY_NAME;
+			spin_unlock(&dn->d_lock);
 		} else if (d_really_is_positive(dn) &&
 			   (ceph_ino(d_inode(dn)) != tvino.ino ||
 			    ceph_snap(d_inode(dn)) != tvino.snap)) {
@@ -2204,6 +2248,7 @@ retry_lookup:
 			in = ceph_get_inode(parent->d_sb, tvino, NULL);
 			if (IS_ERR(in)) {
 				doutc(cl, "new_inode badness\n");
+				d_lookup_done(dn);
 				d_drop(dn);
 				dput(dn);
 				err = PTR_ERR(in);
@@ -2230,7 +2275,7 @@ retry_lookup:
 		if (inode_state_read_once(in) & I_NEW)
 			unlock_new_inode(in);
 
-		if (d_really_is_negative(dn)) {
+		if (d_in_lookup(dn) || d_really_is_negative(dn)) {
 			if (ceph_security_xattr_deadlock(in)) {
 				doutc(cl, " skip splicing dn %p to inode %p"
 				      " (security xattr deadlock)\n", dn, in);
@@ -2257,6 +2302,7 @@ retry_lookup:
 				err = ret;
 		}
 next_item:
+		d_lookup_done(dn);
 		dput(dn);
 	}
 out:
@@ -2406,7 +2452,7 @@ retry:
 	WARN_ON_ONCE(ci->i_rd_ref || ci->i_wr_ref);
 
 	shrank = ci->i_truncate_shrank;
-	to = ci->i_truncate_pagecache_size;
+	to = ceph_get_truncate_pagecache_size(ci);
 	wrbuffer_refs = ci->i_wrbuffer_ref;
 	doutc(cl, "%p %llx.%llx (%d) to %lld\n", inode, ceph_vinop(inode),
 	      ci->i_truncate_pending, to);
@@ -2416,7 +2462,7 @@ retry:
 	truncate_pagecache(inode, to);
 
 	spin_lock(&ci->i_ceph_lock);
-	if (to == ci->i_truncate_pagecache_size) {
+	if (to == ceph_get_truncate_pagecache_size(ci)) {
 		ci->i_truncate_shrank = false;
 		ci->i_truncate_pending = false;
 		finish = 1;

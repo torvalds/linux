@@ -342,6 +342,7 @@ struct ceph_connection_v1_info {
 	struct ceph_msg_connect_reply in_reply;
 
 	int in_base_pos;     /* bytes read */
+	int in_data_recvd;   /* bytes of the message's data read */
 
 	/* sparse reads */
 	struct kvec in_sr_kvec; /* current location to receive into */
@@ -476,7 +477,13 @@ struct ceph_connection {
 
 	struct ceph_messenger *msgr;
 
-	int state;  /* CEPH_CON_S_* */
+	/*
+	 * CEPH_CON_S_*
+	 *
+	 * Protected by both ->mutex and ->out_lock.  Writing must hold
+	 * both, reading either one.
+	 */
+	int state;
 	atomic_t sock_state;
 	struct socket *sock;
 
@@ -490,6 +497,8 @@ struct ceph_connection {
 	struct mutex mutex;
 
 	/* out queue */
+
+	spinlock_t out_lock;	     /* for out_queue and out_sent */
 	struct list_head out_queue;
 	struct list_head out_sent;   /* sending or sent but unacked */
 	u64 out_seq;		     /* last message queued for send */
@@ -497,6 +506,8 @@ struct ceph_connection {
 	u64 in_seq, in_seq_acked;  /* last message received, acked */
 
 	struct ceph_msg *in_msg;
+	struct ceph_msg *in_msg_handover;  /* see ceph_msg_hand_over() */
+	bool in_msg_withdrawn;
 	struct ceph_msg *out_msg;        /* sending message (== tail of
 					    out_sent) */
 
@@ -550,6 +561,10 @@ void ceph_addr_set_port(struct ceph_entity_addr *addr, int p);
 void ceph_con_process_message(struct ceph_connection *con);
 int ceph_con_in_msg_alloc(struct ceph_connection *con,
 			  struct ceph_msg_header *hdr, int *skip);
+
+/*
+ * Caller must hold both con->mutex and con->out_lock.
+ */
 struct ceph_msg *ceph_con_get_out_msg(struct ceph_connection *con);
 
 /* messenger_v1.c */
@@ -598,6 +613,8 @@ extern void ceph_con_send(struct ceph_connection *con, struct ceph_msg *msg);
 
 extern void ceph_msg_revoke(struct ceph_msg *msg);
 extern void ceph_msg_revoke_incoming(struct ceph_msg *msg);
+extern void ceph_msg_hand_over(struct ceph_msg *msg,
+			       struct ceph_connection *con);
 
 extern void ceph_con_keepalive(struct ceph_connection *con);
 extern bool ceph_con_keepalive_expired(struct ceph_connection *con,

@@ -510,7 +510,9 @@ static void __cap_set_timeouts(struct ceph_mds_client *mdsc,
 /*
  * (Re)queue cap at the end of the delayed cap release list.
  *
- * If I_FLUSH is set, leave the inode at the front of the list.
+ * If I_FLUSH is set, leave the inode at the front of the list.  If
+ * I_DELAY_FIXED is set, leave it where it is: its check must not be put
+ * off by later requeues (see leave_idle_check_to_writeback()).
  *
  * Caller holds i_ceph_lock
  *    -> we take mdsc->cap_delay_lock
@@ -526,15 +528,49 @@ static void __cap_delay_requeue(struct ceph_mds_client *mdsc,
 	if (!mdsc->stopping) {
 		spin_lock(&mdsc->cap_delay_lock);
 		if (!list_empty(&ci->i_cap_delay_list)) {
-			if (ci->i_ceph_flags & CEPH_I_FLUSH)
+			if (ci->i_ceph_flags &
+			    (CEPH_I_FLUSH | CEPH_I_DELAY_FIXED))
 				goto no_change;
 			list_del_init(&ci->i_cap_delay_list);
 		}
+		clear_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
 		__cap_set_timeouts(mdsc, ci);
 		list_add_tail(&ci->i_cap_delay_list, &mdsc->cap_delay_list);
 no_change:
 		spin_unlock(&mdsc->cap_delay_lock);
 	}
+}
+
+/*
+ * Leave the early cap check of a closed file to its writeback?
+ *
+ * While dirty data is buffered under BUFFER, the check at
+ * caps_wanted_delay_min gives back the caps the file was opened for
+ * except BUFFER and CACHE, and flushes the dirty caps.  BUFFER then takes
+ * a second cap message and a second inode update in the MDS journal when
+ * the writeback completes.  The check at writeback completion
+ * (ceph_put_wrbuffer_cap_refs()) usually does all of it in one message.
+ *
+ * Only do so while BUFFER is issued.  Dirty pages without it (stored
+ * through a shared mapping while other clients write the file too, the
+ * MDS file lock in LOCK_MIX; BUFFER being revoked; LAZYIO standing in
+ * for it) must not hold up the check: the MDS can leave LOCK_MIX only
+ * once this client gives WR back.  With BUFFER issued the file lock is
+ * not in LOCK_MIX, and a client that wants to write makes the MDS revoke
+ * BUFFER, which starts the writeback.
+ *
+ * Not while a cap or snap flush is waiting to be sent again, which the
+ * check does on its way.
+ *
+ * Caller holds i_ceph_lock.
+ */
+static bool __idle_check_left_to_writeback(struct ceph_mds_client *mdsc,
+					   struct ceph_inode_info *ci)
+{
+	return !mdsc->stopping && ci->i_wrbuffer_ref &&
+	       !(ci->i_ceph_flags & (CEPH_I_KICK_FLUSH | CEPH_I_FLUSH_SNAPS |
+				     CEPH_I_FLUSH_FORCE)) &&
+	       (__ceph_caps_issued(ci, NULL) & CEPH_CAP_FILE_BUFFER);
 }
 
 /*
@@ -558,8 +594,18 @@ static void __cap_delay_requeue_idle(struct ceph_mds_client *mdsc,
 	if (!list_empty(&ci->i_cap_delay_list)) {
 		if (ci->i_ceph_flags & CEPH_I_FLUSH)
 			goto no_change;
+		/*
+		 * The check of an earlier close was left to the writeback,
+		 * and this one would be too: keep the time it got, or
+		 * closing the file again and again would put it off for
+		 * good.
+		 */
+		if ((ci->i_ceph_flags & CEPH_I_DELAY_FIXED) &&
+		    __idle_check_left_to_writeback(mdsc, ci))
+			goto no_change;
 		list_del_init(&ci->i_cap_delay_list);
 	}
+	clear_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
 	/*
 	 * Round up, so that the check does not come before the last
 	 * read or write is caps_wanted_delay_min seconds old.
@@ -586,8 +632,15 @@ static void __cap_delay_requeue_front(struct ceph_mds_client *mdsc,
 	doutc(mdsc->fsc->client, "%p %llx.%llx\n", inode, ceph_vinop(inode));
 	spin_lock(&mdsc->cap_delay_lock);
 	set_bit(CEPH_I_FLUSH_BIT, &ci->i_ceph_flags);
+	clear_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
 	if (!list_empty(&ci->i_cap_delay_list))
 		list_del_init(&ci->i_cap_delay_list);
+	/*
+	 * It is due now.  Left at a later time, it would hold up
+	 * everything behind it on the list until then, once another
+	 * cap check has flushed the dirty caps and cleared I_FLUSH.
+	 */
+	ci->i_hold_caps_max = jiffies;
 	list_add(&ci->i_cap_delay_list, &mdsc->cap_delay_list);
 	spin_unlock(&mdsc->cap_delay_lock);
 }
@@ -703,6 +756,13 @@ void ceph_add_cap(struct inode *inode,
 	doutc(cl, "%p %llx.%llx mds%d cap %llx %s seq %d\n", inode,
 	      ceph_vinop(inode), session->s_mds, cap_id,
 	      ceph_cap_string(issued), seq);
+
+	if (unlikely(!(issued & CEPH_CAP_PIN))) {
+		pr_warn_ratelimited_client(cl,
+		    "mds%d issued caps %s without PIN on %llx.%llx\n",
+		    mds, ceph_cap_string(issued), ceph_vinop(inode));
+		issued |= CEPH_CAP_PIN;
+	}
 
 	gen = atomic_read(&session->s_cap_gen);
 
@@ -1100,11 +1160,18 @@ static inline int ceph_adjust_caps_used_for_lazyio(struct ceph_inode_info *ci,
 	 */
 	if ((issued & CEPH_CAP_FILE_LAZYIO) && !__ceph_all_opens_lazy(ci))
 		return used;
-	if (!(issued & CEPH_CAP_FILE_CACHE)) {
+	/*
+	 * Only a use that the issued caps no longer cover moves to LAZYIO.
+	 * Clean pages under an issued CACHE are not using LAZYIO, so a
+	 * revoke of LAZYIO that leaves CACHE issued must not count them;
+	 * otherwise it is never acked from handle_cap_grant() and waits
+	 * for the delayed cap check.
+	 */
+	if ((used & CEPH_CAP_FILE_CACHE) && !(issued & CEPH_CAP_FILE_CACHE)) {
 		used &= ~CEPH_CAP_FILE_CACHE;
 		used |= CEPH_CAP_FILE_LAZYIO;
 	}
-	if (!(issued & CEPH_CAP_FILE_BUFFER)) {
+	if ((used & CEPH_CAP_FILE_BUFFER) && !(issued & CEPH_CAP_FILE_BUFFER)) {
 		used &= ~CEPH_CAP_FILE_BUFFER;
 		used |= CEPH_CAP_FILE_LAZYIO;
 	}
@@ -1112,6 +1179,35 @@ static inline int ceph_adjust_caps_used_for_lazyio(struct ceph_inode_info *ci,
 }
 
 #define FMODE_WAIT_BIAS 1000
+
+/*
+ * Does a lazy I/O open want LAZYIO?  It stands in for CACHE (reads) and
+ * BUFFER (writes) when the MDS will not give those out, i.e. when the
+ * file goes mixed.  Until then it gains nothing, and asking for it costs:
+ * the MDS issues LAZYIO in LOCK_SYNC, but not in LOCK_SYNC_EXCL, so an
+ * open that makes the client the loner of a synced file (any open for
+ * writing by a single client, as mdtest's "read" phase does) gets the
+ * LAZYIO it asked for revoked again on the way to LOCK_EXCL: a revoke and
+ * its ack for every file opened.  A reader whose caps came from a lookup
+ * also paid a cap message and a grant for it.
+ *
+ * So want LAZYIO once the MDS has turned CACHE (BUFFER for a writer)
+ * down, i.e. it is in the wanted set the MDS knows of but not issued,
+ * and keep it while it is issued.
+ *
+ * Caller must hold i_ceph_lock.
+ */
+bool __ceph_lazy_wants_lazyio(struct ceph_inode_info *ci, bool write)
+{
+	int need = write ? CEPH_CAP_FILE_BUFFER : CEPH_CAP_FILE_CACHE;
+	int issued = __ceph_caps_issued(ci, NULL);
+
+	if (issued & CEPH_CAP_FILE_LAZYIO)
+		return true;
+	if (issued & need)
+		return false;
+	return __ceph_caps_mds_wanted(ci, true) & need;
+}
 
 /*
  * wanted, by virtue of open file modes
@@ -1167,7 +1263,8 @@ int __ceph_caps_file_wanted(struct ceph_inode_info *ci)
 
 		/* check lazyio only when read/write is wanted */
 		if ((bits & (CEPH_FILE_MODE_RDWR << 1)) &&
-		    ci->i_nr_by_mode[LAZY_SHIFT] > 0)
+		    ci->i_nr_by_mode[LAZY_SHIFT] > 0 &&
+		    __ceph_lazy_wants_lazyio(ci, bits & (1 << WR_SHIFT)))
 			bits |= 1 << LAZY_SHIFT;
 
 		return bits ? ceph_caps_for_mode(bits >> 1) : 0;
@@ -2169,8 +2266,6 @@ void ceph_check_caps(struct ceph_inode_info *ci, int flags)
 		return;
 	}
 
-	if (ci->i_ceph_flags & CEPH_I_FLUSH)
-		flags |= CHECK_CAPS_FLUSH;
 	/*
 	 * A revoke whose response was deferred (see handle_cap_grant()) must
 	 * still be acknowledged.  Replay the forced flush here so that even a
@@ -2224,10 +2319,13 @@ retry:
 			/*
 			 * keep RD only if we didn't have the file open RW,
 			 * because then the mds would revoke it anyway to
-			 * journal max_size=0.
+			 * journal max_size=0.  Keep LAZYIO with it: a lazy
+			 * I/O open gets it issued in LOCK_SYNC, and giving
+			 * it back costs a cap message per closed file, while
+			 * the MDS revokes it along with CACHE when it must.
 			 */
 			if (ci->i_max_size == 0)
-				retain |= CEPH_CAP_ANY_RD;
+				retain |= CEPH_CAP_ANY_RD | CEPH_CAP_FILE_LAZYIO;
 		}
 	}
 
@@ -2248,12 +2346,20 @@ retry:
 	 * have cached pages, but don't want them, then try to invalidate.
 	 * If we fail, it's because pages are locked.... try again later.
 	 */
+	/*
+	 * "revoking" above only covers the caps that are valid right now:
+	 * a cap whose session's TTL ran out is left out of it, though the
+	 * MDS still waits for it to give up CACHE/LAZYIO.  Ask every cap
+	 * here, or the cache of such a cap is never invalidated, the
+	 * per-cap check below finds the cache still in use and the
+	 * revocation is never acked.
+	 */
 	if ((!(flags & CHECK_CAPS_NOINVAL) || mdsc->stopping) &&
 	    S_ISREG(inode->i_mode) &&
 	    !(ci->i_wb_ref || ci->i_wrbuffer_ref) &&   /* no dirty pages... */
 	    inode->i_data.nrpages &&		/* have cached pages */
-	    (revoking & (CEPH_CAP_FILE_CACHE|
-			 CEPH_CAP_FILE_LAZYIO)) && /*  or revoking cache */
+	    __ceph_caps_revoking_other(ci, NULL, CEPH_CAP_FILE_CACHE |
+					     CEPH_CAP_FILE_LAZYIO) &&
 	    !tried_invalidate) {
 		doutc(cl, "trying to invalidate on %p %llx.%llx\n",
 		      inode, ceph_vinop(inode));
@@ -2651,9 +2757,11 @@ int ceph_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	if (datasync)
 		goto out;
 
-	ret = ceph_wait_on_async_create(inode);
-	if (ret)
+	err = ceph_wait_on_async_create(inode);
+	if (err) {
+		ret = err;
 		goto out;
+	}
 
 	dirty = try_flush_caps(inode, &flush_tid);
 	doutc(cl, "dirty caps are %s\n", ceph_cap_string(dirty));
@@ -3621,23 +3729,24 @@ void ceph_put_wrbuffer_cap_refs(struct ceph_inode_info *ci, int nr,
 		}
 
 		capsnap->dirty_pages -= nr;
-		if (capsnap->dirty_pages == 0) {
+		if (capsnap->dirty_pages == 0)
 			complete_capsnap = true;
-			if (!capsnap->writing) {
-				if (ceph_try_drop_cap_snap(ci, capsnap)) {
-					put++;
-				} else {
-					set_bit(CEPH_I_FLUSH_SNAPS_BIT, &ci->i_ceph_flags);
-					flush_snaps = true;
-				}
-			}
-		}
+
 		doutc(cl, "%p %llx.%llx cap_snap %p snap %lld %d/%d -> %d/%d %s%s\n",
 		      inode, ceph_vinop(inode), capsnap, capsnap->context->seq,
 		      ci->i_wrbuffer_ref+nr, capsnap->dirty_pages + nr,
 		      ci->i_wrbuffer_ref, capsnap->dirty_pages,
 		      last ? " (wrbuffer last)" : "",
 		      complete_capsnap ? " (complete capsnap)" : "");
+
+		if (complete_capsnap && !capsnap->writing) {
+			if (ceph_try_drop_cap_snap(ci, capsnap)) {
+				put++;
+			} else {
+				set_bit(CEPH_I_FLUSH_SNAPS_BIT, &ci->i_ceph_flags);
+				flush_snaps = true;
+			}
+		}
 	}
 
 unlock:
@@ -3765,6 +3874,19 @@ static void handle_cap_grant(struct inode *inode,
 	bool fill_inline = false;
 	bool revoke_wait = false;
 	int flags = 0;
+
+	/*
+	 * A live cap must always retain CEPH_CAP_PIN; clearing it from
+	 * cap->issued while cap->implemented still holds it makes
+	 * __prep_cap() strip PIN from retain and hit BUG_ON().
+	 */
+	if (unlikely(!(newcaps & CEPH_CAP_PIN))) {
+		pr_warn_ratelimited_client(cl,
+		    "mds%d cap grant %s without PIN on %llx.%llx\n",
+		    session->s_mds, ceph_cap_string(newcaps),
+		    ceph_vinop(inode));
+		newcaps |= CEPH_CAP_PIN;
+	}
 
 	/*
 	 * If there is at least one crypto block then we'll trust
@@ -3918,7 +4040,7 @@ static void handle_cap_grant(struct inode *inode,
 	}
 
 	if ((extra_info->issued & CEPH_CAP_XATTR_EXCL) == 0 &&
-	    grant->xattr_len) {
+	    grant->xattr_len && xattr_buf) {
 		int len = le32_to_cpu(grant->xattr_len);
 		u64 version = le64_to_cpu(grant->xattr_version);
 
@@ -4428,6 +4550,8 @@ static void handle_cap_export(struct inode *inode, struct ceph_mds_caps *ex,
 	u32 t_issue_seq, t_mseq;
 	int target, issued;
 	int mds = session->s_mds;
+	bool tclosed = false, purged = false, invalidate = false;
+	int iputs = 0;
 
 	if (ph) {
 		t_cap_id = le64_to_cpu(ph->cap_id);
@@ -4505,6 +4629,17 @@ retry:
 
 		ceph_remove_cap(mdsc, cap, ci, false);
 		goto out_unlock;
+	} else if (tclosed) {
+		/*
+		 * The target session was torn down and its caps were
+		 * removed.  The placeholder would have been removed with
+		 * them, so purge the cap as the teardown does: dirty and
+		 * flushing state that can no longer be flushed is dropped
+		 * and reported as a writeback error.
+		 */
+		iputs = ceph_purge_inode_cap(inode, cap, &invalidate);
+		purged = true;
+		goto out_unlock;
 	}
 
 	spin_unlock(&ci->i_ceph_lock);
@@ -4523,7 +4658,18 @@ retry:
 			mutex_lock_nested(&session->s_mutex,
 					  SINGLE_DEPTH_NESTING);
 		}
-		new_cap = ceph_get_cap(mdsc, NULL);
+		if (tsession->s_state == CEPH_MDS_SESSION_CLOSED) {
+			/*
+			 * Torn down while we waited for its s_mutex, so
+			 * don't add the placeholder to it.
+			 */
+			mutex_unlock(&tsession->s_mutex);
+			ceph_put_mds_session(tsession);
+			tsession = NULL;
+			tclosed = true;
+		} else {
+			new_cap = ceph_get_cap(mdsc, NULL);
+		}
 	} else {
 		WARN_ON(1);
 		tsession = NULL;
@@ -4542,6 +4688,14 @@ out_unlock:
 	}
 	if (new_cap)
 		ceph_put_cap(mdsc, new_cap);
+	if (purged) {
+		wake_up_all(&ci->i_cap_wq);
+		wake_up_all(&mdsc->cap_flushing_wq);
+	}
+	if (invalidate)
+		ceph_queue_invalidate(inode);
+	while (iputs--)
+		iput(inode);
 }
 
 /*
@@ -4577,6 +4731,21 @@ static void handle_cap_import(struct ceph_mds_client *mdsc,
 		piseq = le32_to_cpu(ph->issue_seq);
 		pmseq = le32_to_cpu(ph->mseq);
 	} else {
+		p_cap_id = 0;
+		peer = -1;
+	}
+
+	/*
+	 * A cap moves from the exporting MDS to the importing one, so the
+	 * export peer can never be the MDS that sends the IMPORT.  Caps are
+	 * kept one per MDS, so a peer naming the sender itself would make
+	 * the export cap removed below the very cap this IMPORT adds or
+	 * updates, and handle_cap_grant() would then write the freed cap.
+	 */
+	if (peer == mds) {
+		pr_warn_ratelimited_client(cl,
+			"%llx.%llx mds%d names itself as cap export peer, ignoring it\n",
+			ceph_vinop(inode), mds);
 		p_cap_id = 0;
 		peer = -1;
 	}
@@ -4710,6 +4879,20 @@ void ceph_handle_caps(struct ceph_mds_session *session,
 	if (msg->front.iov_len < sizeof(*h))
 		goto bad;
 	h = msg->front.iov_base;
+
+	/*
+	 * The xattr blob lives in the middle segment, which the messenger
+	 * only allocates when the message header says it is non-empty.
+	 */
+	if (le32_to_cpu(h->xattr_len) &&
+	    (!msg->middle ||
+	     msg->middle->vec.iov_len != le32_to_cpu(h->xattr_len))) {
+		pr_err_ratelimited_client(cl,
+			"mds%d caps msg xattr_len %u mismatch\n",
+			session->s_mds, le32_to_cpu(h->xattr_len));
+		goto bad;
+	}
+
 	op = le32_to_cpu(h->op);
 	vino.ino = le64_to_cpu(h->ino);
 	vino.snap = CEPH_NOSNAP;
@@ -4809,6 +4992,16 @@ void ceph_handle_caps(struct ceph_mds_session *session,
 			       seq, issue_seq, mseq);
 
 	mutex_lock(&session->s_mutex);
+
+	/*
+	 * Torn down while this message waited for s_mutex: the session's
+	 * caps were removed and must stay removed, see handle_session().
+	 */
+	if (session->s_state == CEPH_MDS_SESSION_CLOSED) {
+		doutc(cl, " mds%d session closed, dropping %s\n",
+		      session->s_mds, ceph_cap_op_name(op));
+		goto done;
+	}
 
 	if (!inode) {
 		doutc(cl, " i don't have ino %llx\n", vino.ino);
@@ -4954,6 +5147,45 @@ bad:
 }
 
 /*
+ * Leave the early cap check of a closed file to its writeback, if
+ * __idle_check_left_to_writeback() says so.
+ *
+ * Put the inode back on cap_delay_list, so that its caps still get
+ * checked about caps_wanted_delay_max later if the writeback does not
+ * come (e.g. periodic writeback turned off).  Keep that time
+ * (I_DELAY_FIXED): the MDS still has the old wanted caps, so every cap
+ * it sends for the inode in a reply would requeue the inode and could
+ * put the check off for good.  Another close keeps it as well, see
+ * __cap_delay_requeue_idle().
+ */
+static bool leave_idle_check_to_writeback(struct ceph_mds_client *mdsc,
+					  struct ceph_inode_info *ci)
+{
+	bool ret;
+
+	spin_lock(&ci->i_ceph_lock);
+	ret = __idle_check_left_to_writeback(mdsc, ci);
+	if (ret) {
+		spin_lock(&mdsc->cap_delay_lock);
+		if (list_empty(&ci->i_cap_delay_list)) {
+			__cap_set_timeouts(mdsc, ci);
+			set_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
+			list_add_tail(&ci->i_cap_delay_list,
+				      &mdsc->cap_delay_list);
+		} else if (!(ci->i_ceph_flags & CEPH_I_FLUSH)) {
+			/*
+			 * A new close or a requeue queued it meanwhile:
+			 * keep that time.  A flush comes first anyway.
+			 */
+			set_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
+		}
+		spin_unlock(&mdsc->cap_delay_lock);
+	}
+	spin_unlock(&ci->i_ceph_lock);
+	return ret;
+}
+
+/*
  * Process the expired end of one delayed cap list, whose entries were
  * queued @hold jiffies before they expire.
  *
@@ -4987,10 +5219,26 @@ static unsigned long check_delayed_caps_list(struct ceph_mds_client *mdsc,
 
 		inode = igrab(&ci->netfs.inode);
 		if (inode) {
+			/*
+			 * Flush the dirty caps that ceph_write_inode()
+			 * queued here.  Only this work does it: other cap
+			 * checks leave them for it, so that a file under
+			 * writeback does not flush them after every write.
+			 */
+			int flags = test_bit(CEPH_I_FLUSH_BIT,
+					     &ci->i_ceph_flags) ?
+				    CHECK_CAPS_FLUSH : 0;
+
 			spin_unlock(&mdsc->cap_delay_lock);
-			doutc(cl, "on %p %llx.%llx\n", inode,
-			      ceph_vinop(inode));
-			ceph_check_caps(ci, 0);
+			if (!flags && list == &mdsc->cap_idle_delay_list &&
+			    leave_idle_check_to_writeback(mdsc, ci)) {
+				doutc(cl, "skip %p %llx.%llx with dirty data\n",
+				      inode, ceph_vinop(inode));
+			} else {
+				doutc(cl, "on %p %llx.%llx\n", inode,
+				      ceph_vinop(inode));
+				ceph_check_caps(ci, flags);
+			}
 			iput(inode);
 			spin_lock(&mdsc->cap_delay_lock);
 		}
@@ -5205,6 +5453,7 @@ int ceph_drop_caps_for_unlink(struct inode *inode)
 			      ceph_vinop(inode));
 			spin_lock(&mdsc->cap_delay_lock);
 			set_bit(CEPH_I_FLUSH_BIT, &ci->i_ceph_flags);
+			clear_bit(CEPH_I_DELAY_FIXED_BIT, &ci->i_ceph_flags);
 			if (!list_empty(&ci->i_cap_delay_list))
 				list_del_init(&ci->i_cap_delay_list);
 			list_add_tail(&ci->i_cap_delay_list,

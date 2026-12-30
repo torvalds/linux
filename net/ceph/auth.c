@@ -21,6 +21,17 @@ static u32 supported_protocols[] = {
 	CEPH_AUTH_CEPHX
 };
 
+static bool is_supported_protocol(int proto)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(supported_protocols); i++) {
+		if (supported_protocols[i] == proto)
+			return true;
+	}
+	return false;
+}
+
 static int init_protocol(struct ceph_auth_client *ac, int proto)
 {
 	dout("%s proto %d\n", __func__, proto);
@@ -239,6 +250,12 @@ int ceph_handle_auth_reply(struct ceph_auth_client *ac,
 			ret = result;
 			goto out;
 		}
+		/* don't tear down the current handler for a bogus protocol */
+		if (!is_supported_protocol(protocol)) {
+			pr_err("bad auth protocol %d\n", protocol);
+			ret = -EINVAL;
+			goto out;
+		}
 		/* set up (new) protocol handler? */
 		if (ac->protocol && ac->protocol != protocol) {
 			ac->ops->destroy(ac);
@@ -289,7 +306,7 @@ int ceph_build_auth(struct ceph_auth_client *ac,
 	int ret = 0;
 
 	mutex_lock(&ac->mutex);
-	if (ac->ops->should_authenticate(ac))
+	if (ac->ops && ac->ops->should_authenticate(ac))
 		ret = build_request(ac, true, msg_buf, msg_len);
 	mutex_unlock(&ac->mutex);
 	return ret;
@@ -315,6 +332,10 @@ int __ceph_auth_get_authorizer(struct ceph_auth_client *ac,
 	int ret;
 
 	mutex_lock(&ac->mutex);
+	if (!ac->ops) {
+		ret = -EINVAL;
+		goto out;
+	}
 	if (force_new && auth->authorizer) {
 		ceph_auth_destroy_authorizer(auth->authorizer);
 		auth->authorizer = NULL;
@@ -648,7 +669,7 @@ bool ceph_auth_handle_bad_authorizer(struct ceph_auth_client *ac,
 	       ceph_auth_proto_name(ac->protocol),
 	       ceph_entity_type_name(peer_type), result);
 
-	if (ac->ops->invalidate_authorizer)
+	if (ac->ops && ac->ops->invalidate_authorizer)
 		ac->ops->invalidate_authorizer(ac, peer_type);
 
 	mutex_unlock(&ac->mutex);

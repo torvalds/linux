@@ -6,6 +6,7 @@
 #include <linux/scatterlist.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <crypto/aes.h>
 #include <crypto/krb5.h>
 #include <crypto/skcipher.h>
@@ -309,15 +310,15 @@ static int ceph_aes_crypt(const struct ceph_crypto_key *key, bool encrypt,
 		*pout_len = crypt_len;
 	} else {
 		pad_byte = *(char *)(buf + in_len - 1);
-		if (pad_byte > 0 && pad_byte <= AES_BLOCK_SIZE &&
-		    in_len >= pad_byte) {
-			*pout_len = in_len - pad_byte;
-		} else {
+		if (pad_byte <= 0 || pad_byte > AES_BLOCK_SIZE ||
+		    in_len < pad_byte ||
+		    memchr_inv(buf + in_len - pad_byte, pad_byte, pad_byte)) {
 			pr_err("%s got bad padding %d on in_len %d\n",
 			       __func__, pad_byte, in_len);
 			ret = -EPERM;
 			goto out_sgt;
 		}
+		*pout_len = in_len - pad_byte;
 	}
 
 out_sgt:

@@ -109,6 +109,7 @@ static int ceph_tcp_sendpage(struct socket *sock, struct page *page,
 
 static void con_out_kvec_reset(struct ceph_connection *con)
 {
+	lockdep_assert_held(&con->mutex);
 	BUG_ON(con->v1.out_skip);
 
 	con->v1.out_kvec_left = 0;
@@ -121,6 +122,7 @@ static void con_out_kvec_add(struct ceph_connection *con,
 {
 	int index = con->v1.out_kvec_left;
 
+	lockdep_assert_held(&con->mutex);
 	BUG_ON(con->v1.out_skip);
 	BUG_ON(index >= ARRAY_SIZE(con->v1.out_kvec));
 
@@ -138,6 +140,8 @@ static void con_out_kvec_add(struct ceph_connection *con,
 static int con_out_kvec_skip(struct ceph_connection *con)
 {
 	int skip = 0;
+
+	lockdep_assert_held(&con->mutex);
 
 	if (con->v1.out_kvec_bytes > 0) {
 		skip = con->v1.out_kvec_cur[con->v1.out_kvec_left - 1].iov_len;
@@ -172,6 +176,8 @@ static void prepare_message_data(struct ceph_msg *msg, u32 data_len)
 static void prepare_write_message_footer(struct ceph_connection *con,
 					 struct ceph_msg *m)
 {
+	lockdep_assert_held(&con->mutex);
+
 	m->footer.flags |= CEPH_MSG_FOOTER_COMPLETE;
 
 	dout("prepare_write_message_footer %p\n", con);
@@ -195,6 +201,8 @@ static void prepare_write_message(struct ceph_connection *con,
 				  struct ceph_msg *m)
 {
 	u32 crc;
+
+	lockdep_assert_held(&con->mutex);
 
 	con_out_kvec_reset(con);
 	con->v1.out_msg_done = false;
@@ -264,6 +272,8 @@ static void prepare_write_ack(struct ceph_connection *con)
 {
 	dout("prepare_write_ack %p %llu -> %llu\n", con,
 	     con->in_seq_acked, con->in_seq);
+	lockdep_assert_held(&con->mutex);
+
 	con->in_seq_acked = con->in_seq;
 
 	con_out_kvec_reset(con);
@@ -285,6 +295,8 @@ static void prepare_write_seq(struct ceph_connection *con)
 {
 	dout("prepare_write_seq %p %llu -> %llu\n", con,
 	     con->in_seq_acked, con->in_seq);
+	lockdep_assert_held(&con->mutex);
+
 	con->in_seq_acked = con->in_seq;
 
 	con_out_kvec_reset(con);
@@ -302,6 +314,8 @@ static void prepare_write_seq(struct ceph_connection *con)
 static void prepare_write_keepalive(struct ceph_connection *con)
 {
 	dout("prepare_write_keepalive %p\n", con);
+	lockdep_assert_held(&con->mutex);
+
 	con_out_kvec_reset(con);
 	if (con->peer_features & CEPH_FEATURE_MSGR_KEEPALIVE2) {
 		struct timespec64 now;
@@ -326,6 +340,8 @@ static int get_connect_authorizer(struct ceph_connection *con)
 	struct ceph_auth_handshake *auth;
 	int auth_proto;
 
+	lockdep_assert_held(&con->mutex);
+
 	if (!con->ops->get_authorizer) {
 		con->v1.auth = NULL;
 		con->v1.out_connect.authorizer_protocol = CEPH_AUTH_UNKNOWN;
@@ -349,6 +365,8 @@ static int get_connect_authorizer(struct ceph_connection *con)
  */
 static void prepare_write_banner(struct ceph_connection *con)
 {
+	lockdep_assert_held(&con->mutex);
+
 	con_out_kvec_add(con, strlen(CEPH_BANNER), CEPH_BANNER);
 	con_out_kvec_add(con, sizeof (con->msgr->my_enc_addr),
 					&con->msgr->my_enc_addr);
@@ -359,6 +377,8 @@ static void prepare_write_banner(struct ceph_connection *con)
 
 static void __prepare_write_connect(struct ceph_connection *con)
 {
+	lockdep_assert_held(&con->mutex);
+
 	con_out_kvec_add(con, sizeof(con->v1.out_connect),
 			 &con->v1.out_connect);
 	if (con->v1.auth)
@@ -374,6 +394,8 @@ static int prepare_write_connect(struct ceph_connection *con)
 	unsigned int global_seq = ceph_get_global_seq(con->msgr, 0);
 	int proto;
 	int ret;
+
+	lockdep_assert_held(&con->mutex);
 
 	switch (con->peer_name.type) {
 	case CEPH_ENTITY_TYPE_MON:
@@ -419,6 +441,8 @@ static int write_partial_kvec(struct ceph_connection *con)
 	int ret;
 
 	dout("write_partial_kvec %p %d left\n", con, con->v1.out_kvec_bytes);
+	lockdep_assert_held(&con->mutex);
+
 	while (con->v1.out_kvec_bytes > 0) {
 		ret = ceph_tcp_sendmsg(con->sock, con->v1.out_kvec_cur,
 				       con->v1.out_kvec_left,
@@ -466,6 +490,7 @@ static int write_partial_message_data(struct ceph_connection *con,
 	u32 crc;
 
 	dout("%s %p msg %p\n", __func__, con, msg);
+	lockdep_assert_held(&con->mutex);
 
 	if (!msg->num_data_items)
 		return -EINVAL;
@@ -525,6 +550,8 @@ static int write_partial_skip(struct ceph_connection *con)
 	int ret;
 
 	dout("%s %p %d left\n", __func__, con, con->v1.out_skip);
+	lockdep_assert_held(&con->mutex);
+
 	while (con->v1.out_skip > 0) {
 		size_t size = min(con->v1.out_skip, (int)PAGE_SIZE);
 
@@ -545,24 +572,32 @@ out:
 static void prepare_read_banner(struct ceph_connection *con)
 {
 	dout("prepare_read_banner %p\n", con);
+	lockdep_assert_held(&con->mutex);
+
 	con->v1.in_base_pos = 0;
 }
 
 static void prepare_read_connect(struct ceph_connection *con)
 {
 	dout("prepare_read_connect %p\n", con);
+	lockdep_assert_held(&con->mutex);
+
 	con->v1.in_base_pos = 0;
 }
 
 static void prepare_read_ack(struct ceph_connection *con)
 {
 	dout("prepare_read_ack %p\n", con);
+	lockdep_assert_held(&con->mutex);
+
 	con->v1.in_base_pos = 0;
 }
 
 static void prepare_read_seq(struct ceph_connection *con)
 {
 	dout("prepare_read_seq %p\n", con);
+	lockdep_assert_held(&con->mutex);
+
 	con->v1.in_base_pos = 0;
 	con->v1.in_tag = CEPH_MSGR_TAG_SEQ;
 }
@@ -570,6 +605,8 @@ static void prepare_read_seq(struct ceph_connection *con)
 static void prepare_read_tag(struct ceph_connection *con)
 {
 	dout("prepare_read_tag %p\n", con);
+	lockdep_assert_held(&con->mutex);
+
 	con->v1.in_base_pos = 0;
 	con->v1.in_tag = CEPH_MSGR_TAG_READY;
 }
@@ -577,6 +614,8 @@ static void prepare_read_tag(struct ceph_connection *con)
 static void prepare_read_keepalive_ack(struct ceph_connection *con)
 {
 	dout("prepare_read_keepalive_ack %p\n", con);
+	lockdep_assert_held(&con->mutex);
+
 	con->v1.in_base_pos = 0;
 }
 
@@ -586,8 +625,13 @@ static void prepare_read_keepalive_ack(struct ceph_connection *con)
 static int prepare_read_message(struct ceph_connection *con)
 {
 	dout("prepare_read_message %p\n", con);
+	lockdep_assert_held(&con->mutex);
 	BUG_ON(con->in_msg != NULL);
 	con->v1.in_base_pos = 0;
+	con->v1.in_data_recvd = 0;
+	/* a revoked message or a fault may have left a sparse read's chunk */
+	memset(&con->v1.in_sr_kvec, 0, sizeof(con->v1.in_sr_kvec));
+	con->v1.in_sr_len = 0;
 	con->in_front_crc = con->in_middle_crc = con->in_data_crc = 0;
 	return 0;
 }
@@ -595,6 +639,8 @@ static int prepare_read_message(struct ceph_connection *con)
 static int read_partial(struct ceph_connection *con,
 			int end, int size, void *object)
 {
+	lockdep_assert_held(&con->mutex);
+
 	while (con->v1.in_base_pos < end) {
 		int left = end - con->v1.in_base_pos;
 		int have = size - left;
@@ -616,6 +662,7 @@ static int read_partial_banner(struct ceph_connection *con)
 	int ret;
 
 	dout("read_partial_banner %p at %d\n", con, con->v1.in_base_pos);
+	lockdep_assert_held(&con->mutex);
 
 	/* peer's banner */
 	size = strlen(CEPH_BANNER);
@@ -649,6 +696,7 @@ static int read_partial_connect(struct ceph_connection *con)
 	int ret;
 
 	dout("read_partial_connect %p at %d\n", con, con->v1.in_base_pos);
+	lockdep_assert_held(&con->mutex);
 
 	size = sizeof(con->v1.in_reply);
 	end = size;
@@ -685,6 +733,8 @@ out:
  */
 static int verify_hello(struct ceph_connection *con)
 {
+	lockdep_assert_held(&con->mutex);
+
 	if (memcmp(con->v1.in_banner, CEPH_BANNER, strlen(CEPH_BANNER))) {
 		pr_err("connect to %s got bad banner\n",
 		       ceph_pr_addr(&con->peer_addr));
@@ -699,6 +749,7 @@ static int process_banner(struct ceph_connection *con)
 	struct ceph_entity_addr *my_addr = &con->msgr->inst.addr;
 
 	dout("process_banner on %p\n", con);
+	lockdep_assert_held(&con->mutex);
 
 	if (verify_hello(con) < 0)
 		return -1;
@@ -745,6 +796,7 @@ static int process_connect(struct ceph_connection *con)
 	int ret;
 
 	dout("process_connect on %p tag %d\n", con, con->v1.in_tag);
+	lockdep_assert_held(&con->mutex);
 
 	if (con->v1.auth) {
 		int len = le32_to_cpu(con->v1.in_reply.authorizer_len);
@@ -894,7 +946,9 @@ static int process_connect(struct ceph_connection *con)
 		}
 
 		WARN_ON(con->state != CEPH_CON_S_V1_CONNECT_MSG);
+		spin_lock(&con->out_lock);
 		con->state = CEPH_CON_S_OPEN;
+		spin_unlock(&con->out_lock);
 		con->v1.auth_retry = 0;    /* we authenticated; clear flag */
 		con->v1.peer_global_seq =
 			le32_to_cpu(con->v1.in_reply.global_seq);
@@ -953,6 +1007,8 @@ static void process_ack(struct ceph_connection *con)
 {
 	u64 ack = le64_to_cpu(con->v1.in_temp_ack);
 
+	lockdep_assert_held(&con->mutex);
+
 	if (con->v1.in_tag == CEPH_MSGR_TAG_ACK)
 		ceph_con_discard_sent(con, ack);
 	else
@@ -967,6 +1023,7 @@ static int read_partial_message_chunk(struct ceph_connection *con,
 {
 	int ret, left;
 
+	lockdep_assert_held(&con->mutex);
 	BUG_ON(!section);
 
 	while (section->iov_len < sec_len) {
@@ -997,6 +1054,8 @@ static int read_partial_sparse_msg_extent(struct ceph_connection *con, u32 *crc)
 	struct ceph_msg_data_cursor *cursor = &con->in_msg->cursor;
 	bool do_bounce = ceph_test_opt(from_msgr(con->msgr), RXBOUNCE);
 
+	lockdep_assert_held(&con->mutex);
+
 	if (do_bounce && unlikely(!con->bounce_page)) {
 		con->bounce_page = alloc_page(GFP_NOIO);
 		if (!con->bounce_page) {
@@ -1018,6 +1077,7 @@ static int read_partial_sparse_msg_extent(struct ceph_connection *con, u32 *crc)
 		ret = ceph_tcp_recvpage(con->sock, rpage, (int)off, len);
 		if (ret <= 0)
 			return ret;
+		con->v1.in_data_recvd += ret;
 		*crc = ceph_crc32c_page(*crc, rpage, off, ret);
 		ceph_msg_data_advance(cursor, (size_t)ret);
 		cursor->sr_resid -= ret;
@@ -1034,17 +1094,24 @@ static int read_partial_sparse_msg_data(struct ceph_connection *con)
 	u32 crc = 0;
 	int ret = 1;
 
+	lockdep_assert_held(&con->mutex);
+
 	if (do_datacrc)
 		crc = con->in_data_crc;
 
 	while (cursor->total_resid) {
-		if (con->v1.in_sr_kvec.iov_base)
+		if (con->v1.in_sr_kvec.iov_base) {
+			size_t got = con->v1.in_sr_kvec.iov_len;
+
 			ret = read_partial_message_chunk(con,
 							 &con->v1.in_sr_kvec,
 							 con->v1.in_sr_len,
 							 &crc);
-		else if (cursor->sr_resid > 0)
+			con->v1.in_data_recvd += con->v1.in_sr_kvec.iov_len -
+						 got;
+		} else if (cursor->sr_resid > 0) {
 			ret = read_partial_sparse_msg_extent(con, &crc);
+		}
 		if (ret <= 0)
 			break;
 
@@ -1074,6 +1141,8 @@ static int read_partial_msg_data(struct ceph_connection *con)
 	u32 crc = 0;
 	int ret;
 
+	lockdep_assert_held(&con->mutex);
+
 	if (do_datacrc)
 		crc = con->in_data_crc;
 	while (cursor->total_resid) {
@@ -1091,6 +1160,7 @@ static int read_partial_msg_data(struct ceph_connection *con)
 			return ret;
 		}
 
+		con->v1.in_data_recvd += ret;
 		if (do_datacrc)
 			crc = ceph_crc32c_page(crc, page, page_offset, ret);
 		ceph_msg_data_advance(cursor, (size_t)ret);
@@ -1108,6 +1178,8 @@ static int read_partial_msg_data_bounce(struct ceph_connection *con)
 	size_t off, len;
 	u32 crc;
 	int ret;
+
+	lockdep_assert_held(&con->mutex);
 
 	if (unlikely(!con->bounce_page)) {
 		con->bounce_page = alloc_page(GFP_NOIO);
@@ -1131,6 +1203,7 @@ static int read_partial_msg_data_bounce(struct ceph_connection *con)
 			return ret;
 		}
 
+		con->v1.in_data_recvd += ret;
 		crc = crc32c(crc, page_address(con->bounce_page), ret);
 		memcpy_to_page(page, off, page_address(con->bounce_page), ret);
 
@@ -1157,6 +1230,7 @@ static int read_partial_message(struct ceph_connection *con)
 	u32 crc;
 
 	dout("read_partial_message con %p msg %p\n", con, m);
+	lockdep_assert_held(&con->mutex);
 
 	/* header */
 	size = sizeof(con->v1.in_hdr);
@@ -1327,6 +1401,8 @@ int ceph_con_v1_try_read(struct ceph_connection *con)
 {
 	int ret = -1;
 
+	lockdep_assert_held(&con->mutex);
+
 more:
 	dout("try_read start %p state %d\n", con, con->state);
 	if (con->state != CEPH_CON_S_V1_BANNER &&
@@ -1347,7 +1423,9 @@ more:
 		if (ret < 0)
 			goto out;
 
+		spin_lock(&con->out_lock);
 		con->state = CEPH_CON_S_V1_CONNECT_MSG;
+		spin_unlock(&con->out_lock);
 
 		/*
 		 * Received banner is good, exchange connection info.
@@ -1407,7 +1485,9 @@ more:
 			break;
 		case CEPH_MSGR_TAG_CLOSE:
 			ceph_con_close_socket(con);
+			spin_lock(&con->out_lock);
 			con->state = CEPH_CON_S_CLOSED;
+			spin_unlock(&con->out_lock);
 			goto out;
 		default:
 			goto bad_tag;
@@ -1475,6 +1555,8 @@ int ceph_con_v1_try_write(struct ceph_connection *con)
 	struct ceph_msg *msg;
 	int ret = 1;
 
+	lockdep_assert_held(&con->mutex);
+
 	dout("try_write start %p state %d\n", con, con->state);
 	if (con->state != CEPH_CON_S_PREOPEN &&
 	    con->state != CEPH_CON_S_V1_BANNER &&
@@ -1485,7 +1567,9 @@ int ceph_con_v1_try_write(struct ceph_connection *con)
 	/* open the socket first? */
 	if (con->state == CEPH_CON_S_PREOPEN) {
 		BUG_ON(con->sock);
+		spin_lock(&con->out_lock);
 		con->state = CEPH_CON_S_V1_BANNER;
+		spin_unlock(&con->out_lock);
 
 		con_out_kvec_reset(con);
 		prepare_write_banner(con);
@@ -1540,18 +1624,26 @@ more:
 	}
 
 do_next:
+	/* hold con->out_lock while checking for things to write and
+	 * unlock it after clearing CEPH_CON_F_WRITE_PENDING to avoid
+	 * racing with ceph_con_send()
+	 */
+	spin_lock(&con->out_lock);
 	if (con->state == CEPH_CON_S_OPEN) {
 		if (ceph_con_flag_test_and_clear(con,
 				CEPH_CON_F_KEEPALIVE_PENDING)) {
+			spin_unlock(&con->out_lock);
 			prepare_write_keepalive(con);
 			goto more;
 		}
 		/* is anything else pending? */
 		if ((msg = ceph_con_get_out_msg(con)) != NULL) {
+			spin_unlock(&con->out_lock);
 			prepare_write_message(con, msg);
 			goto more;
 		}
 		if (con->in_seq > con->in_seq_acked) {
+			spin_unlock(&con->out_lock);
 			prepare_write_ack(con);
 			goto more;
 		}
@@ -1559,6 +1651,7 @@ do_next:
 
 	/* Nothing to do! */
 	ceph_con_flag_clear(con, CEPH_CON_F_WRITE_PENDING);
+	spin_unlock(&con->out_lock);
 	dout("try_write nothing else to write.\n");
 	ret = 0;
 out:
@@ -1568,6 +1661,7 @@ out:
 
 void ceph_con_v1_revoke(struct ceph_connection *con, struct ceph_msg *msg)
 {
+	lockdep_assert_held(&con->mutex);
 	WARN_ON(con->v1.out_skip);
 	/* footer */
 	if (con->v1.out_msg_done) {
@@ -1589,17 +1683,28 @@ void ceph_con_v1_revoke(struct ceph_connection *con, struct ceph_msg *msg)
 
 void ceph_con_v1_revoke_incoming(struct ceph_connection *con)
 {
+	struct ceph_msg *m = con->in_msg;
 	unsigned int front_len = le32_to_cpu(con->v1.in_hdr.front_len);
 	unsigned int middle_len = le32_to_cpu(con->v1.in_hdr.middle_len);
 	unsigned int data_len = le32_to_cpu(con->v1.in_hdr.data_len);
+	int hdr_len = sizeof(struct ceph_msg_header);
+	int left;
 
-	/* skip rest of message */
-	con->v1.in_base_pos = con->v1.in_base_pos -
-			sizeof(struct ceph_msg_header) -
-			front_len -
-			middle_len -
-			data_len -
-			sizeof(struct ceph_msg_footer);
+	lockdep_assert_held(&con->mutex);
+
+	/*
+	 * Skip the rest of the message.  in_base_pos counts the header and
+	 * the footer only: the front, the middle and the data are counted
+	 * where they are read.
+	 */
+	if (con->v1.in_base_pos > hdr_len) {
+		left = sizeof_footer(con) - (con->v1.in_base_pos - hdr_len);
+	} else {
+		left = front_len - m->front.iov_len +
+		       middle_len - (m->middle ? m->middle->vec.iov_len : 0) +
+		       data_len - con->v1.in_data_recvd + sizeof_footer(con);
+	}
+	con->v1.in_base_pos = -left;
 
 	con->v1.in_tag = CEPH_MSGR_TAG_READY;
 	con->in_seq++;
@@ -1614,11 +1719,15 @@ bool ceph_con_v1_opened(struct ceph_connection *con)
 
 void ceph_con_v1_reset_session(struct ceph_connection *con)
 {
+	lockdep_assert_held(&con->mutex);
+
 	con->v1.connect_seq = 0;
 	con->v1.peer_global_seq = 0;
 }
 
 void ceph_con_v1_reset_protocol(struct ceph_connection *con)
 {
+	lockdep_assert_held(&con->mutex);
+
 	con->v1.out_skip = 0;
 }

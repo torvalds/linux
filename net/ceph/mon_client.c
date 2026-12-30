@@ -712,24 +712,54 @@ static struct ceph_msg *get_generic_reply(struct ceph_connection *con,
 	struct ceph_mon_client *monc = con->private;
 	struct ceph_mon_generic_request *req;
 	u64 tid = le64_to_cpu(hdr->tid);
-	struct ceph_msg *m;
+	int front_len = le32_to_cpu(hdr->front_len);
+	u32 data_len = le32_to_cpu(hdr->data_len);
+	struct ceph_msg *m = NULL;
 
 	mutex_lock(&monc->mutex);
 	req = lookup_generic_request(&monc->generic_request_tree, tid);
 	if (!req) {
-		dout("get_generic_reply %lld dne\n", tid);
+		dout("%s %lld dne\n", __func__, tid);
 		*skip = 1;
-		m = NULL;
-	} else {
-		dout("get_generic_reply %lld got %p\n", tid, req->reply);
-		*skip = 0;
-		m = ceph_msg_get(req->reply);
-		/*
-		 * we don't need to track the connection reading into
-		 * this reply because we only have one open connection
-		 * at a time, ever.
-		 */
+		goto out;
 	}
+
+	if (data_len > req->reply->data_length) {
+		pr_warn_ratelimited(
+		    "mon%d tid %llu data %u > preallocated %zu, skipping\n",
+		    monc->cur_mon, tid, data_len, req->reply->data_length);
+		*skip = 1;
+		goto out;
+	}
+
+	*skip = 0;
+	if (front_len > req->reply->front_alloc_len) {
+		pr_warn_ratelimited(
+		    "mon%d tid %llu front %d > preallocated %d\n",
+		    monc->cur_mon, tid, front_len,
+		    req->reply->front_alloc_len);
+		kvfree(req->reply->front.iov_base);
+		req->reply->front.iov_base = kvmalloc(front_len, GFP_NOFS);
+		if (!req->reply->front.iov_base) {
+			dout("%s can't allocate %d bytes\n",
+			     __func__, front_len);
+			req->reply->front_alloc_len = 0;
+			req->reply->front.iov_len = 0;
+			goto out;
+		}
+		req->reply->front_alloc_len = front_len;
+		req->reply->front.iov_len = front_len;
+	}
+
+	dout("%s %lld got %p\n", __func__, tid, req->reply);
+	m = ceph_msg_get(req->reply);
+	/*
+	 * we don't need to track the connection reading into
+	 * this reply because we only have one open connection
+	 * at a time, ever.
+	 */
+
+out:
 	mutex_unlock(&monc->mutex);
 	return m;
 }
@@ -1330,7 +1360,8 @@ static void handle_auth_reply(struct ceph_mon_client *monc,
 		__send_prepared_auth_request(monc, ret);
 	} else {
 		finish_auth(monc, ret, was_authed);
-		finish_hunting(monc);
+		if (!ret)
+			finish_hunting(monc);
 	}
 	mutex_unlock(&monc->mutex);
 }
@@ -1502,6 +1533,7 @@ static struct ceph_msg *mon_alloc_msg(struct ceph_connection *con,
 	struct ceph_mon_client *monc = con->private;
 	int type = le16_to_cpu(hdr->type);
 	int front_len = le32_to_cpu(hdr->front_len);
+	u32 data_len = le32_to_cpu(hdr->data_len);
 	struct ceph_msg *m = NULL;
 
 	*skip = 0;
@@ -1539,13 +1571,26 @@ static struct ceph_msg *mon_alloc_msg(struct ceph_connection *con,
 	if (!m) {
 		pr_info("alloc_msg unknown type %d\n", type);
 		*skip = 1;
-	} else if (front_len > m->front_alloc_len) {
-		pr_warn("mon_alloc_msg front %d > prealloc %d (%u#%llu)\n",
-			front_len, m->front_alloc_len,
-			(unsigned int)con->peer_name.type,
-			le64_to_cpu(con->peer_name.num));
+		return m;
+	}
+
+	if (front_len > m->front_alloc_len) {
+		pr_warn_ratelimited(
+		    "mon%d type %d front %d > preallocated %d\n",
+		    monc->cur_mon, type, front_len, m->front_alloc_len);
 		ceph_msg_put(m);
 		m = ceph_msg_new(type, front_len, GFP_NOFS, false);
+		if (!m)
+			return m;
+	}
+
+	if (data_len > m->data_length) {
+		pr_warn_ratelimited(
+		    "mon%d type %d data %u > preallocated %zu, skipping\n",
+		    monc->cur_mon, type, data_len, m->data_length);
+		ceph_msg_put(m);
+		m = NULL;
+		*skip = 1;
 	}
 
 	return m;

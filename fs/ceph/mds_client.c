@@ -450,6 +450,8 @@ static int parse_reply_info_trace(void **p, void *end,
 			goto out_bad;
 
 		ceph_decode_32_safe(p, end, info->dname_len, bad);
+		if (info->dname_len > NAME_MAX)
+			goto bad;
 		ceph_decode_need(p, end, info->dname_len, bad);
 		info->dname = *p;
 		*p += info->dname_len;
@@ -507,7 +509,8 @@ static int parse_reply_info_readdir(void **p, void *end,
 	if (num == 0)
 		goto done;
 
-	BUG_ON(!info->dir_entries);
+	if (unlikely(!info->dir_entries))
+		goto bad;
 	if (num > info->dir_buf_size / sizeof(*info->dir_entries)) {
 		pr_err_client(cl, "dir contents are larger than expected\n");
 		goto bad;
@@ -526,6 +529,11 @@ static int parse_reply_info_readdir(void **p, void *end,
 
 		/* dentry */
 		ceph_decode_32_safe(p, end, _name_len, bad);
+		if (_name_len > NAME_MAX) {
+			pr_err_client(cl, "dir entry name too long (%u)\n",
+				      _name_len);
+			goto bad;
+		}
 		ceph_decode_need(p, end, _name_len, bad);
 		_name = *p;
 		*p += _name_len;
@@ -850,6 +858,15 @@ static int parse_reply_info_extra(void **p, void *end,
 {
 	struct ceph_mds_reply_info_parsed *info = &req->r_reply_info;
 	u32 op = le32_to_cpu(info->head->op);
+
+	/*
+	 * MDS replay may answer a completed request as LOOKUP/GETATTR
+	 * (head->op != req->r_op), but always with an empty extra blob,
+	 * so it never reaches here.  Do not move this check into
+	 * parse_reply_info().
+	 */
+	if (op != req->r_op)
+		return -EIO;
 
 	if (op == CEPH_MDS_OP_GETFILELOCK)
 		return parse_reply_info_filelock(p, end, info, features);
@@ -2114,13 +2131,23 @@ static int wake_up_session_cb(struct inode *inode, int mds, void *arg)
 		spin_unlock(&ci->i_ceph_lock);
 	} else if (ev == RENEWCAPS) {
 		struct ceph_cap *cap;
+		bool revoking = false;
 
 		spin_lock(&ci->i_ceph_lock);
 		cap = __get_cap_for_mds(ci, mds);
 		/* mds did not re-issue stale cap */
 		if (cap && cap->cap_gen < atomic_read(&cap->session->s_cap_gen))
 			cap->issued = cap->implemented = CEPH_CAP_PIN;
+		/*
+		 * A revocation that ceph_check_caps() put off while the cap
+		 * was stale (its cache was not invalidated then) is not
+		 * looked at again by anything else: check the caps now.
+		 */
+		if (cap && (cap->implemented & ~cap->issued))
+			revoking = true;
 		spin_unlock(&ci->i_ceph_lock);
+		if (revoking)
+			ceph_queue_check_caps(inode);
 	} else if (ev == FORCE_RO) {
 	}
 	wake_up_all(&ci->i_cap_wq);
@@ -3038,8 +3065,22 @@ retry:
 		cur = parent;
 
 		/* Are we at the root? */
-		if (IS_ROOT(cur))
+		if (IS_ROOT(cur)) {
+			/*
+			 * A disconnected snapdir dentry (from
+			 * ceph_get_parent() during an NFS or
+			 * open_by_handle_at() reconnect) is the root of its
+			 * tree.  It has the same ino as its directory, so
+			 * the path below it must still start with the empty
+			 * component that names the snapdir, as it does when
+			 * the snapdir is connected.
+			 */
+			inode = d_inode(cur);
+			if (for_wire && cur != dentry && inode &&
+			    ceph_snap(inode) == CEPH_SNAPDIR && --pos >= 0)
+				path[pos] = '/';
 			break;
+		}
 
 		/* Are we out of buffer? */
 		if (--pos < 0)
@@ -4080,14 +4121,38 @@ int ceph_mdsc_do_request(struct ceph_mds_client *mdsc,
 			 struct ceph_mds_request *req)
 {
 	struct ceph_client *cl = mdsc->fsc->client;
+	struct dentry *lookup_dn = req->r_dentry;
 	int err;
 
 	doutc(cl, "do_request on %p\n", req);
+
+	/*
+	 * lockdep sees the DCACHE_PAR_LOOKUP state of an in-lookup dentry as
+	 * a lock held by the task that started the lookup.  The reply to a
+	 * request for it (a lookup or an open) is handled by the messenger,
+	 * whose ceph_fill_trace() may end the lookup: hand the lock over to
+	 * it for as long as we wait, and take it back after, if the lookup
+	 * has not ended.  r_fill_mutex keeps that away from a running
+	 * ceph_fill_trace().
+	 */
+	if (lookup_dn && d_in_lookup(lookup_dn)) {
+		d_lookup_release(lookup_dn);
+		set_bit(CEPH_MDS_R_LOOKUP_HANDOFF, &req->r_req_flags);
+	} else {
+		lookup_dn = NULL;
+	}
 
 	/* issue */
 	err = ceph_mdsc_submit_request(mdsc, dir, req);
 	if (!err)
 		err = ceph_mdsc_wait_request(mdsc, req, NULL);
+
+	if (lookup_dn) {
+		mutex_lock(&req->r_fill_mutex);
+		clear_bit(CEPH_MDS_R_LOOKUP_HANDOFF, &req->r_req_flags);
+		d_lookup_acquire(lookup_dn);
+		mutex_unlock(&req->r_fill_mutex);
+	}
 	doutc(cl, "do_request %p done, result %d\n", req, err);
 	return err;
 }
@@ -4130,6 +4195,7 @@ static void handle_reply(struct ceph_mds_session *session, struct ceph_msg *msg)
 	struct ceph_mds_reply_info_parsed *rinfo;  /* parsed reply info */
 	struct ceph_snap_realm *realm;
 	unsigned int nofs_flags;
+	struct dentry *lookup_dn;
 	u64 tid;
 	int err, result;
 	int mds = session->s_mds;
@@ -4157,6 +4223,18 @@ static void handle_reply(struct ceph_mds_session *session, struct ceph_msg *msg)
 		pr_err_client(cl, "got %llu on session mds%d not mds%d\n",
 			      tid, session->s_mds,
 			      req->r_session ? req->r_session->s_mds : -1);
+		mutex_unlock(&mdsc->mutex);
+		goto out;
+	}
+
+	/*
+	 * The session was torn down after this reply was received.  Leave
+	 * the request alone: it is sent again once the session is
+	 * unregistered.
+	 */
+	if (session->s_state == CEPH_MDS_SESSION_CLOSED) {
+		doutc(cl, "dropping reply %llu from closed session mds%d\n",
+		      tid, mds);
 		mutex_unlock(&mdsc->mutex);
 		goto out;
 	}
@@ -4257,6 +4335,28 @@ static void handle_reply(struct ceph_mds_session *session, struct ceph_msg *msg)
 		goto out_err;
 	}
 
+	/*
+	 * The session was torn down while we waited for s_mutex.  Its caps
+	 * were removed and must stay removed, so don't fill in the trace,
+	 * which would add caps to it again.
+	 */
+	if (session->s_state == CEPH_MDS_SESSION_CLOSED) {
+		pr_warn_ratelimited_client(cl,
+			"mds%d session closed, dropping reply %llu\n",
+			mds, tid);
+		if (req->r_target_inode) {
+			struct inode *in = req->r_target_inode;
+
+			req->r_target_inode = NULL;
+			if (inode_state_read_once(in) & I_NEW)
+				discard_new_inode(in);
+			else
+				iput(in);
+		}
+		err = -EIO;
+		goto out_err;
+	}
+
 	/* snap trace */
 	realm = NULL;
 	if (rinfo->snapblob_len) {
@@ -4280,6 +4380,18 @@ static void handle_reply(struct ceph_mds_session *session, struct ceph_msg *msg)
 	/* insert trace into our cache */
 	mutex_lock(&req->r_fill_mutex);
 
+	/*
+	 * ceph_fill_trace() may end the lookup of an in-lookup r_dentry
+	 * (d_splice_alias()), which lockdep sees as releasing its
+	 * DCACHE_PAR_LOOKUP lock: own it here meanwhile, see
+	 * ceph_mdsc_do_request().  splice_dentry() may replace r_dentry.
+	 */
+	lookup_dn = NULL;
+	if (test_bit(CEPH_MDS_R_LOOKUP_HANDOFF, &req->r_req_flags)) {
+		lookup_dn = req->r_dentry;
+		d_lookup_acquire(lookup_dn);
+	}
+
 	/* disable fs reclaim while we are using current->journal_info
 	 * for our own purposes, or else shrinkers of other
 	 * filesystems might dereference this pointer as a different
@@ -4296,6 +4408,9 @@ static void handle_reply(struct ceph_mds_session *session, struct ceph_msg *msg)
 	}
 	current->journal_info = NULL;
 	memalloc_nofs_restore(nofs_flags);
+
+	if (lookup_dn)
+		d_lookup_release(lookup_dn);
 	mutex_unlock(&req->r_fill_mutex);
 
 	up_read(&mdsc->snap_rwsem);
@@ -4316,6 +4431,11 @@ static void handle_reply(struct ceph_mds_session *session, struct ceph_msg *msg)
 		ceph_unreserve_caps(mdsc, &req->r_caps_reservation);
 	}
 out_err:
+	if (unlikely(err && req->r_target_inode &&
+		     (inode_state_read_once(req->r_target_inode) & I_NEW))) {
+		iget_failed(req->r_target_inode);
+		req->r_target_inode = NULL;
+	}
 	mutex_lock(&mdsc->mutex);
 	if (!test_bit(CEPH_MDS_R_ABORTED, &req->r_req_flags)) {
 		if (err) {
@@ -4614,10 +4734,8 @@ skip_cap_auths:
 			     &session->s_features))
 			ceph_metric_bind_session(mdsc, session);
 	}
-	if (op == CEPH_SESSION_CLOSE) {
+	if (op == CEPH_SESSION_CLOSE)
 		ceph_get_mds_session(session);
-		__unregister_session(mdsc, session);
-	}
 	/* FIXME: this ttl calculation is generous */
 	session->s_ttl = jiffies + HZ*mdsc->mdsmap->m_session_autoclose;
 	mutex_unlock(&mdsc->mutex);
@@ -4627,6 +4745,13 @@ skip_cap_auths:
 	doutc(cl, "mds%d %s %p state %s seq %llu\n", mds,
 	      ceph_session_op_name(op), session,
 	      ceph_session_state_name(session->s_state), seq);
+
+	/*
+	 * Torn down by a session reset while this message waited for
+	 * s_mutex: the session must stay closed.
+	 */
+	if (session->s_state == CEPH_MDS_SESSION_CLOSED)
+		goto out_unlock;
 
 	if (session->s_state == CEPH_MDS_SESSION_HUNG) {
 		session->s_state = CEPH_MDS_SESSION_OPEN;
@@ -4677,9 +4802,30 @@ skip_cap_auths:
 		if (session->s_state == CEPH_MDS_SESSION_RECONNECTING)
 			pr_info_client(cl, "mds%d reconnect denied\n",
 				       session->s_mds);
+		/*
+		 * The session stays registered until its caps are gone,
+		 * so __do_request() can still find it: mdsc->mutex keeps
+		 * it from reopening the session under us.
+		 */
+		mutex_lock(&mdsc->mutex);
 		session->s_state = CEPH_MDS_SESSION_CLOSED;
+		mutex_unlock(&mdsc->mutex);
+		/* nothing more is sent to or taken from the MDS on it */
+		ceph_con_close(&session->s_con);
 		cleanup_session_requests(mdsc, session);
 		remove_session_caps(session);
+		/*
+		 * Unregister the session only now that its caps are gone.
+		 * Caps are looked up by MDS rank, so a new session to the
+		 * same MDS must not be opened while this one still has
+		 * caps: a reply on it would take over a cap of this
+		 * session and leave s_nr_caps out of sync.  Until then,
+		 * requests to this MDS wait on s_waiting.
+		 */
+		mutex_lock(&mdsc->mutex);
+		if (mdsc->sessions[mds] == session)
+			__unregister_session(mdsc, session);
+		mutex_unlock(&mdsc->mutex);
 		wake = 2; /* for good measure */
 		wake_up_all(&mdsc->session_close_wq);
 		break;
@@ -4736,6 +4882,7 @@ skip_cap_auths:
 		WARN_ON(1);
 	}
 
+out_unlock:
 	mutex_unlock(&session->s_mutex);
 	if (wake) {
 		mutex_lock(&mdsc->mutex);
@@ -5796,6 +5943,7 @@ static void ceph_mdsc_reset_workfn(struct work_struct *work)
 
 		pr_info_client(cl, "mds%d resetting session\n", mds);
 
+		mutex_lock(&sessions[i]->s_mutex);
 		mutex_lock(&mdsc->mutex);
 		if (mds >= mdsc->max_sessions ||
 		    mdsc->sessions[mds] != sessions[i]) {
@@ -5803,19 +5951,32 @@ static void ceph_mdsc_reset_workfn(struct work_struct *work)
 				       "mds%d session already torn down, skipping\n",
 				       mds);
 			mutex_unlock(&mdsc->mutex);
+			mutex_unlock(&sessions[i]->s_mutex);
 			ceph_put_mds_session(sessions[i]);
 			sessions[i] = NULL;
 			continue;
 		}
 		sessions[i]->s_state = CEPH_MDS_SESSION_CLOSED;
-		__unregister_session(mdsc, sessions[i]);
-		__wake_requests(mdsc, &sessions[i]->s_waiting);
 		mutex_unlock(&mdsc->mutex);
 
-		mutex_lock(&sessions[i]->s_mutex);
+		/*
+		 * Close the connection first, so that no more replies or
+		 * cap messages add caps to this session, and remove the
+		 * caps before unregistering it, so that no new session to
+		 * this MDS is opened while this one still has caps (see
+		 * handle_session()).
+		 */
+		ceph_con_close(&sessions[i]->s_con);
 		cleanup_session_requests(mdsc, sessions[i]);
 		remove_session_caps(sessions[i]);
+		mutex_lock(&mdsc->mutex);
+		if (mdsc->sessions[mds] == sessions[i])
+			__unregister_session(mdsc, sessions[i]);
+		mutex_unlock(&mdsc->mutex);
 		mutex_unlock(&sessions[i]->s_mutex);
+		mutex_lock(&mdsc->mutex);
+		__wake_requests(mdsc, &sessions[i]->s_waiting);
+		mutex_unlock(&mdsc->mutex);
 
 		wake_up_all(&mdsc->session_close_wq);
 
@@ -5897,6 +6058,20 @@ int ceph_mdsc_schedule_reset(struct ceph_mds_client *mdsc,
 
 
 /*
+ * Whether a session that was looked up before mdsc->mutex was dropped is
+ * still registered and has not been torn down meanwhile.
+ *
+ * called under mdsc->mutex.
+ */
+static bool __session_is_live(struct ceph_mds_client *mdsc,
+			      struct ceph_mds_session *s)
+{
+	return s->s_mds < mdsc->max_sessions &&
+	       mdsc->sessions[s->s_mds] == s &&
+	       s->s_state != CEPH_MDS_SESSION_CLOSED;
+}
+
+/*
  * compare old and new mdsmaps, kicking requests
  * and closing out old connections as necessary
  *
@@ -5962,10 +6137,16 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 			mutex_unlock(&mdsc->mutex);
 			mutex_lock(&s->s_mutex);
 			mutex_lock(&mdsc->mutex);
-			ceph_put_mds_session(s);
+			if (!__session_is_live(mdsc, s)) {
+				/* torn down while mdsc->mutex was dropped */
+				mutex_unlock(&s->s_mutex);
+				ceph_put_mds_session(s);
+				continue;
+			}
 			ceph_con_close(&s->s_con);
-			mutex_unlock(&s->s_mutex);
 			s->s_state = CEPH_MDS_SESSION_RESTARTING;
+			mutex_unlock(&s->s_mutex);
+			ceph_put_mds_session(s);
 		} else if (oldstate == newstate) {
 			continue;  /* nothing new with this mds */
 		}
@@ -5986,6 +6167,11 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 					       "mds%d reconnect failed: %d\n",
 					       i, rc);
 			mutex_lock(&mdsc->mutex);
+			if (!__session_is_live(mdsc, s)) {
+				/* torn down while mdsc->mutex was dropped */
+				ceph_put_mds_session(s);
+				continue;
+			}
 			ceph_put_mds_session(s);
 		}
 
@@ -6003,10 +6189,12 @@ static void check_new_map(struct ceph_mds_client *mdsc,
 			mutex_unlock(&mdsc->mutex);
 			mutex_lock(&s->s_mutex);
 			mutex_lock(&mdsc->mutex);
-			ceph_put_mds_session(s);
-			ceph_kick_flushing_caps(mdsc, s);
+			if (__session_is_live(mdsc, s)) {
+				ceph_kick_flushing_caps(mdsc, s);
+				wake_up_session_caps(s, RECONNECT);
+			}
 			mutex_unlock(&s->s_mutex);
-			wake_up_session_caps(s, RECONNECT);
+			ceph_put_mds_session(s);
 		}
 	}
 
@@ -6223,6 +6411,11 @@ void ceph_mdsc_lease_send_msg(struct ceph_mds_session *session,
 	lease->seq = cpu_to_le32(seq);
 
 	spin_lock(&dentry->d_lock);
+	if (WARN_ON_ONCE(dentry->d_name.len > NAME_MAX)) {
+		spin_unlock(&dentry->d_lock);
+		ceph_msg_put(msg);
+		return;
+	}
 	dir = d_inode(dentry->d_parent);
 	lease->ino = cpu_to_le64(ceph_ino(dir));
 	lease->first = lease->last = cpu_to_le64(ceph_snap(dir));
@@ -6436,7 +6629,9 @@ int ceph_mdsc_init(struct ceph_fs_client *fsc)
 	err = ceph_metric_init(&mdsc->metric);
 	if (err)
 		goto err_mdsmap;
-	ceph_subvolume_metrics_init(&mdsc->subvol_metrics);
+	err = ceph_subvolume_metrics_init(&mdsc->subvol_metrics);
+	if (err)
+		goto err_metric;
 	mutex_init(&mdsc->subvol_metrics_last_mutex);
 	mdsc->subvol_metrics_last = NULL;
 	mdsc->subvol_metrics_last_nr = 0;
@@ -6468,6 +6663,8 @@ int ceph_mdsc_init(struct ceph_fs_client *fsc)
 	fsc->mdsc = mdsc;
 	return 0;
 
+err_metric:
+	ceph_metric_destroy(&mdsc->metric);
 err_mdsmap:
 	kfree(mdsc->mdsmap);
 err_mdsc:
@@ -6981,6 +7178,8 @@ void ceph_mdsc_destroy(struct ceph_fs_client *fsc)
 
 	/* flush out any connection work with references to us */
 	ceph_msgr_flush();
+	/* and the OSD request callbacks that update our metrics */
+	ceph_osdc_flush_completions(&fsc->client->osdc);
 
 	/*
 	 * Mark reset as failed and wake any blocked waiters before
@@ -7171,7 +7370,7 @@ static void mds_peer_reset(struct ceph_connection *con)
 {
 	struct ceph_mds_session *s = con->private;
 	struct ceph_mds_client *mdsc = s->s_mdsc;
-	int session_state;
+	int rc;
 
 	pr_warn_client(mdsc->fsc->client, "mds%d closed our session\n",
 		       s->s_mds);
@@ -7181,82 +7380,16 @@ static void mds_peer_reset(struct ceph_connection *con)
 		return;
 
 	/*
-	 * Only reconnect if MDS is in its RECONNECT phase.  An MDS past
-	 * RECONNECT (REJOIN, CLIENTREPLAY, ACTIVE) will reject reconnect
-	 * attempts, so those states fall through to session teardown below.
+	 * Our mdsmap may be stale: an MDS restarted on the same address
+	 * resets the connection before we learn that the rank failed.
+	 * Send the reconnect and let the MDS decide; one that is past
+	 * RECONNECT replies with CLOSE and handle_session() closes the
+	 * session so that new requests open a fresh one.
 	 */
-	if (ceph_mdsmap_get_state(mdsc->mdsmap, s->s_mds) == CEPH_MDS_STATE_RECONNECT) {
-		int rc = send_mds_reconnect(mdsc, s);
-
-		if (rc)
-			pr_warn_client(mdsc->fsc->client,
-				       "mds%d reconnect failed: %d\n",
-				       s->s_mds, rc);
-		return;
-	}
-
-	/*
-	 * MDS is active (past RECONNECT).  It will not accept a
-	 * CLIENT_RECONNECT from us, so tear the session down locally
-	 * and let new requests re-open a fresh session.
-	 *
-	 * Snapshot session state with READ_ONCE, then revalidate under
-	 * mdsc->mutex before acting.  The subsequent mdsc->mutex
-	 * section rechecks s_state to catch concurrent transitions, so
-	 * the lockless snapshot here is safe.  s->s_mutex is taken
-	 * separately for cleanup after unregistration, which avoids
-	 * introducing a new s->s_mutex + mdsc->mutex nesting.
-	 */
-	session_state = READ_ONCE(s->s_state);
-
-	switch (session_state) {
-	case CEPH_MDS_SESSION_RESTARTING:
-	case CEPH_MDS_SESSION_RECONNECTING:
-	case CEPH_MDS_SESSION_CLOSING:
-	case CEPH_MDS_SESSION_OPEN:
-	case CEPH_MDS_SESSION_HUNG:
-	case CEPH_MDS_SESSION_OPENING:
-		mutex_lock(&mdsc->mutex);
-		if (s->s_mds >= mdsc->max_sessions ||
-		    mdsc->sessions[s->s_mds] != s ||
-		    s->s_state != session_state) {
-			pr_info_client(mdsc->fsc->client,
-				       "mds%d state changed to %s during peer reset\n",
-				       s->s_mds,
-				       ceph_session_state_name(s->s_state));
-			mutex_unlock(&mdsc->mutex);
-			return;
-		}
-
-		ceph_get_mds_session(s);
-		s->s_state = CEPH_MDS_SESSION_CLOSED;
-		__unregister_session(mdsc, s);
-		__wake_requests(mdsc, &s->s_waiting);
-		mutex_unlock(&mdsc->mutex);
-
-		mutex_lock(&s->s_mutex);
-		cleanup_session_requests(mdsc, s);
-		remove_session_caps(s);
-		mutex_unlock(&s->s_mutex);
-
-		wake_up_all(&mdsc->session_close_wq);
-
-		mutex_lock(&mdsc->mutex);
-		kick_requests(mdsc, s->s_mds);
-		mutex_unlock(&mdsc->mutex);
-
-		ceph_put_mds_session(s);
-		break;
-	case CEPH_MDS_SESSION_CLOSED:
-	case CEPH_MDS_SESSION_REJECTED:
-		break;
-	default:
+	rc = send_mds_reconnect(mdsc, s);
+	if (rc && rc != -ESTALE && rc != -ENOENT)
 		pr_warn_client(mdsc->fsc->client,
-			       "mds%d peer reset in unexpected state %s\n",
-			       s->s_mds,
-			       ceph_session_state_name(session_state));
-		break;
-	}
+			       "mds%d reconnect failed: %d\n", s->s_mds, rc);
 }
 
 static void mds_dispatch(struct ceph_connection *con, struct ceph_msg *msg)
@@ -7448,9 +7581,12 @@ static int mds_handle_auth_bad_method(struct ceph_connection *con,
 static struct ceph_msg *mds_alloc_msg(struct ceph_connection *con,
 				struct ceph_msg_header *hdr, int *skip)
 {
+	struct ceph_mds_session *s = con->private;
+	struct ceph_client *cl = s->s_mdsc->fsc->client;
 	struct ceph_msg *msg;
 	int type = (int) le16_to_cpu(hdr->type);
 	int front_len = (int) le32_to_cpu(hdr->front_len);
+	u32 data_len = le32_to_cpu(hdr->data_len);
 
 	if (con->in_msg)
 		return con->in_msg;
@@ -7460,6 +7596,15 @@ static struct ceph_msg *mds_alloc_msg(struct ceph_connection *con,
 	if (!msg) {
 		pr_err("unable to allocate msg type %d len %d\n",
 		       type, front_len);
+		return NULL;
+	}
+
+	if (data_len > msg->data_length) {
+		pr_warn_ratelimited_client(cl,
+	            "mds%d type %d data %u > preallocated %zu, skipping\n",
+		    s->s_mds, type, data_len, msg->data_length);
+		ceph_msg_put(msg);
+		*skip = 1;
 		return NULL;
 	}
 
