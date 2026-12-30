@@ -408,8 +408,10 @@ static void mlx5e_tls_tx_pool_list_cleanup(struct mlx5e_tls_tx_pool *pool)
 
 static void mlx5e_tls_tx_pool_cleanup(struct mlx5e_tls_tx_pool *pool)
 {
-	mlx5e_tls_tx_pool_list_cleanup(pool);
+	disable_work_sync(&pool->create_work);
+	disable_work_sync(&pool->destroy_work);
 	destroy_workqueue(pool->wq);
+	mlx5e_tls_tx_pool_list_cleanup(pool);
 	kvfree(pool);
 }
 
