@@ -33,6 +33,7 @@
  *
  */
 
+#include <linux/bitmap.h>
 #include <linux/bitops.h>
 #include <linux/dmapool.h>
 #include <linux/dma/xilinx_dma.h>
@@ -400,7 +401,9 @@ struct xilinx_dma_tx_descriptor {
  * @pending_list: Descriptors waiting
  * @active_list: Descriptors ready to submit
  * @done_list: Complete descriptors
- * @free_seg_list: Free descriptors
+ * @free_seg_list: Free AXI MCDMA descriptors
+ * @seg_used: AXI DMA segments in use, indexed by ring position
+ * @seg_next: Ring position the next AXI DMA reservation starts at
  * @common: DMA common channel
  * @desc_pool: Descriptors pool
  * @dev: The dma device
@@ -440,6 +443,8 @@ struct xilinx_dma_chan {
 	struct list_head active_list;
 	struct list_head done_list;
 	struct list_head free_seg_list;
+	DECLARE_BITMAP(seg_used, XILINX_DMA_NUM_DESCS);
+	u32 seg_next;
 	struct dma_chan common;
 	struct dma_pool *desc_pool;
 	struct device *dev;
@@ -750,30 +755,53 @@ xilinx_cdma_alloc_tx_segment(struct xilinx_dma_chan *chan)
 }
 
 /**
- * xilinx_axidma_alloc_tx_segment - Allocate transaction segment
+ * xilinx_axidma_reserve_segments - Reserve a run of AXI DMA segments
  * @chan: Driver specific DMA channel
+ * @count: Segments needed, at most XILINX_DMA_NUM_DESCS
+ * @start: Ring position of the first reserved segment, set on success
  *
- * Return: The allocated segment on success and NULL on failure.
+ * Reserves @count consecutive ring positions starting at @chan->seg_next,
+ * wrapping at the pool end. The engine fetches descriptors in ring order, so
+ * the run cannot be placed anywhere else.
+ *
+ * Return: 0 on success, -ENOMEM when the run is not free. A failure leaves the
+ * ownership bitmap and @chan->seg_next unchanged.
  */
-static struct xilinx_axidma_tx_segment *
-xilinx_axidma_alloc_tx_segment(struct xilinx_dma_chan *chan)
+static int xilinx_axidma_reserve_segments(struct xilinx_dma_chan *chan,
+					  u32 count, u32 *start)
 {
-	struct xilinx_axidma_tx_segment *segment = NULL;
 	unsigned long flags;
+	int ret = -ENOMEM;
+	u32 i;
 
 	spin_lock_irqsave(&chan->lock, flags);
-	if (!list_empty(&chan->free_seg_list)) {
-		segment = list_first_entry(&chan->free_seg_list,
-					   struct xilinx_axidma_tx_segment,
-					   node);
-		list_del(&segment->node);
+
+	for (i = 0; i < count; i++) {
+		if (test_bit((chan->seg_next + i) % XILINX_DMA_NUM_DESCS,
+			     chan->seg_used))
+			goto out;
 	}
+
+	*start = chan->seg_next;
+	for (i = 0; i < count; i++)
+		__set_bit((chan->seg_next + i) % XILINX_DMA_NUM_DESCS,
+			  chan->seg_used);
+	chan->seg_next = (chan->seg_next + count) % XILINX_DMA_NUM_DESCS;
+	ret = 0;
+
+out:
 	spin_unlock_irqrestore(&chan->lock, flags);
 
-	if (!segment)
-		dev_dbg(chan->dev, "Could not find free tx segment\n");
+	if (ret)
+		dev_dbg(chan->dev, "no run of %u free tx segments\n", count);
 
-	return segment;
+	return ret;
+}
+
+static struct xilinx_axidma_tx_segment *
+xilinx_axidma_run_segment(struct xilinx_dma_chan *chan, u32 start, u32 i)
+{
+	return &chan->seg_v[(start + i) % XILINX_DMA_NUM_DESCS];
 }
 
 /**
@@ -836,13 +864,18 @@ static void xilinx_mcdma_clean_hw_desc(struct xilinx_aximcdma_desc_hw *hw)
  * xilinx_dma_free_tx_segment - Free transaction segment
  * @chan: Driver specific DMA channel
  * @segment: DMA transaction segment
+ *
+ * Called with chan->lock held, so no reservation sees the segment between its
+ * links being restored and its ownership being released.
  */
 static void xilinx_dma_free_tx_segment(struct xilinx_dma_chan *chan,
 				struct xilinx_axidma_tx_segment *segment)
 {
+	lockdep_assert_held(&chan->lock);
+
 	xilinx_dma_clean_hw_desc(chan, segment);
 
-	list_add_tail(&segment->node, &chan->free_seg_list);
+	__clear_bit(segment - chan->seg_v, chan->seg_used);
 }
 
 /**
@@ -946,6 +979,34 @@ xilinx_dma_free_tx_descriptor(struct xilinx_dma_chan *chan,
 	kfree(desc);
 }
 
+/**
+ * xilinx_dma_cancel_tx_descriptor - Discard a descriptor before submission
+ * @chan: Driver specific DMA channel
+ * @desc: Prepared descriptor
+ *
+ * Called with chan->lock held. On an AXI DMA channel, releases the reservation
+ * of @desc and rewinds @chan->seg_next to its first segment, so that no
+ * cleaned segment is left between two live descriptors. @desc must hold the
+ * most recent reservation on the channel.
+ */
+static void xilinx_dma_cancel_tx_descriptor(struct xilinx_dma_chan *chan,
+					    struct xilinx_dma_tx_descriptor *desc)
+{
+	struct xilinx_axidma_tx_segment *first;
+
+	lockdep_assert_held(&chan->lock);
+
+	if (chan->xdev->dma_config->dmatype == XDMA_TYPE_AXIDMA) {
+		first = list_first_entry_or_null(&desc->segments,
+						 struct xilinx_axidma_tx_segment,
+						 node);
+		if (first)
+			chan->seg_next = first - chan->seg_v;
+	}
+
+	xilinx_dma_free_tx_descriptor(chan, desc);
+}
+
 /* Required functions */
 
 /**
@@ -995,10 +1056,6 @@ static void xilinx_dma_free_chan_resources(struct dma_chan *dchan)
 	xilinx_dma_free_descriptors(chan);
 
 	if (chan->xdev->dma_config->dmatype == XDMA_TYPE_AXIDMA) {
-		spin_lock_irqsave(&chan->lock, flags);
-		INIT_LIST_HEAD(&chan->free_seg_list);
-		spin_unlock_irqrestore(&chan->lock, flags);
-
 		/* Free memory that is allocated for BD */
 		dma_free_coherent(chan->dev, sizeof(*chan->seg_v) *
 				  XILINX_DMA_NUM_DESCS, chan->seg_v,
@@ -1241,9 +1298,9 @@ static int xilinx_dma_alloc_chan_resources(struct dma_chan *dchan)
 				((i + 1) % XILINX_DMA_NUM_DESCS));
 			chan->seg_v[i].phys = chan->seg_p +
 				sizeof(*chan->seg_v) * i;
-			list_add_tail(&chan->seg_v[i].node,
-				      &chan->free_seg_list);
 		}
+		bitmap_zero(chan->seg_used, XILINX_DMA_NUM_DESCS);
+		chan->seg_next = 0;
 	} else if (chan->xdev->dma_config->dmatype == XDMA_TYPE_AXIMCDMA) {
 		/* Allocate the buffer descriptors. */
 		chan->seg_mv = dma_alloc_coherent(chan->dev,
@@ -1326,6 +1383,98 @@ static int xilinx_dma_calc_copysize(struct xilinx_dma_chan *chan,
 				 (1 << chan->xdev->common.copy_align));
 	}
 	return copy;
+}
+
+/**
+ * xilinx_axidma_count_split - Count the descriptors a length splits into
+ * @chan: Driver specific DMA channel
+ * @len: Length in bytes
+ *
+ * Splits @len with xilinx_dma_calc_copysize(), so the count equals the number
+ * of segments a preparation builds for @len. Intermediate chunks are rounded
+ * down for alignment, so the count depends on the channel alignment as well as
+ * on @len.
+ *
+ * Return: The descriptor count, which is zero for a zero length, or -EINVAL if
+ * a split makes no progress or @len needs more descriptors than the pool holds.
+ */
+static int xilinx_axidma_count_split(struct xilinx_dma_chan *chan, size_t len)
+{
+	size_t used = 0;
+	int count = 0;
+
+	while (used < len) {
+		size_t copy = xilinx_dma_calc_copysize(chan, len, used);
+
+		if (!copy || count == XILINX_DMA_NUM_DESCS)
+			return -EINVAL;
+
+		used += copy;
+		count++;
+	}
+
+	return count;
+}
+
+/**
+ * xilinx_axidma_count_sg - Count the descriptors a mapped scatterlist needs
+ * @chan: Driver specific DMA channel
+ * @sgl: Mapped scatterlist
+ * @sg_len: Number of mapped entries in @sgl
+ *
+ * Return: The descriptor count, or -EINVAL if the list splits into no
+ * descriptors at all or into more than the pool holds.
+ */
+static int xilinx_axidma_count_sg(struct xilinx_dma_chan *chan,
+				  struct scatterlist *sgl, unsigned int sg_len)
+{
+	struct scatterlist *sg;
+	unsigned int i;
+	int total = 0;
+
+	for_each_sg(sgl, sg, sg_len, i) {
+		int count = xilinx_axidma_count_split(chan, sg_dma_len(sg));
+
+		if (count < 0 || count > XILINX_DMA_NUM_DESCS - total)
+			return -EINVAL;
+
+		total += count;
+	}
+
+	if (!total)
+		return -EINVAL;
+
+	return total;
+}
+
+/**
+ * xilinx_axidma_count_vecs - Count the descriptors an array of DMA vectors needs
+ * @chan: Driver specific DMA channel
+ * @vecs: DMA vectors
+ * @nb: Entry count
+ *
+ * Return: The descriptor count, or -EINVAL if the vectors split into no
+ * descriptors at all or into more than the pool holds.
+ */
+static int xilinx_axidma_count_vecs(struct xilinx_dma_chan *chan,
+				    const struct dma_vec *vecs, size_t nb)
+{
+	size_t i;
+	int total = 0;
+
+	for (i = 0; i < nb; i++) {
+		int count = xilinx_axidma_count_split(chan, vecs[i].len);
+
+		if (count < 0 || count > XILINX_DMA_NUM_DESCS - total)
+			return -EINVAL;
+
+		total += count;
+	}
+
+	if (!total)
+		return -EINVAL;
+
+	return total;
 }
 
 /**
@@ -2107,6 +2256,10 @@ append:
  * xilinx_dma_tx_submit - Submit DMA transaction
  * @tx: Async transaction descriptor
  *
+ * An AXI DMA channel reserves segment runs in ring order, so a transaction must
+ * be submitted, or its rejection handled, before the next one is prepared on
+ * the same channel.
+ *
  * Return: cookie value on success and failure value on error
  */
 static dma_cookie_t xilinx_dma_tx_submit(struct dma_async_tx_descriptor *tx)
@@ -2117,8 +2270,11 @@ static dma_cookie_t xilinx_dma_tx_submit(struct dma_async_tx_descriptor *tx)
 	unsigned long flags;
 	int err;
 
+	spin_lock_irqsave(&chan->lock, flags);
+
 	if (chan->cyclic) {
-		xilinx_dma_free_tx_descriptor(chan, desc);
+		xilinx_dma_cancel_tx_descriptor(chan, desc);
+		spin_unlock_irqrestore(&chan->lock, flags);
 		return -EBUSY;
 	}
 
@@ -2127,12 +2283,12 @@ static dma_cookie_t xilinx_dma_tx_submit(struct dma_async_tx_descriptor *tx)
 		 * If reset fails, need to hard reset the system.
 		 * Channel is no longer functional
 		 */
+		spin_unlock_irqrestore(&chan->lock, flags);
 		err = xilinx_dma_chan_reset(chan);
 		if (err < 0)
 			return err;
+		spin_lock_irqsave(&chan->lock, flags);
 	}
-
-	spin_lock_irqsave(&chan->lock, flags);
 
 	cookie = dma_cookie_assign(tx);
 
@@ -2311,14 +2467,25 @@ static struct dma_async_tx_descriptor *xilinx_dma_prep_peripheral_dma_vec(
 	struct xilinx_axidma_tx_segment *segment, *head, *prev = NULL;
 	size_t copy;
 	size_t sg_used;
+	u32 start = 0, taken = 0;
 	unsigned int i;
+	int needed;
 
 	if (!is_slave_direction(direction) || direction != chan->direction)
+		return NULL;
+
+	needed = xilinx_axidma_count_vecs(chan, vecs, nb);
+	if (needed < 0)
 		return NULL;
 
 	desc = xilinx_dma_alloc_tx_descriptor(chan);
 	if (!desc)
 		return NULL;
+
+	if (xilinx_axidma_reserve_segments(chan, needed, &start)) {
+		xilinx_dma_free_tx_descriptor(chan, desc);
+		return NULL;
+	}
 
 	dma_async_tx_descriptor_init(&desc->async_tx, &chan->common);
 	desc->async_tx.tx_submit = xilinx_dma_tx_submit;
@@ -2331,10 +2498,8 @@ static struct dma_async_tx_descriptor *xilinx_dma_prep_peripheral_dma_vec(
 		while (sg_used < vecs[i].len) {
 			struct xilinx_axidma_desc_hw *hw;
 
-			/* Get a free segment */
-			segment = xilinx_axidma_alloc_tx_segment(chan);
-			if (!segment)
-				goto error;
+			segment = xilinx_axidma_run_segment(chan, start,
+							    taken++);
 
 			/*
 			 * Calculate the maximum number of bytes to transfer,
@@ -2378,10 +2543,6 @@ static struct dma_async_tx_descriptor *xilinx_dma_prep_peripheral_dma_vec(
 		desc->async_tx.metadata_ops = &xilinx_dma_metadata_ops;
 
 	return &desc->async_tx;
-
-error:
-	xilinx_dma_free_tx_descriptor(chan, desc);
-	return NULL;
 }
 
 /**
@@ -2407,15 +2568,27 @@ static struct dma_async_tx_descriptor *xilinx_dma_prep_slave_sg(
 	struct scatterlist *sg;
 	size_t copy;
 	size_t sg_used;
+	u32 start = 0, taken = 0;
 	unsigned int i;
+	int needed;
 
 	if (!is_slave_direction(direction))
+		return NULL;
+
+	/* reserve exactly the segments the loop below builds */
+	needed = xilinx_axidma_count_sg(chan, sgl, sg_len);
+	if (needed < 0)
 		return NULL;
 
 	/* Allocate a transaction descriptor. */
 	desc = xilinx_dma_alloc_tx_descriptor(chan);
 	if (!desc)
 		return NULL;
+
+	if (xilinx_axidma_reserve_segments(chan, needed, &start)) {
+		xilinx_dma_free_tx_descriptor(chan, desc);
+		return NULL;
+	}
 
 	dma_async_tx_descriptor_init(&desc->async_tx, &chan->common);
 	desc->async_tx.tx_submit = xilinx_dma_tx_submit;
@@ -2428,10 +2601,8 @@ static struct dma_async_tx_descriptor *xilinx_dma_prep_slave_sg(
 		while (sg_used < sg_dma_len(sg)) {
 			struct xilinx_axidma_desc_hw *hw;
 
-			/* Get a free segment */
-			segment = xilinx_axidma_alloc_tx_segment(chan);
-			if (!segment)
-				goto error;
+			segment = xilinx_axidma_run_segment(chan, start,
+							    taken++);
 
 			/*
 			 * Calculate the maximum number of bytes to transfer,
@@ -2480,10 +2651,6 @@ static struct dma_async_tx_descriptor *xilinx_dma_prep_slave_sg(
 		desc->async_tx.metadata_ops = &xilinx_dma_metadata_ops;
 
 	return &desc->async_tx;
-
-error:
-	xilinx_dma_free_tx_descriptor(chan, desc);
-	return NULL;
 }
 
 /**
@@ -2505,26 +2672,41 @@ static struct dma_async_tx_descriptor *xilinx_dma_prep_dma_cyclic(
 	struct xilinx_dma_chan *chan = to_xilinx_chan(dchan);
 	struct xilinx_dma_tx_descriptor *desc;
 	struct xilinx_axidma_tx_segment *segment, *head_segment, *prev = NULL;
-	size_t copy, sg_used;
+	size_t copy, sg_used, periods;
 	unsigned int num_periods;
-	int i;
+	u32 start = 0, taken = 0;
+	int i, per_period;
 	u32 reg;
 
 	if (!period_len)
 		return NULL;
 
-	num_periods = buf_len / period_len;
-
-	if (!num_periods)
+	/* a period takes at least one descriptor */
+	periods = buf_len / period_len;
+	if (!periods || periods > XILINX_DMA_NUM_DESCS)
 		return NULL;
+	num_periods = periods;
 
 	if (!is_slave_direction(direction))
+		return NULL;
+
+	/* the division bounds per_period * num_periods without overflow */
+	per_period = xilinx_axidma_count_split(chan, period_len);
+	if (per_period <= 0)
+		return NULL;
+	if ((u32)per_period > XILINX_DMA_NUM_DESCS / num_periods)
 		return NULL;
 
 	/* Allocate a transaction descriptor. */
 	desc = xilinx_dma_alloc_tx_descriptor(chan);
 	if (!desc)
 		return NULL;
+
+	if (xilinx_axidma_reserve_segments(chan, per_period * num_periods,
+					   &start)) {
+		xilinx_dma_free_tx_descriptor(chan, desc);
+		return NULL;
+	}
 
 	chan->direction = direction;
 	dma_async_tx_descriptor_init(&desc->async_tx, &chan->common);
@@ -2536,10 +2718,8 @@ static struct dma_async_tx_descriptor *xilinx_dma_prep_dma_cyclic(
 		while (sg_used < period_len) {
 			struct xilinx_axidma_desc_hw *hw;
 
-			/* Get a free segment */
-			segment = xilinx_axidma_alloc_tx_segment(chan);
-			if (!segment)
-				goto error;
+			segment = xilinx_axidma_run_segment(chan, start,
+							    taken++);
 
 			/*
 			 * Calculate the maximum number of bytes to transfer,
@@ -2587,10 +2767,6 @@ static struct dma_async_tx_descriptor *xilinx_dma_prep_dma_cyclic(
 	}
 
 	return &desc->async_tx;
-
-error:
-	xilinx_dma_free_tx_descriptor(chan, desc);
-	return NULL;
 }
 
 /**
@@ -2669,6 +2845,9 @@ xilinx_mcdma_prep_slave_sg(struct dma_chan *dchan, struct scatterlist *sgl,
 			list_add_tail(&segment->node, &desc->segments);
 		}
 	}
+
+	if (list_empty(&desc->segments))
+		goto error;
 
 	segment = list_first_entry(&desc->segments,
 				   struct xilinx_aximcdma_tx_segment, node);

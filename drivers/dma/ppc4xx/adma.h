@@ -11,6 +11,7 @@
 #include <linux/types.h>
 #include "dma.h"
 #include "xor.h"
+#include "../dmaengine.h"
 
 #define to_ppc440spe_adma_chan(chan) \
 		container_of(chan, struct ppc440spe_adma_chan, common)
