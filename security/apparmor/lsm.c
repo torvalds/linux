@@ -229,7 +229,7 @@ static int common_perm(const char *op, const struct path *path, u32 mask,
 	label = __begin_current_label_crit_section(&needput);
 	if (!unconfined(label))
 		error = aa_path_perm(op, current_cred(), label, path, 0, mask,
-				     cond);
+				     cond, false);
 	__end_current_label_crit_section(label, needput);
 
 	return error;
@@ -421,12 +421,12 @@ static int apparmor_path_rename(const struct path *old_dir, struct dentry *old_d
 					     label, &new_path, 0,
 					     MAY_READ | AA_MAY_GETATTR | MAY_WRITE |
 					     AA_MAY_SETATTR | AA_MAY_DELETE,
-					     &cond_exchange);
+					     &cond_exchange, false);
 			if (!error)
 				error = aa_path_perm(OP_RENAME_DEST, current_cred(),
 						     label, &old_path,
 						     0, MAY_WRITE | AA_MAY_SETATTR |
-						     AA_MAY_CREATE, &cond_exchange);
+						     AA_MAY_CREATE, &cond_exchange, false);
 		}
 
 		if (!error)
@@ -434,12 +434,12 @@ static int apparmor_path_rename(const struct path *old_dir, struct dentry *old_d
 					     label, &old_path, 0,
 					     MAY_READ | AA_MAY_GETATTR | MAY_WRITE |
 					     AA_MAY_SETATTR | AA_MAY_DELETE,
-					     &cond);
+					     &cond, false);
 		if (!error)
 			error = aa_path_perm(OP_RENAME_DEST, current_cred(),
 					     label, &new_path,
 					     0, MAY_WRITE | AA_MAY_SETATTR |
-					     AA_MAY_CREATE, &cond);
+					     AA_MAY_CREATE, &cond, false);
 
 	}
 	end_current_label_crit_section(label, needput);
@@ -497,7 +497,8 @@ static int apparmor_file_open(struct file *file)
 
 		error = aa_path_perm(OP_OPEN, file->f_cred,
 				     label, &file->f_path, 0,
-				     aa_map_file_to_perms(file), &cond);
+				     aa_map_file_to_perms(file), &cond,
+				     false);
 		/* todo cache full allowed permissions set and state */
 		fctx->allow = aa_map_file_to_perms(file);
 	}
@@ -1971,7 +1972,8 @@ module_param_named(rawdata_compression_level, aa_g_rawdata_compression_level,
 		   aacompressionlevel, 0400);
 
 /* Debug mode */
-int aa_g_debug;
+int aa_g_debug = IS_ENABLED(CONFIG_SECURITY_APPARMOR_DEBUG_MESSAGES) ?
+		 DEBUG_ALL : DEBUG_NONE;
 module_param_call(debug, param_set_debug, param_get_debug,
 		  &aa_g_debug, 0600);
 
@@ -2038,7 +2040,7 @@ static int param_set_aalockpolicy(const char *val, const struct kernel_param *kp
 {
 	if (!apparmor_enabled)
 		return -EINVAL;
-	if (apparmor_initialized && !aa_current_policy_admin_capable(NULL))
+	if (apparmor_initialized && !aa_current_policy_admin_capable(root_ns))
 		return -EPERM;
 	return param_set_bool(val, kp);
 }
@@ -2056,7 +2058,7 @@ static int param_set_aabool(const char *val, const struct kernel_param *kp)
 {
 	if (!apparmor_enabled)
 		return -EINVAL;
-	if (apparmor_initialized && !aa_current_policy_admin_capable(NULL))
+	if (apparmor_initialized && !aa_current_policy_admin_capable(root_ns))
 		return -EPERM;
 	return param_set_bool(val, kp);
 }
@@ -2183,7 +2185,7 @@ static int param_set_debug(const char *val, const struct kernel_param *kp)
 		return -EINVAL;
 	if (!val)
 		return -EINVAL;
-	if (apparmor_initialized && !aa_current_policy_admin_capable(NULL))
+	if (apparmor_initialized && !aa_current_policy_admin_capable(root_ns))
 		return -EPERM;
 
 	i = aa_parse_debug_params(val);
@@ -2211,7 +2213,7 @@ static int param_set_audit(const char *val, const struct kernel_param *kp)
 		return -EINVAL;
 	if (!val)
 		return -EINVAL;
-	if (apparmor_initialized && !aa_current_policy_admin_capable(NULL))
+	if (apparmor_initialized && !aa_current_policy_admin_capable(root_ns))
 		return -EPERM;
 
 	i = match_string(audit_mode_names, AUDIT_MODE_NAMES_COUNT, val);
@@ -2239,7 +2241,7 @@ static int param_set_mode(const char *val, const struct kernel_param *kp)
 		return -EINVAL;
 	if (!val)
 		return -EINVAL;
-	if (apparmor_initialized && !aa_current_policy_admin_capable(NULL))
+	if (apparmor_initialized && !aa_current_policy_admin_capable(root_ns))
 		return -EPERM;
 
 	i = match_string(aa_profile_mode_names, PROFILE_MODE_NAMES_COUNT,
@@ -2445,7 +2447,7 @@ static int __init alloc_buffers(void)
 static int apparmor_dointvec(const struct ctl_table *table, int write,
 			     void *buffer, size_t *lenp, loff_t *ppos)
 {
-	if (!aa_current_policy_admin_capable(NULL))
+	if (!aa_current_policy_admin_capable(write ? root_ns : NULL))
 		return -EPERM;
 	if (!apparmor_enabled)
 		return -EINVAL;

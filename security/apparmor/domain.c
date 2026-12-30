@@ -375,6 +375,32 @@ out:
 }
 
 /**
+ * on_profile_list - check that a profile is still reachable from a list head
+ * @profile: profile to look for  (NOT NULL)
+ * @head: profile list to walk  (NOT NULL)
+ *
+ * After sleeping, a list position is only good if it can be reached from
+ * @head again: @profile may have been removed, or moved to another list by
+ * __replace_profile().
+ *
+ * Requires: rcu_read_lock held, and kept held while continuing from @profile
+ *
+ * Returns: true if @profile is on @head
+ */
+static bool on_profile_list(const struct aa_profile *profile,
+			    struct list_head *head)
+{
+	struct aa_profile *pos;
+
+	list_for_each_entry_rcu(pos, head, base.list) {
+		if (pos == profile)
+			return true;
+	}
+
+	return false;
+}
+
+/**
  * find_attach - do attachment search for unconfined processes
  * @path: path of file in question (NOT NULL)
  * @ns: the current namespace  (NOT NULL)
@@ -441,6 +467,7 @@ restart:
 
 				if (attach->xattr_count) {
 					long rev = READ_ONCE(ns->revision);
+					bool on_list;
 
 					if (!aa_get_profile_not0(profile))
 						goto restart;
@@ -448,8 +475,9 @@ restart:
 					ret = aa_xattrs_match(path, profile,
 							      state);
 					rcu_read_lock();
+					on_list = on_profile_list(profile, head);
 					aa_put_profile(profile);
-					if (rev !=
+					if (!on_list || rev !=
 					    READ_ONCE(ns->revision))
 						/* policy changed */
 						goto restart;
@@ -1026,8 +1054,9 @@ int apparmor_bprm_creds_for_exec(struct linux_binprm *bprm)
 
 	/* Test for onexec first as onexec override other x transitions. */
 	if (ctx->onexec)
-		new = handle_onexec(subj_cred, label, ctx->onexec, ctx->token,
-				    bprm, buffer, &cond, &unsafe);
+		new = handle_onexec(subj_cred, label, ctx->onexec,
+				    ctx->onexec_stack, bprm, buffer, &cond,
+				    &unsafe);
 	else
 		new = fn_label_build(label, profile, GFP_KERNEL,
 				profile_transition(subj_cred, profile, bprm,

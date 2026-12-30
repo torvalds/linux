@@ -130,7 +130,7 @@ void aa_set_current_onexec(struct aa_label *label, bool stack)
 	aa_get_label(label);
 	aa_put_label(ctx->onexec);
 	ctx->onexec = label;
-	ctx->token = stack;
+	ctx->onexec_stack = stack;
 }
 
 /**
@@ -169,6 +169,7 @@ int aa_set_current_hat(struct aa_label *label, u64 token)
 	/* clear exec on switching context */
 	aa_put_label(ctx->onexec);
 	ctx->onexec = NULL;
+	ctx->onexec_stack = false;
 
 	commit_creds(new);
 	return 0;

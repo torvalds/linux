@@ -201,16 +201,16 @@ kernel_cap_t aa_profile_capget(const struct aa_profile *profile)
 		kernel_cap_t caps = CAP_EMPTY_SET;
 		int i;
 
-		/* caps broken into up to 256, 32 bit permission chunks */
-		for (i = 0; i < (CAP_LAST_CAP >> 5); i++) {
+		/* caps are broken into 32 bit permission chunks */
+		for (i = 0; i <= (CAP_LAST_CAP >> 5); i++) {
 			struct aa_perms perms = { };
 			aa_state_t tmp;
 
 			tmp = aa_dfa_next(rules->policy->dfa, state, i);
 			perms = *aa_lookup_perms(rules->policy, tmp);
 			aa_apply_modes_to_perms(profile, &perms);
-			caps.val |= ((u64)(perms.allow)) << (i * 5);
-			caps.val |= ((u64)(perms.complain)) << (i * 5);
+			caps.val |= ((u64)(perms.allow)) << (i * 32);
+			caps.val |= ((u64)(perms.complain)) << (i * 32);
 		}
 		return caps;
 	}
