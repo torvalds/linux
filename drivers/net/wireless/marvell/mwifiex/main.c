@@ -121,10 +121,15 @@ static int mwifiex_unregister(struct mwifiex_adapter *adapter)
 {
 	s32 i;
 
+	/*
+	 * Stop the command timeout timer first. Its handler can schedule
+	 * interface work (device dump, card reset), which cleanup_if() must
+	 * be able to cancel and wait for before the adapter is freed.
+	 */
+	timer_shutdown_sync(&adapter->cmd_timer);
+
 	if (adapter->if_ops.cleanup_if)
 		adapter->if_ops.cleanup_if(adapter);
-
-	timer_shutdown_sync(&adapter->cmd_timer);
 
 	/* Free private structures */
 	for (i = 0; i < adapter->priv_num; i++) {

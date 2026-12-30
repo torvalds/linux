@@ -39,10 +39,15 @@
 
 #define NETDEV_ENTRY	__array(char, name, IFNAMSIZ) \
 			__field(int, ifindex)
-#define NETDEV_ASSIGN					       \
-	do {						       \
-		memcpy(__entry->name, netdev->name, IFNAMSIZ); \
-		(__entry->ifindex) = (netdev->ifindex);	       \
+#define NETDEV_ASSIGN						\
+	do {							\
+		if (netdev) {					\
+			memcpy(__entry->name, netdev->name, IFNAMSIZ); \
+			(__entry->ifindex) = (netdev->ifindex);	\
+		} else {					\
+			memset(__entry->name, 0, IFNAMSIZ);	\
+			(__entry->ifindex) = 0;			\
+		}						\
 	} while (0)
 #define NETDEV_PR_FMT	"netdev:%s(%d)"
 #define NETDEV_PR_ARG	__entry->name, __entry->ifindex

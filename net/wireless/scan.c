@@ -436,6 +436,11 @@ cfg80211_add_nontrans_list(struct cfg80211_bss *trans_bss,
 	const struct element *ssid_elem;
 	struct cfg80211_bss *bss = NULL;
 
+	/* transmitted BSS must be in the table to own non-transmitted ones */
+	if (nontrans_bss == trans_bss ||
+	    list_empty(&bss_from_pub(trans_bss)->list))
+		return -EINVAL;
+
 	rcu_read_lock();
 	ssid_elem = ieee80211_bss_get_elem(nontrans_bss, WLAN_EID_SSID);
 	if (!ssid_elem) {
@@ -2657,6 +2662,10 @@ cfg80211_parse_mbssid_data(struct wiphy *wiphy,
 				continue;
 
 			data.capability = get_unaligned_le16(profile + 2);
+
+			if (WLAN_CAPABILITY_IS_STA_BSS(data.capability))
+				continue;
+
 			bss = cfg80211_inform_single_bss_data(wiphy, &data, gfp);
 			if (!bss)
 				break;
