@@ -6,6 +6,7 @@
 
 #include <linux/bitmap.h>
 #include <linux/bpf.h>
+#include <linux/cpu.h>
 #include <linux/cpumask.h>
 #include <linux/etherdevice.h>
 #include <linux/filter.h>
@@ -502,12 +503,25 @@ static void gve_free_notify_blocks(struct gve_priv *priv)
 	priv->msix_vectors = NULL;
 }
 
-static const struct cpumask *gve_get_node_mask(struct gve_priv *priv)
+/* Caller must hold cpus_read_lock(). */
+static unsigned int gve_get_numa_cpu(struct gve_priv *priv, unsigned int idx)
 {
-	if (priv->numa_node == NUMA_NO_NODE)
-		return cpu_all_mask;
+	const struct cpumask *node_mask;
+	unsigned int num_node_cpus = 0;
+	unsigned int cpu;
+
+	if (priv->numa_node != NUMA_NO_NODE) {
+		node_mask = cpumask_of_node(priv->numa_node);
+		num_node_cpus = cpumask_weight_and(node_mask, cpu_online_mask);
+	}
+
+	if (num_node_cpus)
+		cpu = cpumask_nth_and(idx % num_node_cpus, node_mask,
+				      cpu_online_mask);
 	else
-		return cpumask_of_node(priv->numa_node);
+		cpu = cpumask_nth(idx % num_online_cpus(), cpu_online_mask);
+
+	return cpu;
 }
 
 static int gve_alloc_notify_blocks(struct gve_priv *priv)
@@ -592,10 +606,8 @@ static void gve_teardown_notify_blocks(struct gve_priv *priv)
 static int gve_setup_notify_blocks(struct gve_priv *priv)
 {
 	const struct gve_ctrl_ops *ops = priv->ctrl_ops;
-	const struct cpumask *node_mask;
-	unsigned int cur_cpu;
-	int i;
 	int err;
+	int i;
 
 	/* Setup Management Vector */
 	err = ops->setup_mgmt_irq(priv);
@@ -605,8 +617,6 @@ static int gve_setup_notify_blocks(struct gve_priv *priv)
 		return err;
 	}
 
-	node_mask = gve_get_node_mask(priv);
-	cur_cpu = cpumask_first(node_mask);
 	for (i = 0; i < priv->num_ntfy_blks; i++) {
 		struct gve_notify_block *block = &priv->ntfy_blocks[i];
 		int msix_idx = gve_ntfy_to_msix_idx(priv, i);
@@ -624,17 +634,20 @@ static int gve_setup_notify_blocks(struct gve_priv *priv)
 		}
 		block->irq = priv->msix_vectors[msix_idx].vector;
 		block->irq_requested = true;
-		irq_set_affinity_and_hint(block->irq,
-					  cpumask_of(cur_cpu));
-
-		cur_cpu = cpumask_next(cur_cpu, node_mask);
-		/* Wrap once CPUs in the node have been exhausted, or when
-		 * starting RX queue affinities. TX and RX queues of the same
-		 * index share affinity.
-		 */
-		if (cur_cpu >= nr_cpu_ids || (i + 1) == priv->tx_cfg.max_queues)
-			cur_cpu = cpumask_first(node_mask);
 	}
+
+	cpus_read_lock();
+	for (i = 0; i < priv->num_ntfy_blks; i++) {
+		unsigned int idx;
+		unsigned int cpu;
+
+		/* TX and RX queues of the same index share affinity. */
+		idx = i % (priv->num_ntfy_blks / 2);
+		cpu = gve_get_numa_cpu(priv, idx);
+		irq_set_affinity_and_hint(priv->ntfy_blocks[i].irq,
+					  cpumask_of(cpu));
+	}
+	cpus_read_unlock();
 	return 0;
 
 abort:
@@ -1461,6 +1474,41 @@ static void gve_turnup_and_check_status(struct gve_priv *priv)
 	gve_handle_link_status(priv);
 }
 
+static void gve_set_xps_mappings(struct gve_priv *priv)
+{
+	u16 num_tx = priv->tx_cfg.num_queues;
+	int i;
+
+	/* Removed queues are cleared by netif_set_real_num_tx_queues(). */
+	if (priv->num_xps_queues < num_tx) {
+		cpus_read_lock();
+		for (i = priv->num_xps_queues; i < num_tx; i++) {
+			unsigned int ntfy_idx = gve_tx_idx_to_ntfy(priv, i);
+			unsigned int cpu = gve_get_numa_cpu(priv, ntfy_idx);
+
+			__netif_set_xps_queue(priv->dev,
+					      cpumask_bits(cpumask_of(cpu)),
+					      i, XPS_CPUS);
+		}
+		cpus_read_unlock();
+	}
+
+	priv->num_xps_queues = num_tx;
+}
+
+static void gve_clear_xps_mappings(struct gve_priv *priv)
+{
+	int i;
+
+	cpus_read_lock();
+	for (i = 0; i < priv->num_xps_queues; i++)
+		__netif_set_xps_queue(priv->dev, cpumask_bits(cpu_none_mask),
+				      i, XPS_CPUS);
+	cpus_read_unlock();
+
+	priv->num_xps_queues = 0;
+}
+
 /* The passed-in queue memory is stored into priv and the queues are made live.
  * No memory is allocated. Passed-in memory is freed on errors.
  */
@@ -1495,6 +1543,9 @@ static int gve_queues_start(struct gve_priv *priv,
 	err = netif_set_real_num_tx_queues(dev, priv->tx_cfg.num_queues);
 	if (err)
 		goto stop_rings;
+
+	gve_set_xps_mappings(priv);
+
 	err = netif_set_real_num_rx_queues(dev, priv->rx_cfg.num_queues);
 	if (err)
 		goto stop_rings;
@@ -3095,15 +3146,27 @@ static int gve_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (!gve_is_gqi(priv) && !gve_is_qpl(priv))
 		dev->netmem_tx = NETMEM_TX_DMA;
 
-	err = register_netdev(dev);
+	err = netif_set_real_num_tx_queues(dev, priv->tx_cfg.num_queues);
 	if (err)
 		goto abort_teardown_device;
+	err = netif_set_real_num_rx_queues(dev, priv->rx_cfg.num_queues);
+	if (err)
+		goto abort_teardown_device;
+
+	gve_set_xps_mappings(priv);
+
+	err = register_netdev(dev);
+	if (err)
+		goto abort_clear_xps;
 
 	dev_info(&pdev->dev, "GVE version %s\n", gve_version_str);
 	dev_info(&pdev->dev, "GVE queue format %d\n", (int)priv->queue_format);
 	gve_clear_probe_in_progress(priv);
 	queue_work(priv->gve_wq, &priv->service_task);
 	return 0;
+
+abort_clear_xps:
+	gve_clear_xps_mappings(priv);
 
 abort_teardown_device:
 	disable_work_sync(&priv->service_task);
