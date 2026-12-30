@@ -212,6 +212,7 @@ static int vboxsf_fill_super(struct super_block *sb, struct fs_context *fc)
 		err = -ENOMEM;
 		goto fail_unmap;
 	}
+	vboxsf_dentry_set_time(droot, jiffies);
 
 	sb->s_root = droot;
 	sb->s_fs_info = sbi;

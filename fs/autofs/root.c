@@ -154,7 +154,7 @@ static struct dentry *autofs_lookup_active(struct dentry *dentry)
 		spin_lock(&active->d_lock);
 
 		/* Already gone? */
-		if ((int) d_count(active) <= 0)
+		if (!d_count(active))
 			goto next;
 
 		qstr = &active->d_name;

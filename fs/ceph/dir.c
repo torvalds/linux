@@ -166,7 +166,7 @@ __dcache_find_get_entry(struct dentry *parent, u64 idx,
 	else
 		dentry = NULL;
 	spin_unlock(&parent->d_lock);
-	if (dentry && !lockref_get_not_dead(&dentry->d_lockref))
+	if (dentry && !dget_not_dead(dentry))
 		dentry = NULL;
 	rcu_read_unlock();
 	return dentry ? : ERR_PTR(-EAGAIN);
@@ -1687,7 +1687,7 @@ __dentry_leases_walk(struct ceph_mds_client *mdsc,
 		if (!spin_trylock(&dentry->d_lock))
 			continue;
 
-		if (lockref_is_dead(&dentry->d_lockref)) {
+		if (d_dead(dentry)) {
 			list_del_init(&di->lease_list);
 			goto next;
 		}
@@ -1704,7 +1704,7 @@ __dentry_leases_walk(struct ceph_mds_client *mdsc,
 		} else if (ret == DELETE) {
 			/* stale lease */
 			di->flags &= ~CEPH_DENTRY_REFERENCED;
-			if (dentry->d_lockref.count > 0) {
+			if (d_count(dentry)) {
 				/* update_dentry_lease() will re-add
 				 * it to lease list, or
 				 * ceph_d_delete() will return 1 when
@@ -1782,7 +1782,7 @@ static enum lease_check_result __dir_lease_check(const struct dentry *dentry,
 		/* Move dentry to tail of dir lease list if we don't want
 		 * to delete it. So dentries in the list are checked in a
 		 * round robin manner */
-		if (dentry->d_lockref.count > 0 ||
+		if (d_count(dentry) ||
 		    (di->flags & CEPH_DENTRY_REFERENCED))
 			return TOUCH;
 		/* invalidate dir lease */

@@ -219,7 +219,7 @@ static struct dentry *vboxsf_dir_lookup(struct inode *parent,
 	struct inode *inode;
 	int err;
 
-	dentry->d_time = jiffies;
+	vboxsf_dentry_set_time(dentry, jiffies);
 
 	err = vboxsf_stat_dentry(dentry, &fsinfo);
 	if (err) {

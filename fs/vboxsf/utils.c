@@ -207,7 +207,8 @@ int vboxsf_inode_revalidate(struct dentry *dentry)
 	sf_i = VBOXSF_I(inode);
 	sbi = VBOXSF_SBI(dentry->d_sb);
 	if (!sf_i->force_restat) {
-		if (time_before(jiffies, dentry->d_time + sbi->o.ttl))
+		if (time_before(jiffies,
+				vboxsf_dentry_time(dentry) + sbi->o.ttl))
 			return 0;
 	}
 
@@ -215,7 +216,7 @@ int vboxsf_inode_revalidate(struct dentry *dentry)
 	if (err)
 		return err;
 
-	dentry->d_time = jiffies;
+	vboxsf_dentry_set_time(dentry, jiffies);
 	sf_i->force_restat = 0;
 	err = vboxsf_init_inode(sbi, inode, &info, true);
 	if (err)

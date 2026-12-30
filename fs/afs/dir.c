@@ -1587,9 +1587,8 @@ static int afs_unlink(struct inode *dir, struct dentry *dentry)
 		goto error;
 	}
 
-	spin_lock(&dentry->d_lock);
-	if (d_count(dentry) > 1) {
-		spin_unlock(&dentry->d_lock);
+	if (d_lock_users(dentry) > 1) {
+		d_unlock_users(dentry);
 		/* Start asynchronous writeout of the inode */
 		write_inode_now(d_inode(dentry), 0);
 		afs_op_set_error(op, afs_sillyrename(dvnode, vnode, dentry, op->key));
@@ -1600,7 +1599,7 @@ static int afs_unlink(struct inode *dir, struct dentry *dentry)
 		__d_drop(dentry);
 		op->unlink.need_rehash = true;
 	}
-	spin_unlock(&dentry->d_lock);
+	d_unlock_users(dentry);
 
 	op->file[1].vnode = vnode;
 	op->file[1].update_ctime = true;
@@ -2155,15 +2154,19 @@ static int afs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 		 * and becomes the new target.
 		 */
 		if (d_is_positive(new_dentry) && !d_is_dir(new_dentry)) {
+			unsigned long count;
+
 			/* To prevent any new references to the target during
 			 * the rename, we unhash the dentry in advance.
 			 */
+			count = d_lock_users(new_dentry);
 			if (!d_unhashed(new_dentry)) {
-				d_drop(new_dentry);
+				__d_drop(new_dentry);
 				op->rename.rehash = new_dentry;
 			}
+			d_unlock_users(new_dentry);
 
-			if (d_count(new_dentry) > 2) {
+			if (count > 2) {
 				/* copy the target dentry's name */
 				op->rename.tmp = d_alloc(new_dentry->d_parent,
 							 &new_dentry->d_name);

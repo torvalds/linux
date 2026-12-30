@@ -2119,7 +2119,7 @@ struct dentry *stashed_dentry_get(struct dentry **stashed)
 		return NULL;
 	if (IS_ERR(dentry))
 		return dentry;
-	if (!lockref_get_not_dead(&dentry->d_lockref))
+	if (!dget_not_dead(dentry))
 		return NULL;
 	return dentry;
 }
@@ -2178,7 +2178,7 @@ struct dentry *stash_dentry(struct dentry **stashed, struct dentry *dentry)
 			return dentry;
 
 		/* Check if somebody else installed a reusable dentry. */
-		if (lockref_get_not_dead(&old->d_lockref))
+		if (dget_not_dead(old))
 			return old;
 
 		/* There's an old dead dentry there, try to take it over. */
