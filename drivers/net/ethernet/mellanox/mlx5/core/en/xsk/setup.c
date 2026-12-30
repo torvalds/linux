@@ -159,6 +159,8 @@ err_close_rq:
 
 err_close_rx_cq:
 	mlx5e_close_cq(&c->xskrq.cq);
+	memset(&c->xskrq, 0, sizeof(c->xskrq));
+	memset(&c->xsksq, 0, sizeof(c->xsksq));
 
 	return err;
 }
