@@ -6746,14 +6746,41 @@ err_free_netdev:
 	return NULL;
 }
 
+/* Adjust active feature bits to force feature handlers to restore settings
+ * lost when profile parameters are rebuilt.
+ */
+static void mlx5e_sync_features_with_params(struct net_device *netdev)
+{
+	struct mlx5e_priv *priv = netdev_priv(netdev);
+	struct mlx5e_params *params = &priv->channels.params;
+
+	if (params->packet_merge.type != MLX5E_PACKET_MERGE_LRO)
+		netdev->features &= ~NETIF_F_LRO;
+	if (params->packet_merge.type != MLX5E_PACKET_MERGE_SHAMPO)
+		netdev->features &= ~NETIF_F_GRO_HW;
+	if (!params->scatter_fcs_en)
+		netdev->features &= ~NETIF_F_RXFCS;
+	if (params->vlan_strip_disable)
+		netdev->features &= ~NETIF_F_HW_VLAN_CTAG_RX;
+	else
+		netdev->features |= NETIF_F_HW_VLAN_CTAG_RX;
+}
+
 static void mlx5e_update_features(struct net_device *netdev)
 {
+	netdev_features_t old_features;
+
 	if (netdev->reg_state != NETREG_REGISTERED)
 		return; /* features will be updated on netdev registration */
 
 	rtnl_lock();
 	netdev_lock(netdev);
-	netdev_update_features(netdev);
+	old_features = netdev->features;
+	mlx5e_sync_features_with_params(netdev);
+	if (old_features != netdev->features)
+		netdev_change_features(netdev);
+	else
+		netdev_update_features(netdev);
 	netdev_unlock(netdev);
 	rtnl_unlock();
 }
