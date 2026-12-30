@@ -1909,6 +1909,13 @@ static int null_validate_conf(struct nullb_device *dev)
 		return -EINVAL;
 	}
 
+	if (dev->max_sectors &&
+	    (dev->max_sectors < PAGE_SECTORS ||
+	     dev->max_sectors < (dev->blocksize >> SECTOR_SHIFT))) {
+		pr_err("max_sectors is too small\n");
+		return -EINVAL;
+	}
+
 	if (dev->home_node != NUMA_NO_NODE &&
 	    (dev->home_node >= nr_node_ids || !node_online(dev->home_node))) {
 		pr_err("invalid home_node value\n");
