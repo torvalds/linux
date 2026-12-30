@@ -1917,7 +1917,7 @@ static int netlink_sendmsg(struct socket *sock, struct msghdr *msg, size_t len)
 	err = security_netlink_send(sk, skb);
 	if (err) {
 		kfree_skb(skb);
-		goto out;
+		goto out_revert;
 	}
 
 	if (dst_group) {
@@ -1926,6 +1926,9 @@ static int netlink_sendmsg(struct socket *sock, struct msghdr *msg, size_t len)
 	}
 	err = netlink_unicast(sk, skb, dst_portid, msg->msg_flags & MSG_DONTWAIT);
 
+out_revert:
+	if (err < 0)
+		iov_iter_revert(&msg->msg_iter, len);
 out:
 	scm_destroy(&scm);
 	return err;
