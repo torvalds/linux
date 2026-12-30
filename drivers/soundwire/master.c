@@ -147,6 +147,9 @@ int sdw_master_device_add(struct sdw_bus *bus, struct device *parent,
 
 	dev_set_name(&md->dev, "sdw-master-%d-%d", bus->controller_id, bus->link_id);
 
+	/* add shortcuts to improve code readability/compactness */
+	md->bus = bus;
+
 	ret = device_register(&md->dev);
 	if (ret) {
 		dev_err(parent, "Failed to add master: ret %d\n", ret);
@@ -158,8 +161,6 @@ int sdw_master_device_add(struct sdw_bus *bus, struct device *parent,
 		goto device_register_err;
 	}
 
-	/* add shortcuts to improve code readability/compactness */
-	md->bus = bus;
 	bus->dev = &md->dev;
 	bus->md = md;
 
