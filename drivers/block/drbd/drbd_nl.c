@@ -1688,7 +1688,7 @@ int drbd_nl_chg_disk_opts_doit(struct sk_buff *skb, struct genl_info *info)
 	}
 
 	kvfree_rcu_mightsleep(old_disk_conf);
-	kfree(old_plan);
+	kfree_rcu_mightsleep(old_plan);
 	mod_timer(&device->request_timer, jiffies + HZ);
 	goto success;
 
