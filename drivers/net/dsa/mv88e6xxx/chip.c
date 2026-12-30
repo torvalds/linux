@@ -3928,6 +3928,7 @@ static void mv88e6xxx_mdios_unregister(struct mv88e6xxx_chip *chip)
 			mv88e6xxx_g2_irq_mdio_free(chip, bus);
 
 		mdiobus_unregister(bus);
+		list_del(&mdio_bus->list);
 		mdiobus_free(bus);
 	}
 }
