@@ -3,6 +3,8 @@
  * Copyright © 2022 Intel Corporation
  */
 
+#include <linux/sizes.h>
+
 #include "gt/intel_gt.h"
 #include "gt/intel_hwconfig.h"
 #include "i915_drv.h"
@@ -31,6 +33,16 @@
  *
  * The attribute ids are defined in a hardware spec.
  */
+
+/*
+ * The hwconfig table is a small KLV blob, but its length is reported by the
+ * GuC in the 28-bit DATA0 field of the MMIO response, i.e. it can claim up to
+ * 256MB. Since the reported size drives both a kmalloc() of the local copy
+ * that lives for the whole device lifetime and a GGTT-pinned VMA allocation,
+ * sanity check it against a generous upper bound instead of trusting the
+ * firmware value blindly.
+ */
+#define INTEL_GUC_HWCONFIG_MAX_SIZE	SZ_4K
 
 static int __guc_action_get_hwconfig(struct intel_guc *guc,
 				     u32 ggtt_offset, u32 ggtt_size)
@@ -66,6 +78,12 @@ static int guc_hwconfig_discover_size(struct intel_guc *guc, struct intel_hwconf
 
 	if (ret == 0)
 		return -EINVAL;
+
+	if (ret > INTEL_GUC_HWCONFIG_MAX_SIZE) {
+		guc_err(guc, "Invalid HW config table size %d (max %u)\n",
+			ret, (u32)INTEL_GUC_HWCONFIG_MAX_SIZE);
+		return -EPROTO;
+	}
 
 	hwconfig->size = ret;
 	return 0;
