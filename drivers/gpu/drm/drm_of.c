@@ -547,8 +547,8 @@ EXPORT_SYMBOL_GPL(drm_of_get_data_lanes_count_ep);
  *
  * Return:
  * * min..max - positive integer count of "data-lanes" elements
- * * -EINVAL - the "data-lanes" property is unsupported
- * * -ENODEV - the "data-lanes" property is missing
+ * * -ENODATA - the property does not have a value.
+ * * -EINVAL - the "data-lanes" property is missing or invalid
  */
 int drm_of_get_data_lanes_count_remote(const struct device_node *port,
 				       int port_reg, int reg,

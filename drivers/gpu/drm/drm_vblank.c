@@ -1591,7 +1591,7 @@ static void drm_vblank_restore(struct drm_device *dev, unsigned int pipe)
 	ktime_t t_vblank;
 	struct drm_vblank_crtc *vblank;
 	int framedur_ns;
-	u64 diff_ns;
+	s64 diff_ns;
 	u32 cur_vblank, diff = 1;
 	u32 max_vblank_count = drm_max_vblank_count(dev, pipe);
 
@@ -1611,8 +1611,23 @@ static void drm_vblank_restore(struct drm_device *dev, unsigned int pipe)
 					 &t_vblank, false);
 
 	diff_ns = ktime_to_ns(ktime_sub(t_vblank, vblank->time));
-	if (framedur_ns)
-		diff = DIV_ROUND_CLOSEST_ULL(diff_ns, framedur_ns);
+	if (framedur_ns) {
+		s64 frames = DIV_S64_ROUND_CLOSEST(diff_ns, framedur_ns);
+
+		/*
+		 * The timestamp computed from the scanline position can be up
+		 * to about a frame too early, e.g. when PSR has stopped the
+		 * timing generator and the scanline counter has jumped
+		 * backwards. A diff of -1 thus means no vblanks were missed.
+		 * Anything more negative is unexpected.
+		 */
+		if (frames == -1)
+			frames = 0;
+		else if (drm_WARN_ON_ONCE(dev, frames < 0))
+			frames = 0;
+
+		diff = frames;
+	}
 
 
 	drm_dbg_vbl(dev,

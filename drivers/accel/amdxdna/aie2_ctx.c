@@ -945,7 +945,8 @@ static int aie2_hwctx_cu_config(struct amdxdna_hwctx *hwctx, void *buf, u32 size
 {
 	struct amdxdna_hwctx_param_config_cu *config = buf;
 	struct amdxdna_dev *xdna = hwctx->client->xdna;
-	u32 total_size;
+	struct amdxdna_hwctx_cus *cus;
+	u32 total_size, i;
 	int ret;
 
 	XDNA_DBG(xdna, "Config %d CU to %s", config->num_cus, hwctx->name);
@@ -962,19 +963,47 @@ static int aie2_hwctx_cu_config(struct amdxdna_hwctx *hwctx, void *buf, u32 size
 		return -EINVAL;
 	}
 
+	if (config->num_cus > MAX_NUM_CUS) {
+		XDNA_DBG(xdna, "Exceed maximum CU %d", MAX_NUM_CUS);
+		return -EINVAL;
+	}
+
 	total_size = struct_size(config, cu_configs, config->num_cus);
 	if (total_size > size) {
 		XDNA_DBG(xdna, "CU config larger than size");
 		return -EINVAL;
 	}
 
-	hwctx->cus = kmemdup(config, total_size, GFP_KERNEL);
-	if (!hwctx->cus)
+	cus = kzalloc_flex(*cus, cfgs, config->num_cus);
+	if (!cus)
 		return -ENOMEM;
 
+	cus->num_cus = config->num_cus;
+	for (i = 0; i < config->num_cus; i++) {
+		struct amdxdna_cu_config *cu = &config->cu_configs[i];
+		struct amdxdna_gem_obj *abo;
+
+		if (XDNA_MBZ_DBG(xdna, cu->pad, sizeof(cu->pad))) {
+			ret = -EINVAL;
+			goto free_cus;
+		}
+
+		abo = amdxdna_gem_get_obj(hwctx->client, cu->cu_bo, AMDXDNA_BO_DEV);
+		if (!abo) {
+			XDNA_DBG(xdna, "Invalid CU BO handle %d", cu->cu_bo);
+			ret = -EINVAL;
+			goto free_cus;
+		}
+
+		cus->cfgs[i].dev_addr = amdxdna_gem_dev_addr(abo);
+		cus->cfgs[i].func = cu->cu_func;
+		amdxdna_gem_put_obj(abo);
+	}
+
+	hwctx->cus = cus;
 	ret = amdxdna_pm_resume_get(xdna);
 	if (ret)
-		goto free_cus;
+		goto clear_cus;
 
 	ret = aie2_config_cu(hwctx, aie2_config_cu_resp_handler);
 	if (ret) {
@@ -988,9 +1017,10 @@ static int aie2_hwctx_cu_config(struct amdxdna_hwctx *hwctx, void *buf, u32 size
 
 pm_suspend_put:
 	amdxdna_pm_suspend_put(xdna);
-free_cus:
-	kfree(hwctx->cus);
+clear_cus:
 	hwctx->cus = NULL;
+free_cus:
+	kfree(cus);
 	return ret;
 }
 

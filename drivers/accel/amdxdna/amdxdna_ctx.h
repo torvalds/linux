@@ -107,6 +107,16 @@ struct amdxdna_cmd {
 
 #define INVALID_CU_IDX		(~0U)
 
+struct amdxdna_cu_cfg {
+	u64				dev_addr;
+	u8				func;
+};
+
+struct amdxdna_hwctx_cus {
+	u32				num_cus;
+	struct amdxdna_cu_cfg		cfgs[] __counted_by(num_cus);
+};
+
 struct amdxdna_hwctx {
 	struct amdxdna_client		*client;
 	struct amdxdna_hwctx_priv	*priv;
@@ -127,7 +137,7 @@ struct amdxdna_hwctx {
 	u32				last_attached_heap;
 
 	struct amdxdna_qos_info		     qos;
-	struct amdxdna_hwctx_param_config_cu *cus;
+	struct amdxdna_hwctx_cus	*cus;
 	u32				syncobj_hdl;
 
 	atomic64_t			job_submit_cnt;
