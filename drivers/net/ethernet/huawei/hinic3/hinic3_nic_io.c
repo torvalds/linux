@@ -305,12 +305,19 @@ void hinic3_free_nicio_res(struct hinic3_nic_dev *nic_dev)
 	struct hinic3_nic_io *nic_io = nic_dev->nic_io;
 	struct hinic3_hwdev *hwdev = nic_dev->hwdev;
 
+	if (!nic_io->ci_vaddr_base)
+		return;
+
 	dma_free_coherent(hwdev->dev,
 			  HINIC3_CI_TABLE_SIZE(nic_io->max_qps),
 			  nic_io->ci_vaddr_base, nic_io->ci_dma_base);
 
 	hinic3_free_db_addr(hwdev, nic_io->sqs_db_addr);
 	hinic3_free_db_addr(hwdev, nic_io->rqs_db_addr);
+	nic_io->ci_vaddr_base = NULL;
+	nic_io->ci_dma_base = 0;
+	nic_io->sqs_db_addr = NULL;
+	nic_io->rqs_db_addr = NULL;
 }
 
 static int hinic3_create_sq(struct hinic3_hwdev *hwdev,
