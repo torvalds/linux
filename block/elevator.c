@@ -578,6 +578,8 @@ static int elevator_switch(struct request_queue *q, struct elv_change_ctx *ctx)
 
 	if (q->elevator) {
 		ctx->old = q->elevator;
+		if (!new_e)
+			ctx->async_depth = q->async_depth;
 		elevator_exit(q);
 	}
 
@@ -676,7 +678,8 @@ static int elevator_change(struct request_queue *q, struct elv_change_ctx *ctx)
 
 	if (strncmp(ctx->name, "none", 4)) {
 		ret = blk_mq_alloc_sched_res(q, ctx->type, &ctx->res,
-				set->nr_hw_queues);
+				set->nr_hw_queues,
+				blk_mq_default_nr_requests(set));
 		if (ret)
 			return ret;
 	}
@@ -725,6 +728,15 @@ void elv_update_nr_hw_queues(struct request_queue *q,
 		mutex_lock(&q->elevator_lock);
 		/* force to reattach elevator after nr_hw_queue is updated */
 		ret = elevator_switch(q, ctx);
+		if (!ret && ctx->async_depth) {
+			/*
+			 * ->init_sched() set the default async_depth for
+			 * q->nr_requests, put back what the queue had.
+			 */
+			q->async_depth = min(ctx->async_depth, q->nr_requests);
+			if (ctx->type->ops.depth_updated)
+				ctx->type->ops.depth_updated(q);
+		}
 		mutex_unlock(&q->elevator_lock);
 	}
 	blk_mq_unfreeze_queue_nomemrestore(q);
@@ -776,7 +788,7 @@ void elevator_set_default(struct request_queue *q)
 	elevator_put(ctx.type);
 }
 
-void elevator_set_none(struct request_queue *q)
+unsigned int elevator_set_none(struct request_queue *q)
 {
 	struct elv_change_ctx ctx = {
 		.name	= "none",
@@ -786,6 +798,8 @@ void elevator_set_none(struct request_queue *q)
 	err = elevator_change(q, &ctx);
 	if (err < 0)
 		pr_warn("%s: set none elevator failed %d\n", __func__, err);
+
+	return ctx.async_depth;
 }
 
 static void elv_iosched_load_module(const char *elevator_name)

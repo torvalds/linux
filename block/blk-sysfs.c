@@ -322,6 +322,10 @@ queue_max_sectors_store(struct gendisk *disk, const char *page, size_t count,
 	if (ret < 0)
 		return ret;
 
+	/* max_user_sectors is unsigned int; reject KB values that overflow. */
+	if (max_sectors_kb > UINT_MAX >> 1)
+		return -EINVAL;
+
 	lim->max_user_sectors = max_sectors_kb << 1;
 	return 0;
 }

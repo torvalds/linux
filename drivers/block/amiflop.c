@@ -1843,7 +1843,7 @@ static int fd_alloc_disk(int drive, int system)
 		return PTR_ERR(disk);
 
 	disk->major = FLOPPY_MAJOR;
-	disk->first_minor = drive + system;
+	disk->first_minor = drive + (system << 2);
 	disk->minors = 1;
 	disk->fops = &floppy_fops;
 	disk->flags |= GENHD_FL_NO_PART;

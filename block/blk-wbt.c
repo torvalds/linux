@@ -542,22 +542,22 @@ static inline unsigned int get_limit(struct rq_wb *rwb, blk_opf_t opf)
 		return rwb->wb_background;
 
 	/*
-	 * At this point we know it's a buffered write. If this is
-	 * swap trying to free memory, or REQ_SYNC is set, then
-	 * it's WB_SYNC_ALL writeback, and we'll use the max limit for
-	 * that. If the write is marked as a background write, then use
-	 * the idle limit, or go to normal if we haven't had competing
-	 * IO for a bit.
+	 * At this point we know it's a buffered write. Allow REQ_HIPRIO
+	 * (sync, metadata, prio, or swap writes) up to max_depth.
+	 * When a task recently waited in balance_dirty_pages(), cap
+	 * non-hiprio writeback at wb_normal while close_io() sees recent
+	 * read activity so sustained buffered writes do not bypass read
+	 * protection, and keep max_depth otherwise.  For other writes,
+	 * use wb_background if marked REQ_BACKGROUND or under close_io(),
+	 * and wb_normal otherwise.
 	 */
-	if ((opf & REQ_HIPRIO) || wb_recent_wait(rwb))
+	if (opf & REQ_HIPRIO)
 		limit = rwb->rq_depth.max_depth;
-	else if ((opf & REQ_BACKGROUND) || close_io(rwb)) {
-		/*
-		 * If less than 100ms since we completed unrelated IO,
-		 * limit us to half the depth for background writeback.
-		 */
+	else if (wb_recent_wait(rwb))
+		limit = close_io(rwb) ? rwb->wb_normal : rwb->rq_depth.max_depth;
+	else if ((opf & REQ_BACKGROUND) || close_io(rwb))
 		limit = rwb->wb_background;
-	} else
+	else
 		limit = rwb->wb_normal;
 
 	return limit;

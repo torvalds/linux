@@ -490,7 +490,7 @@ struct blk_independent_access_ranges {
 	struct kobject				kobj;
 	bool					sysfs_registered;
 	unsigned int				nr_ia_ranges;
-	struct blk_independent_access_range	ia_range[];
+	struct blk_independent_access_range	ia_range[] __counted_by(nr_ia_ranges);
 };
 
 struct request_queue {
@@ -945,11 +945,9 @@ bool blk_zone_plug_bio(struct bio *bio, unsigned int nr_segs);
 static inline unsigned int disk_zone_capacity(struct gendisk *disk,
 					      sector_t sector)
 {
-	sector_t zone_sectors = disk->queue->limits.chunk_sectors;
-
-	if (sector + zone_sectors >= get_capacity(disk))
-		return disk->last_zone_capacity;
-	return disk->zone_capacity;
+	if (disk_zone_no(disk, sector) < disk->nr_zones - 1)
+		return disk->zone_capacity;
+	return disk->last_zone_capacity;
 }
 
 bool disk_zone_is_offline(struct gendisk *disk, sector_t sector);

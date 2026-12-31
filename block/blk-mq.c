@@ -208,10 +208,9 @@ void blk_mq_freeze_queue_nomemsave(struct request_queue *q)
 }
 EXPORT_SYMBOL_GPL(blk_mq_freeze_queue_nomemsave);
 
-bool __blk_mq_unfreeze_queue(struct request_queue *q, bool force_atomic)
+static void blk_mq_do_unfreeze_queue(struct request_queue *q,
+				     bool force_atomic, bool release_lock)
 {
-	bool unfreeze;
-
 	mutex_lock(&q->mq_freeze_lock);
 	if (force_atomic)
 		q->q_usage_counter.data->force_atomic = true;
@@ -221,16 +220,25 @@ bool __blk_mq_unfreeze_queue(struct request_queue *q, bool force_atomic)
 		percpu_ref_resurrect(&q->q_usage_counter);
 		wake_up_all(&q->mq_freeze_wq);
 	}
-	unfreeze = blk_unfreeze_check_owner(q);
+	/*
+	 * Release the lockdep maps before dropping mq_freeze_lock. Once the
+	 * lock is dropped, the freeze depth may already be zero and a new
+	 * freezer can overwrite ->mq_freeze_disk_dead and
+	 * ->mq_freeze_queue_dying, which decide what has to be released.
+	 */
+	if (blk_unfreeze_check_owner(q) && release_lock)
+		blk_unfreeze_release_lock(q);
 	mutex_unlock(&q->mq_freeze_lock);
+}
 
-	return unfreeze;
+void __blk_mq_unfreeze_queue(struct request_queue *q, bool force_atomic)
+{
+	blk_mq_do_unfreeze_queue(q, force_atomic, false);
 }
 
 void blk_mq_unfreeze_queue_nomemrestore(struct request_queue *q)
 {
-	if (__blk_mq_unfreeze_queue(q, false))
-		blk_unfreeze_release_lock(q);
+	blk_mq_do_unfreeze_queue(q, false, true);
 }
 EXPORT_SYMBOL_GPL(blk_mq_unfreeze_queue_nomemrestore);
 
@@ -1064,8 +1072,11 @@ bool blk_update_request(struct request *req, blk_status_t error,
 		struct bio *bio = req->bio;
 		unsigned bio_bytes = min(bio->bi_iter.bi_size, nr_bytes);
 
-		if (unlikely(error))
+		if (unlikely(error)) {
 			bio->bi_status = error;
+			if (bio_zone_write_plugging(bio))
+				blk_zone_write_plug_bio_failed(bio);
+		}
 
 		if (bio_bytes == bio->bi_iter.bi_size) {
 			req->bio = bio->bi_next;
@@ -1428,7 +1439,14 @@ void blk_mq_start_request(struct request *rq)
 	WARN_ON_ONCE(blk_mq_rq_state(rq) != MQ_RQ_IDLE);
 
 	blk_add_timer(rq);
-	WRITE_ONCE(rq->state, MQ_RQ_IN_FLIGHT);
+	/*
+	 * Order the rq->deadline store in blk_add_timer() before publishing
+	 * MQ_RQ_IN_FLIGHT. Pairs with smp_load_acquire() in
+	 * blk_mq_req_expired(), so that the timeout handler can never observe
+	 * MQ_RQ_IN_FLIGHT together with a stale (e.g. zeroed) deadline and
+	 * time out a request that was just started.
+	 */
+	smp_store_release(&rq->state, MQ_RQ_IN_FLIGHT);
 	rq->mq_hctx->tags->rqs[rq->tag] = rq;
 
 	if (blk_integrity_rq(rq) && req_op(rq) == REQ_OP_WRITE)
@@ -1726,7 +1744,8 @@ static bool blk_mq_req_expired(struct request *rq, struct blk_expired_data *expi
 {
 	unsigned long deadline;
 
-	if (blk_mq_rq_state(rq) != MQ_RQ_IN_FLIGHT)
+	/* Pairs with smp_store_release() in blk_mq_start_request(). */
+	if (smp_load_acquire(&rq->state) != MQ_RQ_IN_FLIGHT)
 		return false;
 	if (rq->rq_flags & RQF_TIMED_OUT)
 		return false;
@@ -2129,9 +2148,9 @@ static enum prep_dispatch blk_mq_prep_dispatch_rq(struct request *rq,
 	return PREP_DISPATCH_OK;
 }
 
-/* release all allocated budgets before calling to blk_mq_dispatch_rq_list */
-static void blk_mq_release_budgets(struct request_queue *q,
-		struct list_head *list)
+/* release the budgets and driver tags of requests that were not dispatched */
+static void blk_mq_release_budgets_and_tags(struct request_queue *q,
+					    struct list_head *list)
 {
 	struct request *rq;
 
@@ -2140,6 +2159,7 @@ static void blk_mq_release_budgets(struct request_queue *q,
 
 		if (budget_token >= 0)
 			blk_mq_put_dispatch_budget(q, budget_token);
+		blk_mq_put_driver_tag(rq);
 	}
 }
 
@@ -2229,11 +2249,12 @@ out:
 			blk_mq_is_shared_tags(hctx->flags));
 
 		/*
-		 * If the caller allocated budgets, free the budgets of the
-		 * requests that have not yet been passed to the block driver.
+		 * If the caller allocated budgets and driver tags, free those
+		 * of the requests that have not yet been passed to the block
+		 * driver. The refused request may need one of these tags.
 		 */
 		if (!get_budget)
-			blk_mq_release_budgets(q, list);
+			blk_mq_release_budgets_and_tags(q, list);
 
 		spin_lock(&hctx->lock);
 		list_splice_tail_init(list, &hctx->dispatch);
@@ -2507,9 +2528,10 @@ void blk_mq_delay_run_hw_queues(struct request_queue *q, unsigned long msecs)
 		 * If there is already a run_work pending, leave the
 		 * pending delay untouched. Otherwise, a hctx can stall
 		 * if another hctx is re-delaying the other's work
-		 * before the work executes.
+		 * before the work executes. A run without delay can't
+		 * extend a pending delay, so let it through.
 		 */
-		if (delayed_work_pending(&hctx->run_work))
+		if (msecs && delayed_work_pending(&hctx->run_work))
 			continue;
 		/*
 		 * Dispatch from this hctx either if there's no hctx preferred
@@ -5227,7 +5249,7 @@ static int blk_mq_elv_switch_none(struct request_queue *q,
 		 * taken above later.
 		 */
 		ctx->type = q->elevator->type;
-		elevator_set_none(q);
+		ctx->async_depth = elevator_set_none(q);
 	}
 	return 0;
 }

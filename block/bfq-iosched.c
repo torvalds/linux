@@ -470,7 +470,7 @@ void bfq_schedule_dispatch(struct bfq_data *bfqd)
 
 	if (bfqd->queued != 0) {
 		bfq_log(bfqd, "schedule dispatch");
-		blk_mq_run_hw_queues(bfqd->queue, true);
+		blk_mq_delay_run_hw_queues(bfqd->queue, 0);
 	}
 }
 
@@ -5244,40 +5244,20 @@ exit:
 }
 
 #ifdef CONFIG_BFQ_CGROUP_DEBUG
-static void bfq_update_dispatch_stats(struct request_queue *q,
+static void bfq_update_dispatch_stats(struct bfq_data *bfqd,
 				      struct request *rq,
 				      struct bfq_queue *in_serv_queue,
 				      bool idle_timer_disabled)
 {
 	struct bfq_queue *bfqq = rq ? RQ_BFQQ(rq) : NULL;
 
+	lockdep_assert_held(&bfqd->lock);
+
 	if (!idle_timer_disabled && !bfqq)
 		return;
 
-	/*
-	 * rq and bfqq are guaranteed to exist until this function
-	 * ends, for the following reasons. First, rq can be
-	 * dispatched to the device, and then can be completed and
-	 * freed, only after this function ends. Second, rq cannot be
-	 * merged (and thus freed because of a merge) any longer,
-	 * because it has already started. Thus rq cannot be freed
-	 * before this function ends, and, since rq has a reference to
-	 * bfqq, the same guarantee holds for bfqq too.
-	 *
-	 * In addition, the following queue lock guarantees that
-	 * bfqq_group(bfqq) exists as well.
-	 */
-	spin_lock_irq(&q->queue_lock);
+	/* bfqd->lock protects the group association and timing state used here. */
 	if (idle_timer_disabled)
-		/*
-		 * Since the idle timer has been disabled,
-		 * in_serv_queue contained some request when
-		 * __bfq_dispatch_request was invoked above, which
-		 * implies that rq was picked exactly from
-		 * in_serv_queue. Thus in_serv_queue == bfqq, and is
-		 * therefore guaranteed to exist because of the above
-		 * arguments.
-		 */
 		bfqg_stats_update_idle_time(bfqq_group(in_serv_queue));
 	if (bfqq) {
 		struct bfq_group *bfqg = bfqq_group(bfqq);
@@ -5286,10 +5266,9 @@ static void bfq_update_dispatch_stats(struct request_queue *q,
 		bfqg_stats_set_start_empty_time(bfqg);
 		bfqg_stats_update_io_remove(bfqg, rq->cmd_flags);
 	}
-	spin_unlock_irq(&q->queue_lock);
 }
 #else
-static inline void bfq_update_dispatch_stats(struct request_queue *q,
+static inline void bfq_update_dispatch_stats(struct bfq_data *bfqd,
 					     struct request *rq,
 					     struct bfq_queue *in_serv_queue,
 					     bool idle_timer_disabled) {}
@@ -5313,10 +5292,10 @@ static struct request *bfq_dispatch_request(struct blk_mq_hw_ctx *hctx)
 			waiting_rq && !bfq_bfqq_wait_request(in_serv_queue);
 	}
 
+	bfq_update_dispatch_stats(bfqd, rq,
+				  idle_timer_disabled ? in_serv_queue : NULL,
+				  idle_timer_disabled);
 	spin_unlock_irq(&bfqd->lock);
-	bfq_update_dispatch_stats(hctx->queue, rq,
-			idle_timer_disabled ? in_serv_queue : NULL,
-				idle_timer_disabled);
 
 	return rq;
 }
@@ -6201,32 +6180,23 @@ static bool __bfq_insert_request(struct bfq_data *bfqd, struct request *rq)
 }
 
 #ifdef CONFIG_BFQ_CGROUP_DEBUG
-static void bfq_update_insert_stats(struct request_queue *q,
+static void bfq_update_insert_stats(struct bfq_data *bfqd,
 				    struct bfq_queue *bfqq,
 				    bool idle_timer_disabled,
 				    blk_opf_t cmd_flags)
 {
+	lockdep_assert_held(&bfqd->lock);
+
 	if (!bfqq)
 		return;
 
-	/*
-	 * bfqq still exists, because it can disappear only after
-	 * either it is merged with another queue, or the process it
-	 * is associated with exits. But both actions must be taken by
-	 * the same process currently executing this flow of
-	 * instructions.
-	 *
-	 * In addition, the following queue lock guarantees that
-	 * bfqq_group(bfqq) exists as well.
-	 */
-	spin_lock_irq(&q->queue_lock);
+	/* bfqd->lock protects the group association and timing state used here. */
 	bfqg_stats_update_io_add(bfqq_group(bfqq), bfqq, cmd_flags);
 	if (idle_timer_disabled)
 		bfqg_stats_update_idle_time(bfqq_group(bfqq));
-	spin_unlock_irq(&q->queue_lock);
 }
 #else
-static inline void bfq_update_insert_stats(struct request_queue *q,
+static inline void bfq_update_insert_stats(struct bfq_data *bfqd,
 					   struct bfq_queue *bfqq,
 					   bool idle_timer_disabled,
 					   blk_opf_t cmd_flags) {}
@@ -6241,7 +6211,6 @@ static void bfq_insert_request(struct blk_mq_hw_ctx *hctx, struct request *rq,
 	struct bfq_data *bfqd = q->elevator->elevator_data;
 	struct bfq_queue *bfqq;
 	bool idle_timer_disabled = false;
-	blk_opf_t cmd_flags;
 	LIST_HEAD(free);
 
 #ifdef CONFIG_BFQ_GROUP_IOSCHED
@@ -6278,16 +6247,9 @@ static void bfq_insert_request(struct blk_mq_hw_ctx *hctx, struct request *rq,
 		}
 	}
 
-	/*
-	 * Cache cmd_flags before releasing scheduler lock, because rq
-	 * may disappear afterwards (for example, because of a request
-	 * merge).
-	 */
-	cmd_flags = rq->cmd_flags;
+	bfq_update_insert_stats(bfqd, bfqq, idle_timer_disabled,
+				rq->cmd_flags);
 	spin_unlock_irq(&bfqd->lock);
-
-	bfq_update_insert_stats(q, bfqq, idle_timer_disabled,
-				cmd_flags);
 }
 
 static void bfq_insert_requests(struct blk_mq_hw_ctx *hctx,

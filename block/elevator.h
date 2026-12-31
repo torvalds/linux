@@ -54,6 +54,8 @@ struct elv_change_ctx {
 	struct elevator_type *type;
 	/* store elevator resources */
 	struct elevator_resources res;
+	/* async_depth to restore after an nr_hw_queues update */
+	unsigned int async_depth;
 };
 
 struct elevator_mq_ops {
