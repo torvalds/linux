@@ -2625,14 +2625,27 @@ static void unbind_op_commit(struct xe_vm *vm, struct xe_vma *vma,
 			     struct dma_fence **fences, int fence_count,
 			     enum dma_resv_usage usage, u8 tile_mask)
 {
+	bool was_present = vma->tile_present & tile_mask;
+
 	xe_assert(vm->xe, !xe_vma_is_cpu_addr_mirror(vma));
 
-	vma_add_fences(vma, fences, fence_count, usage);
+	/*
+	 * Nothing was unbound from the BO of a VMA that isn't bound on any of
+	 * these tiles, and unbind_op_prepare() reserved no fence slots for it.
+	 */
+	if (was_present)
+		vma_add_fences(vma, fences, fence_count, usage);
 
 	vma->tile_present &= ~tile_mask;
 	if (!vma->tile_present) {
 		list_del_init(&vma->combined_links.rebind);
-		if (xe_vma_is_userptr(vma)) {
+		/*
+		 * If the VMA wasn't bound on any of these tiles,
+		 * unbind_op_prepare() skipped it and the svm notifier_lock may
+		 * not be held. A userptr that isn't bound has nothing to
+		 * remove here.
+		 */
+		if (was_present && xe_vma_is_userptr(vma)) {
 			xe_svm_assert_held_read_or_inject_write(vm);
 
 			spin_lock(&vm->userptr.invalidated_lock);

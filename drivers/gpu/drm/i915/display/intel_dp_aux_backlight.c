@@ -256,9 +256,6 @@ intel_dp_aux_write_content_luminance(struct intel_connector *connector,
 	int ret;
 	u8 buf[4];
 
-	if (!intel_dp_has_gamut_metadata_dip(connector->encoder))
-		return;
-
 	buf[0] = hdr_metadata->hdmi_metadata_type1.max_cll & 0xFF;
 	buf[1] = (hdr_metadata->hdmi_metadata_type1.max_cll & 0xFF00) >> 8;
 	buf[2] = hdr_metadata->hdmi_metadata_type1.max_fall & 0xFF;
@@ -697,6 +694,12 @@ static const struct intel_panel_bl_funcs intel_dp_hdr_bl_funcs = {
 	.set = intel_dp_aux_hdr_set_backlight,
 	.get = intel_dp_aux_hdr_get_backlight,
 };
+
+bool intel_dp_aux_is_hdr_backlight(const struct intel_connector *connector)
+{
+	return connector->panel.backlight.present &&
+	       connector->panel.backlight.funcs == &intel_dp_hdr_bl_funcs;
+}
 
 static const struct intel_panel_bl_funcs intel_dp_vesa_bl_funcs = {
 	.setup = intel_dp_aux_vesa_setup_backlight,

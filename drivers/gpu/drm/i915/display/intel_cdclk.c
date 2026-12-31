@@ -1020,11 +1020,19 @@ static void skl_dpll0_update(struct intel_display *display,
 	val = intel_de_read(display, DPLL_CTRL1);
 
 	if (drm_WARN_ON(display->drm,
-			(val & (DPLL_CTRL1_HDMI_MODE(SKL_DPLL0) |
-				DPLL_CTRL1_SSC(SKL_DPLL0) |
-				DPLL_CTRL1_OVERRIDE(SKL_DPLL0))) !=
-			DPLL_CTRL1_OVERRIDE(SKL_DPLL0)))
+			val & (DPLL_CTRL1_HDMI_MODE(SKL_DPLL0) |
+			       DPLL_CTRL1_SSC(SKL_DPLL0))))
 		return;
+
+	/*
+	 * On most (all?) systems DPLL0 gets enabled without
+	 * DPLL_CTRL1_OVERRIDE being set during S3 resume.
+	 * Don't WARN about a DPLL_CTRL1_OVERRIDE mismatch.
+	 */
+	if ((val & DPLL_CTRL1_OVERRIDE(SKL_DPLL0)) == 0) {
+		drm_dbg_kms(display->drm, "DPLL0 override bit not set\n");
+		return;
+	}
 
 	switch (val & DPLL_CTRL1_LINK_RATE_MASK(SKL_DPLL0)) {
 	case DPLL_CTRL1_LINK_RATE(DPLL_CTRL1_LINK_RATE_810, SKL_DPLL0):

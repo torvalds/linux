@@ -175,7 +175,11 @@ static void xe_rpm_lockmap_release(const struct xe_device *xe)
  */
 bool xe_pm_needs_bo_evict(struct xe_device *xe, bool hibernate)
 {
-	return IS_DGFX(xe) || hibernate;
+	/*
+	 * A VF loses its GuC CCS save/restore contexts on suspend, so the
+	 * flat CCS state would be lost if the VM were migrated meanwhile.
+	 */
+	return IS_DGFX(xe) || hibernate || IS_SRIOV_VF(xe);
 }
 
 /**

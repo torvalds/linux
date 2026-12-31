@@ -2097,6 +2097,8 @@ static void xe_ttm_bo_destroy(struct ttm_buffer_object *ttm_bo)
 {
 	struct xe_bo *bo = ttm_to_xe_bo(ttm_bo);
 	struct xe_device *xe = ttm_to_xe_device(ttm_bo->bdev);
+	struct xe_bo *parent = bo->parent_obj;
+	struct xe_vm *vm = NULL;
 	struct xe_tile *tile;
 	u8 id;
 
@@ -2118,10 +2120,7 @@ static void xe_ttm_bo_destroy(struct ttm_buffer_object *ttm_bo)
 #endif
 
 	if (bo->vm && (xe_bo_is_user(bo) || bo->flags & XE_BO_FLAG_PAGETABLE))
-		xe_vm_put(bo->vm);
-
-	if (bo->parent_obj)
-		xe_bo_put(bo->parent_obj);
+		vm = bo->vm;
 
 	mutex_lock(&xe->mem_access.vram_userfault.lock);
 	if (!list_empty(&bo->vram_userfault_link))
@@ -2129,6 +2128,12 @@ static void xe_ttm_bo_destroy(struct ttm_buffer_object *ttm_bo)
 	mutex_unlock(&xe->mem_access.vram_userfault.lock);
 
 	kfree(bo);
+
+	/* Either put may lead to the last device put, so don't use @xe after */
+	if (parent)
+		xe_bo_put(parent);
+	if (vm)
+		xe_vm_put(vm);
 }
 
 static void xe_gem_object_free(struct drm_gem_object *obj)
@@ -3473,6 +3478,23 @@ int xe_bo_pin(struct xe_bo *bo, struct drm_exec *exec)
 	return 0;
 }
 
+static void xe_bo_mark_vram_restore(struct xe_bo *bo)
+{
+	struct drm_gpuvm_bo *vm_bo;
+
+	xe_bo_assert_held(bo);
+
+	if (bo->sticky_tt || xe_bo_is_pinned(bo) ||
+	    !(bo->flags & XE_BO_FLAG_VRAM_MASK) ||
+	    !bo->ttm.resource || !xe_bo_is_mem_type(bo, XE_PL_TT))
+		return;
+
+	drm_gem_for_each_gpuvm_bo(vm_bo, &bo->ttm.base) {
+		if (!xe_vm_in_fault_mode(gpuvm_to_vm(vm_bo->vm)))
+			drm_gpuvm_bo_evict(vm_bo, true);
+	}
+}
+
 /**
  * xe_bo_unpin_external - unpin an external BO
  * @bo: buffer object to be unpinned
@@ -3492,6 +3514,7 @@ void xe_bo_unpin_external(struct xe_bo *bo)
 	xe_assert(xe, xe_bo_is_user(bo));
 
 	xe_bo_unpin_account(bo);
+	xe_bo_mark_vram_restore(bo);
 
 	/*
 	 * FIXME: If we always use the reserve / unreserve functions for locking
@@ -3524,6 +3547,32 @@ void xe_bo_unpin(struct xe_bo *bo)
 	xe_bo_unpin_account(bo);
 }
 
+static void xe_bo_sticky_tt_placement(struct xe_bo *bo,
+				      struct ttm_place *places,
+				      struct ttm_placement *placement)
+{
+	unsigned int i, c = 0;
+
+	places[c++] = (struct ttm_place){
+		.mem_type = XE_PL_TT,
+	};
+
+	for (i = 0; i < bo->placement.num_placement; i++) {
+		if (bo->placements[i].mem_type == XE_PL_TT)
+			continue;
+
+		xe_assert(xe_bo_device(bo), c < XE_BO_MAX_PLACEMENTS);
+		places[c] = bo->placements[i];
+		places[c].flags |= TTM_PL_FLAG_FALLBACK;
+		c++;
+	}
+
+	*placement = (struct ttm_placement){
+		.num_placement = c,
+		.placement = places,
+	};
+}
+
 /**
  * xe_bo_validate() - Make sure the bo is in an allowed placement
  * @bo: The bo,
@@ -3549,10 +3598,18 @@ int xe_bo_validate(struct xe_bo *bo, struct xe_vm *vm, bool allow_res_evict,
 		.no_wait_gpu = false,
 		.gfp_retry_mayfail = true,
 	};
+	struct ttm_place sticky_places[XE_BO_MAX_PLACEMENTS];
+	struct ttm_placement sticky_placement;
+	struct ttm_placement *placement = &bo->placement;
 	int ret;
 
 	if (xe_bo_is_pinned(bo))
 		return 0;
+
+	if (bo->sticky_tt) {
+		xe_bo_sticky_tt_placement(bo, sticky_places, &sticky_placement);
+		placement = &sticky_placement;
+	}
 
 	if (vm) {
 		lockdep_assert_held(&vm->lock);
@@ -3565,7 +3622,9 @@ int xe_bo_validate(struct xe_bo *bo, struct xe_vm *vm, bool allow_res_evict,
 	xe_vm_set_validating(vm, allow_res_evict);
 	trace_xe_bo_validate(bo);
 	xe_validation_assert_exec(xe_bo_device(bo), exec, &bo->ttm.base);
-	ret = ttm_bo_validate(&bo->ttm, &bo->placement, &ctx);
+	ret = ttm_bo_validate(&bo->ttm, placement, &ctx);
+	if (!ret && bo->sticky_tt && !xe_bo_is_mem_type(bo, XE_PL_TT))
+		xe_bo_reset_sticky_placement(bo, bo->sticky_tt);
 	xe_vm_clear_validating(vm, allow_res_evict);
 
 	return ret;
@@ -4116,9 +4175,13 @@ int xe_bo_migrate(struct xe_bo *bo, u32 mem_type, struct ttm_operation_ctx *tctx
 	};
 	struct ttm_placement placement;
 	struct ttm_place requested;
+	int ret;
 
 	xe_bo_assert_held(bo);
 	tctx = tctx ? tctx : &ctx;
+
+	if (bo->ttm.type != ttm_bo_type_sg && !xe_bo_can_migrate(bo, mem_type))
+		return -EINVAL;
 
 	if (bo->ttm.resource->mem_type == mem_type)
 		return 0;
@@ -4126,7 +4189,7 @@ int xe_bo_migrate(struct xe_bo *bo, u32 mem_type, struct ttm_operation_ctx *tctx
 	if (xe_bo_is_pinned(bo))
 		return -EBUSY;
 
-	if (!xe_bo_can_migrate(bo, mem_type))
+	if (bo->ttm.type == ttm_bo_type_sg)
 		return -EINVAL;
 
 	xe_place_from_ttm_type(mem_type, &requested);
@@ -4147,7 +4210,62 @@ int xe_bo_migrate(struct xe_bo *bo, u32 mem_type, struct ttm_operation_ctx *tctx
 
 	if (!tctx->no_wait_gpu)
 		xe_validation_assert_exec(xe_bo_device(bo), exec, &bo->ttm.base);
-	return ttm_bo_validate(&bo->ttm, &placement, tctx);
+	ret = ttm_bo_validate(&bo->ttm, &placement, tctx);
+	if (!ret && mem_type != XE_PL_TT)
+		xe_bo_reset_sticky_placement(bo, bo->sticky_tt);
+	return ret;
+}
+
+/**
+ * xe_bo_migrate_tt_sticky - Migrate an object to TT and record its placement as sticky
+ * @bo: The buffer object to migrate.
+ * @mask: Bitmask of XE_BO_STICKY_TT_* flags identifying the sticky owner(s).
+ * @tctx: The ttm_operation_ctx to use for migration, or NULL for default.
+ * @exec: The drm_exec transaction to use for exhaustive eviction.
+ *
+ * Like xe_bo_migrate() to XE_PL_TT, but on success records @mask in
+ * @bo->sticky_tt so that subsequent validations try to keep the object in TT
+ * instead of falling back to the default placement. The stickiness is removed
+ * if validation falls back to the default placement (e.g. under memory
+ * pressure), on any migration to a non-TT placement, or once all recorded bits
+ * are cleared via xe_bo_reset_sticky_placement().
+ *
+ * Return: 0 on success. Negative error code on failure.
+ */
+int xe_bo_migrate_tt_sticky(struct xe_bo *bo, u8 mask,
+			    struct ttm_operation_ctx *tctx,
+			    struct drm_exec *exec)
+{
+	int ret;
+
+	xe_assert(xe_bo_device(bo), mask);
+
+	ret = xe_bo_migrate(bo, XE_PL_TT, tctx, exec);
+	if (!ret && (bo->flags & XE_BO_FLAG_VRAM_MASK))
+		bo->sticky_tt |= mask;
+	return ret;
+}
+
+/**
+ * xe_bo_reset_sticky_placement - Reset sticky placement bits for an object
+ * @bo: The buffer object whose sticky placement bits should be cleared.
+ * @mask: Bitmask of XE_BO_STICKY_TT_* flags to clear.
+ *
+ * Clear @mask from any sticky placement bits recorded by
+ * xe_bo_migrate_tt_sticky(). Once all sticky bits are cleared, subsequent
+ * validations return to the default placement; if the object is currently
+ * unpinned in XE_PL_TT, mark non-fault-mode GPUVM bindings evicted so the next
+ * submission revalidates it back to its preferred placement.
+ */
+void xe_bo_reset_sticky_placement(struct xe_bo *bo, u8 mask)
+{
+	xe_bo_assert_held(bo);
+
+	if (!bo->sticky_tt)
+		return;
+
+	bo->sticky_tt &= ~mask;
+	xe_bo_mark_vram_restore(bo);
 }
 
 /**
