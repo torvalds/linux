@@ -24,6 +24,7 @@ properties:
   compatible:
     items:
       - enum:
+          - qcom,camano-ipcc
           - qcom,eliza-ipcc
           - qcom,glymur-ipcc
           - qcom,hawi-ipcc

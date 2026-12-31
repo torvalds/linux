@@ -813,7 +813,7 @@ static void mhu_frame_cleanup_actions(void *data)
 static int mhuv3_frame_init(struct mhuv3 *mhu, void __iomem *regs)
 {
 	struct device *dev = mhu->mbox.dev;
-	int i;
+	int ret, i;
 
 	mhu->ctrl = regs;
 	mhu->frame = readl_relaxed_bitmask(&mhu->ctrl->blk_id, id);
@@ -838,7 +838,10 @@ static int mhuv3_frame_init(struct mhuv3 *mhu, void __iomem *regs)
 	/* Request the PBX/MBX to remain operational */
 	if (mhu->auto_op_full) {
 		writel_relaxed_bitmask(0x1, &mhu->ctrl->x_ctrl, op_req);
-		devm_add_action_or_reset(dev, mhu_frame_cleanup_actions, mhu);
+		ret = devm_add_action_or_reset(dev, mhu_frame_cleanup_actions,
+					       mhu);
+		if (ret)
+			return ret;
 	}
 
 	dev_dbg(dev,

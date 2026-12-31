@@ -126,6 +126,7 @@ struct zynqmp_ipi_mbox {
  * @method:               IPI SMC or HVC is going to be used
  * @local_id:             local IPI agent ID
  * @virq_sgi:             IRQ number mapped to SGI
+ * @hp_state:             CPU hotplug state for SGI callbacks
  * @num_mboxes:           number of mailboxes of this IPI agent
  * @ipi_mboxes:           IPI mailboxes of this IPI agent
  */
@@ -136,6 +137,7 @@ struct zynqmp_ipi_pdata {
 	unsigned int method;
 	u32 local_id;
 	int virq_sgi;
+	enum cpuhp_state hp_state;
 	int num_mboxes;
 	struct zynqmp_ipi_mbox ipi_mboxes[] __counted_by(num_mboxes);
 };
@@ -696,6 +698,7 @@ static int versal_ipi_setup(struct zynqmp_ipi_mbox *ipi_mbox,
 	mdev = &ipi_mbox->dev;
 
 	host_idx = zynqmp_ipi_mbox_get_buf_res(parent_node, "msg", &host_res);
+	of_node_put(parent_node);
 	remote_idx = zynqmp_ipi_mbox_get_buf_res(node, "msg", &remote_res);
 
 	/*
@@ -797,15 +800,6 @@ static int xlnx_mbox_cpuhp_down(unsigned int cpu)
 	return 0;
 }
 
-static void xlnx_disable_percpu_irq(void *data)
-{
-	struct zynqmp_ipi_pdata *pdata;
-
-	pdata = *this_cpu_ptr(&per_cpu_pdata);
-
-	disable_percpu_irq(pdata->virq_sgi);
-}
-
 static int xlnx_mbox_init_sgi(struct platform_device *pdev,
 			      int sgi_num,
 			      struct zynqmp_ipi_pdata *pdata)
@@ -857,27 +851,33 @@ static int xlnx_mbox_init_sgi(struct platform_device *pdev,
 	WARN_ON(ret);
 	if (ret) {
 		irq_dispose_mapping(pdata->virq_sgi);
+		pdata->virq_sgi = 0;
 		return ret;
 	}
 
 	irq_set_status_flags(pdata->virq_sgi, IRQ_PER_CPU);
 
 	/* Setup function for the CPU hot-plug cases */
-	cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "mailbox/sgi:starting",
-			  xlnx_mbox_cpuhp_start, xlnx_mbox_cpuhp_down);
+	pdata->hp_state = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN,
+					    "mailbox/sgi:starting",
+					    xlnx_mbox_cpuhp_start,
+					    xlnx_mbox_cpuhp_down);
+	if (pdata->hp_state < 0)
+		return pdata->hp_state;
 
-	return ret;
+	return 0;
 }
 
 static void xlnx_mbox_cleanup_sgi(struct zynqmp_ipi_pdata *pdata)
 {
-	cpuhp_remove_state(CPUHP_AP_ONLINE_DYN);
+	if (pdata->hp_state >= CPUHP_AP_ONLINE_DYN)
+		cpuhp_remove_state(pdata->hp_state);
 
-	on_each_cpu(xlnx_disable_percpu_irq, NULL, 1);
-
-	irq_clear_status_flags(pdata->virq_sgi, IRQ_PER_CPU);
-	free_percpu_irq(pdata->virq_sgi, &per_cpu_pdata);
-	irq_dispose_mapping(pdata->virq_sgi);
+	if (pdata->virq_sgi) {
+		irq_clear_status_flags(pdata->virq_sgi, IRQ_PER_CPU);
+		free_percpu_irq(pdata->virq_sgi, &per_cpu_pdata);
+		irq_dispose_mapping(pdata->virq_sgi);
+	}
 }
 
 /**
@@ -1021,18 +1021,7 @@ static struct platform_driver zynqmp_ipi_driver = {
 		   .of_match_table = of_match_ptr(zynqmp_ipi_of_match),
 	},
 };
-
-static int __init zynqmp_ipi_init(void)
-{
-	return platform_driver_register(&zynqmp_ipi_driver);
-}
-subsys_initcall(zynqmp_ipi_init);
-
-static void __exit zynqmp_ipi_exit(void)
-{
-	platform_driver_unregister(&zynqmp_ipi_driver);
-}
-module_exit(zynqmp_ipi_exit);
+subsys_platform_driver(zynqmp_ipi_driver);
 
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("Xilinx ZynqMP IPI Mailbox driver");
