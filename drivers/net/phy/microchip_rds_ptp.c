@@ -351,14 +351,13 @@ static bool mchp_rds_ptp_get_sig_rx(struct sk_buff *skb, u16 *sig)
 
 	skb_push(skb, ETH_HLEN);
 	type = ptp_classify_raw(skb);
+	skb_pull_inline(skb, ETH_HLEN);
 	if (type == PTP_CLASS_NONE)
 		return false;
 
 	ptp_header = ptp_parse_header(skb, type);
 	if (!ptp_header)
 		return false;
-
-	skb_pull_inline(skb, ETH_HLEN);
 
 	*sig = (__force u16)(ntohs(ptp_header->sequence_id));
 
@@ -416,15 +415,11 @@ static void mchp_rds_ptp_match_rx_ts(struct mchp_rds_ptp_clock *clock,
 }
 
 static void mchp_rds_ptp_match_rx_skb(struct mchp_rds_ptp_clock *clock,
-				      struct sk_buff *skb)
+				      struct sk_buff *skb, u16 skb_sig)
 {
 	struct mchp_rds_ptp_rx_ts *rx_ts, *tmp, *rx_ts_var = NULL;
 	struct skb_shared_hwtstamps *shhwtstamps;
 	unsigned long flags;
-	u16 skb_sig;
-
-	if (!mchp_rds_ptp_get_sig_rx(skb, &skb_sig))
-		return;
 
 	/* Iterate over all RX timestamps and match it with the received skbs */
 	spin_lock_irqsave(&clock->rx_ts_lock, flags);
@@ -456,6 +451,7 @@ static bool mchp_rds_ptp_rxtstamp(struct mii_timestamper *mii_ts,
 	struct mchp_rds_ptp_clock *clock = container_of(mii_ts,
 						      struct mchp_rds_ptp_clock,
 						      mii_ts);
+	u16 skb_sig;
 
 	if (clock->rx_filter == HWTSTAMP_FILTER_NONE ||
 	    type == PTP_CLASS_NONE)
@@ -464,13 +460,16 @@ static bool mchp_rds_ptp_rxtstamp(struct mii_timestamper *mii_ts,
 	if ((type & clock->version) == 0 || (type & clock->layer) == 0)
 		return false;
 
+	if (!mchp_rds_ptp_get_sig_rx(skb, &skb_sig))
+		return false;
+
 	/* Here if match occurs skb is sent to application, If not skb is added
 	 * to queue and sending skb to application will get handled when
 	 * interrupt occurs i.e., it get handles in interrupt handler. By
 	 * any means skb will reach the application so we should not return
 	 * false here if skb doesn't matches.
 	 */
-	mchp_rds_ptp_match_rx_skb(clock, skb);
+	mchp_rds_ptp_match_rx_skb(clock, skb, skb_sig);
 
 	return true;
 }

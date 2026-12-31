@@ -3169,6 +3169,16 @@ union bpf_attr {
  *		removed from the packet. This handles cases where all tunnel
  *		layers have been decapsulated.
  *
+ *		SKB_GSO_TCP_FIXEDID_OUTER describes the outer IPv4 header.
+ *		**BPF_F_ADJ_ROOM_DECAP_L4_GRE**,
+ *		**BPF_F_ADJ_ROOM_DECAP_L4_UDP**,
+ *		**BPF_F_ADJ_ROOM_DECAP_IPXIP4** and
+ *		**BPF_F_ADJ_ROOM_DECAP_IPXIP6** clear it with
+ *		**BPF_ADJ_ROOM_MAC**, which removes that header.
+ *		**BPF_ADJ_ROOM_NET** keeps it, and once skb->encapsulation is
+ *		cleared it moves to SKB_GSO_TCP_FIXEDID, which then describes
+ *		the outer header.
+ *
  * 		A call to this helper is susceptible to change the underlying
  * 		packet buffer. Therefore, at load time, all checks on pointers
  * 		previously done by the verifier are invalidated and must be

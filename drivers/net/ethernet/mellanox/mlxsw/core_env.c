@@ -101,14 +101,17 @@ static int mlxsw_env_validate_module_type(struct mlxsw_core *core,
 
 static int
 mlxsw_env_validate_cable_ident(struct mlxsw_core *core, u8 slot_index, int id,
-			       bool *qsfp, bool *cmis)
+			       bool *qsfp, bool *cmis, bool locked)
 {
 	char mcia_pl[MLXSW_REG_MCIA_LEN];
 	char *eeprom_tmp;
 	u8 ident;
 	int err;
 
-	err = mlxsw_env_validate_module_type(core, slot_index, id);
+	if (locked)
+		err = __mlxsw_env_validate_module_type(core, slot_index, id);
+	else
+		err = mlxsw_env_validate_module_type(core, slot_index, id);
 	if (err)
 		return err;
 
@@ -204,9 +207,10 @@ mlxsw_env_query_module_eeprom(struct mlxsw_core *mlxsw_core, u8 slot_index,
 	return 0;
 }
 
-int
-mlxsw_env_module_temp_thresholds_get(struct mlxsw_core *core, u8 slot_index,
-				     int module, int off, int *temp)
+static int
+__mlxsw_env_module_temp_thresholds_get(struct mlxsw_core *core, u8 slot_index,
+				       int module, int off, int *temp,
+				       bool locked)
 {
 	unsigned int module_temp, module_crit, module_emerg;
 	union {
@@ -252,7 +256,7 @@ mlxsw_env_module_temp_thresholds_get(struct mlxsw_core *core, u8 slot_index,
 
 	/* Validate module identifier value. */
 	err = mlxsw_env_validate_cable_ident(core, slot_index, module, &qsfp,
-					     &cmis);
+					     &cmis, locked);
 	if (err)
 		return err;
 
@@ -284,6 +288,14 @@ mlxsw_env_module_temp_thresholds_get(struct mlxsw_core *core, u8 slot_index,
 	*temp = temp_thresh.temp * 1000;
 
 	return 0;
+}
+
+int
+mlxsw_env_module_temp_thresholds_get(struct mlxsw_core *core, u8 slot_index,
+				     int module, int off, int *temp)
+{
+	return __mlxsw_env_module_temp_thresholds_get(core, slot_index, module,
+						      off, temp, false);
 }
 
 int mlxsw_env_get_module_info(struct net_device *netdev,
@@ -404,7 +416,7 @@ int mlxsw_env_get_module_eeprom(struct net_device *netdev,
 	memset(data, 0, ee->len);
 	/* Validate module identifier value. */
 	err = mlxsw_env_validate_cable_ident(mlxsw_core, slot_index, module,
-					     &qsfp, &cmis);
+					     &qsfp, &cmis, false);
 	if (err)
 		return err;
 
@@ -854,7 +866,7 @@ static int mlxsw_env_module_has_temp_sensor(struct mlxsw_core *mlxsw_core,
 
 static int
 mlxsw_env_temp_event_set(struct mlxsw_core *mlxsw_core, u8 slot_index,
-			 u16 sensor_index, bool enable)
+			 u16 sensor_index, bool enable, bool locked)
 {
 	char mtmp_pl[MLXSW_REG_MTMP_LEN] = {0};
 	enum mlxsw_reg_mtmp_tee tee;
@@ -867,12 +879,13 @@ mlxsw_env_temp_event_set(struct mlxsw_core *mlxsw_core, u8 slot_index,
 		return err;
 
 	if (enable) {
-		err = mlxsw_env_module_temp_thresholds_get(mlxsw_core,
-							   slot_index,
-							   sensor_index -
-							   MLXSW_REG_MTMP_MODULE_INDEX_MIN,
-							   SFP_TEMP_HIGH_WARN,
-							   &threshold_hi);
+		err = __mlxsw_env_module_temp_thresholds_get(mlxsw_core,
+							     slot_index,
+							     sensor_index -
+							     MLXSW_REG_MTMP_MODULE_INDEX_MIN,
+							     SFP_TEMP_HIGH_WARN,
+							     &threshold_hi,
+							     locked);
 		/* In case it is not possible to query the module's threshold,
 		 * use the default value.
 		 */
@@ -896,7 +909,7 @@ mlxsw_env_temp_event_set(struct mlxsw_core *mlxsw_core, u8 slot_index,
 }
 
 static int mlxsw_env_module_temp_event_enable(struct mlxsw_core *mlxsw_core,
-					      u8 slot_index)
+					      u8 slot_index, bool locked)
 {
 	struct mlxsw_env *mlxsw_env = mlxsw_core_env(mlxsw_core);
 	int i, err, sensor_index;
@@ -913,7 +926,7 @@ static int mlxsw_env_module_temp_event_enable(struct mlxsw_core *mlxsw_core,
 
 		sensor_index = i + MLXSW_REG_MTMP_MODULE_INDEX_MIN;
 		err = mlxsw_env_temp_event_set(mlxsw_core, slot_index,
-					       sensor_index, true);
+					       sensor_index, true, locked);
 		if (err)
 			return err;
 	}
@@ -1056,7 +1069,7 @@ static void mlxsw_env_pmpe_event_work(struct work_struct *work)
 
 	sensor_index = event->module + MLXSW_REG_MTMP_MODULE_INDEX_MIN;
 	mlxsw_env_temp_event_set(mlxsw_env->core, event->slot_index,
-				 sensor_index, true);
+				 sensor_index, true, false);
 
 out:
 	kfree(event);
@@ -1276,7 +1289,8 @@ static void mlxsw_env_line_cards_free(struct mlxsw_env *env)
 }
 
 static int
-mlxsw_env_module_event_enable(struct mlxsw_env *mlxsw_env, u8 slot_index)
+mlxsw_env_module_event_enable(struct mlxsw_env *mlxsw_env, u8 slot_index,
+			      bool locked)
 {
 	int err;
 
@@ -1285,7 +1299,8 @@ mlxsw_env_module_event_enable(struct mlxsw_env *mlxsw_env, u8 slot_index)
 	if (err)
 		return err;
 
-	err = mlxsw_env_module_temp_event_enable(mlxsw_env->core, slot_index);
+	err = mlxsw_env_module_temp_event_enable(mlxsw_env->core, slot_index,
+						 locked);
 	if (err)
 		return err;
 
@@ -1364,7 +1379,7 @@ mlxsw_env_got_active(struct mlxsw_core *mlxsw_core, u8 slot_index, void *priv)
 			       &mlxsw_env->line_cards[slot_index]->module_count,
 			       NULL);
 
-	err = mlxsw_env_module_event_enable(mlxsw_env, slot_index);
+	err = mlxsw_env_module_event_enable(mlxsw_env, slot_index, true);
 	if (err) {
 		dev_err(mlxsw_env->bus_info->dev, "Failed to enable port module events for line card in slot %d\n",
 			slot_index);
@@ -1488,7 +1503,7 @@ int mlxsw_env_init(struct mlxsw_core *mlxsw_core,
 	 * configured only after line card is activated. Before that, access to
 	 * modules on line cards is not allowed.
 	 */
-	err = mlxsw_env_module_event_enable(env, 0);
+	err = mlxsw_env_module_event_enable(env, 0, false);
 	if (err)
 		goto err_mlxsw_env_module_event_enable;
 

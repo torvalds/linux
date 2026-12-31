@@ -54,6 +54,7 @@
 #include <linux/reset.h>
 #include <linux/of_mdio.h>
 #include "dwmac1000.h"
+#include "dwmac4_descs.h"
 #include "dwxgmac2.h"
 #include "hwif.h"
 
@@ -4188,13 +4189,25 @@ stmmac_setup_dma_desc(struct stmmac_priv *priv, unsigned int mtu)
 
 	len = mtu + ETH_HLEN + 2 * VLAN_HLEN + ETH_FCS_LEN;
 
-	/* Returns 0 or BUF_SIZE_16KiB if len > 8KiB and dwmac4 or ring mode */
-	bfsize = stmmac_set_16kib_bfsize(priv, len);
-	if (bfsize < 0)
-		bfsize = 0;
+	if (!dwmac_is_xmac(priv->plat->core_type) && !priv->plat->enh_desc) {
+		bfsize = len > DEFAULT_BUFSIZE ? NDESC_RX_BUF_MAX :
+						 DEFAULT_BUFSIZE;
+	} else {
+		/* Returns 0 or BUF_SIZE_16KiB if len > 8KiB and dwmac4 or ring mode */
+		bfsize = stmmac_set_16kib_bfsize(priv, len);
+		if (bfsize < 0)
+			bfsize = 0;
 
-	if (bfsize < BUF_SIZE_16KiB)
-		bfsize = stmmac_set_bfsize(len);
+		if (bfsize < BUF_SIZE_16KiB)
+			bfsize = stmmac_set_bfsize(len);
+
+		/* Enhanced descriptors in chain mode only use buffer1,
+		 * which is capped at BUF_SIZE_8KiB.
+		 */
+		if (!dwmac_is_xmac(priv->plat->core_type) &&
+		    priv->descriptor_mode == STMMAC_CHAIN_MODE)
+			bfsize = min(bfsize, BUF_SIZE_8KiB);
+	}
 
 	dma_conf->dma_buf_sz = bfsize;
 	/* Chose the tx/rx size from the already defined one in the
@@ -4915,8 +4928,8 @@ static bool stmmac_has_ip_ethertype(struct stmmac_priv *priv,
 	proto = vlan_get_protocol_offset_inline(skb, h_proto,
 						skb_mac_offset(skb), &depth);
 
-	max_l2_hlen = xmit || stmmac_rx_8021q_offload(priv) ? ETH_HLEN
-							    : VLAN_ETH_HLEN;
+	max_l2_hlen = xmit || dwmac_is_xmac(priv->plat->core_type)
+		      ? ETH_HLEN : VLAN_ETH_HLEN;
 	return depth <= max_l2_hlen &&
 	       (proto == htons(ETH_P_IP) || proto == htons(ETH_P_IPV6));
 }
@@ -5338,18 +5351,36 @@ static unsigned int stmmac_rx_buf2_len(struct stmmac_priv *priv,
 	return plen > len ? plen - len : 0;
 }
 
+static int stmmac_xdp_max_buf_len(struct stmmac_priv *priv)
+{
+	if (dwmac_is_xmac(priv->plat->core_type))
+		return BUF_SIZE_16KiB;
+
+	if (!priv->plat->enh_desc)
+		return FIELD_MAX(TDES1_BUFFER1_SIZE_MASK);
+
+	/* In ring mode enh_set_tx_desc_len_on_ring() splits buffers larger
+	 * than BUF_SIZE_4KiB into buffer1/buffer2, but the XDP path never
+	 * programs the buffer2 address, so stay within buffer1.
+	 */
+	if (priv->descriptor_mode == STMMAC_RING_MODE)
+		return BUF_SIZE_4KiB;
+
+	return FIELD_MAX(ETDES1_BUFFER1_SIZE_MASK);
+}
+
 static int stmmac_xdp_xmit_xdpf(struct stmmac_priv *priv, int queue,
 				struct xdp_frame *xdpf, bool dma_map)
 {
 	struct skb_shared_info *sinfo = xdp_get_shared_info_from_frame(xdpf);
 	struct stmmac_tx_queue *tx_q = &priv->dma_conf.tx_queue[queue];
+	int i = 0, max_buf_len = stmmac_xdp_max_buf_len(priv);
 	unsigned int txq_thr = STMMAC_TX_THRESH(priv);
 	unsigned int first_entry = tx_q->cur_tx;
 	unsigned int entry = tx_q->cur_tx;
 	unsigned int num_frames = 1;
 	struct dma_desc *desc;
 	u32 tx_coal;
-	int i = 0;
 
 	if (unlikely(xdp_frame_has_frags(xdpf)))
 		num_frames += sinfo->nr_frags;
@@ -5364,12 +5395,25 @@ static int stmmac_xdp_xmit_xdpf(struct stmmac_priv *priv, int queue,
 		return STMMAC_XDP_CONSUMED;
 	}
 
+	/* On GMAC4/XGMAC the total frame length is stored in the 15-bit
+	 * TDES3 packet-size field (TDES3_PACKET_SIZE_MASK/XGMAC_TDES3_FL).
+	 * The per-buffer check below does not bound the total length of
+	 * multi-buffer frames, e.g. XDP_TX of a multi-buffer RX frame grown
+	 * with bpf_xdp_adjust_tail(), so drop frames that do not fit.
+	 */
+	if (dwmac_is_xmac(priv->plat->core_type) &&
+	    xdp_get_frame_len(xdpf) > FIELD_MAX(TDES3_PACKET_SIZE_MASK))
+		return STMMAC_XDP_CONSUMED;
+
 	while (true) {
 		skb_frag_t *frag = i ? &sinfo->frags[i - 1] : NULL;
 		int len = frag ? skb_frag_size(frag) : xdpf->len;
 		bool last_frame = i == num_frames - 1;
 		enum stmmac_txbuf_type buf_type;
 		dma_addr_t dma_addr;
+
+		if (len > max_buf_len)
+			goto error_drop;
 
 		desc = stmmac_get_tx_desc(priv, tx_q, entry);
 		if (dma_map) {
@@ -5382,7 +5426,7 @@ static int stmmac_xdp_xmit_xdpf(struct stmmac_priv *priv, int queue,
 							  xdpf->data, len,
 							  DMA_TO_DEVICE);
 			if (dma_mapping_error(priv->device, dma_addr))
-				goto error_dma_unmap;
+				goto error_drop;
 
 			buf_type = STMMAC_TXBUF_T_XDP_NDO;
 		} else {
@@ -5442,7 +5486,7 @@ static int stmmac_xdp_xmit_xdpf(struct stmmac_priv *priv, int queue,
 
 	return STMMAC_XDP_TX;
 
-error_dma_unmap:
+error_drop:
 	while (first_entry != entry) {
 		desc = stmmac_get_tx_desc(priv, tx_q, first_entry);
 		stmmac_release_tx_desc(priv, desc, priv->descriptor_mode);
@@ -7652,11 +7696,7 @@ static int stmmac_hw_init(struct stmmac_priv *priv)
 					ilog2(priv->hw->multicast_filter_bins);
 		}
 
-		/* TXCOE doesn't work in thresh DMA mode */
-		if (priv->plat->force_thresh_dma_mode)
-			priv->plat->tx_coe = false;
-		else
-			priv->plat->tx_coe = priv->dma_cap.tx_coe;
+		priv->plat->tx_coe = priv->dma_cap.tx_coe;
 
 		/* In case of GMAC4 rx_coe is from HW cap register. */
 		priv->plat->rx_coe = priv->dma_cap.rx_coe;
@@ -7670,6 +7710,10 @@ static int stmmac_hw_init(struct stmmac_priv *priv)
 	} else {
 		dev_info(priv->device, "No HW DMA feature register supported\n");
 	}
+
+	/* TXCOE doesn't work in thresh DMA mode */
+	if (priv->plat->force_thresh_dma_mode)
+		priv->plat->tx_coe = false;
 
 	if (priv->plat->rx_coe) {
 		priv->hw->rx_csum = priv->plat->rx_coe;

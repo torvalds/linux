@@ -934,13 +934,16 @@ next:
 	} while (cl != start);
 
 	if (likely(skb != NULL)) {
+		s64 deficit;
+
 		bstats_update(&cl->bstats, skb);
-		cl->leaf.deficit[level] -= qdisc_pkt_len(skb);
-		if (cl->leaf.deficit[level] < 0) {
-			cl->leaf.deficit[level] += cl->quantum;
+		deficit = (s64)cl->leaf.deficit[level] - qdisc_pkt_len(skb);
+		if (deficit < 0) {
+			deficit = max_t(s64, deficit + cl->quantum, INT_MIN);
 			htb_next_rb_node(level ? &cl->parent->inner.clprio[prio].ptr :
 						 &q->hlevel[0].hprio[prio].ptr);
 		}
+		cl->leaf.deficit[level] = deficit;
 		/* this used to be after charge_class but this constelation
 		 * gives us slightly better performance
 		 */
@@ -1805,6 +1808,11 @@ static int htb_change_class(struct Qdisc *sch, u32 classid,
 	hopt = nla_data(tb[TCA_HTB_PARMS]);
 	if (!hopt->rate.rate || !hopt->ceil.rate)
 		goto failure;
+
+	if (hopt->quantum > INT_MAX) {
+		NL_SET_ERR_MSG_MOD(extack, "quantum exceeds INT_MAX");
+		goto failure;
+	}
 
 	if (q->offload) {
 		/* Options not supported by the offload. */

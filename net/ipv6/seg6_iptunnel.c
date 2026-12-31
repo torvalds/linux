@@ -107,12 +107,13 @@ static int nla_put_srh(struct sk_buff *skb, int attrtype,
 	return 0;
 }
 
-static void set_tun_src(struct net *net, struct net_device *dev,
-			struct in6_addr *daddr, struct in6_addr *saddr,
-			struct in6_addr *route_tunsrc)
+static int set_tun_src(struct net *net, struct net_device *dev,
+		       struct in6_addr *daddr, struct in6_addr *saddr,
+		       struct in6_addr *route_tunsrc)
 {
 	struct seg6_pernet_data *sdata = seg6_pernet(net);
 	struct in6_addr *tun_src;
+	int err = 0;
 
 	/* Priority order to select tunnel source address:
 	 *  1. per route source address (if configured)
@@ -128,12 +129,14 @@ static void set_tun_src(struct net *net, struct net_device *dev,
 		if (!ipv6_addr_any(tun_src)) {
 			memcpy(saddr, tun_src, sizeof(struct in6_addr));
 		} else {
-			ipv6_dev_get_saddr(net, dev, daddr,
-					   IPV6_PREFER_SRC_PUBLIC, saddr);
+			err = ipv6_dev_get_saddr(net, dev, daddr,
+						 IPV6_PREFER_SRC_PUBLIC, saddr);
 		}
 
 		rcu_read_unlock();
 	}
+
+	return err;
 }
 
 /* Compute flowlabel for outer IPv6 header */
@@ -164,7 +167,13 @@ static int __seg6_do_srh_encap(struct sk_buff *skb, struct ipv6_sr_hdr *osrh,
 	struct ipv6hdr *hdr, *inner_hdr;
 	struct ipv6_sr_hdr *isrh;
 	int hdrlen, tot_len, err;
+	struct in6_addr saddr;
 	__be32 flowlabel;
+
+	err = set_tun_src(net, dev, &osrh->segments[osrh->first_segment],
+			  &saddr, route_tunsrc);
+	if (unlikely(err))
+		return err;
 
 	hdrlen = (osrh->hdrlen + 1) << 3;
 	tot_len = hdrlen + sizeof(*hdr);
@@ -213,7 +222,7 @@ static int __seg6_do_srh_encap(struct sk_buff *skb, struct ipv6_sr_hdr *osrh,
 	isrh->nexthdr = proto;
 
 	hdr->daddr = isrh->segments[isrh->first_segment];
-	set_tun_src(net, dev, &hdr->daddr, &hdr->saddr, route_tunsrc);
+	hdr->saddr = saddr;
 
 #ifdef CONFIG_IPV6_SEG6_HMAC
 	if (sr_has_hmac(isrh)) {
@@ -251,11 +260,17 @@ static int seg6_do_srh_encap_red(struct sk_buff *skb,
 	int hdrlen = ipv6_optlen(osrh);
 	int red_tlv_offset, tlv_offset;
 	struct ipv6_sr_hdr *isrh;
+	struct in6_addr saddr;
 	bool skip_srh = false;
 	__be32 flowlabel;
 	int tot_len, err;
 	int red_hdrlen;
 	int tlvs_len;
+
+	err = set_tun_src(net, dev, &osrh->segments[first_seg], &saddr,
+			  route_tunsrc);
+	if (unlikely(err))
+		return err;
 
 	if (first_seg > 0) {
 		red_hdrlen = hdrlen - sizeof(struct in6_addr);
@@ -300,11 +315,10 @@ static int seg6_do_srh_encap_red(struct sk_buff *skb,
 	 * always comes in the pushed IPv6 header.
 	 */
 	hdr->daddr = osrh->segments[first_seg];
+	hdr->saddr = saddr;
 
 	if (skip_srh) {
 		hdr->nexthdr = proto;
-
-		set_tun_src(net, dev, &hdr->daddr, &hdr->saddr, route_tunsrc);
 		goto out;
 	}
 
@@ -319,7 +333,7 @@ static int seg6_do_srh_encap_red(struct sk_buff *skb,
 		 * other info.
 		 */
 		memcpy(isrh, osrh, hdrlen);
-		goto srcaddr;
+		goto set_nexthdr;
 	}
 
 	tlv_offset = sizeof(*osrh) + (first_seg + 1) * sizeof(struct in6_addr);
@@ -338,9 +352,8 @@ static int seg6_do_srh_encap_red(struct sk_buff *skb,
 	--isrh->first_segment;
 	isrh->hdrlen -= 2;
 
-srcaddr:
+set_nexthdr:
 	isrh->nexthdr = proto;
-	set_tun_src(net, dev, &hdr->daddr, &hdr->saddr, route_tunsrc);
 
 #ifdef CONFIG_IPV6_SEG6_HMAC
 	if (unlikely(!skip_srh && sr_has_hmac(isrh))) {

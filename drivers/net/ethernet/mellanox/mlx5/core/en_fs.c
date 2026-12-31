@@ -856,7 +856,7 @@ void mlx5e_fs_set_rx_mode_work(struct mlx5e_flow_steering *fs,
 	if (enable_promisc) {
 		err = mlx5e_create_promisc_table(fs);
 		if (err)
-			enable_promisc = false;
+			promisc_enabled = false;
 		if (!fs->vlan_strip_disable && !err)
 			fs_warn_once(fs,
 				     "S-tagged traffic will be dropped while C-tag vlan stripping is enabled\n");

@@ -47,8 +47,8 @@ EXPORT_SYMBOL_GPL(libeth_xsk_buff_free_slow);
  * External helper used by libeth_xsk_process_buff(), do not call directly.
  * Frees both main and frag buffers on error.
  *
- * Return: main buffer with attached frag on success, %NULL on error (no space
- * for a new frag).
+ * Return: main buffer with attached frag on success, %NULL if the frag could
+ * not be added.
  */
 struct libeth_xdp_buff *libeth_xsk_buff_add_frag(struct libeth_xdp_buff *head,
 						 struct libeth_xdp_buff *xdp)

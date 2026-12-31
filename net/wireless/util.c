@@ -355,10 +355,13 @@ bool cfg80211_valid_key_idx(struct wireless_dev *wdev,
 	case NL80211_IFTYPE_ADHOC:
 		if (!(wdev->wiphy->flags & WIPHY_FLAG_IBSS_RSN))
 			return false;
-		fallthrough;
-	case NL80211_IFTYPE_MESH_POINT:
 		/* no support for IGTK/BIGTK (yet?) */
 		return key_idx < 4;
+	case NL80211_IFTYPE_MESH_POINT:
+		/* IGTK: own one for TX, per peer for RX; no BIGTK (yet?) */
+		if (cfg80211_igtk_cipher_supported(wdev->wiphy))
+			return key_idx <= 5;
+		return key_idx <= 3;
 	case NL80211_IFTYPE_NAN_DATA:
 		/* these always need to support per-STA GTK */
 		return key_idx < 4;

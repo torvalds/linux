@@ -5695,6 +5695,16 @@ free_mbox:
 	return status;
 }
 
+#ifdef CONFIG_BE2NET_HWMON
+static void be_hwmon_unregister(struct be_adapter *adapter)
+{
+	if (!IS_ERR_OR_NULL(adapter->hwmon_info.hwmon_dev)) {
+		hwmon_device_unregister(adapter->hwmon_info.hwmon_dev);
+		adapter->hwmon_info.hwmon_dev = NULL;
+	}
+}
+#endif
+
 static void be_remove(struct pci_dev *pdev)
 {
 	struct be_adapter *adapter = pci_get_drvdata(pdev);
@@ -5722,6 +5732,10 @@ static void be_remove(struct pci_dev *pdev)
 
 	pci_release_regions(pdev);
 	pci_disable_device(pdev);
+
+#ifdef CONFIG_BE2NET_HWMON
+	be_hwmon_unregister(adapter);
+#endif
 
 	free_netdev(adapter->netdev);
 }
@@ -5862,10 +5876,8 @@ static int be_probe(struct pci_dev *pdev, const struct pci_device_id *pdev_id)
 	/* On Die temperature not supported for VF. */
 	if (be_physfn(adapter) && IS_ENABLED(CONFIG_BE2NET_HWMON)) {
 		adapter->hwmon_info.hwmon_dev =
-			devm_hwmon_device_register_with_groups(&pdev->dev,
-							       DRV_NAME,
-							       adapter,
-							       be_hwmon_groups);
+			hwmon_device_register_with_groups(&pdev->dev, DRV_NAME,
+							  adapter, be_hwmon_groups);
 		adapter->hwmon_info.be_on_die_temp = BE_INVALID_DIE_TEMP;
 	}
 

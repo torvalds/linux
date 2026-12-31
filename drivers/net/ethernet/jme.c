@@ -1399,7 +1399,8 @@ jme_wake_queue_if_stopped(struct jme_adapter *jme)
 {
 	struct jme_ring *txring = &(jme->txring[0]);
 
-	smp_wmb();
+	/* Pairs with smp_mb__after_atomic() in jme_stop_queue_if_full(). */
+	smp_mb();
 	if (unlikely(netif_queue_stopped(jme->dev) &&
 	atomic_read(&txring->nr_free) >= (jme->tx_wake_threshold))) {
 		netif_info(jme, tx_done, jme->dev, "TX Queue Waked\n");
@@ -2171,8 +2172,9 @@ jme_stop_queue_if_full(struct jme_adapter *jme)
 	smp_wmb();
 	if (unlikely(atomic_read(&txring->nr_free) < (MAX_SKB_FRAGS+2))) {
 		netif_stop_queue(jme->dev);
+		/* Pairs with smp_mb() in jme_wake_queue_if_stopped(). */
+		smp_mb__after_atomic();
 		netif_info(jme, tx_queued, jme->dev, "TX Queue Paused\n");
-		smp_wmb();
 		if (atomic_read(&txring->nr_free)
 			>= (jme->tx_wake_threshold)) {
 			netif_wake_queue(jme->dev);

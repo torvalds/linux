@@ -60,7 +60,10 @@ static ssize_t extts_enable_store(struct device *dev,
 	if (req.extts.index >= ops->n_ext_ts)
 		goto out;
 
-	err = ops->enable(ops, &req, enable ? 1 : 0);
+	if (mutex_lock_interruptible(&ptp->pincfg_mux))
+		return -ERESTARTSYS;
+	err = ptp_extts_enable(ptp, &req, enable);
+	mutex_unlock(&ptp->pincfg_mux);
 	if (err)
 		goto out;
 
@@ -130,7 +133,10 @@ static ssize_t period_store(struct device *dev,
 		goto out;
 
 	enable = req.perout.period.sec || req.perout.period.nsec;
+	if (mutex_lock_interruptible(&ptp->pincfg_mux))
+		return -ERESTARTSYS;
 	err = ops->enable(ops, &req, enable);
+	mutex_unlock(&ptp->pincfg_mux);
 	if (err)
 		goto out;
 
@@ -157,7 +163,10 @@ static ssize_t pps_enable_store(struct device *dev,
 	if (cnt != 1)
 		goto out;
 
+	if (mutex_lock_interruptible(&ptp->pincfg_mux))
+		return -ERESTARTSYS;
 	err = ops->enable(ops, &req, enable ? 1 : 0);
+	mutex_unlock(&ptp->pincfg_mux);
 	if (err)
 		goto out;
 
@@ -287,7 +296,7 @@ static ssize_t max_vclocks_show(struct device *dev,
 	struct ptp_clock *ptp = dev_get_drvdata(dev);
 	ssize_t size;
 
-	size = sysfs_emit(page, "%u\n", ptp->max_vclocks);
+	size = sysfs_emit(page, "%u\n", READ_ONCE(ptp->max_vclocks));
 
 	return size;
 }
@@ -305,7 +314,7 @@ static ssize_t max_vclocks_store(struct device *dev,
 	if (kstrtou32(buf, 0, &max) || max == 0 || max > PTP_MAX_VCLOCKS_LIMIT)
 		return -EINVAL;
 
-	if (max == ptp->max_vclocks)
+	if (max == READ_ONCE(ptp->max_vclocks))
 		return count;
 
 	if (mutex_lock_interruptible(&ptp->n_vclocks_mux))
@@ -325,7 +334,7 @@ static ssize_t max_vclocks_store(struct device *dev,
 
 	kfree(ptp->vclock_index);
 	ptp->vclock_index = vclock_index;
-	ptp->max_vclocks = max;
+	WRITE_ONCE(ptp->max_vclocks, max);
 
 	mutex_unlock(&ptp->n_vclocks_mux);
 

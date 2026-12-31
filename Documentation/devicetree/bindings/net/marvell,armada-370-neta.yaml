@@ -56,6 +56,12 @@ properties:
     description: Pool ID for packets smaller than the long threshold.
     $ref: /schemas/types.yaml#/definitions/uint32
 
+  nvmem-cells:
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: mac-address
+
 required:
   - compatible
   - reg

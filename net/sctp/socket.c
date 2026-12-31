@@ -675,7 +675,7 @@ static int sctp_send_asconf_add_ip(struct sock		*sk,
 			af = sctp_get_af_specific(addr->v4.sin_family);
 			memcpy(&saveaddr, addr, af->sockaddr_len);
 			retval = sctp_add_bind_addr(bp, &saveaddr,
-						    sizeof(saveaddr),
+						    af->sockaddr_len,
 						    SCTP_ADDR_NEW, GFP_ATOMIC);
 			addr_buf += af->sockaddr_len;
 		}
@@ -2066,9 +2066,9 @@ static int sctp_sendmsg(struct sock *sk, struct msghdr *msg, size_t msg_len)
 
 			asoc = transport->asoc;
 			new = true;
-			/* sctp_sendmsg_to_asoc() may release the socket lock,
-			 * and the new asoc can be peeled off meanwhile.  Hold
-			 * it, and free it on error only if sk still owns it.
+			/* sctp_sendmsg_to_asoc() may drop the socket lock.
+			 * Hold the asoc across the call. Another sender may
+			 * have added it to the endpoint in the meantime.
 			 */
 			sctp_association_hold(asoc);
 		}
@@ -2093,7 +2093,8 @@ static int sctp_sendmsg(struct sock *sk, struct msghdr *msg, size_t msg_len)
 	/* Send msg to the asoc */
 	err = sctp_sendmsg_to_asoc(asoc, msg, msg_len, transport, sinfo);
 	if (new) {
-		if (err < 0 && err != -ESRCH && asoc->base.sk == sk)
+		if (err < 0 && asoc->base.sk == sk && !asoc->base.dead &&
+		    list_empty(&asoc->asocs))
 			sctp_association_free(asoc);
 		sctp_association_put(asoc);
 	}

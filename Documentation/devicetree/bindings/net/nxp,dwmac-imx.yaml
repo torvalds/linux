@@ -74,9 +74,11 @@ properties:
       Should be phandle/offset pair. The phandle to the syscon node which
       encompases the GPR register, and the offset of the GPR register.
 
-  nvmem-cells: true
+  nvmem-cells:
+    maxItems: 1
 
-  nvmem-cell-names: true
+  nvmem-cell-names:
+    const: mac-address
 
   snps,rmii_refclk_ext:
     $ref: /schemas/types.yaml#/definitions/flag

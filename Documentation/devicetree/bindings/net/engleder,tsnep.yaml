@@ -45,9 +45,11 @@ properties:
 
   mac-address: true
 
-  nvmem-cells: true
+  nvmem-cells:
+    maxItems: 1
 
-  nvmem-cell-names: true
+  nvmem-cell-names:
+    const: mac-address
 
   phy-connection-type:
     enum:

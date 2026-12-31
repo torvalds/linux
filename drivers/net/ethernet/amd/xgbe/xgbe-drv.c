@@ -2327,12 +2327,12 @@ read_again:
 					 RX_PACKET_ATTRIBUTES,
 					 CONTEXT);
 
-		/* Earlier error, just drain the remaining data */
-		if ((!last || context_next) && error)
-			goto read_again;
-
 		if (error || packet->errors) {
 			dev_kfree_skb(skb);
+			skb = NULL;
+			error = 1;
+			if (!last || context_next)
+				goto read_again;
 			goto next_packet;
 		}
 

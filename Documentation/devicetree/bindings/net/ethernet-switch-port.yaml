@@ -21,6 +21,12 @@ properties:
   reg:
     description: Port number
 
+  nvmem-cells:
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: mac-address
+
 additionalProperties: true
 
 ...

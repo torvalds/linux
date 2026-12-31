@@ -241,6 +241,9 @@ static struct sk_buff *__skb_udp_tunnel_segment(struct sk_buff *skb,
 			features |= NETIF_F_HW_CSUM;
 	}
 
+	outer_hlen = skb->mac_header - mac_offset;
+	udp_offset = outer_hlen - tnl_hlen;
+
 	/* segment inner packet. */
 	segs = gso_inner_segment(skb, features);
 	if (IS_ERR_OR_NULL(segs)) {
@@ -251,8 +254,6 @@ static struct sk_buff *__skb_udp_tunnel_segment(struct sk_buff *skb,
 
 	gso_partial = !!(skb_shinfo(segs)->gso_type & SKB_GSO_PARTIAL);
 
-	outer_hlen = skb_tnl_header_len(skb);
-	udp_offset = outer_hlen - tnl_hlen;
 	skb = segs;
 	do {
 		unsigned int len;

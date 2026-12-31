@@ -165,7 +165,8 @@ rss_prepare_get(const struct rss_req_info *request, struct net_device *dev,
 		goto out_unlock;
 
 	rxfh.indir_size = data->indir_size;
-	rxfh.indir = data->indir_table;
+	if (data->indir_size)
+		rxfh.indir = data->indir_table;
 	rxfh.key_size = data->hkey_size;
 	rxfh.key = data->hkey;
 

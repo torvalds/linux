@@ -463,6 +463,12 @@ patternProperties:
       reg:
         maxItems: 1
 
+      nvmem-cells:
+        maxItems: 1
+
+      nvmem-cell-names:
+        const: mac-address
+
     required:
       - reg
       - compatible

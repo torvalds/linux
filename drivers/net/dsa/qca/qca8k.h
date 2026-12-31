@@ -457,6 +457,7 @@ struct qca8k_priv {
 	 */
 	u8 port_enabled_map;
 	u8 port_isolated_map;
+	u16 port_pvid[QCA8K_NUM_PORTS];
 	struct qca8k_ports_config ports_config;
 	struct regmap *regmap;
 	struct mii_bus *bus;

@@ -1875,17 +1875,16 @@ the extended error state of the C33 PSE. Possible values are:
     :identifiers: ethtool_c33_pse_ext_state
 
 When set, the optional ``ETHTOOL_A_C33_PSE_EXT_SUBSTATE`` attribute identifies
-the extended error state of the C33 PSE. Possible values are:
+the extended error substate of the C33 PSE.
 Possible values are:
 
 .. kernel-doc:: include/uapi/linux/ethtool.h
-    :identifiers: ethtool_c33_pse_ext_substate_class_num_events
+    :identifiers: ethtool_c33_pse_ext_substate_mr_mps_valid
 		  ethtool_c33_pse_ext_substate_error_condition
 		  ethtool_c33_pse_ext_substate_mr_pse_enable
 		  ethtool_c33_pse_ext_substate_option_detect_ted
 		  ethtool_c33_pse_ext_substate_option_vport_lim
 		  ethtool_c33_pse_ext_substate_ovld_detected
-		  ethtool_c33_pse_ext_substate_pd_dll_power_type
 		  ethtool_c33_pse_ext_substate_power_not_available
 		  ethtool_c33_pse_ext_substate_short_detected
 

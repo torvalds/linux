@@ -513,24 +513,33 @@ static struct sock *run_bpf_filter(struct sock_reuseport *reuse, u16 socks,
 				   int hdr_len)
 {
 	struct sk_buff *nskb = NULL;
+	unsigned int len = hdr_len;
 	u32 index;
 
-	if (skb_shared(skb)) {
+	if (unlikely(hdr_len < 0 || len > skb->len))
+		return NULL;
+
+	if (skb_shared(skb) || len > skb_headlen(skb)) {
 		nskb = skb_clone(skb, GFP_ATOMIC);
 		if (!nskb)
 			return NULL;
+
+		if (!pskb_pull(nskb, len)) {
+			kfree_skb(nskb);
+			return NULL;
+		}
 		skb = nskb;
+	} else {
+		/* temporarily advance data past protocol header */
+		__skb_pull(skb, len);
 	}
 
-	/* temporarily advance data past protocol header */
-	if (!pskb_pull(skb, hdr_len)) {
-		kfree_skb(nskb);
-		return NULL;
-	}
 	index = bpf_prog_run_save_cb(prog, skb);
-	__skb_push(skb, hdr_len);
 
-	consume_skb(nskb);
+	if (nskb)
+		consume_skb(nskb);
+	else
+		__skb_push(skb, len);
 
 	if (index >= socks)
 		return NULL;

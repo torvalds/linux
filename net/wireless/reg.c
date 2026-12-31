@@ -519,10 +519,14 @@ static DECLARE_DELAYED_WORK(crda_timeout, crda_timeout_work);
 
 static void crda_timeout_work(struct work_struct *work)
 {
+	struct regulatory_request *lr;
+
 	pr_debug("Timeout while waiting for CRDA to reply, restoring regulatory settings\n");
 	mutex_lock(&cfg80211_mutex);
 	reg_crda_timeouts++;
-	restore_regulatory_settings(true, false);
+	lr = get_last_request();
+	restore_regulatory_settings(lr->initiator == NL80211_REGDOM_SET_BY_USER,
+				    false);
 	mutex_unlock(&cfg80211_mutex);
 }
 

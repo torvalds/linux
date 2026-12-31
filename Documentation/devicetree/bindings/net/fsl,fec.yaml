@@ -131,9 +131,11 @@ properties:
 
   mac-address: true
 
-  nvmem-cells: true
+  nvmem-cells:
+    maxItems: 1
 
-  nvmem-cell-names: true
+  nvmem-cell-names:
+    const: mac-address
 
   tx-internal-delay-ps:
     enum: [0, 2000]

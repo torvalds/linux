@@ -714,8 +714,12 @@ static int validate_flow(struct mlx5e_priv *priv,
 	}
 
 	if (fs->flow_type & FLOW_MAC_EXT &&
-	    !is_zero_ether_addr(fs->m_ext.h_dest))
-		num_tuples++;
+	    !is_zero_ether_addr(fs->m_ext.h_dest)) {
+		/* The ETHER_FLOW h_dest matches the same DMAC, count it once */
+		if (flow_type_mask(fs->flow_type) != ETHER_FLOW ||
+		    is_zero_ether_addr(fs->m_u.ether_spec.h_dest))
+			num_tuples++;
+	}
 
 	return num_tuples;
 }

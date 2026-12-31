@@ -327,8 +327,12 @@ static u8 idt82p33_extts_enable_mask(struct idt82p33_channel *channel,
 	if (extts_mask == 0)
 		return 0;
 
-	if (enable == false)
-		cancel_delayed_work_sync(&idt82p33->extts_work);
+	/* Callers hold idt82p33->lock, which also serializes extts_check();
+	 * final synchronous cancellation happens in
+	 * idt82p33_ptp_clock_unregister_all() outside the lock.
+	 */
+	if (!enable)
+		cancel_delayed_work(&idt82p33->extts_work);
 
 	for (i = 0; i < MAX_PHC_PLL; i++) {
 		mask = 1 << i;

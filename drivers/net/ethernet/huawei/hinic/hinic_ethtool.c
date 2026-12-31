@@ -39,17 +39,6 @@
 #define GET_SUPPORTED_MODE	0
 #define GET_ADVERTISED_MODE	1
 
-#define ETHTOOL_ADD_SUPPORTED_SPEED_LINK_MODE(ecmd, mode)	\
-		((ecmd)->supported |=	\
-		(1UL << hw_to_ethtool_link_mode_table[mode].link_mode_bit))
-#define ETHTOOL_ADD_ADVERTISED_SPEED_LINK_MODE(ecmd, mode)	\
-		((ecmd)->advertising |=	\
-		(1UL << hw_to_ethtool_link_mode_table[mode].link_mode_bit))
-#define ETHTOOL_ADD_SUPPORTED_LINK_MODE(ecmd, mode)	\
-				((ecmd)->supported |= SUPPORTED_##mode)
-#define ETHTOOL_ADD_ADVERTISED_LINK_MODE(ecmd, mode)	\
-				((ecmd)->advertising |= ADVERTISED_##mode)
-
 #define COALESCE_PENDING_LIMIT_UNIT	8
 #define	COALESCE_TIMER_CFG_UNIT		9
 #define COALESCE_ALL_QUEUE		0xFFFF
@@ -60,16 +49,6 @@ struct hw2ethtool_link_mode {
 	enum ethtool_link_mode_bit_indices link_mode_bit;
 	u32 speed;
 	enum hinic_link_mode hw_link_mode;
-};
-
-struct cmd_link_settings {
-	u64	supported;
-	u64	advertising;
-
-	u32	speed;
-	u8	duplex;
-	u8	port;
-	u8	autoneg;
 };
 
 static u32 hw_to_ethtool_speed[LINK_SPEED_LEVELS] = {
@@ -193,12 +172,16 @@ static int hinic_get_link_mode_index(enum hinic_link_mode link_mode)
 	return i;
 }
 
-static void hinic_add_ethtool_link_mode(struct cmd_link_settings *link_settings,
+static void hinic_add_ethtool_link_mode(struct ethtool_link_ksettings *ksettings,
 					enum hinic_link_mode hw_link_mode,
 					u32 name)
 {
 	enum hinic_link_mode link_mode;
+	unsigned long *dst;
 	int idx = 0;
+
+	dst = (name == GET_SUPPORTED_MODE) ? ksettings->link_modes.supported :
+					     ksettings->link_modes.advertising;
 
 	for (link_mode = 0; link_mode < HINIC_LINK_MODE_NUMBERS; link_mode++) {
 		if (hw_link_mode & ((u32)1 << link_mode)) {
@@ -206,48 +189,52 @@ static void hinic_add_ethtool_link_mode(struct cmd_link_settings *link_settings,
 			if (idx >= HINIC_LINK_MODE_NUMBERS)
 				continue;
 
-			if (name == GET_SUPPORTED_MODE)
-				ETHTOOL_ADD_SUPPORTED_SPEED_LINK_MODE
-					(link_settings, idx);
-			else
-				ETHTOOL_ADD_ADVERTISED_SPEED_LINK_MODE
-					(link_settings, idx);
+			linkmode_set_bit(hw_to_ethtool_link_mode_table[idx].link_mode_bit,
+					 dst);
 		}
 	}
 }
 
-static void hinic_link_port_type(struct cmd_link_settings *link_settings,
+static void hinic_link_port_type(struct ethtool_link_ksettings *link_ksettings,
 				 enum hinic_port_type port_type)
 {
 	switch (port_type) {
 	case HINIC_PORT_ELEC:
 	case HINIC_PORT_TP:
-		ETHTOOL_ADD_SUPPORTED_LINK_MODE(link_settings, TP);
-		ETHTOOL_ADD_ADVERTISED_LINK_MODE(link_settings, TP);
-		link_settings->port = PORT_TP;
+		ethtool_link_ksettings_add_link_mode(link_ksettings, supported,
+						     TP);
+		ethtool_link_ksettings_add_link_mode(link_ksettings,
+						     advertising, TP);
+		link_ksettings->base.port = PORT_TP;
 		break;
 
 	case HINIC_PORT_AOC:
 	case HINIC_PORT_FIBRE:
-		ETHTOOL_ADD_SUPPORTED_LINK_MODE(link_settings, FIBRE);
-		ETHTOOL_ADD_ADVERTISED_LINK_MODE(link_settings, FIBRE);
-		link_settings->port = PORT_FIBRE;
+		ethtool_link_ksettings_add_link_mode(link_ksettings, supported,
+						     FIBRE);
+		ethtool_link_ksettings_add_link_mode(link_ksettings,
+						     advertising, FIBRE);
+		link_ksettings->base.port = PORT_FIBRE;
 		break;
 
 	case HINIC_PORT_COPPER:
-		ETHTOOL_ADD_SUPPORTED_LINK_MODE(link_settings, FIBRE);
-		ETHTOOL_ADD_ADVERTISED_LINK_MODE(link_settings, FIBRE);
-		link_settings->port = PORT_DA;
+		ethtool_link_ksettings_add_link_mode(link_ksettings, supported,
+						     FIBRE);
+		ethtool_link_ksettings_add_link_mode(link_ksettings,
+						     advertising, FIBRE);
+		link_ksettings->base.port = PORT_DA;
 		break;
 
 	case HINIC_PORT_BACKPLANE:
-		ETHTOOL_ADD_SUPPORTED_LINK_MODE(link_settings, Backplane);
-		ETHTOOL_ADD_ADVERTISED_LINK_MODE(link_settings, Backplane);
-		link_settings->port = PORT_NONE;
+		ethtool_link_ksettings_add_link_mode(link_ksettings, supported,
+						     Backplane);
+		ethtool_link_ksettings_add_link_mode(link_ksettings,
+						     advertising, Backplane);
+		link_ksettings->base.port = PORT_NONE;
 		break;
 
 	default:
-		link_settings->port = PORT_OTHER;
+		link_ksettings->base.port = PORT_OTHER;
 		break;
 	}
 }
@@ -259,7 +246,6 @@ static int hinic_get_link_ksettings(struct net_device *netdev,
 	struct hinic_dev *nic_dev = netdev_priv(netdev);
 	struct hinic_link_mode_cmd link_mode = { 0 };
 	struct hinic_pause_config pause_info = { 0 };
-	struct cmd_link_settings settings = { 0 };
 	enum hinic_port_link_state link_state;
 	struct hinic_port_cap port_cap;
 	int err;
@@ -275,8 +261,7 @@ static int hinic_get_link_ksettings(struct net_device *netdev,
 	if (err)
 		return err;
 
-	hinic_link_port_type(&settings, port_cap.port_type);
-	link_ksettings->base.port = settings.port;
+	hinic_link_port_type(link_ksettings, port_cap.port_type);
 
 	err = hinic_port_link_state(nic_dev, &link_state);
 	if (err)
@@ -289,42 +274,49 @@ static int hinic_get_link_ksettings(struct net_device *netdev,
 			DUPLEX_FULL : DUPLEX_HALF;
 	}
 
-	if (!!(port_cap.autoneg_cap & HINIC_AUTONEG_SUPPORTED))
+	if (port_cap.autoneg_cap & HINIC_AUTONEG_SUPPORTED)
+		ethtool_link_ksettings_add_link_mode(link_ksettings,
+						     supported, Autoneg);
+
+	if (port_cap.autoneg_state == HINIC_AUTONEG_ACTIVE) {
+		link_ksettings->base.autoneg = AUTONEG_ENABLE;
 		ethtool_link_ksettings_add_link_mode(link_ksettings,
 						     advertising, Autoneg);
-
-	if (port_cap.autoneg_state == HINIC_AUTONEG_ACTIVE)
-		link_ksettings->base.autoneg = AUTONEG_ENABLE;
+	}
 
 	err = hinic_get_link_mode(nic_dev->hwdev, &link_mode);
 	if (err || link_mode.supported == HINIC_SUPPORTED_UNKNOWN ||
 	    link_mode.advertised == HINIC_SUPPORTED_UNKNOWN)
 		return -EIO;
 
-	hinic_add_ethtool_link_mode(&settings, link_mode.supported,
+	hinic_add_ethtool_link_mode(link_ksettings, link_mode.supported,
 				    GET_SUPPORTED_MODE);
-	hinic_add_ethtool_link_mode(&settings, link_mode.advertised,
+	hinic_add_ethtool_link_mode(link_ksettings, link_mode.advertised,
 				    GET_ADVERTISED_MODE);
 
 	if (!HINIC_IS_VF(nic_dev->hwdev->hwif)) {
 		err = hinic_get_hw_pause_info(nic_dev->hwdev, &pause_info);
 		if (err)
 			return err;
-		ETHTOOL_ADD_SUPPORTED_LINK_MODE(&settings, Pause);
+		ethtool_link_ksettings_add_link_mode(link_ksettings, supported,
+						     Pause);
 		if (pause_info.rx_pause && pause_info.tx_pause) {
-			ETHTOOL_ADD_ADVERTISED_LINK_MODE(&settings, Pause);
+			ethtool_link_ksettings_add_link_mode(link_ksettings,
+							     advertising,
+							     Pause);
 		} else if (pause_info.tx_pause) {
-			ETHTOOL_ADD_ADVERTISED_LINK_MODE(&settings, Asym_Pause);
+			ethtool_link_ksettings_add_link_mode(link_ksettings,
+							     advertising,
+							     Asym_Pause);
 		} else if (pause_info.rx_pause) {
-			ETHTOOL_ADD_ADVERTISED_LINK_MODE(&settings, Pause);
-			ETHTOOL_ADD_ADVERTISED_LINK_MODE(&settings, Asym_Pause);
+			ethtool_link_ksettings_add_link_mode(link_ksettings,
+							     advertising,
+							     Pause);
+			ethtool_link_ksettings_add_link_mode(link_ksettings,
+							     advertising,
+							     Asym_Pause);
 		}
 	}
-
-	linkmode_copy(link_ksettings->link_modes.supported,
-		      (unsigned long *)&settings.supported);
-	linkmode_copy(link_ksettings->link_modes.advertising,
-		      (unsigned long *)&settings.advertising);
 
 	return 0;
 }

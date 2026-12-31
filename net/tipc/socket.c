@@ -650,8 +650,6 @@ static int tipc_release(struct socket *sock)
 	sock_orphan(sk);
 	/* Reject any messages that accumulated in backlog queue */
 	release_sock(sk);
-	tipc_dest_list_purge(&tsk->cong_links);
-	tsk->cong_link_cnt = 0;
 	call_rcu(&tsk->rcu, tipc_sk_callback);
 	sock->sk = NULL;
 
@@ -2146,6 +2144,7 @@ static void tipc_data_ready(struct sock *sk)
 static void tipc_sock_destruct(struct sock *sk)
 {
 	__skb_queue_purge(&sk->sk_receive_queue);
+	tipc_dest_list_purge(&tipc_sk(sk)->cong_links);
 }
 
 static void tipc_sk_proto_rcv(struct sock *sk,

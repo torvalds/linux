@@ -131,17 +131,19 @@ int rvu_get_nixlf_count(struct rvu *rvu)
 	return max;
 }
 
-int nix_get_nixlf(struct rvu *rvu, u16 pcifunc, int *nixlf, int *nix_blkaddr)
+int __nix_get_nixlf(struct rvu *rvu, u16 pcifunc, int *nixlf, int *nix_blkaddr)
 {
 	struct rvu_pfvf *pfvf = rvu_get_pfvf(rvu, pcifunc);
 	struct rvu_hwinfo *hw = rvu->hw;
 	int blkaddr;
 
+	lockdep_assert_held(&rvu->rsrc_lock);
+
 	blkaddr = rvu_get_blkaddr(rvu, BLKTYPE_NIX, pcifunc);
 	if (!pfvf->nixlf || blkaddr < 0)
 		return NIX_AF_ERR_AF_LF_INVALID;
 
-	*nixlf = rvu_get_lf(rvu, &hw->block[blkaddr], pcifunc, 0);
+	*nixlf = __rvu_get_lf(rvu, &hw->block[blkaddr], pcifunc, 0);
 	if (*nixlf < 0)
 		return NIX_AF_ERR_AF_LF_INVALID;
 
@@ -149,6 +151,16 @@ int nix_get_nixlf(struct rvu *rvu, u16 pcifunc, int *nixlf, int *nix_blkaddr)
 		*nix_blkaddr = blkaddr;
 
 	return 0;
+}
+
+int nix_get_nixlf(struct rvu *rvu, u16 pcifunc, int *nixlf, int *nix_blkaddr)
+{
+	int rc;
+
+	mutex_lock(&rvu->rsrc_lock);
+	rc = __nix_get_nixlf(rvu, pcifunc, nixlf, nix_blkaddr);
+	mutex_unlock(&rvu->rsrc_lock);
+	return rc;
 }
 
 int nix_get_struct_ptrs(struct rvu *rvu, u16 pcifunc,

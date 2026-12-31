@@ -1206,6 +1206,10 @@ static int sl_siocdevprivate(struct net_device *dev, struct ifreq *rq,
 
 	switch (cmd) {
 	case SIOCSKEEPALIVE:
+		if (!ns_capable(dev_net(dev)->user_ns, CAP_NET_ADMIN)) {
+			spin_unlock_bh(&sl->lock);
+			return -EPERM;
+		}
 		/* max for unchar */
 		if ((unsigned)*p > 255) {
 			spin_unlock_bh(&sl->lock);
@@ -1227,6 +1231,10 @@ static int sl_siocdevprivate(struct net_device *dev, struct ifreq *rq,
 		break;
 
 	case SIOCSOUTFILL:
+		if (!ns_capable(dev_net(dev)->user_ns, CAP_NET_ADMIN)) {
+			spin_unlock_bh(&sl->lock);
+			return -EPERM;
+		}
 		if ((unsigned)*p > 255) { /* max for unchar */
 			spin_unlock_bh(&sl->lock);
 			return -EINVAL;

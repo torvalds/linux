@@ -241,6 +241,16 @@ int tcp_v4_connect(struct sock *sk, struct sockaddr_unsized *uaddr, int addr_len
 	if (psp_sk_assoc(sk))
 		return -EINVAL;
 
+	/* Reject connect() on a socket that used to be a listener and was
+	 * then shutdown()-ed.  tcp_set_state(sk, TCP_SYN_SENT) below is done
+	 * before inet_hash_connect(), so the transition is briefly visible to
+	 * an in-flight SYN still being processed on the lockless listener
+	 * path.  __inet_hash_connect() rejects this transition as well, but
+	 * only after the premature state change has already happened.
+	 */
+	if (unlikely(inet_csk(sk)->unhashed_state == TCP_LISTEN))
+		return -EINVAL;
+
 	nexthop = daddr = usin->sin_addr.s_addr;
 	inet_opt = rcu_dereference_protected(inet->inet_opt,
 					     lockdep_sock_is_held(sk));

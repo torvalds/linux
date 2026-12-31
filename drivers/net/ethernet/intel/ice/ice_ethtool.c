@@ -9,6 +9,7 @@
 #include "ice_fltr.h"
 #include "ice_lib.h"
 #include "ice_dcb_lib.h"
+#include "devlink/devlink.h"
 #include <net/dcbnl.h>
 #include <net/libeth/rx.h>
 
@@ -1808,6 +1809,13 @@ static int ice_set_priv_flags(struct net_device *netdev, u32 flags)
 				goto ethtool_exit;
 			}
 
+			if (!pf->hw.port_info->is_custom_tx_enabled)
+				ret = ice_tear_down_devlink_rate_tree(pf);
+			if (ret) {
+				clear_bit(ICE_FLAG_FW_LLDP_AGENT, pf->flags);
+				goto ethtool_exit;
+			}
+
 			/* Remove rule to direct LLDP packets to default VSI.
 			 * The FW LLDP engine will now be consuming them.
 			 */
@@ -2470,6 +2478,9 @@ static u16 ice_speed_to_aq_link(int speed)
 		break;
 	case SPEED_100000:
 		aq_speed = ICE_AQ_LINK_SPEED_100GB;
+		break;
+	case SPEED_200000:
+		aq_speed = ICE_AQ_LINK_SPEED_200GB;
 		break;
 	default:
 		aq_speed = ICE_AQ_LINK_SPEED_UNKNOWN;

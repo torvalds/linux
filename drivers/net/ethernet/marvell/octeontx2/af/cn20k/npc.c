@@ -1529,33 +1529,32 @@ int rvu_mbox_handler_npc_cn20k_read_base_steer_rule(struct rvu *rvu,
 	}
 
 	/* Find the pkt steering rule installed by PF to this VF */
+	mutex_lock(&rvu->rsrc_lock);
 	mutex_lock(&mcam->lock);
 	for (index = 0; index < mcam->bmap_entries; index++) {
 		if (mcam->entry2target_pffunc[index] == pcifunc)
 			goto read_entry;
 	}
 
-	rc = nix_get_nixlf(rvu, pcifunc, &nixlf, NULL);
-	if (rc < 0) {
-		mutex_unlock(&mcam->lock);
-		goto out;
-	}
+	rc = __nix_get_nixlf(rvu, pcifunc, &nixlf, NULL);
+	if (rc < 0)
+		goto unlock;
 
 	rl_type = rvu_npc_get_base_steer_rule_type(rvu, pcifunc);
 
 	/* Read the default ucast entry if there is no pkt steering rule */
 	index = npc_get_nixlf_mcam_index(mcam, pcifunc, nixlf, rl_type);
-	if (index < 0) {
-		mutex_unlock(&mcam->lock);
-		goto out;
-	}
+	if (index < 0)
+		goto unlock;
 
 read_entry:
 	/* Read the mcam entry */
 	rc = npc_cn20k_read_mcam_entry(rvu, blkaddr, index,
 				       &rsp->entry, &intf,
 				       &enable, &hw_prio);
+unlock:
 	mutex_unlock(&mcam->lock);
+	mutex_unlock(&rvu->rsrc_lock);
 out:
 	return rc;
 }

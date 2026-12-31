@@ -999,7 +999,6 @@ static int mlx5e_alloc_rq(struct mlx5e_params *params,
 						 MEM_TYPE_XSK_BUFF_POOL, NULL);
 		if (err)
 			goto err_free_by_rq_type;
-		xsk_pool_set_rxq_info(rq->xsk_pool, &rq->xdp_rxq);
 	} else {
 		/* Create a page_pool and register it with rxq */
 		struct page_pool_params pp_params = { 0 };
@@ -1106,6 +1105,7 @@ err_rq_wq_destroy:
 err_rq_xdp_prog:
 	if (params->xdp_prog)
 		bpf_prog_put(params->xdp_prog);
+	xdp_rxq_info_unreg(&rq->xdp_rxq);
 
 	return err;
 }
@@ -6747,14 +6747,41 @@ err_free_netdev:
 	return NULL;
 }
 
+/* Adjust active feature bits to force feature handlers to restore settings
+ * lost when profile parameters are rebuilt.
+ */
+static void mlx5e_sync_features_with_params(struct net_device *netdev)
+{
+	struct mlx5e_priv *priv = netdev_priv(netdev);
+	struct mlx5e_params *params = &priv->channels.params;
+
+	if (params->packet_merge.type != MLX5E_PACKET_MERGE_LRO)
+		netdev->features &= ~NETIF_F_LRO;
+	if (params->packet_merge.type != MLX5E_PACKET_MERGE_SHAMPO)
+		netdev->features &= ~NETIF_F_GRO_HW;
+	if (!params->scatter_fcs_en)
+		netdev->features &= ~NETIF_F_RXFCS;
+	if (params->vlan_strip_disable)
+		netdev->features &= ~NETIF_F_HW_VLAN_CTAG_RX;
+	else
+		netdev->features |= NETIF_F_HW_VLAN_CTAG_RX;
+}
+
 static void mlx5e_update_features(struct net_device *netdev)
 {
+	netdev_features_t old_features;
+
 	if (netdev->reg_state != NETREG_REGISTERED)
 		return; /* features will be updated on netdev registration */
 
 	rtnl_lock();
 	netdev_lock(netdev);
-	netdev_update_features(netdev);
+	old_features = netdev->features;
+	mlx5e_sync_features_with_params(netdev);
+	if (old_features != netdev->features)
+		netdev_change_features(netdev);
+	else
+		netdev_update_features(netdev);
 	netdev_unlock(netdev);
 	rtnl_unlock();
 }
@@ -7164,6 +7191,7 @@ err_destroy_netdev:
 err_devlink_port_unregister:
 	mlx5e_devlink_port_unregister(mlx5e_dev);
 err_devlink_unregister:
+	auxiliary_set_drvdata(adev, NULL);
 	mlx5e_destroy_devlink(mlx5e_dev);
 	return err;
 }
@@ -7182,9 +7210,11 @@ static int mlx5e_probe(struct auxiliary_device *adev,
 
 	actual_adev = mlx5_sd_get_adev(mdev, adev, edev->idx);
 	if (actual_adev) {
-		err = _mlx5e_probe(actual_adev);
-		if (err)
-			goto sd_cleanup;
+		if (!auxiliary_get_drvdata(actual_adev)) {
+			err = _mlx5e_probe(actual_adev);
+			if (err)
+				goto sd_cleanup;
+		}
 		mlx5_sd_put_adev(actual_adev, adev);
 	}
 	return 0;
@@ -7231,6 +7261,7 @@ static void _mlx5e_remove(struct auxiliary_device *adev)
 		priv->profile->cleanup(priv);
 	mlx5e_destroy_netdev(netdev);
 	mlx5e_devlink_port_unregister(mlx5e_dev);
+	auxiliary_set_drvdata(adev, NULL);
 	mlx5e_destroy_devlink(mlx5e_dev);
 }
 

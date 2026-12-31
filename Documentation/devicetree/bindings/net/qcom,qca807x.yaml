@@ -59,7 +59,6 @@ properties:
 
   qcom,tx-drive-strength-milliwatt:
     description: set the TX Amplifier value in mv.
-    $ref: /schemas/types.yaml#/definitions/uint32
     enum: [140, 160, 180, 200, 220,
            240, 260, 280, 300, 320,
            400, 500, 600]

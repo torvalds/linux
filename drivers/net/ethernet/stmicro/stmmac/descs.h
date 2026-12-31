@@ -10,6 +10,8 @@
 #ifndef __DESCS_H__
 #define __DESCS_H__
 
+#include <linux/align.h>
+#include <linux/bitfield.h>
 #include <linux/bitops.h>
 
 /* Normal receive descriptor defines */
@@ -36,6 +38,8 @@
 #define	RDES0_OWN		BIT(31)
 			/* RDES1 */
 #define	RDES1_BUFFER1_SIZE_MASK		GENMASK(10, 0)
+#define	NDESC_RX_BUF_MAX		\
+	ALIGN_DOWN(FIELD_MAX(RDES1_BUFFER1_SIZE_MASK), 16)
 #define	RDES1_BUFFER2_SIZE_MASK		GENMASK(21, 11)
 #define	RDES1_SECOND_ADDRESS_CHAINED	BIT(24)
 #define	RDES1_END_RING			BIT(25)

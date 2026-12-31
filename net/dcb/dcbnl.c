@@ -1959,6 +1959,9 @@ static int dcb_doit(struct sk_buff *skb, struct nlmsghdr *nlh,
 	if (!netdev->dcbnl_ops)
 		return -EOPNOTSUPP;
 
+	if (!netif_device_present(netdev))
+		return -ENODEV;
+
 	reply_skb = dcbnl_newmsg(fn->type, dcb->cmd, portid, nlh->nlmsg_seq,
 				 nlh->nlmsg_flags, &reply_nlh);
 	if (!reply_skb)

@@ -14,6 +14,7 @@
 
 static int subflow_get_info(struct sock *sk, struct sk_buff *skb, bool net_admin)
 {
+	const struct tcp_ulp_ops *ulp_ops;
 	struct mptcp_subflow_context *sf;
 	struct nlattr *start;
 	u32 flags = 0;
@@ -30,7 +31,12 @@ static int subflow_get_info(struct sock *sk, struct sk_buff *skb, bool net_admin
 	slow = lock_sock_fast(sk);
 	rcu_read_lock();
 	sf = rcu_dereference(inet_csk(sk)->icsk_ulp_data);
-	if (!sf) {
+	/* The caller read icsk_ulp_ops without the subflow lock: the ULP can
+	 * have been released or replaced since then. icsk_ulp_data is not
+	 * always cleared on release, but icsk_ulp_ops is, with the lock held.
+	 */
+	ulp_ops = inet_csk(sk)->icsk_ulp_ops;
+	if (!sf || !ulp_ops || ulp_ops->get_info != subflow_get_info) {
 		err = 0;
 		goto nla_failure;
 	}

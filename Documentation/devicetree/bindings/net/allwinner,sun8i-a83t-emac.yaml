@@ -78,6 +78,12 @@ properties:
       Phandle to the device containing the EMAC or GMAC clock
       register
 
+  nvmem-cells:
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: mac-address
+
 required:
   - compatible
   - reg

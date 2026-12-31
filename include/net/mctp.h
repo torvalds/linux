@@ -304,7 +304,9 @@ struct mctp_sk_key *mctp_alloc_local_tag(struct mctp_sock *msk,
 /* routing <--> device interface */
 unsigned int mctp_default_net(struct net *net);
 int mctp_default_net_set(struct net *net, unsigned int index);
-int mctp_route_add_local(struct mctp_dev *mdev, mctp_eid_t addr);
+int mctp_route_prepare_local(struct mctp_dev *mdev, mctp_eid_t addr,
+			     struct mctp_route **rtp);
+void mctp_route_publish(struct net *net, struct mctp_route *rt);
 int mctp_route_remove_local(struct mctp_dev *mdev, mctp_eid_t addr);
 void mctp_route_remove_dev(struct mctp_dev *mdev);
 

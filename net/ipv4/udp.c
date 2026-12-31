@@ -216,9 +216,9 @@ static int udp_lib_lport_inuse2(struct net *net, __u16 num,
 
 static int udp_reuseport_add_sock(struct sock *sk, struct udp_hslot *hslot)
 {
+	struct sock *sk2, *match = NULL;
 	struct net *net = sock_net(sk);
 	kuid_t uid = sk_uid(sk);
-	struct sock *sk2;
 
 	sk_for_each(sk2, &hslot->head) {
 		if (net_eq(sock_net(sk2), net) &&
@@ -229,10 +229,22 @@ static int udp_reuseport_add_sock(struct sock *sk, struct udp_hslot *hslot)
 		    (sk2->sk_bound_dev_if == sk->sk_bound_dev_if) &&
 		    sk2->sk_reuseport && uid_eq(uid, sk_uid(sk2)) &&
 		    inet_rcv_saddr_equal(sk, sk2, false)) {
-			return reuseport_add_sock(sk, sk2,
-						  inet_rcv_saddr_any(sk));
+			/* Not every matching socket is in a reuseport group,
+			 * e.g. a socket leaves its group on connect(). Prefer
+			 * an existing group over creating a second one.
+			 */
+			if (rcu_access_pointer(sk2->sk_reuseport_cb)) {
+				match = sk2;
+				break;
+			}
+
+			if (!match)
+				match = sk2;
 		}
 	}
+
+	if (match)
+		return reuseport_add_sock(sk, match, inet_rcv_saddr_any(sk));
 
 	return reuseport_alloc(sk, inet_rcv_saddr_any(sk));
 }
@@ -927,11 +939,18 @@ static struct sock *__udp4_lib_err_encap(struct net *net,
 	}
 
 out:
+	/* Only the encap_err_lookup() callbacks above need the network
+	 * header on the quoted packet; restore it before
+	 * __udp4_lib_err_encap_no_sk() dispatches to the inner protocol
+	 * error handlers, which expect it on the received packet. The
+	 * transport header is restored afterwards.
+	 */
+	skb_set_network_header(skb, network_offset);
+
 	if (!sk)
 		sk = ERR_PTR(__udp4_lib_err_encap_no_sk(skb, info));
 
 	skb_set_transport_header(skb, transport_offset);
-	skb_set_network_header(skb, network_offset);
 
 	return sk;
 }
@@ -1347,6 +1366,12 @@ int udp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 	} else {
 		if (sk->sk_state != TCP_ESTABLISHED)
 			return -EDESTADDRREQ;
+		/* An IPv6 socket only gets here to append to an IPv4 cork
+		 * that another thread has since flushed. Its cached route
+		 * can be an IPv6 one, which IPv4 code must not use or replace.
+		 */
+		if (unlikely(sk->sk_family == AF_INET6))
+			return -EINVAL;
 		daddr = inet->inet_daddr;
 		dport = inet->inet_dport;
 		/* Open fast path for connected socket.

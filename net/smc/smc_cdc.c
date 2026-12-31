@@ -305,26 +305,41 @@ static void smc_cdc_handle_urg_data_arrival(struct smc_sock *smc,
 	sk_send_sigurg(&smc->sk);
 }
 
-static void smc_cdc_msg_validate(struct smc_sock *smc, struct smc_cdc_msg *cdc,
+/* Caller must hold read_lock_bh(&lgr->conns_lock) */
+static bool smc_cdc_msg_validate(struct smc_sock *smc, struct smc_cdc_msg *cdc,
 				 struct smc_link *link)
 {
 	struct smc_connection *conn = &smc->conn;
 	u16 recv_seq = ntohs(cdc->seqno);
+	u8 state;
 	s16 diff;
+
+	/* Skip connections still in handshake (where link ref, final link
+	 * assignment, and abort_work may not be settled) or already closed.
+	 */
+	state = smp_load_acquire(&smc->sk.sk_state);
+	if (state == SMC_INIT || state == SMC_CLOSED)
+		return false;
 
 	/* check that seqnum was seen before */
 	diff = conn->local_rx_ctrl.seqno - recv_seq;
-	if (diff < 0) { /* diff larger than 0x7fff */
-		/* drop connection */
-		conn->out_of_sync = 1;	/* prevent any further receives */
-		spin_lock_bh(&conn->send_lock);
-		conn->local_tx_ctrl.conn_state_flags.peer_conn_abort = 1;
-		conn->lnk = link;
+	if (diff >= 0)
+		return false;
+
+	/* drop connection */
+	spin_lock_bh(&conn->send_lock);
+	if (conn->out_of_sync) {
 		spin_unlock_bh(&conn->send_lock);
-		sock_hold(&smc->sk); /* sock_put in abort_work */
-		if (!queue_work(smc_close_wq, &conn->abort_work))
-			sock_put(&smc->sk);
+		return false;
 	}
+	/* prevent any further receives */
+	WRITE_ONCE(conn->out_of_sync, 1);
+	conn->local_tx_ctrl.conn_state_flags.peer_conn_abort = 1;
+	if (conn->lnk != link && smc_link_usable(link))
+		smc_switch_link_and_count(conn, link);
+	spin_unlock_bh(&conn->send_lock);
+
+	return true;
 }
 
 static void smc_cdc_msg_recv_action(struct smc_sock *smc,
@@ -428,7 +443,8 @@ static void smc_cdc_msg_recv(struct smc_sock *smc, struct smc_cdc_msg *cdc)
 {
 	sock_hold(&smc->sk);
 	bh_lock_sock(&smc->sk);
-	smc_cdc_msg_recv_action(smc, cdc);
+	if (!smc->conn.freed)
+		smc_cdc_msg_recv_action(smc, cdc);
 	bh_unlock_sock(&smc->sk);
 	sock_put(&smc->sk); /* no free sk in softirq-context */
 }
@@ -483,18 +499,24 @@ static void smc_cdc_rx_handler(struct ib_wc *wc, void *buf)
 	lgr = smc_get_lgr(link);
 	read_lock_bh(&lgr->conns_lock);
 	conn = smc_lgr_find_conn(ntohl(cdc->token), lgr);
-	if (!conn || conn->out_of_sync) {
+	if (!conn || READ_ONCE(conn->out_of_sync)) {
 		read_unlock_bh(&lgr->conns_lock);
 		return;
 	}
 	smc = container_of(conn, struct smc_sock, conn);
+	if (cdc->prod_flags.failover_validation) {
+		bool abort = smc_cdc_msg_validate(smc, cdc, link);
+
+		if (abort)
+			sock_hold(&smc->sk); /* sock_put in abort_work */
+		read_unlock_bh(&lgr->conns_lock);
+		if (abort && !queue_work(smc_close_wq, &conn->abort_work))
+			sock_put(&smc->sk);
+		return;
+	}
 	sock_hold(&smc->sk);
 	read_unlock_bh(&lgr->conns_lock);
 
-	if (cdc->prod_flags.failover_validation) {
-		smc_cdc_msg_validate(smc, cdc, link);
-		goto out;
-	}
 	if (smc_cdc_before(ntohs(cdc->seqno),
 			   conn->local_rx_ctrl.seqno))
 		/* received seqno is old */

@@ -5309,7 +5309,8 @@ static int rtm_to_fib6_config(struct sk_buff *skb, struct nlmsghdr *nlh,
 		if (nla_len(tb[RTA_DST]) < plen)
 			goto errout;
 
-		nla_memcpy(&cfg->fc_dst, tb[RTA_DST], plen);
+		nla_memcpy(&cfg->fc_dst, tb[RTA_DST],
+			   min_t(int, plen, sizeof(cfg->fc_dst)));
 	}
 
 	if (tb[RTA_SRC]) {
@@ -5318,7 +5319,8 @@ static int rtm_to_fib6_config(struct sk_buff *skb, struct nlmsghdr *nlh,
 		if (nla_len(tb[RTA_SRC]) < plen)
 			goto errout;
 
-		nla_memcpy(&cfg->fc_src, tb[RTA_SRC], plen);
+		nla_memcpy(&cfg->fc_src, tb[RTA_SRC],
+			   min_t(int, plen, sizeof(cfg->fc_src)));
 	}
 
 	if (tb[RTA_PREFSRC])
@@ -5717,6 +5719,7 @@ static int inet6_rtm_delroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 static int inet6_rtm_newroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 			      struct netlink_ext_ack *extack)
 {
+	struct net *net = sock_net(skb->sk);
 	struct fib6_config cfg;
 	int err;
 
@@ -5729,8 +5732,15 @@ static int inet6_rtm_newroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 
 	if (cfg.fc_mp)
 		return ip6_route_multipath_add(&cfg, extack);
-	else
+
+	if (!cfg.fc_nh_id)
 		return ip6_route_add(&cfg, GFP_KERNEL, extack);
+
+	rtnl_net_lock(net);
+	err = ip6_route_add(&cfg, GFP_KERNEL, extack);
+	rtnl_net_unlock(net);
+
+	return err;
 }
 
 /* add the overhead of this fib6_nh to nexthop_len */

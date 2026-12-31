@@ -102,6 +102,7 @@ static void atm_release(struct device *cdev)
 {
 	struct atm_dev *adev = to_atm_dev(cdev);
 
+	kfree(adev->type);
 	kfree(adev);
 }
 

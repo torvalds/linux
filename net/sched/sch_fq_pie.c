@@ -70,6 +70,7 @@ struct fq_pie_sched_data {
 	u32 overmemory;
 	struct pie_stats stats;
 	struct timer_list adapt_timer;
+	spinlock_t reset_lock;	/* serializes fq_pie_reset() with the timer */
 };
 
 static unsigned int fq_pie_hash(const struct fq_pie_sched_data *q,
@@ -401,12 +402,14 @@ static void fq_pie_timer(struct timer_list *t)
 
 	/* Limit this expensive loop to 2048 flows per round. */
 	max_cnt = min_t(int, q->flows_cnt - q->flows_cursor, 2048);
+	spin_lock(&q->reset_lock);
 	for (i = 0; i < max_cnt; i++) {
 		pie_calculate_probability(&q->p_params,
 					  &q->flows[q->flows_cursor].vars,
 					  q->flows[q->flows_cursor].backlog);
 		q->flows_cursor++;
 	}
+	spin_unlock(&q->reset_lock);
 
 	tupdate = q->p_params.tupdate;
 	next = 0;
@@ -439,6 +442,7 @@ static int fq_pie_init(struct Qdisc *sch, struct nlattr *opt,
 
 	INIT_LIST_HEAD(&q->new_flows);
 	INIT_LIST_HEAD(&q->old_flows);
+	spin_lock_init(&q->reset_lock);
 	timer_setup(&q->adapt_timer, fq_pie_timer, 0);
 
 	if (opt) {
@@ -547,6 +551,8 @@ static void fq_pie_reset(struct Qdisc *sch)
 
 	INIT_LIST_HEAD(&q->new_flows);
 	INIT_LIST_HEAD(&q->old_flows);
+
+	spin_lock_bh(&q->reset_lock);
 	for (idx = 0; idx < q->flows_cnt; idx++) {
 		struct fq_pie_flow *flow = q->flows + idx;
 
@@ -558,6 +564,8 @@ static void fq_pie_reset(struct Qdisc *sch)
 		INIT_LIST_HEAD(&flow->flowchain);
 		pie_vars_reset(&flow->vars);
 	}
+	spin_unlock_bh(&q->reset_lock);
+
 	q->memory_usage = 0;
 }
 

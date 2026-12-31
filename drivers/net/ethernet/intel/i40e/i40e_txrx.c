@@ -1470,6 +1470,11 @@ void i40e_clean_rx_ring(struct i40e_ring *rx_ring)
 	if (!rx_ring->rx_bi)
 		return;
 
+	if (rx_ring->xdp_ctx.xdp.data) {
+		xdp_return_buff(&rx_ring->xdp_ctx.xdp);
+		rx_ring->xdp_ctx.xdp.data = NULL;
+	}
+
 	if (xdp_rxq_info_is_reg(&rx_ring->xdp_rxq))
 		xdp_rxq_info_unreg(&rx_ring->xdp_rxq);
 

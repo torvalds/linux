@@ -964,7 +964,8 @@ static netdev_tx_t emac_dev_xmit(struct sk_buff *skb, struct net_device *ndev)
 	if (unlikely(ret_code < 0)) {
 		if (netif_msg_tx_err(priv) && net_ratelimit())
 			dev_err(emac_dev, "DaVinci EMAC: packet pad failed");
-		goto fail_tx;
+		ndev->stats.tx_dropped++;
+		return NETDEV_TX_OK;
 	}
 
 	skb_tx_timestamp(skb);
@@ -1997,13 +1998,13 @@ static void davinci_emac_remove(struct platform_device *pdev)
 
 	dev_notice(&ndev->dev, "DaVinci EMAC: davinci_emac_remove()\n");
 
+	unregister_netdev(ndev);
+
 	if (priv->txchan)
 		cpdma_chan_destroy(priv->txchan);
 	if (priv->rxchan)
 		cpdma_chan_destroy(priv->rxchan);
 	cpdma_ctlr_destroy(priv->dma);
-
-	unregister_netdev(ndev);
 	of_node_put(priv->phy_node);
 	pm_runtime_disable(&pdev->dev);
 	if (of_phy_is_fixed_link(np))

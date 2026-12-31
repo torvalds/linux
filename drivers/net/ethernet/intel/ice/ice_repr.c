@@ -352,12 +352,16 @@ static void ice_repr_rem_sf(struct ice_repr *repr)
 
 static void ice_repr_set_tx_topology(struct ice_pf *pf, struct devlink *devlink)
 {
+	rtnl_lock();
 	/* only export if ADQ and DCB disabled and eswitch enabled*/
 	if (ice_is_adq_active(pf) || ice_is_dcb_active(pf) ||
 	    !ice_is_switchdev_running(pf))
-		return;
+		goto unlock;
 
 	ice_devlink_rate_init_tx_topology(devlink, ice_get_main_vsi(pf));
+	pf->eswitch.rate_tree_exported = true;
+unlock:
+	rtnl_unlock();
 }
 
 /**

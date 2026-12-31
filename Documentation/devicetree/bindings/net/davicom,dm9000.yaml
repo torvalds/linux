@@ -34,6 +34,12 @@ properties:
 
   vcc-supply: true
 
+  nvmem-cells:
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: mac-address
+
 required:
   - compatible
   - reg

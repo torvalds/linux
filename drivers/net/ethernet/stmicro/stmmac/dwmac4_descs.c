@@ -415,19 +415,6 @@ static void dwmac4_display_ring(void *head, unsigned int size, bool rx,
 				le32_to_cpu(p->des2), le32_to_cpu(p->des3));
 			p++;
 		}
-	} else if (desc_size == sizeof(struct dma_extended_desc)) {
-		struct dma_extended_desc *extp = (struct dma_extended_desc *)head;
-
-		for (i = 0; i < size; i++) {
-			dma_addr = dma_rx_phy + i * sizeof(*extp);
-			pr_info("%03d [%pad]: 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x\n",
-				i, &dma_addr,
-				le32_to_cpu(extp->basic.des0), le32_to_cpu(extp->basic.des1),
-				le32_to_cpu(extp->basic.des2), le32_to_cpu(extp->basic.des3),
-				le32_to_cpu(extp->des4), le32_to_cpu(extp->des5),
-				le32_to_cpu(extp->des6), le32_to_cpu(extp->des7));
-			extp++;
-		}
 	} else if (desc_size == sizeof(struct dma_edesc)) {
 		struct dma_edesc *ep = dma_desc_to_edesc(head);
 

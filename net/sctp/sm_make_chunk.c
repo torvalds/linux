@@ -1882,8 +1882,9 @@ struct sctp_association *sctp_unpack_cookie(
 
 	/* Also, add the destination address. */
 	if (list_empty(&retval->base.bind_addr.address_list)) {
+		af = sctp_get_af_specific(chunk->dest.sa.sa_family);
 		sctp_add_bind_addr(&retval->base.bind_addr, &chunk->dest,
-				   sizeof(chunk->dest), SCTP_ADDR_SRC,
+				   af->sockaddr_len, SCTP_ADDR_SRC,
 				   GFP_ATOMIC);
 	}
 

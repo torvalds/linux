@@ -1210,18 +1210,11 @@ int mctp_local_output(struct sock *sk, struct mctp_dst *dst,
 
 /* route management */
 
-/* mctp_route_add(): Add the provided route, previously allocated via
- * mctp_route_alloc(). On success, takes ownership of @rt, which includes a
- * hold on rt->dev for usage in the route table. On failure a caller will want
- * to mctp_route_release().
- *
- * We expect that the caller has set rt->type, rt->dst_type, rt->min, rt->max,
- * rt->mtu and either rt->dev (with a reference held appropriately) or
- * rt->gateway. Other fields will be populated.
- */
-static int mctp_route_add(struct net *net, struct mctp_route *rt)
+static int mctp_route_validate(struct net *net, struct mctp_route *rt)
 {
 	struct mctp_route *ert;
+
+	ASSERT_RTNL();
 
 	if (!mctp_address_unicast(rt->min) || !mctp_address_unicast(rt->max))
 		return -EINVAL;
@@ -1243,8 +1236,6 @@ static int mctp_route_add(struct net *net, struct mctp_route *rt)
 		return -EINVAL;
 	}
 
-	ASSERT_RTNL();
-
 	/* Prevent duplicate identical routes. */
 	list_for_each_entry(ert, &net->mctp.routes, list) {
 		if (mctp_rt_compare_exact(rt, ert)) {
@@ -1252,8 +1243,38 @@ static int mctp_route_add(struct net *net, struct mctp_route *rt)
 		}
 	}
 
-	list_add_rcu(&rt->list, &net->mctp.routes);
+	return 0;
+}
 
+/*
+ * @rt must have been successfully validated for @net.
+ * Hold RTNL continuously from before validation through publication.
+ * The route table takes ownership of @rt and any device reference it holds.
+ * Publication must not fail. RTM_NEWADDR has already installed the address.
+ */
+void mctp_route_publish(struct net *net, struct mctp_route *rt)
+{
+	ASSERT_RTNL();
+	list_add_rcu(&rt->list, &net->mctp.routes);
+}
+
+/*
+ * Allocate @rt with mctp_route_alloc() and set type, dst_type, min, max and
+ * mtu. For a direct route, set dev and hold a device reference. For a
+ * gateway route, set gateway.
+ *
+ * On success, the route table takes ownership of @rt and any device
+ * reference it holds. On failure, release @rt with mctp_route_release().
+ */
+static int mctp_route_add(struct net *net, struct mctp_route *rt)
+{
+	int rc;
+
+	rc = mctp_route_validate(net, rt);
+	if (rc)
+		return rc;
+
+	mctp_route_publish(net, rt);
 	return 0;
 }
 
@@ -1287,7 +1308,12 @@ static int mctp_route_remove(struct net *net, unsigned int netid,
 	return dropped ? 0 : -ENOENT;
 }
 
-int mctp_route_add_local(struct mctp_dev *mdev, mctp_eid_t addr)
+/*
+ * On success, store a validated route in *@rtp. The caller must publish it
+ * before releasing RTNL.
+ */
+int mctp_route_prepare_local(struct mctp_dev *mdev, mctp_eid_t addr,
+			     struct mctp_route **rtp)
 {
 	struct mctp_route *rt;
 	int rc;
@@ -1304,11 +1330,14 @@ int mctp_route_add_local(struct mctp_dev *mdev, mctp_eid_t addr)
 
 	mctp_dev_hold(rt->dev);
 
-	rc = mctp_route_add(dev_net(mdev->dev), rt);
-	if (rc)
+	rc = mctp_route_validate(dev_net(mdev->dev), rt);
+	if (rc) {
 		mctp_route_release(rt);
+		return rc;
+	}
 
-	return rc;
+	*rtp = rt;
+	return 0;
 }
 
 int mctp_route_remove_local(struct mctp_dev *mdev, mctp_eid_t addr)
@@ -1346,6 +1375,10 @@ static int mctp_pkttype_receive(struct sk_buff *skb, struct net_device *dev,
 	struct mctp_hdr *mh;
 	int rc;
 	u8 ver;
+
+	skb = skb_share_check(skb, GFP_ATOMIC);
+	if (!skb)
+		return NET_RX_DROP;
 
 	rcu_read_lock();
 	mdev = __mctp_dev_get(dev);

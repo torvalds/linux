@@ -156,6 +156,13 @@ static int tcp_v6_connect(struct sock *sk, struct sockaddr_unsized *uaddr,
 	if (psp_sk_assoc(sk))
 		return -EINVAL;
 
+	/* See the matching check in tcp_v4_connect(): bail out before the
+	 * premature tcp_set_state(sk, TCP_SYN_SENT) for a socket that used to
+	 * be a listener and was then shutdown()-ed.
+	 */
+	if (unlikely(inet_csk(sk)->unhashed_state == TCP_LISTEN))
+		return -EINVAL;
+
 	fl6 = &inet_sk(sk)->cork.fl.u.ip6;
 	memset(fl6, 0, sizeof(*fl6));
 
@@ -475,6 +482,14 @@ static int tcp_v6_err(struct sk_buff *skb, struct inet6_skb_parm *opt,
 	}
 
 	bh_lock_sock(sk);
+	if (unlikely(READ_ONCE(inet_csk(sk)->icsk_af_ops)->net_header_len !=
+		     sizeof(struct ipv6hdr))) {
+		bh_unlock_sock(sk);
+		sock_put(sk);
+		__ICMP6_INC_STATS(net, __in6_dev_get(skb->dev),
+				  ICMP6_MIB_INERRORS);
+		return -ENOENT;
+	}
 	if (sock_owned_by_user(sk) && type != ICMPV6_PKT_TOOBIG)
 		__NET_INC_STATS(net, LINUX_MIB_LOCKDROPPEDICMPS);
 

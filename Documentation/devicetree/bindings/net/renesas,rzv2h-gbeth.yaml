@@ -14,6 +14,7 @@ select:
     compatible:
       contains:
         enum:
+          - renesas,r9a07g076-gbeth
           - renesas,r9a09g047-gbeth
           - renesas,r9a09g056-gbeth
           - renesas,r9a09g057-gbeth
@@ -40,7 +41,9 @@ properties:
           - const: renesas,r9a09g077-gbeth # RZ/T2H
           - const: snps,dwmac-5.20
       - items:
-          - const: renesas,r9a09g087-gbeth # RZ/N2H
+          - enum:
+              - renesas,r9a07g076-gbeth # RZ/T2N
+              - renesas,r9a09g087-gbeth # RZ/N2H
           - const: renesas,r9a09g077-gbeth
           - const: snps,dwmac-5.20
 

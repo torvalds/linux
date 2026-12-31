@@ -303,6 +303,8 @@ static const struct class ppp_class = {
 	.name = "ppp",
 };
 
+static DEFINE_MUTEX(ppp_comp_mutex);
+
 /* per net-namespace data */
 static inline struct ppp_net *ppp_pernet(struct net *net)
 {
@@ -718,7 +720,7 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	struct ppp_idle64 idle64;
 	struct npioctl npi;
 	int unit, cflags;
-	struct slcompress *vj;
+	struct slcompress *vj, *old_vj = NULL;
 	void __user *argp = (void __user *)arg;
 	int __user *p = argp;
 
@@ -808,6 +810,10 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case PPPIOCSMRU:
 		if (get_user(val, p))
 			break;
+		if (val <= 0 || val > U16_MAX) {
+			err = -EINVAL;
+			break;
+		}
 		ppp_recv_lock(ppp);
 		ppp->mru = val;
 		ppp_recv_unlock(ppp);
@@ -897,9 +903,12 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			break;
 		}
 		ppp_lock(ppp);
-		if (ppp->vj)
-			slhc_free(ppp->vj);
-		ppp->vj = vj;
+		old_vj = ppp->vj;
+		/* Ensure slhc_init() stores are visible before
+		 * publishing ppp->vj to RCU readers.
+		 */
+		smp_wmb();
+		WRITE_ONCE(ppp->vj, vj);
 		ppp_unlock(ppp);
 		err = 0;
 		break;
@@ -967,6 +976,10 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 out:
 	mutex_unlock(&ppp_mutex);
+	if (old_vj) {
+		synchronize_rcu();
+		slhc_free(old_vj);
+	}
 
 	return err;
 }
@@ -1508,10 +1521,12 @@ ppp_net_siocdevprivate(struct net_device *dev, struct ifreq *ifr,
 
 	case SIOCGPPPCSTATS:
 		memset(&cstats, 0, sizeof(cstats));
+		mutex_lock(&ppp_comp_mutex);
 		if (ppp->xc_state)
 			ppp->xcomp->comp_stat(ppp->xc_state, &cstats.c);
 		if (ppp->rc_state)
 			ppp->rcomp->decomp_stat(ppp->rc_state, &cstats.d);
+		mutex_unlock(&ppp_comp_mutex);
 		if (copy_to_user(addr, &cstats, sizeof(cstats)))
 			break;
 		err = 0;
@@ -3078,11 +3093,16 @@ ppp_unregister_channel(struct ppp_channel *chan)
 
 	chan->ppp = NULL;
 
+	spin_lock(&pch->upl);
+	pch->file.dead = 1;
+	spin_unlock(&pch->upl);
+
 	/*
 	 * This ensures that we have returned from any calls into
 	 * the channel's start_xmit or ioctl routine before we proceed.
 	 */
-	ppp_disconnect_channel(pch);
+	if (ppp_disconnect_channel(pch))
+		synchronize_net();
 	mutex_lock(&pch->chan_sem);
 	spin_lock_bh(&pch->downl);
 	pch->chan = NULL;
@@ -3096,7 +3116,6 @@ ppp_unregister_channel(struct ppp_channel *chan)
 
 	ppp_unbridge_channels(pch);
 
-	pch->file.dead = 1;
 	wake_up_interruptible(&pch->file.rwait);
 
 	ppp_release_channel(pch);
@@ -3148,6 +3167,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 	if (data->transmit) {
 		state = cp->comp_alloc(ccp_option, data->length);
 		if (state) {
+			mutex_lock(&ppp_comp_mutex);
 			ppp_xmit_lock(ppp);
 			ppp->xstate &= ~SC_COMP_RUN;
 			ocomp = ppp->xcomp;
@@ -3159,6 +3179,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 				ocomp->comp_free(ostate);
 				module_put(ocomp->owner);
 			}
+			mutex_unlock(&ppp_comp_mutex);
 			err = 0;
 		} else
 			module_put(cp->owner);
@@ -3166,6 +3187,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 	} else {
 		state = cp->decomp_alloc(ccp_option, data->length);
 		if (state) {
+			mutex_lock(&ppp_comp_mutex);
 			ppp_recv_lock(ppp);
 			ppp->rstate &= ~SC_DECOMP_RUN;
 			ocomp = ppp->rcomp;
@@ -3177,6 +3199,7 @@ ppp_set_compress(struct ppp *ppp, struct ppp_option_data *data)
 				ocomp->decomp_free(ostate);
 				module_put(ocomp->owner);
 			}
+			mutex_unlock(&ppp_comp_mutex);
 			err = 0;
 		} else
 			module_put(cp->owner);
@@ -3284,6 +3307,7 @@ ppp_ccp_closed(struct ppp *ppp)
 	void *xstate, *rstate;
 	struct compressor *xcomp, *rcomp;
 
+	mutex_lock(&ppp_comp_mutex);
 	ppp_lock(ppp);
 	ppp->flags &= ~(SC_CCP_OPEN | SC_CCP_UP);
 	ppp->xstate = 0;
@@ -3304,6 +3328,7 @@ ppp_ccp_closed(struct ppp *ppp)
 		rcomp->decomp_free(rstate);
 		module_put(rcomp->owner);
 	}
+	mutex_unlock(&ppp_comp_mutex);
 }
 
 /* List of compressors. */
@@ -3390,7 +3415,7 @@ static void
 ppp_get_stats(struct ppp *ppp, struct ppp_stats *st)
 {
 	struct net_device *dev = netdev_from_priv(ppp);
-	struct slcompress *vj = ppp->vj;
+	struct slcompress *vj;
 	int cpu;
 
 	memset(st, 0, sizeof(*st));
@@ -3410,16 +3435,20 @@ ppp_get_stats(struct ppp *ppp, struct ppp_stats *st)
 	}
 	st->p.ppp_ierrors = DEV_STATS_READ(dev, rx_errors);
 	st->p.ppp_oerrors = DEV_STATS_READ(dev, tx_errors);
-	if (!vj)
-		return;
-	st->vj.vjs_packets = vj->sls_o_compressed + vj->sls_o_uncompressed;
-	st->vj.vjs_compressed = vj->sls_o_compressed;
-	st->vj.vjs_searches = vj->sls_o_searches;
-	st->vj.vjs_misses = vj->sls_o_misses;
-	st->vj.vjs_errorin = vj->sls_i_error;
-	st->vj.vjs_tossed = vj->sls_i_tossed;
-	st->vj.vjs_uncompressedin = vj->sls_i_uncompressed;
-	st->vj.vjs_compressedin = vj->sls_i_compressed;
+	rcu_read_lock();
+	vj = READ_ONCE(ppp->vj);
+	if (vj) {
+		st->vj.vjs_packets = vj->sls_o_compressed +
+				     vj->sls_o_uncompressed;
+		st->vj.vjs_compressed = vj->sls_o_compressed;
+		st->vj.vjs_searches = vj->sls_o_searches;
+		st->vj.vjs_misses = vj->sls_o_misses;
+		st->vj.vjs_errorin = vj->sls_i_error;
+		st->vj.vjs_tossed = vj->sls_i_tossed;
+		st->vj.vjs_uncompressedin = vj->sls_i_uncompressed;
+		st->vj.vjs_compressedin = vj->sls_i_compressed;
+	}
+	rcu_read_unlock();
 }
 
 /*
@@ -3589,6 +3618,9 @@ ppp_connect_channel(struct channel *pch, int unit)
 		goto out;
 	dev = netdev_from_priv(ppp);
 	spin_lock(&pch->upl);
+	ret = -ENOTCONN;
+	if (pch->file.dead)
+		goto outl;
 	ret = -EINVAL;
 	if (rcu_dereference_protected(pch->ppp, lockdep_is_held(&pch->upl)) ||
 	    rcu_dereference_protected(pch->bridge, lockdep_is_held(&pch->upl)))
@@ -3638,7 +3670,6 @@ ppp_disconnect_channel(struct channel *pch)
 
 	spin_lock(&pch->upl);
 	ppp = rcu_replace_pointer(pch->ppp, NULL, lockdep_is_held(&pch->upl));
-	spin_unlock(&pch->upl);
 	if (ppp) {
 		/* remove it from the ppp unit's list */
 		ppp_lock(ppp);
@@ -3646,6 +3677,9 @@ ppp_disconnect_channel(struct channel *pch)
 		if (--ppp->n_channels == 0)
 			wake_up_interruptible(&ppp->file.rwait);
 		ppp_unlock(ppp);
+	}
+	spin_unlock(&pch->upl);
+	if (ppp) {
 		synchronize_net();
 		ppp_release_interface(ppp);
 		err = 0;

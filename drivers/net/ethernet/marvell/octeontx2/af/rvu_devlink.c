@@ -581,14 +581,18 @@ static void rvu_nix_health_reporters_destroy(struct rvu_devlink *rvu_dl)
 
 	nix_reporters = rvu_dl->rvu_nix_health_reporter;
 
-	if (!nix_reporters || !nix_reporters->rvu_hw_nix_ras_reporter)
+	if (!nix_reporters)
 		return;
 
-	rvu_nix_unregister_interrupts(rvu);
-	cancel_work_sync(&nix_reporters->intr_work);
-	cancel_work_sync(&nix_reporters->gen_work);
-	cancel_work_sync(&nix_reporters->err_work);
-	cancel_work_sync(&nix_reporters->ras_work);
+	/* NIX IRQ setup follows reporter and workqueue setup. */
+	if (!IS_ERR_OR_NULL(nix_reporters->rvu_hw_nix_ras_reporter) &&
+	    rvu_dl->devlink_wq) {
+		rvu_nix_unregister_interrupts(rvu);
+		cancel_work_sync(&nix_reporters->intr_work);
+		cancel_work_sync(&nix_reporters->gen_work);
+		cancel_work_sync(&nix_reporters->err_work);
+		cancel_work_sync(&nix_reporters->ras_work);
+	}
 
 	if (!IS_ERR_OR_NULL(nix_reporters->rvu_hw_nix_intr_reporter))
 		devlink_health_reporter_destroy(nix_reporters->rvu_hw_nix_intr_reporter);

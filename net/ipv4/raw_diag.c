@@ -202,7 +202,7 @@ static int raw_diag_destroy(struct sk_buff *in_skb,
 	sk = raw_sock_get(net, r);
 	if (IS_ERR(sk))
 		return PTR_ERR(sk);
-	err = sock_diag_destroy(sk, ECONNABORTED);
+	err = sock_diag_destroy(in_skb, sk, ECONNABORTED);
 	sock_put(sk);
 	return err;
 }

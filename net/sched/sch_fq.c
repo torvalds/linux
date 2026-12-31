@@ -767,8 +767,7 @@ begin:
 			if (++q->band_nr == FQ_BANDS)
 				q->band_nr = 0;
 			pband = &q->band_flows[q->band_nr];
-			pband->credit = min(pband->credit + pband->quantum,
-					    pband->quantum);
+			pband->credit = min(pband->credit, 0) + pband->quantum;
 			if (pband->credit > 0)
 				goto begin;
 			retry = 0;

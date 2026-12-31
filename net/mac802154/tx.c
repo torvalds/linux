@@ -147,14 +147,18 @@ int ieee802154_mlme_tx_locked(struct ieee802154_local *local,
 	ASSERT_RTNL();
 
 	/* Ensure the device was not stopped, otherwise error out */
-	if (!local->open_count)
+	if (!local->open_count) {
+		kfree_skb(skb);
 		return -ENETDOWN;
+	}
 
 	/* Warn if the ieee802154 core thinks MLME frames can be sent while the
 	 * net interface expects this cannot happen.
 	 */
-	if (WARN_ON_ONCE(!netif_running(sdata->dev)))
+	if (WARN_ON_ONCE(!netif_running(sdata->dev))) {
+		kfree_skb(skb);
 		return -ENETDOWN;
+	}
 
 	ieee802154_tx(local, skb);
 	return ieee802154_sync_queue(local);

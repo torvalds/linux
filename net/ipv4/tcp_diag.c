@@ -649,7 +649,7 @@ static int tcp_diag_destroy(struct sk_buff *in_skb,
 	if (IS_ERR(sk))
 		return PTR_ERR(sk);
 
-	err = sock_diag_destroy(sk, ECONNABORTED);
+	err = sock_diag_destroy(in_skb, sk, ECONNABORTED);
 
 	sock_gen_put(sk);
 

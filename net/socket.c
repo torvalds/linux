@@ -1100,9 +1100,14 @@ EXPORT_SYMBOL_GPL(__sock_recv_wifi_status);
 static inline void sock_recv_drops(struct msghdr *msg, struct sock *sk,
 				   struct sk_buff *skb)
 {
-	if (sock_flag(sk, SOCK_RXQ_OVFL) && skb && SOCK_SKB_CB(skb)->dropcount)
-		put_cmsg(msg, SOL_SOCKET, SO_RXQ_OVFL,
-			sizeof(__u32), &SOCK_SKB_CB(skb)->dropcount);
+	if (sock_flag(sk, SOCK_RXQ_OVFL) && skb) {
+		/* We must use a bounce buffer for CONFIG_HARDENED_USERCOPY=y */
+		__u32 dropcount = SOCK_SKB_CB(skb)->dropcount;
+
+		if (dropcount)
+			put_cmsg(msg, SOL_SOCKET, SO_RXQ_OVFL,
+				 sizeof(__u32), &dropcount);
+	}
 }
 
 static void sock_recv_mark(struct msghdr *msg, struct sock *sk,

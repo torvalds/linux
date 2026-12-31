@@ -46,8 +46,10 @@ properties:
 
   local-mac-address: true
   mac-address: true
-  nvmem-cells: true
-  nvmem-cell-names: true
+  nvmem-cells:
+    maxItems: 1
+  nvmem-cell-names:
+    const: mac-address
 
 required:
   - compatible

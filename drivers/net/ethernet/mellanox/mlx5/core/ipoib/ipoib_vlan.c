@@ -172,10 +172,10 @@ static int mlx5i_pkey_dev_init(struct net_device *dev)
 		return -EINVAL;
 	}
 
-	if (dev->num_rx_queues < parent_dev->real_num_rx_queues) {
+	if (dev->real_num_rx_queues < parent_dev->real_num_rx_queues) {
 		mlx5_core_warn(priv->mdev,
 			       "failed to create child device with rx queues [%d] less than parent's [%d]\n",
-			       dev->num_rx_queues,
+			       dev->real_num_rx_queues,
 			       parent_dev->real_num_rx_queues);
 		mlx5i_parent_put(dev);
 		return -EINVAL;
@@ -211,16 +211,10 @@ static int mlx5i_pkey_open(struct net_device *netdev)
 		goto err_release_lock;
 	}
 
-	err = mlx5_fs_add_rx_underlay_qpn(mdev, ipriv->qpn);
-	if (err) {
-		mlx5_core_warn(mdev, "attach child underlay qp to ft failed, %d\n", err);
-		goto err_unint_underlay_qp;
-	}
-
 	err = mlx5i_create_tis(mdev, ipriv->qpn, &ipriv->tisn);
 	if (err) {
 		mlx5_core_warn(mdev, "create child tis failed, %d\n", err);
-		goto err_remove_rx_uderlay_qp;
+		goto err_unint_underlay_qp;
 	}
 
 	err = mlx5e_open_channels(epriv, &epriv->channels);
@@ -228,20 +222,28 @@ static int mlx5i_pkey_open(struct net_device *netdev)
 		mlx5_core_warn(mdev, "opening child channels failed, %d\n", err);
 		goto err_clear_state_opened_flag;
 	}
+
 	err = epriv->profile->update_rx(epriv);
 	if (err)
 		goto err_close_channels;
+
 	mlx5e_activate_priv_channels(epriv);
+	err = mlx5_fs_add_rx_underlay_qpn(mdev, ipriv->qpn);
+	if (err) {
+		mlx5_core_warn(mdev, "attach child underlay qp to ft failed, %d\n", err);
+		goto err_deactivate_priv_channels;
+	}
+
 	mutex_unlock(&epriv->state_lock);
 
 	return 0;
 
+err_deactivate_priv_channels:
+	mlx5e_deactivate_priv_channels(epriv);
 err_close_channels:
 	mlx5e_close_channels(&epriv->channels);
 err_clear_state_opened_flag:
 	mlx5e_destroy_tis(mdev, ipriv->tisn);
-err_remove_rx_uderlay_qp:
-	mlx5_fs_remove_rx_underlay_qpn(mdev, ipriv->qpn);
 err_unint_underlay_qp:
 	mlx5i_uninit_underlay_qp(epriv);
 err_release_lock:
@@ -304,6 +306,9 @@ static int mlx5i_pkey_init(struct mlx5_core_dev *mdev,
 
 	/* Use dummy rqs */
 	priv->channels.params.log_rq_mtu_frames = MLX5E_PARAMS_MINIMUM_LOG_RQ_SIZE;
+
+	/* make sure: child num_channels >= parent num_channels */
+	priv->channels.params.num_channels = priv->max_nch;
 
 	return 0;
 }

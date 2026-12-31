@@ -50,9 +50,11 @@ static struct sockaddr_in6 addr = {
 	.sin6_addr = IN6ADDR_LOOPBACK_INIT,
 };
 
-static void do_send(int fd, bool with_flowlabel, uint32_t flowlabel)
+static void do_send(int fd, bool with_flowlabel, uint32_t flowlabel,
+		    int expected_errno)
 {
 	char control[CMSG_SPACE(sizeof(flowlabel))] = {0};
+	struct sockaddr_in6 dst = addr;
 	struct msghdr msg = {0};
 	struct iovec iov = {
 		.iov_base = (char *)cfg_data,
@@ -69,8 +71,9 @@ static void do_send(int fd, bool with_flowlabel, uint32_t flowlabel)
 	msg.msg_iovlen = 1;
 
 	if (use_flowinfo_send) {
-		msg.msg_name = &addr;
-		msg.msg_namelen = sizeof(addr);
+		dst.sin6_flowinfo = htonl(flowlabel);
+		msg.msg_name = &dst;
+		msg.msg_namelen = sizeof(dst);
 	} else if (with_flowlabel) {
 		struct cmsghdr *cm;
 
@@ -84,9 +87,20 @@ static void do_send(int fd, bool with_flowlabel, uint32_t flowlabel)
 		msg.msg_controllen = sizeof(control);
 	}
 
+	errno = 0;
 	ret = sendmsg(fd, &msg, 0);
+	if (expected_errno) {
+		if (ret != -1 || errno != expected_errno)
+			error(1, 0, "send label %u: ret=%d errno=%d, expected errno=%d",
+			      flowlabel, ret, errno, expected_errno);
+		fprintf(stderr, "send with label %u rejected as expected\n",
+			flowlabel);
+		return;
+	}
 	if (ret == -1)
 		error(1, errno, "send");
+	if (ret != (int)iov.iov_len)
+		error(1, 0, "send: length mismatch");
 
 	if (with_flowlabel)
 		fprintf(stderr, "sent with label %u\n", flowlabel);
@@ -149,6 +163,28 @@ parse_cmsg:
 	} else {
 		fprintf(stderr, "recv without label\n");
 	}
+}
+
+static void test_ping_flowlabel_ownership(void)
+{
+	const int one = 1;
+	int fd;
+
+	fd = socket(PF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6);
+	if (fd == -1)
+		error(1, errno, "socket ping");
+
+	if (connect(fd, (void *)&addr, sizeof(addr)))
+		error(1, errno, "connect ping");
+	if (use_flowinfo_send &&
+	    setsockopt(fd, SOL_IPV6, IPV6_FLOWINFO_SEND, &one, sizeof(one)))
+		error(1, errno, "setsockopt flowinfo_send");
+
+	do_send(fd, true, cfg_label, EINVAL);
+	do_send(fd, false, 0, 0);
+
+	if (close(fd))
+		error(1, errno, "close ping");
 }
 
 static bool get_autoflowlabel_enabled(void)
@@ -245,25 +281,27 @@ int main(int argc, char **argv)
 
 	if (get_autoflowlabel_enabled()) {
 		fprintf(stderr, "send no label: recv auto flowlabel\n");
-		do_send(fdt, false, 0);
+		do_send(fdt, false, 0, 0);
 		do_recv(fdr, true, FLOWLABEL_WILDCARD);
 	} else {
 		fprintf(stderr, "send no label: recv no label (auto off)\n");
-		do_send(fdt, false, 0);
+		do_send(fdt, false, 0, 0);
 		do_recv(fdr, false, 0);
 	}
 
 	if (use_flowinfo_send) {
 		fprintf(stderr, "using IPV6_FLOWINFO_SEND to send label\n");
-		addr.sin6_flowinfo = htonl(cfg_label);
 		if (setsockopt(fdt, SOL_IPV6, IPV6_FLOWINFO_SEND, &one,
 			       sizeof(one)) == -1)
 			error(1, errno, "setsockopt flowinfo_send");
 	}
 
 	fprintf(stderr, "send label\n");
-	do_send(fdt, true, cfg_label);
+	do_send(fdt, true, cfg_label, 0);
 	do_recv(fdr, true, cfg_label);
+
+	if (use_ping)
+		test_ping_flowlabel_ownership();
 
 	if (close(fdr))
 		error(1, errno, "close r");

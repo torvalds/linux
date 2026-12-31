@@ -540,6 +540,8 @@ struct ice_eswitch {
 	struct ice_esw_br_offloads *br_offloads;
 	struct xarray reprs;
 	bool is_running;
+	/* written under both RTNL and the devlink lock */
+	bool rate_tree_exported;
 };
 
 struct ice_agg_node {

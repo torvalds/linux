@@ -527,7 +527,7 @@ static int __inet_insert_ifa(struct in_ifaddr *ifa, struct nlmsghdr *nlh,
 	 * the assumption that validators are checking the address itself, and
 	 * not the flags.
 	 */
-	ivi.ivi_addr = ifa->ifa_address;
+	ivi.ivi_addr = ifa->ifa_local;
 	ivi.ivi_dev = ifa->ifa_dev;
 	ivi.extack = extack;
 	ret = blocking_notifier_call_chain(&inetaddr_validator_chain,

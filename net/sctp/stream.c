@@ -98,8 +98,14 @@ static void sctp_stream_outq_migrate(struct sctp_stream *stream,
 		}
 	}
 
-	for (i = outcnt; i < stream->outcnt; i++)
+	for (i = outcnt; i < stream->outcnt; i++) {
+		struct sctp_stream_out *sout = SCTP_SO(stream, i);
+
+		if (stream->out_curr == sout)
+			stream->out_curr = NULL;
 		sctp_stream_free_ext(stream, i);
+		memset(sout, 0, sizeof(*sout));
+	}
 }
 
 static int sctp_stream_alloc_out(struct sctp_stream *stream, __u16 outcnt,

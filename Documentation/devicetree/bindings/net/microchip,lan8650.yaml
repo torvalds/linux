@@ -40,6 +40,12 @@ properties:
       Event.
     maxItems: 1
 
+  nvmem-cells:
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: mac-address
+
   reset-gpios:
     description:
       GPIO connected to the active-low RESET_N pin of the MAC-PHY.

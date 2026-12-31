@@ -25,6 +25,7 @@
 #include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
+#include <linux/rculist.h>
 
 #include "core.h"
 #include <asm/dcr-regs.h>
@@ -186,7 +187,7 @@ void mal_poll_add(struct mal_instance *mal, struct mal_commac *commac)
 	/* starts disabled */
 	set_bit(MAL_COMMAC_POLL_DISABLED, &commac->flags);
 
-	list_add_tail(&commac->poll_list, &mal->poll_list);
+	list_add_tail_rcu(&commac->poll_list, &mal->poll_list);
 
 	spin_unlock_irqrestore(&mal->lock, flags);
 }
@@ -199,9 +200,15 @@ void mal_poll_del(struct mal_instance *mal, struct mal_commac *commac)
 
 	MAL_DBG(mal, "poll_del(%p)" NL, commac);
 
-	list_del(&commac->poll_list);
+	list_del_rcu(&commac->poll_list);
 
 	spin_unlock_irqrestore(&mal->lock, flags);
+
+	/* mal_poll() walks the list without mal->lock. Wait for a poll that
+	 * may still be running for this commac, so the caller can free its
+	 * TX and RX rings.
+	 */
+	synchronize_net();
 }
 
 /* synchronized by mal_poll() */
@@ -401,28 +408,24 @@ void mal_poll_enable(struct mal_instance *mal, struct mal_commac *commac)
 static int mal_poll(struct napi_struct *napi, int budget)
 {
 	struct mal_instance *mal = container_of(napi, struct mal_instance, napi);
-	struct list_head *l;
+	struct mal_commac *mc;
 	int received = 0;
 	unsigned long flags;
 
 	MAL_DBG2(mal, "poll(%d)" NL, budget);
 
 	/* Process TX skbs */
-	list_for_each(l, &mal->poll_list) {
-		struct mal_commac *mc =
-			list_entry(l, struct mal_commac, poll_list);
+	list_for_each_entry_rcu(mc, &mal->poll_list, poll_list)
 		mc->ops->poll_tx(mc->dev);
-	}
 
 	/* Process RX skbs.
 	 *
 	 * We _might_ need something more smart here to enforce polling
 	 * fairness.
 	 */
-	list_for_each(l, &mal->poll_list) {
-		struct mal_commac *mc =
-			list_entry(l, struct mal_commac, poll_list);
+	list_for_each_entry_rcu(mc, &mal->poll_list, poll_list) {
 		int n;
+
 		if (unlikely(test_bit(MAL_COMMAC_POLL_DISABLED, &mc->flags)))
 			continue;
 		n = mc->ops->poll_rx(mc->dev, budget - received);
@@ -441,9 +444,7 @@ static int mal_poll(struct napi_struct *napi, int budget)
 	}
 
 	/* Check for "rotting" packet(s) */
-	list_for_each(l, &mal->poll_list) {
-		struct mal_commac *mc =
-			list_entry(l, struct mal_commac, poll_list);
+	list_for_each_entry_rcu(mc, &mal->poll_list, poll_list) {
 		if (unlikely(test_bit(MAL_COMMAC_POLL_DISABLED, &mc->flags)))
 			continue;
 		if (unlikely(mc->ops->peek_rx(mc->dev) ||

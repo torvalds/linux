@@ -77,9 +77,11 @@ struct xdp_sock {
 
 	/* When __xsk_generic_xmit() must return before it sees the EOP descriptor for the current
 	 * packet, the partially built skb is saved here so that packet building can resume in next
-	 * call of __xsk_generic_xmit().
+	 * call of __xsk_generic_xmit(). A complete packet that the device was too busy to take is
+	 * also saved here, with skb_ready set, so that the next call retries it first.
 	 */
 	struct sk_buff *skb;
+	bool skb_ready;
 	bool drain_cont;
 
 	struct list_head map_list;

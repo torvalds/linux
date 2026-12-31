@@ -566,7 +566,7 @@ static bool q_counter_any(struct mlx5e_priv *priv)
 	int i;
 
 	mlx5_sd_for_each_dev(i, priv->mdev, pos)
-		if (priv->q_counter[i++])
+		if (priv->q_counter[i])
 			return true;
 
 	return false;

@@ -85,6 +85,7 @@ struct tipc_peer {
 };
 
 struct tipc_monitor {
+	struct rcu_head rcu;
 	struct hlist_head peers[NODE_HTABLE_SIZE];
 	int peer_cnt;
 	struct tipc_peer *self;
@@ -99,7 +100,12 @@ struct tipc_monitor {
 
 static struct tipc_monitor *tipc_monitor(struct net *net, int bearer_id)
 {
-	return tipc_net(net)->monitors[bearer_id];
+	return rcu_dereference(tipc_net(net)->monitors[bearer_id]);
+}
+
+static struct tipc_monitor *tipc_monitor_rtnl(struct net *net, int bearer_id)
+{
+	return rtnl_dereference(tipc_net(net)->monitors[bearer_id]);
 }
 
 const int tipc_max_domain_size = sizeof(struct tipc_mon_domain);
@@ -190,13 +196,6 @@ static struct tipc_peer *get_peer(struct tipc_monitor *mon, u32 addr)
 			return peer;
 	}
 	return NULL;
-}
-
-static struct tipc_peer *get_self(struct net *net, int bearer_id)
-{
-	struct tipc_monitor *mon = tipc_monitor(net, bearer_id);
-
-	return mon->self;
 }
 
 static inline bool tipc_mon_is_active(struct net *net, struct tipc_monitor *mon)
@@ -351,15 +350,19 @@ static void mon_assign_roles(struct tipc_monitor *mon, struct tipc_peer *head)
 
 void tipc_mon_remove_peer(struct net *net, u32 addr, int bearer_id)
 {
-	struct tipc_monitor *mon = tipc_monitor(net, bearer_id);
-	struct tipc_peer *self;
 	struct tipc_peer *peer, *prev, *head;
+	struct tipc_monitor *mon;
+	struct tipc_peer *self;
 
+	rcu_read_lock();
+	mon = tipc_monitor(net, bearer_id);
 	if (!mon)
-		return;
+		goto out;
 
-	self = get_self(net, bearer_id);
 	write_lock_bh(&mon->lock);
+	self = mon->self;
+	if (!self)
+		goto exit;
 	peer = get_peer(mon, addr);
 	if (!peer)
 		goto exit;
@@ -385,6 +388,8 @@ void tipc_mon_remove_peer(struct net *net, u32 addr, int bearer_id)
 	mon_assign_roles(mon, head);
 exit:
 	write_unlock_bh(&mon->lock);
+out:
+	rcu_read_unlock();
 }
 
 static bool tipc_mon_add_peer(struct tipc_monitor *mon, u32 addr,
@@ -421,11 +426,18 @@ static bool tipc_mon_add_peer(struct tipc_monitor *mon, u32 addr,
 
 void tipc_mon_peer_up(struct net *net, u32 addr, int bearer_id)
 {
-	struct tipc_monitor *mon = tipc_monitor(net, bearer_id);
-	struct tipc_peer *self = get_self(net, bearer_id);
-	struct tipc_peer *peer, *head;
+	struct tipc_peer *self, *peer, *head;
+	struct tipc_monitor *mon;
+
+	rcu_read_lock();
+	mon = tipc_monitor(net, bearer_id);
+	if (!mon)
+		goto out;
 
 	write_lock_bh(&mon->lock);
+	self = mon->self;
+	if (!self)
+		goto exit;
 	peer = get_peer(mon, addr);
 	if (!peer && !tipc_mon_add_peer(mon, addr, &peer))
 		goto exit;
@@ -436,21 +448,26 @@ void tipc_mon_peer_up(struct net *net, u32 addr, int bearer_id)
 	mon_assign_roles(mon, head);
 exit:
 	write_unlock_bh(&mon->lock);
+out:
+	rcu_read_unlock();
 }
 
 void tipc_mon_peer_down(struct net *net, u32 addr, int bearer_id)
 {
-	struct tipc_monitor *mon = tipc_monitor(net, bearer_id);
-	struct tipc_peer *self;
-	struct tipc_peer *peer, *head;
+	struct tipc_peer *self, *peer, *head;
 	struct tipc_mon_domain *dom;
+	struct tipc_monitor *mon;
 	int applied;
 
+	rcu_read_lock();
+	mon = tipc_monitor(net, bearer_id);
 	if (!mon)
-		return;
+		goto out;
 
-	self = get_self(net, bearer_id);
 	write_lock_bh(&mon->lock);
+	self = mon->self;
+	if (!self)
+		goto exit;
 	peer = get_peer(mon, addr);
 	if (!peer) {
 		pr_warn("Mon: unknown link %x/%u DOWN\n", addr, bearer_id);
@@ -473,6 +490,8 @@ void tipc_mon_peer_down(struct net *net, u32 addr, int bearer_id)
 	mon_assign_roles(mon, head);
 exit:
 	write_unlock_bh(&mon->lock);
+out:
+	rcu_read_unlock();
 }
 
 /* tipc_mon_rcv - process monitor domain event message
@@ -480,13 +499,13 @@ exit:
 void tipc_mon_rcv(struct net *net, void *data, u16 dlen, u32 addr,
 		  struct tipc_mon_state *state, int bearer_id)
 {
-	struct tipc_monitor *mon = tipc_monitor(net, bearer_id);
 	u16 new_member_cnt, new_gen, acked_gen, arrv_dlen;
 	struct tipc_mon_domain *arrv_dom = data;
 	struct tipc_mon_domain dom_bef;
 	bool probing = state->probing;
 	int i, applied_bef, new_dlen;
 	struct tipc_mon_domain *dom;
+	struct tipc_monitor *mon;
 	struct tipc_peer *peer;
 
 	state->probing = false;
@@ -520,7 +539,14 @@ void tipc_mon_rcv(struct net *net, void *data, u16 dlen, u32 addr,
 	if (!more(new_gen, state->peer_gen) && !probing)
 		return;
 
+	rcu_read_lock();
+	mon = tipc_monitor(net, bearer_id);
+	if (!mon)
+		goto out;
+
 	write_lock_bh(&mon->lock);
+	if (!mon->self)
+		goto exit;
 	peer = get_peer(mon, addr);
 	if (!peer || !peer->is_up)
 		goto exit;
@@ -562,22 +588,26 @@ void tipc_mon_rcv(struct net *net, void *data, u16 dlen, u32 addr,
 	mon_assign_roles(mon, peer_head(peer));
 exit:
 	write_unlock_bh(&mon->lock);
+out:
+	rcu_read_unlock();
 }
 
 void tipc_mon_prep(struct net *net, void *data, int *dlen,
 		   struct tipc_mon_state *state, int bearer_id)
 {
-	struct tipc_monitor *mon = tipc_monitor(net, bearer_id);
 	struct tipc_mon_domain *dom = data;
-	u16 gen = mon->dom_gen;
-	u16 len;
+	struct tipc_monitor *mon;
+	u16 gen, len;
 
-	/* Send invalid record if not active */
-	if (!tipc_mon_is_active(net, mon)) {
+	rcu_read_lock();
+	mon = tipc_monitor(net, bearer_id);
+	if (!mon || !tipc_mon_is_active(net, mon)) {
+		/* Send invalid record if not active */
 		dom->len = 0;
-		return;
+		goto out;
 	}
 
+	gen = mon->dom_gen;
 	/* Send only a dummy record with ack if peer has acked our last sent */
 	if (likely(state->acked_gen == gen)) {
 		len = dom_rec_len(dom, 0);
@@ -586,7 +616,7 @@ void tipc_mon_prep(struct net *net, void *data, int *dlen,
 		dom->gen = mon_cpu_to_le16(gen);
 		dom->ack_gen = mon_cpu_to_le16(state->peer_gen);
 		dom->member_cnt = 0;
-		return;
+		goto out;
 	}
 	/* Send the full record */
 	read_lock_bh(&mon->lock);
@@ -595,26 +625,30 @@ void tipc_mon_prep(struct net *net, void *data, int *dlen,
 	memcpy(data, &mon->cache, len);
 	read_unlock_bh(&mon->lock);
 	dom->ack_gen = mon_cpu_to_le16(state->peer_gen);
+out:
+	rcu_read_unlock();
 }
 
 void tipc_mon_get_state(struct net *net, u32 addr,
 			struct tipc_mon_state *state,
 			int bearer_id)
 {
-	struct tipc_monitor *mon = tipc_monitor(net, bearer_id);
+	struct tipc_monitor *mon;
 	struct tipc_peer *peer;
 
-	if (!tipc_mon_is_active(net, mon)) {
+	rcu_read_lock();
+	mon = tipc_monitor(net, bearer_id);
+	if (!mon || !tipc_mon_is_active(net, mon)) {
 		state->probing = false;
 		state->monitoring = true;
-		return;
+		goto out;
 	}
 
 	/* Used cached state if table has not changed */
 	if (!state->probing &&
 	    (state->list_gen == mon->list_gen) &&
 	    (state->acked_gen == mon->dom_gen))
-		return;
+		goto out;
 
 	read_lock_bh(&mon->lock);
 	peer = get_peer(mon, addr);
@@ -627,6 +661,8 @@ void tipc_mon_get_state(struct net *net, u32 addr,
 		state->list_gen = mon->list_gen;
 	}
 	read_unlock_bh(&mon->lock);
+out:
+	rcu_read_unlock();
 }
 
 static void mon_timeout(struct timer_list *t)
@@ -649,11 +685,11 @@ static void mon_timeout(struct timer_list *t)
 int tipc_mon_create(struct net *net, int bearer_id)
 {
 	struct tipc_net *tn = tipc_net(net);
+	struct tipc_mon_domain *dom;
 	struct tipc_monitor *mon;
 	struct tipc_peer *self;
-	struct tipc_mon_domain *dom;
 
-	if (tn->monitors[bearer_id])
+	if (tipc_monitor_rtnl(net, bearer_id))
 		return 0;
 
 	mon = kzalloc_obj(*mon, GFP_ATOMIC);
@@ -665,7 +701,6 @@ int tipc_mon_create(struct net *net, int bearer_id)
 		kfree(dom);
 		return -ENOMEM;
 	}
-	tn->monitors[bearer_id] = mon;
 	rwlock_init(&mon->lock);
 	mon->net = net;
 	mon->peer_cnt = 1;
@@ -678,22 +713,23 @@ int tipc_mon_create(struct net *net, int bearer_id)
 	timer_setup(&mon->timer, mon_timeout, 0);
 	mon->timer_intv = msecs_to_jiffies(MON_TIMEOUT + (tn->random & 0xffff));
 	mod_timer(&mon->timer, jiffies + mon->timer_intv);
+	rcu_assign_pointer(tn->monitors[bearer_id], mon);
 	return 0;
 }
 
 void tipc_mon_delete(struct net *net, int bearer_id)
 {
+	struct tipc_monitor *mon = tipc_monitor_rtnl(net, bearer_id);
 	struct tipc_net *tn = tipc_net(net);
-	struct tipc_monitor *mon = tipc_monitor(net, bearer_id);
-	struct tipc_peer *self;
 	struct tipc_peer *peer, *tmp;
+	struct tipc_peer *self;
 
 	if (!mon)
 		return;
 
-	self = get_self(net, bearer_id);
 	write_lock_bh(&mon->lock);
-	tn->monitors[bearer_id] = NULL;
+	RCU_INIT_POINTER(tn->monitors[bearer_id], NULL);
+	self = mon->self;
 	list_for_each_entry_safe(peer, tmp, &self->list, list) {
 		list_del(&peer->list);
 		hlist_del(&peer->hash);
@@ -705,7 +741,7 @@ void tipc_mon_delete(struct net *net, int bearer_id)
 	timer_shutdown_sync(&mon->timer);
 	kfree(self->domain);
 	kfree(self);
-	kfree(mon);
+	kfree_rcu(mon, rcu);
 }
 
 void tipc_mon_reinit_self(struct net *net)
@@ -714,7 +750,7 @@ void tipc_mon_reinit_self(struct net *net)
 	int bearer_id;
 
 	for (bearer_id = 0; bearer_id < MAX_BEARERS; bearer_id++) {
-		mon = tipc_monitor(net, bearer_id);
+		mon = tipc_monitor_rtnl(net, bearer_id);
 		if (!mon)
 			continue;
 		write_lock_bh(&mon->lock);
@@ -800,7 +836,7 @@ msg_full:
 int tipc_nl_add_monitor_peer(struct net *net, struct tipc_nl_msg *msg,
 			     u32 bearer_id, u32 *prev_node)
 {
-	struct tipc_monitor *mon = tipc_monitor(net, bearer_id);
+	struct tipc_monitor *mon = tipc_monitor_rtnl(net, bearer_id);
 	struct tipc_peer *peer;
 
 	if (!mon)
@@ -829,7 +865,7 @@ int tipc_nl_add_monitor_peer(struct net *net, struct tipc_nl_msg *msg,
 int __tipc_nl_add_monitor(struct net *net, struct tipc_nl_msg *msg,
 			  u32 bearer_id)
 {
-	struct tipc_monitor *mon = tipc_monitor(net, bearer_id);
+	struct tipc_monitor *mon = tipc_monitor_rtnl(net, bearer_id);
 	char bearer_name[TIPC_MAX_BEARER_NAME];
 	struct nlattr *attrs;
 	void *hdr;

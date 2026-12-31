@@ -188,14 +188,14 @@ TEST_F(so_peek_off, two_chunks_overlap_blocking)
 	recveq(self->fd[1], "aa", 2, MSG_PEEK);
 	peekoffeq(self->fd[1], 2);
 
+	/* Even SOCK_STREAM does not wait if at least one byte is read. */
+	recveq(self->fd[1], "aa", 100, MSG_PEEK);
+	peekoffeq(self->fd[1], 4);
+
 	async {
 		usleep(1000);
 		sendeq(self->fd[0], "bbbb", 0);
 	}
-
-	/* Even SOCK_STREAM does not wait if at least one byte is read. */
-	recveq(self->fd[1], "aa", 100, MSG_PEEK);
-	peekoffeq(self->fd[1], 4);
 
 	recveq(self->fd[1], "bbbb", 100, MSG_PEEK);
 	peekoffeq(self->fd[1], 8);

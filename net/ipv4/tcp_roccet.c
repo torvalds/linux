@@ -559,6 +559,8 @@ static void roccet_enter_min_rtt_probe(struct sock *sk, u32 now)
 	else
 		probe_cwnd = max(tcp_snd_cwnd(tp) / 2, TCP_INIT_CWND);
 
+	probe_cwnd = min(probe_cwnd, tcp_snd_cwnd(tp));
+
 	ca->probe_min_rtt_until = now + interval;
 	ca->cwnd_before_min_rtt_probe = tcp_snd_cwnd(tp);
 

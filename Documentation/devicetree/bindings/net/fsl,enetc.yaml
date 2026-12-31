@@ -40,6 +40,12 @@ properties:
     items:
       - const: ref
 
+  nvmem-cells:
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: mac-address
+
   mdio:
     $ref: mdio.yaml
     unevaluatedProperties: false

@@ -325,8 +325,10 @@ int mwifiex_uap_recv_packet(struct mwifiex_private *priv,
 
 		mwifiex_queue_main_work(adapter);
 		/* Don't forward Intra-BSS unicast packet to upper layer*/
-		if (mwifiex_get_sta_entry(priv, p_ethhdr->h_dest))
+		if (mwifiex_get_sta_entry(priv, p_ethhdr->h_dest)) {
+			dev_kfree_skb_any(skb);
 			return 0;
+		}
 	}
 
 	skb->dev = priv->netdev;

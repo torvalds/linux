@@ -169,6 +169,19 @@ static void xp_disable_drv_zc(struct xsk_buff_pool *pool)
 	}
 }
 
+/* Multi-buffer zero-copy frags are reached through the linear map. */
+static bool xp_umem_has_highmem(struct xdp_umem *umem)
+{
+	u32 i;
+
+	for (i = 0; i < umem->npgs; i++) {
+		if (PageHighMem(umem->pgs[i]))
+			return true;
+	}
+
+	return false;
+}
+
 int xp_assign_dev(struct xsk_buff_pool *pool,
 		  struct net_device *netdev, u16 queue_id, u16 flags)
 {
@@ -229,7 +242,7 @@ int xp_assign_dev(struct xsk_buff_pool *pool,
 	}
 
 	if (mbuf) {
-		if (segs == 1) {
+		if (segs == 1 || xp_umem_has_highmem(pool->umem)) {
 			err = -EOPNOTSUPP;
 			goto err_unreg_pool;
 		}
@@ -557,6 +570,17 @@ static bool xp_addr_crosses_non_contig_pg(struct xsk_buff_pool *pool,
 	return xp_desc_crosses_non_contig_pg(pool, addr, pool->chunk_size);
 }
 
+static bool xp_check_rx_frag(struct xsk_buff_pool *pool, u64 addr)
+{
+	addr += xsk_pool_get_headroom(pool);
+	if (offset_in_page(addr) + pool->frame_len <= PAGE_SIZE)
+		return true;
+	if (!pool->dma_pages || !(pool->umem->flags & XDP_UMEM_SG_FLAG))
+		return true;
+
+	return xsk_frag_mapped(pool, addr);
+}
+
 static bool xp_check_unaligned(struct xsk_buff_pool *pool, u64 *addr)
 {
 	*addr = xp_unaligned_extract_addr(*addr);
@@ -564,7 +588,7 @@ static bool xp_check_unaligned(struct xsk_buff_pool *pool, u64 *addr)
 	    *addr + pool->chunk_size > pool->addrs_cnt ||
 	    xp_addr_crosses_non_contig_pg(pool, *addr))
 		return false;
-	return true;
+	return xp_check_rx_frag(pool, *addr);
 }
 
 static bool xp_check_aligned(struct xsk_buff_pool *pool, u64 *addr)

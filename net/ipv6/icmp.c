@@ -246,10 +246,13 @@ static bool icmpv6_rt_has_prefsrc(struct sock *sk, u8 type,
 	dst = ip6_route_output(net, sk, fl6);
 	if (!dst->error) {
 		struct rt6_info *rt = dst_rt6_info(dst);
+		int l3mdev = fl6->flowi6_l3mdev;
 		struct in6_addr prefsrc;
 
 		rt6_get_prefsrc(rt, &prefsrc);
-		res = !ipv6_addr_any(&prefsrc);
+		res = !ipv6_addr_any(&prefsrc) &&
+		      (!l3mdev ||
+		       l3mdev_master_ifindex_rcu(dst_dev_rcu(dst)) == l3mdev);
 	}
 	dst_release(dst);
 	return res;
@@ -755,6 +758,12 @@ void icmp6_send(struct sk_buff *skb, u8 type, u8 code, __u32 info,
 	memset(&fl6, 0, sizeof(fl6));
 	fl6.flowi6_proto = IPPROTO_ICMPV6;
 	fl6.daddr = hdr->saddr;
+	fl6.flowi6_mark = mark;
+	fl6.flowi6_oif = iif;
+	fl6.fl6_icmp_type = type;
+	fl6.fl6_icmp_code = code;
+	fl6.flowi6_uid = sock_net_uid(net, NULL);
+	fl6.mp_hash = rt6_multipath_hash(net, &fl6, skb, NULL);
 	if (force_saddr)
 		saddr = force_saddr;
 	if (saddr) {
@@ -771,12 +780,6 @@ void icmp6_send(struct sk_buff *skb, u8 type, u8 code, __u32 info,
 			dev_put(in_netdev);
 		}
 	}
-	fl6.flowi6_mark = mark;
-	fl6.flowi6_oif = iif;
-	fl6.fl6_icmp_type = type;
-	fl6.fl6_icmp_code = code;
-	fl6.flowi6_uid = sock_net_uid(net, NULL);
-	fl6.mp_hash = rt6_multipath_hash(net, &fl6, skb, NULL);
 	security_skb_classify_flow(skb, flowi6_to_flowi_common(&fl6));
 
 	np = inet6_sk(sk);

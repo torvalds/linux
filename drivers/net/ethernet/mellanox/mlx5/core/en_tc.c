@@ -1304,10 +1304,10 @@ mlx5e_add_offloaded_nic_rule(struct mlx5e_priv *priv,
 			mlx5_chains_get_table(nic_chains, 0, 1, MLX5E_TC_FT_LEVEL);
 
 		if (IS_ERR(tc->t)) {
+			rule = ERR_CAST(tc->t);
 			mutex_unlock(&tc->t_lock);
 			netdev_err(priv->netdev,
 				   "Failed to create tc offload table\n");
-			rule = ERR_CAST(tc->t);
 			goto err_ft_get;
 		}
 	}

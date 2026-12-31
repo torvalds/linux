@@ -2174,13 +2174,13 @@ lookup:
 					msg->msg_namelen, sk->sk_type, 0);
 		if (IS_ERR(other)) {
 			err = PTR_ERR(other);
-			goto out_free;
+			goto out_revert;
 		}
 	} else {
 		other = unix_peer_get(sk);
 		if (!other) {
 			err = -ENOTCONN;
-			goto out_free;
+			goto out_revert;
 		}
 	}
 
@@ -2316,6 +2316,10 @@ out_unlock:
 	unix_state_unlock(other);
 out_sock_put:
 	sock_put(other);
+out_revert:
+	/* Nothing was sent, don't leave the iterator consumed for a retry */
+	if (err < 0)
+		iov_iter_revert(&msg->msg_iter, len);
 out_free:
 	consume_skb(skb);
 out:

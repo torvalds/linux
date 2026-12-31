@@ -182,7 +182,14 @@ ila_nf_input(void *priv,
 	     struct sk_buff *skb,
 	     const struct nf_hook_state *state)
 {
-	ila_xlat_addr(skb, false);
+	int err;
+
+	err = ila_xlat_addr(skb, false);
+	if (err == -ENOMEM)
+		return NF_DROP_REASON(skb, SKB_DROP_REASON_NOMEM, ENOMEM);
+	if (unlikely(err))
+		return NF_DROP_REASON(skb, SKB_DROP_REASON_NOT_SPECIFIED,
+				      EINVAL);
 	return NF_ACCEPT;
 }
 
@@ -645,6 +652,7 @@ static int ila_xlat_addr(struct sk_buff *skb, bool sir2ila)
 	struct net *net = dev_net(skb->dev);
 	struct ila_net *ilan = net_generic(net, ila_net_id);
 	struct ila_addr *iaddr = ila_a2i(&ip6h->daddr);
+	int err = 0;
 
 	/* Assumes skb contains a valid IPv6 header that is pulled */
 
@@ -657,9 +665,9 @@ static int ila_xlat_addr(struct sk_buff *skb, bool sir2ila)
 
 	ila = ila_lookup_wildcards(iaddr, skb->dev->ifindex, ilan);
 	if (ila)
-		ila_update_ipv6_locator(skb, &ila->xp.ip, sir2ila);
+		err = ila_update_ipv6_locator(skb, &ila->xp.ip, sir2ila);
 
 	rcu_read_unlock();
 
-	return 0;
+	return err;
 }

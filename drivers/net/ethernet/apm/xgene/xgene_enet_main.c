@@ -1674,6 +1674,12 @@ static void xgene_enet_gpiod_get(struct xgene_enet_pdata *pdata)
 		pdata->sfp_rdy = gpiod_get(dev, "sfp", GPIOD_IN);
 }
 
+static void xgene_enet_gpiod_put(struct xgene_enet_pdata *pdata)
+{
+	if (!IS_ERR_OR_NULL(pdata->sfp_rdy))
+		gpiod_put(pdata->sfp_rdy);
+}
+
 static int xgene_enet_get_resources(struct xgene_enet_pdata *pdata)
 {
 	struct platform_device *pdev;
@@ -2105,6 +2111,7 @@ err2:
 	else if (phy_interface_mode_is_rgmii(pdata->phy_mode))
 		xgene_enet_mdio_remove(pdata);
 err:
+	xgene_enet_gpiod_put(pdata);
 	free_netdev(ndev);
 	return ret;
 }
@@ -2130,6 +2137,7 @@ static void xgene_enet_remove(struct platform_device *pdev)
 	unregister_netdev(ndev);
 	xgene_enet_delete_desc_rings(pdata);
 	pdata->port_ops->shutdown(pdata);
+	xgene_enet_gpiod_put(pdata);
 	free_netdev(ndev);
 }
 

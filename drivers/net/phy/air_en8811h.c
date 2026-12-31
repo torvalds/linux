@@ -12,11 +12,11 @@
  * Copyright (C) 2023, 2026 Airoha Technology Corp.
  */
 
-#include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/phy.h>
 #include <linux/phy/phy-common-props.h>
 #include <linux/firmware.h>
+#include <linux/mutex.h>
 #include <linux/bitfield.h>
 #include <linux/property.h>
 #include <linux/wordpart.h>
@@ -212,7 +212,9 @@ struct en8811h_priv {
 	struct led		led[EN8811H_LED_COUNT];
 	struct clk_hw		hw;
 	struct phy_device	*phydev;
-	unsigned int		cko_is_enabled;
+	/* Serialises CKO gating with cko_is_enabled */
+	struct mutex		cko_lock;
+	bool			cko_is_enabled;
 	struct mdio_device	*pbusdev;
 	bool			is_an8811hbcn;
 };
@@ -922,26 +924,38 @@ static unsigned long an8811hb_clk_recalc_rate(struct clk_hw *hw,
 	return (pbus_value & AN8811HB_HWTRAP2_CKO) ? 50000000 : 25000000;
 }
 
-static int an8811hb_clk_enable(struct clk_hw *hw)
+static int an8811hb_cko_set(struct phy_device *phydev, bool on)
 {
-	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
-	struct phy_device *phydev = priv->phydev;
-
 	return air_phy_buckpbus_reg_modify(phydev, AN8811HB_CLK_DRV,
 					   AN8811HB_CLK_DRV_CKO_MASK,
-					   AN8811HB_CLK_DRV_CKO_MASK);
+					   on ? AN8811HB_CLK_DRV_CKO_MASK : 0);
 }
 
-static void an8811hb_clk_disable(struct clk_hw *hw)
+static int an8811hb_clk_prepare(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
-	struct phy_device *phydev = priv->phydev;
+	int ret;
 
-	air_phy_buckpbus_reg_modify(phydev, AN8811HB_CLK_DRV,
-				    AN8811HB_CLK_DRV_CKO_MASK, 0);
+	mutex_lock(&priv->cko_lock);
+	ret = an8811hb_cko_set(priv->phydev, true);
+	if (!ret)
+		priv->cko_is_enabled = true;
+	mutex_unlock(&priv->cko_lock);
+
+	return ret;
 }
 
-static int an8811hb_clk_is_enabled(struct clk_hw *hw)
+static void an8811hb_clk_unprepare(struct clk_hw *hw)
+{
+	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+
+	mutex_lock(&priv->cko_lock);
+	priv->cko_is_enabled = false;
+	an8811hb_cko_set(priv->phydev, false);
+	mutex_unlock(&priv->cko_lock);
+}
+
+static int an8811hb_clk_is_prepared(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct phy_device *phydev = priv->phydev;
@@ -955,34 +969,16 @@ static int an8811hb_clk_is_enabled(struct clk_hw *hw)
 	return (pbus_value & AN8811HB_CLK_DRV_CKO_MASK);
 }
 
-static int an8811hb_clk_save_context(struct clk_hw *hw)
-{
-	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
-
-	priv->cko_is_enabled = an8811hb_clk_is_enabled(hw);
-
-	return 0;
-}
-
-static void an8811hb_clk_restore_context(struct clk_hw *hw)
-{
-	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
-
-	if (!priv->cko_is_enabled)
-		an8811hb_clk_disable(hw);
-}
-
 static const struct clk_ops an8811hb_clk_ops = {
 	.recalc_rate		= an8811hb_clk_recalc_rate,
-	.enable			= an8811hb_clk_enable,
-	.disable		= an8811hb_clk_disable,
-	.is_enabled		= an8811hb_clk_is_enabled,
-	.save_context		= an8811hb_clk_save_context,
-	.restore_context	= an8811hb_clk_restore_context,
+	.prepare		= an8811hb_clk_prepare,
+	.unprepare		= an8811hb_clk_unprepare,
+	.is_prepared		= an8811hb_clk_is_prepared,
 };
 
 static int an8811hb_clk_provider_setup(struct device *dev, struct clk_hw *hw)
 {
+	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct clk_init_data init = {};
 	int ret;
 
@@ -998,6 +994,14 @@ static int an8811hb_clk_provider_setup(struct device *dev, struct clk_hw *hw)
 	init.flags = 0;
 	init.num_parents = 0;
 	hw->init = &init;
+
+	/* The firmware load in .probe() has started the MCU, which turns
+	 * CKO on. Start from the state the hardware reports after that.
+	 */
+	ret = an8811hb_clk_is_prepared(hw);
+	if (ret < 0)
+		return ret;
+	priv->cko_is_enabled = ret != 0;
 
 	ret = devm_clk_hw_register(dev, hw);
 	if (ret)
@@ -1021,26 +1025,38 @@ static unsigned long en8811h_clk_recalc_rate(struct clk_hw *hw,
 	return (pbus_value & EN8811H_HWTRAP1_CKO) ? 50000000 : 25000000;
 }
 
-static int en8811h_clk_enable(struct clk_hw *hw)
+static int en8811h_cko_set(struct phy_device *phydev, bool on)
 {
-	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
-	struct phy_device *phydev = priv->phydev;
-
 	return air_phy_buckpbus_reg_modify(phydev, EN8811H_CLK_CGM,
 					   EN8811H_CLK_CGM_CKO,
-					   EN8811H_CLK_CGM_CKO);
+					   on ? EN8811H_CLK_CGM_CKO : 0);
 }
 
-static void en8811h_clk_disable(struct clk_hw *hw)
+static int en8811h_clk_prepare(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
-	struct phy_device *phydev = priv->phydev;
+	int ret;
 
-	air_phy_buckpbus_reg_modify(phydev, EN8811H_CLK_CGM,
-				    EN8811H_CLK_CGM_CKO, 0);
+	mutex_lock(&priv->cko_lock);
+	ret = en8811h_cko_set(priv->phydev, true);
+	if (!ret)
+		priv->cko_is_enabled = true;
+	mutex_unlock(&priv->cko_lock);
+
+	return ret;
 }
 
-static int en8811h_clk_is_enabled(struct clk_hw *hw)
+static void en8811h_clk_unprepare(struct clk_hw *hw)
+{
+	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+
+	mutex_lock(&priv->cko_lock);
+	priv->cko_is_enabled = false;
+	en8811h_cko_set(priv->phydev, false);
+	mutex_unlock(&priv->cko_lock);
+}
+
+static int en8811h_clk_is_prepared(struct clk_hw *hw)
 {
 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct phy_device *phydev = priv->phydev;
@@ -1054,34 +1070,16 @@ static int en8811h_clk_is_enabled(struct clk_hw *hw)
 	return (pbus_value & EN8811H_CLK_CGM_CKO);
 }
 
-static int en8811h_clk_save_context(struct clk_hw *hw)
-{
-	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
-
-	priv->cko_is_enabled = en8811h_clk_is_enabled(hw);
-
-	return 0;
-}
-
-static void en8811h_clk_restore_context(struct clk_hw *hw)
-{
-	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
-
-	if (!priv->cko_is_enabled)
-		en8811h_clk_disable(hw);
-}
-
 static const struct clk_ops en8811h_clk_ops = {
 	.recalc_rate		= en8811h_clk_recalc_rate,
-	.enable			= en8811h_clk_enable,
-	.disable		= en8811h_clk_disable,
-	.is_enabled		= en8811h_clk_is_enabled,
-	.save_context		= en8811h_clk_save_context,
-	.restore_context	= en8811h_clk_restore_context,
+	.prepare		= en8811h_clk_prepare,
+	.unprepare		= en8811h_clk_unprepare,
+	.is_prepared		= en8811h_clk_is_prepared,
 };
 
 static int en8811h_clk_provider_setup(struct device *dev, struct clk_hw *hw)
 {
+	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
 	struct clk_init_data init = {};
 	int ret;
 
@@ -1097,6 +1095,14 @@ static int en8811h_clk_provider_setup(struct device *dev, struct clk_hw *hw)
 	init.flags = 0;
 	init.num_parents = 0;
 	hw->init = &init;
+
+	/* The firmware load in .probe() has started the MCU, which turns
+	 * CKO on. Start from the state the hardware reports after that.
+	 */
+	ret = en8811h_clk_is_prepared(hw);
+	if (ret < 0)
+		return ret;
+	priv->cko_is_enabled = ret != 0;
 
 	ret = devm_clk_hw_register(dev, hw);
 	if (ret)
@@ -1172,6 +1178,10 @@ static int an8811hb_probe(struct phy_device *phydev)
 		return -ENOMEM;
 	phydev->priv = priv;
 
+	ret = devm_mutex_init(&phydev->mdio.dev, &priv->cko_lock);
+	if (ret)
+		return ret;
+
 	/*
 	 * The AN8811HB PHY address is restricted to 8-15 (decimal),
 	 * depending on the board hardware strapping.
@@ -1241,6 +1251,10 @@ static int en8811h_probe(struct phy_device *phydev)
 	if (!priv)
 		return -ENOMEM;
 	phydev->priv = priv;
+
+	ret = devm_mutex_init(&phydev->mdio.dev, &priv->cko_lock);
+	if (ret)
+		return ret;
 
 	ret = en8811h_load_firmware(phydev);
 	if (ret < 0)
@@ -1348,6 +1362,17 @@ static int an8811hb_config_init(struct phy_device *phydev)
 		priv->mcu_needs_restart = true;
 	}
 
+	/* Restarting the MCU turns CKO back on. Gate it again if the clock
+	 * framework has unprepared it.
+	 */
+	if (IS_ENABLED(CONFIG_COMMON_CLK)) {
+		mutex_lock(&priv->cko_lock);
+		ret = priv->cko_is_enabled ? 0 : an8811hb_cko_set(phydev, false);
+		mutex_unlock(&priv->cko_lock);
+		if (ret < 0)
+			return ret;
+	}
+
 	ret = an8811hb_config_serdes_polarity(phydev);
 	if (ret < 0)
 		return ret;
@@ -1380,6 +1405,17 @@ static int en8811h_config_init(struct phy_device *phydev)
 	} else {
 		/* Next calls to .config_init() mcu needs to restart */
 		priv->mcu_needs_restart = true;
+	}
+
+	/* Restarting the MCU turns CKO back on. Gate it again if the clock
+	 * framework has unprepared it.
+	 */
+	if (IS_ENABLED(CONFIG_COMMON_CLK)) {
+		mutex_lock(&priv->cko_lock);
+		ret = priv->cko_is_enabled ? 0 : en8811h_cko_set(phydev, false);
+		mutex_unlock(&priv->cko_lock);
+		if (ret < 0)
+			return ret;
 	}
 
 	/* Select mode 1, the only mode supported.
@@ -1581,20 +1617,6 @@ static irqreturn_t en8811h_handle_interrupt(struct phy_device *phydev)
 	return IRQ_HANDLED;
 }
 
-static int en8811h_resume(struct phy_device *phydev)
-{
-	clk_restore_context();
-
-	return genphy_resume(phydev);
-}
-
-static int en8811h_suspend(struct phy_device *phydev)
-{
-	clk_save_context();
-
-	return genphy_suspend(phydev);
-}
-
 static void an8811hb_remove(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv = phydev->priv;
@@ -1615,8 +1637,8 @@ static struct phy_driver en8811h_driver[] = {
 	.get_rate_matching	= en8811h_get_rate_matching,
 	.config_aneg		= en8811h_config_aneg,
 	.read_status		= en8811h_read_status,
-	.resume			= en8811h_resume,
-	.suspend		= en8811h_suspend,
+	.resume			= genphy_resume,
+	.suspend		= genphy_suspend,
 	.config_intr		= en8811h_clear_intr,
 	.handle_interrupt	= en8811h_handle_interrupt,
 	.led_hw_is_supported	= en8811h_led_hw_is_supported,
@@ -1637,8 +1659,8 @@ static struct phy_driver en8811h_driver[] = {
 	.get_rate_matching	= en8811h_get_rate_matching,
 	.config_aneg		= en8811h_config_aneg,
 	.read_status		= en8811h_read_status,
-	.resume			= en8811h_resume,
-	.suspend		= en8811h_suspend,
+	.resume			= genphy_resume,
+	.suspend		= genphy_suspend,
 	.config_intr		= en8811h_clear_intr,
 	.handle_interrupt	= en8811h_handle_interrupt,
 	.led_hw_is_supported	= en8811h_led_hw_is_supported,

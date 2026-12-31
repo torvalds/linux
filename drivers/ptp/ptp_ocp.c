@@ -2501,7 +2501,6 @@ ptp_ocp_signal_irq(int irq, void *priv)
 static int
 ptp_ocp_signal_set(struct ptp_ocp *bp, int gen, struct ptp_ocp_signal *s)
 {
-	struct ptp_system_timestamp sts;
 	struct timespec64 ts;
 	ktime_t start_ns;
 	int err;
@@ -2512,7 +2511,7 @@ ptp_ocp_signal_set(struct ptp_ocp *bp, int gen, struct ptp_ocp_signal *s)
 	if (!s->pulse)
 		s->pulse = ktime_divns(s->period * s->duty, 100);
 
-	err = ptp_ocp_gettimex(&bp->ptp_info, &ts, &sts);
+	err = ptp_ocp_gettimex(&bp->ptp_info, &ts, NULL);
 	if (err)
 		return err;
 
@@ -5409,7 +5408,9 @@ static int
 ptp_ocp_summary_show(struct seq_file *s, void *data)
 {
 	struct device *dev = s->private;
-	struct ptp_system_timestamp sts;
+	struct ptp_system_timestamp sts = {
+		.clockid = CLOCK_REALTIME,
+	};
 	struct ts_reg __iomem *ts_reg;
 	char *buf, *src, *mac_src;
 	struct timespec64 ts;

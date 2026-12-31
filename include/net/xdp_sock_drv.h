@@ -157,22 +157,47 @@ out:
 	xp_free(xskb);
 }
 
+static inline bool xsk_frag_mapped(struct xsk_buff_pool *pool, u64 addr)
+{
+	struct page **pgs = &pool->umem->pgs[addr >> PAGE_SHIFT];
+
+	if (PageHighMem(pgs[0]))
+		return false;
+	if (offset_in_page(addr) + pool->frame_len <= PAGE_SIZE)
+		return true;
+
+	return !PageHighMem(pgs[1]) &&
+	       page_address(pgs[0]) + PAGE_SIZE == page_address(pgs[1]);
+}
+
 static inline bool xsk_buff_add_frag(struct xdp_buff *head,
 				     struct xdp_buff *xdp)
 {
 	struct xdp_buff_xsk *frag = container_of(xdp, struct xdp_buff_xsk, xdp);
+	struct xsk_buff_pool *pool = frag->pool;
 	const void *data = xdp->data;
+	struct page *page;
+	u64 addr;
 
 	/* Duplicate fill ring entries map to the same xskb in aligned mode */
 	if (unlikely(xdp == head || !list_empty(&frag->list_node)))
 		return false;
 
-	if (!__xdp_buff_add_frag(head, virt_to_netmem(data),
+	/* data points into the UMEM vmap(). Pools without multi-buffer skip
+	 * the fill check, but still get oversized frames as chains.
+	 */
+	addr = data - pool->addrs;
+	if (unlikely(!(pool->umem->flags & XDP_UMEM_SG_FLAG)) &&
+	    !xsk_frag_mapped(pool, addr))
+		return false;
+
+	page = pool->umem->pgs[addr >> PAGE_SHIFT];
+	if (!__xdp_buff_add_frag(head, page_to_netmem(page),
 				 offset_in_page(data), xdp->data_end - data,
 				 xdp->frame_sz, false))
 		return false;
 
-	list_add_tail(&frag->list_node, &frag->pool->xskb_list);
+	list_add_tail(&frag->list_node, &pool->xskb_list);
 
 	return true;
 }

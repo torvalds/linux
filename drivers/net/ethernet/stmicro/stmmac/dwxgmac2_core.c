@@ -1278,9 +1278,10 @@ static int dwxgmac2_get_mac_tx_timestamp(struct stmmac_priv *priv, u64 *ts)
 	return 0;
 }
 
-static int dwxgmac2_flex_pps_config(void __iomem *ioaddr, int index,
-				    struct stmmac_pps_cfg *cfg, bool enable,
-				    u32 sub_second_inc, u32 systime_flags)
+static int __dwxgmac2_flex_pps_config(void __iomem *ioaddr, int index,
+				      struct stmmac_pps_cfg *cfg, bool enable,
+				      u32 sub_second_inc, u32 systime_flags,
+				      bool ppsen0_global)
 {
 	u32 tnsec = readl(ioaddr + XGMAC_PPSx_TARGET_TIME_NSEC(index));
 	u32 val = readl(ioaddr + XGMAC_PPS_CONTROL);
@@ -1293,28 +1294,33 @@ static int dwxgmac2_flex_pps_config(void __iomem *ioaddr, int index,
 
 	val &= ~XGMAC_PPSx_MASK(index);
 
+	/* XGMAC Core has 4 PPS outputs at most.
+	 *
+	 * Prior XGMAC Core 3.20, only PPSEN0 is writable: PPSEN{1,2,3} are
+	 * read-only reserved to 0. PPSEN0 selects Fixed mode or Flexible mode
+	 * for every output: while it is clear, PPS{1,2,3} carry the Fixed mode
+	 * signal of PPS0 rather than their own pulse train. So set PPSEN0 for
+	 * any output, clearing the rest of the PPS0 field first so that
+	 * PPSCTRL0 is not taken as a command: PPS0 is then stopped.
+	 * Setting PPSEN{1,2,3} does not make things worse ;-)
+	 *
+	 * From XGMAC Core 3.20 and later, PPSEN{0,1,2,3} are writable and must
+	 * be set, or the PPS outputs stay in Fixed PPS mode by default.
+	 */
+	val |= XGMAC_PPSENx(index);
+	if (ppsen0_global && index && !(val & XGMAC_PPSENx(0))) {
+		val &= ~XGMAC_PPSx_MASK(0);
+		val |= XGMAC_PPSENx(0);
+	}
+
 	if (!enable) {
 		val |= XGMAC_PPSCMDx(index, XGMAC_PPSCMD_STOP);
-		val |= XGMAC_PPSENx(index);
 		writel(val, ioaddr + XGMAC_PPS_CONTROL);
 		return 0;
 	}
 
 	val |= XGMAC_PPSCMDx(index, XGMAC_PPSCMD_START);
 	val |= XGMAC_TRGTMODSELx(index, XGMAC_PPSCMD_START);
-
-	/* XGMAC Core has 4 PPS outputs at most.
-	 *
-	 * Prior XGMAC Core 3.20, Fixed mode or Flexible mode are selectable for
-	 * PPS0 only via PPSEN0. PPS{1,2,3} are in Flexible mode by default,
-	 * and can not be switched to Fixed mode, since PPSEN{1,2,3} are
-	 * read-only reserved to 0.
-	 * But we always set PPSEN{1,2,3} do not make things worse ;-)
-	 *
-	 * From XGMAC Core 3.20 and later, PPSEN{0,1,2,3} are writable and must
-	 * be set, or the PPS outputs stay in Fixed PPS mode by default.
-	 */
-	val |= XGMAC_PPSENx(index);
 
 	writel(cfg->start.tv_sec, ioaddr + XGMAC_PPSx_TARGET_TIME_SEC(index));
 
@@ -1341,6 +1347,28 @@ static int dwxgmac2_flex_pps_config(void __iomem *ioaddr, int index,
 	/* Finally, activate it */
 	writel(val, ioaddr + XGMAC_PPS_CONTROL);
 	return 0;
+}
+
+static int dwxgmac2_flex_pps_config(struct stmmac_priv *priv,
+				    void __iomem *ioaddr, int index,
+				    struct stmmac_pps_cfg *cfg, bool enable,
+				    u32 sub_second_inc, u32 systime_flags)
+{
+	return __dwxgmac2_flex_pps_config(ioaddr, index, cfg, enable,
+					  sub_second_inc, systime_flags,
+					  priv->synopsys_id < DWXGMAC_CORE_3_20);
+}
+
+/* Whether PPSEN0 switches every PPS output on XLGMAC is not known, so leave
+ * it unchanged when starting or stopping outputs 1-3.
+ */
+static int dwxlgmac2_flex_pps_config(struct stmmac_priv *priv,
+				     void __iomem *ioaddr, int index,
+				     struct stmmac_pps_cfg *cfg, bool enable,
+				     u32 sub_second_inc, u32 systime_flags)
+{
+	return __dwxgmac2_flex_pps_config(ioaddr, index, cfg, enable,
+					  sub_second_inc, systime_flags, false);
 }
 
 static void dwxgmac2_sarc_configure(void __iomem *ioaddr, int val)
@@ -1569,7 +1597,7 @@ const struct stmmac_ops dwxgmac210_ops = {
 	.rss_configure = dwxgmac2_rss_configure,
 	.rxp_config = dwxgmac3_rxp_config,
 	.get_mac_tx_timestamp = dwxgmac2_get_mac_tx_timestamp,
-	.flex_pps_config = dwxgmac2_flex_pps_config,
+	.flex_pps_config = dwxlgmac2_flex_pps_config,
 	.sarc_configure = dwxgmac2_sarc_configure,
 	.config_l3_filter = dwxgmac2_config_l3_filter,
 	.config_l4_filter = dwxgmac2_config_l4_filter,

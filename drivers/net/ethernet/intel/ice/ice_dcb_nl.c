@@ -735,6 +735,7 @@ static int ice_dcbnl_setapp(struct net_device *netdev, struct dcb_app *app)
 	struct ice_pf *pf = ice_netdev_to_pf(netdev);
 	struct ice_dcb_app_priority_table new_app;
 	struct ice_dcbx_cfg *old_cfg, *new_cfg;
+	int tc_to_prep;
 	u8 max_tc;
 	int ret;
 
@@ -790,6 +791,21 @@ static int ice_dcbnl_setapp(struct net_device *netdev, struct dcb_app *app)
 			netdev_err(netdev, "Failed to delete re-mapping TLV\n");
 		ret = -EINVAL;
 		goto setapp_out;
+	}
+
+	/* fail before any HW change; DSCP mode enables max_tc TCs */
+	if (old_cfg->pfc_mode == ICE_QOS_MODE_VLAN)
+		tc_to_prep = max_tc;
+	else
+		tc_to_prep = ice_dcb_get_num_tc(new_cfg);
+
+	if (tc_to_prep > 1) {
+		ret = ice_dcb_prep_multi_tc(pf);
+		if (ret) {
+			clear_bit(app->protocol, new_cfg->dscp_mapped);
+			dcb_ieee_delapp(netdev, app);
+			goto setapp_out;
+		}
 	}
 
 	new_app.selector = app->selector;
@@ -849,7 +865,7 @@ static int ice_dcbnl_setapp(struct net_device *netdev, struct dcb_app *app)
 	/* return of zero indicates new cfg applied */
 	if (ret == ICE_DCB_HW_CHG_RST)
 		ice_dcbnl_devreset(netdev);
-	else
+	else if (ret > 0)
 		ret = ICE_DCB_NO_HW_CHG;
 
 setapp_out:

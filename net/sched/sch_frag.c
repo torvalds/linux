@@ -8,68 +8,77 @@
 #include <net/ip6_fib.h>
 #include <net/ip6_route.h>
 
-struct sch_frag_data {
-	unsigned long dst;
-	struct qdisc_skb_cb cb;
-	__be16 inner_protocol;
-	u16 vlan_tci;
-	__be16 vlan_proto;
-	unsigned int l2_len;
-	u8 l2_data[VLAN_ETH_HLEN];
+/* The state is embedded with the fake dst installed on the skb, so
+ * sch_frag_xmit() can recover it from skb_dst().  The dst sits in a full
+ * rtable or rt6_info because the fragment code casts it to one; dst_entry is
+ * first in both, and the union is the first member.
+ */
+struct sch_frag_state {
+	union {
+		struct rt6_info rt6;
+		struct rtable rt;
+	} u;
 	int (*xmit)(struct sk_buff *skb);
-	local_lock_t bh_lock;
+	u8 l2_data[VLAN_ETH_HLEN];
+	struct qdisc_skb_cb cb;
+	unsigned long orig_dst;
+	__be16 inner_protocol;
+	unsigned int l2_len;
+	__be16 vlan_proto;
+	u16 vlan_tci;
 };
 
-static DEFINE_PER_CPU(struct sch_frag_data, sch_frag_data_storage) = {
-	.bh_lock = INIT_LOCAL_LOCK(bh_lock),
-};
+/* sch_frag_xmit() recovers the state from skb_dst(), so the dst must be the
+ * first byte of either embedded route.
+ */
+static_assert(offsetof(struct rt6_info, dst) == 0);
+static_assert(offsetof(struct rtable, dst) == 0);
 
 static int sch_frag_xmit(struct net *net, struct sock *sk, struct sk_buff *skb)
 {
-	struct sch_frag_data *data = this_cpu_ptr(&sch_frag_data_storage);
+	struct sch_frag_state *st = container_of((void *)skb_dst(skb),
+						 struct sch_frag_state, u);
 
-	lockdep_assert_held(&data->bh_lock);
-	if (skb_cow_head(skb, data->l2_len) < 0) {
+	if (skb_cow_head(skb, st->l2_len) < 0) {
 		kfree_skb(skb);
 		return -ENOMEM;
 	}
 
-	__skb_dst_copy(skb, data->dst);
-	*qdisc_skb_cb(skb) = data->cb;
-	skb->inner_protocol = data->inner_protocol;
-	if (data->vlan_tci & VLAN_CFI_MASK)
-		__vlan_hwaccel_put_tag(skb, data->vlan_proto,
-				       data->vlan_tci & ~VLAN_CFI_MASK);
+	__skb_dst_copy(skb, st->orig_dst);
+	*qdisc_skb_cb(skb) = st->cb;
+	skb->inner_protocol = st->inner_protocol;
+	if (st->vlan_tci & VLAN_CFI_MASK)
+		__vlan_hwaccel_put_tag(skb, st->vlan_proto,
+				       st->vlan_tci & ~VLAN_CFI_MASK);
 	else
 		__vlan_hwaccel_clear_tag(skb);
 
 	/* Reconstruct the MAC header.  */
-	skb_push(skb, data->l2_len);
-	memcpy(skb->data, &data->l2_data, data->l2_len);
-	skb_postpush_rcsum(skb, skb->data, data->l2_len);
+	skb_push(skb, st->l2_len);
+	memcpy(skb->data, &st->l2_data, st->l2_len);
+	skb_postpush_rcsum(skb, skb->data, st->l2_len);
 	skb_reset_mac_header(skb);
 
-	return data->xmit(skb);
+	return st->xmit(skb);
 }
 
 static void sch_frag_prepare_frag(struct sk_buff *skb,
+				  struct sch_frag_state *st,
 				  int (*xmit)(struct sk_buff *skb))
 {
 	unsigned int hlen = skb_network_offset(skb);
-	struct sch_frag_data *data;
 
-	data = this_cpu_ptr(&sch_frag_data_storage);
-	data->dst = skb->_skb_refdst;
-	data->cb = *qdisc_skb_cb(skb);
-	data->xmit = xmit;
-	data->inner_protocol = skb->inner_protocol;
+	st->orig_dst = skb->_skb_refdst;
+	st->cb = *qdisc_skb_cb(skb);
+	st->xmit = xmit;
+	st->inner_protocol = skb->inner_protocol;
 	if (skb_vlan_tag_present(skb))
-		data->vlan_tci = skb_vlan_tag_get(skb) | VLAN_CFI_MASK;
+		st->vlan_tci = skb_vlan_tag_get(skb) | VLAN_CFI_MASK;
 	else
-		data->vlan_tci = 0;
-	data->vlan_proto = skb->vlan_proto;
-	data->l2_len = hlen;
-	memcpy(&data->l2_data, skb->data, hlen);
+		st->vlan_tci = 0;
+	st->vlan_proto = skb->vlan_proto;
+	st->l2_len = hlen;
+	memcpy(&st->l2_data, skb->data, hlen);
 
 	memset(IPCB(skb), 0, sizeof(struct inet_skb_parm));
 	skb_pull(skb, hlen);
@@ -97,40 +106,33 @@ static int sch_fragment(struct net *net, struct sk_buff *skb,
 	}
 
 	if (skb_protocol(skb, true) == htons(ETH_P_IP)) {
-		struct rtable sch_frag_rt = { 0 };
-		unsigned long orig_dst;
+		struct sch_frag_state st = { };
+		struct dst_entry *dst = &st.u.rt.dst;
 
-		local_lock_nested_bh(&sch_frag_data_storage.bh_lock);
-		sch_frag_prepare_frag(skb, xmit);
-		dst_init(&sch_frag_rt.dst, &sch_frag_dst_ops, NULL,
+		sch_frag_prepare_frag(skb, &st, xmit);
+		dst_init(dst, &sch_frag_dst_ops, NULL,
 			 DST_OBSOLETE_NONE, DST_NOCOUNT);
-		sch_frag_rt.dst.dev = skb->dev;
+		dst->dev = skb->dev;
 
-		orig_dst = skb->_skb_refdst;
-		skb_dst_set_noref(skb, &sch_frag_rt.dst);
+		skb_dst_set_noref(skb, dst);
 		IPCB(skb)->frag_max_size = mru;
 
 		ret = ip_do_fragment(net, skb->sk, skb, sch_frag_xmit);
-		local_unlock_nested_bh(&sch_frag_data_storage.bh_lock);
-		refdst_drop(orig_dst);
+		refdst_drop(st.orig_dst);
 	} else if (skb_protocol(skb, true) == htons(ETH_P_IPV6)) {
-		unsigned long orig_dst;
-		struct rt6_info sch_frag_rt;
+		struct sch_frag_state st = { };
+		struct dst_entry *dst = &st.u.rt6.dst;
 
-		local_lock_nested_bh(&sch_frag_data_storage.bh_lock);
-		sch_frag_prepare_frag(skb, xmit);
-		memset(&sch_frag_rt, 0, sizeof(sch_frag_rt));
-		dst_init(&sch_frag_rt.dst, &sch_frag_dst_ops, NULL,
+		sch_frag_prepare_frag(skb, &st, xmit);
+		dst_init(dst, &sch_frag_dst_ops, NULL,
 			 DST_OBSOLETE_NONE, DST_NOCOUNT);
-		sch_frag_rt.dst.dev = skb->dev;
+		dst->dev = skb->dev;
 
-		orig_dst = skb->_skb_refdst;
-		skb_dst_set_noref(skb, &sch_frag_rt.dst);
+		skb_dst_set_noref(skb, dst);
 		IP6CB(skb)->frag_max_size = mru;
 
 		ret = ip6_fragment(net, skb->sk, skb, sch_frag_xmit);
-		local_unlock_nested_bh(&sch_frag_data_storage.bh_lock);
-		refdst_drop(orig_dst);
+		refdst_drop(st.orig_dst);
 	} else {
 		net_warn_ratelimited("Fail frag %s: eth=%x, MRU=%d, MTU=%d\n",
 				     netdev_name(skb->dev),

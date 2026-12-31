@@ -989,6 +989,7 @@ void devl_rate_nodes_destroy(struct devlink *devlink)
 	struct devlink_rate *devlink_rate, *tmp;
 	const struct devlink_ops *ops;
 	struct devlink *rate_devlink;
+	bool nonempty, changed;
 
 	devl_assert_locked(devlink);
 	rate_devlink = devl_rate_lock(devlink);
@@ -997,6 +998,13 @@ void devl_rate_nodes_destroy(struct devlink *devlink)
 		if (!devlink_rate->parent ||
 		    (devlink_rate->devlink != devlink &&
 		     devlink_rate->parent->devlink != devlink))
+			continue;
+
+		/* Nodes of this devlink are deleted below, so only leaves
+		 * and nodes of other devlinks, need their parent unset.
+		 */
+		if (devlink_rate->devlink == devlink &&
+		    devlink_rate_is_node(devlink_rate))
 			continue;
 
 		/* This could destroy rate objects on other devlinks in the
@@ -1016,16 +1024,33 @@ void devl_rate_nodes_destroy(struct devlink *devlink)
 		devlink_rate->parent = NULL;
 	}
 	ops = devlink->ops;
-	list_for_each_entry_safe(devlink_rate, tmp, &rate_devlink->rate_list,
-				 list) {
-		if (devlink_rate->devlink == devlink &&
-		    devlink_rate_is_node(devlink_rate)) {
-			ops->rate_node_del(devlink_rate, devlink_rate->priv, NULL);
+	do {
+		nonempty = false;
+		changed = false;
+		list_for_each_entry_safe(devlink_rate, tmp,
+					 &rate_devlink->rate_list, list) {
+			if (devlink_rate->devlink != devlink ||
+			    !devlink_rate_is_node(devlink_rate))
+				continue;
+
+			nonempty = true;
+
+			/* Still has children, delete it in a later pass. */
+			if (refcount_read(&devlink_rate->refcnt) > 1)
+				continue;
+
+			changed = true;
+
+			ops->rate_node_del(devlink_rate, devlink_rate->priv,
+					   NULL);
+			if (devlink_rate->parent)
+				refcount_dec(&devlink_rate->parent->refcnt);
 			list_del(&devlink_rate->list);
 			kfree(devlink_rate->name);
 			kfree(devlink_rate);
 		}
-	}
+	} while (changed);
+	WARN_ON(nonempty);
 	devl_rate_unlock(devlink, rate_devlink);
 }
 EXPORT_SYMBOL_GPL(devl_rate_nodes_destroy);

@@ -185,6 +185,7 @@ static int mctp_rtm_newaddr(struct sk_buff *skb, struct nlmsghdr *nlh,
 {
 	struct net *net = sock_net(skb->sk);
 	struct nlattr *tb[IFA_MAX + 1];
+	struct mctp_route *rt = NULL;
 	struct net_device *dev;
 	struct mctp_addr *addr;
 	struct mctp_dev *mdev;
@@ -229,16 +230,24 @@ static int mctp_rtm_newaddr(struct sk_buff *skb, struct nlmsghdr *nlh,
 	memcpy(tmp_addrs, mdev->addrs, mdev->num_addrs);
 	tmp_addrs[mdev->num_addrs] = addr->s_addr;
 
+	rc = mctp_route_prepare_local(mdev, addr->s_addr, &rt);
+	if (rc && rc != -EEXIST) {
+		kfree(tmp_addrs);
+		return rc;
+	}
+
 	/* Lock to write */
 	spin_lock_irqsave(&mdev->addrs_lock, flags);
 	mdev->num_addrs++;
 	swap(mdev->addrs, tmp_addrs);
 	spin_unlock_irqrestore(&mdev->addrs_lock, flags);
 
+	if (rt)
+		mctp_route_publish(net, rt);
+
 	kfree(tmp_addrs);
 
 	mctp_addr_notify(mdev, addr->s_addr, RTM_NEWADDR, skb, nlh);
-	mctp_route_add_local(mdev, addr->s_addr);
 
 	return 0;
 }

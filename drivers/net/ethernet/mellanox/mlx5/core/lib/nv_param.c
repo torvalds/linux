@@ -687,7 +687,7 @@ static int mlx5_devlink_total_vfs_set(struct devlink *devlink, u32 id,
 				      struct netlink_ext_ack *extack)
 {
 	struct mlx5_core_dev *dev = devlink_priv(devlink);
-	u32 mnvda[MLX5_ST_SZ_DW(mnvda_reg)];
+	u32 mnvda[MLX5_ST_SZ_DW(mnvda_reg)] = {};
 	void *data;
 	int err;
 
@@ -737,7 +737,7 @@ static int mlx5_devlink_total_vfs_validate(struct devlink *devlink, u32 id,
 					   struct netlink_ext_ack *extack)
 {
 	struct mlx5_core_dev *dev = devlink_priv(devlink);
-	u32 cap[MLX5_ST_SZ_DW(mnvda_reg)];
+	u32 cap[MLX5_ST_SZ_DW(mnvda_reg)] = {};
 	void *data;
 	u16 max;
 	int err;

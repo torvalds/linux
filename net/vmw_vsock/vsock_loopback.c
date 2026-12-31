@@ -117,7 +117,7 @@ static struct virtio_transport loopback_transport = {
 static bool
 vsock_loopback_seqpacket_allow(struct vsock_sock *vsk, u32 remote_cid)
 {
-	return vsock_net_mode_global(vsk);
+	return true;
 }
 
 static void vsock_loopback_work(struct work_struct *work)

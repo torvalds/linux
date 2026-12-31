@@ -1185,7 +1185,7 @@ i40e_speed_to_link_speed(__u32 speed, const struct ethtool_link_ksettings *ks)
 		{SPEED_20000, I40E_LINK_SPEED_20GB,
 		 {I40E_LBIT(20000baseKR2)} },
 		{SPEED_2500, I40E_LINK_SPEED_2_5GB, {I40E_LBIT(2500baseT)} },
-		{SPEED_5000, I40E_LINK_SPEED_5GB, {I40E_LBIT(2500baseT)} }
+		{SPEED_5000, I40E_LINK_SPEED_5GB, {I40E_LBIT(5000baseT)} }
 #undef I40E_LBIT
 };
 
@@ -2180,6 +2180,7 @@ static int i40e_set_ringparam(struct net_device *netdev,
 			rx_rings[i].rx_bi = NULL;
 			/* Clear cloned XDP RX-queue info before setup call */
 			memset(&rx_rings[i].xdp_rxq, 0, sizeof(rx_rings[i].xdp_rxq));
+			memset(&rx_rings[i].xdp_ctx, 0, sizeof(rx_rings[i].xdp_ctx));
 			/* this is to allow wr32 to have something to write to
 			 * during early allocation of Rx buffers
 			 */

@@ -1845,9 +1845,9 @@ static void mlx5_do_bond(struct mlx5_lag *ldev)
 	}
 }
 
-/* The last mdev to unregister will destroy the workqueue before removing the
- * devcom component, and as all the mdevs use the same devcom component we are
- * guaranteed that the devcom is valid while the calling work is running.
+/* A member's handle is unregistered only after the member left the ldev
+ * and ldev->wq was flushed, so the handle returned to a work running on
+ * ldev->wq stays valid until that work returns.
  */
 struct mlx5_devcom_comp_dev *mlx5_lag_get_devcom_comp(struct mlx5_lag *ldev)
 {
@@ -2545,6 +2545,7 @@ recheck:
 	/* Send devcom event to notify peers that a device is being removed */
 	mlx5_devcom_send_event(dev->priv.hca_devcom_comp,
 			       LAG_DEVCOM_UNPAIR, LAG_DEVCOM_UNPAIR, dev);
+	flush_workqueue(ldev->wq);
 	mlx5_lag_unregister_hca_devcom_comp(dev);
 	mlx5_ldev_put(ldev);
 }

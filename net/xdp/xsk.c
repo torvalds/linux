@@ -950,24 +950,6 @@ static int xsk_skb_init_misc(struct sk_buff *skb, struct xdp_sock *xs,
 	return 0;
 }
 
-static void xsk_consume_skb(struct sk_buff *skb)
-{
-	struct xdp_sock *xs = xdp_sk(skb->sk);
-	u32 num_descs = xsk_get_num_desc(skb);
-	struct xsk_addrs *xsk_addr;
-
-	if (unlikely(!xsk_skb_destructor_is_addr(skb))) {
-		xsk_addr = (struct xsk_addrs *)skb_shinfo(skb)->destructor_arg;
-		kmem_cache_free(xsk_tx_generic_cache, xsk_addr);
-	}
-
-	skb->destructor = sock_wfree;
-	xsk_cq_cancel_locked(xs->pool, num_descs);
-	/* Free skb without triggering the perf drop trace */
-	consume_skb(skb);
-	xs->skb = NULL;
-}
-
 static void xsk_drop_skb(struct sk_buff *skb)
 {
 	struct xdp_sock *xs = xdp_sk(skb->sk);
@@ -975,6 +957,7 @@ static void xsk_drop_skb(struct sk_buff *skb)
 	xs->tx->invalid_descs += xsk_get_num_desc(skb);
 	consume_skb(skb);
 	xs->skb = NULL;
+	xs->skb_ready = false;
 }
 
 static int xsk_skb_metadata(struct sk_buff *skb, void *buffer,
@@ -1271,6 +1254,30 @@ free_err:
 	return ERR_PTR(err);
 }
 
+/* Transmit a complete packet. On NETDEV_TX_BUSY, it is kept in xs->skb and
+ * retried first in the next call, as its descriptors may already have been
+ * released to user space, so they cannot be put back on the Tx ring.
+ */
+static int xsk_xmit_skb(struct xdp_sock *xs, struct sk_buff *skb)
+{
+	int err = __dev_direct_xmit(skb, xs->queue_id);
+
+	if (err == NETDEV_TX_BUSY) {
+		xs->skb = skb;
+		xs->skb_ready = true;
+		/* Tell user-space to retry the send */
+		return -EAGAIN;
+	}
+
+	xs->skb = NULL;
+	xs->skb_ready = false;
+	/* Ignore NET_XMIT_CN as packet might have been sent */
+	if (err == NET_XMIT_DROP)
+		/* SKB completed but not sent */
+		return -EBUSY;
+	return err;
+}
+
 static int __xsk_generic_xmit(struct sock *sk)
 {
 	struct xdp_sock *xs = xdp_sk(sk);
@@ -1291,6 +1298,16 @@ static int __xsk_generic_xmit(struct sock *sk)
 
 	if (xs->queue_id >= xs->dev->real_num_tx_queues)
 		goto out;
+
+	if (unlikely(xs->skb_ready)) {
+		/* A driver that returned NETDEV_TX_BUSY can have changed
+		 * skb->dev, as veth does when it forwards the skb to its peer.
+		 */
+		xs->skb->dev = xs->dev;
+		err = xsk_xmit_skb(xs, xs->skb);
+		if (err < 0)
+			goto out;
+	}
 
 	max_batch = READ_ONCE(xs->max_tx_budget);
 	while (xskq_cons_peek_desc(xs->tx, &desc, xs->pool)) {
@@ -1342,24 +1359,9 @@ static int __xsk_generic_xmit(struct sock *sk)
 			goto out;
 		}
 
-		err = __dev_direct_xmit(skb, xs->queue_id);
-		if  (err == NETDEV_TX_BUSY) {
-			/* Tell user-space to retry the send */
-			xskq_cons_cancel_n(xs->tx, xsk_get_num_desc(skb));
-			xsk_consume_skb(skb);
-			err = -EAGAIN;
+		err = xsk_xmit_skb(xs, skb);
+		if (err < 0)
 			goto out;
-		}
-
-		/* Ignore NET_XMIT_CN as packet might have been sent */
-		if (err == NET_XMIT_DROP) {
-			/* SKB completed but not sent */
-			err = -EBUSY;
-			xs->skb = NULL;
-			goto out;
-		}
-
-		xs->skb = NULL;
 	}
 
 	if (xskq_has_descs(xs->tx)) {

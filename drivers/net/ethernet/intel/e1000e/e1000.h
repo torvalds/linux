@@ -118,7 +118,8 @@ enum e1000_boards {
 	board_pch_tgp,
 	board_pch_adp,
 	board_pch_mtp,
-	board_pch_ptp
+	board_pch_ptp,
+	board_pch_nvp
 };
 
 struct e1000_ps_page {
@@ -219,6 +220,7 @@ struct e1000_adapter {
 	/* Tx - one ring per active queue */
 	struct e1000_ring *tx_ring ____cacheline_aligned_in_smp;
 	u32 tx_fifo_limit;
+	u32 tx_hdr_buf_max;
 
 	struct napi_struct napi;
 
@@ -529,6 +531,7 @@ extern const struct e1000_info e1000_pch_tgp_info;
 extern const struct e1000_info e1000_pch_adp_info;
 extern const struct e1000_info e1000_pch_mtp_info;
 extern const struct e1000_info e1000_pch_ptp_info;
+extern const struct e1000_info e1000_pch_nvp_info;
 extern const struct e1000_info e1000_es2_info;
 
 void e1000e_ptp_init(struct e1000_adapter *adapter);

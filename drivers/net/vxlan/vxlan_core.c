@@ -4020,7 +4020,7 @@ static void vxlan_config_apply(struct net_device *dev,
 			       bool changelink, bool lowerdev_changed)
 {
 	struct vxlan_dev *vxlan = netdev_priv(dev);
-	unsigned short needed_headroom = ETH_HLEN;
+	unsigned int needed_headroom = ETH_HLEN;
 	struct vxlan_config *old_cfg;
 	int max_mtu = ETH_MAX_MTU;
 	u32 flags = new_cfg->flags;
@@ -4061,7 +4061,7 @@ static void vxlan_config_apply(struct net_device *dev,
 	if (flags & VXLAN_F_COLLECT_METADATA)
 		flags |= VXLAN_F_IPV6;
 	needed_headroom += vxlan_headroom(flags);
-	dev->needed_headroom = needed_headroom;
+	dev->needed_headroom = ip_tunnel_limit_headroom(needed_headroom);
 
 	old_cfg = rtnl_dereference(vxlan->cfg);
 	rcu_assign_pointer(vxlan->cfg, new_cfg);

@@ -41,6 +41,12 @@ properties:
     description:
       A phandle to syscon with byte offset to control registers for this MAC
 
+  nvmem-cells:
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: mac-address
+
 required:
   - compatible
   - reg

@@ -32,6 +32,7 @@ struct tcf_block_ext_info {
 	tcf_chain_head_change_t *chain_head_change;
 	void *chain_head_change_priv;
 	u32 block_index;
+	int dev_ifindex;
 };
 
 struct tcf_qevent {

@@ -401,21 +401,11 @@ static rx_handler_result_t br_handle_frame(struct sk_buff **pskb)
 			if (p->br->stp_enabled == BR_NO_STP ||
 			    fwd_mask & (1u << dest[5]))
 				goto forward;
-			*pskb = skb;
-			__br_handle_local_finish(skb);
-			return RX_HANDLER_PASS;
+			break;
 
 		case 0x01:	/* IEEE MAC (Pause) */
 			reason = SKB_DROP_REASON_MAC_IEEE_MAC_CONTROL;
 			goto drop;
-
-		case 0x0E:	/* 802.1AB LLDP */
-			fwd_mask |= p->br->group_fwd_mask;
-			if (fwd_mask & (1u << dest[5]))
-				goto forward;
-			*pskb = skb;
-			__br_handle_local_finish(skb);
-			return RX_HANDLER_PASS;
 
 		default:
 			/* Allow selective forwarding for most other protocols */

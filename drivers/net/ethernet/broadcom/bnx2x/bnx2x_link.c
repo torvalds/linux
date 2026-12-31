@@ -7950,7 +7950,7 @@ static int bnx2x_warpcore_read_sfp_module_eeprom(struct bnx2x_phy *phy,
 	u16 addr32;
 	struct bnx2x *bp = params->bp;
 
-	if (byte_cnt > SFP_EEPROM_PAGE_SIZE) {
+	if (byte_cnt > SFP_EEPROM_PAGE_SIZE - (addr & 0x3)) {
 		DP(NETIF_MSG_LINK,
 		   "Reading from eeprom is limited to 16 bytes\n");
 		return -EINVAL;
@@ -8105,8 +8105,8 @@ int bnx2x_read_sfp_module_eeprom(struct bnx2x_phy *phy,
 	}
 
 	while (!rc && (byte_cnt > 0)) {
-		xfer_size = (byte_cnt > SFP_EEPROM_PAGE_SIZE) ?
-			SFP_EEPROM_PAGE_SIZE : byte_cnt;
+		xfer_size = min_t(u16, byte_cnt,
+				  SFP_EEPROM_PAGE_SIZE - (addr & 0x3));
 		rc = read_func(phy, params, dev_addr, addr, xfer_size,
 			       user_data, 0);
 		byte_cnt -= xfer_size;

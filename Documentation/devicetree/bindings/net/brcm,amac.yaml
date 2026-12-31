@@ -75,6 +75,12 @@ properties:
 
   dma-coherent: true
 
+  nvmem-cells:
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: mac-address
+
 unevaluatedProperties: false
 
 examples:

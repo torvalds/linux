@@ -825,6 +825,7 @@ u64 mesh_plink_block(struct sta_info *sta)
 	sta->mesh->plink_state = NL80211_PLINK_BLOCKED;
 	spin_unlock_bh(&sta->mesh->plink_lock);
 	mesh_path_flush_by_nexthop(sta);
+	ieee80211_sta_tear_down_BA_sessions(sta, AGG_STOP_LOCAL_REQUEST);
 
 	return changed;
 }
@@ -1131,6 +1132,7 @@ mesh_process_plink_frame(struct ieee80211_sub_if_data *sdata,
 	u64 changed = 0;
 	u8 ie_len = elems->peering_len;
 	u16 plid, llid = 0;
+	bool was_estab, teardown_ba = false;
 
 	if (!elems->peering) {
 		mpl_dbg(sdata,
@@ -1211,10 +1213,16 @@ mesh_process_plink_frame(struct ieee80211_sub_if_data *sdata,
 		sta->mesh->aid = get_unaligned_le16(PLINK_CNF_AID(mgmt));
 	}
 
+	was_estab = sta->mesh->plink_state == NL80211_PLINK_ESTAB;
 	changed |= mesh_plink_fsm(sdata, sta, event);
+	teardown_ba = was_estab &&
+		      sta->mesh->plink_state != NL80211_PLINK_ESTAB;
 
 unlock_rcu:
 	rcu_read_unlock();
+
+	if (teardown_ba)
+		ieee80211_sta_tear_down_BA_sessions(sta, AGG_STOP_PEER_REQUEST);
 
 	if (changed)
 		ieee80211_mbss_info_change_notify(sdata, changed);

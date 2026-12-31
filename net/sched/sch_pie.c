@@ -28,6 +28,7 @@ struct pie_sched_data {
 	struct pie_stats stats;
 	struct timer_list adapt_timer;
 	struct Qdisc *sch;
+	spinlock_t reset_lock;	/* serializes pie_reset() with the timer */
 };
 
 bool pie_drop_early(struct Qdisc *sch, struct pie_params *params,
@@ -378,7 +379,7 @@ void pie_calculate_probability(struct pie_params *params, struct pie_vars *vars,
 
 	if (delta > 0) {
 		/* prevent overflow */
-		if (vars->prob < oldprob) {
+		if (vars->prob > MAX_PROB) {
 			WRITE_ONCE(vars->prob, MAX_PROB);
 			/* Prevent normalization error. If probability is at
 			 * maximum value already, we normalize it here, and
@@ -431,7 +432,10 @@ static void pie_timer(struct timer_list *t)
 	rcu_read_lock();
 	root_lock = qdisc_lock(qdisc_root_sleeping(sch));
 	spin_lock(root_lock);
-	pie_calculate_probability(&q->params, &q->vars, sch->qstats.backlog);
+	spin_lock(&q->reset_lock);
+	pie_calculate_probability(&q->params, &q->vars,
+				  READ_ONCE(sch->qstats.backlog));
+	spin_unlock(&q->reset_lock);
 
 	/* reset the timer to fire after 'tupdate'. tupdate is in jiffies. */
 	if (q->params.tupdate)
@@ -450,6 +454,7 @@ static int pie_init(struct Qdisc *sch, struct nlattr *opt,
 	sch->limit = q->params.limit;
 
 	q->sch = sch;
+	spin_lock_init(&q->reset_lock);
 	timer_setup(&q->adapt_timer, pie_timer, 0);
 
 	if (opt) {
@@ -537,7 +542,10 @@ static void pie_reset(struct Qdisc *sch)
 	struct pie_sched_data *q = qdisc_priv(sch);
 
 	qdisc_reset_queue(sch);
+
+	spin_lock_bh(&q->reset_lock);
 	pie_vars_reset(&q->vars);
+	spin_unlock_bh(&q->reset_lock);
 }
 
 static void pie_destroy(struct Qdisc *sch)

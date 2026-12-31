@@ -2752,6 +2752,8 @@ static void ofdpa_fib4_abort(struct rocker *rocker)
 	struct ofdpa_port *ofdpa_port;
 	struct ofdpa_flow_tbl_entry *flow_entry;
 	struct hlist_node *tmp;
+	HLIST_HEAD(del_list);
+	struct fib_nh *nh;
 	unsigned long flags;
 	int bkt;
 
@@ -2760,21 +2762,29 @@ static void ofdpa_fib4_abort(struct rocker *rocker)
 
 	spin_lock_irqsave(&ofdpa->flow_tbl_lock, flags);
 	hash_for_each_safe(ofdpa->flow_tbl, bkt, tmp, flow_entry, entry) {
-		struct fib_nh *nh;
-
 		if (flow_entry->key.tbl_id !=
 		    ROCKER_OF_DPA_TABLE_ID_UNICAST_ROUTING)
+			continue;
+		if (!flow_entry->fi)
 			continue;
 		nh = fib_info_nh(flow_entry->fi, 0);
 		ofdpa_port = ofdpa_port_dev_lower_find(nh->fib_nh_dev, rocker);
 		if (!ofdpa_port)
 			continue;
 		nh->fib_nh_flags &= ~RTNH_F_OFFLOAD;
-		ofdpa_flow_tbl_del(ofdpa_port,
-				   OFDPA_OP_FLAG_REMOVE | OFDPA_OP_FLAG_NOWAIT,
-				   flow_entry);
+		hash_del(&flow_entry->entry);
+		hlist_add_head(&flow_entry->entry, &del_list);
 	}
 	spin_unlock_irqrestore(&ofdpa->flow_tbl_lock, flags);
+
+	hlist_for_each_entry_safe(flow_entry, tmp, &del_list, entry) {
+		nh = fib_info_nh(flow_entry->fi, 0);
+		ofdpa_port = ofdpa_port_dev_lower_find(nh->fib_nh_dev, rocker);
+		flow_entry->cmd = ROCKER_TLV_CMD_TYPE_OF_DPA_FLOW_DEL;
+		rocker_cmd_exec(ofdpa_port->rocker_port, false,
+				ofdpa_cmd_flow_tbl_del, flow_entry, NULL, NULL);
+		kfree(flow_entry);
+	}
 	ofdpa->fib_aborted = true;
 }
 

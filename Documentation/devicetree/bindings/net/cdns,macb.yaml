@@ -104,6 +104,12 @@ properties:
 
   local-mac-address: true
 
+  nvmem-cells:
+    maxItems: 1
+
+  nvmem-cell-names:
+    const: mac-address
+
   phy-mode: true
 
   phy-handle: true

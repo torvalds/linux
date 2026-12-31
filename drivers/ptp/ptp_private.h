@@ -51,7 +51,8 @@ struct ptp_clock {
 	long dialed_frequency; /* remembers the frequency adjustment */
 	struct list_head tsevqs; /* timestamp fifo list */
 	spinlock_t tsevqs_lock; /* protects tsevqs from concurrent access */
-	struct mutex pincfg_mux; /* protect concurrent info->pin_config access */
+	struct mutex pincfg_mux; /* protects pin configuration and enable state */
+	unsigned long *extts_enabled;
 	wait_queue_head_t tsev_wq;
 	int defunct; /* tells readers to go away when clock is being removed */
 	struct device_attribute *pin_dev_attr;
@@ -147,6 +148,10 @@ extern const struct class ptp_class;
  */
 
 void ptp_disable_all_events(struct ptp_clock *ptp);
+
+/* Caller must hold pincfg_mux. */
+int ptp_extts_enable(struct ptp_clock *ptp, struct ptp_clock_request *req,
+		     bool enable);
 
 /* caller must hold pincfg_mux */
 int ptp_set_pinfunc(struct ptp_clock *ptp, unsigned int pin,

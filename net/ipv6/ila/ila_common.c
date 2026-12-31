@@ -72,19 +72,27 @@ static void ila_csum_do_neutral_nofmt(struct ila_addr *iaddr,
 	*adjust = ~csum_fold(csum_add(diff, csum_unfold(*adjust)));
 }
 
-static void ila_csum_adjust_transport(struct sk_buff *skb,
-				      struct ila_params *p)
+static int ila_csum_adjust_transport(struct sk_buff *skb,
+				     struct ila_params *p)
 {
 	size_t nhoff = sizeof(struct ipv6hdr);
 	struct ipv6hdr *ip6h = ipv6_hdr(skb);
+	unsigned int len;
 	__wsum diff;
+	int err;
 
 	switch (ip6h->nexthdr) {
 	case NEXTHDR_TCP:
-		if (likely(pskb_may_pull(skb, nhoff + sizeof(struct tcphdr)))) {
-			struct tcphdr *th = (struct tcphdr *)
-					(skb_network_header(skb) + nhoff);
+		len = skb_network_offset(skb) + nhoff + sizeof(struct tcphdr);
+		if (likely(pskb_may_pull(skb, len))) {
+			struct tcphdr *th;
 
+			err = skb_ensure_writable(skb, len);
+			if (unlikely(err))
+				return err;
+
+			th = (struct tcphdr *)
+				(skb_network_header(skb) + nhoff);
 			ip6h = ipv6_hdr(skb);
 			diff = get_csum_diff(ip6h, p);
 			inet_proto_csum_replace_by_diff(&th->check, skb,
@@ -92,11 +100,18 @@ static void ila_csum_adjust_transport(struct sk_buff *skb,
 		}
 		break;
 	case NEXTHDR_UDP:
-		if (likely(pskb_may_pull(skb, nhoff + sizeof(struct udphdr)))) {
+		len = skb_network_offset(skb) + nhoff + sizeof(struct udphdr);
+		if (likely(pskb_may_pull(skb, len))) {
 			struct udphdr *uh = (struct udphdr *)
 					(skb_network_header(skb) + nhoff);
 
 			if (uh->check || skb->ip_summed == CHECKSUM_PARTIAL) {
+				err = skb_ensure_writable(skb, len);
+				if (unlikely(err))
+					return err;
+
+				uh = (struct udphdr *)
+					(skb_network_header(skb) + nhoff);
 				ip6h = ipv6_hdr(skb);
 				diff = get_csum_diff(ip6h, p);
 				inet_proto_csum_replace_by_diff(&uh->check, skb,
@@ -107,11 +122,16 @@ static void ila_csum_adjust_transport(struct sk_buff *skb,
 		}
 		break;
 	case NEXTHDR_ICMP:
-		if (likely(pskb_may_pull(skb,
-					 nhoff + sizeof(struct icmp6hdr)))) {
-			struct icmp6hdr *ih = (struct icmp6hdr *)
-					(skb_network_header(skb) + nhoff);
+		len = skb_network_offset(skb) + nhoff + sizeof(struct icmp6hdr);
+		if (likely(pskb_may_pull(skb, len))) {
+			struct icmp6hdr *ih;
 
+			err = skb_ensure_writable(skb, len);
+			if (unlikely(err))
+				return err;
+
+			ih = (struct icmp6hdr *)
+				(skb_network_header(skb) + nhoff);
 			ip6h = ipv6_hdr(skb);
 			diff = get_csum_diff(ip6h, p);
 			inet_proto_csum_replace_by_diff(&ih->icmp6_cksum, skb,
@@ -119,23 +139,38 @@ static void ila_csum_adjust_transport(struct sk_buff *skb,
 		}
 		break;
 	}
+
+	return 0;
 }
 
-void ila_update_ipv6_locator(struct sk_buff *skb, struct ila_params *p,
-			     bool sir2ila)
+int ila_update_ipv6_locator(struct sk_buff *skb, struct ila_params *p,
+			    bool sir2ila)
 {
-	struct ipv6hdr *ip6h = ipv6_hdr(skb);
-	struct ila_addr *iaddr = ila_a2i(&ip6h->daddr);
+	struct ipv6hdr *ip6h;
+	struct ila_addr *iaddr;
+	int offset = skb_network_offset(skb);
+	int err;
+
+	if (unlikely(offset < 0))
+		return -EINVAL;
+
+	err = skb_ensure_writable(skb,
+				  (unsigned int)offset + sizeof(struct ipv6hdr));
+	if (unlikely(err))
+		return err;
+
+	ip6h = ipv6_hdr(skb);
+	iaddr = ila_a2i(&ip6h->daddr);
 
 	switch (p->csum_mode) {
 	case ILA_CSUM_ADJUST_TRANSPORT:
-		ila_csum_adjust_transport(skb, p);
+		err = ila_csum_adjust_transport(skb, p);
+		if (unlikely(err))
+			return err;
 		/*
-		 * ila_csum_adjust_transport() calls pskb_may_pull(), which can
-		 * reallocate the skb head and leave ip6h (and the iaddr derived
-		 * from it) dangling; reload both before the write below.  The
-		 * other csum modes do not pull, so their cached pointers stay
-		 * valid.
+		 * ila_csum_adjust_transport() can reallocate the skb head and
+		 * leave ip6h (and the iaddr derived from it) dangling; reload
+		 * both before the write below.
 		 */
 		ip6h = ipv6_hdr(skb);
 		iaddr = ila_a2i(&ip6h->daddr);
@@ -165,4 +200,6 @@ void ila_update_ipv6_locator(struct sk_buff *skb, struct ila_params *p,
 
 	/* Now change destination address */
 	iaddr->loc = p->locator;
+
+	return 0;
 }

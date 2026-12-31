@@ -421,6 +421,9 @@ static int z_decompress(void *arg, unsigned char *ibuf, int isize,
 		return DECOMP_ERROR;
 	}
 
+	if (osize < PPP_HDRLEN)
+		return DECOMP_ERROR;
+
 	/* Check the sequence number. */
 	seq = get_unaligned_be16(ibuf + PPP_HDRLEN);
 	if (seq != (state->seqno & 0xffff)) {
