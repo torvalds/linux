@@ -41,15 +41,17 @@ struct xe_vm *xe_vm_create(struct xe_device *xe, u32 flags, struct xe_file *xef)
 struct xe_vm *xe_vm_lookup(struct xe_file *xef, u32 id);
 int xe_vma_cmp_vma_cb(const void *key, const struct rb_node *node);
 
+void xe_vm_release(struct kref *ref);
+
 static inline struct xe_vm *xe_vm_get(struct xe_vm *vm)
 {
-	drm_gpuvm_get(&vm->gpuvm);
+	kref_get(&vm->refcount);
 	return vm;
 }
 
 static inline void xe_vm_put(struct xe_vm *vm)
 {
-	drm_gpuvm_put(&vm->gpuvm);
+	kref_put(&vm->refcount, xe_vm_release);
 }
 
 int xe_vm_lock(struct xe_vm *vm, bool intr);
