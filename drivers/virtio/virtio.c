@@ -580,11 +580,12 @@ int register_virtio_device(struct virtio_device *dev)
 	 */
 	err = device_add(&dev->dev);
 	if (err)
-		goto out_of_node_put;
+		goto out_debug_exit;
 
 	return 0;
 
-out_of_node_put:
+out_debug_exit:
+	virtio_debug_device_exit(dev);
 	of_node_put(dev->dev.of_node);
 out_ida_remove:
 	ida_free(&virtio_index_ida, dev->index);
