@@ -33,6 +33,13 @@ struct io_buffer_list {
 	__u16 flags;
 
 	/*
+	 * If set, the amount consumed from an incrementally consumed buffer
+	 * is rounded up to a multiple of this mask plus one, so that the
+	 * next use of the buffer starts aligned.
+	 */
+	__u16 inc_align_mask;
+
+	/*
 	 * minimum required amount to be left to reuse an incrementally
 	 * consumed buffer. If less than this is left at consumption time,
 	 * buffer is done and head is incremented to the next buffer.

@@ -28,8 +28,9 @@ static void io_loop_wait(struct io_ring_ctx *ctx, struct iou_loop_params *lp,
 	io_cq_wait_arm(ctx, nr_wait);
 
 	if (unlikely(io_local_work_pending(ctx) ||
-		     io_loop_nr_cqes(ctx, lp) <= 0) ||
-		     READ_ONCE(ctx->check_cq)) {
+		     io_loop_nr_cqes(ctx, lp) <= 0 ||
+		     READ_ONCE(ctx->check_cq) ||
+		     task_work_pending(current))) {
 		io_loop_wait_finish(ctx);
 		return;
 	}

@@ -88,7 +88,13 @@ static inline bool io_is_timeout_noseq(struct io_kiocb *req)
 static inline void io_put_req(struct io_kiocb *req)
 {
 	if (req_ref_put_and_test(req)) {
-		io_queue_next(req);
+		/*
+		 * Only continue the link from here if the completion has been
+		 * posted. If not, io_free_req() completes the request, and the
+		 * next link follows after the CQE.
+		 */
+		if (req->flags & REQ_F_CQE_SKIP)
+			io_queue_next(req);
 		io_free_req(req);
 	}
 }
@@ -119,7 +125,7 @@ static void io_timeout_complete(struct io_tw_req tw_req, io_tw_token_t tw)
 		    io_req_post_cqe(req, -ETIME, IORING_CQE_F_MORE)) {
 			/* re-arm timer */
 			raw_spin_lock_irq(&ctx->timeout_lock);
-			list_add(&timeout->list, ctx->timeout_list.prev);
+			list_add_tail(&timeout->list, &ctx->timeout_noseq_list);
 			hrtimer_start(&data->timer, data->time, data->mode);
 			raw_spin_unlock_irq(&ctx->timeout_lock);
 			return;
@@ -183,9 +189,6 @@ __cold void io_flush_timeouts(struct io_ring_ctx *ctx)
 	list_for_each_entry_safe(timeout, tmp, &ctx->timeout_list, list) {
 		struct io_kiocb *req = cmd_to_io_kiocb(timeout);
 		u32 events_needed, events_got;
-
-		if (io_is_timeout_noseq(req))
-			break;
 
 		/*
 		 * Since seq can easily wrap around over time, subtract
@@ -330,19 +333,30 @@ static enum hrtimer_restart io_timeout_fn(struct hrtimer *timer)
 	return HRTIMER_NORESTART;
 }
 
-static struct io_kiocb *io_timeout_find(struct io_ring_ctx *ctx,
-					struct io_cancel_data *cd)
-	__must_hold(&ctx->timeout_lock)
+static struct io_kiocb *__io_timeout_find(struct list_head *list,
+					  struct io_cancel_data *cd)
 {
 	struct io_timeout *timeout;
 
-	list_for_each_entry(timeout, &ctx->timeout_list, list) {
+	list_for_each_entry(timeout, list, list) {
 		struct io_kiocb *req = cmd_to_io_kiocb(timeout);
 
 		if (io_cancel_req_match(req, cd))
 			return req;
 	}
 	return NULL;
+}
+
+static struct io_kiocb *io_timeout_find(struct io_ring_ctx *ctx,
+					struct io_cancel_data *cd)
+	__must_hold(&ctx->timeout_lock)
+{
+	struct io_kiocb *req;
+
+	req = __io_timeout_find(&ctx->timeout_list, cd);
+	if (!req)
+		req = __io_timeout_find(&ctx->timeout_noseq_list, cd);
+	return req;
 }
 
 static struct io_kiocb *io_timeout_extract(struct io_ring_ctx *ctx,
@@ -496,7 +510,7 @@ static int io_timeout_update(struct io_ring_ctx *ctx, __u64 user_data,
 {
 	struct io_cancel_data cd = { .ctx = ctx, .data = user_data, };
 	struct io_kiocb *req = io_timeout_find(ctx, &cd);
-	struct io_timeout *timeout = io_kiocb_to_cmd(req, struct io_timeout);
+	struct io_timeout *timeout;
 	struct io_timeout_data *data;
 
 	if (!req)
@@ -507,9 +521,10 @@ static int io_timeout_update(struct io_ring_ctx *ctx, __u64 user_data,
 	if ((data->flags & IORING_TIMEOUT_MULTISHOT) && mode == HRTIMER_MODE_ABS)
 		return -EINVAL;
 
-	req = io_timeout_extract(ctx, &cd);
-	if (IS_ERR(req))
-		return PTR_ERR(req);
+	if (hrtimer_try_to_cancel(&data->timer) == -1)
+		return -EALREADY;
+
+	timeout = io_kiocb_to_cmd(req, struct io_timeout);
 	/* for a multishot request this isn't a sequence, keep the repeats */
 	if (!(data->flags & IORING_TIMEOUT_MULTISHOT))
 		timeout->off = 0; /* noseq */
@@ -517,7 +532,7 @@ static int io_timeout_update(struct io_ring_ctx *ctx, __u64 user_data,
 		time = timens_ktime_to_host(io_timeout_get_clock(data), time);
 	data->time = time;
 
-	list_add_tail(&timeout->list, &ctx->timeout_list);
+	list_move_tail(&timeout->list, &ctx->timeout_noseq_list);
 	hrtimer_setup(&data->timer, io_timeout_fn, io_timeout_get_clock(data), mode);
 	hrtimer_start(&data->timer, data->time, mode);
 	return 0;
@@ -686,7 +701,6 @@ int io_timeout(struct io_kiocb *req, unsigned int issue_flags)
 	struct io_timeout *timeout = io_kiocb_to_cmd(req, struct io_timeout);
 	struct io_ring_ctx *ctx = req->ctx;
 	struct io_timeout_data *data = req->async_data;
-	struct io_timeout *first;
 	struct list_head *entry;
 	u32 tail, base, off = timeout->off;
 
@@ -705,7 +719,7 @@ int io_timeout(struct io_kiocb *req, unsigned int issue_flags)
 	 * a pure timeout request, sequence isn't used.
 	 */
 	if (io_is_timeout_noseq(req)) {
-		entry = ctx->timeout_list.prev;
+		entry = ctx->timeout_noseq_list.prev;
 		goto add;
 	}
 
@@ -717,9 +731,7 @@ int io_timeout(struct io_kiocb *req, unsigned int issue_flags)
 	 * timeouts waiting for one. CQEs may have been posted since the last
 	 * flush, and a target that has been reached must not fall behind it.
 	 */
-	first = list_first_entry_or_null(&ctx->timeout_list, struct io_timeout,
-					 list);
-	if (!first || io_is_timeout_noseq(cmd_to_io_kiocb(first)))
+	if (list_empty(&ctx->timeout_list))
 		ctx->cq_last_tm_flush = tail;
 	base = ctx->cq_last_tm_flush;
 
@@ -738,10 +750,7 @@ int io_timeout(struct io_kiocb *req, unsigned int issue_flags)
 	 */
 	list_for_each_prev(entry, &ctx->timeout_list) {
 		struct io_timeout *nextt = list_entry(entry, struct io_timeout, list);
-		struct io_kiocb *nxt = cmd_to_io_kiocb(nextt);
 
-		if (io_is_timeout_noseq(nxt))
-			continue;
 		/* no target is behind the last flush, see io_flush_timeouts() */
 		if (timeout->target_seq - base >= nextt->target_seq - base)
 			break;
@@ -792,29 +801,55 @@ static bool io_match_task(struct io_kiocb *head, struct io_uring_task *tctx,
 	return false;
 }
 
-__cold unsigned int io_timeouts_armed(struct io_ring_ctx *ctx,
-				      struct io_uring_task *tctx)
+static __cold unsigned int __io_timeouts_armed(struct list_head *list,
+					       struct io_uring_task *tctx)
 {
 	struct io_timeout *timeout;
 	unsigned int nr = 0;
 
-	guard(mutex)(&ctx->uring_lock);
-	raw_spin_lock_irq(&ctx->timeout_lock);
-	list_for_each_entry(timeout, &ctx->timeout_list, list) {
+	list_for_each_entry(timeout, list, list) {
 		struct io_kiocb *req = cmd_to_io_kiocb(timeout);
 
 		if (req->tctx == tctx)
 			nr += io_linked_nr(req);
 	}
+	return nr;
+}
+
+__cold unsigned int io_timeouts_armed(struct io_ring_ctx *ctx,
+				      struct io_uring_task *tctx)
+{
+	unsigned int nr;
+
+	guard(mutex)(&ctx->uring_lock);
+	raw_spin_lock_irq(&ctx->timeout_lock);
+	nr = __io_timeouts_armed(&ctx->timeout_list, tctx);
+	nr += __io_timeouts_armed(&ctx->timeout_noseq_list, tctx);
 	raw_spin_unlock_irq(&ctx->timeout_lock);
 	return nr;
+}
+
+static __cold void __io_kill_timeouts(struct io_ring_ctx *ctx,
+				      struct list_head *timeout_list,
+				      struct io_uring_task *tctx,
+				      bool cancel_all, struct list_head *list)
+	__must_hold(&ctx->timeout_lock)
+{
+	struct io_timeout *timeout, *tmp;
+
+	lockdep_assert_held(&ctx->timeout_lock);
+	list_for_each_entry_safe(timeout, tmp, timeout_list, list) {
+		struct io_kiocb *req = cmd_to_io_kiocb(timeout);
+
+		if (io_match_task(req, tctx, cancel_all))
+			io_kill_timeout(req, list);
+	}
 }
 
 /* Returns true if we found and killed one or more timeouts */
 __cold bool io_kill_timeouts(struct io_ring_ctx *ctx, struct io_uring_task *tctx,
 			     bool cancel_all)
 {
-	struct io_timeout *timeout, *tmp;
 	LIST_HEAD(list);
 
 	/*
@@ -823,12 +858,9 @@ __cold bool io_kill_timeouts(struct io_ring_ctx *ctx, struct io_uring_task *tctx
 	 */
 	spin_lock(&ctx->completion_lock);
 	raw_spin_lock_irq(&ctx->timeout_lock);
-	list_for_each_entry_safe(timeout, tmp, &ctx->timeout_list, list) {
-		struct io_kiocb *req = cmd_to_io_kiocb(timeout);
-
-		if (io_match_task(req, tctx, cancel_all))
-			io_kill_timeout(req, &list);
-	}
+	__io_kill_timeouts(ctx, &ctx->timeout_list, tctx, cancel_all, &list);
+	__io_kill_timeouts(ctx, &ctx->timeout_noseq_list, tctx, cancel_all,
+			   &list);
 	raw_spin_unlock_irq(&ctx->timeout_lock);
 	spin_unlock(&ctx->completion_lock);
 

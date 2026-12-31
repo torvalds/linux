@@ -127,7 +127,7 @@ static int io_tctx_install_node(struct io_ring_ctx *ctx,
 	if (!node)
 		return -ENOMEM;
 	node->ctx = ctx;
-	node->task = current;
+	node->tctx = tctx;
 
 	ret = xa_err(xa_store(&tctx->xa, (unsigned long)ctx,
 				node, GFP_KERNEL));
@@ -226,7 +226,6 @@ __cold void io_uring_del_tctx_node(unsigned long index)
 	if (!node)
 		return;
 
-	WARN_ON_ONCE(current != node->task);
 	WARN_ON_ONCE(list_empty(&node->ctx_node));
 
 	mutex_lock(&node->ctx->tctx_lock);

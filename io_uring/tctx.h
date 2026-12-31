@@ -2,7 +2,7 @@
 
 struct io_tctx_node {
 	struct list_head	ctx_node;
-	struct task_struct	*task;
+	struct io_uring_task	*tctx;
 	struct io_ring_ctx	*ctx;
 };
 

@@ -419,7 +419,7 @@ static __cold int io_register_iowq_max_workers(struct io_ring_ctx *ctx,
 	/* now propagate the restriction to all registered users */
 	mutex_lock(&ctx->tctx_lock);
 	list_for_each_entry(node, &ctx->tctx_list, ctx_node) {
-		tctx = node->task->io_uring;
+		tctx = node->tctx;
 		if (WARN_ON_ONCE(!tctx->io_wq))
 			continue;
 

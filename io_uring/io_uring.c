@@ -280,6 +280,7 @@ static __cold struct io_ring_ctx *io_ring_ctx_alloc(struct io_uring_params *p)
 	INIT_LIST_HEAD(&ctx->iopoll_list);
 	INIT_LIST_HEAD(&ctx->defer_list);
 	INIT_LIST_HEAD(&ctx->timeout_list);
+	INIT_LIST_HEAD(&ctx->timeout_noseq_list);
 	INIT_LIST_HEAD(&ctx->ltimeout_list);
 	mpscq_init(&ctx->work_list, &ctx->work_head);
 	INIT_LIST_HEAD(&ctx->tctx_list);
@@ -804,8 +805,13 @@ bool io_cqe_cache_refill(struct io_ring_ctx *ctx, bool overflow, bool cqe32)
 	 */
 	if (cqe32 && (ctx->flags & IORING_SETUP_CQE_MIXED) &&
 	    off + 1 == ctx->cq_entries) {
-		/* one for the dummy CQE, two for the 32b CQE itself */
-		if (ctx->cq_entries - io_cqring_queued(ctx) < 3)
+		/*
+		 * One for the dummy CQE, two for the 32b CQE itself. A ring
+		 * with only two entries never has that many, it has to post
+		 * the dummy CQE first and get to the 32b CQE later.
+		 */
+		if (ctx->cq_entries - io_cqring_queued(ctx) <
+		    min(3U, ctx->cq_entries))
 			return false;
 		if (!io_fill_nop_cqe(ctx, off))
 			return false;
@@ -1130,6 +1136,8 @@ static void io_req_task_cancel(struct io_tw_req tw_req, io_tw_token_t tw)
 
 	io_tw_lock(req->ctx, tw);
 	io_req_defer_failed(req, req->cqe.res);
+	/* io-wq may still hold a request ref, don't leave the file to the flush */
+	io_req_put_file(req, req->ctx->flags & IORING_SETUP_SQPOLL);
 }
 
 void io_req_task_submit(struct io_tw_req tw_req, io_tw_token_t tw)
@@ -1254,6 +1262,7 @@ void __io_submit_flush_completions(struct io_ring_ctx *ctx)
 	struct io_submit_state *state = &ctx->submit_state;
 	struct io_wq_work_node *node;
 	bool drain_done = false;
+	bool sync_fput = !!(ctx->flags & IORING_SETUP_SQPOLL);
 
 	/*
 	 * For a lockless CQ, nothing is visible before io_commit_cqring().
@@ -1271,7 +1280,7 @@ void __io_submit_flush_completions(struct io_ring_ctx *ctx)
 
 			node = req->comp_list.next;
 			if (!io_req_shared(req))
-				io_req_put_file(req, true);
+				io_req_put_file(req, sync_fput);
 			if (!(req->flags & (REQ_F_CQE_SKIP | REQ_F_REISSUE)) &&
 			    unlikely(!io_fill_cqe_req(ctx, req)))
 				io_cqe_overflow(ctx, &req->cqe, &req->big_cqe);
@@ -1283,8 +1292,10 @@ void __io_submit_flush_completions(struct io_ring_ctx *ctx)
 	}
 
 	/*
-	 * Drop the files before the CQEs are posted, so they're released by
-	 * the time the completions are visible. Not for requests that are
+	 * Drop the files before the CQEs are posted.  SQPOLL needs the
+	 * release done before the completion becomes visible, but for task
+	 * submitters defer it so a blocking ->release (e.g. FUSE writeback)
+	 * runs after uring_lock is dropped.  Not for requests that are
 	 * requeued or still referenced, those aren't freed below.
 	 */
 	__wq_list_for_each(node, &state->compl_reqs) {
@@ -1292,7 +1303,7 @@ void __io_submit_flush_completions(struct io_ring_ctx *ctx)
 					    comp_list);
 
 		if (!io_req_shared(req))
-			io_req_put_file(req, true);
+			io_req_put_file(req, sync_fput);
 	}
 
 	__io_cq_lock(ctx);
@@ -1661,6 +1672,17 @@ void io_wq_free_work(struct io_wq_work *work)
 	io_free_req(container_of(work, struct io_kiocb, work));
 }
 
+/*
+ * Drop the file before the failure is posted, to keep the behavior consistent
+ * between io-wq and normaly submit.
+ */
+static void io_wq_fail_req(struct io_kiocb *req, int ret, bool sync)
+{
+	if (!(req->flags & REQ_F_POLLED))
+		io_req_put_file(req, sync);
+	io_req_task_queue_fail(req, ret);
+}
+
 void io_wq_submit_work(struct io_wq_work *work)
 {
 	struct io_kiocb *req = container_of(work, struct io_kiocb, work);
@@ -1679,14 +1701,25 @@ void io_wq_submit_work(struct io_wq_work *work)
 	/* either cancelled or io-wq is dying, so don't touch tctx->iowq */
 	if (atomic_read(&work->flags) & IO_WQ_WORK_CANCEL) {
 fail:
-		io_req_put_file(req, false);
-		io_req_task_queue_fail(req, err);
+		io_wq_fail_req(req, err, false);
 		return;
 	}
 	if (!io_assign_file(req, def, issue_flags)) {
 		err = -EBADF;
 		atomic_or(IO_WQ_WORK_CANCEL, &work->flags);
 		goto fail;
+	}
+
+	/*
+	 * The first issue attempt may block, or may only arm poll for a
+	 * multishot request and never get to __io_issue_sqe(). Start a
+	 * linked timeout before either.
+	 */
+	if (req->flags & REQ_F_ARM_LTIMEOUT) {
+		struct io_kiocb *link = __io_prep_linked_timeout(req);
+
+		if (link)
+			io_queue_linked_timeout(link);
 	}
 
 	/*
@@ -1755,10 +1788,8 @@ fail:
 	} while (1);
 
 	/* avoid locking problems by failing it from a clean context */
-	if (ret) {
-		io_req_put_file(req, true);
-		io_req_task_queue_fail(req, ret);
-	}
+	if (ret)
+		io_wq_fail_req(req, ret, true);
 }
 
 inline struct file *io_file_get_fixed(struct io_kiocb *req, int fd,
@@ -2662,7 +2693,8 @@ static __cold void io_ring_exit_work(struct work_struct *work)
 					ctx_node);
 		/* don't spin on a single task if cancellation failed */
 		list_rotate_left(&ctx->tctx_list);
-		ret = task_work_add(node->task, &exit.task_work, TWA_SIGNAL);
+		ret = task_work_add(node->tctx->task, &exit.task_work,
+				    TWA_SIGNAL);
 		if (WARN_ON_ONCE(ret))
 			continue;
 
