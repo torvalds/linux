@@ -140,12 +140,15 @@ static int exfat_readdir(struct inode *inode, loff_t *cpos, struct exfat_dir_ent
 				dir_entry->namebuf.lfnbuf_len);
 			brelse(bh);
 
-			ep = exfat_get_dentry(sb, &clu, i + 1, &bh);
-			if (!ep)
-				return -EIO;
+			/* Keep the location check and readahead at block boundaries. */
+			if (!exfat_block_offset(sb, exfat_dentries_to_bytes(i + 1))) {
+				if (!exfat_get_dentry(sb, &clu, i + 1, &bh))
+					return -EIO;
+				brelse(bh);
+			}
+
 			dir_entry->entry = i;
 			dir_entry->dir = clu;
-			brelse(bh);
 
 			ei->hint_bmap.off = exfat_dentries_to_cluster(sbi, dentry);
 			ei->hint_bmap.clu = clu.dir;
@@ -467,7 +470,8 @@ static void exfat_free_benign_secondary_clusters(struct inode *inode,
 	u64 size = le64_to_cpu(ep->dentry.generic_secondary.size);
 	unsigned char flags = ep->dentry.generic_secondary.flags;
 
-	if (!(flags & ALLOC_POSSIBLE) || !start_clu || !size)
+	if (ep->type == EXFAT_VENDOR_EXT ||
+	    !(flags & ALLOC_POSSIBLE) || !start_clu || !size)
 		return;
 
 	exfat_chain_set(&dir, start_clu,
