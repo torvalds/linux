@@ -37,7 +37,7 @@
 #define  BCTL_BUSE		BIT(31)
 
 #define MSDVAD			0x18
-#define  MSDVAD_MDYAD(x)	FIELD_PREP(GENMASK(21, 16), x)
+#define  MSDVAD_MDYAD(x)	FIELD_PREP(GENMASK(22, 16), x)
 #define  MSDVAD_MDYADV		BIT(31)
 
 #define RSTCTL			0x20
@@ -579,7 +579,18 @@ static int renesas_i3c_bus_init(struct i3c_master_controller *m)
 	if (!i3c->rate)
 		return -EINVAL;
 
-	i2c_total_ticks = DIV_ROUND_UP(i3c->rate, bus->scl_rate.i2c);
+	/*
+	 * On a pure I3C bus the I3C core leaves scl_rate.i2c at zero
+	 * if not explicitly defined in DT. As the open-drain SCL fields
+	 * of STDBR are derived from it fall back to min(scl_rate.i3c,
+	 * I3C_BUS_I2C_FM_PLUS_SCL_MAX_RATE) instead of programming a
+	 * zero-width clock. On slow I3C buses min() avoids running
+	 * open-drain faster than push-pull.
+	 */
+	i2c_total_ticks = DIV_ROUND_UP(i3c->rate,
+				       bus->scl_rate.i2c ?:
+				       min(bus->scl_rate.i3c,
+					   I3C_BUS_I2C_FM_PLUS_SCL_MAX_RATE));
 	i3c_total_ticks = DIV_ROUND_UP(i3c->rate, bus->scl_rate.i3c);
 
 	i2c_parse_fw_timings(&m->dev, &t, true);
@@ -1615,7 +1626,7 @@ static const struct dev_pm_ops renesas_i3c_pm_ops = {
 static const struct of_device_id renesas_i3c_of_ids[] = {
 	{ .compatible = "renesas,r9a08g045-i3c" },
 	{ .compatible = "renesas,r9a09g047-i3c" },
-	{ /* sentinel */ },
+	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, renesas_i3c_of_ids);
 

@@ -18,6 +18,9 @@ properties:
               - renesas,r9a08g045-i3c # RZ/G3S
               - renesas,r9a09g047-i3c # RZ/G3E
       - items:
+          - const: renesas,r9a08g046-i3c # RZ/G3L
+          - const: renesas,r9a08g045-i3c
+      - items:
           - enum:
               - renesas,r9a09g056-i3c # RZ/V2N
               - renesas,r9a09g057-i3c # RZ/V2H(P)
@@ -120,26 +123,32 @@ allOf:
           maxItems: 2
         clock-names:
           maxItems: 2
-        interrupts:
-          minItems: 17
-        interrupt-names:
-          minItems: 17
-
-  - if:
-      properties:
-        compatible:
-          contains:
-            const: renesas,r9a09g047-i3c
-    then:
+    else:
       properties:
         clocks:
           minItems: 3
         clock-names:
           minItems: 3
+
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - renesas,r9a08g046-i3c
+              - renesas,r9a09g047-i3c
+    then:
+      properties:
         interrupts:
           maxItems: 16
         interrupt-names:
           maxItems: 16
+    else:
+      properties:
+        interrupts:
+          minItems: 17
+        interrupt-names:
+          minItems: 17
 
 unevaluatedProperties: false
 
