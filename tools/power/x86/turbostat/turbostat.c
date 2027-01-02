@@ -3,7 +3,7 @@
  * turbostat -- show CPU frequency and C-state residency
  * on modern Intel and AMD processors.
  *
- * Copyright (c) 2010 - 2026 Intel Corporation
+ * Copyright (c) 2010 - 2027 Intel Corporation
  * Len Brown <len.brown@intel.com>
  */
 
@@ -10782,7 +10782,7 @@ int get_and_dump_counters(void)
 
 void print_version()
 {
-	fprintf(outf, "turbostat version 2026.10.31 - Len Brown <lenb@kernel.org>\n");
+	fprintf(outf, "turbostat version 2027.01.02 - Len Brown <lenb@kernel.org>\n");
 }
 
 #define COMMAND_LINE_SIZE 2048
