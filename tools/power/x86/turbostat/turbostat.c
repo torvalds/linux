@@ -3,7 +3,7 @@
  * turbostat -- show CPU frequency and C-state residency
  * on modern Intel and AMD processors.
  *
- * Copyright (c) 2010 - 2026 Intel Corporation
+ * Copyright (c) 2010 - 2027 Intel Corporation
  * Len Brown <len.brown@intel.com>
  */
 
@@ -215,6 +215,7 @@ struct msr_counter bic[] = {
 	{ 0x0, "LLC%hit", NULL, 0, 0, 0, NULL, 0 },
 	{ 0x0, "L2MRPS", NULL, 0, 0, 0, NULL, 0 },
 	{ 0x0, "L2%hit", NULL, 0, 0, 0, NULL, 0 },
+	{ 0x0, "NPUWatt", NULL, 0, 0, 0, NULL, 0 },
 };
 
 /* n.b. bic_names must match the order in bic[], above */
@@ -289,6 +290,7 @@ enum bic_names {
 	BIC_LLC_HIT,
 	BIC_L2_MRPS,
 	BIC_L2_HIT,
+	BIC_NPUWatt,
 	MAX_BIC
 };
 
@@ -407,6 +409,7 @@ static void bic_groups_init(void)
 	SET_BIC(BIC_PKG__, &bic_group_thermal_pwr);
 	SET_BIC(BIC_RAM__, &bic_group_thermal_pwr);
 	SET_BIC(BIC_SysWatt, &bic_group_thermal_pwr);
+	SET_BIC(BIC_NPUWatt, &bic_group_thermal_pwr);
 
 	BIC_INIT(&bic_group_frequency);
 	SET_BIC(BIC_Avg_MHz, &bic_group_frequency);
@@ -1935,12 +1938,14 @@ static struct msr_counter_arch_info msr_counter_arch_infos[] = {
 #define SYSFS_TELEM_PATH "/sys/class/intel_pmt"
 #endif
 
+#define INTEL_NPU_DRIVER_PATH   "/sys/bus/pci/drivers/intel_vpu/"
 #define PMT_COUNTER_MTL_DC6_OFFSET 120
 #define PMT_COUNTER_MTL_DC6_LSB    0
 #define PMT_COUNTER_MTL_DC6_MSB    63
 #define PMT_MTL_DC6_GUID           0x1a067102
 #define PMT_MTL_DC6_SEQ            0
 
+#define PMT_COUNTER_NPU_LSB        0
 #define PMT_COUNTER_CWF_MC1E_OFFSET_BASE          20936
 #define PMT_COUNTER_CWF_MC1E_OFFSET_INCREMENT     24
 #define PMT_COUNTER_CWF_MC1E_NUM_MODULES_PER_FILE 12
@@ -1974,6 +1979,7 @@ enum pmt_datatype {
 	PMT_TYPE_RAW,
 	PMT_TYPE_XTAL_TIME,
 	PMT_TYPE_TCORE_CLOCK,
+	PMT_TYPE_UQ18_14,
 };
 
 struct pmt_domain_info {
@@ -2906,7 +2912,7 @@ static inline int print_hex_value(int width, int *printed, char *delim, unsigned
 	char *sep = (*printed)++ ? delim : "";
 
 	if (width <= 32)
-		return sprintf(outp, "%s%08llx", sep, value);
+		return sprintf(outp, "%s%08x", sep, (unsigned int)value);
 	else
 		return sprintf(outp, "%s%016llx", sep, value);
 }
@@ -2918,6 +2924,12 @@ static inline int print_decimal_value(int width, int *printed, char *delim, unsi
 	UNUSED(width);
 
 	return sprintf(outp, "%s%lld", sep, value);
+}
+
+static inline double npu_energy_to_watts(unsigned long long raw, double interval)
+{
+	/* data format is U32.18.14 */
+	return (double)(raw & 0xFFFFFFFFull) / (1 << 14) / interval;
 }
 
 static inline int print_float_value(int *printed, char *delim, double value)
@@ -3006,6 +3018,7 @@ void print_header(char *delim)
 	while (ppmt) {
 		switch (ppmt->type) {
 		case PMT_TYPE_RAW:
+		case PMT_TYPE_UQ18_14:
 			outp += print_name(pmt_counter_get_width(ppmt), &printed, delim, ppmt->name, COUNTER_ITEMS, ppmt->format);
 			break;
 
@@ -3054,8 +3067,8 @@ void print_header(char *delim)
 	while (ppmt) {
 		switch (ppmt->type) {
 		case PMT_TYPE_RAW:
+		case PMT_TYPE_UQ18_14:
 			outp += print_name(pmt_counter_get_width(ppmt), &printed, delim, ppmt->name, COUNTER_ITEMS, ppmt->format);
-
 			break;
 
 		case PMT_TYPE_XTAL_TIME:
@@ -3157,6 +3170,7 @@ void print_header(char *delim)
 	while (ppmt) {
 		switch (ppmt->type) {
 		case PMT_TYPE_RAW:
+		case PMT_TYPE_UQ18_14:
 			outp += print_name(pmt_counter_get_width(ppmt), &printed, delim, ppmt->name, COUNTER_ITEMS, ppmt->format);
 			break;
 
@@ -3560,6 +3574,11 @@ int format_counters(PER_THREAD_PARAMS)
 			outp += print_hex_value(pmt_counter_get_width(ppmt), &printed, delim, t->pmt_counter[i]);
 			break;
 
+		case PMT_TYPE_UQ18_14:
+			value_converted = npu_energy_to_watts(value_raw, interval_float);
+			outp += print_float_value(&printed, delim, value_converted);
+			break;
+
 		case PMT_TYPE_XTAL_TIME:
 			value_converted = pct(value_raw / crystal_hz, interval_float);
 			outp += print_float_value(&printed, delim, value_converted);
@@ -3626,6 +3645,11 @@ int format_counters(PER_THREAD_PARAMS)
 			outp += print_hex_value(pmt_counter_get_width(ppmt), &printed, delim, c->pmt_counter[i]);
 			break;
 
+		case PMT_TYPE_UQ18_14:
+			value_converted = npu_energy_to_watts(value_raw, interval_float);
+			outp += print_float_value(&printed, delim, value_converted);
+			break;
+
 		case PMT_TYPE_XTAL_TIME:
 			value_converted = pct(value_raw / crystal_hz, interval_float);
 			outp += print_float_value(&printed, delim, value_converted);
@@ -3651,13 +3675,8 @@ int format_counters(PER_THREAD_PARAMS)
 		outp += sprintf(outp, "%s%d", (printed++ ? delim : ""), p->pkg_temp_c);
 
 	/* GFXrc6 */
-	if (DO_BIC(BIC_GFX_rc6)) {
-		if (p->gfx_rc6_ms == -1) {	/* detect GFX counter reset */
-			outp += sprintf(outp, "%s**.**", (printed++ ? delim : ""));
-		} else {
-			outp += sprintf(outp, "%s%.2f", (printed++ ? delim : ""), pct(p->gfx_rc6_ms / 10.0, interval_float));
-		}
-	}
+	if (DO_BIC(BIC_GFX_rc6))
+		outp += sprintf(outp, "%s%.2f", (printed++ ? delim : ""), pct(p->gfx_rc6_ms / 1000.0, interval_float));
 
 	/* GFXMHz */
 	if (DO_BIC(BIC_GFXMHz))
@@ -3668,13 +3687,8 @@ int format_counters(PER_THREAD_PARAMS)
 		outp += sprintf(outp, "%s%d", (printed++ ? delim : ""), p->gfx_act_mhz);
 
 	/* SAMmc6 */
-	if (DO_BIC(BIC_SAM_mc6)) {
-		if (p->sam_mc6_ms == -1) {	/* detect GFX counter reset */
-			outp += sprintf(outp, "%s**.**", (printed++ ? delim : ""));
-		} else {
-			outp += sprintf(outp, "%s%.2f", (printed++ ? delim : ""), pct(p->sam_mc6_ms / 10.0, interval_float));
-		}
-	}
+	if (DO_BIC(BIC_SAM_mc6))
+		outp += sprintf(outp, "%s%.2f", (printed++ ? delim : ""), pct(p->sam_mc6_ms / 1000.0, interval_float));
 
 	/* SAMMHz */
 	if (DO_BIC(BIC_SAMMHz))
@@ -3782,6 +3796,11 @@ int format_counters(PER_THREAD_PARAMS)
 			outp += print_hex_value(pmt_counter_get_width(ppmt), &printed, delim, p->pmt_counter[i]);
 			break;
 
+		case PMT_TYPE_UQ18_14:
+			value_converted = npu_energy_to_watts(value_raw, interval_float);
+			outp += print_float_value(&printed, delim, value_converted);
+			break;
+
 		case PMT_TYPE_XTAL_TIME:
 			value_converted = pct(value_raw / crystal_hz, interval_float);
 			outp += print_float_value(&printed, delim, value_converted);
@@ -3847,6 +3866,24 @@ void format_all_counters(PER_THREAD_PARAMS)
 #define DELTA_WRAP32(new, old)			\
 	old = ((((unsigned long long)new << 32) - ((unsigned long long)old << 32)) >> 32);
 
+static unsigned long long delta_counter(unsigned long long new, unsigned long long old,
+					enum counter_format format)
+{
+	if (format == FORMAT_RAW || format == FORMAT_AVERAGE)
+		return new;
+
+	return new - old;
+}
+
+static enum counter_format pmt_delta_format(const struct pmt_counter *pmt)
+{
+	/* Residency percentages use the ticks elapsed during the interval. */
+	if (pmt->type != PMT_TYPE_RAW && pmt->format == FORMAT_AVERAGE)
+		return FORMAT_DELTA;
+
+	return pmt->format;
+}
+
 int delta_package(struct pkg_data *new, struct pkg_data *old)
 {
 	int i;
@@ -3904,30 +3941,16 @@ int delta_package(struct pkg_data *new, struct pkg_data *old)
 	old->rapl_pkg_perf_status.raw_value = new->rapl_pkg_perf_status.raw_value - old->rapl_pkg_perf_status.raw_value;
 	old->rapl_dram_perf_status.raw_value = new->rapl_dram_perf_status.raw_value - old->rapl_dram_perf_status.raw_value;
 
-	for (i = 0, mp = sys.pp; mp; i++, mp = mp->next) {
-		if (mp->format == FORMAT_RAW)
-			old->counter[i] = new->counter[i];
-		else if (mp->format == FORMAT_AVERAGE)
-			old->counter[i] = new->counter[i];
-		else
-			old->counter[i] = new->counter[i] - old->counter[i];
-	}
+	for (i = 0, mp = sys.pp; mp; i++, mp = mp->next)
+		old->counter[i] = delta_counter(new->counter[i], old->counter[i], mp->format);
 
-	for (i = 0, pp = sys.perf_pp; pp; i++, pp = pp->next) {
-		if (pp->format == FORMAT_RAW)
-			old->perf_counter[i] = new->perf_counter[i];
-		else if (pp->format == FORMAT_AVERAGE)
-			old->perf_counter[i] = new->perf_counter[i];
-		else
-			old->perf_counter[i] = new->perf_counter[i] - old->perf_counter[i];
-	}
+	for (i = 0, pp = sys.perf_pp; pp; i++, pp = pp->next)
+		old->perf_counter[i] = delta_counter(new->perf_counter[i], old->perf_counter[i],
+						     pp->format);
 
-	for (i = 0, ppmt = sys.pmt_pp; ppmt; i++, ppmt = ppmt->next) {
-		if (ppmt->format == FORMAT_RAW)
-			old->pmt_counter[i] = new->pmt_counter[i];
-		else
-			old->pmt_counter[i] = new->pmt_counter[i] - old->pmt_counter[i];
-	}
+	for (i = 0, ppmt = sys.pmt_pp; ppmt; i++, ppmt = ppmt->next)
+		old->pmt_counter[i] = delta_counter(new->pmt_counter[i], old->pmt_counter[i],
+						    pmt_delta_format(ppmt));
 
 	return 0;
 }
@@ -3948,26 +3971,16 @@ void delta_core(struct core_data *new, struct core_data *old)
 
 	DELTA_WRAP32(new->core_energy.raw_value, old->core_energy.raw_value);
 
-	for (i = 0, mp = sys.cp; mp; i++, mp = mp->next) {
-		if (mp->format == FORMAT_RAW || mp->format == FORMAT_AVERAGE)
-			old->counter[i] = new->counter[i];
-		else
-			old->counter[i] = new->counter[i] - old->counter[i];
-	}
+	for (i = 0, mp = sys.cp; mp; i++, mp = mp->next)
+		old->counter[i] = delta_counter(new->counter[i], old->counter[i], mp->format);
 
-	for (i = 0, pp = sys.perf_cp; pp; i++, pp = pp->next) {
-		if (pp->format == FORMAT_RAW)
-			old->perf_counter[i] = new->perf_counter[i];
-		else
-			old->perf_counter[i] = new->perf_counter[i] - old->perf_counter[i];
-	}
+	for (i = 0, pp = sys.perf_cp; pp; i++, pp = pp->next)
+		old->perf_counter[i] = delta_counter(new->perf_counter[i], old->perf_counter[i],
+						     pp->format);
 
-	for (i = 0, ppmt = sys.pmt_cp; ppmt; i++, ppmt = ppmt->next) {
-		if (ppmt->format == FORMAT_RAW)
-			old->pmt_counter[i] = new->pmt_counter[i];
-		else
-			old->pmt_counter[i] = new->pmt_counter[i] - old->pmt_counter[i];
-	}
+	for (i = 0, ppmt = sys.pmt_cp; ppmt; i++, ppmt = ppmt->next)
+		old->pmt_counter[i] = delta_counter(new->pmt_counter[i], old->pmt_counter[i],
+						    pmt_delta_format(ppmt));
 }
 
 int soft_c1_residency_display(int bic)
@@ -4071,26 +4084,16 @@ int delta_thread(struct thread_data *new, struct thread_data *old, struct core_d
 	if (DO_BIC(BIC_L2_HIT))
 		old->l2.hits = new->l2.hits - old->l2.hits;
 
-	for (i = 0, mp = sys.tp; mp; i++, mp = mp->next) {
-		if (mp->format == FORMAT_RAW || mp->format == FORMAT_AVERAGE)
-			old->counter[i] = new->counter[i];
-		else
-			old->counter[i] = new->counter[i] - old->counter[i];
-	}
+	for (i = 0, mp = sys.tp; mp; i++, mp = mp->next)
+		old->counter[i] = delta_counter(new->counter[i], old->counter[i], mp->format);
 
-	for (i = 0, pp = sys.perf_tp; pp; i++, pp = pp->next) {
-		if (pp->format == FORMAT_RAW)
-			old->perf_counter[i] = new->perf_counter[i];
-		else
-			old->perf_counter[i] = new->perf_counter[i] - old->perf_counter[i];
-	}
+	for (i = 0, pp = sys.perf_tp; pp; i++, pp = pp->next)
+		old->perf_counter[i] = delta_counter(new->perf_counter[i], old->perf_counter[i],
+						     pp->format);
 
-	for (i = 0, ppmt = sys.pmt_tp; ppmt; i++, ppmt = ppmt->next) {
-		if (ppmt->format == FORMAT_RAW)
-			old->pmt_counter[i] = new->pmt_counter[i];
-		else
-			old->pmt_counter[i] = new->pmt_counter[i] - old->pmt_counter[i];
-	}
+	for (i = 0, ppmt = sys.pmt_tp; ppmt; i++, ppmt = ppmt->next)
+		old->pmt_counter[i] = delta_counter(new->pmt_counter[i], old->pmt_counter[i],
+						    pmt_delta_format(ppmt));
 
 	return 0;
 }
@@ -4209,9 +4212,9 @@ void clear_counters(PER_THREAD_PARAMS)
 	memset(&c->perf_counter[0], 0, sizeof(c->perf_counter));
 	memset(&p->perf_counter[0], 0, sizeof(p->perf_counter));
 
-	memset(&t->pmt_counter[0], 0, ARRAY_SIZE(t->pmt_counter));
-	memset(&c->pmt_counter[0], 0, ARRAY_SIZE(c->pmt_counter));
-	memset(&p->pmt_counter[0], 0, ARRAY_SIZE(p->pmt_counter));
+	memset(&t->pmt_counter[0], 0, sizeof(t->pmt_counter));
+	memset(&c->pmt_counter[0], 0, sizeof(c->pmt_counter));
+	memset(&p->pmt_counter[0], 0, sizeof(p->pmt_counter));
 }
 
 void rapl_counter_accumulate(struct rapl_counter *dst, const struct rapl_counter *src)
@@ -7817,6 +7820,89 @@ void rapl_probe_amd(void)
 		fprintf(outf, "RAPL: %.0f sec. Joule Counter Range, at %.0f Watts\n", rapl_joule_counter_range, tdp);
 }
 
+struct npu_energy_guid_entry {
+	uint32_t guid;		/* PMT energy GUID - uniquely identifies platform */
+	uint32_t offset;	/* NPU energy register offset */
+	const char *name;	/* platform name for debug output */
+};
+
+static const struct npu_energy_guid_entry npu_energy_guid_table[] = {
+	{ 0x130670b2, 0x628u, "MTL"   },
+	{ 0x1306a0b3, 0x628u, "ARL"   },
+	{ 0x1306a0b2, 0x628u, "ARL_H" },
+	{ 0x1306a0b4, 0x628u, "ARL_S" },
+	{ 0x3086000,  0x670u, "PTL"   },
+	{ 0x308d000,  0x670u, "WCL"   },
+	{ 0x3072005,  0x5d0u, "LNL"   },
+	{ 0x13000001, 0x5e8u, "NVL"   },
+	{ 0, 0, NULL }
+};
+
+static void probe_npu_device(void)
+{
+	DIR *dir, *accel_dir;
+	struct dirent *entry, *accel_entry;
+	char path[PATH_MAX];
+	bool found = false;
+
+	if (access("/sys/class/intel_pmt", F_OK) != 0)
+		return;
+
+	/*
+	 * Assume NPUWatt is not interesting if no driver is loaded.
+	 * Check specifically for intel NPU (intel_vpu) driver.
+	 */
+	dir = opendir(INTEL_NPU_DRIVER_PATH);
+	if (!dir) {
+		if (debug)
+			fprintf(stderr, "%s: Failed to open NPU driver path: %s\n", __func__, INTEL_NPU_DRIVER_PATH);
+		return;
+	}
+
+	while ((entry = readdir(dir)) != NULL) {
+		if (strncmp(entry->d_name, "0000:", strlen("0000:")) != 0)
+			continue;
+
+		snprintf(path, sizeof(path), "%s%s/accel", INTEL_NPU_DRIVER_PATH, entry->d_name);
+
+		accel_dir = opendir(path);
+		if (!accel_dir)
+			continue;
+
+		while ((accel_entry = readdir(accel_dir)) != NULL) {
+			if (accel_entry->d_name[0] == '.')
+				continue;
+
+			/* Check Linux path first */
+			snprintf(path, sizeof(path), "/dev/accel/%s", accel_entry->d_name);
+
+			if (access(path, F_OK) != 0) {
+				/* Try Android path */
+				snprintf(path, sizeof(path), "/dev/%s",	accel_entry->d_name);
+			}
+
+			if (access(path, F_OK) == 0) {
+				found = true;
+				break;
+			}
+		}
+		closedir(accel_dir);
+
+		if (found)
+			break;
+	}
+
+	closedir(dir);
+
+	if (!found) {
+		if (debug)
+			fprintf(stderr, "%s: No NPU device found\n", __func__);
+		return;
+	}
+
+	BIC_PRESENT(BIC_NPUWatt);
+}
+
 void print_power_limit_msr(int cpu, unsigned long long msr, char *label)
 {
 	fprintf(outf, "cpu%d: %s: %sabled (%0.3f Watts, %f sec, clamp %sabled)\n",
@@ -8512,12 +8598,12 @@ void print_cpu_set(char *s, cpu_set_t *set)
 
 	assert(MAX_BIC < CPU_SETSIZE);
 
-	printf("%s:", s);
+	fprintf(stderr,"%s:", s);
 
 	for (i = 0; i <= topo.max_cpu_num; ++i)
 		if (CPU_ISSET(i, set))
-			printf(" %d", i);
-	putchar('\n');
+			fprintf(stderr, " %d", i);
+	fputc('\n', stderr);
 }
 
 void linux_perf_init_hybrid_cpus(void)
@@ -10493,10 +10579,31 @@ void pmt_init(void)
 {
 	int cpu_num;
 	unsigned long seq, offset, mod_num;
+	const struct npu_energy_guid_entry *entry;
 
 	if (BIC_IS_ENABLED(BIC_Diec6)) {
 		pmt_add_counter(PMT_MTL_DC6_GUID, PMT_MTL_DC6_SEQ, "Die%c6", PMT_TYPE_XTAL_TIME,
 				PMT_COUNTER_MTL_DC6_LSB, PMT_COUNTER_MTL_DC6_MSB, PMT_COUNTER_MTL_DC6_OFFSET, SCOPE_PACKAGE, FORMAT_DELTA, 0, PMT_OPEN_TRY);
+	}
+
+	if (DO_BIC(BIC_NPUWatt)) {
+		/*
+		 * SCOPE_PACKAGE is used here because no multi-package systems have NPUs today.
+		 * If that were to change, SCOPE_SYSTEM would be needed instead.
+		 */
+		for (entry = npu_energy_guid_table; entry->guid != 0; entry++) {
+			if (!pmt_add_counter(entry->guid, 0, "NPUWatt", PMT_TYPE_UQ18_14,
+					     PMT_COUNTER_NPU_LSB, 31, entry->offset, SCOPE_PACKAGE, FORMAT_DELTA, 0, PMT_OPEN_TRY)) {
+				if (debug)
+					fprintf(stderr, "%s: NPU energy counter found (%s)\n", __func__, entry->name);
+				break;
+			}
+		}
+		if (!entry->guid) {
+			BIC_NOT_PRESENT(BIC_NPUWatt);
+			if (debug)
+				fprintf(stderr, "%s: NPU present but no known PMT NPU energy GUID\n", __func__);
+		}
 	}
 
 	if (BIC_IS_ENABLED(BIC_CPU_c1e)) {
@@ -10559,6 +10666,7 @@ void turbostat_init()
 	setup_all_buffers(true);
 	set_master_cpu();
 	check_msr_access();
+	probe_npu_device();
 	check_perf_access();
 	process_cpuid();
 	counter_info_init();
@@ -10674,7 +10782,7 @@ int get_and_dump_counters(void)
 
 void print_version()
 {
-	fprintf(outf, "turbostat version 2026.10.31 - Len Brown <lenb@kernel.org>\n");
+	fprintf(outf, "turbostat version 2027.01.02 - Len Brown <lenb@kernel.org>\n");
 }
 
 #define COMMAND_LINE_SIZE 2048
