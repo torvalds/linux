@@ -168,6 +168,8 @@
  * root@peer# head -c 7 $DBG_DIR/peer0/mw0
  *
  * # Map outbound memory window/check it settings (on peer device)
+ * # (address:size; like the other numbers here, each may be decimal,
+ * # 0x-prefixed hexadecimal or 0-prefixed octal; a size of 0 unmaps)
  * root@peer# echo 0xADD0BA5E:16384 > $DBG_DIR/peer0/peer_mw_trans0
  * root@peer# cat $DBG_DIR/peer0/peer_mw_trans0
  *
@@ -926,8 +928,10 @@ static ssize_t tool_peer_mw_trans_write(struct file *filep,
 	struct tool_mw *outmw = outmw_wrap->mw;
 	size_t buf_size, wsize;
 	char buf[TOOL_BUF_LEN];
-	int ret, n;
+	char *addr_str, *size_str;
+	unsigned long val;
 	u64 addr;
+	int ret;
 
 	buf_size = min(size, (sizeof(buf) - 1));
 	if (copy_from_user(buf, ubuf, buf_size))
@@ -935,9 +939,19 @@ static ssize_t tool_peer_mw_trans_write(struct file *filep,
 
 	buf[buf_size] = '\0';
 
-	n = sscanf(buf, "%llu:%zu", &addr, &wsize);
-	if (n != 2)
+	size_str = buf;
+	addr_str = strsep(&size_str, ":");
+	if (!size_str)
 		return -EINVAL;
+
+	ret = kstrtou64(addr_str, 0, &addr);
+	if (ret)
+		return ret;
+
+	ret = kstrtoul(size_str, 0, &val);
+	if (ret)
+		return ret;
+	wsize = val;
 
 	tool_free_peer_mw(outmw->tc, outmw->widx);
 	if (wsize) {
@@ -1601,7 +1615,22 @@ static void tool_setup_dbgfs(struct tool_ctx *tc)
 
 static void tool_clear_dbgfs(struct tool_ctx *tc)
 {
+	int pidx, widx;
+
 	debugfs_remove_recursive(tc->dbgfs_dir);
+	tc->dbgfs_dir = NULL;
+
+	/*
+	 * The memory window files lived in tc->dbgfs_dir and are gone now.
+	 * Forget their dentries so that tool_clear_mws() doesn't remove
+	 * them a second time.
+	 */
+	for (widx = 0; widx < tc->outmw_cnt; widx++)
+		tc->outmws[widx].dbgfs_file = NULL;
+
+	for (pidx = 0; pidx < tc->peer_cnt; pidx++)
+		for (widx = 0; widx < tc->peers[pidx].inmw_cnt; widx++)
+			tc->peers[pidx].inmws[widx].dbgfs_file = NULL;
 }
 
 static int tool_probe(struct ntb_client *self, struct ntb_dev *ntb)

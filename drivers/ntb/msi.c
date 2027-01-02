@@ -153,7 +153,7 @@ int ntb_msi_setup_mws(struct ntb_dev *ntb)
 
 error_out:
 	for (i = 0; i < peer; i++) {
-		peer_widx = ntb_peer_highest_mw_idx(ntb, peer);
+		peer_widx = ntb_peer_highest_mw_idx(ntb, i);
 		if (peer_widx < 0)
 			continue;
 
