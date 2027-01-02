@@ -730,10 +730,10 @@ static void free_pdev(struct pcifront_device *pdev)
 
 	pcifront_free_roots(pdev);
 
-	cancel_work_sync(&pdev->op_work);
-
 	if (pdev->irq >= 0)
 		unbind_from_irqhandler(pdev->irq, pdev);
+
+	cancel_work_sync(&pdev->op_work);
 
 	if (pdev->evtchn != INVALID_EVTCHN)
 		xenbus_free_evtchn(pdev->xdev, pdev->evtchn);

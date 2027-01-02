@@ -670,19 +670,25 @@ static long gntdev_ioctl_map_grant_ref(struct gntdev_priv *priv,
 	mutex_lock(&priv->lock);
 	gntdev_add_map(priv, map);
 	op.index = map->index << PAGE_SHIFT;
+	refcount_inc(&map->users);
 	mutex_unlock(&priv->lock);
 
 	if (copy_to_user(u, &op, sizeof(op)) != 0) {
+		bool listed;
+
 		mutex_lock(&priv->lock);
-		map = gntdev_find_map_index(priv, op.index >> PAGE_SHIFT,
-					    op.count);
-		if (map)
+		listed = gntdev_find_map_index(priv, op.index >> PAGE_SHIFT,
+					       op.count) == map;
+		if (listed)
 			list_del(&map->next);
 		mutex_unlock(&priv->lock);
+		if (listed)
+			gntdev_put_map(priv, map);
 		gntdev_put_map(priv, map);
 		return -EFAULT;
 	}
 
+	gntdev_put_map(priv, map);
 	return 0;
 }
 

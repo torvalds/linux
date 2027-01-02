@@ -63,6 +63,8 @@ struct sock_mapping {
 		struct {
 			int irq;
 			grant_ref_t ref;
+			/* The backend can write ring->ref[], so keep a copy */
+			grant_ref_t data_refs[1 << PVCALLS_RING_ORDER];
 			struct pvcalls_data_intf *ring;
 			struct pvcalls_data data;
 			struct mutex in_mutex;
@@ -277,7 +279,7 @@ static void pvcalls_front_destroy_active(struct pvcalls_bedata *bedata,
 	}
 
 	for (i = 0; i < (1 << PVCALLS_RING_ORDER); i++)
-		gnttab_end_foreign_access(map->active.ring->ref[i], NULL);
+		gnttab_end_foreign_access(map->active.data_refs[i], NULL);
 	gnttab_end_foreign_access(map->active.ref, NULL);
 	free_active_ring(map);
 }
@@ -387,7 +389,7 @@ static void free_active_ring(struct sock_mapping *map)
 		return;
 
 	free_pages_exact(map->active.data.in,
-			 PAGE_SIZE << map->active.ring->ring_order);
+			 PAGE_SIZE << PVCALLS_RING_ORDER);
 	free_page((unsigned long)map->active.ring);
 }
 
@@ -426,10 +428,12 @@ static int create_active(struct sock_mapping *map, evtchn_port_t *evtchn)
 	init_waitqueue_head(&map->active.inflight_conn_req);
 
 	bytes = map->active.data.in;
-	for (i = 0; i < (1 << PVCALLS_RING_ORDER); i++)
-		map->active.ring->ref[i] = gnttab_grant_foreign_access(
+	for (i = 0; i < (1 << PVCALLS_RING_ORDER); i++) {
+		map->active.data_refs[i] = gnttab_grant_foreign_access(
 			pvcalls_front_dev->otherend_id,
 			pfn_to_gfn(virt_to_pfn(bytes) + i), 0);
+		map->active.ring->ref[i] = map->active.data_refs[i];
+	}
 
 	map->active.ref = gnttab_grant_foreign_access(
 		pvcalls_front_dev->otherend_id,
